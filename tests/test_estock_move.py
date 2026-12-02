@@ -268,6 +268,22 @@ class TestMove(DBTestCase):
         self.assertNotIn("secret", caught.exception.message)
         self.assertIn("exit code 3", logs.output[0])
 
+    def test_known_reader_failure_also_keeps_its_exit_code(self):
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO("ESTOCK: NOT FOUND\n")
+        process.wait.return_value = 2
+        folder = self.tmp / "not-found-read"
+        folder.mkdir()
+        with mock.patch.dict(os.environ, {"SystemRoot": str(self.tmp)}), \
+             mock.patch.object(estock_move.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+             mock.patch.object(estock_move.subprocess, "Popen", return_value=process), \
+             self.assertLogs("pharm.estock_move", level="WARNING"):
+            with self.assertRaises(estock_move.ValidationFailed) as caught:
+                estock_move.read_export(folder, lambda *_: None)
+        self.assertIn("مقدرناش نلاقي قاعدة إي ستوك", caught.exception.message)
+        self.assertIn("كود القارئ 2", caught.exception.message)
+
     def test_windows_requirement_is_reported_without_starting_job(self):
         with mock.patch.object(estock_move, "supported", return_value=False):
             self.assertFalse(self.c.get(URL).json()["supported"])

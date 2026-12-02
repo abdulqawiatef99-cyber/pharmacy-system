@@ -68,8 +68,8 @@ def read_export(folder: Path, progress) -> None:
         # The reader's own reason stays in its summary.txt on this PC; the log names where to look.
         log.warning("E-Stock reader failed: exit code %s, summary result %s, summary file %s",
                     code, result, folder / "summary.txt")
-        raise ValidationFailed(error or "قراية إي ستوك ما كملتش (كود القارئ %s). جرّب تاني بعد ما تتأكد إن "
-                               "إي ستوك شغال، ولو اتكرر ابعت للدعم الكود ده." % code)
+        raise ValidationFailed((error or "قراية إي ستوك ما كملتش. جرّب تاني بعد ما تتأكد إن إي ستوك شغال.")
+                               + " (كود القارئ %s، ولو اتكرر ابعته للدعم)" % code)
 
 
 def export_fingerprint(folder: Path) -> str:
