@@ -350,7 +350,7 @@ class Counting:
 
     def approve(self, ctx: Context, sid: str, *, zero_uncounted: bool = False,
                 reason: str | None = None, reasons: dict | None = None,
-                shortage_reason: str = "lost", zero_reason: str = "lost",
+                shortage_reason: str | None = None, zero_reason: str | None = None,
                 uncounted_item_ids: list[str] | None = None, uncounted_confirmation: str | None = None) -> dict:
         """reasons: {"item_id|batch_key": reason code} for single lines; others take
         shortage_reason (less than the system) or "found" (more than the system).
@@ -365,8 +365,14 @@ class Counting:
             raise ValidationFailed("قائمة الأصناف غير المجرودة المعروضة مطلوبة للتصفير", code="uncounted_list_required")
         reasons = reasons or {}
         for code in [shortage_reason, zero_reason, *reasons.values()]:
-            if code not in adjust.REASONS:
+            if code is not None and code not in adjust.REASONS:
                 raise ValidationFailed("سبب غير معروف")
+        # owner 28/11 (review b-stock 3): the shortage reason starts empty and is chosen; nothing is "lost" by
+        # default. Zeroing what was not counted is a shortage too: its reason is checked like any other (b-stock 6)
+        if zero_uncounted:
+            if zero_reason is None:
+                raise ValidationFailed("اختر سبب تصفير الأصناف اللي ماتجردتش", code="zero_reason_required")
+            adjust.check_reason(zero_reason, reason, False)
         with self.db.transaction():
             s = self._session(ctx, sid, open_only=True)
             v = self.variances(ctx, sid)
@@ -389,6 +395,9 @@ class Counting:
                 if diff == 0:
                     continue
                 why = reasons.get(f"{r['item_id']}|{r['batch_key'] or ''}") or ("found" if diff > 0 else shortage_reason)
+                if why is None:
+                    raise ValidationFailed(f"«{r.get('label') or r['item_id']}»: اختر سبب العجز",
+                                           code="shortage_reason_required")
                 adjust.check_reason(why, "تسوية جرد" if why == "other" else None, diff > 0)
                 self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
                 posted += 1

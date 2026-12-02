@@ -33,7 +33,7 @@ class TestStocktake(APICase):
         sid = counts.create(self.ctx, title="Synthetic count")
         counts.record(self.ctx, sid, item_id=self.pan, qty=2)
         with self.assertRaises(Conflict) as refusal:
-            counts.approve(self.ctx, sid)
+            counts.approve(self.ctx, sid, shortage_reason="lost")
         self.assertIn("التشغيلة", refusal.exception.message)
         self.assertEqual(counts.variances(self.ctx, sid)["session"]["status"], "open")
         self.assertFalse(self.db.one("SELECT 1 FROM stock_movements WHERE ref_id=?", (sid,)))
@@ -41,7 +41,7 @@ class TestStocktake(APICase):
         counts.cancel(self.ctx, sid)
         sid = counts.create(self.ctx, title="Synthetic lot count")
         counts.record(self.ctx, sid, item_id=self.pan, qty=2, batch_id=batch)
-        counts.approve(self.ctx, sid)
+        counts.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, batch), 2)
         sales = Sales(self.db)
         with self.assertRaises(Conflict) as refusal:
@@ -69,7 +69,7 @@ class TestStocktake(APICase):
 
         def approve(view):
             return self.c.post(f"{url}/approve", headers=H, json={
-                "zero_uncounted": True, "reason": "Synthetic stocktake confirmation",
+                "zero_uncounted": True, "zero_reason": "lost", "reason": "Synthetic stocktake confirmation",
                 "uncounted_item_ids": [row["item_id"] for row in view["uncounted_with_stock"]],
             })
 
