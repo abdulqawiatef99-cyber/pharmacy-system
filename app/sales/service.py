@@ -807,9 +807,20 @@ class Sales:
         lines = []
         subtotal = discount = 0
         used: dict = {}
+        elsewhere: dict = {}     # note only: units of each item held in the branch's OTHER open invoices; no reservation
+        if s["status"] == "draft":      # per item of THIS invoice, through the item index (no scan of the branch's sales)
+            for (iid,) in self.db.all("SELECT DISTINCT item_id FROM sale_lines WHERE sale_id=? AND org_id=?",
+                                       (sid, ctx.org_id)):
+                q = self.db.one("SELECT coalesce(sum(l.qty_base),0) q FROM sale_lines l JOIN sales o ON o.id=l.sale_id"
+                                " WHERE l.item_id=? AND l.sale_id<>? AND l.org_id=o.org_id AND o.org_id=? AND o.branch_id=?"
+                                " AND o.status='draft'", (iid, sid, ctx.org_id, s["branch_id"]))["q"]
+                if q:
+                    elsewhere[iid] = q
         for l in self.db.all("SELECT * FROM sale_lines WHERE sale_id=? ORDER BY line_no", (sid,)):
             l = dict(l)
             item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
+            if elsewhere.get(l["item_id"]):
+                l["other_open_qty"] = elsewhere[l["item_id"]]
             cat = self.db.one("SELECT name, mark, no_return FROM categories WHERE id=?",
                               (item["category_id"],)) if item.get("category_id") else None
             l["item"] = {"name": item["name_en"] or item["name_ar"], "name_en": item["name_en"],
