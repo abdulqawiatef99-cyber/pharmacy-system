@@ -48,6 +48,7 @@ PERMISSIONS: dict[str, str] = {
     "sales.read": "فتح فواتير البيع",
     "sales.create": "البيع (البائع)",
     "sales.totals": "عرض إجمالي المبيعات وفواتير كل الموظفين",
+    "sales.credit": "البيع الآجل على حساب العميل",
     "sales.below_cost": "خصم يوصّل الصنف لسعر التكلفة بالظبط (بسبب مكتوب؛ تحت التكلفة ممنوع لأي حد)",
     "sales.void": "إلغاء فاتورة بيع",
     "sales.return": "مرتجع فاتورة باعها بنفسه",
@@ -73,7 +74,7 @@ PERMISSIONS: dict[str, str] = {
 
 # Permission groups, in the order the users screen shows them.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("البيع", ["sales.create", "sales.read", "sales.below_cost", "sales.void", "customers.manage", "contracts.manage"]),
+    ("البيع", ["sales.create", "sales.credit", "sales.read", "sales.below_cost", "sales.void", "customers.manage", "contracts.manage"]),
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
@@ -98,9 +99,9 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str], int]] = {
         "items.write", "items.price", "items.hidden", "suppliers.write", "suppliers.pay", "suppliers.pay_advance", "purchases.approve", "inventory.adjust",
         "sales.totals", "customers.manage", "cash.see_expected", "cash.manage", "notifications.read",
         "audit.read", "safety.override", "expenses.approve", "balances.correct", "users.permissions",
-        "sales.refund_other_method", "sales.below_cost"], 0),
+        "sales.refund_other_method", "sales.below_cost", "sales.credit"], 0),
     "pharmacist": ("صيدلي", _EMPLOYEE + [
-        "items.write", "purchases.approve", "customers.manage", "safety.override"], 0),
+        "items.write", "purchases.approve", "customers.manage", "safety.override", "sales.credit"], 0),
     "assistant": ("مساعد", list(_EMPLOYEE), 0),
 }
 ROLE_ORDER = ["owner", "manager", "pharmacist", "assistant"]
@@ -111,7 +112,7 @@ PIN_SESSION_PERMISSIONS = frozenset({
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-11-22b"
+ROLES_VERSION = "2026-12-03c"
 
 
 @dataclass(frozen=True)

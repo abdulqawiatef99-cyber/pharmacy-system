@@ -987,6 +987,10 @@ class Sales:
         paid_transfer = sum(p["amount"] for p in payments if p["method"] == "transfer")
         on_credit = sum(p["amount"] for p in payments if p["method"] == "credit")
         preview = self.get(ctx, sid)
+        if fresh_credit and not preview.get("contract_id"):
+            # owner 29/11: selling on credit is a permission of its own, per user (review a-money 3); a contract
+            # customer's sale is the contract's claim, not the cashier's credit decision
+            ctx.require("sales.credit")
         delivery = preview["kind"] == "delivery"
         if preview["status"] != "draft":
             raise Conflict("الفاتورة مكتملة أو ملغاة", code="not_draft")
