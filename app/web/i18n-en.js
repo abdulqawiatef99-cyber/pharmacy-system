@@ -15,7 +15,7 @@ window.I18N_EN = {
 "حسب الأولوية": "By priority",
 "ترتيب رد وسائل الدفع": "Refund tender order",
 "الأولوية 0": "Priority 0",
-"موجود في فاتورة مفتوحة تانية: الكمية 0": "Also in another open invoice: qty 0",
+"موجود في فاتورة مفتوحة تانية": "Also in another open invoice",
 "السماح برد تحويل المحفظة قبل مراجعته": "Allow wallet refunds before transfer review",
 "حدّ الرد على حساب العميل في الدفع المختلط هو الجزء الآجل": "Cap mixed-payment store credit at the original credit amount",
 "إعدادات رد المدفوعات للمالك فقط": "Only the owner can change refund rules",

@@ -28,4 +28,4 @@ class TestOpenInvoiceNote(SalesCase):
 
     def test_screen_shows_the_note_text(self):
         js = (Path(__file__).parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("موجود في فاتورة مفتوحة تانية: الكمية", js)
+        self.assertIn("موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty", js)

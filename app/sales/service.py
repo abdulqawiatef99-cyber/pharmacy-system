@@ -809,9 +809,10 @@ class Sales:
         used: dict = {}
         elsewhere: dict = {}     # note only: units of each item held in the branch's OTHER open invoices; no reservation
         if s["status"] == "draft":      # per item of THIS invoice, through the item index (no scan of the branch's sales)
-            for (iid,) in self.db.all("SELECT DISTINCT item_id FROM sale_lines WHERE sale_id=?", (sid,)):
+            for (iid,) in self.db.all("SELECT DISTINCT item_id FROM sale_lines WHERE sale_id=? AND org_id=?",
+                                       (sid, ctx.org_id)):
                 q = self.db.one("SELECT coalesce(sum(l.qty_base),0) q FROM sale_lines l JOIN sales o ON o.id=l.sale_id"
-                                " WHERE l.item_id=? AND l.sale_id<>? AND o.org_id=? AND o.branch_id=?"
+                                " WHERE l.item_id=? AND l.sale_id<>? AND l.org_id=o.org_id AND o.org_id=? AND o.branch_id=?"
                                 " AND o.status='draft'", (iid, sid, ctx.org_id, s["branch_id"]))["q"]
                 if q:
                     elsewhere[iid] = q
