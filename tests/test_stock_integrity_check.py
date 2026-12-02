@@ -257,14 +257,14 @@ class TestScale(Base):
 
 
 class TestWhenItRuns(Base):
-    def test_after_every_backup_run_even_a_refused_one(self):
+    def test_after_every_backup_run_also_one_with_a_difference(self):
         ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
         st = ab.run()
         self.assertTrue(st["last_ok"])
         self.assertEqual(self.audits(integrity.MISMATCH), [])
         self.raw("UPDATE stock_balances SET qty = qty + 2 WHERE item_id=?", (self.pan,))
         st = ab.run(force=True)
-        self.assertFalse(st["last_ok"])                                  # backup.create refuses a mismatched db
+        self.assertTrue(st["last_ok"])          # written with a warning (review e-backup 1); the check still alerts
         self.assertEqual(len(self.audits(integrity.MISMATCH)), 1)
         self.assertEqual(len(self.alerts()), 1)
         self.assertIn("backup", self.audits(integrity.MISMATCH)[0]["after_json"])
