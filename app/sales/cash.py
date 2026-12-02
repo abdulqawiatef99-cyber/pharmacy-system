@@ -217,19 +217,35 @@ class CashDrawer:
     def __init__(self, db: Database):
         self.db = db
 
-    def open(self, ctx: Context, opening_cash: int) -> str:
+    def open(self, ctx: Context, opening_cash: int, reason: str | None = None) -> str:
         ctx.require("sales.create")
-        if not isinstance(opening_cash, int) or opening_cash < 0:
+        if not isinstance(opening_cash, int) or isinstance(opening_cash, bool) or opening_cash < 0:
             raise ValidationFailed("رصيد بداية الشيفت غير صحيح")
+        reason = (reason or "").strip()[:200] or None
         with self.db.transaction():
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
                 raise Conflict("يوجد شيفت مفتوح بالفعل", code="shift_already_open")
+            # review a-money 1: the opening balance is the float the last shift of this drawer left. Another figure
+            # used to open silently, and the shortage or surplus vanished into the new "expected"; now it needs a
+            # written reason and the owner or a manager (or his PIN on this screen)
+            last = self.db.one("SELECT float_left, counted_cash FROM cash_shifts WHERE org_id=? AND branch_id=?"
+                               " AND register_id=? AND status='closed' ORDER BY closed_at DESC LIMIT 1",
+                               (ctx.org_id, ctx.branch_id, register["id"]))
+            left = None if last is None else (last["float_left"] if last["float_left"] is not None
+                                              else (last["counted_cash"] or 0))
+            if left is not None and opening_cash != left:
+                if not reason or len(reason) < 3:
+                    raise ValidationFailed(f"الفكة اللي فضلت في الدرج {left / 100:,.2f} ج؛ لو المبلغ غيرها اكتب السبب",
+                                           code="opening_reason_required", details={"float_left": left})
+                ctx.require("cash.manage")
             sid = new_id()
             self.db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, register_id, opening_cash, opened_by, opened_at)"
                             " VALUES (?,?,?,?,?,?,?)", (sid, ctx.org_id, ctx.branch_id, register["id"], opening_cash,
                                                         ctx.user_id, _now()))
-            audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after={"opening_cash": opening_cash})
+            audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid,
+                         after={"opening_cash": opening_cash, "float_left": left, "reason": reason,
+                                "approved_by": ctx.approver_id})
         return sid
 
     def summary(self, ctx: Context, shift_id: str | None = None) -> dict:
