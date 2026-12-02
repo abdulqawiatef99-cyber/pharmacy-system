@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import hashlib
+import errno
 import json
+import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
@@ -23,6 +27,10 @@ from . import estock_archive, estock_db
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "estock-db-read.ps1"
 WORKING = {"finding", "reading", "rehearsing"}
+log = logging.getLogger("pharm.estock_move")
+# Free space the rehearsal needs beyond two copies of the program database (export + archive + reports).
+SPACE_MARGIN = 1024 ** 3
+
 ERRORS = {
     "ESTOCK: AMBIGUOUS": "اتلاقى أكتر من قاعدة بيانات ممكن تكون إي ستوك. حدّد مع الدعم أنهي قاعدة هي الشغالة.",
     "ESTOCK: NOT FOUND": "مقدرناش نلاقي قاعدة إي ستوك على الجهاز. اتأكد إن خدمة قاعدة البيانات شغالة وإن إي ستوك بيفتح.",
@@ -55,9 +63,13 @@ def read_export(folder: Path, progress) -> None:
         code = process.wait()
     # A partial read can still produce the owner's report of missing tables.
     expected = {0: "PASS", 4: "PARTIAL"}.get(code)
-    if (not expected or estock_db.read_summary(folder)["result"] != expected
-            or not (folder / "tables" / "manifest.csv").is_file()):
-        raise ValidationFailed(error or "قراية إي ستوك ما كملتش. جرّب تاني بعد ما تتأكد إن إي ستوك شغال.")
+    result = estock_db.read_summary(folder)["result"]
+    if not expected or result != expected or not (folder / "tables" / "manifest.csv").is_file():
+        # The reader's own reason stays in its summary.txt on this PC; the log names where to look.
+        log.warning("E-Stock reader failed: exit code %s, summary result %s, summary file %s",
+                    code, result, folder / "summary.txt")
+        raise ValidationFailed(error or "قراية إي ستوك ما كملتش (كود القارئ %s). جرّب تاني بعد ما تتأكد إن "
+                               "إي ستوك شغال، ولو اتكرر ابعت للدعم الكود ده." % code)
 
 
 def export_fingerprint(folder: Path) -> str:
@@ -70,6 +82,36 @@ def export_fingerprint(folder: Path) -> str:
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     digest.update(estock_db.Export(folder).source_sha().encode("ascii"))
     return digest.hexdigest()
+
+
+def need_free_space(home: Path, db_path: Path) -> None:
+    """Refuse before reading when the disk cannot hold the rehearsal copy and the export."""
+    home.mkdir(parents=True, exist_ok=True)
+    size = db_path.stat().st_size if db_path.is_file() else 0
+    need = 2 * size + SPACE_MARGIN
+    free = shutil.disk_usage(home).free
+    if free < need:
+        raise ValidationFailed("المساحة الفاضية على القرص اللي عليه البرنامج %.1f جيجا، والتجربة محتاجة %.1f جيجا "
+                               "على الأقل. فضّي مساحة وجرّب تاني." % (free / 1024 ** 3, need / 1024 ** 3))
+
+
+PHASES = {"finding": "البحث عن إي ستوك", "reading": "قراية إي ستوك", "rehearsing": "تجربة النقل"}
+
+
+def failure_message(exc: BaseException, phase: str) -> str:
+    """The real reason in plain words, with the error type so support can tell the cases apart."""
+    full = isinstance(exc, OSError) and exc.errno == errno.ENOSPC or (
+        isinstance(exc, sqlite3.OperationalError) and "full" in str(exc).lower())
+    if full:
+        why = "المساحة الفاضية على القرص خلصت"
+    elif isinstance(exc, MemoryError):
+        why = "ذاكرة الجهاز (الرام) ما كفتش لبيانات إي ستوك. اقفل البرامج التانية وجرّب تاني"
+    elif isinstance(exc, PermissionError):
+        why = "البرنامج ممنوع يكتب في فولدر البيانات (صلاحيات ويندوز أو برنامج حماية)"
+    else:
+        why = "حصل خطأ مش متوقع"
+    return "التجربة وقفت أثناء %s: %s. كود الخطأ: %s. جرّب تاني، ولو اتكرر ابعت للدعم الكود ده." % (
+        PHASES.get(phase, phase), why, type(exc).__name__)
 
 
 class EstockMove:
@@ -199,6 +241,7 @@ class EstockMove:
             for old in home.iterdir():
                 if old != work and re.fullmatch(r"[0-9a-f]{32}", old.name):
                     shutil.rmtree(old, ignore_errors=True)
+            need_free_space(home, Path(self.db.path))
             if not fingerprint:
                 # Each attempt has its own export directory. A leftover reader after a server restart
                 # cannot overwrite the new read or make an interrupted export look complete.
@@ -231,9 +274,14 @@ class EstockMove:
             checkpoint("failed", message="قراية الجداول المطلوبة ما كملتش. اتأكد إن إي ستوك شغال واضغط «جرّب تاني».")
         except DomainError as exc:
             checkpoint("failed", message=exc.message)
-        except Exception:
-            # Exceptions from SQL, disk or the importer can include source data and paths.
-            checkpoint("failed", message="التجربة ما كملتش. اتأكد إن فيه مساحة فاضية على الجهاز وجرّب تاني.")
+        except Exception as exc:
+            # Exceptions from SQL, disk or the importer can include source data and paths: the screen and
+            # the log get the error type, the phase and the code lines only, never the exception text.
+            phase = self._progress[0]
+            where = " <- ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}"
+                                for f in reversed(traceback.extract_tb(exc.__traceback__)[-6:]))
+            log.error("E-Stock rehearsal failed in phase %s: %s at %s", phase, type(exc).__name__, where)
+            checkpoint("failed", message=failure_message(exc, phase))
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
             with self._guard:
