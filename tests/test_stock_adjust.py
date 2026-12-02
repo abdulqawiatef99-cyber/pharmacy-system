@@ -35,13 +35,32 @@ class TestAdjust(Base):
         self.assertEqual((m["movement_type"], m["reason"]), ("damage", "damaged"))
         adjust.adjust(self.db, self.ctx, self.pan, qty_delta=-3, reason="lost")                 # FEFO: the nearer batch first
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, self.b2), 1)
-        adjust.adjust(self.db, self.ctx, self.pan, set_to=0, reason="expired")                  # zero the item
+        with self.assertRaises(Conflict):                                                       # nothing here is expired
+            adjust.adjust(self.db, self.ctx, self.pan, set_to=0, reason="expired")
+        adjust.adjust(self.db, self.ctx, self.pan, set_to=0, reason="damaged")                  # zero the item
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"], 0)
         rep = adjust.loss_report(self.db, self.ctx, self.today, self.today)
         g = {x["reason"]: x for x in rep["groups"]}
-        self.assertEqual((g["damaged"]["qty_out"], g["lost"]["qty_out"], g["expired"]["qty_out"]), (2, 3, 21))
+        self.assertEqual((g["damaged"]["qty_out"], g["lost"]["qty_out"]), (23, 3))
+        self.assertNotIn("expired", g)
         self.assertEqual(rep["total"], -(26 * 1500))
         self.assertIn("stock_loss", [n["kind"] for n in notify.listing(self.db, self.ctx)["items"]])
+
+    def test_expired_without_lot_takes_only_expired_lots(self):
+        # review b-stock 2: OLD expired (2) + NEW healthy; "expired" -5 with no lot wrote 3 healthy units off
+        with self.db.transaction():
+            old = inv.get_or_create_batch(self.db, self.ctx, self.pan, "OLD", (T - timedelta(days=10)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=2, batch_id=old, movement_type="purchase",
+                              unit_cost=Decimal("15"))
+        before = inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"]
+        with self.assertRaises(Conflict) as refused:
+            adjust.adjust(self.db, self.ctx, self.pan, qty_delta=-5, reason="expired")
+        self.assertEqual(refused.exception.code, "expired_exceeds_expired_stock")
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"], before)
+        adjust.adjust(self.db, self.ctx, self.pan, qty_delta=-2, reason="expired")
+        self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, old), 0)
+        self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, self.b2), 6)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"], before - 2)
 
     def test_permission_and_too_much(self):
         people.add_user(self.db, self.ctx, username="asst", full_name="A", password=PW, role_code="assistant")
