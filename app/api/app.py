@@ -576,7 +576,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def setup_status(req):
-        return J({"needed": _setup_needed()})
+        needed = _setup_needed()
+        out = {"needed": needed}
+        failed = s.data_dir / "restore_failed.json"       # written by the launcher (review e-backup 2)
+        if needed and failed.exists():
+            try:
+                out["restore_failed"] = json.loads(failed.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                out["restore_failed"] = {"reason": ""}
+        return J(out)
 
     @handler
     async def setup_create(req):

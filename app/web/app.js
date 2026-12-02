@@ -1154,7 +1154,9 @@ function viewSetup() {
     try {
       await api("/api/setup/restore", { method: "POST", form: new FormData(e.target) });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
-      const wait = async () => { try { const r = await fetch("/api/setup"); if (r.ok && !(await r.json()).needed) { location.hash = "#/login"; location.reload(); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
+      let was; try { was = (await api("/api/setup")).restore_failed?.at; } catch { /* restarting */ }
+      const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
+        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش حاجة اتغيرت: " + (j.restore_failed.reason || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
     } catch (err) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast(err.message, true); }
   });
