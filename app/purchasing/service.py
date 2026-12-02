@@ -1061,7 +1061,9 @@ class Purchasing:
     def approve(self, ctx: Context, inv_id: str, version: int | None, *, price_decisions: dict | None = None,
                 price_token: str | None = None, require_price_review: bool = False) -> dict:
         ctx.require("purchases.approve")
+        outer = self.db.conn.in_transaction
         with self.db.transaction():
+            names_before = matching.before_change(self.db, ctx.org_id, outer)
             inv = self._draft_for_update(ctx, inv_id, version)
             if inv["supplier_id"]:      # second line of defence: the liability never goes to another pharmacy's supplier
                 self._own_supplier(ctx, inv["supplier_id"])
@@ -1230,7 +1232,9 @@ class Purchasing:
                             f"تغيّر سعر الجمهور من فاتورة شراء ({len(price_changes)} صنف)",
                             "، ".join(price_changes[:4]) + (" …" if len(price_changes) > 4 else ""),
                             "purchase_invoice", inv_id)
-        matching.invalidate(ctx.org_id)
+            # approval writes prices, never names: the search index stays (review g-speed 1)
+            names_after = None if outer else matching._version(self.db, ctx.org_id)
+        matching.names_kept(ctx.org_id, names_before, names_after)
         # a recalled batch may arrive after the circular was registered
         try:
             from ..recalls.service import Recalls
