@@ -112,6 +112,23 @@ class TestBackupRestore(DBTestCase):
         out = su.candidate_check(settings, lambda s: Database(s.db_path))
         self.assertFalse([p for p in out["problems"] if "stock" in p], out)
 
+    def test_candidate_check_fails_when_an_old_difference_changes(self):
+        # Codex P1 on #522: the old difference is allowed only as it was, row and figures
+        from app.core import smart_update as su
+        c = sqlite3.connect(self.db.path)
+        c.execute("UPDATE stock_balances SET qty = qty + 1")
+        c.commit()
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+
+        def worse(s):
+            db = Database(s.db_path)
+            with db.transaction():
+                db.execute("UPDATE stock_balances SET qty = qty + 1000")      # what a broken update could do
+            return db
+        out = su.candidate_check(settings, worse)
+        self.assertTrue([p for p in out["problems"] if "stock" in p], out)
+
     def test_backup_refused_when_live_db_file_is_damaged(self):
         c = sqlite3.connect(self.db.path)
         c.execute("PRAGMA foreign_keys=OFF")

@@ -987,16 +987,18 @@ def candidate_check(settings, open_db) -> dict:
         pending = raw.pending_migrations()
         before = counts(raw)
         try:            # differences already there before the update are not the update's (review e-backup 1)
-            known = set(backup.logical_problems(raw))
+            known = backup.logical_details(raw)
         except Exception:
-            known = set()
+            known = None
     finally:
         raw.close()
     db = open_db(settings)
     problems = []
     try:
         problems += backup.file_problems(db)
-        problems += [p for p in backup.logical_problems(db) if p not in known]
+        logical = backup.logical_problems(db)
+        if logical and backup.logical_details(db) != known:     # the same rows, the same figures, or it fails
+            problems += logical
         after = counts(db)
         problems += [f"{t}: {before[t]} -> {after.get(t)} rows" for t in before if after.get(t, -1) < before[t]]
         from starlette.testclient import TestClient

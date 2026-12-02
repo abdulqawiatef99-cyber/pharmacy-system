@@ -53,6 +53,16 @@ def file_problems(db: Database) -> list[str]:
     return problems
 
 
+def logical_details(db: Database) -> dict:
+    """Every differing stock row (pharmacy, branch, item, lot, ledger, balance) and every audit chain problem:
+    what an update must leave exactly as it found it (Codex P1 on #522: the count alone hid a changed figure)."""
+    from ..inventory import service as inventory
+    from . import audit
+    stock = sorted((org["id"], d["branch_id"], d["item_id"], d["batch_key"], d["ledger_qty"], d["balance_qty"])
+                   for org in db.all("SELECT id FROM organizations") for d in inventory.verify_balances(db, org["id"]))
+    return {"stock": stock, "audit": [dict(p) for p in audit.verify_chain(db)]}
+
+
 def logical_problems(db: Database) -> list[str]:
     """Stock balances that differ from the ledger, a broken audit chain. They are reported (the stock check
     after every backup run alerts the owner), never a reason to stop backing up or updating: one difference
