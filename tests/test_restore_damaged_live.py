@@ -39,7 +39,8 @@ class TestRestoreOverDamagedLiveDatabase(DBTestCase):
 
     def test_live_database_that_fails_verification_is_kept_raw_and_restore_goes_on(self):
         c = sqlite3.connect(self.db_path)
-        c.execute("UPDATE stock_balances SET qty = qty + 5")           # bypass the app: balances != ledger
+        c.execute("PRAGMA foreign_keys=OFF")
+        c.execute("UPDATE items SET org_id = 'no-such-pharmacy'")      # bypass the app: a broken reference
         c.commit()
         c.close()
         r = backup.restore(self.good, self.db_path, self.up, self.tmp / "pre")
@@ -49,7 +50,7 @@ class TestRestoreOverDamagedLiveDatabase(DBTestCase):
         self.assertTrue(kept.is_dir())
         self.assertIn("RAW", kept.name)
         c = sqlite3.connect(kept / self.db_path.name)                  # the damaged data, as it was
-        self.assertEqual(c.execute("SELECT qty FROM stock_balances").fetchone()[0], 25)
+        self.assertEqual(c.execute("SELECT org_id FROM items").fetchone()[0], "no-such-pharmacy")
         c.close()
         self.restored_ok()
         self.assertEqual(self.db.one("SELECT qty FROM stock_balances")["qty"], 20)

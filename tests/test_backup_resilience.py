@@ -86,9 +86,36 @@ class TestBackupRestore(DBTestCase):
             backup.restore(other, Path(self.db.path), self.up, self.tmp / "pre")
         self.assertEqual(Path(self.db.path).read_bytes(), live_before)   # live data untouched
 
-    def test_backup_refused_when_live_db_is_inconsistent(self):
+    def test_stock_difference_is_backed_up_with_a_warning(self):
+        # review e-backup 1: one stock difference used to stop every backup and with it every update
         c = sqlite3.connect(self.db.path)
         c.execute("UPDATE stock_balances SET qty = qty + 1")             # bypass the app
+        c.commit()
+        c.close()
+        out = backup.create(self.db, self.up, self.tmp / "bk")
+        info = backup.verify_archive(out)
+        self.assertTrue(any("stock balance differences" in w for w in info["warnings"]), info)
+        self.assertEqual(backup.blocking(info), [])
+        with self.assertRaises(RuntimeError):                            # restored only when accepted
+            backup.restore(out, self.tmp / "other.db", self.up, self.tmp / "pre")
+        r = backup.restore(out, self.tmp / "other.db", self.up, self.tmp / "pre", accept_warnings=True)
+        self.assertTrue(r["manifest"]["warnings"])
+
+    def test_update_backup_and_candidate_check_pass_a_difference_that_was_already_there(self):
+        from app.core import smart_update as su
+        c = sqlite3.connect(self.db.path)
+        c.execute("UPDATE stock_balances SET qty = qty + 1")
+        c.commit()
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+        self.assertTrue(su._verified_backup(self.db, settings, self.tmp / "bk").exists())
+        out = su.candidate_check(settings, lambda s: Database(s.db_path))
+        self.assertFalse([p for p in out["problems"] if "stock" in p], out)
+
+    def test_backup_refused_when_live_db_file_is_damaged(self):
+        c = sqlite3.connect(self.db.path)
+        c.execute("PRAGMA foreign_keys=OFF")
+        c.execute("UPDATE items SET org_id = 'no-such-pharmacy'")      # bypass the app: a broken reference
         c.commit()
         c.close()
         with self.assertRaises(RuntimeError):

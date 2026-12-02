@@ -744,7 +744,7 @@ def trigger(settings, db, in_flight=lambda: InFlight.count, exit=os._exit) -> bo
 def _verified_backup(db, settings, backup_dir: Path) -> Path:
     from . import backup
     out = backup.create(db, settings.upload_dir, backup_dir, tag="pre-update")
-    if backup.verify_archive(out)["problems"]:
+    if backup.blocking(backup.verify_archive(out)):
         raise UpdateError("النسخة الاحتياطية قبل التحديث فشلت في التحقق؛ لم يتغير شيء")
     return out
 
@@ -986,12 +986,17 @@ def candidate_check(settings, open_db) -> dict:
     try:
         pending = raw.pending_migrations()
         before = counts(raw)
+        try:            # differences already there before the update are not the update's (review e-backup 1)
+            known = set(backup.logical_problems(raw))
+        except Exception:
+            known = set()
     finally:
         raw.close()
     db = open_db(settings)
     problems = []
     try:
-        problems += backup.integrity_problems(db)
+        problems += backup.file_problems(db)
+        problems += [p for p in backup.logical_problems(db) if p not in known]
         after = counts(db)
         problems += [f"{t}: {before[t]} -> {after.get(t)} rows" for t in before if after.get(t, -1) < before[t]]
         from starlette.testclient import TestClient
