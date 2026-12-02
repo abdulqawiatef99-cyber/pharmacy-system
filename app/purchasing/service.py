@@ -928,6 +928,8 @@ class Purchasing:
         ctx.require("purchases.approve")
         if code not in validation.ACKNOWLEDGEABLE:
             raise ValidationFailed("هذا التنبيه لا يمكن تجاوزه")
+        if code == "very_short_expiry":
+            ctx.require("purchases.short_expiry")      # the owner or a manager, or his PIN on this screen
         if len((reason or "").strip()) < 5:
             raise ValidationFailed("اكتب سبب واضح لقبول الفرق")
         with self.db.transaction():
