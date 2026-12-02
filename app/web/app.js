@@ -3939,7 +3939,7 @@ function smartLastHtml(u) {
 function smartUpdateHtml(u) {
   const last = "";
   if (u.request) {
-    return `${last}<p class="badge b-ok">✓ التحديث جاهز ومستني <b>${u.request.when === "after_close" ? "قفل الوردية" : "أول دقيقة هادية"}</b></p>
+    return `${last}<p class="badge b-ok">✓ التحديث جاهز ومستني <b>${u.request.when === "after_close" ? "قفل الشيفت" : "أول دقيقة هادية"}</b></p>
       ${u.waiting ? `<p class="muted">مستني: ${esc(u.waiting)}</p>` : ""}
       <p class="muted">البرنامج هيقفل ويفتح لوحده (دقيقة تقريبًا)، ومش هيحصل وانت بتبيع.</p>
       <button class="btn secondary" id="updCancel">إلغاء الميعاد</button>`;
@@ -3951,7 +3951,7 @@ function smartUpdateHtml(u) {
     ${u.database ? `<p class="muted">فيه تعديل على قاعدة البيانات: هيتجرّب الأول على نسخة منها، وبياناتك الأصلية مش بتتلمس إلا لو كل الفحوص نجحت.</p>` : ""}
     <p class="muted">بياخد نسخة احتياطية الأول. لو أي حاجة فشلت، البرنامج بيرجع لوحده للنسخة القديمة.</p>
     <div class="row"><button class="btn" id="updNow">حدّث دلوقتي</button>
-      <button class="btn secondary" id="updClose">حدّث بعد قفل الوردية</button></div>`;
+      <button class="btn secondary" id="updClose">حدّث بعد قفل الشيفت</button></div>`;
 }
 function bindSmartUpdate() {
   const schedule = async (when, b) => {
