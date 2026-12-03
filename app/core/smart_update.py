@@ -997,8 +997,15 @@ def candidate_check(settings, open_db) -> dict:
     try:
         problems += backup.file_problems(db)
         logical = backup.logical_problems(db)
-        if logical and backup.logical_details(db) != known:     # the same rows, the same figures, or it fails
-            problems += logical
+        if logical:
+            # every remaining difference must be one that was there, with the same figures; one that was fixed
+            # may disappear (Codex P2 on #522), a new or changed one fails the candidate
+            now = backup.logical_details(db)
+            old_stock = set(known["stock"]) if known else set()
+            old_audit = [repr(sorted(p.items())) for p in known["audit"]] if known else []
+            if not set(now["stock"]) <= old_stock or \
+                    not {repr(sorted(p.items())) for p in now["audit"]} <= set(old_audit):
+                problems += logical
         after = counts(db)
         problems += [f"{t}: {before[t]} -> {after.get(t)} rows" for t in before if after.get(t, -1) < before[t]]
         from starlette.testclient import TestClient

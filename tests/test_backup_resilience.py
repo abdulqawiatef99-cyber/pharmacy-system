@@ -129,6 +129,26 @@ class TestBackupRestore(DBTestCase):
         out = su.candidate_check(settings, worse)
         self.assertTrue([p for p in out["problems"] if "stock" in p], out)
 
+    def test_candidate_check_lets_an_update_fix_one_of_two_old_differences(self):
+        from app.core import smart_update as su
+        second = cat.create_item(self.db, self.ctx, {"name_en": "Second Synthetic 10mg 20 tab", "pack_size": 1})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=second, qty_delta=5, movement_type="opening",
+                              unit_cost=Decimal("1"))
+        c = sqlite3.connect(self.db.path)
+        c.execute("UPDATE stock_balances SET qty = qty + 1")                 # two old differences
+        c.commit()
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+
+        def fixes_one(s):
+            db = Database(s.db_path)
+            with db.transaction():
+                db.execute("UPDATE stock_balances SET qty = qty - 1 WHERE item_id=?", (second,))
+            return db
+        out = su.candidate_check(settings, fixes_one)
+        self.assertFalse([p for p in out["problems"] if "stock" in p], out)
+
     def test_backup_refused_when_live_db_file_is_damaged(self):
         c = sqlite3.connect(self.db.path)
         c.execute("PRAGMA foreign_keys=OFF")
