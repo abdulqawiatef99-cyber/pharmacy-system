@@ -134,6 +134,7 @@ ACTION_LABELS = {
     "therapeutic_group.create": "مجموعة بدائل جديدة", "therapeutic_group.update": "تعديل مجموعة بدائل",
     "therapeutic_group.delete": "حذف مجموعة بدائل",
     "supplier.create": "مورد جديد", "supplier.return": "مرتجع للمورد", "stock.adjust": "تسوية رصيد", "supplier.payment": "دفعة لمورد", "supplier.update": "تعديل مورد", "system.network": "الهاتف على الشبكة",
+    "system.migrate_without_backup": "تحديث قاعدة البيانات من غير نسخة احتياطية",
     "system.update": "تحديث البرنامج", "user.active": "إيقاف/تشغيل مستخدم", "user.create": "مستخدم جديد",
     "user.discount_limit": "حد خصم شخص", "user.password_change": "تغيير كلمة المرور", "user.password_reset": "إعادة تعيين كلمة المرور",
     "user.permission": "صلاحية شخص", "user.pin_set": "رقم سري", "user.reset_permissions": "رجوع الصلاحيات للافتراضي", "user.role": "تغيير النوع",

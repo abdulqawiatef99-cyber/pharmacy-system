@@ -93,8 +93,7 @@ def _db(s: config.Settings, create: bool = False) -> Database:
     db = Database(s.db_path)
     from app.db import MigrationError
     try:
-        if existed:
-            _backup_before_migration(db, s)
+        skipped = _backup_before_migration(db, s) if existed else None
         applied = db.migrate()
     except MigrationError as e:
         db.close()
@@ -103,6 +102,8 @@ def _db(s: config.Settings, create: bool = False) -> Database:
                  + f"البيانات كما هي لم تتغير. أرسل هذه الرسالة للمطوّر.\n({e})")
     if applied:
         print("migrations applied:", ", ".join(applied))
+    if skipped:
+        _record_migration_without_backup(db, skipped, applied)
     accounts.sync_system_roles(db)
     from app.catalog.search import backfill_search_keys
     backfill_search_keys(db)
@@ -115,10 +116,23 @@ def _db(s: config.Settings, create: bool = False) -> Database:
     return db
 
 
-def _backup_before_migration(db: Database, s: config.Settings) -> None:
+def _record_migration_without_backup(db: Database, pending: list[str], applied: list[str]) -> None:
+    """PHARM_MIGRATE_WITHOUT_BACKUP=1 skipped the backup before a database update: a printed warning is lost
+    with the window, so the skip stays in the audit log of every pharmacy (review e-backup 10). Written after
+    the migrations, so the row goes into the audit log of the new version."""
+    from app.core import audit
+    with db.transaction():
+        for o in db.all("SELECT id FROM organizations"):
+            audit.record(db, None, "system.migrate_without_backup", "system", None,
+                         after={"env": "PHARM_MIGRATE_WITHOUT_BACKUP=1", "pending": pending, "applied": applied,
+                                "note": "تحديث قاعدة البيانات اتعمل من غير نسخة احتياطية قبله"}, org_id=o["id"])
+
+
+def _backup_before_migration(db: Database, s: config.Settings) -> list[str] | None:
     """A new installer brings new migrations and the first start applies them to the live data: take a
     verified backup first, and stop without migrating when it cannot be made. Only when the database
-    holds a pharmacy and something is pending, so new, empty and up-to-date databases start as fast as before."""
+    holds a pharmacy and something is pending, so new, empty and up-to-date databases start as fast as before.
+    Returns the pending migrations when PHARM_MIGRATE_WITHOUT_BACKUP=1 skipped the backup, else None."""
     pending = db.pending_migrations()
     if not pending or db.unknown_migrations():      # data from a newer program: migrate() refuses it unchanged
         return
@@ -126,8 +140,9 @@ def _backup_before_migration(db: Database, s: config.Settings) -> None:
             not db.one("SELECT count(*) n FROM organizations")["n"]:
         return
     if os.environ.get("PHARM_MIGRATE_WITHOUT_BACKUP") == "1":      # developer's decision, after a copy by hand
-        print("WARNING: migrating WITHOUT a backup (PHARM_MIGRATE_WITHOUT_BACKUP=1)", file=sys.stderr)
-        return
+        print("WARNING: migrating WITHOUT a backup (PHARM_MIGRATE_WITHOUT_BACKUP=1); written in the audit log",
+              file=sys.stderr)
+        return list(pending)            # recorded in the audit log once the migrations ran (_db)
     from app.core import backup
     try:
         out = backup.create(db, s.upload_dir, s.backup_path, tag="pre-migrate")
