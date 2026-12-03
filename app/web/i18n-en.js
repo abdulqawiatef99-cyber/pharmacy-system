@@ -467,6 +467,7 @@ window.I18N_EN = {
 "\\n\\nمتأكد إنك عايز تكمل؟": "\\n\\nAre you sure you want to continue?",
 "\\nهل أنت متأكد أنه صنف مختلف؟": "\\nAre you sure it is a different item?",
 "\\nمتأكد إنه صنف مختلف؟": "\\nAre you sure it is a different item?",
+"\\nإضافته تاني محتاجة موافقة المالك أو المدير. تكمل؟": "\\nAdding it again needs the owner's or a manager's approval. Continue?",
 "\\nهل أنت متأكد إنه صنف مختلف؟": "\\nAre you sure it is a different item?",
 "· أعمدة تم تجاهلها:": "· Ignored columns:",
 "· الرصيد الحالي": "· Current balance",

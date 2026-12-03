@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 KNOWN = {
     "nnاكتب رقم الصنف:",                                      # prompt()
     "يوجد صنف مشابه: 0nهل أنت متأكد أنه صنف مختلف؟",            # confirm()
+    "يوجد صنف مشابه: 0nإضافته تاني محتاجة موافقة المالك أو المدير. تكمل؟",   # confirm()
     "⛔ هذا البيع أقل من التكلفة (بخسارة):n0nnهل أنت متأكد أنك تريد المتابعة؟",   # confirm()
     "مثال: panadol أو بنادول أو asp%cid أو 622...",              # the example is an Arabic item name
     "ملاحظات-البرنامج-0.json",                                  # a download file name
