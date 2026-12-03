@@ -2379,6 +2379,7 @@ window.I18N_EN = {
 "انتظر حتى يكتمل تحميل التقرير": "Wait for the report to finish loading",
 "استنى التقرير يخلص تحميل": "Wait for the report to finish loading",
 "اسم المندوب مثلًا": "e.g. the representative's name",
+"ملاحظة (اسم المندوب، أو سبب قيمة أعلى من التكلفة)": "Note (the representative's name, or why the value is above cost)",
 "اقتراح": "Suggest",
 "اقترح": "Suggest",
 "الأصناف التي لم تُجرد": "Items not counted",
