@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -298,6 +299,29 @@ def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: di
                (r["match_method"] == "fuzzy" and r["match_status"] != "confirmed")}
 
 
+# The archive's purchase lines read for one plan, per archive file state (review c-purchasing 3): the query walks
+# every purchase line of the archive (about half a million at a real pharmacy, no usable index), and every open of
+# the plan screen asked it again. The archive only changes by a new import (a new file time or size).
+_ARCH_ROWS: dict = {}
+_ARCH_ROWS_MAX = 4
+_arch_lock = threading.Lock()
+
+
+def _archive_rows(path, con, org_id: str, sql: str, params: tuple) -> list[dict]:
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size, org_id, sql, params)
+    with _arch_lock:
+        hit = _ARCH_ROWS.get(key)
+    if hit is not None:
+        return hit
+    rows = [dict(r) for r in con.execute(sql, params)]
+    with _arch_lock:
+        if len(_ARCH_ROWS) >= _ARCH_ROWS_MAX:
+            _ARCH_ROWS.clear()
+        _ARCH_ROWS[key] = rows
+    return rows
+
+
 def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups: dict, item_ids):
     from ..dataimport import estock_history as eh
     from ..dataimport.estock_db import piasters
@@ -343,7 +367,7 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
                   WHERE trim({pid}) IN (SELECT value FROM json_each(?)) AND substr({at},1,10) BETWEEN ? AND ?
                   ORDER BY day DESC, replace({at}, ' ', 'T') DESC, {entered} DESC, {inv} DESC, l.rowid"""
         product_prices = None
-        for r in con.execute(sql, (product_ids, since, until)):
+        for r in _archive_rows(eh.archive_path(db), con, ctx.org_id, sql, (product_ids, since, until)):
             qty, bonus = eh._dec(r["qty"]), eh._dec(r["bonus"]) or 0
             if qty is None or qty <= 0 or bonus < 0:
                 continue
