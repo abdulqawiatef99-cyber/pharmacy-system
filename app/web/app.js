@@ -7829,13 +7829,46 @@ async function viewSupplierReturnInvoice() {
   const money_ = ME.permissions.includes("suppliers.pay") || ME.permissions.includes("costs.read");
   app.innerHTML = `<section class="panel"><a href="#/supplier-returns">← المرتجعات</a><h1>مرتجع من فاتورة شراء</h1>
     <form class="row" id="siF"><label class="f">المورد <select name="sup" required><option value="">— اختر —</option>${sups.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
-      <label class="f">رقم الفاتورة <input name="no" required></label><button class="btn small">هات الفاتورة</button></form><div id="siBox" class="mt"></div></section>`;
+      <label class="f">رقم الفاتورة <input name="no" required></label><button class="btn small">هات الفاتورة</button></form>
+    <div class="row mt"><label class="f grow">مش فاكر الرقم؟ ابحث بالصنف (اختياري) <input id="siQ" placeholder="اسم أو باركود" autocomplete="off"></label><span id="siItem"></span></div>
+    <div id="siRes" class="cands"></div><div id="siList"></div><div id="siBox" class="mt"></div></section>`;
   supMetaSet(sups); supPicker($("#siF [name=sup]"));
-  $("#siF").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const sup = e.target.sup.value;
+  // review h7: the person has the item but not the invoice number: the supplier's approved invoices, newest
+  // first, with whether the item is on each; a click loads that invoice by its id.
+  let pickItem = null, listGen = 0;
+  const listInvoices = async () => {
+    const sup = $("#siF [name=sup]").value, gen = ++listGen;
+    if (!sup) { $("#siList").innerHTML = ""; return; }
+    let rows;
+    try { rows = await api(`/api/supplier-returns/invoices?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(pickItem?.id || "")}`); }
+    catch (err) { if (gen === listGen) toast(err.message, true); return; }
+    if (gen !== listGen) return;
+    $("#siList").innerHTML = rows.length ? `<h2>فواتير المورد</h2><div class="tablewrap"><table><thead><tr><th>رقم الفاتورة</th><th>التاريخ</th>${money_ ? "<th>الإجمالي</th>" : ""}${pickItem ? "<th>الصنف عليها؟</th>" : ""}<th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.invoice_no || r.serial_no || "")}</td><td>${esc(r.invoice_date || (r.approved_at || "").slice(0, 10))}</td>${money_ ? `<td class="num">${money(r.total || 0)}</td>` : ""}${pickItem ? `<td>${r.has_item ? `<span class="chip">عليها</span>` : "—"}</td>` : ""}
+        <td><button type="button" class="btn small secondary" data-si-pick="${esc(r.id)}">افتحها</button></td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="muted">مفيش فواتير شراء معتمدة للمورد ده</p>`;
+    $("#siList").querySelectorAll("[data-si-pick]").forEach((b) => b.addEventListener("click", () => load(`id=${encodeURIComponent(b.dataset.siPick)}`)));
+  };
+  $("#siF [name=sup]").addEventListener("change", () => { $("#siBox").innerHTML = ""; listInvoices(); });
+  let qt;
+  $("#siQ").addEventListener("input", () => { clearTimeout(qt); qt = setTimeout(async () => {
+    const v = $("#siQ").value.trim(); if (v.length < 2) { $("#siRes").innerHTML = ""; return; }
+    const r = await findItems(v, 8);
+    $("#siRes").innerHTML = r.items.map((it) => `<button type="button" class="btn small secondary" data-si-item="${esc(it.id)}">${itemHtml(it)}</button>`).join("") || `<p class="muted">لا يوجد</p>`;
+    $("#siRes").querySelectorAll("[data-si-item]").forEach((x) => x.addEventListener("click", () => {
+      pickItem = r.items.find((it) => it.id === x.dataset.siItem);
+      $("#siRes").innerHTML = ""; $("#siQ").value = "";
+      $("#siItem").innerHTML = `<span class="chip">${itemHtml(pickItem)}</span> <button type="button" class="btn small secondary" id="siItemX">شيل الصنف</button>`;
+      $("#siItemX").addEventListener("click", () => { pickItem = null; $("#siItem").innerHTML = ""; listInvoices(); });
+      listInvoices();
+    }));
+  }, 250); });
+  $("#siF").addEventListener("submit", (e) => { e.preventDefault(); load(`no=${encodeURIComponent(e.target.no.value.trim())}`); });
+  const load = async (q) => {
+    const sup = $("#siF [name=sup]").value;
+    if (!sup) { toast("اختر المورد", true); return; }
     try {
-      const d = await api(`/api/supplier-returns/invoice?supplier=${encodeURIComponent(sup)}&no=${encodeURIComponent(e.target.no.value.trim())}`);
+      const d = await api(`/api/supplier-returns/invoice?supplier=${encodeURIComponent(sup)}&${q}`);
       $("#siBox").innerHTML = `<p>فاتورة ${esc(d.invoice_no)} — ${esc(d.invoice_date || "")}</p><div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>المدفوع (وحدة)</th><th>البونص (وحدة)</th><th>اترجع قبل كده</th>${money_ ? "<th>صافي العلبة</th><th>الضريبة</th>" : ""}<th>الموجود</th><th>يرجع مدفوع</th><th>يرجع بونص</th><th>السبب</th></tr></thead><tbody>
         ${d.lines.map((l) => `<tr data-pl="${esc(l.id)}"><td>${esc(l.name)}${l.bonus_units ? ` <span class="chip">عليه بونص: بيرجع كله</span>` : ""}</td><td>${esc(l.batch_no || "")}</td><td>${l.paid_units}</td><td>${l.bonus_units}</td><td>${l.paid_returned + l.bonus_returned}</td>
           ${money_ ? `<td class="num">${money(l.unit_net_price || 0)}</td><td class="num">${money(l.tax_amount || 0)}</td>` : ""}<td>${l.on_hand}</td>
@@ -7861,7 +7894,7 @@ async function viewSupplierReturnInvoice() {
         });
       });
     } catch (err) { toast(err.message, true); }
-  });
+  };
 }
 
 async function viewSupplierReturns(arg) {
