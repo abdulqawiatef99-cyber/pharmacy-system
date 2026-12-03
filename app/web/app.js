@@ -1194,7 +1194,8 @@ async function viewSetupPrinters() {
         <button type="button" class="btn secondary" id="spRcpt">اطبع إيصال تجربة</button></div>
     </form>
     ${carried ? "" : `<p class="muted">كان البرنامج شغال قبل كده؟ ممكن ترجع الإعدادات القديمة كلها من «البرنامج والنسخ الاحتياطي» ← «رجّع إعدادات الأجهزة والطباعة من نسخة قديمة».</p>`}
-    <button type="button" class="btn" id="spNext">كمّل ← نقل البيانات</button></section>`;
+    <div class="row mt"><button type="button" class="btn" id="spNext">كمّل ← نقل البيانات من إي ستوك</button>
+      <button type="button" class="btn secondary" id="spImport">برنامج تاني أو ملفات إكسيل</button></div></section>`;
   const f = $("#spForm");
   const vals = () => {
     const lt = f.label_target.value.trim();
@@ -1214,7 +1215,9 @@ async function viewSetupPrinters() {
     try { await api("/api/print/test", { method: "POST", body: { target: f.receipt_target.value.trim() } }); toast("تم الإرسال للطابعة"); }
     catch (e) { toast(e.message, true); }
   });
-  $("#spNext").addEventListener("click", () => { location.hash = "#/import"; toast("الخطوة التالية: نقل بياناتك من البرنامج القديم"); });
+  // review f-estock 6: «نقل البيانات» led to the general file import, not the E-Stock move
+  $("#spNext").addEventListener("click", () => { location.hash = "#/estock-move"; toast("الخطوة التالية: نقل بياناتك من إي ستوك"); });
+  $("#spImport").addEventListener("click", () => { location.hash = "#/import"; toast("الخطوة التالية: استيراد ملفات البرنامج القديم"); });
 }
 
 async function viewLogin() {
