@@ -1026,7 +1026,7 @@ function applyNav() {
 // him see it. Debounced; the newest answer wins. ↑ ↓ move, Enter opens the chosen result, Esc closes.
 const GS_GROUPS = [["screens", "شاشات"], ["items", "أصناف"], ["customers", "عملاء"], ["suppliers", "موردين"],
   ["sales", "فواتير بيع"], ["purchases", "فواتير شراء"]];
-const GS = { seq: 0, timer: 0, data: {}, at: 0 };
+const GS = { seq: 0, timer: 0, data: {}, at: 0, uid: null };
 const gsNorm = (v) => String(v ?? "").toLowerCase().replace(/[ً-ْـ]/g, "")
   .replace(/[أإآٱ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ").trim();
 function gsScreens(q) {
@@ -1052,6 +1052,7 @@ function gsRows(g, rows) {
 function gsDraw(q, loading) {
   const box = $("#gsBox");
   if (!box) return;
+  if (GS.uid !== (ME?.user?.id ?? null)) { gsReset(); return; }   // results belong to whoever was signed in (Codex P1)
   if (!q.trim()) { gsClose(); return; }
   const groups = GS_GROUPS.map(([g, title]) => [g, title, g === "screens" ? gsScreens(q) : gsRows(g, GS.data[g])])
     .filter(([, , rows]) => rows.length);
@@ -1068,6 +1069,13 @@ function gsMark() {
   links.forEach((a, i) => { a.classList.toggle("on", i === GS.at); a.setAttribute("aria-selected", i === GS.at ? "true" : "false"); });
   links[GS.at].scrollIntoView?.({ block: "nearest" });
 }
+// a sign-out or another person signing in: forget the query, the results and any answer still on its way
+function gsReset() {
+  GS.seq++; clearTimeout(GS.timer); GS.data = {}; GS.uid = ME?.user?.id ?? null;
+  const q = $("#gsQ");
+  if (q) q.value = "";
+  gsClose();
+}
 function gsClose() { const box = $("#gsBox"); if (box) { box.hidden = true; box.innerHTML = ""; } }
 async function gsAsk(q) {
   const my = ++GS.seq;
@@ -1075,7 +1083,7 @@ async function gsAsk(q) {
   gsDraw(q, true);
   try {
     const r = await api(`/api/search?q=${encodeURIComponent(q.trim())}`, { settleAfterNavigation: true });
-    if (my !== GS.seq || $("#gsQ")?.value !== q) return;             // a newer search is on its way
+    if (my !== GS.seq || $("#gsQ")?.value !== q || GS.uid !== (ME?.user?.id ?? null)) return;   // a newer search, or someone else
     GS.data = r.groups || {};
   } catch { if (my !== GS.seq) return; }
   gsDraw(q, false);
@@ -1085,6 +1093,7 @@ function gsMount() {
   if (!q || q.dataset.on) return;
   q.dataset.on = "1";
   q.addEventListener("input", () => {
+    if (GS.uid !== (ME?.user?.id ?? null)) { GS.data = {}; GS.uid = ME?.user?.id ?? null; }   // typed by this person
     clearTimeout(GS.timer); GS.seq++;
     const v = q.value;
     if (!v.trim()) { GS.data = {}; gsClose(); return; }
@@ -1111,6 +1120,7 @@ function gsMount() {
   $("#gsBox")?.addEventListener("mousedown", (e) => e.preventDefault());   // a click keeps the box until it opens
   $("#gsBox")?.addEventListener("click", (e) => { const a = e.target.closest("a"); if (a) { e.preventDefault(); gsGo(a.getAttribute("href")); } });
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#gsWrap")) gsClose(); });
+  window.addEventListener("hashchange", () => { if (!ME || GS.uid !== ME.user?.id) gsReset(); });
 }
 function gsGo(href) {
   const q = $("#gsQ");

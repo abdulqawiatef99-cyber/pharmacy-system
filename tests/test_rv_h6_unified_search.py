@@ -170,3 +170,44 @@ const { chromium } = require('playwright');
         out = run_node(self, script, "asst1", PW)
         self.assertEqual(out["blocked"], 0)                           # no audit.read: no «سجل العمليات»
         self.assertIn("#/items", out["allowed"])
+
+    def test_next_person_in_the_same_tab_never_sees_the_last_persons_results(self):
+        # Codex P1 on #568: the owner finds an invoice, signs out without opening it, an assistant signs in in the
+        # same tab and clicks the search box: the owner's results must not come back
+        script = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, no, user2, pw2] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  p.on('dialog', (d) => d.accept());
+  await p.goto(base + '/#/home');
+  const out = {};
+  const box = await p.waitForSelector('#gsQ');
+  await box.fill(no);
+  await p.waitForSelector('#gsBox [data-g=sales] a');
+  out.ownerSees = await p.$$eval('#gsBox [data-g=sales] a', (a) => a.length);
+  await p.keyboard.press('Escape');
+  await p.click('#logout');
+  await p.waitForSelector('#loginForm');
+  await p.fill('#loginForm [name=username]', user2);
+  await p.fill('#loginForm [name=password]', pw2);
+  await p.click('#loginForm button[type=submit]');
+  await p.waitForFunction(() => location.hash === '#/home' && !document.querySelector('#topbar').hidden);
+  await p.focus('#gsQ');
+  await p.waitForTimeout(400);
+  out.value = await p.inputValue('#gsQ');
+  out.sales = await p.$$eval('#gsBox [data-g=sales] a', (a) => a.length);
+  out.text = await p.$eval('#gsBox', (b) => b.textContent);
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        out = run_node(self, script, "owner", OWNER_PW, str(self.sale["sale_no"]), "asst1", PW)
+        self.assertEqual(out["ownerSees"], 1)
+        self.assertEqual(out["value"], "")
+        self.assertEqual(out["sales"], 0)
+        self.assertNotIn("فاتورة", out["text"])
