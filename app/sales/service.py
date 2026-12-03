@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from ..catalog.normalize import pack_question
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
@@ -826,6 +827,7 @@ class Sales:
             l["item"] = {"name": item["name_en"] or item["name_ar"], "name_en": item["name_en"],
                          "name_ar": item["name_ar"], "strength": item["strength_norm"],
                          "form": item["dosage_form"], "pack_size": item["pack_size"],
+                         "pack_question": pack_question(item["dosage_form"], item["name_en"], item["name_ar"]),
                          "base_unit": item["base_unit_name"], "pack_unit": item["pack_unit_name"],
                          "active_ingredient": item["active_ingredient"],
                          "rx_required": bool(item.get("rx_required")), "misuse_risk": bool(item.get("misuse_risk")),

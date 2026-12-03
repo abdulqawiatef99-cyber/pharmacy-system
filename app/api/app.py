@@ -37,6 +37,7 @@ from starlette.staticfiles import StaticFiles
 
 from .. import config as config_mod
 from ..catalog import service as catalog
+from ..catalog.normalize import pack_question
 from ..core import accounts, approvals, audit, idempotency, notify, people
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.numbers import whole_number
@@ -1877,6 +1878,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for r in res["items"]:
             c = cats.get(r.get("category_id"))
             r["category"], r["mark"], r["no_return"] = (c["name"], c["mark"], c["no_return"]) if c else (None, None, 0)
+            r["pack_question"] = (pack_question(r.get("dosage_form"), r.get("name_en"), r.get("name_ar"))
+                                  if r.get("pack_size") == 1 else None)
         rows = res["items"]
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]

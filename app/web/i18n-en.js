@@ -108,6 +108,8 @@ window.I18N_EN = {
 "الصنف (اسم أو كود أو باركود)": "Item (name, code or barcode)",
 "اكتب الكود أو امسح الباركود": "Type the code or scan the barcode",
 "العلبة فيها كام شريط؟": "How many strips are in the box?",
+"كام كيس في العلبة؟": "How many sachets are in the box?",
+"كيس": "Sachet",
 "الباركود على الملصق": "Barcode on the label",
 "كود الصنف": "Item code",
 "الكود الدولي": "International barcode",
