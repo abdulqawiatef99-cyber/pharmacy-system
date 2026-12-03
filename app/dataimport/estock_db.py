@@ -270,6 +270,7 @@ class Export:
         self._cache: dict[str, list[dict]] = {}
         self._quarantine: dict[str, dict[int, str]] = {}
         self._raw: dict[str, tuple[list[str], list[list[str]]]] = {}
+        self._digest: dict[Path, bytes] = {}   # one read per table file however many fingerprints use it
 
     def has(self, name: str) -> bool:
         return name.lower() in self.tables
@@ -369,11 +370,22 @@ class Export:
             t = self.tables.get(n.lower())
             h.update(n.lower().encode())
             if t and t["path"].is_file():
-                h.update(hashlib.sha256(t["path"].read_bytes()).digest())
+                if t["path"] not in self._digest:
+                    self._digest[t["path"]] = file_sha256(t["path"])
+                h.update(self._digest[t["path"]])
         return h.hexdigest()
 
     def source_sha(self) -> str:
         return self.sha(*sorted(t["name"] for t in self.tables.values()))
+
+
+def file_sha256(path: Path, chunk: int = 1024 ** 2) -> bytes:
+    """sha256(path.read_bytes()).digest(), read in chunks: a table file of hundreds of MB never sits in memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(chunk):
+            h.update(block)
+    return h.digest()
 
 
 def dec(v) -> Decimal | None:
