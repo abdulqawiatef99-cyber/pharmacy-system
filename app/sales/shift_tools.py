@@ -239,7 +239,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
     if noncash_open:
         hints.append(f"{len(noncash_open)} فاتورة اتدفعت ببطاقة أو تحويل أو آجل والدرج اتفتح: اتأكد إن محدش أخد منها فكة")
     if mismatch:
-        hints.append(f"{len(mismatch)} فاتورة النقدي فيها مش زي اللي دخل الدرج")
+        hints.append(f"{len(mismatch)} فاتورة النقدي فيها مش زي اللي دخل الخزينة")
     if edits:
         hints.append(f"{len(edits)} فاتورة اتعدلت بعد الدفع: راجعها")
     if manual:
@@ -247,7 +247,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
     if moves:
         hints.append(f"{len(moves)} حركة مرتجع أو إلغاء أو صرف أو إيداع في الشيفت")
     if not hints:
-        hints.append("مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الدرج من غير ما تتسجل")
+        hints.append("مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الخزينة من غير ما تتسجل")
     return {"shift_id": shift_id, "difference": s["difference"], "fractions": fractions,
             "fractions_piasters": frac_total, "noncash_drawer_open": noncash_open, "mismatch": mismatch, "edited_after_payment": edits,
             "manual_openings": manual, "movements": moves, "hints": hints}

@@ -23,8 +23,8 @@ from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
 
 SETTINGS = "/api/settings/registers"
-UNBOUND = ("الجهاز ده مش مربوط بدرج. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، "
-           "ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الدرج ويضغط «اربط هذا الجهاز».")
+UNBOUND = ("الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، "
+           "ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».")
 STAFF_PW = "Synthetic-Staff-830"
 
 
@@ -417,7 +417,7 @@ const { chromium } = require('playwright');
     const sub = await browser.newPage();
     await signIn(main);
     await bind(main, 'الجهاز الرئيسي');
-    await main.getByText('أضف درج جديد', { exact: true }).click();
+    await main.getByText('أضف خزينة جديدة', { exact: true }).click();
     const form = main.locator('form[data-register=""]');
     await form.locator('[name=name]').fill('الجهاز الفرعي');
     await form.locator('button').click();

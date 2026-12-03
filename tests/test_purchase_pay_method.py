@@ -1,6 +1,6 @@
 """«طريقة الدفع» on the purchase invoice (owner 22/11 21:22 «فين طريقة الدفع للمخازن؟»).
 
-آجل (on the supplier's account; the default for a company), نقدي من الدرج (the default for a warehouse), من الخزنة,
+آجل (on the supplier's account; the default for a company), نقدي من الخزينة (the default for a warehouse), من الخزينة الرئيسية,
 تحويل / محفظة (another money account, with a reference), and part paid now + the rest on the account. At approval the
 paid part leaves the chosen money place and reduces the supplier's balance in the same transaction, as one ordinary
 supplier payment (so the payments screen sees it once, never twice). Synthetic data only."""

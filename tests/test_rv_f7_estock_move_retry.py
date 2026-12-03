@@ -54,7 +54,7 @@ class Move(DBTestCase):
 def bad_manifest(folder, header, row):
     """A synthetic export whose manifest.csv has the given header and one data row."""
     write_export(folder, base_tables())
-    (folder / "tables" / "manifest.csv").write_text(header + "\r\n" + row + "\r\n", encoding="utf-8-sig")
+    (folder / "tables" / "manifest.csv").write_text(header + "\r\n" + row + "\r\n", encoding="utf-8-sig", newline="")
     (folder / "summary.txt").write_text("RESULT: PASS - synthetic\n", encoding="utf-8")
 
 

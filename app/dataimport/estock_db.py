@@ -191,6 +191,35 @@ def resolve_runs(root: Path) -> tuple[list[Path], list[str]]:
     return [d for d in dirs if (d / "manifest.csv").is_file()], sorted(missing)
 
 
+class DatabaseChoice(ValidationFailed):
+    """More than one SQL Server database looks like E-Stock and none could be picked (review f10). Not an
+    ExportError on purpose: the move screen shows this reason as is (not «إي ستوك مش شغال») and lets the owner
+    choose; details["databases"] lists the choices as {"name": "instance/database", "products", "sales"}
+    (row counts; -1 when the reader could not count them)."""
+
+
+def database_choice(listed: list[dict], database: str | None = None) -> DatabaseChoice:
+    """The same reason from the reader's discovery (estock_move) and from an export with several databases."""
+    n = lambda v: "؟" if v is None or v < 0 else str(v)
+    return DatabaseChoice(
+        ("قاعدة إي ستوك اللي اتختارت (%s) مش لاقيينها. " % database if database else
+         "اتلاقى أكتر من قاعدة بيانات فيها جداول إي ستوك ومش واضح أنهي واحدة الشغالة. ")
+        + "القواعد اللي اتلاقت: " + "، ".join(f"{x['name']} (أصناف {n(x['products'])}، فواتير بيع {n(x['sales'])})"
+                                             for x in listed)
+        + ". اختار قاعدة إي ستوك الشغالة.",
+        code="estock_database_choice", details={"databases": listed})
+
+
+def _table_rows(manifest_rows: list[dict], tables: tuple[str, ...]) -> int:
+    """Rows of these tables in one database, as the reader counted them in manifest.csv (0 when not counted)."""
+    latest: dict[str, dict] = {}                 # a table read again in a retry run counts once, its latest read
+    for r in manifest_rows:
+        key = r.get("table", "").lower()
+        if key in tables and (key not in latest or r.get("_n", 0) > latest[key].get("_n", 0)):
+            latest[key] = r
+    return sum(int(r["rows"]) for r in latest.values() if r.get("rows", "").isdigit())
+
+
 class Row(Mapping):
     """One exported row, read only: the file's own list of cells plus the table's shared column index, so a
     table is held once (a dict per row cost ~2 KB at E-Stock's width: 700 MB at its full size, 19/11 scale run).
@@ -264,9 +293,19 @@ class Export:
         for r in rows:
             groups[(r.get("instance", ""), r.get("database", ""))].append(r)
         want = (database or "stock").lower()
-        pick = [g for g in groups if g[1].lower() == want]
+        pick = [g for g in groups if want in (g[1].lower(), f"{g[0]}/{g[1]}".lower())]
+        found = [g for g, t in groups.items() if any(x.get("table", "").lower() == "products" for x in t)]
         if not pick and not database:
-            pick = [g for g, t in groups.items() if any(x.get("table", "").lower() == "products" for x in t)]
+            pick = found
+            # review f10: several databases with E-Stock's tables (a test copy, an old year): the only one with
+            # sales is the live one; with sales in two or more (or none) the owner chooses
+            sold = [g for g in pick if _table_rows(groups[g], ("sales_header",))]
+            if len(pick) > 1 and len(sold) == 1:
+                pick = sold
+        if len(pick) != 1 and (database or len(found) > 1):
+            listed = [{"name": f"{i}/{d}", "products": _table_rows(groups[(i, d)], ("products",)),
+                       "sales": _table_rows(groups[(i, d)], ("sales_header",))} for i, d in (found or groups)]
+            raise database_choice(listed, database)
         if len(pick) != 1:
             raise ExportError("مش واضح أنهي قاعدة بيانات هي إي ستوك: "
                               + ", ".join(f"{i}/{d}" for i, d in groups) + " (استخدم --database)")

@@ -201,7 +201,7 @@ def decide(db: Database, ctx: Context, eid: str, approve: bool, reason: str | No
         audit.record(db, ctx, "expense.approve" if approve else "expense.reject", "expense", eid,
                      after={"amount": e["amount"], "reason": reason})
         if not approve and (e["paid_from"] == "drawer" or e["account_id"]):
-            where = e["account"] or "الدرج"
+            where = e["account"] or "الخزينة"
             notify.emit(db, ctx, "expense_rejected", "error", f"مصروف رُفض بعد صرفه من {where}: {e['amount'] / 100:,.2f} ج",
                         f"{e['category']} — سجّله {e['by_name']} · السبب: {reason.strip()}", "expense", eid)
     return get(db, ctx, eid)

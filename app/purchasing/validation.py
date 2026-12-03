@@ -189,6 +189,20 @@ def computed_total(invoice: dict, lines: list[dict]) -> int | None:
     return sum(amounts) - (invoice.get("extra_discount") or 0) + (invoice.get("extra_tax") or 0)
 
 
+def public_total(lines: list[dict]) -> tuple[int | None, bool]:
+    """Paid packs at the public price, in piastres (display only), and whether every line could be counted."""
+    known = [l["qty"] * l["public_price"] for l in lines
+             if l.get("qty") is not None and l.get("public_price") is not None]
+    return (sum(known) if known else None), bool(lines) and len(known) == len(lines)
+
+
+def average_discount_bp(public: int | None, net: int | None) -> int | None:
+    """(public total - net total) / public total in basis points, rounded half up (display only)."""
+    if not public or public < 0 or net is None:
+        return None
+    return int((Decimal(public - net) * 10000 / Decimal(public)).quantize(Decimal("1"), ROUND_HALF_UP))
+
+
 def allocated_unit_cost(amount: int, gross: int, total: int, units: int, all_units: int) -> Decimal:
     """Supplier cost in EGP per received base unit, including invoice adjustments and free packs."""
     share = Decimal(amount) * Decimal(total) / Decimal(gross) if gross else Decimal(total) * units / all_units
