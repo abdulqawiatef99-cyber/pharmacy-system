@@ -15,6 +15,25 @@ from .permissions import Context
 from ..db import Database
 
 TTL_DAYS = 7
+# A money POST sent WITHOUT an Idempotency-Key (a client other than the program's screen) gets a key made from
+# its own content: the same request from the same person within this many seconds is a double submit and is
+# replayed instead of posted twice (the screen does the same with its 4-second key, app.js ONCE_MS). After the
+# window an identical request is a new one (review a-money item 9).
+AUTO_KEY_SECONDS = 10
+AUTO_PREFIX = "auto:"
+
+
+def auto_key(request_hash: str) -> str:
+    return AUTO_PREFIX + request_hash[:64]
+
+
+def drop_stale_auto(db: Database, ctx: Context, key: str) -> None:
+    """Call inside the write transaction, before the lookup: an automatic key older than the window is forgotten,
+    so the same content sent again later posts again."""
+    if key.startswith(AUTO_PREFIX):
+        db.execute("DELETE FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?"
+                   " AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?)",
+                   (ctx.org_id, ctx.user_id, key, f"-{AUTO_KEY_SECONDS} seconds"))
 # Old replay records are removed at most this often per database (and once a day by retention.clean). The table
 # has no index on created_at, so the clean-up reads every stored answer: on every fresh keyed POST that was a
 # whole-table scan under the write lock to delete nothing (Codex audit M2-25, 19/11).
@@ -44,11 +63,13 @@ def run(db: Database, ctx: Context, *, key: str, method: str, path: str,
 
     BEGIN IMMEDIATE serializes the lookup and write across connections/processes,
     not just one Python lock. Empty/oversized keys preserve legacy no-cache
-    behavior, but response-generation failure still rolls back the cash write.
+    behavior (an empty key never comes from the cash route: it sends an auto_key), but
+    response-generation failure still rolls back the cash write.
     """
     use_key = bool(key) and len(key) <= 100
     with db.transaction():
         if use_key:
+            drop_stale_auto(db, ctx, key)
             hit = db.one("SELECT request_hash, status, response FROM idempotency_keys"
                          " WHERE org_id=? AND user_id=? AND key=?",
                          (ctx.org_id, ctx.user_id, key))
