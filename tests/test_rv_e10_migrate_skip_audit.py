@@ -73,6 +73,48 @@ class TestMigrateWithoutBackupIsAudited(unittest.TestCase):
         finally:
             db.close()
 
+    def test_skip_is_recorded_even_when_a_later_migration_fails(self):
+        # Codex P1 on #550: each migration commits on its own; one applied, the next fails -> the change is in
+        # the data without a backup, so the skip must be in the audit log all the same
+        mig = self.tmp / "mig2"
+        shutil.copytree(dbmod.MIGRATIONS_DIR, mig)
+        (mig / "9998_ok.sql").write_text("UPDATE organizations SET name = 'changed';\n", encoding="utf-8")
+        (mig / "9999_bad.sql").write_text("UPDATE no_such_table SET x = 1;\n", encoding="utf-8")
+        migrate, pending = dbmod.Database.migrate, dbmod.Database.pending_migrations
+        with mock.patch.dict(os.environ, {"PHARM_MIGRATE_WITHOUT_BACKUP": "1"}), \
+                mock.patch.object(Database, "migrate", lambda db, directory=mig: migrate(db, directory)), \
+                mock.patch.object(Database, "pending_migrations", lambda db, directory=mig: pending(db, directory)):
+            with self.assertRaises(BaseException):
+                self.open(create=True)
+        db = Database(self.s.db_path)
+        try:
+            self.assertIsNotNone(db.one("SELECT 1 FROM schema_migrations WHERE version='9998_ok'"))
+            rows = self.rows(db)
+            self.assertEqual(len(rows), 1)
+            after = json.loads(rows[0]["after_json"])
+            self.assertEqual(after["applied"], ["9998_ok"])
+            self.assertIn("9999_bad", after["pending"])
+            self.assertEqual(audit.verify_chain(db), [])
+        finally:
+            db.close()
+        self.assertFalse(any(self.s.data_dir.glob("migrate_without_backup*.json")))
+
+    def test_skip_kept_aside_when_the_audit_log_cannot_take_it_yet(self):
+        # the audit row cannot be written (e.g. the old audit table): the record waits in the data folder and
+        # goes into the audit log at the next start
+        with mock.patch.dict(os.environ, {"PHARM_MIGRATE_WITHOUT_BACKUP": "1"}), \
+                mock.patch("app.core.audit.record", side_effect=RuntimeError("old audit table")):
+            self.open(create=True).close()
+        self.assertTrue((self.s.data_dir / "migrate_without_backup.json").exists())
+        db = self.open()
+        try:
+            rows = self.rows(db)
+            self.assertEqual(len(rows), 1)
+            self.assertIn("9999_new", json.loads(rows[0]["after_json"])["applied"])
+        finally:
+            db.close()
+        self.assertFalse((self.s.data_dir / "migrate_without_backup.json").exists())
+
     def test_normal_update_records_no_skip(self):
         env = {k: v for k, v in os.environ.items() if k != "PHARM_MIGRATE_WITHOUT_BACKUP"}
         with mock.patch.dict(os.environ, env, clear=True):
