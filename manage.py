@@ -749,7 +749,7 @@ def cmd_reset_owner_password(a, s):
     if problems:
         sys.exit("؛ ".join(problems) + " (nothing changed)")
     now = accounts.iso(accounts.utcnow())
-    with db.transaction():
+    with db.transaction():       # failed_logins/locked_until: unused legacy columns, only zeroed here (never a lock)
         db.execute("UPDATE users SET password_hash=?, password_changed_at=?, failed_logins=0, locked_until=NULL"
                    " WHERE id=?", (security.hash_password(pw), now, owner["id"]))
         db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (now, owner["id"]))
