@@ -87,6 +87,15 @@ class TestAuth(DBTestCase):
         self.assertEqual(self.db.one("SELECT count(*) n FROM notifications WHERE org_id=?"
                                      " AND kind='failed_sign_in'", (self.ctx.org_id,))["n"], 1)
 
+    def test_failed_sign_in_warning_counts_every_source(self):
+        # review d-security 5: 4 tries from each of several addresses never reached the warning
+        for n in range(accounts.MAX_FAILED_LOGINS):
+            with self.assertRaises(Unauthorized):
+                accounts.login(self.db, "owner", "wrong-password-1", ip=f"192.168.1.{10 + n}")
+        self.assertEqual(self.db.one("SELECT count(*) n FROM notifications WHERE org_id=?"
+                                     " AND kind='failed_sign_in'", (self.ctx.org_id,))["n"], 1)
+        self.assertTrue(accounts.login(self.db, "owner", OWNER_PW, ip="192.168.1.99")["token"])   # never locked
+
     def test_password_changed_during_verification_cannot_mint_a_session(self):
         verify = security.verify_password
         replacement = security.hash_password("Replacement-Pass-2026")

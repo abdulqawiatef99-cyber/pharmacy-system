@@ -149,9 +149,11 @@ def _failed_password(db: Database, user, orgs: list[str], ip: str | None) -> Non
         for org_id in orgs:
             ctx = Context(user_id=None, org_id=org_id, branch_id=None, ip=ip)
             audit.record(db, ctx, "auth.login_failed", "user", user["id"])
+            # counted per account from every source: 4 tries from each of several addresses never reached the
+            # warning (review d-security 5). The account itself is never locked (owner 02/12)
             recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
-                            " AND action='auth.login_failed' AND at>=? AND ip IS ? LIMIT ?",
-                            (org_id, user["id"], cutoff, ip, MAX_FAILED_LOGINS))
+                            " AND action='auth.login_failed' AND at>=? LIMIT ?",
+                            (org_id, user["id"], cutoff, MAX_FAILED_LOGINS))
             if len(recent) == MAX_FAILED_LOGINS and not db.one(
                     "SELECT 1 FROM notifications WHERE org_id=? AND created_at>=?"
                     " AND kind='failed_sign_in' AND entity_id=?", (org_id, cutoff, user["id"])):
