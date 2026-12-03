@@ -708,7 +708,7 @@ const HELP = {
   "pack-review": ["راجع العبوات المنقولة اللي اسمها فيه عدد والبرنامج مسجلها علبة واحدة.", ["راجع العلبة نفسها، واكتب عدد الوحدات اللي بتتباع وسبب اختيارك."]],
   "customer-name-review": ["راجع أسماء نفس الحساب في إي ستوك وتاريخ البيع.", ["اختار الاسم اللي هيظهر في البرنامج واضغط اعتمد الاسم."]],
   home: ["الصفحة الرئيسية: ملخص اليوم وما يحتاج إلى انتباهك.", ["اضغط على أي تنبيه لفتح الشاشة الخاصة به.", "يسجّل الموظف حضوره وانصرافه من هنا."]],
-  pos: ["امسح الباركود أو اكتب أول حروف الصنف، ثم اختر طريقة الدفع وأتمم البيع.", ["Enter يضيف علبة، وShift+Enter يضيف وحدة. F1 البحث، و↑ ↓ تختار صنف من الفاتورة: F2 رصيده في الفروع، F3 كارته، F6 كميته، Delete يشيله. F10 يروح للدفع والمرة التانية يحفظ (وF9 يحفظ على طول)، F4 الإيصال، F11 (أو F8) يفتح الدرج بسبب لمن له صلاحية الخزينة، F7 مرتجع واستبدال، Insert فاتورة جديدة، Ctrl+Tab الفاتورة اللي بعدها، Ctrl+Delete إلغاء الفاتورة.", "الدرج يُفتح تلقائيًا مع أي مبلغ نقدي حتى بدون إيصال (مع الطابعة المباشرة فقط). \"اطبع إيصال آخر فاتورة\" يعيد الطباعة بدون فتح الدرج.", "أسرع بيع: امسح الأصناف، ثم Enter على البحث الفاضي ينقلك لخانة «العميل دفع»، وEnter تاني يتمم البيع بالمبلغ بالضبط (أو اكتب المبلغ اللي دفعه الأول). المسح من أي خانة في الشاشة بيضيف الصنف ومبيكتبش في الخانة.", "البيع السريع صف واحد تحت الفاتورة: بيصغر بعد أول صنف، وزر «افتح ▾» يفتحه.", "إذا كان الصنف ناقصًا اضغط \"↔ مثيل / بديل\".", "مسح الصنف نفسه مرة أخرى يزيد كميته في السطر نفسه.", "تحذيرات الأصناف يجب تأكيدها قبل البيع، ويُسجَّل التأكيد باسمك."]],
+  pos: ["امسح الباركود أو اكتب أول حروف الصنف، ثم اختر طريقة الدفع وأتمم البيع.", ["Enter يضيف علبة، وShift+Enter يضيف وحدة. F1 البحث، و↑ ↓ تختار صنف من الفاتورة: F2 رصيده في الفروع، F3 كارته، F6 كميته، Delete يشيله. F10 يروح للدفع والمرة التانية يحفظ (وF9 يحفظ على طول)، F4 الإيصال، F11 (أو F8) يفتح الدرج بسبب لمن له صلاحية الخزينة، F7 مرتجع واستبدال، Insert فاتورة جديدة، Ctrl+Tab الفاتورة اللي بعدها، Ctrl+Delete إلغاء الفاتورة.", "الدرج يُفتح تلقائيًا مع أي مبلغ نقدي حتى بدون إيصال (مع الطابعة المباشرة فقط). \"اطبع إيصال آخر فاتورة\" يعيد الطباعة بدون فتح الدرج.", "أسرع بيع: امسح الأصناف، ثم Enter على البحث الفاضي ينقلك لخانة «العميل دفع»، وEnter تاني يتمم البيع بالمبلغ بالضبط (أو اكتب المبلغ اللي دفعه الأول). المسح من أي خانة في الشاشة بيضيف الصنف ومبيكتبش في الخانة.", "البيع السريع صف واحد تحت الفاتورة: بيصغر بعد أول صنف، وزر «افتح ▾» يفتحه. وزر «⬆ فوق الفاتورة» ينقله فوقها على الجهاز ده.", "إذا كان الصنف ناقصًا اضغط \"↔ مثيل / بديل\".", "مسح الصنف نفسه مرة أخرى يزيد كميته في السطر نفسه.", "تحذيرات الأصناف يجب تأكيدها قبل البيع، ويُسجَّل التأكيد باسمك."]],
   sales: ["فواتير البيع: ابحث وصفِّ واطبع، واضغط على أي فاتورة لعرض أصنافها.", ["يمكن اختيار أكثر من نوع فاتورة معًا.", "الرقم القصير يُبحث به كرقم فاتورة، والأطول كرقم هاتف أيضًا.", "اختر فواتير بعلامة ✓ ثم \"🖨 المحدد\" لطباعتها وحدها.", "«إلغاء الفاتورة» يلغي البيعة كأنها ماحصلتش: الأصناف ترجع والنقدي يطلع من الخزينة. في نفس اليوم بس ولو مفيش مرتجع؛ بعد كده استخدم المرتجع."]],
   purchases: ["فواتير الشراء: ارفع ملف الفاتورة أو أدخلها يدويًا، وراجعها ثم اعتمدها.", ["لا يتغير المخزون إلا بعد الاعتماد.", "الخانات المنقطة تحتاج إلى مراجعة قبل الاعتماد."]],
   items: ["الأصناف: ابحث بالاسم العربي أو الإنجليزي أو الكود أو الباركود.", ["حدد أصنافًا بعلامة ✓ لنقلها إلى قسم أو وضع علامة عليها أو تثبيتها في البيع السريع.", "اضغط على الصنف لفتح بطاقته."]],
@@ -1743,6 +1743,8 @@ function renderInvoice(keepPicker = true) {
     <div class="totals">
       <div>إجمالي فاتورة المورد<b>${moneyParts(inv.declared_total) || "—"}</b></div>
       <div>الإجمالي المحسوب<b>${moneyParts(inv.computed_total) || "—"}</b></div>
+      <div title="مجموع (الكمية × سعر الجمهور) من غير البونص">إجمالي الجمهور<b>${inv.public_total == null ? "—" : moneyParts(inv.public_total)}</b></div>
+      <div title="الفرق بين إجمالي الجمهور والإجمالي المحسوب، كنسبة من إجمالي الجمهور">متوسط خصم الفاتورة<b>${inv.avg_discount_bp == null ? "—" : `${(inv.avg_discount_bp / 100).toFixed(2)}%`}</b></div>
       <div class="${diff == null ? "" : diff === 0 ? "t-ok" : totalErr ? "t-err" : "t-warn"}">${diff == null ? "الفرق" : diff === 0 ? "✓ الإجماليان متطابقان" : totalErr ? "✕ الفرق" : "⚠ الفرق (مقبول)"}<b>${diff == null ? "—" : moneyParts(diff)}</b>
         ${totalErr ? `<span>سطر زائد أو سطر ناقص؟ راجع قبل الاعتماد</span>` : ""}</div>
       ${lines.some((l) => l.distributor_margin) ? `<div title="مجموع (الكمية × هامش الموزع)، بيتزوّد على مجموع الأسطر زي آخر ورقة الموزع">هامش الموزع<b>${money(lines.reduce((a, l) => a + (l.qty || 0) * (l.distributor_margin || 0), 0))}</b></div>` : ""}
@@ -5913,10 +5915,11 @@ function drawPos(tabs) {
       <label class="small muted"><input type="checkbox" id="posAll" ${posShowAll() ? "checked" : ""}> اعرض كمان الأصناف اللي رصيدها صفر</label>
       <div id="posRes" class="results"></div>
       </div>
+      ${quickAbove() ? `<div id="posQuick"></div>` : ""}
       <section class="panel" id="posCart"></section>
       </div>
       <div id="posSafety"></div>
-      <div id="posQuick"></div>
+      ${quickAbove() ? "" : `<div id="posQuick"></div>`}
       <details id="posTools" ${POS_COMPACT.matches ? "" : "open"}>
         <summary>روابط البيع</summary>
         <div class="pos-tools-content">
@@ -6063,6 +6066,8 @@ window.addEventListener("pageshow", (e) => {
 });
 // أزرار البيع السريع: اللي الصاحب ثبّتها، وبعدها الأكتر بيعًا آخر 30 يوم
 let QUICK = null;
+// owner 2/12: the quick sale under the invoice (as before) or above it, a setting of this PC
+const quickAbove = () => { try { return localStorage.getItem("posQuickPos") === "above"; } catch { return false; } };
 const quickOpen = () => { try { return localStorage.getItem("posQuick") !== "0"; } catch { return true; } };
 // U4-17 (owner 17/11): one compact sideways row under the invoice. Open while the invoice is empty, shrunk to its
 // title after the first item; its button opens or shrinks it for this invoice. On an empty invoice the button is
@@ -6083,7 +6088,7 @@ async function renderQuick() {
   if (!$("#posQuick") || box.dataset.wide !== String(open) || quickWide() !== open) return;   // a newer state draws itself
   const list = QUICK?.items || [];
   box.innerHTML = `<section class="panel qsale ${open ? "" : "shrunk"}"><div class="row between"><h2>⚡ البيع السريع</h2>
-      <span class="row">${open ? `<button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}"><span>${open ? "صغّر ▴" : "افتح ▾"}</span><span>البيع السريع</span></button></span></div>
+      <span class="row">${open ? `<button class="btn small secondary" id="qkPos" title="مكان البيع السريع على الجهاز ده">${quickAbove() ? "⬇ تحت الفاتورة" : "⬆ فوق الفاتورة"}</button><button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}"><span>${open ? "صغّر ▴" : "افتح ▾"}</span><span>البيع السريع</span></button></span></div>
     ${open ? `<div class="quick-content">${(list.length || (QUICK?.services || []).length ? `<div class="qgrid qrow">${list.map((x, i) => {
       const can = x.is_service || x.stock_qty == null || x.stock_qty > 0;
       return `<button class="qbtn ${can ? "" : "out"}" data-q="${i}" ${can ? "" : "disabled"} title="${esc(x.name_en || x.name_ar)}">
@@ -6099,6 +6104,12 @@ async function renderQuick() {
     renderQuick();
   });
   $("#qkRef")?.addEventListener("click", () => { QUICK = null; renderQuick(); });
+  $("#qkPos")?.addEventListener("click", () => {
+    const up = !quickAbove();
+    try { localStorage.setItem("posQuickPos", up ? "above" : "below"); } catch { /* per-viewer only */ }
+    if (up) $("#posCart").before(box); else $("#posSafety").after(box);
+    renderQuick();
+  });
   box.querySelectorAll("[data-svc]").forEach((b) => b.addEventListener("click", () => addItem(QUICK.services[+b.dataset.svc], 0, 1)));
   box.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", () => {
     const x = list[+b.dataset.q]; addItem(x, x.is_service || x.pack_size === 1 ? 0 : 1, x.is_service || x.pack_size === 1 ? 1 : 0);
@@ -6546,6 +6557,7 @@ function chanOptions(kind, sel) {
 }
 
 // U3-6: the chosen customer's usual items (last 6 months), one click adds his usual quantity
+const usualShown = () => { try { return localStorage.getItem("posUsual") !== "0"; } catch { return true; } };
 async function posUsual() {
   const box = $("#posUsual"), cid = SALE?.customer_id;
   if (!box || !cid) return;
@@ -6558,10 +6570,15 @@ async function posUsual() {
   let all;
   try { all = await mine.items; } catch { if (POS.usual === mine) POS.usual = null; return; }
   if (SALE?.customer_id !== cid || SALE?.id !== sale || !$("#posUsual")) return;
-  const items = all.slice(0, 8);
-  $("#posUsual").innerHTML = items.length ? `<p class="muted small">أدويته المعتادة (آخر 6 شهور):</p>${items.map((x, i) =>
+  const items = all.slice(0, 8), show = usualShown();
+  // owner 2/12: a button shows and hides them; shown at first, and the choice is remembered on this PC
+  $("#posUsual").innerHTML = items.length ? `<p class="muted small">أدويته المعتادة (آخر 6 شهور): <button class="btn small secondary" id="usualTgl" type="button" aria-expanded="${show}">${show ? "اخفيها ▴" : "اظهرها ▾"}</button></p>${!show ? "" : items.map((x, i) =>
     `<button class="btn small secondary" data-usual="${i}" ${x.in_stock ? "" : "disabled title=\"مش متوفر\""}>＋ ${bidi(upperEn(x.name_en || x.name_ar || ""))}
       <span class="muted">${esc(fmtStock(x.last_qty || 1, x))}${x.in_stock && x.add_qty < (x.last_qty || 1) ? ` · المتاح ${esc(fmtStock(x.add_qty, x))}` : ""}${x.refill_days_left != null ? ` · ميعاده ${x.refill_days_left <= 0 ? "دلوقتي" : `بعد ${x.refill_days_left} يوم`}` : ""}</span></button>`).join("")}` : "";
+  $("#usualTgl")?.addEventListener("click", () => {
+    try { localStorage.setItem("posUsual", show ? "0" : "1"); } catch { /* per-viewer only */ }
+    posUsual();
+  });
   $("#posUsual").querySelectorAll("[data-usual]").forEach((b) => b.addEventListener("click", () => {
     const x = items[+b.dataset.usual], q = x.add_qty || x.last_qty || 1, ps = x.pack_size || 1;   // no more than in stock
     addItem({ ...x, id: x.item_id }, q % ps === 0 ? q / ps : 0, q % ps === 0 ? 0 : q);

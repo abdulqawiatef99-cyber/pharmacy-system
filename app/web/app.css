@@ -637,6 +637,7 @@ body:has(#dhikrBar) .invoice-workspace { --invoice-bottom: max(12px, 1.6em); }
   #posQuick .qsale h2 { font-size: var(--table-small); }
   #posQuick .qsale > .row, #posQuick .qsale > .row > span { flex-wrap: nowrap; align-items: center; gap: 4px; }
   #posQuick .qsale > .row button { min-height: 32px; padding: 2px 5px; }
+  #qkPos { display: none; }                       /* the small layout has one place for the quick sale */
   #posTools { grid-area: tools; justify-self: end; }
   #posTools > summary { display: block; cursor: pointer; padding: 6px; min-height: 32px; font-size: var(--table-small); color: var(--brand); }
   .pos-tools-content, #posQuick .quick-content {

@@ -187,3 +187,15 @@ class TestShippedReaderChoice(DBTestCase):
         result = move_tests.TestMove.synthetic_sql_reader(self, "Live", "-Database", "SYNTHETIC/Live")
         self.assertIn("ESTOCK: FOUND", result.stdout, result.stdout + result.stderr)
         self.assertIn("SYNTHETIC PERMITTED QUERY", result.stdout)
+
+
+class TestReaderUnknownSales(DBTestCase):
+    """Codex P2 on #571: a database whose sales the reader could not count (-1) is not ruled out, so the
+    reader does not pick the other one by itself; the owner chooses."""
+
+    def test_unknown_sales_count_blocks_the_automatic_pick(self):
+        text = (Path(__file__).resolve().parents[1] / "scripts" / "windows" / "estock-db-read.ps1").read_text(
+            encoding="utf-8-sig")
+        self.assertIn("$unknown = @($keys | Where-Object { $sales[$_] -lt 0 })", text)
+        self.assertIn("if ($sold.Count -eq 1 -and $unknown.Count -eq 0) { $keys = $sold }", text)
+        self.assertNotIn("if ($sold.Count -eq 1) { $keys = $sold }", text)
