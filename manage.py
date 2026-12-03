@@ -175,6 +175,8 @@ def _backup_before_migration(db: Database, s: config.Settings) -> None:
     if not db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organizations'") or \
             not db.one("SELECT count(*) n FROM organizations")["n"]:
         return
+    if os.environ.get("PHARM_MIGRATE_COPY") == "1":
+        return                  # smart update migrates a COPY of data whose verified backup is already taken: no skip
     if os.environ.get("PHARM_MIGRATE_WITHOUT_BACKUP") == "1":      # developer's decision, after a copy by hand
         _note_migration_without_backup(s, pending)          # into the audit log by _db, even if a migration fails
         print("WARNING: migrating WITHOUT a backup (PHARM_MIGRATE_WITHOUT_BACKUP=1); written in the audit log",
