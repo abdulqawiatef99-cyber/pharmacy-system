@@ -45,6 +45,15 @@ class ReceiptContentTests(unittest.TestCase):
         self.assertIn(("barcode", "12048", ""), out)
         self.assertEqual(out[-1], ("center", "شكرًا لزيارتكم", ""))
 
+    def test_card_receipt_says_card(self):
+        # review h-ux 2 / GLOSSARY: «بطاقة», never «فيزا» (Codex P1 on #532: no card case asserted it)
+        sale = sample_sale()
+        sale.update(paid_cash=0, paid_card=5000)
+        out = rows(sale)
+        self.assertIn(("small", "الدفع: بطاقة", ""), out)
+        self.assertIn(("row", "مدفوع بطاقة", "50.00"), out)
+        self.assertFalse([r for r in out if "فيزا" in r[1]])
+
     def test_saved_public_prices_separate_box_strip_and_different_prices(self):
         sale = sample_sale()
         sale["lines"][0].update(qty_base=9, gross=12250, line_total=12250, official_prices=[
