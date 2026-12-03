@@ -33,14 +33,50 @@ from ..db import Database
 
 
 def integrity_problems(db: Database) -> list[str]:
-    from ..inventory import service as inventory
-    from . import audit
+    return file_problems(db) + logical_problems(db)
+
+
+def blocking(info: dict) -> list[str]:
+    """The problems of verify_archive() that make a written backup unusable as a backup (all but warnings)."""
+    warned = set(info.get("warnings") or [])
+    return [p for p in info["problems"] if p not in warned]
+
+
+def file_problems(db: Database) -> list[str]:
+    """A damaged database file: no backup is written from it and no backup with it is restored."""
     problems = []
     r = db.one("PRAGMA integrity_check")[0]
     if r != "ok":
         problems.append(f"sqlite integrity_check: {r}")
     if db.all("PRAGMA foreign_key_check"):
         problems.append("foreign key violations")
+    return problems
+
+
+def logical_details(db: Database) -> dict:
+    """Every differing stock row (pharmacy, branch, item, lot, ledger, balance) and every audit chain problem:
+    what an update must leave exactly as it found it (Codex P1 on #522: the count alone hid a changed figure)."""
+    from ..inventory import service as inventory
+    from . import audit
+    stock = sorted((org["id"], d["branch_id"], d["item_id"], d["batch_key"], d["ledger_qty"], d["balance_qty"])
+                   for org in db.all("SELECT id FROM organizations") for d in inventory.verify_balances(db, org["id"]))
+    chain = []
+    for p in audit.verify_chain(db):
+        # the row itself, not only its number and the kind of break: an update that edits an already broken
+        # row again must not pass as "the same old problem" (Codex P1 on #522)
+        row = db.one("SELECT * FROM audit_log WHERE seq=?", (p.get("seq"),)) if p.get("seq") is not None else None
+        digest = hashlib.sha256(repr(sorted(dict(row).items())).encode()).hexdigest() if row else None
+        chain.append({**dict(p), "row_sha256": digest})
+    return {"stock": stock, "audit": chain}
+
+
+def logical_problems(db: Database) -> list[str]:
+    """Stock balances that differ from the ledger, a broken audit chain. They are reported (the stock check
+    after every backup run alerts the owner), never a reason to stop backing up or updating: one difference
+    used to stop every backup and with it the update that could fix it (review e-backup 1)."""
+    from ..inventory import service as inventory
+    from . import audit
+    problems = []
     for org in db.all("SELECT id, name FROM organizations"):
         diffs = inventory.verify_balances(db, org["id"])
         if diffs:
@@ -290,7 +326,8 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
         snapshot(db, snap)
         check = Database(snap)
         try:
-            problems = integrity_problems(check)
+            problems = file_problems(check)
+            warnings = logical_problems(check) if not problems else []
             counts = _counts(check)
         finally:
             check.close()
@@ -298,6 +335,8 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
             raise RuntimeError("the live database failed verification; backup NOT written: " + "; ".join(problems))
         manifest = {"created_at": datetime.now().isoformat(timespec="seconds"), "counts": counts,
                     "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2}
+        if warnings:
+            manifest["warnings"] = warnings
         arch = _estock_archive_of(db.path)
         arch_xz = None
         if arch:
@@ -364,7 +403,11 @@ def _verify_archive(archive: Path) -> dict:
                 if newer:
                     problems.append("this backup was written by a newer version of the program (unknown database"
                                     " update: " + ", ".join(newer) + "); install the newer program to restore it")
-                problems += integrity_problems(db)
+                problems += file_problems(db)
+                # listed with the problems (a restore still refuses them: a re-sealed backup could carry edited
+                # stock or audit rows) and also as warnings: the pre-update backup is kept with them
+                manifest["warnings"] = logical_problems(db)
+                problems += manifest["warnings"]
                 problems += _attachment_problems(db, z)
                 if _counts(db) != manifest.get("counts"):
                     problems.append("record counts differ from the manifest")
@@ -501,7 +544,7 @@ def finish_interrupted_restore(db_path: Path) -> str | None:
 
 
 def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Path, *,
-            allow_missing_attachments: bool = False) -> dict:
+            allow_missing_attachments: bool = False, accept_warnings: bool = False) -> dict:
     """Server must be stopped. Returns {'pre_restore_backup', 'pre_restore_kind', 'pre_restore_error',
     'missing_attachments', 'manifest'}.
 
@@ -521,7 +564,9 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
         raise RuntimeError(f"the journal of an earlier restore ({RESTORE_JOURNAL}) cannot be removed (a program"
                            " is holding it); nothing restored. Close what uses the data folder and repeat")
     info = verify_archive(archive)
-    hard, soft = split_problems(info["problems"])
+    # accept_warnings: a backup written with stock differences / a broken audit chain (its warnings) is
+    # restored only when someone says so explicitly; by default it is refused like any problem
+    hard, soft = split_problems(blocking(info) if accept_warnings else info["problems"])
     if hard or (soft and not allow_missing_attachments):
         raise RuntimeError("backup failed verification, nothing restored: " + "; ".join(info["problems"]))
     pre, pre_kind, pre_error = None, None, None
@@ -557,7 +602,7 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             src.close()
         restored = Database(staged)
         try:
-            problems = integrity_problems(restored)
+            problems = file_problems(restored) if accept_warnings else integrity_problems(restored)
             if problems:
                 raise RuntimeError("restored database failed verification: " + "; ".join(problems)
                                    + f" — nothing replaced; previous data kept in {pre}")
