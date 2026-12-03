@@ -57,6 +57,8 @@ class Database:
         self._write_lock = threading.RLock()
         self._all: list[sqlite3.Connection] = []
         self._all_lock = threading.Lock()
+        self._watch: sqlite3.Connection | None = None      # change_marker() only: never writes
+        self._watch_token = ""
 
     # -- connections ---------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
@@ -93,7 +95,27 @@ class Database:
                 except sqlite3.Error:
                     pass
             self._all.clear()
+            self._watch = None
         self._local = threading.local()
+
+    @property
+    def write_lock(self) -> threading.RLock:
+        """Held by every write transaction of this process (reentrant: a block holding it may still write)."""
+        return self._write_lock
+
+    def change_marker(self) -> str:
+        """A value that differs after any commit to the database by any connection: every thread of this program
+        (with or without an audit row) and other processes (manage.py, a hand edit). PRAGMA data_version read on one
+        connection kept for this and never used to write. It is only comparable while that connection lives: a
+        new process (or close()) gives a new token, so a value saved before never matches by mistake."""
+        with self._all_lock:
+            if self._watch is None:
+                self._watch = self._connect()
+                self._watch_token = new_id()
+                self._all.append(self._watch)
+            w, token = self._watch, self._watch_token
+            version = w.execute("PRAGMA data_version").fetchall()[0][0]
+        return f"{token}:{version}"
 
     # -- queries -------------------------------------------------------------
     def one(self, sql: str, params: tuple | dict = ()) -> sqlite3.Row | None:

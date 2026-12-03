@@ -155,7 +155,7 @@ def item_warnings(db: Database, item_ids: list[str], *, org_id: str | None = Non
                                message=f"{name}: يُصرف بوصفة طبية فقط (عليه غرامة إذا صُرف دون وصفة طبية). تأكد من الوصفة الطبية."))
         if it["misuse_risk"]:
             out.append(Finding(code="item_misuse", severity="moderate", item_ids=[iid], requires="acknowledge", basis="owner",
-                               message=f"{name}: صنف يُساء استخدامه. تأكد من الحاجة إليه والكمية."))
+                               message=f"{name}: صنف يُساء استخدامه. تأكد إن المريض محتاجه فعلًا ومن الكمية."))
         if it["sale_note"]:
             out.append(Finding(code="item_note", severity="info", item_ids=[iid], requires="acknowledge", basis="owner",
                                message=f"{name}: {it['sale_note']}"))
@@ -1148,7 +1148,7 @@ class Sales:
                 # down to cost only, by the owner or a manager, with a written reason (U2-33)
                 ctx.require("sales.below_cost")
                 if not cost_reason or len(cost_reason) < 3:
-                    raise Conflict("الخصم بيوصّل الصنف لسعر التكلفة بالظبط: اكتب السبب", code="at_cost_reason",
+                    raise Conflict("الخصم بيوصّل الصنف لسعر التكلفة بالضبط: اكتب السبب", code="at_cost_reason",
                                    details={"lines": [{"line_no": b["line_no"], "name": b["name"]} for b in at_cost]})
             total += s["delivery_fee"] or 0
             if total != preview["total"]:
@@ -1489,7 +1489,7 @@ class Sales:
             name = l["item"]["name"]
             msg = (f"خصم التعاقد بينزّل {name} تحت التكلفة؛ ممنوع. بيعه من غير التعاقد أو شيل الصنف"
                    if l.get("discount_source") == "contract" else
-                   f"الخصم ده يخلّي {name} تحت التكلفة؛ ممنوع لأي حد (أقصى حاجة سعر التكلفة)")
+                   f"الخصم ده يخلّي {name} تحت التكلفة؛ ممنوع لأي حد (أقل سعر مسموح هو سعر التكلفة)")
             details = {"label": f"خصم تحت التكلفة على {name}", "line_id": lid}
             if ctx.can("costs.read"):
                 import math

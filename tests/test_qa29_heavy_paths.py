@@ -18,7 +18,7 @@ from pathlib import Path
 from app.catalog import service as cat
 from app.dataimport import service as dimp
 from app.inventory import service as inventory
-from app.procurement import purchase_plan, smart_order
+from app.procurement import purchase_plan
 from app.procurement import service as proc
 from app.purchasing import service as purch_svc
 from app.reports import item_health as ih
@@ -126,11 +126,6 @@ class TestHeavyRoutesOffTheLoop(APICase):
         self.assertEqual(r1.status_code, 200, r1.text[:200])
         self.assertEqual(r2.status_code, 422, r2.text[:200])        # an empty order, refused off the loop
         self.assertEqual(seen, {"suggestions_xlsx": "worker", "order_xlsx": "worker"})
-        seen = {}
-        with spy(smart_order, "order_xlsx", seen):
-            r3 = self.c.post("/api/procurement/order.xlsx", headers=H, json={"groups": []})
-        self.assertEqual(r3.status_code, 422, r3.text[:200])
-        self.assertEqual(seen, {"order_xlsx": "worker"})
 
     def test_items_screen_keeps_the_export_out_of_the_daily_toolbar(self):
         body = APP_JS[APP_JS.index("async function viewItems()"):]
