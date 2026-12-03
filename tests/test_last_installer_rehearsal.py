@@ -150,7 +150,8 @@ class TestLastInstallerRehearsal(SmartUpdateLauncher):
 
 
 class TestPurchaseVATWalletMigration(SmartUpdateLauncher):
-    legacy_pending = ("0045_purchase_vat_wallet_returns", "0050_registers", "0052_mixed_refunds")
+    legacy_pending = ("0045_purchase_vat_wallet_returns", "0050_registers", "0052_mixed_refunds",
+                      "0053_closed_shift_return_guards")
 
     def historical_rows(self):
         con = sqlite3.connect(self.s.db_path)
