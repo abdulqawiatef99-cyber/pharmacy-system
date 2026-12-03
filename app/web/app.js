@@ -5103,8 +5103,9 @@ function packFix(id, suggest, ask = null) {
       <p class="err small" role="status" hidden></p>
       <div class="row"><button class="btn" value="ok">تأكيد</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
     document.body.append(d);
-    const f = d.querySelector("form"), box = d.querySelector("[data-preview]"), err = d.querySelector(".err"), ok = f.querySelector("[value=ok]");
-    let p = null, shownFor = null, seq = 0, timer = 0, unitTyped = false, result = false;
+    const f = d.querySelector("form"), box = d.querySelector("[data-preview]"), err = d.querySelector(".err"),
+      ok = f.querySelector("[value=ok]"), cancel = f.querySelector("[value=cancel]");
+    let p = null, shownFor = null, seq = 0, timer = 0, unitTyped = false, saving = null;
     const fail = (m) => { err.textContent = m; err.hidden = !m; };
     const unitOf = () => (strips ? f.unit.value.trim() || PACK_QUESTIONS[ask][1] : p.unit);
     const draw = () => {
@@ -5139,9 +5140,9 @@ function packFix(id, suggest, ask = null) {
     });
     f.unit?.addEventListener("input", () => { unitTyped = true; draw(); });
     f.addEventListener("submit", async (e) => {
-      if (e.submitter?.value === "cancel") return;
+      if (e.submitter?.value === "cancel" && !saving) return;
       e.preventDefault();
-      if (ok.disabled) return;
+      if (saving) return;
       const v = typedWhole(f.pack.value);
       if (!(Number(v) > 0)) { fail("اكتب رقم صحيح من غير كسور"); f.pack.focus(); return; }
       if (shownFor !== v) { clearTimeout(timer); await preview(v); return; }   // the first Enter shows what will change
@@ -5151,15 +5152,23 @@ function packFix(id, suggest, ask = null) {
       if (reason.length < 3) { fail("اكتب السبب"); f.reason.focus(); return; }
       const body = { pack_size: Number(v), reason, expected_pack: p.old_pack };
       if (strips) { body.expected_pack = 1; body.base_unit_name = unit; }
-      ok.disabled = true;
-      try {
-        await api(`/api/items/${id}/pack-fix`, { method: "POST", body });
-        result = current();
-        if (result) toast("اتصححت العبوة والرصيد اتحوّل");
-        d.close();
-      } catch (er) { fail(er.message); } finally { ok.disabled = false; }
+      // while the save is on its way the form stays open (Esc and «إلغاء» do nothing): its answer decides the redraw
+      ok.disabled = cancel.disabled = true;
+      saving = api(`/api/items/${id}/pack-fix`, { method: "POST", body }).then(() => true, (er) => { if (d.isConnected) fail(er.message); else toast(er.message, true); return false; });
+      const saved = await saving;
+      ok.disabled = cancel.disabled = false;
+      if (saved) d.close(); else saving = null;
     });
-    d.addEventListener("close", () => { clearTimeout(timer); seq++; d.remove(); if (back?.isConnected) back.focus(); done(result); });
+    d.addEventListener("cancel", (e) => { if (saving) e.preventDefault(); });
+    // Resolves only for the screen it was opened on: a screen change that lands as the form closes is never
+    // painted over by the caller's redraw of the old screen.
+    d.addEventListener("close", async () => {
+      clearTimeout(timer); seq++; d.remove();
+      const here = (saving ? await saving : false) && current();
+      if (here) toast("اتصححت العبوة والرصيد اتحوّل");
+      if (back?.isConnected) back.focus();
+      done(here);
+    });
     d.showModal();
     f.pack.select();
     if (Number(typedWhole(f.pack.value)) > 0) preview(typedWhole(f.pack.value));

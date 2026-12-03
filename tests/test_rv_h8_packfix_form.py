@@ -48,9 +48,12 @@ const { chromium } = require("playwright");
   const saved = p.waitForResponse(r => r.url().includes("/pack-fix") && r.request().method() === "POST");
   await dlg.locator("input[name=reason]").press("Enter");
   const status = (await saved).status();
-  await p.waitForFunction(() => !document.querySelector("dialog[open]"));
+  // the card redraws itself after the save (pack 20 now: no more question); wait for that before leaving it
+  await p.waitForFunction(n => !document.querySelector("dialog[open]") && !document.querySelector("#cardPackFix")
+    && document.querySelector("h1.ltr-name")?.textContent === n, names[tab]);
   // an item already sold by the unit (pack 6 → 12) from its edit screen: no unit field, same form
   await p.evaluate(i => { location.hash = "#/items/" + i + "/edit"; }, boxed);
+  await p.waitForFunction(i => location.hash.endsWith(i + "/edit") && document.querySelector("#packFixBtn"), boxed);
   await p.locator("#packFixBtn").click();
   await p.waitForSelector("dialog[open] form input[name=pack]");
   const hasUnit = await p.locator("dialog[open] input[name=unit]").count();
@@ -62,6 +65,71 @@ const { chromium } = require("playwright");
   const status2 = (await saved2).status();
   const native = await p.evaluate(() => window.__native);
   console.log(JSON.stringify({ title, unitDefault, preview, status, postsAfterEsc, hasUnit, status2, native, browserDialogs }));
+  await b.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+# Codex P2 on #574 and the late redraw: while the save is on its way the form cannot be closed (Esc or «إلغاء»), and
+# the screen is redrawn once it is saved; a screen change that lands as the form closes is never painted over by
+# the old item card (the flaky run: the card of the saved item covered the edit screen opened right after).
+SAVING = r"""
+const { chromium } = require("playwright");
+(async () => {
+  const [base, user, pw, held, raced, boxed, namesJson] = process.argv.slice(1);
+  const names = JSON.parse(namesJson);
+""" + LOGIN + r"""
+  const inflight = new Set();
+  p.on("request", (r) => inflight.add(r));
+  p.on("requestfinished", (r) => inflight.delete(r));
+  p.on("requestfailed", (r) => inflight.delete(r));
+  const settled = async () => { while (inflight.size) await new Promise(r => setTimeout(r, 50)); await p.evaluate(() => new Promise(r => requestAnimationFrame(() => r()))); };
+  const fill = async (id, pack) => {
+    await p.evaluate(i => { location.hash = "#/items/" + i; }, id);
+    await p.waitForFunction(n => document.querySelector("h1.ltr-name")?.textContent === n && document.querySelector("#cardPackFix"), names[id]);
+    await p.locator("#cardPackFix").click();
+    const dlg = p.locator("dialog[open]");
+    await dlg.locator("input[name=pack]").fill(pack);
+    await p.waitForFunction(() => /العبوة هتتغير/.test(document.querySelector("dialog[open] [data-preview]")?.textContent || ""));
+    await dlg.locator("input[name=reason]").fill("Fixture check");
+    return dlg;
+  };
+  // 1. Esc and «إلغاء» while the save is held on its way
+  let route = null;
+  await p.route("**/pack-fix", (r) => { if (r.request().method() === "POST" && !route) route = r; else r.continue(); });
+  const dlg = await fill(held, "10");
+  await dlg.locator("input[name=reason]").press("Enter");
+  while (!route) await new Promise(r => setTimeout(r, 20));
+  await p.keyboard.press("Escape");
+  await p.evaluate(() => document.querySelector("dialog[open] button[value=cancel]")?.click());
+  await p.evaluate(() => new Promise(r => setTimeout(r, 100)));
+  const openWhileSaving = await p.evaluate(() => !!document.querySelector("dialog[open]"));
+  await route.continue();
+  await settled();
+  const redrawn = await p.evaluate(n => !document.querySelector("dialog[open]") && !document.querySelector("#cardPackFix")
+    && document.querySelector("h1.ltr-name")?.textContent === n, names[held]);
+  await p.unroute("**/pack-fix");
+  // 2. a screen change that lands as the form closes
+  const dlg2 = await fill(raced, "20");
+  // the screen changes after the form is closed and before its "close" event runs (the order of the flaky run);
+  // the old card's own reload is slowed down so that, if it happens at all, it lands after the edit screen
+  await p.route("**/api/items/" + raced + "/card", (r) => setTimeout(() => r.continue(), 400));
+  await p.evaluate((h) => {
+    window.addEventListener("close", (e) => {
+      e.stopImmediatePropagation();
+      const d = e.target;
+      window.addEventListener("hashchange", () => setTimeout(() => d.dispatchEvent(new Event("close")), 0), { once: true });
+      location.hash = h;
+    }, { capture: true, once: true });
+  }, "#/items/" + boxed + "/edit");
+  const saved = p.waitForResponse(r => r.url().includes("/pack-fix") && r.request().method() === "POST");
+  const editCard = p.waitForResponse(r => r.url().includes("/api/items/" + boxed + "/card"));
+  await dlg2.locator("input[name=reason]").press("Enter");
+  const status = (await saved).status();
+  await editCard;
+  await settled();
+  const after = await p.evaluate(() => ({ hash: location.hash, edit: !!document.querySelector("#packFixBtn"),
+    card: document.querySelector("h1.ltr-name")?.textContent || null }));
+  console.log(JSON.stringify({ openWhileSaving, redrawn, status, after }));
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -98,6 +166,20 @@ class PackFixForm(APICase):
         self.assertEqual(catalog.get_item(self.db, self.ctx, other)["pack_size"], 1)
         self.assertEqual((r["hasUnit"], r["status2"]), (0, 200), r)
         self.assertEqual(catalog.get_item(self.db, self.ctx, boxed)["pack_size"], 12)
+
+    def test_saving_form_cannot_close_and_a_late_redraw_never_covers_a_new_screen(self):
+        held = self.make("Synthetic Moss 20 tab")
+        raced = self.make("Synthetic Plum 30 caps")
+        boxed = self.make("Synthetic Reed 12 tab", pack=6)
+        names = {i: catalog.get_item(self.db, self.ctx, i)["name_en"] for i in (held, raced)}
+        r = run_node(self, SAVING, "owner", OWNER_PW, held, raced, boxed, json.dumps(names))
+        self.assertTrue(r["openWhileSaving"], r)            # Esc / «إلغاء» do nothing while the save is on its way
+        self.assertTrue(r["redrawn"], r)                    # then the card shows the saved pack
+        self.assertEqual(catalog.get_item(self.db, self.ctx, held)["pack_size"], 10)
+        self.assertEqual(r["status"], 200, r)
+        self.assertEqual(catalog.get_item(self.db, self.ctx, raced)["pack_size"], 20)
+        self.assertTrue(r["after"]["hash"].endswith(f"{boxed}/edit"), r)
+        self.assertTrue(r["after"]["edit"], r)              # the edit screen stays; the old card is not drawn over it
 
 
 if __name__ == "__main__":
