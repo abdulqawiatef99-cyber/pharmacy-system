@@ -55,9 +55,13 @@ const { chromium } = require('playwright');
     await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     out.tall = await snapshot();
     await p.setViewportSize({ width: 1366, height: 768 });
+    // the layout after the resize back settles before anything is measured again: measured at once, the bar
+    // was sometimes taken mid-relayout (8 px off, CI on #519 and #520)
+    await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   }
   out.rtl = await p.locator(table).evaluate((t) => getComputedStyle(t).direction === 'rtl');
   await p.locator(table).evaluate((t) => { t.closest('.tablewrap').scrollTop = 1000; });
+  await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   out.scrolled = await snapshot();
   if (sale) {
     await p.locator(table).evaluate((t) => { t.closest('.tablewrap').scrollTop = 0; });
