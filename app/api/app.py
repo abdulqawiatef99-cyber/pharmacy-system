@@ -3960,6 +3960,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             from ..inventory import integrity
             threading.Thread(target=integrity.check_all, args=(db, "startup"), daemon=True,
                              name="stock-integrity").start()
+            # review e-backup 6: old unverified pre-update copies go once a newer good backup holds the data
+            from ..core import raw_copies
+            threading.Thread(target=raw_copies.clean_quietly, args=(db, s.backup_path), daemon=True,
+                             name="raw-copies").start()
         try:
             yield
         finally:
