@@ -10,7 +10,10 @@
   not stop the backups: the database is backed up, the file is named "-auto-incomplete", the owner is
   warned with the file names, and the newest complete backup is never pruned.
 - Off-site copy: the newest backup is also copied to a folder the owner picks (USB disk,
-  external drive, a Google Drive folder synced on the PC), with the same retention.
+  external drive, a Google Drive folder synced on the PC), with the same retention. Each PC copies into
+  its own subfolder there (the PC's name plus a random tag kept in the data folder) and prunes only that
+  subfolder, so two PCs sharing one drive never delete each other's backups. Files an older version left
+  directly in the folder are never deleted by this; they stay where they are and can still be restored.
   A warning appears when that copy is older than 3 days.
 - Watchdog (the backup must never stop silently): a second thread, independent of the scheduler, checks
   every minute. It restarts a scheduler thread that died, and tells the owner once a day while the backup
@@ -25,9 +28,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import shutil
+import socket
 import threading
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -99,6 +105,28 @@ def plan_retention(files: list[Path], keep_last: int, keep_daily: int, keep_week
     return keep | set(days.values()) | set(weeks.values())
 
 
+def device_folder_name(host: str, tag: str) -> str:
+    """A folder name that is safe on Windows and on a synced drive: the PC's name (ASCII letters, digits,
+    '-' and '_' only) and a random tag, so two PCs with the same name still get their own folder."""
+    clean = re.sub(r"[^A-Za-z0-9_-]+", "-", host or "").strip("-_")[:30] or "PC"
+    return f"{clean}-{tag}"
+
+
+def _prune_parts(folder: Path) -> list[str]:
+    """Half-written backups left by a crash or a power cut. Only old ones: a fresh one may be a backup
+    (manual, or a copy to this folder) being written right now."""
+    removed = []
+    now = time.time()
+    for f in folder.glob("pharmacy-backup-*.zip.part"):
+        try:
+            if f.is_file() and abs(now - f.stat().st_mtime) > PART_STALE_SECONDS:
+                f.unlink()
+                removed.append(f.name)
+        except OSError as e:
+            log.warning("could not delete unfinished backup %s: %s", f, e)
+    return removed
+
+
 def prune(folder: Path, cfg: dict) -> list[str]:
     files = [f for pattern in ("pharmacy-backup-*-auto.zip", "pharmacy-backup-*" + INCOMPLETE)
              for f in folder.glob(pattern) if f.is_file()]
@@ -116,23 +144,14 @@ def prune(folder: Path, cfg: dict) -> list[str]:
                 removed.append(f.name)
             except OSError as e:
                 log.warning("could not delete old backup %s: %s", f, e)
-    # half-written backups left by a crash or a power cut. Only old ones: a fresh one may be a backup
-    # (manual, or a copy to this folder) being written right now.
-    now = time.time()
-    for f in folder.glob("pharmacy-backup-*.zip.part"):
-        try:
-            if f.is_file() and abs(now - f.stat().st_mtime) > PART_STALE_SECONDS:
-                f.unlink()
-                removed.append(f.name)
-        except OSError as e:
-            log.warning("could not delete unfinished backup %s: %s", f, e)
-    return removed
+    return removed + _prune_parts(folder)
 
 
 class AutoBackup:
     def __init__(self, db: Database, upload_dir: Path, backup_dir: Path, state_dir: Path):
         self.db, self.upload_dir, self.backup_dir = db, upload_dir, backup_dir
         self.cfg_path, self.state_path = state_dir / "backup_settings.json", state_dir / "backup_state.json"
+        self.device_path = state_dir / "backup_device.json"
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.stop_event = threading.Event()
@@ -148,6 +167,8 @@ class AutoBackup:
         self.run_started: float | None = None        # time.monotonic() while a run is in progress
         self.restarts = 0
         self._own = {"a": 0, "n": 0}                 # audit rows / notifications written by the current run
+        # Database.change_marker() as it will read once this run's own writes are in, if nobody else wrote (e7)
+        self._clean: str | None = None
 
     # ----------------------------------------------------------------- settings / state
     def _read(self, path: Path, default: dict) -> dict:
@@ -167,6 +188,18 @@ class AutoBackup:
 
     def state(self) -> dict:
         return self._read(self.state_path, {})
+
+    def device_folder(self) -> str:
+        """This PC's own subfolder in the off-device folder. Made once and kept in the data folder (a
+        restore does not roll it back); a new one when the PC's name changes, so a data folder copied to
+        another PC does not share the first PC's subfolder."""
+        host = socket.gethostname() or ""
+        dev = self._read(self.device_path, {})
+        name = dev.get("folder")
+        if dev.get("host") != host or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+            name = device_folder_name(host, secrets.token_hex(3))
+            self._write(self.device_path, {"host": host, "folder": name})
+        return name
 
     def update_settings(self, ctx: Context, changes: dict) -> dict:
         ctx.require("settings.manage")
@@ -205,8 +238,9 @@ class AutoBackup:
 
     # ----------------------------------------------------------------- one backup
     def _fingerprint(self) -> str:
-        """Changes since last backup: total row writes are not tracked by SQLite, so use the
-        audit chain head + newest stock movement + counts of the busiest tables."""
+        """Audit chain head + counts of the busiest tables. Not enough alone: an edit with no audit row
+        (a stocktake count, a feedback status) changes none of them, so _run also compares
+        Database.change_marker(), which moves on every commit (review e7)."""
         r = self.db.one("SELECT (SELECT coalesce(max(seq),0) FROM audit_log) a,"
                         " (SELECT count(*) FROM stock_movements) m, (SELECT count(*) FROM sales) s,"
                         " (SELECT count(*) FROM sale_lines) l, (SELECT count(*) FROM purchase_invoice_lines) p,"
@@ -268,18 +302,21 @@ class AutoBackup:
     def _run(self, reason: str, force: bool) -> tuple[dict, bool]:
         """(state, was a backup attempted). Called with the backup lock held."""
         st = self.state()
+        self._clean = self.db.change_marker()          # before reading anything: a later commit always shows
         fp = self._fingerprint()
         self._own = {"a": 0, "n": 0}
         # nothing changed since the last good backup, and that backup is still on the disk: only then is there
         # nothing to do. A newest file deleted by hand or lost with its disk is made again now (F114); before,
         # an unchanged database was never backed up again.
-        if not force and st.get("last_ok") and st.get("fingerprint") == fp and not self._newest_missing(st):
+        if (not force and st.get("last_ok") and st.get("fingerprint") == fp and st.get("db_changes") == self._clean
+                and not self._newest_missing(st)):
             st["last_check_at"] = datetime.now().isoformat(timespec="seconds")
             # the disk is measured here too: the warning must clear when space is freed, and appear when it
             # runs low, without waiting for the next change to the data (Codex P2 on #350)
             self._measure_disk(st)
             st["fingerprint"] = self._after_own_writes(fp)
             self._offsite_catch_up(self.settings(), st)
+            st["db_changes"] = self._clean
             self._write(self.state_path, st)
             # #202: a change made outside the program (a hand edit, a damaged file) does not change the
             # fingerprint, so the stock check runs on the "no changes" path too (Codex P2 on #213)
@@ -328,7 +365,7 @@ class AutoBackup:
             self._offsite(out, cfg, st)
             if failed_before:
                 self._record("backup.recovered", {"file": out.name, "reason": reason})
-            st["fingerprint"] = self._after_own_writes(fp)
+            st["fingerprint"], st["db_changes"] = self._after_own_writes(fp), self._clean
         except Exception as e:                   # never let a failed backup take the program down
             log.exception("automatic backup failed")
             st.update(last_ok=False, last_error=str(e)[:300], last_fail_at=datetime.now().isoformat(timespec="seconds"))
@@ -356,10 +393,13 @@ class AutoBackup:
         d = cfg.get("offsite_dir")
         if not d:
             return
-        folder = Path(d)
+        root = Path(d)
         try:
-            if not folder.exists():
+            if not root.exists():
                 raise FileNotFoundError("المجلد غير موجود — هل ذاكرة الفلاش أو القرص غير متصل؟")
+            # this PC's own subfolder: prune below only ever sees this PC's backups (review E4)
+            folder = root / self.device_folder()
+            folder.mkdir(exist_ok=True)
             part = folder / (newest.name + ".part")
             try:
                 shutil.copyfile(newest, part)
@@ -370,6 +410,7 @@ class AutoBackup:
             finally:
                 part.unlink(missing_ok=True)
             prune(folder, cfg)
+            _prune_parts(root)                    # an old version's unfinished copy; finished files stay
             st.update(offsite_at=datetime.now().isoformat(timespec="seconds"), offsite_error=None,
                       offsite_notified=None)
         except Exception as e:
@@ -389,8 +430,8 @@ class AutoBackup:
         if not d or not name:
             return
         try:
-            newest, folder = self.backup_dir / str(name), Path(d)
-            if newest.is_file() and folder.is_dir() and not (folder / newest.name).exists():
+            newest, root = self.backup_dir / str(name), Path(d)
+            if newest.is_file() and root.is_dir() and not (root / self.device_folder() / newest.name).exists():
                 self._offsite(newest, cfg, st)
         except Exception:                             # a bad path in the settings: the next real run reports it
             log.exception("off-device catch-up copy failed")
@@ -407,7 +448,7 @@ class AutoBackup:
         except (TypeError, ValueError):               # a state file edited by hand: tell again
             pass
         try:
-            with self.db.transaction():
+            with self._own_writes():
                 for o in self.db.all("SELECT id FROM organizations WHERE status='active'"):
                     text = body.get(o["id"]) if isinstance(body, dict) else body
                     if text:
@@ -423,10 +464,22 @@ class AutoBackup:
             log.exception("could not record backup notification")
             return False
 
+    @contextmanager
+    def _own_writes(self):
+        """A write transaction for the backup's own notifications and audit rows: not a change to back up. With
+        the process write lock held, nobody else here commits between the two readings, so when nothing else had
+        been written the marker the next run compares with moves past this commit only."""
+        with self.db.write_lock:
+            before = self.db.change_marker()
+            with self.db.transaction():
+                yield
+            if before == self._clean:
+                self._clean = self.db.change_marker()
+
     def _record(self, action: str, after: dict) -> None:
         """An audit row in every pharmacy for a backup event that needs no notification."""
         try:
-            with self.db.transaction():
+            with self._own_writes():
                 for o in self.db.all("SELECT id FROM organizations WHERE status='active'"):
                     audit.record(self.db, None, action, "system", None, after=after, org_id=o["id"])
                     self._own["a"] += 1
@@ -629,7 +682,7 @@ class AutoBackup:
         last = st.get("last_at")
         due = (datetime.fromisoformat(last) + timedelta(minutes=cfg["interval_min"])) if last else None
         off = st.get("offsite_at")
-        shown = {k: v for k, v in st.items() if k != "fingerprint"}
+        shown = {k: v for k, v in st.items() if k not in ("fingerprint", "db_changes")}
         by_org = shown.get("last_warning_files")
         shown["last_warning_files"] = (by_org or {}).get(ctx.org_id, []) if isinstance(by_org, dict) else []
         return {"settings": cfg, "state": shown, "health": self.health(detail=True),

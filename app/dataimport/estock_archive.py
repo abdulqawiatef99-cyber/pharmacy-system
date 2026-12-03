@@ -74,7 +74,7 @@ def build(ex, path: Path, maps: dict[str, dict[str, str]], *, keep: bool = True,
     if path.exists():
         old = source_sha(path)
         if old != sha:
-            raise RuntimeError(f"فيه أرشيف إي ستوك من تصدير تاني: {path}. مفيش أي حاجة اتكتبت")
+            raise RuntimeError(f"فيه أرشيف إي ستوك من تصدير تاني: {path}. مفيش أي شيء اتكتب")
         with closing(open_ro(path)) as con:
             r = con.execute("SELECT value FROM meta WHERE key='format'").fetchone()
             if r and r[0] == FORMAT:

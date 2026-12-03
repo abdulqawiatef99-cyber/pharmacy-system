@@ -232,13 +232,13 @@ class WritePaths(DBTestCase):
         sid = c.create(self.ctx, title="جرد", scope="items", item_ids=[self.pan])
         c.record(self.ctx, sid, item_id=self.pan, qty=37, batch_id=self.b1)
         with self.watch() as w:
-            c.approve(self.ctx, sid)
+            c.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(sum(m["qty_delta"] for m in w.moves), -3)
         self.assertEqual({m["ref_id"] for m in w.moves}, {sid})
         with self.watch() as w:
             adjust.adjust(self.db, self.ctx, self.pan, qty_delta=4, batch_id=self.b1, reason="found")
             adjust.adjust(self.db, self.ctx, self.pan, qty_delta=-1, batch_id=self.b1, reason="damaged")
-            adjust.adjust(self.db, self.ctx, self.pan, set_to=10, reason="expired")
+            adjust.adjust(self.db, self.ctx, self.pan, set_to=10, reason="lost")
         self.assertEqual(sum(m["qty_delta"] for m in w.moves), 10 - 37)
         self.assertEqual({m["ref_type"] for m in w.moves}, {"manual_adjust"})
 

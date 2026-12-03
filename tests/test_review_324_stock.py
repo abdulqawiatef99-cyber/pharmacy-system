@@ -129,7 +129,7 @@ class TestS13CrossLocation(_Count):
         _sell(self.s, self.ctx, self.item, 1)                    # sold from B, before B was counted
         self.c.record(self.ctx, sid, item_id=self.item, qty=4, location="B")
         try:
-            rep = self.c.approve(self.ctx, sid)
+            rep = self.c.approve(self.ctx, sid, shortage_reason="lost")
         except Conflict as e:                                    # or: asked to recount, never a wrong figure
             self.assertEqual(e.code, "count_problems")
             return
@@ -143,7 +143,7 @@ class TestS14AddMode(_Count):
         _sell(self.s, self.ctx, self.item, 1)                    # one of the nine already scanned
         try:
             self.c.record(self.ctx, sid, item_id=self.item, qty=1, mode="add")
-            self.c.approve(self.ctx, sid)
+            self.c.approve(self.ctx, sid, shortage_reason="lost")
         except Conflict:
             self.assertEqual(_qty(self.db, self.ctx, self.item), 9)
             return
@@ -162,7 +162,7 @@ class TestS15ZeroOnlyWhatWasShown(_Count):
         self.assertEqual(shown, [other])
         _stock(self.db, self.ctx, late, 10)                     # a colleague receives a new item
         with self.assertRaises(Conflict) as e:
-            self.c.approve(self.ctx, sid, zero_uncounted=True, reason="مش موجود على الرف",
+            self.c.approve(self.ctx, sid, zero_uncounted=True, zero_reason="lost", reason="مش موجود على الرف",
                            uncounted_item_ids=shown, uncounted_confirmation=preview["uncounted_confirmation"])
         self.assertEqual(e.exception.code, "uncounted_changed")
         self.assertEqual(_qty(self.db, self.ctx, late), 10)
@@ -170,7 +170,7 @@ class TestS15ZeroOnlyWhatWasShown(_Count):
     def test_zeroing_needs_the_list_that_was_shown(self):
         sid = self.c.create(self.ctx, title="جرد")
         with self.assertRaises(ValidationFailed):
-            self.c.approve(self.ctx, sid, zero_uncounted=True, reason="مش موجود على الرف")
+            self.c.approve(self.ctx, sid, zero_uncounted=True, zero_reason="lost", reason="مش موجود على الرف")
 
 
 class TestS16SetToRace(_Count):

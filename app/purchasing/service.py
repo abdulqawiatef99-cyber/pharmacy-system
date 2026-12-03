@@ -1157,8 +1157,12 @@ class Purchasing:
                 # the branch is named so ix_moves_item(org_id, branch_id, item_id) answers from the item's own
                 # movements; without it every movement of the pharmacy was read for each line (#253: 4 s a
                 # line on 3.5 M movements, and the approval holds every screen while it runs)
-                last = self.db.one("SELECT unit_cost FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND"
-                                   " movement_type='purchase' AND unit_cost IS NOT NULL ORDER BY +rowid DESC LIMIT 1",
+                # a cancelled invoice is not "the last price" (review c-purchasing 6): its reversal is another
+                # movement type, so its purchase row stays in the ledger
+                last = self.db.one("SELECT unit_cost FROM stock_movements m WHERE org_id=? AND branch_id=? AND item_id=? AND"
+                                   " movement_type='purchase' AND unit_cost IS NOT NULL AND NOT EXISTS (SELECT 1 FROM"
+                                   " purchase_invoices pi WHERE pi.id=m.ref_id AND m.ref_type='purchase_invoice'"
+                                   " AND pi.status='cancelled') ORDER BY +rowid DESC LIMIT 1",
                                    (ctx.org_id, inv["branch_id"], item["id"]))
                 if last and Decimal(last["unit_cost"]) > 0 and unit_cost > Decimal(last["unit_cost"]) * Decimal("1.005"):
                     up_pct = (unit_cost / Decimal(last["unit_cost"]) - 1) * 100

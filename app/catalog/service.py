@@ -11,7 +11,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id, row_to_dict
 from . import matching
 from .normalize import (dedupe_key, ingredient_key, normalize_barcode, normalize_form, normalize_text,
-                        parse_name, strength_norm, valid_gtin)
+                        pack_question, parse_name, strength_norm, valid_gtin)
 
 ITEM_FIELDS = ("code", "name_en", "name_ar", "active_ingredient", "strength", "dosage_form",
                "manufacturer", "is_drug", "is_imported", "vat_bp", "pack_size",
@@ -184,6 +184,7 @@ def get_item(db: Database, ctx: Context, item_id: str) -> dict:
     if not r:
         raise NotFound("الصنف غير موجود")
     item = dict(r)
+    item["pack_question"] = pack_question(item["dosage_form"], item["name_en"], item["name_ar"])
     item["barcodes"] = [b["barcode"] for b in db.all(
         "SELECT barcode FROM item_barcodes WHERE org_id=? AND item_id=?", (ctx.org_id, item_id))]
     return item

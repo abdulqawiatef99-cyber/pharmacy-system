@@ -276,7 +276,7 @@ def download(source, home: Path, asset: dict) -> Path:
     source.fetch(asset["name"], dest, asset["size"])
     if dest.stat().st_size != asset["size"] or releases.file_sha256(dest) != asset["sha256"]:
         dest.unlink(missing_ok=True)
-        raise UpdateError("الملف اللي اتنزل مش مطابق للتوقيع؛ اتمسح ومتغيرش حاجة")
+        raise UpdateError("الملف اللي اتنزل مش مطابق للتوقيع؛ اتمسح ومفيش شيء اتغير")
     return dest
 
 
@@ -575,7 +575,7 @@ def prepared(data_dir: Path) -> dict:
 # --------------------------------------------------------------------------- request and trigger
 def request(data_dir: Path, when: str, by: str, settings=None) -> dict:
     if when not in WHEN:
-        raise UpdateError("اختار: دلوقتي أو بعد قفل الوردية")
+        raise UpdateError("اختار: دلوقتي أو بعد قفل الشيفت")
     p = prepared(data_dir)
     if not p.get("release"):
         raise UpdateError("التحديث لسه ما اتجهزش")
@@ -618,7 +618,7 @@ def busy_reason(db, when: str, now: datetime | None = None) -> str | None:
             return "فاتورة بيع مفتوحة"
         if when == "after_close" and db.one(
                 "SELECT 1 FROM cash_shifts WHERE org_id=? AND status='open' LIMIT 1", (org["id"],)):
-            return "مستني قفل الوردية"
+            return "مستني قفل الشيفت"
     return None
 
 
@@ -744,7 +744,7 @@ def trigger(settings, db, in_flight=lambda: InFlight.count, exit=os._exit) -> bo
 def _verified_backup(db, settings, backup_dir: Path) -> Path:
     from . import backup
     out = backup.create(db, settings.upload_dir, backup_dir, tag="pre-update")
-    if backup.verify_archive(out)["problems"]:
+    if backup.blocking(backup.verify_archive(out)):
         raise UpdateError("النسخة الاحتياطية قبل التحديث فشلت في التحقق؛ لم يتغير شيء")
     return out
 
@@ -986,12 +986,26 @@ def candidate_check(settings, open_db) -> dict:
     try:
         pending = raw.pending_migrations()
         before = counts(raw)
+        try:            # differences already there before the update are not the update's (review e-backup 1)
+            known = backup.logical_details(raw)
+        except Exception:
+            known = None
     finally:
         raw.close()
     db = open_db(settings)
     problems = []
     try:
-        problems += backup.integrity_problems(db)
+        problems += backup.file_problems(db)
+        logical = backup.logical_problems(db)
+        if logical:
+            # every remaining difference must be one that was there, with the same figures; one that was fixed
+            # may disappear (Codex P2 on #522), a new or changed one fails the candidate
+            now = backup.logical_details(db)
+            old_stock = set(known["stock"]) if known else set()
+            old_audit = [repr(sorted(p.items())) for p in known["audit"]] if known else []
+            if not set(now["stock"]) <= old_stock or \
+                    not {repr(sorted(p.items())) for p in now["audit"]} <= set(old_audit):
+                problems += logical
         after = counts(db)
         problems += [f"{t}: {before[t]} -> {after.get(t)} rows" for t in before if after.get(t, -1) < before[t]]
         from starlette.testclient import TestClient

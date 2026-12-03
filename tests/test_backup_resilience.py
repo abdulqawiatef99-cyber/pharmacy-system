@@ -86,9 +86,94 @@ class TestBackupRestore(DBTestCase):
             backup.restore(other, Path(self.db.path), self.up, self.tmp / "pre")
         self.assertEqual(Path(self.db.path).read_bytes(), live_before)   # live data untouched
 
-    def test_backup_refused_when_live_db_is_inconsistent(self):
+    def test_stock_difference_is_backed_up_with_a_warning(self):
+        # review e-backup 1: one stock difference used to stop every backup and with it every update
         c = sqlite3.connect(self.db.path)
         c.execute("UPDATE stock_balances SET qty = qty + 1")             # bypass the app
+        c.commit()
+        c.close()
+        out = backup.create(self.db, self.up, self.tmp / "bk")
+        info = backup.verify_archive(out)
+        self.assertTrue(any("stock balance differences" in w for w in info["warnings"]), info)
+        self.assertEqual(backup.blocking(info), [])
+        with self.assertRaises(RuntimeError):                            # restored only when accepted
+            backup.restore(out, self.tmp / "other.db", self.up, self.tmp / "pre")
+        r = backup.restore(out, self.tmp / "other.db", self.up, self.tmp / "pre", accept_warnings=True)
+        self.assertTrue(r["manifest"]["warnings"])
+
+    def test_update_backup_and_candidate_check_pass_a_difference_that_was_already_there(self):
+        from app.core import smart_update as su
+        c = sqlite3.connect(self.db.path)
+        c.execute("UPDATE stock_balances SET qty = qty + 1")
+        c.commit()
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+        self.assertTrue(su._verified_backup(self.db, settings, self.tmp / "bk").exists())
+        out = su.candidate_check(settings, lambda s: Database(s.db_path))
+        self.assertFalse([p for p in out["problems"] if "stock" in p], out)
+
+    def test_candidate_check_fails_when_an_old_difference_changes(self):
+        # Codex P1 on #522: the old difference is allowed only as it was, row and figures
+        from app.core import smart_update as su
+        c = sqlite3.connect(self.db.path)
+        c.execute("UPDATE stock_balances SET qty = qty + 1")
+        c.commit()
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+
+        def worse(s):
+            db = Database(s.db_path)
+            with db.transaction():
+                db.execute("UPDATE stock_balances SET qty = qty + 1000")      # what a broken update could do
+            return db
+        out = su.candidate_check(settings, worse)
+        self.assertTrue([p for p in out["problems"] if "stock" in p], out)
+
+    def test_candidate_check_lets_an_update_fix_one_of_two_old_differences(self):
+        from app.core import smart_update as su
+        second = cat.create_item(self.db, self.ctx, {"name_en": "Second Synthetic 10mg 20 tab", "pack_size": 1})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=second, qty_delta=5, movement_type="opening",
+                              unit_cost=Decimal("1"))
+        c = sqlite3.connect(self.db.path)
+        c.execute("UPDATE stock_balances SET qty = qty + 1")                 # two old differences
+        c.commit()
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+
+        def fixes_one(s):
+            db = Database(s.db_path)
+            with db.transaction():
+                db.execute("UPDATE stock_balances SET qty = qty - 1 WHERE item_id=?", (second,))
+            return db
+        out = su.candidate_check(settings, fixes_one)
+        self.assertFalse([p for p in out["problems"] if "stock" in p], out)
+
+    def test_candidate_check_fails_when_an_old_broken_audit_row_is_edited_again(self):
+        # Codex P1 on #522: the old break is allowed only with the row exactly as it was
+        from app.core import smart_update as su
+        def edit(conn, value):          # bypass the app and its append-only trigger, as a tampering would
+            conn.execute("DROP TRIGGER IF EXISTS audit_log_no_update")
+            conn.execute("UPDATE audit_log SET after_json=? WHERE seq=(SELECT max(seq) FROM audit_log)", (value,))
+            conn.execute("CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log"
+                         " BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END")
+            conn.commit()
+        c = sqlite3.connect(self.db.path)
+        edit(c, "{}")
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+
+        def edits_again(s):
+            db = Database(s.db_path)
+            edit(db.conn, '{"x": 1}')
+            return db
+        out = su.candidate_check(settings, edits_again)
+        self.assertTrue([p for p in out["problems"] if "audit" in p], out)
+
+    def test_backup_refused_when_live_db_file_is_damaged(self):
+        c = sqlite3.connect(self.db.path)
+        c.execute("PRAGMA foreign_keys=OFF")
+        c.execute("UPDATE items SET org_id = 'no-such-pharmacy'")      # bypass the app: a broken reference
         c.commit()
         c.close()
         with self.assertRaises(RuntimeError):

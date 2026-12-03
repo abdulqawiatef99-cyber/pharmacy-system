@@ -51,9 +51,10 @@ def check_reason(reason: str, note: str | None, up: bool) -> str | None:
 
 
 def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | None, reason: str, note: str | None,
-         ref_type: str, ref_id: str | None, branch_id: str | None = None) -> int:
+         ref_type: str, ref_id: str | None, branch_id: str | None = None, pharmacy_only: bool = False) -> int:
     """Removes `qty` base units (from one batch, or the earliest-expiring first). Returns the value in piasters.
-    Must run inside the caller's transaction."""
+    Must run inside the caller's transaction. pharmacy_only: with no batch, never take a hospital-owned lot
+    (an item-level stocktake, review b7)."""
     branch_id = branch_id or ctx.branch_id
     cost = avg_cost(db, ctx.org_id, branch_id, item_id)
     mtype = "damage" if reason in DESTROY else "adjustment"
@@ -62,14 +63,26 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
         plan = [(batch_id, qty)]
     else:
         plan, left = [], qty
+        # "expired" with no lot takes only lots that really are expired: it used to take the earliest lots and
+        # write healthy stock off as expired once the expired ones ran out (review b-stock 2)
+        expired_only, params = "", [ctx.org_id, branch_id, item_id]
+        if reason == "expired":
+            from ..sales.service import local_today
+            expired_only = " AND b.expiry_date < ?"
+            params.append(local_today().isoformat())
+        if pharmacy_only:
+            expired_only += " AND coalesce(b.owner,'pharmacy')='pharmacy'"
         for r in db.all("SELECT sb.batch_key, sb.qty FROM stock_balances sb LEFT JOIN batches b ON b.id = nullif(sb.batch_key,'')"
-                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0"
-                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch_id, item_id)):
+                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + expired_only +
+                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", params):
             n = min(left, r["qty"])
             plan.append((r["batch_key"] or None, n))
             left -= n
             if not left:
                 break
+        if left and reason == "expired":
+            raise Conflict(f"المنتهي فعلًا {qty - left} وحدة فقط؛ اختر التشغيلة أو سجّل الباقي بسببه",
+                           code="expired_exceeds_expired_stock")
         if left:
             raise Conflict("الكمية أكبر من الرصيد المسجل", code="insufficient_stock")
     for b, n in plan:
@@ -86,7 +99,8 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
     item = db.one("SELECT id, name_en, name_ar FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
     if not item:
         raise NotFound("الصنف غير موجود")
-    if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND item_id=?", (batch_id, item_id)):
+    if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",  # org too (review b-stock 8)
+                               (batch_id, ctx.org_id, item_id)):
         raise NotFound("التشغيلة لا تخص هذا الصنف")
     if set_to is not None and (not isinstance(set_to, int) or isinstance(set_to, bool) or set_to < 0):
         raise ValidationFailed("الرصيد الجديد غير صحيح")

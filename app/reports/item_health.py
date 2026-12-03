@@ -21,6 +21,7 @@ Every query filters by org_id. Money is integer piastres; the cost check compare
 from __future__ import annotations
 
 from decimal import Decimal
+from functools import lru_cache
 
 from ..catalog.normalize import parse_name
 from ..core.permissions import Context
@@ -47,8 +48,16 @@ def strip_suggestions(count: int) -> list[int]:
 
 
 def pack_problem(name: str, pack_size: int, base_unit: str | None) -> dict | None:
-    """The pack check alone (also used by the item card when the pack is being corrected)."""
-    p = parse_name(name or "")
+    """The pack check alone (also used by the item card when the pack is being corrected).
+    Review g-speed 2: parsing 30,000 names was most of the report's 2 s on every open or filter change; the answer
+    depends only on these three values, so it is kept (bounded) and a copy is handed out."""
+    r = _pack_problem(name or "", int(pack_size or 1), base_unit)
+    return None if r is None else {**r, "suggest": list(r["suggest"])}
+
+
+@lru_cache(maxsize=1 << 16)
+def _pack_problem(name: str, pack_size: int, base_unit: str | None) -> dict | None:
+    p = parse_name(name)
     if not p.pack_count or p.form not in _COUNTED_FORMS or p.pack_count < 2:
         return None
     n, ps, unit = p.pack_count, max(1, int(pack_size or 1)), (base_unit or "").strip().lower()
@@ -104,12 +113,15 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     by_id = {r["id"]: r for r in items}
     bc_rows = db.all("SELECT barcode, item_id FROM item_barcodes WHERE org_id=?", (org,))
     out: list[dict] = []
+    credit: dict[str, int] | None = None              # review g8: one grouped query, only once a pack problem shows
     for it in items:
         ps, pub, svc = max(1, it["pack_size"] or 1), it["public_price"], bool(it["is_service"])
         pk = pack_problem(it["name_en"] or it["name_ar"] or "", ps, it["base_unit_name"])
         if pk and not svc:
+            if credit is None:
+                credit = open_credit_by_item(db, ctx)
             out.append(_row(it, "pack_vs_name", "bad", pk["text"], suggest=pk["suggest"], pack_size=ps,
-                            open_credit=open_credit_sales(db, ctx, it["id"])))
+                            open_credit=credit.get(it["id"], 0)))
         if not svc and ps > 1 and pub and pub % ps:
             unit = pub // ps + (1 if (pub % ps) * 2 >= ps else 0)       # half up, the way a unit is priced
             out.append(_row(it, "unit_price_split", "warn",
@@ -155,6 +167,17 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
         out = out[:limit]
     return {"rows": out, "counts": counts, "total": total, "matching": shown, "items_checked": len(items),
             "costs": costs}
+
+
+def open_credit_by_item(db: Database, ctx: Context) -> dict[str, int]:
+    """open_credit_sales (below) for every item at once: {item_id: count}, items with none left out. Review g8: the
+    item health report asked once per item with a pack problem, each with a balance subquery per invoice."""
+    return {r["item_id"]: r["n"] for r in db.all(
+        "SELECT l.item_id, count(DISTINCT s.id) n FROM sales s JOIN sale_lines l ON l.sale_id=s.id AND l.org_id=s.org_id"
+        " JOIN (SELECT customer_id FROM customer_ledger WHERE org_id=? GROUP BY customer_id HAVING sum(amount)>0) owe"
+        "   ON owe.customer_id=s.customer_id"
+        " WHERE s.org_id=? AND s.status='completed' AND s.on_credit>0 AND s.customer_id IS NOT NULL"
+        " GROUP BY l.item_id", (ctx.org_id, ctx.org_id))}
 
 
 def open_credit_sales(db: Database, ctx: Context, item_id: str) -> int:

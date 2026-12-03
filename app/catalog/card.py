@@ -8,7 +8,7 @@ from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
-from .normalize import valid_gtin
+from .normalize import pack_question, valid_gtin
 
 DEFAULT_CATEGORIES = [            # name, no_return, mark — the owner edits these freely
     ("أدوية", 0, None), ("حقن", 0, "injection"), ("ثلاجة", 1, "fridge"),
@@ -135,6 +135,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     if not it or (it["hidden"] and not ctx.can("items.hidden")):
         raise NotFound("الصنف غير موجود")
     out = dict(it)
+    out["pack_question"] = pack_question(it["dosage_form"], it["name_en"], it["name_ar"])
     out["barcodes"] = [{"code": b["barcode"], "gtin": valid_gtin(b["barcode"])} for b in db.all(
         "SELECT barcode FROM item_barcodes WHERE org_id=? AND item_id=? ORDER BY barcode", (ctx.org_id, item_id))]
     branch = ctx.branch_id
