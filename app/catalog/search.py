@@ -181,6 +181,8 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         if not section or (category and category != section["id"]):
             return {"items": [], "hint": {"kind": "section_unknown"} if not section else None}
         r = _search(db, ctx, rest, limit, section["id"])
+        # a code or barcode after the tag is looked up without the section: keep the tag's promise
+        r["items"] = [i for i in r["items"] if i.get("category_id") == section["id"]]
         r["hint"] = r["hint"] or {"kind": "section", "section": section["name"]}
         return r
     if not q:

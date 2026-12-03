@@ -40,6 +40,13 @@ class TestSectionTagSearch(DBTestCase):
         self.assertEqual(self.ids("#تلاجة ميكس"), {self.mixtard})
         self.assertEqual(self.ids("lan"), {self.lantus, self.plain})      # without the tag: as before
 
+    def test_a_code_after_the_tag_stays_inside_the_section(self):
+        other = cat.create_item(self.db, self.ctx, {"name_en": "CETAL 500 MG 20 TAB", "code": "4411", "public_price": 2000},
+                                barcodes=["6221025012345"])
+        self.assertEqual(self.ids("4411"), {other})
+        self.assertEqual(self.ids("#تلاجة 4411"), set())
+        self.assertEqual(self.ids("#تلاجة 6221025012345"), set())
+
     def test_spelling_and_start_of_the_name(self):
         self.assertEqual(self.ids("#ثلاجة"), {self.lantus, self.mixtard})   # ث / ت
         self.assertEqual(self.ids("#تلاجه"), {self.lantus, self.mixtard})   # ة / ه
