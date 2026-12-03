@@ -3824,7 +3824,8 @@ async function viewEstockMove() {
           const b = document.createElement("button");
           b.type = "button";
           b.className = "btn secondary";
-          b.textContent = `دي إي ستوك: ${d.name} (أصناف ${d.products}، فواتير بيع ${d.sales})`;
+          const n = (v) => (v < 0 ? "؟" : v);
+          b.textContent = `دي إي ستوك: ${d.name} (أصناف ${n(d.products)}، فواتير بيع ${n(d.sales)})`;
           b.addEventListener("click", () => withBusy(b, () => post({ database: d.name })));
           return b;
         }));

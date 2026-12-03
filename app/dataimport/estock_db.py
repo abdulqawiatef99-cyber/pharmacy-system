@@ -194,12 +194,20 @@ def resolve_runs(root: Path) -> tuple[list[Path], list[str]]:
 class DatabaseChoice(ValidationFailed):
     """More than one SQL Server database looks like E-Stock and none could be picked (review f10). Not an
     ExportError on purpose: the move screen shows this reason as is (not «إي ستوك مش شغال») and lets the owner
-    choose; details["databases"] lists the choices as {"name": "instance/database", "products", "sales"}."""
+    choose; details["databases"] lists the choices as {"name": "instance/database", "products", "sales"}
+    (row counts; -1 when the reader could not count them)."""
 
 
-# A chosen database is kept next to the read it applies to (estock_move): the rehearsal and a resume of the
-# same read take the same database without asking again.
-DATABASE_CHOICE = "estock-database.txt"
+def database_choice(listed: list[dict], database: str | None = None) -> DatabaseChoice:
+    """The same reason from the reader's discovery (estock_move) and from an export with several databases."""
+    n = lambda v: "؟" if v is None or v < 0 else str(v)
+    return DatabaseChoice(
+        ("قاعدة إي ستوك اللي اتختارت (%s) مش لاقيينها. " % database if database else
+         "اتلاقى أكتر من قاعدة بيانات فيها جداول إي ستوك ومش واضح أنهي واحدة الشغالة. ")
+        + "القواعد اللي اتلاقت: " + "، ".join(f"{x['name']} (أصناف {n(x['products'])}، فواتير بيع {n(x['sales'])})"
+                                             for x in listed)
+        + ". اختار قاعدة إي ستوك الشغالة.",
+        code="estock_database_choice", details={"databases": listed})
 
 
 def _table_rows(manifest_rows: list[dict], tables: tuple[str, ...]) -> int:
@@ -256,9 +264,6 @@ class Export:
             dirs = [man.parent]
             run = man.parent.parent if man.parent.name == "tables" else man.parent
             sm = read_summary(run)
-            choice = run / DATABASE_CHOICE
-            if database is None and choice.is_file():
-                database = choice.read_text(encoding="utf-8").strip() or None
             missing = sm["failed"]
             if (run / "summary.txt").is_file() and sm["result"] not in FINISHED:
                 unfinished = f"{run.name} (القراية مخلصتش: {sm['result'] or 'من غير نتيجة'})"   # a whole read (#345)
@@ -300,13 +305,7 @@ class Export:
         if len(pick) != 1 and (database or len(found) > 1):
             listed = [{"name": f"{i}/{d}", "products": _table_rows(groups[(i, d)], ("products",)),
                        "sales": _table_rows(groups[(i, d)], ("sales_header",))} for i, d in (found or groups)]
-            raise DatabaseChoice(
-                ("قاعدة إي ستوك اللي اتختارت (%s) مش لاقيينها. " % database if database else
-                 "اتلاقى أكتر من قاعدة بيانات فيها جداول إي ستوك ومش واضح أنهي واحدة الشغالة. ")
-                + "القواعد اللي اتلاقت: " + "، ".join(f"{x['name']} (أصناف {x['products']}، فواتير بيع {x['sales']})"
-                                                     for x in listed)
-                + ". اختار قاعدة إي ستوك الشغالة.",
-                code="estock_database_choice", details={"databases": listed})
+            raise database_choice(listed, database)
         if len(pick) != 1:
             raise ExportError("مش واضح أنهي قاعدة بيانات هي إي ستوك: "
                               + ", ".join(f"{i}/{d}" for i, d in groups) + " (استخدم --database)")

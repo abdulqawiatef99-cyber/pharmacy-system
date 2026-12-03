@@ -41,13 +41,21 @@ def supported() -> bool:
     return sys.platform == "win32"
 
 
-def read_export(folder: Path, progress) -> None:
-    """Run the shipped reader and translate only its progress counters for the browser."""
+CANDIDATE = re.compile(r"ESTOCK: CANDIDATE (-1|\d{1,12}) (-1|\d{1,12}) ([^\x00-\x1f]{1,300})")
+
+
+def read_export(folder: Path, progress, database: str | None = None) -> None:
+    """Run the shipped reader and translate only its progress counters for the browser.
+    database: the owner's choice when several databases looked like E-Stock (review f10); when the reader
+    finds several and cannot tell, it lists them and the owner's choice is raised as DatabaseChoice."""
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     command = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                "-File", str(SCRIPT), "-Guided", "-OutputDirectory", str(folder)]
+    if database:
+        command += ["-Database", database]
     tables = 0
     error = None
+    candidates = []
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           creationflags=subprocess.CREATE_NO_WINDOW,
                           encoding="utf-8", errors="replace") as process:
@@ -60,7 +68,12 @@ def read_export(folder: Path, progress) -> None:
                 progress("reading", tables)
             elif line in ERRORS:
                 error = ERRORS[line]
+            elif m := CANDIDATE.fullmatch(line):
+                candidates.append({"name": m[3].strip(), "products": int(m[1]), "sales": int(m[2])})
         code = process.wait()
+    if error == ERRORS["ESTOCK: AMBIGUOUS"] and candidates:
+        log.warning("E-Stock reader found %d candidate databases", len(candidates))
+        raise estock_db.database_choice(candidates, database)
     # A partial read can still produce the owner's report of missing tables.
     expected = {0: "PASS", 4: "PARTIAL"}.get(code)
     result = estock_db.read_summary(folder)["result"]
@@ -257,14 +270,16 @@ class EstockMove:
                 # Each attempt has its own export directory. A leftover reader after a server restart
                 # cannot overwrite the new read or make an interrupted export look complete.
                 work.mkdir(parents=True, exist_ok=True)
-                read_export(export, progress)
-                if database:        # kept with this read: the rehearsal and a resume of it use the same database
-                    (export / estock_db.DATABASE_CHOICE).write_text(database, encoding="utf-8")
                 try:
+                    if database:        # the reader exports the chosen database only
+                        read_export(export, progress, database)
+                    else:
+                        read_export(export, progress)
                     fingerprint = export_fingerprint(export)
                 except estock_db.DatabaseChoice as exc:
-                    # review f10: several databases look like E-Stock; the screen lists them for the owner to
-                    # choose (not «اتأكد إن إي ستوك شغال»). The next attempt reads again with the choice.
+                    # review f10: several databases look like E-Stock (from the reader, or in the export); the
+                    # screen lists them for the owner to choose (not «اتأكد إن إي ستوك شغال»). The next attempt
+                    # reads again and passes the choice to the reader.
                     checkpoint("failed", message=exc.message, databases=exc.details["databases"])
                     return
             else:

@@ -3,11 +3,14 @@
 sales). All exports are synthetic."""
 import csv
 import io
+import os
+import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
-from unittest import mock
+from unittest import mock, skipUnless
 
 from starlette.testclient import TestClient
 
@@ -16,6 +19,7 @@ from app.api.app import create_app
 from app.dataimport import estock_db, estock_move
 from tests.helpers import DBTestCase, OWNER_PW
 from tests.test_estock_db_import import base_tables, write_export
+from tests import test_estock_move as move_tests
 
 URL = "/api/estock/move"
 POST = {"X-Requested-With": "pharm", "Idempotency-Key": "synthetic-f10"}
@@ -81,18 +85,105 @@ class TestMoveChoice(DBTestCase):
             time.sleep(.02)
         self.fail(f"Timed out waiting for {phase}")
 
+
+AMBIGUOUS = ("ESTOCK: AMBIGUOUS\nESTOCK: CANDIDATE 120 35 PC\\SQLEXPRESS/PharmaA\n"
+             "ESTOCK: CANDIDATE 80 -1 PC\\SQLEXPRESS/Pharma B\n")
+
+
+def reader_process(stdout, code, write=None):
+    """A stand-in for the PowerShell reader: its output lines, its exit code, and the export it writes."""
+    def popen(command, **_):
+        if write:
+            write(Path(command[command.index("-OutputDirectory") + 1]))
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO(stdout)
+        process.wait.return_value = code
+        return process
+    return popen
+
+
+def synthetic_export(folder):
+    move_tests.TestMove.export(folder, lambda *_: None)
+
+
+def windows(test):
+    """Run read_export's Windows-only bits on any OS."""
+    test.enterContext(mock.patch.dict(os.environ, {"SystemRoot": str(test.tmp)}))
+    test.enterContext(mock.patch.object(estock_move.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True))
+
+
+class TestReaderChoice(DBTestCase):
+    """Codex P1 on #571: the guided reader itself stops on several databases, so the choice has to come
+    back from it and go to it."""
+
+    def setUp(self):
+        super().setUp()
+        windows(self)
+
+    def test_reader_lists_the_databases_it_found(self):
+        with mock.patch.object(estock_move.subprocess, "Popen", side_effect=reader_process(AMBIGUOUS, 2)):
+            with self.assertRaises(estock_db.DatabaseChoice) as asked:
+                estock_move.read_export(self.tmp / "exp", mock.Mock())
+        self.assertEqual(asked.exception.details["databases"],
+                         [{"name": "PC\\SQLEXPRESS/PharmaA", "products": 120, "sales": 35},
+                          {"name": "PC\\SQLEXPRESS/Pharma B", "products": 80, "sales": -1}])
+        self.assertIn("PC\\SQLEXPRESS/Pharma B (أصناف 80، فواتير بيع ؟)", asked.exception.message)
+
+    def test_the_choice_reaches_the_reader(self):
+        with mock.patch.object(estock_move.subprocess, "Popen",
+                               side_effect=reader_process("ESTOCK: FOUND\n", 0, synthetic_export)) as popen:
+            estock_move.read_export(self.tmp / "exp", mock.Mock(), "PC\\SQLEXPRESS/PharmaB")
+        command = popen.call_args[0][0]
+        self.assertEqual(command[command.index("-Database") + 1], "PC\\SQLEXPRESS/PharmaB")
+
+
+class TestMoveReaderChoice(TestMoveChoice):
+    def setUp(self):
+        super().setUp()
+        windows(self)
+
     def test_screen_names_the_databases_and_the_owner_chooses(self):
-        read = lambda folder, progress: two_databases(folder)
-        with mock.patch.object(estock_move, "read_export", side_effect=read):
+        commands = []
+
+        def popen(command, **options):
+            commands.append(command)
+            if "-Database" not in command:
+                return reader_process(AMBIGUOUS, 2)(command, **options)
+            return reader_process("ESTOCK: FOUND\n", 0, synthetic_export)(command, **options)
+
+        with mock.patch.object(estock_move.subprocess, "Popen", side_effect=popen):
             self.assertEqual(self.c.post(URL, headers=POST).status_code, 202)
             state = self.wait_for("failed")
             self.assertNotIn("اتأكد إن إي ستوك شغال", state["message"])
-            self.assertIn("PC/PharmaA", state["message"])
-            self.assertEqual([d["name"] for d in state["databases"]], ["PC/PharmaA", "PC/PharmaB"])
-            refused = self.c.post(URL, headers=POST, json={"database": "PC/Other"})
-            self.assertEqual(refused.status_code, 422, refused.text)
-            self.assertEqual(self.c.post(URL, headers=POST, json={"database": "PC/PharmaB"}).status_code, 202)
+            self.assertNotIn("الدعم", state["message"])
+            self.assertEqual([d["name"] for d in state["databases"]],
+                             ["PC\\SQLEXPRESS/PharmaA", "PC\\SQLEXPRESS/Pharma B"])
+            ok = self.c.post(URL, headers=POST, json={"database": "PC\\SQLEXPRESS/Pharma B"})
+            self.assertEqual(ok.status_code, 202, ok.text)
             done = self.wait_for("done")
-        self.assertEqual(done["database"], "PC/PharmaB")             # remembered for the next attempts
-        export = self.tmp / "estock-move" / self.ctx.org_id / done["id"] / "export"
-        self.assertEqual(estock_db.Export(export).database, "PharmaB")   # the rehearsal read the chosen one
+        self.assertEqual(commands[-1][commands[-1].index("-Database") + 1], "PC\\SQLEXPRESS/Pharma B")
+        self.assertEqual(done["database"], "PC\\SQLEXPRESS/Pharma B")
+        # «اعمل تجربة جديدة» keeps the choice: the reader gets it again without asking
+        with mock.patch.object(estock_move.subprocess, "Popen", side_effect=popen):
+            self.assertEqual(self.c.post(URL, headers=POST, json={"replace_id": done["id"]}).status_code, 202)
+            self.wait_for("done")
+        self.assertEqual(commands[-1][commands[-1].index("-Database") + 1], "PC\\SQLEXPRESS/Pharma B")
+
+
+@skipUnless(move_tests.POWERSHELL, "PowerShell executable unavailable")
+class TestShippedReaderChoice(DBTestCase):
+    """The shipped .ps1 with synthetic SQL metadata (tests/test_estock_move.py): a restored copy and the live
+    database on one instance."""
+
+    def test_reader_prints_the_candidates(self):
+        result = move_tests.TestMove.synthetic_sql_reader(self, "Live")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("ESTOCK: AMBIGUOUS", result.stdout)
+        self.assertRegex(result.stdout, r"ESTOCK: CANDIDATE -?\d+ -?\d+ SYNTHETIC/Live")
+        self.assertRegex(result.stdout, r"ESTOCK: CANDIDATE -?\d+ -?\d+ SYNTHETIC/Restored")
+
+    def test_reader_takes_the_chosen_database(self):
+        result = move_tests.TestMove.synthetic_sql_reader(self, "Live", "-Database", "SYNTHETIC/Live")
+        self.assertIn("ESTOCK: FOUND", result.stdout, result.stdout + result.stderr)
+        self.assertIn("SYNTHETIC PERMITTED QUERY", result.stdout)

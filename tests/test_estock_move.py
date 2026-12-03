@@ -364,7 +364,7 @@ class TestMove(DBTestCase):
         self.assertIn("ESTOCK: FOUND", result.stdout)
         self.assertIn("SYNTHETIC PERMITTED QUERY", result.stdout)
 
-    def synthetic_sql_reader(self, config_db):
+    def synthetic_sql_reader(self, config_db, *extra):
         """Exercise discovery through the script with synthetic SQL metadata and no network."""
         source = estock_move.SCRIPT.read_text(encoding="utf-8-sig")
         source = re.sub(r"Get-Service -ErrorAction SilentlyContinue \| Where-Object \{ .*? \}",
@@ -406,7 +406,8 @@ function Try-Open([string]$cs) {
         install.mkdir()
         (install / "data.config").write_text(f"Server=(local);Initial Catalog={config_db};Integrated Security=True")
         return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                 "-File", str(script), "-Guided", "-OutputDirectory", str(self.tmp / "export-test")],
+                                 "-File", str(script), "-Guided", "-OutputDirectory", str(self.tmp / "export-test"),
+                                 *extra],
                                 env={**os.environ, "LOCALAPPDATA": str(self.tmp), "COMPUTERNAME": "SYNTHETIC",
                                      "TEST_CATALOG": config_db},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
