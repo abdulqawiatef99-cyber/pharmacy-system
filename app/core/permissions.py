@@ -110,6 +110,7 @@ APPROVER_ROLES = ("owner", "manager")
 PIN_LOGIN_ROLES = ("assistant", "pharmacist")
 PIN_SESSION_PERMISSIONS = frozenset({
     "items.read", "inventory.read", "safety.read", "sales.read", "sales.create", "sales.return", "cash.close",
+    "sales.credit",      # kept only when the person has it (role or per-person grant): Codex P2 on #525
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once

@@ -29,3 +29,20 @@ class TestCreditSalePermission(Base):
         people.set_exception(self.db, self.ctx, uid, "sales.credit", "grant")
         self.assertEqual(self.sell(self.login("asst", PW), units=2, credit=4000, customer=self.cust)["status"],
                          "completed")
+
+
+class TestCreditInPinSession(Base):
+    def test_a_granted_credit_sale_works_in_a_quick_pin_session(self):
+        from app.core import accounts
+        self.cd.open(self.ctx, 0)
+        cust = self.s.create_customer(self.ctx, name="عميل تجربة", credit_limit=100000)
+        uid = people.add_user(self.db, self.ctx, username="pharm-pin", full_name="P", password=PW, role_code="pharmacist",
+                              pin="5791")
+        token = people.pin_login(self.db, self.ctx.org_id, uid, "5791")["token"]
+        pin_ctx = accounts.resolve_session(self.db, token)
+        self.assertTrue(pin_ctx.can("sales.credit"))
+        self.assertEqual(self.sell(pin_ctx, units=2, credit=4000, customer=cust)["status"], "completed")
+        aid = people.add_user(self.db, self.ctx, username="asst-pin", full_name="A", password=PW, role_code="assistant",
+                              pin="8642")
+        asst = accounts.resolve_session(self.db, people.pin_login(self.db, self.ctx.org_id, aid, "8642")["token"])
+        self.assertFalse(asst.can("sales.credit"))                    # never more than the person holds
