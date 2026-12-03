@@ -1738,6 +1738,8 @@ function renderInvoice(keepPicker = true) {
     <div class="totals">
       <div>إجمالي فاتورة المورد<b>${money(inv.declared_total) || "—"}</b></div>
       <div>الإجمالي المحسوب<b>${money(inv.computed_total) || "—"}</b></div>
+      <div title="مجموع (الكمية × سعر الجمهور) من غير البونص">إجمالي الجمهور<b>${inv.public_total == null ? "—" : money(inv.public_total)}</b></div>
+      <div title="الفرق بين إجمالي الجمهور والإجمالي المحسوب، كنسبة من إجمالي الجمهور">متوسط خصم الفاتورة<b>${inv.avg_discount_bp == null ? "—" : `${(inv.avg_discount_bp / 100).toFixed(2)}%`}</b></div>
       <div class="${diff == null ? "" : diff === 0 ? "t-ok" : totalErr ? "t-err" : "t-warn"}">${diff == null ? "الفرق" : diff === 0 ? "✓ الإجماليان متطابقان" : totalErr ? "✕ الفرق" : "⚠ الفرق (مقبول)"}<b>${diff == null ? "—" : money(diff)}</b>
         ${totalErr ? `<span>سطر زائد أو سطر ناقص؟ راجع قبل الاعتماد</span>` : ""}</div>
       ${lines.some((l) => l.distributor_margin) ? `<div title="مجموع (الكمية × هامش الموزع)، بيتزوّد على مجموع الأسطر زي آخر ورقة الموزع">هامش الموزع<b>${money(lines.reduce((a, l) => a + (l.qty || 0) * (l.distributor_margin || 0), 0))}</b></div>` : ""}

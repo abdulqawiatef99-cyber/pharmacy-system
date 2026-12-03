@@ -464,6 +464,10 @@ class Purchasing:
         inv["acknowledged_issues"] = json.loads(inv["acknowledged_issues"])
         inv.pop("raw_extraction", None)
         inv["pay"] = self.pay_plan(ctx, inv)
+        # owner request 22: shown only, never stored and never used in a purchase amount
+        inv["public_total"], whole = validation.public_total(lines)
+        inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
+            if whole else None
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
