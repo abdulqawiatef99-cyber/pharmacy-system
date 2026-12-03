@@ -79,7 +79,7 @@ def export_fingerprint(folder: Path) -> str:
         raise estock_db.ExportError("القراية المحفوظة ناقصة. جرّب تقرا إي ستوك من الأول.")
     digest = hashlib.sha256()
     for path in (folder / "summary.txt", folder / "tables" / "manifest.csv"):
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(estock_db.file_sha256(path))
     digest.update(estock_db.Export(folder).source_sha().encode("ascii"))
     return digest.hexdigest()
 
