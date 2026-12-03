@@ -498,6 +498,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
                 if (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
+                        and req.method == "GET" and approvals.eligible(ctx, permission)):
+                    # a read is bound too: the grant is for this method, path and permission only
+                    challenge = await run_in_threadpool(
+                        approvals.challenge, ctx, req.state.session_token, action, permission, None)
+                    details = {**details, "summary": {"method": req.method, "target": req.url.path},
+                               "challenge": challenge}
+                elif (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
                     intent = await _approval_intent(req)
