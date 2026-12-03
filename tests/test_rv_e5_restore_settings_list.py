@@ -88,6 +88,26 @@ class TestRestoreTellsSettingsNotCarried(unittest.TestCase):
         self.assertIn("ما بتسجلش إعدادات الجهاز", r["not_carried"][0])
         self.assertEqual(len(self.notes()), 1)
 
+    def test_every_line_reaches_the_owner_when_all_settings_differ(self):
+        # Codex P2 on #553: one notification body is cut at 500 characters; the later lines were lost
+        (self.src / "backup_settings.json").write_text(json.dumps(
+            {"interval_min": 15, "offsite_dir": "E:\\" + "مجلد" * 64, "keep_last": 30, "keep_daily": 20,
+             "keep_weekly": 12, "on_shift_close": False}), encoding="utf-8")
+        db = Database(self.src / "pharmacy.db")
+        try:
+            arch = backup.create(db, self.src / "uploads", self.tmp / "pc1" / "backups")
+        finally:
+            db.close()
+        r = self.restore(arch)
+        self.assertEqual(len(r["not_carried"]), 7, r["not_carried"])
+        notes = self.notes()
+        bodies = " ".join(n["body"] for n in notes)
+        for line in r["not_carried"]:
+            self.assertIn(line, bodies)                          # whole, never cut
+        self.assertTrue(all(len(n["body"]) <= 500 for n in notes))
+        self.assertIn("واي فاي", bodies)
+        self.assertIn("قفل الشيفت", bodies)
+
     def test_odd_values_in_the_manifest_are_ignored(self):
         m = {"device_settings": {"offsite_dir": 5, "interval_min": True, "lan": "yes", "keep_last": -1}}
         self.assertEqual(backup.not_carried(m, self.dst), [])

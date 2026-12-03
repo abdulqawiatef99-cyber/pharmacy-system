@@ -344,12 +344,32 @@ def device_settings(data_dir: Path) -> dict:
     return out
 
 
+NOTE_BODY = 500          # notify.emit keeps this much of a body
+
+
+def _short(path: str) -> str:
+    """A long folder path, shortened in the middle so a line always fits one notification."""
+    return path if len(path) <= 120 else path[:50] + "…" + path[-50:]
+
+
+def _bodies(lines: list[str]) -> list[str]:
+    """The lines packed into notification bodies of at most NOTE_BODY characters, never cutting a line
+    (Codex P2 on #553: one joined body lost the later lines)."""
+    out: list[str] = []
+    for line in lines:
+        if out and len(out[-1]) + 1 + len(line) <= NOTE_BODY:
+            out[-1] += " " + line
+        else:
+            out.append(line)
+    return out
+
+
 def _yes_no(v: bool) -> str:
     return "شغّال" if v else "مقفول"
 
 
 _SETTING_LINES = {
-    "offsite_dir": ("النسخ للفلاشة أو المجلد الخارجي", lambda v: f"على «{v}»" if v else "مقفول",
+    "offsite_dir": ("النسخ للفلاشة أو المجلد الخارجي", lambda v: f"على «{_short(v)}»" if v else "مقفول",
                     "اضبطه تاني من الإعدادات ← النسخ الاحتياطي"),
     "interval_min": ("فترة النسخ التلقائي", lambda v: f"كل {v} دقيقة", "من الإعدادات ← النسخ الاحتياطي"),
     "keep_last": ("عدد آخر النسخ المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
@@ -685,10 +705,12 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                 if todo:
                     from . import notify
                     from .permissions import Context
+                    bodies = _bodies(todo)
                     for o in restored.all("SELECT id FROM organizations"):
-                        notify.emit(restored, Context(user_id="system", org_id=o["id"], branch_id=None),
-                                    "restore_settings", "warning", "إعدادات الجهاز ما رجعتش مع النسخة، اضبطها تاني",
-                                    " ".join(todo))
+                        for i, text in enumerate(bodies, 1):
+                            notify.emit(restored, Context(user_id="system", org_id=o["id"], branch_id=None),
+                                        "restore_settings", "warning", "إعدادات الجهاز ما رجعتش مع النسخة، اضبطها تاني"
+                                        + (f" ({i} من {len(bodies)})" if len(bodies) > 1 else ""), text)
             restored.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")    # into the file that is moved below
             missing = []
             for p in soft:
