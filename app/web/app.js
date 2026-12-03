@@ -6541,6 +6541,7 @@ function chanOptions(kind, sel) {
 }
 
 // U3-6: the chosen customer's usual items (last 6 months), one click adds his usual quantity
+const usualShown = () => { try { return localStorage.getItem("posUsual") !== "0"; } catch { return true; } };
 async function posUsual() {
   const box = $("#posUsual"), cid = SALE?.customer_id;
   if (!box || !cid) return;
@@ -6553,10 +6554,15 @@ async function posUsual() {
   let all;
   try { all = await mine.items; } catch { if (POS.usual === mine) POS.usual = null; return; }
   if (SALE?.customer_id !== cid || SALE?.id !== sale || !$("#posUsual")) return;
-  const items = all.slice(0, 8);
-  $("#posUsual").innerHTML = items.length ? `<p class="muted small">أدويته المعتادة (آخر 6 شهور):</p>${items.map((x, i) =>
+  const items = all.slice(0, 8), show = usualShown();
+  // owner 2/12: a button shows and hides them; shown at first, and the choice is remembered on this PC
+  $("#posUsual").innerHTML = items.length ? `<p class="muted small">أدويته المعتادة (آخر 6 شهور): <button class="btn small secondary" id="usualTgl" type="button" aria-expanded="${show}">${show ? "اخفيها ▴" : "اظهرها ▾"}</button></p>${!show ? "" : items.map((x, i) =>
     `<button class="btn small secondary" data-usual="${i}" ${x.in_stock ? "" : "disabled title=\"مش متوفر\""}>＋ ${bidi(upperEn(x.name_en || x.name_ar || ""))}
       <span class="muted">${esc(fmtStock(x.last_qty || 1, x))}${x.in_stock && x.add_qty < (x.last_qty || 1) ? ` · المتاح ${esc(fmtStock(x.add_qty, x))}` : ""}${x.refill_days_left != null ? ` · ميعاده ${x.refill_days_left <= 0 ? "دلوقتي" : `بعد ${x.refill_days_left} يوم`}` : ""}</span></button>`).join("")}` : "";
+  $("#usualTgl")?.addEventListener("click", () => {
+    try { localStorage.setItem("posUsual", show ? "0" : "1"); } catch { /* per-viewer only */ }
+    posUsual();
+  });
   $("#posUsual").querySelectorAll("[data-usual]").forEach((b) => b.addEventListener("click", () => {
     const x = items[+b.dataset.usual], q = x.add_qty || x.last_qty || 1, ps = x.pack_size || 1;   // no more than in stock
     addItem({ ...x, id: x.item_id }, q % ps === 0 ? q / ps : 0, q % ps === 0 ? 0 : q);

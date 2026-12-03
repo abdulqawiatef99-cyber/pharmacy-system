@@ -3582,6 +3582,8 @@ window.I18N_EN = {
 "أقصى عدد في المرة 500 ملصق؛ المختار 0. قلّل العدد أو اطبع على دفعات": "At most 500 labels per job; 0 selected. Lower the counts or print in batches",
 "أدوية العميل": "Customer's medicines",
 "أدويته المعتادة (آخر 6 شهور):": "His usual items (last 6 months):",
+"اخفيها ▴": "Hide ▴",
+"اظهرها ▾": "Show ▾",
 "(آخر 6 شهور)": "(last 6 months)",
 "مرات الشراء": "Times bought",
 "الكمية المعتادة": "Usual quantity",
