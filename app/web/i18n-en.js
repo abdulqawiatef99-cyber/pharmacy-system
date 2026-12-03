@@ -225,6 +225,8 @@ window.I18N_EN = {
 "انسخ": "Copy",
 "اتنسخت": "Copied",
 "سجّل إن طلبية 0 اتبعتت؟ (البرنامج ما بيبعتش حاجة؛ ده تسجيل للمتابعة بس)": "Record that the order to 0 was sent? (the program sends nothing; this is only for tracking)",
+"طلبية 0 من 0 لسه «اتبعتت» (0 علبة)؛ عدّى أسبوعين فمش محسوبة في الطريق. علّم عليها أو اسأل المورد": "Order from 0 since 0 still «Sent» (0 packs); two weeks have passed so it is not counted as on the way. Mark it or ask the supplier",
+"الطلبية دي متسجلة من شوية؛ ما اتسجلتش تاني": "This order was recorded a moment ago; it was not recorded again",
 "اتسجلت للمتابعة": "Recorded for tracking",
 "وصل كام علبة من 0؟": "How many packs of 0 arrived?",
 "اتحدّث السعر": "Price updated",
