@@ -8,6 +8,8 @@ from pathlib import Path
 from app.catalog import service as catalog
 from app.core.errors import Forbidden, NotFound
 from app.purchasing.service import Purchasing
+from tests.helpers import OWNER_PW, needs_browser
+from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase, H
 
 FUT = (date.today() + timedelta(days=700)).isoformat()
@@ -105,3 +107,56 @@ class TestLastSupplierDiscount(APICase):
         self.assertIn('$("#qaLastDisc", picker).addEventListener("click"', js)
         en = (ROOT / "app" / "web" / "i18n-en.js").read_text(encoding="utf-8")
         self.assertIn('"آخر خصم من نفس المورد": "Last discount from this supplier",', en)
+
+
+BROWSER = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, invoice] = process.argv.slice(1);
+""" + LOGIN + r"""
+  p.on('dialog', d => d.dismiss());
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/purchases/' + invoice);
+  await p.waitForSelector(`#qa[data-invoice="${invoice}"] #qaQ`);
+  const hiddenFirst = await p.locator('#qaLastDisc').isHidden();
+  await p.fill('#qaQ', 'Remember tab');
+  await p.locator('#qaRes [data-qa]').first().click();
+  await p.locator('#qaLastDisc').waitFor({ state: 'visible' });
+  const text = await p.locator('#qaLastDisc').innerText();
+  const before = await p.inputValue('#qaDisc');
+  await p.locator('#qaLastDisc').click();
+  const taken = await p.inputValue('#qaDisc');
+  await p.fill('#qaDisc', '20');
+  const edited = await p.inputValue('#qaDisc');
+  await p.fill('#qaQ', 'Unrelated');
+  await p.waitForTimeout(600);
+  const hiddenAfter = await p.locator('#qaLastDisc').isHidden();
+  console.log(JSON.stringify({ hiddenFirst, text, before, taken, edited, hiddenAfter }));
+  await b.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestSuggestionOnScreen(APICase):
+    def test_shown_not_typed_until_pressed_then_editable(self):
+        p = Purchasing(self.db, self.s)
+        sup = catalog.create_supplier(self.db, self.ctx, name="Synthetic Company", supplier_type="company")
+        item = catalog.create_item(self.db, self.ctx, {"name_en": "Remember tab", "public_price": 4000})
+        catalog.create_item(self.db, self.ctx, {"name_en": "Unrelated cap", "public_price": 4000})
+        old = p.create_manual(self.ctx, supplier_id=sup)
+        p.update_header(self.ctx, old, {"invoice_no": "L-1", "invoice_date": date.today().isoformat()}, None)
+        p.add_line(self.ctx, old, {"item_id": item, "qty": 2, "public_price": 4000, "discount_bp": 2250,
+                                   "batch_no": "B1", "expiry_date": FUT}, None)
+        p.approve(self.ctx, old, None)
+        draft = p.create_manual(self.ctx, supplier_id=sup)
+        out = run_node(self, BROWSER, "owner", OWNER_PW, draft)
+        self.assertTrue(out["hiddenFirst"])
+        self.assertIn("آخر خصم من نفس المورد: 22.5%", out["text"])
+        self.assertEqual(out["before"], "")                 # shown, not typed
+        self.assertEqual(out["taken"], "22.5")              # typed only when pressed
+        self.assertEqual(out["edited"], "20")               # and still editable
+        self.assertTrue(out["hiddenAfter"])                 # gone when the item is no longer picked
