@@ -115,7 +115,7 @@ def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
         f"آجل: {_egp(r['credit_total'])} ج",
         f"المرتجع: {_egp(r['returns_total'])} ج ({r['returns_count']}) · الملغي: {r['voided_count']} فاتورة",
         f"الخصومات: {_egp(r['discount_total'])} ج",
-        f"المتوقع في الدرج: {_egp(r['expected_cash'])} ج · المعدود: {_egp(r['counted_cash'])} ج · "
+        f"المتوقع في الخزينة: {_egp(r['expected_cash'])} ج · المعدود: {_egp(r['counted_cash'])} ج · "
         + ("مطابق" if not diff else f"{'عجز' if diff < 0 else 'زيادة'} {_egp(abs(diff))} ج"),
     ]
     shift = db.one("SELECT * FROM cash_shifts WHERE id=? AND org_id=?", (shift_id, ctx.org_id))

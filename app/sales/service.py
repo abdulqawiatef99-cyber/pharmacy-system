@@ -43,10 +43,10 @@ def _void_drawer_message(ctx: Context, already_out: int):
             raise
         details = dict(e.details)
         owed = already_out + int(details.get("amount") or 0)
-        message = (f"الدرج مفيهوش نقدية كفاية علشان ترجّع {egp(owed)} ج للعميل. الأول حوّل المبلغ من الخزنة للدرج"
-                   " (الخزنة والحسابات ← تحويل بين الحسابات)، أو اطلب ده من المدير، وبعدين ألغِ الفاتورة تاني.")
+        message = (f"الخزينة مفيهاش نقدية كفاية علشان ترجّع {egp(owed)} ج للعميل. الأول حوّل المبلغ من الخزينة الرئيسية للخزينة"
+                   " (الخزينة الرئيسية والحسابات ← تحويل بين الحسابات)، أو اطلب ده من المدير، وبعدين ألغِ الفاتورة تاني.")
         if "balance" in details:
-            message += f" النقدية في الدرج دلوقتي {egp(max(0, details['balance'] + already_out))} ج."
+            message += f" النقدية في الخزينة دلوقتي {egp(max(0, details['balance'] + already_out))} ج."
         raise Conflict(message, code="drawer_negative", details=details) from None
 
 
