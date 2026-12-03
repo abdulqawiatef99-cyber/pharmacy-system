@@ -360,6 +360,11 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
                         f"مرتجع فاتورة إي ستوك {sales_id}", ctx.user_id))
         if parts["cash"]:
             cash.record(db, ctx, -parts["cash"], "refund", rid, f"مرتجع فاتورة إي ستوك {sales_id}")
+        if parts["card"]:
+            # the card part leaves the card account as a program sale's card return does (review a-money 6)
+            from ..finance import money
+            money.refund_tender(db, ctx, sales_id, "card", None, parts["card"], return_id=rid,
+                                note=f"مرتجع فاتورة إي ستوك {sales_id}")
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
                      after={**out, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
