@@ -55,10 +55,26 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str) -> dict:
         security.dummy_verify(str(pin))
         raise generic
     if not security.verify_password(str(pin), u["pin_hash"]):
-        with db.transaction():
-            audit.record(db, None, "auth.pin_failed", "user", user_id, org_id=org_id)
+        _failed_pin(db, u, org_id)
         raise generic
     return dict(u)
+
+
+def _failed_pin(db: Database, user, org_id: str) -> None:
+    """Record a wrong PIN and warn the owner and managers after repeated failures on this PIN, from any
+    screen or source (review d-security 1). Owner decision 02/12: the account is never locked."""
+    cutoff = accounts.iso(accounts.utcnow() - accounts.FAILED_LOGIN_WINDOW)
+    with db.transaction():
+        audit.record(db, None, "auth.pin_failed", "user", user["id"], org_id=org_id)
+        recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
+                        " AND action='auth.pin_failed' AND at>=? LIMIT ?",
+                        (org_id, user["id"], cutoff, accounts.MAX_FAILED_LOGINS))
+        if len(recent) == accounts.MAX_FAILED_LOGINS and not db.one(
+                "SELECT 1 FROM notifications WHERE org_id=? AND created_at>=? AND kind='failed_pin'"
+                " AND entity_id=?", (org_id, cutoff, user["id"])):
+            ctx = Context(user_id=None, org_id=org_id, branch_id=None)
+            accounts.notify.emit(db, ctx, "failed_pin", "warning", "محاولات خاطئة متكررة للرقم السري",
+                                 user["username"], "user", user["id"])
 
 
 def pin_login(db: Database, org_id: str, user_id: str, pin: str, *, ip: str | None = None,

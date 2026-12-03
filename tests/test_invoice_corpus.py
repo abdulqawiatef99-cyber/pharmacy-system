@@ -19,7 +19,7 @@ from app.purchasing.service import Purchasing
 from tests.helpers import DBTestCase
 
 FUT = (date.today() + timedelta(days=700)).strftime("%m/%Y")
-SOON = (date.today() + timedelta(days=60)).strftime("%m/%Y")
+SOON = (date.today() + timedelta(days=130)).strftime("%m/%Y")     # 3 to 6 months: a reason (b-stock 1)
 
 
 def xlsx(rows):
