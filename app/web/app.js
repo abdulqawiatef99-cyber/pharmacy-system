@@ -8,6 +8,8 @@ let ME = null;
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (p) => (p == null ? "" : (p / 100).toFixed(2));
+// net and total figures: the same digits as money(), with the piastres as their own part (styled by .mny-q)
+const moneyParts = (p) => { const t = money(p), i = t.lastIndexOf("."); return t && `<span class="mny-p">${t.slice(0, i)}</span><span class="mny-q">${t.slice(i)}</span>`; };
 // the item lists send base_unit_name / pack_unit_name, a sale line's item base_unit / pack_unit (UX-27: both read)
 const unitName = (it) => { const u = it.base_unit_name ?? it.base_unit; return !u || u === "unit" ? "وحدة" : u; };
 const packName = (it) => { const u = it.pack_unit_name ?? it.pack_unit; return !u || u === "pack" ? "علبة" : u; };
@@ -1615,7 +1617,10 @@ function fieldInput(line, field, value, { type = "number", step = "0.01", descri
   const cls = [low ? "low" : "", src === "inferred" ? "inferred" : "", src === "ai" ? "ai" : ""].join(" ");
   const title = src ? `${SRC_LABEL[src] || src}${conf !== undefined ? ` — ثقة ${Math.round(conf * 100)}%` : ""}` : "";
   const dis = CUR.invoice.status !== "draft" ? "disabled" : "";
-  return `<input class="${cls}" data-line="${esc(line.id)}" data-field="${field}" type="${type}"
+  // net and total: the box is as wide as its number, so the piastres are never cut (owner request 24)
+  // (a class per length, not a style attribute: the page's security policy drops inline styles)
+  const wide = field === "unit_net_price" || field === "line_total" ? ` mny-in mny-w${Math.min(12, Math.max(6, String(value ?? "").length))}` : "";
+  return `<input class="${cls}${wide}" data-line="${esc(line.id)}" data-field="${field}" type="${type}"
     ${type === "number" ? `step="${step}" min="0"` : ""} value="${esc(value)}" title="${esc(title)}"
     autocomplete="off" aria-label="${esc(FIELD_AR[field] || field)}" ${describedBy ? `aria-describedby="${esc(describedBy)}"` : ""} ${dis}>
     ${low && !dis ? `<button class="btn small secondary" data-confirm="${esc(line.id)}" data-cfield="${field}">تأكيد</button>` : ""}`;
@@ -1736,9 +1741,9 @@ function renderInvoice(keepPicker = true) {
   <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">
     <div class="invoice-side-scroll">
     <div class="totals">
-      <div>إجمالي فاتورة المورد<b>${money(inv.declared_total) || "—"}</b></div>
-      <div>الإجمالي المحسوب<b>${money(inv.computed_total) || "—"}</b></div>
-      <div class="${diff == null ? "" : diff === 0 ? "t-ok" : totalErr ? "t-err" : "t-warn"}">${diff == null ? "الفرق" : diff === 0 ? "✓ الإجماليان متطابقان" : totalErr ? "✕ الفرق" : "⚠ الفرق (مقبول)"}<b>${diff == null ? "—" : money(diff)}</b>
+      <div>إجمالي فاتورة المورد<b>${moneyParts(inv.declared_total) || "—"}</b></div>
+      <div>الإجمالي المحسوب<b>${moneyParts(inv.computed_total) || "—"}</b></div>
+      <div class="${diff == null ? "" : diff === 0 ? "t-ok" : totalErr ? "t-err" : "t-warn"}">${diff == null ? "الفرق" : diff === 0 ? "✓ الإجماليان متطابقان" : totalErr ? "✕ الفرق" : "⚠ الفرق (مقبول)"}<b>${diff == null ? "—" : moneyParts(diff)}</b>
         ${totalErr ? `<span>سطر زائد أو سطر ناقص؟ راجع قبل الاعتماد</span>` : ""}</div>
       ${lines.some((l) => l.distributor_margin) ? `<div title="مجموع (الكمية × هامش الموزع)، بيتزوّد على مجموع الأسطر زي آخر ورقة الموزع">هامش الموزع<b>${money(lines.reduce((a, l) => a + (l.qty || 0) * (l.distributor_margin || 0), 0))}</b></div>` : ""}
       <div>عدد الأصناف<b>${lines.length}</b></div>
@@ -4962,9 +4967,9 @@ async function viewSale(id) {
   <section class="panel"><div class="row between"><h1>فاتورة بيع ${s.sale_no ?? ""} ${s.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : ""}</h1>
     <div class="row"><a class="btn secondary" href="/receipt/${s.id}" target="_blank">طباعة</a><a href="#/sales">رجوع للفواتير</a></div></div>
 
-    <div class="totals"><div>الإجمالي<b>${money(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
+    <div class="totals"><div>الإجمالي<b>${moneyParts(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
       ${s.delivery_fee ? `<div>رسوم التوصيل<b>${money(s.delivery_fee)}</b></div>` : ""}
-      <div>المطلوب<b>${money(s.total + (s.rounding || 0))}</b>${s.rounding ? `<span>تقريب النقدي ${s.rounding > 0 ? "+" : "−"}${money(Math.abs(s.rounding))} (مش مبيعات)</span>` : ""}</div><div>نقدي<b>${money(s.paid_cash)}</b></div>
+      <div>المطلوب<b>${moneyParts(s.total + (s.rounding || 0))}</b>${s.rounding ? `<span>تقريب النقدي ${s.rounding > 0 ? "+" : "−"}${money(Math.abs(s.rounding))} (مش مبيعات)</span>` : ""}</div><div>نقدي<b>${money(s.paid_cash)}</b></div>
       <div>بطاقة<b>${money(s.paid_card)}</b></div>${s.paid_transfer ? `<div>تحويل<b>${money(s.paid_transfer)}</b></div>` : ""}<div>آجل<b>${money(s.on_credit)}</b></div><div>مرتجع<b>${money(s.returned_total)}</b></div>
       <div>العميل<b>${esc(s.customer?.name || "—")}</b></div></div>
     ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
@@ -6603,7 +6608,7 @@ function renderSide() {
         <label class="f">الهاتف <input data-dl="phone" inputmode="tel" value="${esc(d.phone || "")}" autocomplete="off"></label>
         <label class="f">مندوب التوصيل <input data-dl="courier" value="${esc(d.courier || "")}" autocomplete="off"></label>
         <label class="f">رسوم التوصيل (ج) <input data-dl="fee" type="number" min="0" step="0.5" value="${s.delivery_fee ? money(s.delivery_fee) : ""}" autocomplete="off"></label></div>` : ""}
-      <div class="sum"><span>الإجمالي</span><b>${money(s.subtotal)}</b></div>
+      <div class="sum"><span>الإجمالي</span><b>${moneyParts(s.subtotal)}</b></div>
       ${s.lines.length ? invDiscFields(s) : ""}
       ${s.discount_total ? `<div class="sum ok"><span>خصم</span><b>${money(s.discount_total)}</b></div>` : ""}
       ${s.delivery_fee ? `<div class="sum"><span>رسوم التوصيل</span><b>${money(s.delivery_fee)}</b></div>` : ""}
@@ -6635,7 +6640,7 @@ function renderSide() {
     </div>
     </div>
     <div class="pos-bar">
-      <div class="sum due"><span>المطلوب</span><b>${money(dueNow(s))}</b></div>
+      <div class="sum due"><span>المطلوب</span><b>${moneyParts(dueNow(s))}</b></div>
       <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
       <div class="pos-tender">
         ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
