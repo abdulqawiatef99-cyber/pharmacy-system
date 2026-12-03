@@ -34,9 +34,12 @@ def _reference(rows, ms):
 
 class PlanSalesSummed(DBTestCase):
     def setUp(self):
+        # Cairo time (UTC+2/+3) where the clock can be set; Windows has no tzset and keeps the PC's own zone,
+        # which the same comparison still checks
         self._tz = os.environ.get("TZ")
-        os.environ["TZ"] = "Africa/Cairo"
-        time.tzset()
+        if hasattr(time, "tzset"):
+            os.environ["TZ"] = "Africa/Cairo"
+            time.tzset()
         super().setUp()
         demand._cache.clear()
         self.items = [cat.create_item(self.db, self.ctx, {"name_en": f"Sumcheck {i}", "public_price": 1000})
@@ -62,6 +65,8 @@ class PlanSalesSummed(DBTestCase):
 
     def tearDown(self):
         super().tearDown()
+        if not hasattr(time, "tzset"):
+            return
         if self._tz is None:
             os.environ.pop("TZ", None)
         else:
