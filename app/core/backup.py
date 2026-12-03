@@ -70,7 +70,24 @@ def warnings_ar(problems: list[str]) -> list[str]:
     return out
 
 
-RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the launcher
+RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
+
+
+def owner_accepted(archive: Path, data_dir: Path) -> bool:
+    """True when the first-run screen recorded the owner's confirmation for this very file (its sha256).
+    Read by `manage.py restore`, which the smart update keeps current: the installed launcher stays the one
+    from the last installer (docs/SMART_UPDATE.md), so the confirmation cannot depend on it (Codex P1 on
+    #591). The marker covers one restore only and is removed once read, matching or not."""
+    marker = Path(data_dir) / RESTORE_ACCEPTED
+    if not marker.exists():
+        return False
+    try:
+        want = str(json.loads(marker.read_text(encoding="utf-8")).get("sha256") or "")
+        return len(want) == 64 and Path(archive).is_file() and archive_sha256(Path(archive)) == want
+    except (OSError, ValueError, AttributeError):
+        return False
+    finally:
+        marker.unlink(missing_ok=True)
 
 
 def archive_sha256(archive: Path) -> str:

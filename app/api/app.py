@@ -836,16 +836,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # #522). So it is restored, but only after the owner read the warnings and confirmed. A damaged file,
         # a bad checksum or a missing attachment is still refused before anything is written.
         hard, warned = backup_mod.blocking(info), backup_mod.warnings_of(info)
-        if hard or not warned or not accepted:
+        if hard or (warned and not accepted):
             pending.unlink(missing_ok=True)
             if warned and not hard:
                 raise Conflict("النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات"
                                " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
             raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(info["problems"][:3]))
-        (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
-            json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
-            encoding="utf-8")
+        if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
+            (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
+                json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
+                encoding="utf-8")
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 

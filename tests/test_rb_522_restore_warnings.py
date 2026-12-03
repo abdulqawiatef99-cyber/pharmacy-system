@@ -113,6 +113,19 @@ class TestFirstRunRestoreOfAWarnedBackup(DBTestCase):
         self.assertEqual(marker["sha256"], hashlib.sha256(self.warned.read_bytes()).hexdigest())
         self.assertTrue(marker["warnings"])
 
+    def test_a_clean_backup_restores_without_any_confirmation(self):
+        """Codex P1 on #591: a backup with no warning at all must restore as it did before, no question asked."""
+        clean_db = Database(self.tmp / "clean.db")
+        clean_db.migrate()
+        clean = backup.create(clean_db, self.tmp / "clean-up", self.tmp / "clean-bk")
+        clean_db.close()
+        self.assertFalse(backup.verify_archive(clean)["problems"])
+        r, timer = self.post(clean)
+        self.assertEqual(r.status_code, 200, r.text)
+        timer.assert_called_once()
+        self.assertTrue((self.data / "pending_restore.zip").exists())
+        self.assertFalse((self.data / backup.RESTORE_ACCEPTED).exists())   # nothing to confirm
+
     def test_a_damaged_backup_is_still_refused_even_when_confirmed(self):
         r, timer = self.post(self.damaged, accept=True)
         self.assertEqual(r.status_code, 422, r.text)
@@ -176,3 +189,48 @@ class TestLauncherPassesTheOwnersConfirmation(unittest.TestCase):
         self.pending.write_bytes(b"another file put in its place")
         argv = self.run_restore()
         self.assertNotIn("--accept-warnings", argv)
+
+
+class TestTheRestoreCommandReadsTheConfirmation(unittest.TestCase):
+    """Codex P1 on #591: installed PCs keep the launcher of their last installer (docs/SMART_UPDATE.md), so
+    the owner's confirmation must reach the restore through `manage.py restore`, which the update keeps
+    current, even when the old launcher calls it without --accept-warnings."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.data = self.tmp / "data"
+        self.data.mkdir()
+        self.archive = self.data / "pending_restore.zip"
+        self.archive.write_bytes(b"a backup the owner confirmed")
+        self.marker = self.data / backup.RESTORE_ACCEPTED
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def confirm(self, data: bytes):
+        self.marker.write_text(json.dumps({"sha256": hashlib.sha256(data).hexdigest()}), encoding="utf-8")
+
+    def restore_called_with(self):
+        import manage
+        a = mock.Mock(yes=True, archive=str(self.archive), pre_dir=str(self.tmp / "pre"),
+                      allow_missing_attachments=False, accept_warnings=False)
+        s = replace(config.load(), data_dir=self.data, db_path=self.tmp / "db" / "pharmacy.db",
+                    upload_dir=self.tmp / "up")
+        with mock.patch.object(backup, "restore", return_value={"missing_attachments": [], "manifest": {}, "pre_restore_kind": "backup", "pre_restore_backup": "x"}) as r:
+            try:
+                manage.cmd_restore(a, s)
+            except SystemExit:
+                pass
+        return r.call_args.kwargs["accept_warnings"]
+
+    def test_the_old_launcher_without_the_flag_still_gets_the_confirmation(self):
+        self.confirm(self.archive.read_bytes())
+        self.assertTrue(self.restore_called_with())
+        self.assertFalse(self.marker.exists())                  # one confirmation, one restore
+
+    def test_no_confirmation_no_acceptance(self):
+        self.assertFalse(self.restore_called_with())
+
+    def test_a_confirmation_for_another_file_is_not_used(self):
+        self.confirm(b"the file he confirmed")
+        self.assertFalse(self.restore_called_with())
+        self.assertFalse(self.marker.exists())
