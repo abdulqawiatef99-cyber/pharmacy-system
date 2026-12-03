@@ -6909,7 +6909,7 @@ async function viewShift(opts = {}) {
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
       ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
     ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
-      <ul>${sh.refund_payments.map((p) => `<li>فاتورة ${esc(p.sale_no)} — ${esc(refundParts([p]))}</li>`).join("")}</ul></details>` : ""}
+      <ul>${sh.refund_payments.map((p) => `<li>${p.kind === "estock_return" ? esc(p.note) : `فاتورة ${esc(p.sale_no)}`} — ${esc(refundParts([p]))}${p.kind === "kept_change_back" ? " (باقي كان سايبه رصيد ورجع له)" : ""}</li>`).join("")}</ul></details>` : ""}
     ${keeps && !opts.shift ? `<form id="shPay" class="row mt"><label class="f">مصروف من الخزينة (ج) <input name="a" type="number" step="0.25" min="0"></label>
       <label class="f grow">السبب <input name="n"></label><button class="btn secondary small">سجّل</button></form>` : ""}
   </section>

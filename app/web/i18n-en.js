@@ -1068,6 +1068,7 @@ window.I18N_EN = {
 "باركود غير صحيح": "Invalid barcode",
 "باركود مكرر في الملف": "Duplicate barcode in the file",
 "باقي": "Left",
+"باقي كان سايبه رصيد ورجع له": "change they had left on account, given back",
 "بالتكلفة": "At cost",
 "بالعبوة": "Per pack",
 "بالوحدة": "Per unit",
