@@ -21,6 +21,7 @@ Every query filters by org_id. Money is integer piastres; the cost check compare
 from __future__ import annotations
 
 from decimal import Decimal
+from functools import lru_cache
 
 from ..catalog.normalize import parse_name
 from ..core.permissions import Context
@@ -47,8 +48,16 @@ def strip_suggestions(count: int) -> list[int]:
 
 
 def pack_problem(name: str, pack_size: int, base_unit: str | None) -> dict | None:
-    """The pack check alone (also used by the item card when the pack is being corrected)."""
-    p = parse_name(name or "")
+    """The pack check alone (also used by the item card when the pack is being corrected).
+    Review g-speed 2: parsing 30,000 names was most of the report's 2 s on every open or filter change; the answer
+    depends only on these three values, so it is kept (bounded) and a copy is handed out."""
+    r = _pack_problem(name or "", int(pack_size or 1), base_unit)
+    return None if r is None else {**r, "suggest": list(r["suggest"])}
+
+
+@lru_cache(maxsize=1 << 16)
+def _pack_problem(name: str, pack_size: int, base_unit: str | None) -> dict | None:
+    p = parse_name(name)
     if not p.pack_count or p.form not in _COUNTED_FORMS or p.pack_count < 2:
         return None
     n, ps, unit = p.pack_count, max(1, int(pack_size or 1)), (base_unit or "").strip().lower()

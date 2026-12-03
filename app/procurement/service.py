@@ -214,12 +214,22 @@ class Procurement:
         slow, over, expiring = [], [], []
         d = self._all_items(ctx, slow_days)
         lots: dict[str, list] = {}       # every dated lot in stock, earliest expiry first, in one question
+        # only lots inside the window: a later lot is skipped below before it counts in `spent`, so leaving it in
+        # the database changes nothing but the 30,000 rows read for a panel of 200 (review g4). A date not written
+        # YYYY-MM-DD (fromisoformat also takes 20270131) does not compare as text, so it still goes to Python
+        horizon = (self.today + timedelta(days=expiry_days)).isoformat()
         for b in self.db.all(
                 "SELECT sb.item_id, b.batch_no, b.expiry_date, sb.qty FROM stock_balances sb JOIN batches b"
                 " ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
-                + NOT_COVER + " ORDER BY sb.item_id, b.expiry_date", (ctx.org_id, ctx.branch_id)):
+                " AND (b.expiry_date<=? OR b.expiry_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')"
+                + NOT_COVER + " ORDER BY sb.item_id, b.expiry_date",
+                (ctx.org_id, ctx.branch_id, horizon)):
             lots.setdefault(b["item_id"], []).append(b)
-        for it in self.db.all("SELECT * FROM items WHERE org_id=? AND status='active'", (ctx.org_id,)):
+        # only the three columns used, of the items with something on a shelf here (an item with nothing in stock
+        # is skipped below anyway); every column of every item was most of this screen's time at 30,000 items
+        for it in self.db.all("SELECT id, name_en, name_ar FROM items WHERE org_id=? AND status='active'"
+                              " AND id IN (SELECT item_id FROM stock_balances WHERE org_id=? AND branch_id=? AND qty>0)",
+                              (ctx.org_id, ctx.org_id, ctx.branch_id)):
             on_hand = d["stock"].get(it["id"], (0, 0))[0]
             if on_hand <= 0:
                 continue

@@ -584,6 +584,9 @@ def cmd_import_estock_db(a, s):
     except DomainError as e:
         sys.exit(f"FAIL: {e.message}" + ("\nلو اتكتب جزء، كمّل بنفس الأمر ونفس التصدير، أو رجّع النسخة الاحتياطية"
                                          if a.apply else ""))
+    except MemoryError as e:
+        _estock_db_out_of_memory(e, "\nلو اتكتب جزء، كمّل بنفس الأمر ونفس التصدير، أو رجّع النسخة الاحتياطية"
+                                 if a.apply else "")
     finally:
         if tmp:
             target.close()
@@ -594,6 +597,18 @@ def cmd_import_estock_db(a, s):
         shutil.copy2(archive, copy)
         print("نسخة من أرشيف إي ستوك:", copy)
     _estock_db_print(a, res)
+
+
+def _estock_db_out_of_memory(exc: MemoryError, hint: str = "") -> None:
+    """Not enough RAM for the E-Stock tables: say so (never «disk space»), and log the type and the code lines
+    only: the exception text can hold source data or paths."""
+    import logging
+    import traceback
+    where = " <- ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}"
+                        for f in reversed(traceback.extract_tb(exc.__traceback__)[-6:]))
+    logging.getLogger("pharm.estock_db").error("E-Stock move failed: %s at %s", type(exc).__name__, where)
+    sys.exit("FAIL: ذاكرة الجهاز (الرام) ما كفتش لبيانات إي ستوك. اقفل البرامج التانية وجرّب تاني، "
+             "ولو اتكرر ابعت للدعم كود الخطأ: MemoryError" + hint)
 
 
 def _estock_db_rehearsal(a, s):
@@ -623,6 +638,8 @@ def _estock_db_rehearsal(a, s):
         target.close()
     except DomainError as e:
         sys.exit(f"FAIL: {e.message}")
+    except MemoryError as e:
+        _estock_db_out_of_memory(e)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     _estock_db_print(a, res)
