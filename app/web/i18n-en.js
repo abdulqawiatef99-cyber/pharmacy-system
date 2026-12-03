@@ -2324,6 +2324,7 @@ window.I18N_EN = {
 "الإدارة": "Management",
 "عرض الأصناف": "View items",
 "إضافة وتعديل الأصناف": "Add and edit items",
+"إضافة صنف شبه صنف متسجل (صنف مكرر)": "Add an item that looks like a registered item (duplicate item)",
 "تحديث سعر الجمهور": "Update the public price",
 "استيراد الأصناف": "Import items",
 "تحديد الأقسام التي لا يُقبل إرجاعها": "Set the sections that cannot be returned",
