@@ -1277,18 +1277,45 @@ function viewSetup() {
     lastRestoreFailure = j.restore_failed?.at;
     if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع اترفض ومفيش شيء اتغير: ${esc(j.restore_failed.reason || "شوف ملف restore.log")}</p>`);
   }).catch(() => {});
-  $("#restoreForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
+  // A backup written while a stock difference exists is a real backup (review 03/12, #522): the server answers
+  // restore_warnings with the lines to read, and the same file goes again only after the owner confirms.
+  const sendRestore = async (fd) => {
+    const btn = $("#restoreForm button[type='submit']"); btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
     const was = lastRestoreFailure;      // read before this restore is sent (Codex P2 on #527)
+    $("#restoreWarn")?.remove();
     try {
-      await api("/api/setup/restore", { method: "POST", form: new FormData(e.target) });
+      await api("/api/setup/restore", { method: "POST", form: fd });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
       const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
         if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش شيء اتغير: " + (j.restore_failed.reason || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
-    } catch (err) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast(err.message, true); }
-  });
+    } catch (err) {
+      btn.disabled = false; btn.textContent = "استرجع بياناتي";
+      if (err.code === "restore_warnings") return warnRestore(err.details?.warnings || [], fd);
+      toast(err.message, true);
+    }
+  };
+  const warnRestore = (lines, fd) => {
+    const box = document.createElement("div");
+    box.id = "restoreWarn"; box.className = "panel"; box.style.marginTop = "10px";
+    const head = document.createElement("p");
+    head.textContent = "النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات مقروءة، ولو استرجعتها هتدخل زي ما هي.";
+    box.appendChild(head);
+    if (lines.length) {
+      const ul = document.createElement("ul");
+      lines.forEach((l) => { const li = document.createElement("li"); li.textContent = l; ul.appendChild(li); });
+      box.appendChild(ul);
+    }
+    const note = document.createElement("p"); note.className = "muted";
+    note.textContent = "الأفضل تسأل المطوّر قبل ما تسترجع. لو هتكمل، اضغط زر الاسترجاع تحت.";
+    box.appendChild(note);
+    const ok = document.createElement("button");
+    ok.type = "button"; ok.className = "btn"; ok.textContent = "أعرف — استرجع النسخة زي ما هي";
+    ok.addEventListener("click", () => { fd.set("accept_warnings", "1"); sendRestore(fd); });
+    box.appendChild(ok);
+    $("#restoreForm").appendChild(box);
+  };
+  $("#restoreForm").addEventListener("submit", (e) => { e.preventDefault(); sendRestore(new FormData(e.target)); });
   $("#setupForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);

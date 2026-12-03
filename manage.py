@@ -302,7 +302,7 @@ def cmd_restore(a, s):
         r = backup.restore(Path(a.archive), Path(s.db_path), s.upload_dir,
                            _backups(a.pre_dir, s, "pre-restore"),
                            allow_missing_attachments=a.allow_missing_attachments,
-                           accept_warnings=a.accept_warnings)
+                           accept_warnings=a.accept_warnings or backup.owner_accepted(Path(a.archive), s.data_dir))
     except RuntimeError as e:
         print("RESTORE REFUSED:", e)
         if not a.allow_missing_attachments and "attachment" in str(e):

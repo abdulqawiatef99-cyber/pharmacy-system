@@ -42,6 +42,60 @@ def blocking(info: dict) -> list[str]:
     return [p for p in info["problems"] if p not in warned]
 
 
+def warnings_of(info: dict) -> list[str]:
+    """The problems of verify_archive() that are only warnings (a stock balance difference, a broken audit
+    chain): the file is intact and the data is readable, but a figure does not match its own ledger."""
+    warned = set(info.get("warnings") or [])
+    return [p for p in info["problems"] if p in warned]
+
+
+_STOCK_WARNING = re.compile(r"^(?P<org>.+): (?P<n>\d+) stock balance differences$")
+_CHAIN_WARNING = re.compile(r"^audit chain broken at seq (?P<seq>\d+) \((?P<problem>.+)\)$")
+
+
+def warnings_ar(problems: list[str]) -> list[str]:
+    """The warnings in the words the owner reads on the first-run restore screen (the manifest keeps the
+    English lines: they are what the update check compares, never text for the screen)."""
+    out = []
+    for p in problems:
+        m = _STOCK_WARNING.match(p)
+        if m:
+            out.append(f"{m['org']}: {m['n']} صنف رصيده في المخزون مش مطابق لحركته")
+            continue
+        m = _CHAIN_WARNING.match(p)
+        if m:
+            out.append(f"سجل المراجعة مكسور عند السطر {m['seq']} ({m['problem']})")
+            continue
+        out.append(p)
+    return out
+
+
+RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
+
+
+def owner_accepted(archive: Path, data_dir: Path) -> bool:
+    """True when the first-run screen recorded the owner's confirmation for this very file (its sha256).
+    Read by `manage.py restore`, which the smart update keeps current: the installed launcher stays the one
+    from the last installer (docs/SMART_UPDATE.md), so the confirmation cannot depend on it (Codex P1 on
+    #591). The marker covers one restore only and is removed once read, matching or not."""
+    marker = Path(data_dir) / RESTORE_ACCEPTED
+    if not marker.exists():
+        return False
+    try:
+        want = str(json.loads(marker.read_text(encoding="utf-8")).get("sha256") or "")
+        return len(want) == 64 and Path(archive).is_file() and archive_sha256(Path(archive)) == want
+    except (OSError, ValueError, AttributeError):
+        return False
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def archive_sha256(archive: Path) -> str:
+    """The sha256 of the backup file itself: the owner's confirmation on the first-run screen is bound to it,
+    so a different file put in its place afterwards cannot ride on that confirmation."""
+    return _sha256(Path(archive))
+
+
 def file_problems(db: Database) -> list[str]:
     """A damaged database file: no backup is written from it and no backup with it is restored."""
     problems = []
