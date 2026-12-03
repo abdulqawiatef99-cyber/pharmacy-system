@@ -655,3 +655,14 @@ body:has(#dhikrBar) .invoice-workspace { --invoice-bottom: max(12px, 1.6em); }
   }
   .invoice-lines th { position: static; }
 }
+
+/* h6 unified search in the top bar */
+.gs-wrap { position: relative; flex: 0 1 260px; min-width: 140px; }
+.gs-q { width: 100%; padding: 6px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.35); background: var(--panel); color: var(--ink); font: inherit; }
+.gs-box { position: absolute; top: calc(100% + 4px); inset-inline-start: 0; z-index: 60; width: min(420px, 92vw); max-height: 70vh; overflow-y: auto;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; }
+.gs-h { font-size: .8125rem; color: var(--muted); padding: 6px 8px 2px; font-weight: 600; }
+.topbar .gs-box a { display: block; color: var(--ink); padding: 6px 8px; border-radius: 8px; }
+.topbar .gs-box a.on, .topbar .gs-box a:hover { background: var(--brand-soft); }
+.gs-none { margin: 6px 8px; }
+@media (max-width: 700px) { .gs-wrap { flex: 1 1 100%; order: 2; } }

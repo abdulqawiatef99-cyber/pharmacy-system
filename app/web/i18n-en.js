@@ -3796,4 +3796,11 @@ window.I18N_EN = {
 "⚠ الفئات اللي عدّيتها ما تعملش فكة 0 ج بالضبط، فهيفضل في الدرج 0 ج بس": "⚠ The counted notes cannot make a float of exactly 0 EGP, so only 0 EGP will stay in the drawer",
 "هيفضل في الدرج 0 ج، ويتحوّل للخزنة 0 ج. تكمّل التقفيل؟": "0 EGP will stay in the drawer and 0 EGP will move to the treasury. Close the shift?",
 "العدد اتغيّر وانت بتأكد. راجع الأرقام واضغط إغلاق الشيفت تاني": "The count changed while you were confirming. Check the numbers and press Close shift again",
+"شاشات": "Screens",
+"موردين": "Suppliers",
+"فواتير بيع": "Sale invoices",
+"فواتير شراء": "Purchase invoices",
+"مفيش نتايج": "No results",
+"ابحث: شاشة، صنف، عميل، فاتورة": "Search: screen, item, customer, invoice",
+"بحث في البرنامج": "Search the program",
 };

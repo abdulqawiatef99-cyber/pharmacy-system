@@ -1020,6 +1020,116 @@ function applyNav() {
   for (const k of main) nav.insertBefore(byKey[k], more);
   for (const k of NAV_ORDER) if (!main.includes(k) && byKey[k]) menu.append(byKey[k]);
 }
+// ------------------------------------------------------------------ h6 unified search (top bar) — START
+// Screens are matched here from the screens this person may open (and not hidden in the menu); items, customers,
+// suppliers and invoices by number come from /api/search in one request, each group only when the server lets
+// him see it. Debounced; the newest answer wins. ↑ ↓ move, Enter opens the chosen result, Esc closes.
+const GS_GROUPS = [["screens", "شاشات"], ["items", "أصناف"], ["customers", "عملاء"], ["suppliers", "موردين"],
+  ["sales", "فواتير بيع"], ["purchases", "فواتير شراء"]];
+const GS = { seq: 0, timer: 0, data: {}, at: 0, uid: null };
+const gsNorm = (v) => String(v ?? "").toLowerCase().replace(/[ً-ْـ]/g, "")
+  .replace(/[أإآٱ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ").trim();
+function gsScreens(q) {
+  const n = gsNorm(q);
+  if (!n || !ME) return [];
+  return Object.keys(SCREENS)
+    .filter((k) => canScreen(k) && !document.querySelector(`#topbar a[data-nav="${k}"][hidden]`))
+    .filter((k) => { const ar = SCREENS[k][0], en = I18N.on ? I18N.map?.get(ar) : "";
+      return gsNorm(ar).includes(n) || (!!en && en.toLowerCase().includes(n)); })
+    .slice(0, 6).map((k) => ({ href: `#/${k}`, label: SCREENS[k][0] }));
+}
+function gsRows(g, rows) {
+  const st = (x) => (x === "voided" || x === "cancelled" ? "ملغاة" : x === "draft" ? "مسودة" : "");
+  return (rows || []).map((r) => ({
+    items: () => ({ href: `#/items/${r.id}`, label: r.name, sub: r.sub }),
+    customers: () => ({ href: `#/customers/${r.id}`, label: r.name, sub: r.phone }),
+    suppliers: () => ({ href: `#/suppliers/${r.id}`, label: r.name, sub: r.phone }),
+    sales: () => ({ href: `#/sales/${r.id}`, label: `فاتورة ${r.sale_no}`, sub: [r.customer, money(r.total), st(r.status)].filter(Boolean).join(" · ") }),
+    purchases: () => ({ href: `#/purchases/${r.id}`, label: `فاتورة ${r.invoice_no || r.serial_no || ""}`,
+      sub: [r.supplier_name, r.invoice_date, st(r.status)].filter(Boolean).join(" · ") }),
+  })[g]?.()).filter(Boolean);
+}
+function gsDraw(q, loading) {
+  const box = $("#gsBox");
+  if (!box) return;
+  if (GS.uid !== (ME?.user?.id ?? null)) { gsReset(); return; }   // results belong to whoever was signed in (Codex P1)
+  if (!q.trim()) { gsClose(); return; }
+  const groups = GS_GROUPS.map(([g, title]) => [g, title, g === "screens" ? gsScreens(q) : gsRows(g, GS.data[g])])
+    .filter(([, , rows]) => rows.length);
+  box.innerHTML = groups.map(([g, title, rows]) => `<div class="gs-g" data-g="${g}"><div class="gs-h">${esc(title)}</div>
+    ${rows.map((r) => `<a href="${esc(r.href)}" role="option"><b>${esc(r.label)}</b>${r.sub ? ` <span class="muted small">${esc(r.sub)}</span>` : ""}</a>`).join("")}</div>`).join("")
+    || `<p class="muted small gs-none">${loading ? "بدوّر…" : "مفيش نتايج"}</p>`;
+  GS.at = 0; gsMark();
+  box.hidden = false;
+}
+function gsMark() {
+  const links = [...document.querySelectorAll("#gsBox a")];
+  if (!links.length) return;
+  GS.at = (GS.at + links.length) % links.length;
+  links.forEach((a, i) => { a.classList.toggle("on", i === GS.at); a.setAttribute("aria-selected", i === GS.at ? "true" : "false"); });
+  links[GS.at].scrollIntoView?.({ block: "nearest" });
+}
+// a sign-out or another person signing in: forget the query, the results and any answer still on its way
+function gsReset() {
+  GS.seq++; clearTimeout(GS.timer); GS.data = {}; GS.uid = ME?.user?.id ?? null;
+  const q = $("#gsQ");
+  if (q) q.value = "";
+  gsClose();
+}
+function gsClose() { const box = $("#gsBox"); if (box) { box.hidden = true; box.innerHTML = ""; } }
+async function gsAsk(q) {
+  const my = ++GS.seq;
+  GS.data = {};
+  gsDraw(q, true);
+  try {
+    const r = await api(`/api/search?q=${encodeURIComponent(q.trim())}`, { settleAfterNavigation: true });
+    if (my !== GS.seq || $("#gsQ")?.value !== q || GS.uid !== (ME?.user?.id ?? null)) return;   // a newer search, or someone else
+    GS.data = r.groups || {};
+  } catch { if (my !== GS.seq) return; }
+  gsDraw(q, false);
+}
+function gsMount() {
+  const q = $("#gsQ");
+  if (!q || q.dataset.on) return;
+  q.dataset.on = "1";
+  q.addEventListener("input", () => {
+    if (GS.uid !== (ME?.user?.id ?? null)) { GS.data = {}; GS.uid = ME?.user?.id ?? null; }   // typed by this person
+    clearTimeout(GS.timer); GS.seq++;
+    const v = q.value;
+    if (!v.trim()) { GS.data = {}; gsClose(); return; }
+    GS.data = {}; gsDraw(v, true);                                    // screens show at once
+    GS.timer = setTimeout(() => gsAsk(v), 200);
+  });
+  q.addEventListener("keydown", (e) => {
+    const box = $("#gsBox");
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); GS.seq++; clearTimeout(GS.timer); gsClose(); q.blur(); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopPropagation();
+      if (box?.hidden && q.value.trim()) gsDraw(q.value, false); else { GS.at += e.key === "ArrowDown" ? 1 : -1; gsMark(); }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault(); e.stopPropagation();
+      const pick = () => { const a = document.querySelectorAll("#gsBox a")[GS.at]; if (a && !$("#gsBox").hidden) gsGo(a.getAttribute("href")); };
+      // Enter before the answer came: ask now and open the first result
+      if (!document.querySelector("#gsBox a") && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
+      else pick();
+    }
+  });
+  q.addEventListener("focus", () => { if (q.value.trim()) gsDraw(q.value, false); });
+  $("#gsBox")?.addEventListener("mousedown", (e) => e.preventDefault());   // a click keeps the box until it opens
+  $("#gsBox")?.addEventListener("click", (e) => { const a = e.target.closest("a"); if (a) { e.preventDefault(); gsGo(a.getAttribute("href")); } });
+  document.addEventListener("click", (e) => { if (!e.target.closest?.("#gsWrap")) gsClose(); });
+  window.addEventListener("hashchange", () => { if (!ME || GS.uid !== ME.user?.id) gsReset(); });
+}
+function gsGo(href) {
+  const q = $("#gsQ");
+  GS.seq++; clearTimeout(GS.timer); gsClose();
+  if (q) { q.value = ""; q.blur(); }
+  if (location.hash === href) route(); else location.hash = href;
+}
+gsMount();
+// ------------------------------------------------------------------ h6 unified search — END
 // columns the pharmacy hid in a big table (by column key, so a missing column never shifts the others)
 const COLS = {
   invoices: ["sel", "no", "time", "customer", "seller", "lines", "gross", "item_disc", "cust_disc", "total", "returns", "net", "cash", "card", "transfer", "credit", "profit"],

@@ -1892,6 +1892,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         return await off_loop(item_results, ctx, req.query_params, _qlimit(req, 20, 200))
 
+    @handler
+    async def unified_search(req):
+        # review h6: one request for the top bar's search box, each group gated by the person's own rights
+        from ..core import unified_search as us
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await off_loop(us.search, db, ctx, req.query_params.get("q", "")))
+
     def item_results(ctx, query, limit):
         # the sale screen (update 1, owner): items with stock first, and those with none left out unless asked
         stock_first = query.get("stock") in ("first", "only")
@@ -3751,6 +3758,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/backup/run", backup_run, methods=["POST"]),
         Route("/api/backup/health", backup_health_view),
         Route("/api/health/day", day_health_view),
+        Route("/api/search", unified_search),
         Route("/api/items", items_list),
         Route("/api/items", items_create, methods=["POST"]),
         Route("/api/items/{id}", item_get),
