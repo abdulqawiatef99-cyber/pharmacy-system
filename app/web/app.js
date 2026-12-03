@@ -303,6 +303,14 @@ const approvalHeaders = (action, operation) => {
 };
 window.addEventListener("hashchange", () => { APPROVAL = null; });
 
+// Owner request 31: a new item that looks like one already there. The warning names the existing item; adding it
+// anyway is the owner's or a manager's call (items.add_duplicate), anyone else is told so before his PIN is asked.
+function confirmSimilarItem(err) {
+  const names = (err.details?.duplicates || []).map((x) => x.label || x.name || x.name_en).filter(Boolean).join("، ");
+  return ME?.permissions?.includes("items.add_duplicate")
+    ? confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)
+    : confirm(`يوجد صنف مشابه: ${names}\nإضافته تاني محتاجة موافقة المالك أو المدير. تكمل؟`);
+}
 async function askApproval(details, message, method, path, operation) {
   let list = [];
   try { list = (await api("/api/approvers")).approvers; } catch { /* offline */ }
@@ -3044,8 +3052,7 @@ async function showNewItemCard(query, onCreated, scanned = null) {
       try { created = await api("/api/items", { method: "POST", body }); }
       catch (err) {
         if (err.code !== "possible_duplicate") throw err;
-        const names = (err.details?.duplicates || []).map((x) => x.label || x.name || x.name_en).join("، ");
-        if (!confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)) return;
+        if (!confirmSimilarItem(err)) return;
         created = await api("/api/items", { method: "POST", body: { ...body, force: true } });
       }
       dismiss();
@@ -3129,8 +3136,7 @@ function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCrea
         try { await finish(onCreate, item, false); }
         catch (err) {
           if (err.code !== "possible_duplicate") throw err;
-          const labels = (err.details?.duplicates || []).map((entry) => entry.label).join("، ");
-          if (confirm(`يوجد صنف مشابه: ${labels}\nهل أنت متأكد أنه صنف مختلف؟`)) await finish(onCreate, item, true);
+          if (confirmSimilarItem(err)) await finish(onCreate, item, true);
         }
       });
     });
@@ -3318,8 +3324,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
         try { iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes] } })).id; }
         catch (err) {
           if (err.code !== "possible_duplicate") throw err;
-          const d = (err.details?.duplicates || []).map((x) => x.name || x.name_en).join("، ");
-          if (!confirm(`يوجد صنف مشابه: ${d}\nهل أنت متأكد أنه صنف مختلف؟`)) return;
+          if (!confirmSimilarItem(err)) return;
           iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes], force: true } })).id;
         }
       }
