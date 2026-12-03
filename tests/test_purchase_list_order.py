@@ -19,9 +19,10 @@ class TestPurchaseListOrder(APICase):
         super().setUp()
         self.sup = cat.create_supplier(self.db, self.ctx, name="Synthetic Supplier R36")
         self.other = cat.create_supplier(self.db, self.ctx, name="Synthetic Supplier R36 B")
-        rows = [("a", "10", "2026-03-05", self.sup), ("b", "9", "2026-03-20", self.sup),
-                ("c", "100", "2026-03-01", self.sup), ("d", "A-7", "2026-03-02", self.sup),
-                ("e", "0009", "2026-03-03", self.sup), ("f", None, "2026-03-04", self.sup),
+        rows = [("a", "10", "2026-03-05", self.sup), ("b", "0009", "2026-03-20", self.sup),
+                ("c", "100", "2026-03-01", self.sup), ("d", "B-7", "2026-03-02", self.sup),
+                ("e", "9", "2026-03-03", self.sup), ("f", None, "2026-03-04", self.sup),
+                ("i", "A-100", "2026-03-08", self.sup),
                 ("g", "99999999999999999999999", "2026-03-06", self.sup), ("h", "1", "2026-03-07", self.other)]
         with self.db.transaction():
             for k, no, day, sup in rows:
@@ -37,31 +38,33 @@ class TestPurchaseListOrder(APICase):
         return [x["id"][4:] for x in r.json()["rows"]]
 
     def test_default_is_still_newest_first(self):
-        self.assertEqual(self._ids(""), ["b", "g", "a", "f", "e", "d", "c"])
+        self.assertEqual(self._ids(""), ["b", "i", "g", "a", "f", "e", "d", "c"])
 
     def test_by_date_oldest_first_like_a_statement(self):
-        self.assertEqual(self._ids("&order=date"), ["c", "d", "e", "f", "a", "g", "b"])
+        self.assertEqual(self._ids("&order=date"), ["c", "d", "e", "f", "a", "g", "i", "b"])
 
     def test_by_number_compares_numbers_as_numbers(self):
-        # 9 (two invoices, the older first), 10, 100, the very long number, then the ones that are not a number
-        self.assertEqual(self._ids("&order=number"), ["e", "b", "a", "c", "g", "d", "f"])
+        # 9 (two invoices, the older first though the newer is written 0009), 10, 100, the very long number,
+        # then the numbers with letters as text whatever their length (A-100 before B-7), then the one with none
+        self.assertEqual(self._ids("&order=number"), ["e", "b", "a", "c", "g", "i", "d", "f"])
 
     def test_same_date_falls_back_to_the_number(self):
         with self.db.transaction():
             self.db.execute("UPDATE purchase_invoices SET invoice_date='2026-03-10' WHERE org_id=? AND supplier_id=?",
                             (self.ctx.org_id, self.sup))
-        self.assertEqual(self._ids("&order=date"), ["e", "b", "a", "c", "g", "d", "f"])
+        # 0009 and 9 are the same number on the same day: the one entered first comes first
+        self.assertEqual(self._ids("&order=date"), ["b", "e", "a", "c", "g", "i", "d", "f"])
 
     def test_totals_do_not_change_with_the_order(self):
         base = "/api/purchases?from=2026-03-01&to=2026-03-31&totals=1&supplier=" + self.sup
         want = self.c.get(base, headers=H).json()["totals"]
-        self.assertEqual(want, {"count": 7, "approved_count": 7, "approved_total": 7000})
+        self.assertEqual(want, {"count": 8, "approved_count": 8, "approved_total": 8000})
         for o in ("date", "number"):
             self.assertEqual(self.c.get(base + "&order=" + o, headers=H).json()["totals"], want)
 
     def test_plain_list_takes_the_order_too(self):
         r = self.c.get(f"/api/purchases?supplier={self.sup}&order=number", headers=H)
-        self.assertEqual([x["id"][4:] for x in r.json()], ["e", "b", "a", "c", "g", "d", "f"])
+        self.assertEqual([x["id"][4:] for x in r.json()], ["e", "b", "a", "c", "g", "i", "d", "f"])
 
     def test_unknown_order_is_refused(self):
         r = self.c.get("/api/purchases?order=price", headers=H)

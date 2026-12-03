@@ -54,7 +54,9 @@ LIST_CAP = 5000
 # and an invoice with no number last.
 _LIST_DAY = "coalesce(pi.invoice_date, substr(pi.created_at,1,10))"
 _NO = "trim(coalesce(pi.invoice_no,''))"
-_LIST_NO = (f"({_NO} = '' OR {_NO} GLOB '*[^0-9]*'), {_NO} = '', length(ltrim({_NO},'0')), ltrim({_NO},'0'), {_NO}")
+_NUM = f"({_NO} <> '' AND {_NO} NOT GLOB '*[^0-9]*')"
+_LIST_NO = (f"NOT {_NUM}, {_NO} = '', CASE WHEN {_NUM} THEN length(ltrim({_NO},'0')) END,"
+            f" CASE WHEN {_NUM} THEN ltrim({_NO},'0') ELSE {_NO} END")
 LIST_ORDERS = {
     "newest": f"{_LIST_DAY} DESC, pi.created_at DESC",
     "date": f"{_LIST_DAY}, {_LIST_NO}, pi.created_at",                # oldest first, like a supplier statement
