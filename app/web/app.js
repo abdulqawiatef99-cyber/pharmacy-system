@@ -2686,9 +2686,11 @@ async function viewItems() {
   const sel = new Set();
   $("#itColsBox").innerHTML = colTools($("#itTable"), "items"); wireCols($("#itColsBox"), $("#itTable"), "items");
   const bulkUi = () => { if (!$("#bulk")) return; $("#bulk").hidden = !sel.size; $("#bulkN").textContent = `${sel.size} صنف مختار`; };
+  let request = 0;   // only the latest search draws: a slower answer to an older word came in last (review g7)
   const load = async () => {
-    const cat = $("#qCat").value;
+    const n = ++request, cat = $("#qCat").value;
     const r = await api(`/api/items?q=${encodeURIComponent($("#q").value)}&limit=100&meta=1${cat ? `&category=${encodeURIComponent(cat)}` : ""}`);
+    if (n !== request) return;
     rows = r.items; sel.clear(); bulkUi();
     $("#itemsHint").innerHTML = hintHtml(r.hint);
     $("#itemsBody").innerHTML = rows.map((it, i) => `<tr class="clickable" data-i="${i}">
