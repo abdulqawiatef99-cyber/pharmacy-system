@@ -351,7 +351,9 @@ def _candidate_env(isolated: Path, deps: Path | None, db: Path | None = None) ->
     env = {**os.environ, "PHARM_RELEASE_CANDIDATE": "1", "PHARM_DATA_DIR": str(isolated),
            "PHARM_DB_PATH": str(db or isolated / "test.db"), "PHARM_UPLOAD_DIR": str(isolated / "uploads"),
            "PHARM_BACKUP_DIR": str(isolated / "backups"), "PHARM_PRINTER": "none", "PYTHONUTF8": "1",
-           "PHARM_MIGRATE_WITHOUT_BACKUP": "1"}       # only ever a copy; the verified backup is taken first
+           # only ever a COPY; the verified backup of the live data was already taken. A different flag from
+           # PHARM_MIGRATE_WITHOUT_BACKUP: that one writes "no backup" into the audit log, and this copy becomes live
+           "PHARM_MIGRATE_COPY": "1"}
     env.pop("PHARM_DEPS_DIR", None)
     if deps is not None:
         env["PHARM_DEPS_DIR"] = str(deps)

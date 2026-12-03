@@ -115,6 +115,23 @@ class TestMigrateWithoutBackupIsAudited(unittest.TestCase):
             db.close()
         self.assertFalse((self.s.data_dir / "migrate_without_backup.json").exists())
 
+    def test_smart_update_copy_is_not_recorded_as_without_backup(self):
+        # #550: smart update migrates a COPY after the verified backup of the live data; that copy becomes the
+        # live database, so a "migrated without a backup" audit row in it would be false
+        from app.core import smart_update
+        env = smart_update._candidate_env(self.tmp / "iso", None)
+        self.assertNotIn("PHARM_MIGRATE_WITHOUT_BACKUP", env)
+        clean = {k: v for k, v in os.environ.items() if k != "PHARM_MIGRATE_WITHOUT_BACKUP"}
+        clean["PHARM_MIGRATE_COPY"] = env["PHARM_MIGRATE_COPY"]
+        with mock.patch.dict(os.environ, clean, clear=True):
+            db = self.open(create=True)
+        try:
+            self.assertIsNotNone(db.one("SELECT 1 FROM schema_migrations WHERE version='9999_new'"))
+            self.assertEqual(self.rows(db), [])
+            self.assertFalse((self.s.data_dir / "migrate_without_backup.json").exists())
+        finally:
+            db.close()
+
     def test_normal_update_records_no_skip(self):
         env = {k: v for k, v in os.environ.items() if k != "PHARM_MIGRATE_WITHOUT_BACKUP"}
         with mock.patch.dict(os.environ, env, clear=True):
