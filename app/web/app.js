@@ -5656,18 +5656,19 @@ async function posRevalidate(sid) {
   if (!current() || SALE?.id !== sid) return;
   const busy = saving || pendingPosAdds(sid).length || SALE.version !== version;
   const newer = !busy && sale.version !== SALE.version;
+  const custBefore = SALE.customer?.id ?? null;
   if (newer) SALE = sale;
   if (sameTabs && sameSettings && !newer) return;
   const q = $("#posQ"), typing = (q && q.value) || $("#payGiven")?.value || (document.activeElement && document.activeElement !== q &&
     document.activeElement !== document.body && app.contains(document.activeElement));     // a typed tender too (Codex P2)
   if (busy || typing) {                      // only a changed invoice is drawn, and the box being typed in keeps its text
-    if (newer) keepTyping(() => { renderCart(); renderSide(); });
+    if (newer) keepTyping(() => { renderCart(); renderSide(); }, custBefore);
     return;
   }
   drawPos(tabs);
 }
 // the focused box (an amount, a discount, the customer search) is found again after a redraw, with its text and caret
-function keepTyping(draw) {
+function keepTyping(draw, custBefore) {
   const a = document.activeElement;
   const attr = a && [...a.attributes].find((x) => x.name.startsWith("data-") && x.name !== "data-tour");
   const sel = a?.id ? `#${CSS.escape(a.id)}` : attr ? `[${attr.name}="${CSS.escape(attr.value)}"]` : null;
@@ -5677,9 +5678,12 @@ function keepTyping(draw) {
   let caret = null;
   try { caret = [a.selectionStart, a.selectionEnd]; } catch { /* number boxes have no caret */ }
   const given = $("#payGiven")?.value || "";      // the tender is not saved on blur: kept even when not focused (Codex P2)
+  const keep = $("#keepChange")?.checked;      // with it, «خليها رصيد للعميل», for the same customer only (Codex P2)
   draw();
   const g = $("#payGiven");
   if (g && given && g !== a && !g.value) { g.value = given; g.dispatchEvent(new Event("input", { bubbles: true })); }
+  const k = $("#keepChange");
+  if (k && keep && custBefore !== undefined && (SALE?.customer?.id ?? null) === custBefore && !k.checked) { k.checked = true; k.dispatchEvent(new Event("change", { bubbles: true })); }
   const b = sel && app.querySelector(sel);
   if (!b || typed == null) return;
   const drawn = b.value;

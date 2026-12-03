@@ -89,7 +89,7 @@ class TestCodexOn470(APICase):
 TENDER = r"""
 const { chromium } = require('playwright');
 (async () => {
-  const [base, user, pw, a, bId] = process.argv.slice(1);
+  const [base, user, pw, a, bId, custId] = process.argv.slice(1);
 """ + LOGIN + r"""
   const out = {};
   const H = { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' };
@@ -102,6 +102,15 @@ const { chromium } = require('playwright');
   await p.keyboard.type(a, { delay: 2 }); await p.keyboard.press('Enter');
   await lines(1);
   const sid = await p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab);
+  if (custId) await p.evaluate(async ([sid, c, H]) => fetch(`/api/sales/${sid}`, { method: 'PATCH', headers: H,
+      body: JSON.stringify({ customer_id: c }) }), [sid, custId, H]);
+  if (custId) {                                                // the screen learns the customer first
+    await p.evaluate(() => { location.hash = '#/home'; });
+    await p.waitForFunction(() => !document.querySelector('#posQ'));
+    await p.evaluate(() => { location.hash = '#/pos'; });
+    await p.waitForSelector('#keepChange', { state: 'attached' });
+    await p.waitForTimeout(500);
+  }
   await p.evaluate(() => { location.hash = '#/home'; });
   await p.waitForFunction(() => !document.querySelector('#posQ'));
   await p.evaluate(async ([sid, id, H]) => fetch(`/api/sales/${sid}/lines`, { method: 'POST', headers: H,
@@ -110,11 +119,16 @@ const { chromium } = require('playwright');
   for (const u of ['**/api/sales/drafts', '**/api/settings/receipt', '**/api/settings/ui', `**/api/sales/${sid}`]) await p.route(u, slow);
   await p.evaluate(() => { location.hash = '#/pos'; });
   await p.waitForSelector('#payGiven:not([disabled])');
-  await p.locator('#payGiven').fill('500');
+  await p.locator('#payGiven').fill(custId ? '220' : '500');
+  if (custId) { await p.waitForSelector('#keepChange', { state: 'attached' }); await p.locator('#keepBox').evaluate((b) => { b.hidden = false; });
+                await p.locator('#keepChange').check({ force: true }); }
+  await p.evaluate(() => { document.querySelector('#keepChange')?.setAttribute('data-old', '1'); });
   await p.locator('#posQ').focus();                          // the cashier moves on before the check comes back
   await lines(2);                                              // the newer invoice is drawn
   await p.waitForTimeout(300);
   out.given = await p.locator('#payGiven').inputValue();
+  out.keep = custId ? await p.locator('#keepChange').isChecked() : null;
+  out.redrawn = custId ? await p.evaluate(() => !document.querySelector('#keepChange[data-old]')) : null;
   await p.unrouteAll({ behavior: 'ignoreErrors' });
   console.log(JSON.stringify(out));
   await b.close();
@@ -136,5 +150,24 @@ class TestTenderKept(APICase):
                                   unit_cost=Decimal("50"))
             ids.append(it)
         CashDrawer(self.db).open(self.ctx, 0)
-        out = run_node(self, TENDER, "owner", OWNER_PW, "6221043010434", ids[1])
+        out = run_node(self, TENDER, "owner", OWNER_PW, "6221043010434", ids[1], "")
         self.assertEqual(float(out["given"]), 500.0)
+
+    def test_keep_change_choice_survives_with_the_tender(self):
+        """Codex P2 on #470: «خليها رصيد للعميل» ticked, then a newer invoice of the same customer is drawn."""
+        from app.sales.service import Sales
+        ids = []
+        for name, bc in (("Keep Alpha", "6221043010458"), ("Keep Beta", "6221043010465")):
+            it = cat.create_item(self.db, self.ctx, {"name_en": name, "public_price": 20000})
+            cat.add_barcode(self.db, self.ctx, it, bc)
+            with self.db.transaction():
+                bt = inv.get_or_create_batch(self.db, self.ctx, it, "B1", (date.today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=20, batch_id=bt, movement_type="purchase",
+                                  unit_cost=Decimal("50"))
+            ids.append(it)
+        cust = Sales(self.db).create_customer(self.ctx, name="Keep Customer", phone="01000000000")
+        CashDrawer(self.db).open(self.ctx, 0)
+        out = run_node(self, TENDER, "owner", OWNER_PW, "6221043010458", ids[1], cust)
+        self.assertEqual(float(out["given"]), 220.0)
+        self.assertTrue(out["redrawn"])                          # the side was drawn again
+        self.assertTrue(out["keep"])
