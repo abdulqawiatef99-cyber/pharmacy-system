@@ -1998,7 +1998,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def purchases_list(req):
         qp = req.query_params
         args = dict(date_from=qp.get("from") or None, date_to=qp.get("to") or None,
-                    supplier_id=qp.get("supplier") or None)
+                    supplier_id=qp.get("supplier") or None, order=qp.get("order") or None)
         if qp.get("totals") == "1":                # QA-29: totals of every match, not of the rows sent
             return J(await off_loop(purch.list_with_totals, ctx_of(req), qp.get("status") or None, **args))
         return J(purch.list(ctx_of(req), qp.get("status") or None, **args))
