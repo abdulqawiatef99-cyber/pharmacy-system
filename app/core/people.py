@@ -120,6 +120,13 @@ def _see_people(ctx: Context) -> None:
         ctx.require("users.manage")           # the approval box asks for the owner's right, as before
 
 
+def role_guide(db: Database, ctx: Context) -> dict:
+    """Job description and default permissions of each role, for the users screen (words and reading only)."""
+    from . import role_guide as rg
+    _see_people(ctx)
+    return rg.guide()
+
+
 def roles(db: Database, ctx: Context) -> list[dict]:
     _see_people(ctx)
     rows = {r["code"]: dict(r) for r in db.all(
