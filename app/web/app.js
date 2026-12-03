@@ -5658,8 +5658,8 @@ async function posRevalidate(sid) {
   const newer = !busy && sale.version !== SALE.version;
   if (newer) SALE = sale;
   if (sameTabs && sameSettings && !newer) return;
-  const q = $("#posQ"), typing = (q && q.value) || (document.activeElement && document.activeElement !== q &&
-    document.activeElement !== document.body && app.contains(document.activeElement));
+  const q = $("#posQ"), typing = (q && q.value) || $("#payGiven")?.value || (document.activeElement && document.activeElement !== q &&
+    document.activeElement !== document.body && app.contains(document.activeElement));     // a typed tender too (Codex P2)
   if (busy || typing) {                      // only a changed invoice is drawn, and the box being typed in keeps its text
     if (newer) keepTyping(() => { renderCart(); renderSide(); });
     return;
@@ -5676,7 +5676,10 @@ function keepTyping(draw) {
   // (data-damt / data-disc), so the focused one is the unit
   let caret = null;
   try { caret = [a.selectionStart, a.selectionEnd]; } catch { /* number boxes have no caret */ }
+  const given = $("#payGiven")?.value || "";      // the tender is not saved on blur: kept even when not focused (Codex P2)
   draw();
+  const g = $("#payGiven");
+  if (g && given && g !== a && !g.value) { g.value = given; g.dispatchEvent(new Event("input", { bubbles: true })); }
   const b = sel && app.querySelector(sel);
   if (!b || typed == null) return;
   const drawn = b.value;

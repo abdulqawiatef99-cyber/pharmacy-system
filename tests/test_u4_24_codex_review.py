@@ -84,3 +84,57 @@ class TestCodexOn470(APICase):
         self.assertTrue(out["newerShown"])
         self.assertEqual((out["unitAfter"], float(out["amountAfter"])), ("egp", 5.0))
         self.assertEqual(out["saved"], 500)                      # 5 ج, never 5 %
+
+
+TENDER = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, a, bId] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {};
+  const H = { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' };
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('#posQ');
+  await p.waitForTimeout(700);
+  if (await p.locator('[data-tour-go=skip]').count()) await p.locator('[data-tour-go=skip]').click();
+  const lines = (n) => p.waitForFunction((n) => document.querySelectorAll('table.cart [data-minus]').length === n, n, { timeout: 15000 });
+  await p.locator('#posQ').focus();
+  await p.keyboard.type(a, { delay: 2 }); await p.keyboard.press('Enter');
+  await lines(1);
+  const sid = await p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab);
+  await p.evaluate(() => { location.hash = '#/home'; });
+  await p.waitForFunction(() => !document.querySelector('#posQ'));
+  await p.evaluate(async ([sid, id, H]) => fetch(`/api/sales/${sid}/lines`, { method: 'POST', headers: H,
+      body: JSON.stringify({ item_id: id, packs: 1, units: 0, client_ref: 'elsewhere-t' }) }), [sid, bId, H]);
+  const slow = (r) => setTimeout(() => r.continue().catch(() => {}), 1500);
+  for (const u of ['**/api/sales/drafts', '**/api/settings/receipt', '**/api/settings/ui', `**/api/sales/${sid}`]) await p.route(u, slow);
+  await p.evaluate(() => { location.hash = '#/pos'; });
+  await p.waitForSelector('#payGiven:not([disabled])');
+  await p.locator('#payGiven').fill('500');
+  await p.locator('#posQ').focus();                          // the cashier moves on before the check comes back
+  await lines(2);                                              // the newer invoice is drawn
+  await p.waitForTimeout(300);
+  out.given = await p.locator('#payGiven').inputValue();
+  await p.unrouteAll({ behavior: 'ignoreErrors' });
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestTenderKept(APICase):
+    def test_typed_tender_survives_the_check_redraw_when_not_focused(self):
+        """Codex P2 on #470: the cash given is not saved on blur, so a redraw must not empty it."""
+        ids = []
+        for name, bc in (("Tender Alpha", "6221043010434"), ("Tender Beta", "6221043010441")):
+            it = cat.create_item(self.db, self.ctx, {"name_en": name, "public_price": 20000})
+            cat.add_barcode(self.db, self.ctx, it, bc)
+            with self.db.transaction():
+                bt = inv.get_or_create_batch(self.db, self.ctx, it, "B1", (date.today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=20, batch_id=bt, movement_type="purchase",
+                                  unit_cost=Decimal("50"))
+            ids.append(it)
+        CashDrawer(self.db).open(self.ctx, 0)
+        out = run_node(self, TENDER, "owner", OWNER_PW, "6221043010434", ids[1])
+        self.assertEqual(float(out["given"]), 500.0)
