@@ -1148,13 +1148,21 @@ function viewSetup() {
     <input type="file" name="file" accept=".zip" required><br>
     <button class="btn secondary" type="submit">استرجع بياناتي</button>
   </form>`;
+  // a restore refused while the window was closed is shown on opening setup too (Codex P2 on #527)
+  let lastRestoreFailure;
+  api("/api/setup").then((j) => {
+    lastRestoreFailure = j.restore_failed?.at;
+    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع اترفض ومفيش حاجة اتغيرت: ${esc(j.restore_failed.reason || "شوف ملف restore.log")}</p>`);
+  }).catch(() => {});
   $("#restoreForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
+    const was = lastRestoreFailure;      // read before this restore is sent (Codex P2 on #527)
     try {
       await api("/api/setup/restore", { method: "POST", form: new FormData(e.target) });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
-      const wait = async () => { try { const r = await fetch("/api/setup"); if (r.ok && !(await r.json()).needed) { location.hash = "#/login"; location.reload(); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
+      const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
+        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش حاجة اتغيرت: " + (j.restore_failed.reason || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
     } catch (err) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast(err.message, true); }
   });

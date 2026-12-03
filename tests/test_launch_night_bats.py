@@ -133,7 +133,8 @@ class FreshStartBat(Common, unittest.TestCase):
         self.assertIn("$s.needed -ne $true", self.text)
         api = (ROOT / "app" / "api" / "app.py").read_text(encoding="utf-8")
         self.assertIn('Route("/api/setup", setup_status)', api)
-        self.assertIn('return J({"needed": _setup_needed()})', api)
+        self.assertIn('needed = _setup_needed()', api)
+        self.assertIn('out = {"needed": needed}', api)      # the answer keeps "needed" (+ restore_failed, e-backup 2)
         # the pharmacy database itself is not copied into the new folder
         copied = [l for l in L[rename:] if l.startswith(("copy ", "for %%n", "robocopy"))]
         self.assertFalse([l for l in copied if "pharmacy.db" in l or "uploads" in l])
