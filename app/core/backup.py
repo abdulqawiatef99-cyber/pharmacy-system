@@ -93,6 +93,12 @@ def _counts(db: Database) -> dict:
     return {t: db.one(f"SELECT count(*) c FROM {t}")["c"] for t in tables}
 
 
+# Settings kept in small files in the data folder, not in the database (review e-backup 5): the backup records
+# their non-secret values (never a key or a token) only so a restore can tell the owner which ones did NOT come
+# back with it and must be set again on this PC. They are never applied from a backup.
+DEVICE_FILES = {"backup_settings.json": ("interval_min", "keep_last", "keep_daily", "keep_weekly", "on_shift_close",
+                                         "offsite_dir"),
+                "network.json": ("lan",)}
 XZ_PRESET = 1          # measured on a real pharmacy: 102 MB -> ~14 MB in ~4 s
 ESTOCK_ARCHIVE = "estock-archive.sqlite"     # owner data next to the database: it goes into every backup
 ARCHIVE_MEMBER = ESTOCK_ARCHIVE + ".xz"
@@ -312,6 +318,85 @@ def snapshot(db: Database, dest: Path, *, pages: int = SNAPSHOT_STEP_PAGES, on_s
             os.close(fd)
 
 
+def _clean_setting(key: str, v):
+    """A value read from a settings file or from a backup's manifest (not covered by its checksum): only the
+    plain types each setting has, else None (= not known)."""
+    if key in ("on_shift_close", "lan"):
+        return v if isinstance(v, bool) else None
+    if key == "offsite_dir":
+        return v.strip()[:260] if isinstance(v, str) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100_000 else None
+
+
+def device_settings(data_dir: Path) -> dict:
+    """The non-secret settings kept in files in the data folder, each with its default when not set."""
+    from .autobackup import DEFAULTS
+    out = {}
+    for name, keys in DEVICE_FILES.items():
+        try:
+            raw = json.loads((Path(data_dir) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        for k in keys:
+            v = _clean_setting(k, raw.get(k))
+            out[k] = v if v is not None else (False if k == "lan" else DEFAULTS[k])
+    return out
+
+
+NOTE_BODY = 500          # notify.emit keeps this much of a body
+
+
+def _short(path: str) -> str:
+    """A long folder path, shortened in the middle so a line always fits one notification."""
+    return path if len(path) <= 120 else path[:50] + "…" + path[-50:]
+
+
+def _bodies(lines: list[str]) -> list[str]:
+    """The lines packed into notification bodies of at most NOTE_BODY characters, never cutting a line
+    (Codex P2 on #553: one joined body lost the later lines)."""
+    out: list[str] = []
+    for line in lines:
+        if out and len(out[-1]) + 1 + len(line) <= NOTE_BODY:
+            out[-1] += " " + line
+        else:
+            out.append(line)
+    return out
+
+
+def _yes_no(v: bool) -> str:
+    return "شغّال" if v else "مقفول"
+
+
+_SETTING_LINES = {
+    "offsite_dir": ("النسخ للفلاشة أو المجلد الخارجي", lambda v: f"على «{_short(v)}»" if v else "مقفول",
+                    "اضبطه تاني من الإعدادات ← النسخ الاحتياطي"),
+    "interval_min": ("فترة النسخ التلقائي", lambda v: f"كل {v} دقيقة", "من الإعدادات ← النسخ الاحتياطي"),
+    "keep_last": ("عدد آخر النسخ المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "keep_daily": ("نسخ الأيام المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "keep_weekly": ("نسخ الأسابيع المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "on_shift_close": ("نسخة مع قفل الشيفت", _yes_no, "من الإعدادات ← النسخ الاحتياطي"),
+    "lan": ("موبايلات على واي فاي الصيدلية", _yes_no, "من صفحة البرنامج لو محتاجها"),
+}
+
+
+def not_carried(manifest: dict, data_dir: Path) -> list[str]:
+    """Arabic lines for the owner: the settings kept on the PC (outside the database) whose value in the backup
+    differs from this PC's. They are NOT restored; empty when nothing differs."""
+    saved = manifest.get("device_settings")
+    if not isinstance(saved, dict):
+        return ["النسخة دي ما بتسجلش إعدادات الجهاز، فما رجعتش معاها: النسخ للفلاشة أو المجلد الخارجي، وفترة النسخ"
+                " وعدد النسخ المحفوظة، وموبايلات على واي فاي الصيدلية. راجعها من الإعدادات."]
+    here = device_settings(data_dir)
+    lines = []
+    for k, (title, show, where) in _SETTING_LINES.items():
+        v = _clean_setting(k, saved.get(k))
+        if v is None or v == here[k]:
+            continue
+        lines.append(f"{title}: كان {show(v)} في النسخة، ودلوقتي {show(here[k])} على الجهاز ده. {where}.")
+    return lines
+
+
 def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> Path:
     """tag 'auto' marks scheduled backups: only those are ever deleted by retention."""
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -337,6 +422,8 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
                     "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2}
         if warnings:
             manifest["warnings"] = warnings
+        if str(db.path) != ":memory:":
+            manifest["device_settings"] = device_settings(Path(db.path).parent)
         arch = _estock_archive_of(db.path)
         arch_xz = None
         if arch:
@@ -546,7 +633,9 @@ def finish_interrupted_restore(db_path: Path) -> str | None:
 def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Path, *,
             allow_missing_attachments: bool = False, accept_warnings: bool = False) -> dict:
     """Server must be stopped. Returns {'pre_restore_backup', 'pre_restore_kind', 'pre_restore_error',
-    'missing_attachments', 'manifest'}.
+    'missing_attachments', 'manifest', 'not_carried'}. not_carried: Arabic lines naming the settings kept on
+    the PC (not in the database) whose value in the backup differs from this PC's; the owner also gets them
+    as a notification in the restored data.
 
     The current data is always kept first. pre_restore_kind says how: 'verified_backup' (a normal backup
     ZIP), or 'raw_copy' when the current database fails verification or cannot be read at all, which is
@@ -608,9 +697,20 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                                    + f" — nothing replaced; previous data kept in {pre}")
             # sessions saved in the backup (taken before a logout or a password change) would sign in
             # again: everyone signs in anew after a restore (#324 X17)
+            # the settings kept on the PC are not in the backup: the owner is told which ones differ (e-backup 5)
+            todo = not_carried(info, Path(db_path).parent)
             with restored.transaction():
                 restored.execute("UPDATE sessions SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')"
                                  " WHERE revoked_at IS NULL")
+                if todo:
+                    from . import notify
+                    from .permissions import Context
+                    bodies = _bodies(todo)
+                    for o in restored.all("SELECT id FROM organizations"):
+                        for i, text in enumerate(bodies, 1):
+                            notify.emit(restored, Context(user_id="system", org_id=o["id"], branch_id=None),
+                                        "restore_settings", "warning", "إعدادات الجهاز ما رجعتش مع النسخة، اضبطها تاني"
+                                        + (f" ({i} من {len(bodies)})" if len(bodies) > 1 else ""), text)
             restored.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")    # into the file that is moved below
             missing = []
             for p in soft:
@@ -706,7 +806,8 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             raise
         _restore_done(db_path, journal)
     return {"pre_restore_backup": str(pre) if pre else None, "pre_restore_kind": pre_kind,
-            "pre_restore_error": pre_error, "missing_attachments": missing, "manifest": info}
+            "pre_restore_error": pre_error, "missing_attachments": missing, "manifest": info,
+            "not_carried": todo}
 
 
 def quick_check(archive: Path) -> list[str]:
