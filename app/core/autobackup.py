@@ -10,7 +10,10 @@
   not stop the backups: the database is backed up, the file is named "-auto-incomplete", the owner is
   warned with the file names, and the newest complete backup is never pruned.
 - Off-site copy: the newest backup is also copied to a folder the owner picks (USB disk,
-  external drive, a Google Drive folder synced on the PC), with the same retention.
+  external drive, a Google Drive folder synced on the PC), with the same retention. Each PC copies into
+  its own subfolder there (the PC's name plus a random tag kept in the data folder) and prunes only that
+  subfolder, so two PCs sharing one drive never delete each other's backups. Files an older version left
+  directly in the folder are never deleted by this; they stay where they are and can still be restored.
   A warning appears when that copy is older than 3 days.
 - Watchdog (the backup must never stop silently): a second thread, independent of the scheduler, checks
   every minute. It restarts a scheduler thread that died, and tells the owner once a day while the backup
@@ -25,7 +28,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import shutil
+import socket
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -99,6 +104,28 @@ def plan_retention(files: list[Path], keep_last: int, keep_daily: int, keep_week
     return keep | set(days.values()) | set(weeks.values())
 
 
+def device_folder_name(host: str, tag: str) -> str:
+    """A folder name that is safe on Windows and on a synced drive: the PC's name (ASCII letters, digits,
+    '-' and '_' only) and a random tag, so two PCs with the same name still get their own folder."""
+    clean = re.sub(r"[^A-Za-z0-9_-]+", "-", host or "").strip("-_")[:30] or "PC"
+    return f"{clean}-{tag}"
+
+
+def _prune_parts(folder: Path) -> list[str]:
+    """Half-written backups left by a crash or a power cut. Only old ones: a fresh one may be a backup
+    (manual, or a copy to this folder) being written right now."""
+    removed = []
+    now = time.time()
+    for f in folder.glob("pharmacy-backup-*.zip.part"):
+        try:
+            if f.is_file() and abs(now - f.stat().st_mtime) > PART_STALE_SECONDS:
+                f.unlink()
+                removed.append(f.name)
+        except OSError as e:
+            log.warning("could not delete unfinished backup %s: %s", f, e)
+    return removed
+
+
 def prune(folder: Path, cfg: dict) -> list[str]:
     files = [f for pattern in ("pharmacy-backup-*-auto.zip", "pharmacy-backup-*" + INCOMPLETE)
              for f in folder.glob(pattern) if f.is_file()]
@@ -116,23 +143,14 @@ def prune(folder: Path, cfg: dict) -> list[str]:
                 removed.append(f.name)
             except OSError as e:
                 log.warning("could not delete old backup %s: %s", f, e)
-    # half-written backups left by a crash or a power cut. Only old ones: a fresh one may be a backup
-    # (manual, or a copy to this folder) being written right now.
-    now = time.time()
-    for f in folder.glob("pharmacy-backup-*.zip.part"):
-        try:
-            if f.is_file() and abs(now - f.stat().st_mtime) > PART_STALE_SECONDS:
-                f.unlink()
-                removed.append(f.name)
-        except OSError as e:
-            log.warning("could not delete unfinished backup %s: %s", f, e)
-    return removed
+    return removed + _prune_parts(folder)
 
 
 class AutoBackup:
     def __init__(self, db: Database, upload_dir: Path, backup_dir: Path, state_dir: Path):
         self.db, self.upload_dir, self.backup_dir = db, upload_dir, backup_dir
         self.cfg_path, self.state_path = state_dir / "backup_settings.json", state_dir / "backup_state.json"
+        self.device_path = state_dir / "backup_device.json"
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.stop_event = threading.Event()
@@ -167,6 +185,18 @@ class AutoBackup:
 
     def state(self) -> dict:
         return self._read(self.state_path, {})
+
+    def device_folder(self) -> str:
+        """This PC's own subfolder in the off-device folder. Made once and kept in the data folder (a
+        restore does not roll it back); a new one when the PC's name changes, so a data folder copied to
+        another PC does not share the first PC's subfolder."""
+        host = socket.gethostname() or ""
+        dev = self._read(self.device_path, {})
+        name = dev.get("folder")
+        if dev.get("host") != host or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+            name = device_folder_name(host, secrets.token_hex(3))
+            self._write(self.device_path, {"host": host, "folder": name})
+        return name
 
     def update_settings(self, ctx: Context, changes: dict) -> dict:
         ctx.require("settings.manage")
@@ -356,10 +386,13 @@ class AutoBackup:
         d = cfg.get("offsite_dir")
         if not d:
             return
-        folder = Path(d)
+        root = Path(d)
         try:
-            if not folder.exists():
+            if not root.exists():
                 raise FileNotFoundError("المجلد غير موجود — هل ذاكرة الفلاش أو القرص غير متصل؟")
+            # this PC's own subfolder: prune below only ever sees this PC's backups (review E4)
+            folder = root / self.device_folder()
+            folder.mkdir(exist_ok=True)
             part = folder / (newest.name + ".part")
             try:
                 shutil.copyfile(newest, part)
@@ -370,6 +403,7 @@ class AutoBackup:
             finally:
                 part.unlink(missing_ok=True)
             prune(folder, cfg)
+            _prune_parts(root)                    # an old version's unfinished copy; finished files stay
             st.update(offsite_at=datetime.now().isoformat(timespec="seconds"), offsite_error=None,
                       offsite_notified=None)
         except Exception as e:
@@ -389,8 +423,8 @@ class AutoBackup:
         if not d or not name:
             return
         try:
-            newest, folder = self.backup_dir / str(name), Path(d)
-            if newest.is_file() and folder.is_dir() and not (folder / newest.name).exists():
+            newest, root = self.backup_dir / str(name), Path(d)
+            if newest.is_file() and root.is_dir() and not (root / self.device_folder() / newest.name).exists():
                 self._offsite(newest, cfg, st)
         except Exception:                             # a bad path in the settings: the next real run reports it
             log.exception("off-device catch-up copy failed")

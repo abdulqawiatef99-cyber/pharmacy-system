@@ -328,7 +328,7 @@ class TestX27OffsiteCatchUp(_Case):
         usb.mkdir()
         again = self.ab.run()                                       # nothing changed since
         self.assertEqual(again.get("skipped"), "no_changes")
-        self.assertTrue((usb / st["last_file"]).is_file())
+        self.assertTrue((usb / self.ab.device_folder() / st["last_file"]).is_file())
         self.assertIsNone(self.ab.state()["offsite_error"])
         self.assertTrue(self.ab.state()["offsite_at"])
 
@@ -337,10 +337,10 @@ class TestX27OffsiteCatchUp(_Case):
         usb.mkdir()
         self.ab.update_settings(self.ctx, {"offsite_dir": str(usb)})
         st = self.ab.run()
-        first = (usb / st["last_file"]).stat().st_mtime_ns
+        first = (usb / self.ab.device_folder() / st["last_file"]).stat().st_mtime_ns
         with mock.patch.object(autobackup.shutil, "copyfile", side_effect=AssertionError("copied again")):
             self.ab.run()
-        self.assertEqual((usb / st["last_file"]).stat().st_mtime_ns, first)
+        self.assertEqual((usb / self.ab.device_folder() / st["last_file"]).stat().st_mtime_ns, first)
 
 
 if __name__ == "__main__":
