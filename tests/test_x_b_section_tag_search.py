@@ -47,6 +47,11 @@ class TestSectionTagSearch(DBTestCase):
         self.assertEqual(self.ids("#تلاجة 4411"), set())
         self.assertEqual(self.ids("#تلاجة 6221025012345"), set())
 
+    def test_an_outside_item_with_that_code_takes_no_place_in_the_limit(self):
+        cat.create_item(self.db, self.ctx, {"name_en": "ZINC 20 TAB", "code": "LAN", "public_price": 2000})
+        cat.create_item(self.db, self.ctx, {"name_en": "IRON 30 CAP", "code": "ELAN", "public_price": 2000})
+        self.assertEqual(self.ids("#تلاجة lan", limit=1), {self.lantus})
+
     def test_spelling_and_start_of_the_name(self):
         self.assertEqual(self.ids("#ثلاجة"), {self.lantus, self.mixtard})   # ث / ت
         self.assertEqual(self.ids("#تلاجه"), {self.lantus, self.mixtard})   # ة / ه

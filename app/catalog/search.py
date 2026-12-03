@@ -180,9 +180,11 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         section, rest = _section_tag(db, ctx.org_id, q)
         if not section or (category and category != section["id"]):
             return {"items": [], "hint": {"kind": "section_unknown"} if not section else None}
-        r = _search(db, ctx, rest, limit, section["id"])
-        # a code or barcode after the tag is looked up without the section: keep the tag's promise
-        r["items"] = [i for i in r["items"] if i.get("category_id") == section["id"]]
+        # a code or barcode after the tag is looked up without the section: keep the tag's promise. A code
+        # typed in full matches two items at most (the code, and E + the code), so two rows more are asked
+        # for and an item outside the section never takes the place of one inside it
+        r = _search(db, ctx, rest, limit + 2, section["id"])
+        r["items"] = [i for i in r["items"] if i.get("category_id") == section["id"]][:limit]
         r["hint"] = r["hint"] or {"kind": "section", "section": section["name"]}
         return r
     if not q:
