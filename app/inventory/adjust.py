@@ -96,7 +96,8 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
     item = db.one("SELECT id, name_en, name_ar FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
     if not item:
         raise NotFound("الصنف غير موجود")
-    if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND item_id=?", (batch_id, item_id)):
+    if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",  # org too (review b-stock 8)
+                               (batch_id, ctx.org_id, item_id)):
         raise NotFound("التشغيلة لا تخص هذا الصنف")
     if set_to is not None and (not isinstance(set_to, int) or isinstance(set_to, bool) or set_to < 0):
         raise ValidationFailed("الرصيد الجديد غير صحيح")
