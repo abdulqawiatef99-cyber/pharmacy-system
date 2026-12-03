@@ -62,6 +62,22 @@ class TestAdjust(Base):
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, self.b2), 6)
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"], before - 2)
 
+    def test_count_shortage_as_expired_says_how_much_is_expired(self):
+        # Codex P1 on #519: the count path replaced this refusal by «العجز أكبر من الرصيد المسجل»
+        with self.db.transaction():
+            old = inv.get_or_create_batch(self.db, self.ctx, self.pan, "OLD", (T - timedelta(days=10)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=2, batch_id=old, movement_type="purchase",
+                              unit_cost=Decimal("15"))
+        total = inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"]
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="جرد", scope="items", item_ids=[self.pan])
+        c.record(self.ctx, sid, item_id=self.pan, qty=total - 5)            # 5 short, only 2 really expired
+        with self.assertRaises(Conflict) as refused:
+            c.approve(self.ctx, sid, shortage_reason="expired")
+        self.assertEqual(refused.exception.code, "expired_exceeds_expired_stock")
+        self.assertIn("2", refused.exception.message)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"], total)
+
     def test_permission_and_too_much(self):
         people.add_user(self.db, self.ctx, username="asst", full_name="A", password=PW, role_code="assistant")
         with self.assertRaises(Forbidden):

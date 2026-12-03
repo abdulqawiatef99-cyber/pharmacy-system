@@ -417,7 +417,11 @@ class Counting:
         try:   # shortage: from the counted batch, or the earliest expiry first
             adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
                         ref_type="count_session", ref_id=sid, branch_id=s["branch_id"])
-        except Conflict:
+        except Conflict as e:
+            if e.code == "expired_exceeds_expired_stock":     # its own message: how much is really expired (Codex P1)
+                name = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
+                                   (item_id, ctx.org_id))
+                raise Conflict(f"«{name['n'] if name else item_id}»: {e.message}", code=e.code)
             raise Conflict("العجز أكبر من الرصيد المسجل", code="shortage_exceeds_stock")
 
     def cancel(self, ctx: Context, sid: str) -> None:
