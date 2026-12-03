@@ -197,7 +197,7 @@ class World:
         sid = self.counting.create(self.ctx, title="جرد دوري", scope="items", item_ids=[item])
         self.counting.record(self.ctx, sid, item_id=item, qty=counted, batch_id=b)
         try:
-            self.counting.approve(self.ctx, sid)
+            self.counting.approve(self.ctx, sid, shortage_reason="lost")
         except DomainError:
             self.counting.cancel(self.ctx, sid)
             return

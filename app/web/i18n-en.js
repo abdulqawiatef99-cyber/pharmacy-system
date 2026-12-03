@@ -3283,6 +3283,8 @@ window.I18N_EN = {
 "GitHub وصل لحد الطلبات المسموح بيه مؤقتًا. انتظر ساعة ثم اضغط «تحديث» مرة أخرى": "GitHub's request limit was reached for now. Wait an hour, then click «Update» again",
 "آخر تحديث ما اشتغلش، فالبرنامج رجع لوحده للنسخة اللي قبله وبياناتك زي ما هي.": "The last update did not start, so the program went back by itself to the previous version. Your data is as it was.",
 "آخر تحديث اتلغى قبل ما يغيّر حاجة": "The last update was cancelled before it changed anything",
+"اختر السبب": "Choose the reason",
+"اختر سبب العجز (لكل الأصناف أو لكل صنف)": "Choose the shortage reason (for all items or per item)",
 "قفل الوردية": "the shift to close",
 "أول دقيقة هادية": "the first quiet minute",
 "مستني": "Waiting for",
