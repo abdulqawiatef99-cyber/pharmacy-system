@@ -35,6 +35,11 @@ FAST, MEDIUM, SLOW = 12, 4, 1           # sale invoices in the window: fast >= 1
 TOP_SELLERS = 50                        # «الأكثر مبيعًا»: the 50 items with most sale invoices
 NEAR_EXPIRY_DAYS = 90
 HISTORY_DAYS = 365                      # purchases used for last / best supplier
+# «آخر مورد» (review c-purchasing 7), one definition for this screen and the purchases plan: the latest approved
+# purchase by the invoice's own date (the paper the pharmacist reads), the entry time only between invoices of the
+# same day. An old invoice typed in today is not the latest purchase. Needs result columns day, approved_at, inv.
+PURCHASE_DAY_SQL = "coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10))"
+LATEST_PURCHASE_FIRST = "day DESC, approved_at DESC, inv DESC"
 EXPENSIVE_DEFAULT = 30000               # piasters per pack: 300 EGP (owner's approval line in the order playbook)
 MAX_ORDER_LINES = 2000
 MAX_PACKS = 100000
@@ -104,11 +109,11 @@ def smart_order(db: Database, ctx: Context, *, today: date | None = None, scope:
     best: dict[str, dict] = {}
     per_sup: dict[tuple, bool] = {}
     for r in db.all(
-            "SELECT l.item_id, p.supplier_id, coalesce(p.invoice_date, substr(p.approved_at,1,10)) day, p.approved_at,"
+            f"SELECT l.item_id, p.supplier_id, {PURCHASE_DAY_SQL} day, p.approved_at approved_at, p.id inv,"
             " l.qty, l.bonus_qty, l.public_price, l.discount_bp,"
             " l.unit_net_price + l.distributor_margin unit_net_price FROM purchase_invoice_lines l"
             " JOIN purchase_invoices p ON p.id=l.invoice_id WHERE p.org_id=? AND p.branch_id=? AND p.status='approved'"
-            " AND l.item_id IS NOT NULL AND l.qty>0 AND p.approved_at>=? ORDER BY p.approved_at DESC, l.line_no",
+            f" AND l.item_id IS NOT NULL AND l.qty>0 AND p.approved_at>=? ORDER BY {LATEST_PURCHASE_FIRST}, l.line_no",
             (o, b, since)):
         disc = real_discount_bp(r["public_price"], r["unit_net_price"], r["qty"], r["bonus_qty"], r["discount_bp"])
         sup = sups.get(r["supplier_id"])

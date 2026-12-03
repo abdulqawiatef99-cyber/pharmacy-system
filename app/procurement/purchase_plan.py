@@ -40,7 +40,8 @@ from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
-from .smart_order import EXPENSIVE_DEFAULT, HISTORY_DAYS, _official_bp, real_discount_bp
+from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
+                          real_discount_bp)
 
 PERIODS = (7, 14, 30)
 PERIOD_DEFAULT = 7
@@ -316,17 +317,18 @@ def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: di
     params = {"org": ctx.org_id, "branch": ctx.branch_id, "since": since, "until": until,
               "items": None if item_ids is None else json.dumps(list(item_ids))}
     # Drive the join by invoice and use the line's invoice index, even when there are many lines in the org.
-    for r in db.all("""
+    for r in db.all(f"""
             WITH invoices AS MATERIALIZED (
-                SELECT id, supplier_id, approved_at, coalesce(nullif(invoice_date, ''), substr(approved_at,1,10)) day
-                FROM purchase_invoices WHERE org_id=:org AND branch_id=:branch AND status='approved'
+                SELECT p.id, p.supplier_id, p.approved_at, {PURCHASE_DAY_SQL} day
+                FROM purchase_invoices p WHERE p.org_id=:org AND p.branch_id=:branch AND p.status='approved'
             )
-            SELECT l.item_id, p.supplier_id, p.id inv, p.day, l.qty, l.bonus_qty, l.public_price, l.discount_bp,
+            SELECT l.item_id, p.supplier_id, p.id inv, p.day day, p.approved_at approved_at,
+                   l.qty, l.bonus_qty, l.public_price, l.discount_bp,
                    l.unit_net_price + l.distributor_margin unit_net_price, l.raw_name, l.match_status, l.match_method
             FROM invoices p CROSS JOIN purchase_invoice_lines l ON l.invoice_id=p.id
             WHERE p.day BETWEEN :since AND :until AND +l.org_id=:org AND l.item_id IS NOT NULL AND l.qty>0
               AND (:items IS NULL OR l.item_id IN (SELECT value FROM json_each(:items)))
-            ORDER BY p.day DESC, p.approved_at DESC, p.id DESC, l.line_no
+            ORDER BY {LATEST_PURCHASE_FIRST}, l.line_no
             """, params):
         sup = sups.get(r["supplier_id"])
         yield {"item_id": r["item_id"], "supplier_id": r["supplier_id"], "supplier": sup["name"] if sup else None,
