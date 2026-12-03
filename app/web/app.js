@@ -5087,36 +5087,83 @@ async function viewDispensingNotes() {
 
 // ------------------------------------------------------------------ item data health (U3-1)
 // Correcting a wrong pack size of an item with stock: the server converts every lot (boxes stay boxes) and refuses
-// an open box, a draft sale or an open count. Nothing changes until the person confirms with a reason.
-async function packFix(id, suggest, ask = null) {
-  const current = onThisScreen();
+// an open box, a draft sale or an open count. One in-page form (review h8): the count, the unit name (pack-size-1
+// question only) and the reason, with what will change shown inside the form. Nothing changes until the person
+// confirms with a reason; Enter submits, Esc cancels. Resolves true when saved and still on the same screen.
+function packFix(id, suggest, ask = null) {
+  const current = onThisScreen(), back = document.activeElement;
   const strips = !!PACK_QUESTIONS[ask];       // the pack-size-1 question (strips or sachets), see packAsk
-  const v = typedWhole(prompt(strips ? PACK_QUESTIONS[ask][0] : "عدد الوحدات الصحيح في العلبة:", suggest ? String(suggest) : "") || "");
-  if (!(Number(v) > 0)) return false;
-  try {
-    const p = await api(`/api/items/${id}/pack-fix?pack=${encodeURIComponent(v)}`);
-    if (strips && p.drafts) {
-      toast("شيل الصنف من الفاتورة المفتوحة، وبعدها صحّح العبوة من نتيجة البحث أو بطاقة الصنف وأضفه تاني.", true);
-      return false;
-    }
-    const unit = strips ? (prompt("اسم الوحدة اللي بتتباع من العلبة", p.unit === "unit" ? PACK_QUESTIONS[ask][1] : p.unit) || "").trim() : p.unit;
-    if (!unit) return false;
-    const lines = [`العبوة هتتغير من ${p.old_pack} لـ ${p.new_pack} ${unit}.`,
-      ...p.lots.map((l) => `رصيد ${l.qty} ← ${l.new_qty} ${unit} (نفس عدد العلب)`)];
-    if (p.not_whole.length) lines.push("⚠ فيه علبة مفتوحة مش هتتحول لوحدات كاملة: اعمل جرد للصنف الأول.");
-    if (p.drafts) lines.push(`⚠ الصنف في ${p.drafts} فاتورة بيع مفتوحة: اقفلها الأول.`);
-    if (p.counting) lines.push("⚠ الصنف في جرد مفتوح: اعتمده أو الغيه الأول.");
-    if (p.open_credit) lines.push(`⚠ فيه ${p.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها الصنف بالعبوة القديمة: راجع مبالغها مع العملاء (البرنامج مش هيغيّرها).`);
-    lines.push("فواتير البيع اللي قبل التصحيح مش هتترجع ولا تتلغي، والتشغيلات القديمة مش هترجع للمورد؛ أي فرق يتعمل بتسوية أو جرد.");
-    if (!confirm(lines.join("\n"))) return false;
-    const reason = (prompt("سبب التصحيح (إجباري):", "العبوة متسجلة غلط") || "").trim();
-    if (reason.length < 3) { toast("اكتب السبب", true); return false; }
-    const body = { pack_size: Number(v), reason, expected_pack: p.old_pack };
-    if (strips) { body.expected_pack = 1; body.base_unit_name = unit; }
-    await api(`/api/items/${id}/pack-fix`, { method: "POST", body });
-    if (current()) toast("اتصححت العبوة والرصيد اتحوّل");
-    return current();
-  } catch (er) { if (current()) toast(er.message, true); return false; }
+  return new Promise((done) => {
+    const d = document.createElement("dialog");
+    d.innerHTML = `<form method="dialog" class="formgrid"><h2>${esc(strips ? PACK_QUESTIONS[ask][0] : "تصحيح عدد الوحدات (الرصيد يتحوّل معاه)")}</h2>
+      <label class="f">${esc(strips ? PACK_QUESTIONS[ask][0] : "عدد الوحدات الصحيح في العلبة:")} <input name="pack" inputmode="numeric" autocomplete="off" value="${esc(suggest ? String(suggest) : "")}"></label>
+      ${strips ? `<label class="f">اسم الوحدة اللي بتتباع من العلبة <input name="unit" maxlength="30" autocomplete="off" value="${esc(PACK_QUESTIONS[ask][1])}"></label>` : ""}
+      <label class="f">سبب التصحيح (إجباري): <input name="reason" maxlength="200" autocomplete="off" value="العبوة متسجلة غلط"></label>
+      <div class="small" data-preview></div>
+      <p class="err small" role="status" hidden></p>
+      <div class="row"><button class="btn" value="ok">تأكيد</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+    document.body.append(d);
+    const f = d.querySelector("form"), box = d.querySelector("[data-preview]"), err = d.querySelector(".err"), ok = f.querySelector("[value=ok]");
+    let p = null, shownFor = null, seq = 0, timer = 0, unitTyped = false, result = false;
+    const fail = (m) => { err.textContent = m; err.hidden = !m; };
+    const unitOf = () => (strips ? f.unit.value.trim() || PACK_QUESTIONS[ask][1] : p.unit);
+    const draw = () => {
+      if (!p) { box.innerHTML = ""; return; }
+      const unit = unitOf();
+      const lines = [`العبوة هتتغير من ${p.old_pack} لـ ${p.new_pack} ${unit}.`,
+        ...p.lots.map((l) => `رصيد ${l.qty} ← ${l.new_qty} ${unit} (نفس عدد العلب)`)];
+      if (p.not_whole.length) lines.push("⚠ فيه علبة مفتوحة مش هتتحول لوحدات كاملة: اعمل جرد للصنف الأول.");
+      if (p.drafts) lines.push(`⚠ الصنف في ${p.drafts} فاتورة بيع مفتوحة: اقفلها الأول.`);
+      if (p.counting) lines.push("⚠ الصنف في جرد مفتوح: اعتمده أو الغيه الأول.");
+      if (p.open_credit) lines.push(`⚠ فيه ${p.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها الصنف بالعبوة القديمة: راجع مبالغها مع العملاء (البرنامج مش هيغيّرها).`);
+      lines.push("فواتير البيع اللي قبل التصحيح مش هتترجع ولا تتلغي، والتشغيلات القديمة مش هترجع للمورد؛ أي فرق يتعمل بتسوية أو جرد.");
+      box.innerHTML = lines.map((l) => `<p>${esc(l)}</p>`).join("");
+    };
+    // what will change for the typed count (the same server check as before); the latest answer wins
+    const preview = async (v) => {
+      const n = ++seq;
+      box.textContent = "بيحمّل…"; p = null; shownFor = null;
+      try {
+        const r = await api(`/api/items/${id}/pack-fix?pack=${encodeURIComponent(v)}`);
+        if (n !== seq || !d.open) return;
+        p = r; shownFor = v;
+        if (strips && !unitTyped && p.unit !== "unit") f.unit.value = p.unit;
+        draw();
+        fail(strips && p.drafts ? "شيل الصنف من الفاتورة المفتوحة، وبعدها صحّح العبوة من نتيجة البحث أو بطاقة الصنف وأضفه تاني." : "");
+      } catch (er) { if (n === seq && d.open) { box.textContent = ""; fail(er.message); } }
+    };
+    f.pack.addEventListener("input", () => {
+      clearTimeout(timer); fail("");
+      const v = typedWhole(f.pack.value);
+      if (Number(v) > 0) timer = setTimeout(() => preview(v), 300); else { seq++; p = null; shownFor = null; draw(); }
+    });
+    f.unit?.addEventListener("input", () => { unitTyped = true; draw(); });
+    f.addEventListener("submit", async (e) => {
+      if (e.submitter?.value === "cancel") return;
+      e.preventDefault();
+      if (ok.disabled) return;
+      const v = typedWhole(f.pack.value);
+      if (!(Number(v) > 0)) { fail("اكتب رقم صحيح من غير كسور"); f.pack.focus(); return; }
+      if (shownFor !== v) { clearTimeout(timer); await preview(v); return; }   // the first Enter shows what will change
+      if (strips && p.drafts) return;
+      const unit = unitOf(), reason = f.reason.value.trim();
+      if (!unit) { fail("اكتب اسم الوحدة الصغيرة"); return; }
+      if (reason.length < 3) { fail("اكتب السبب"); f.reason.focus(); return; }
+      const body = { pack_size: Number(v), reason, expected_pack: p.old_pack };
+      if (strips) { body.expected_pack = 1; body.base_unit_name = unit; }
+      ok.disabled = true;
+      try {
+        await api(`/api/items/${id}/pack-fix`, { method: "POST", body });
+        result = current();
+        if (result) toast("اتصححت العبوة والرصيد اتحوّل");
+        d.close();
+      } catch (er) { fail(er.message); } finally { ok.disabled = false; }
+    });
+    d.addEventListener("close", () => { clearTimeout(timer); seq++; d.remove(); if (back?.isConnected) back.focus(); done(result); });
+    d.showModal();
+    f.pack.select();
+    if (Number(typedWhole(f.pack.value)) > 0) preview(typedWhole(f.pack.value));
+  });
 }
 
 async function viewPackReview() {
