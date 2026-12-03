@@ -212,8 +212,13 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
 
 def logout(db: Database, token: str) -> None:
     with db.transaction():
+        row = db.one("SELECT user_id, org_id, ip FROM sessions WHERE token_hash=? AND revoked_at IS NULL",
+                     (security.token_hash(token),))
         db.execute("UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
                    (iso(utcnow()), security.token_hash(token)))
+        if row:   # when someone left the program, next to auth.login (review d-security 6: shift disputes)
+            audit.record(db, None, "auth.logout", "user", row["user_id"], after={"ip": row["ip"]},
+                         org_id=row["org_id"], user_id=row["user_id"])
 
 
 def change_password(db: Database, ctx: Context, old: str, new: str) -> None:
