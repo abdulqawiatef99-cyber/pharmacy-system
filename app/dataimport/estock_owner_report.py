@@ -48,7 +48,7 @@ ASKS: list[tuple] = [   # (pattern, what, ask[, what the program did])
     (r"confirmed balance", "رصيد اتغيّر في إي ستوك بعد ما أكدته", "أكّد الرصيد تاني على التقرير الجديد"),
     (r"balance sign", "إشارة الأرصدة شكلها بالعكس", "افتح كشف حساب 3 عملاء أو موردين في إي ستوك وقول الإشارة الصح"),
     (r"مش موجود في قايمة إي ستوك", "التاريخ فيه أرقام عملاء أو موردين مش في القايمة",
-     "مفيش حاجة لازمة: السطور محفوظة. لو تعرف الأرقام دي مين قول", "السطور محفوظة في الأرشيف زي ما هي"),
+     "مش مطلوب منك أي شيء: السطور محفوظة. لو تعرف الأرقام دي مين قول", "السطور محفوظة في الأرشيف زي ما هي"),
     (r"فاتورة شراء متعلقة ومورّدها", "فاتورة شراء متعلقة من غير مورد معروف", "قول الفاتورة دي من أنهي مورد",
      "ما اتعملتش مسودة؛ مكتوبة هنا وفي الأرشيف بس"),
     (r"سطر بيع كبير", "سطر بيع بقيمة كبيرة", "اتأكد إن الرقم ده صح في إي ستوك (غالبًا غلطة إدخال)",
@@ -228,7 +228,7 @@ def _pct(a, b) -> str:
 def _margin(plan, rec: dict) -> list[str]:
     out = []
     if "items" not in rec:
-        return ["  النقل وقف قبل ما يكتب حاجة: المطابقة بتتعمل بعد ما تقرر اللي في أول التقرير."]
+        return ["  النقل وقف قبل ما يكتب أي شيء: المطابقة بتتعمل بعد ما تقرر اللي في أول التقرير."]
     it = rec["items"]
     out.append(f"  الأصناف: إي ستوك {it['estock']}، البرنامج {it['program']} — اتطابق {min(it['estock'], it['program'])}"
                f" من {it['estock']} ({_pct(it['program'], it['estock'])})")
@@ -356,12 +356,12 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
     places = _money_pending(plan)
     pending = [] if moved_money else places
     if blocked:
-        result = f"النتيجة: النقل وقف — فيه {len(plan.blocking)} حاجة لازم تقررها الأول، ومفيش أي حاجة اتكتبت"
+        result = f"النتيجة: النقل وقف — فيه {len(plan.blocking)} نقطة لازم تقررها الأول، ومفيش أي شيء اتكتب"
     elif rec.get("ok") and pending:
         result = ("النتيجة: الأصناف والمخزون والموردين والعملاء والتاريخ اتنقلوا والمطابقة 100%؛"
                   f" رصيد الخزنة والمحافظ ({_money(sum(abs(d['balance']) for d in pending))} ج) لسه ما اتنقلش — القسم ١")
     elif rec.get("ok"):
-        result = "النتيجة: كل حاجة اتنقلت والمطابقة 100% — اللي تحت محتاج تأكيدك بس"
+        result = "النتيجة: كل البيانات اتنقلت والمطابقة 100% — اللي تحت محتاج تأكيدك بس"
     else:
         result = f"النتيجة: اتنقل لكن المطابقة فيها {len(rec.get('mismatches') or [])} فرق — شوف القسم ٢"
     lines = ["تقرير نقل إي ستوك للمالك"]
@@ -378,7 +378,7 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
                         "estock": (f"{FIELD_AR[d['field']]} " if d.get("field") in FIELD_AR else "") + f"{d['estock_value']}"
                                   + (f" — القيمة {_money(v)} ج" if v else "")
                                   + (f" ({_plain(d['action']).split(':')[0]})" if done else ""),
-                        "done": "وقف النقل لحد قرارك (مفيش حاجة اتكتبت)" if d["severity"] == "block"
+                        "done": "وقف النقل لحد قرارك (مفيش شيء اتكتب)" if d["severity"] == "block"
                                 else (done or _plain(d["action"])),
                         "ask": ask, "value": v, "stops": d["severity"] == "block"})
     ml = _money_moved_line(places, moved_money) if moved_money else _money_line(pending)

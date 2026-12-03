@@ -152,7 +152,7 @@ class TestCodexReview361b(_R):
             t = self.report(tables=tb)
         self.assertTrue(self.res["ok"])
         first = t.splitlines()[1]
-        self.assertNotIn("كل حاجة اتنقلت", first)
+        self.assertNotIn("كل البيانات اتنقلت", first)
         self.assertIn("الخزنة والمحافظ", first)
         sec = self.section(t, "١. محتاج قرارك", "٢. المطابقة")
         e = [x for x in self.entries(sec) if "الخزنة والمحافظ" in x][0]

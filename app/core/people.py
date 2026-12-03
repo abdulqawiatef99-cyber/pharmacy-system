@@ -39,7 +39,7 @@ def set_pin(db: Database, ctx: Context, user_id: str, pin: str) -> None:
     if _member(db, ctx, user_id)["role_code"] == "owner" and user_id != ctx.user_id:
         raise Forbidden("الرقم السري للمالك يغيّره هو فقط", code="owner_locked")   # #131
     with db.transaction():
-        db.execute("UPDATE users SET pin_hash=?, pin_failed=0, pin_locked_until=NULL WHERE id=?",
+        db.execute("UPDATE users SET pin_hash=? WHERE id=?",
                    (security.hash_password(pin), user_id))
         db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND auth_method='pin' AND revoked_at IS NULL",
                    (accounts.iso(accounts.utcnow()), user_id))
@@ -63,13 +63,13 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str) -> dict:
 def _failed_pin(db: Database, user, org_id: str) -> None:
     """Record a wrong PIN and warn the owner and managers after repeated failures on this PIN, from any
     screen or source (review d-security 1). Owner decision 02/12: the account is never locked."""
-    cutoff = accounts.iso(accounts.utcnow() - accounts.FAILED_LOGIN_WINDOW)
+    cutoff = accounts.iso(accounts.utcnow() - accounts.FAILED_SIGN_IN_WARN_WINDOW)
     with db.transaction():
         audit.record(db, None, "auth.pin_failed", "user", user["id"], org_id=org_id)
         recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
                         " AND action='auth.pin_failed' AND at>=? LIMIT ?",
-                        (org_id, user["id"], cutoff, accounts.MAX_FAILED_LOGINS))
-        if len(recent) == accounts.MAX_FAILED_LOGINS and not db.one(
+                        (org_id, user["id"], cutoff, accounts.FAILED_SIGN_IN_WARN_AT))
+        if len(recent) == accounts.FAILED_SIGN_IN_WARN_AT and not db.one(
                 "SELECT 1 FROM notifications WHERE org_id=? AND created_at>=? AND kind='failed_pin'"
                 " AND entity_id=?", (org_id, cutoff, user["id"])):
             ctx = Context(user_id=None, org_id=org_id, branch_id=None)
@@ -305,7 +305,7 @@ def reset_password(db: Database, ctx: Context, user_id: str, password: str) -> N
     problems = security.check_password_policy(password)
     if problems:
         raise ValidationFailed("؛ ".join(problems))
-    with db.transaction():
+    with db.transaction():       # failed_logins/locked_until: unused legacy columns, only zeroed here (never a lock)
         db.execute("UPDATE users SET password_hash=?, password_changed_at=?, failed_logins=0,"
                    " locked_until=NULL WHERE id=?",
                    (security.hash_password(password), accounts.iso(accounts.utcnow()), user_id))
