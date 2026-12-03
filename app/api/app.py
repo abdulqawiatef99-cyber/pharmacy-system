@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 from collections import OrderedDict, defaultdict, deque
@@ -111,6 +112,9 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
                     ("/api/counts", "counting"), ("/api/procurement", "procurement"),
                     ("/api/recalls", "recalls"), ("/api/safety", "safety"))
 IDEMPOTENCY_TTL_DAYS = 7
+# Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
+# item 9). The cash movements route (payouts) does the same inside its own handler.
+AUTO_ONCE_PATHS = ("/api/supplier-returns",)
 
 CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
@@ -381,13 +385,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 (req.url.path.startswith("/api/customers/") and req.url.path.endswith("/payments"))):
             return await fn(req)
         key = req.headers.get("idempotency-key", "").strip()
+        # no key from the client on a money form: one made from the request itself (review a-money item 9)
+        auto = not key and req.method == "POST" and req.url.path in AUTO_ONCE_PATHS
         if ((req.method != "POST" and not getattr(req.state, "reserved_approval", False))
-                or not key or len(key) > 100 or req.url.path.startswith("/api/auth/")):
+                or (not key and not auto) or len(key) > idempotency.MAX_CLIENT_KEY
+                or req.url.path.startswith("/api/auth/")):
             return await fn(req)
         ctx = await run_in_threadpool(ctx_of, req)
         raw = await _read_body(req)
         rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req)
                                + _same_form(req, raw) + registers.replay_scope(ctx)).hexdigest()
+        if auto:
+            key = idempotency.auto_key(rhash)
         ident = (ctx.org_id, ctx.user_id, key)
         current_permissions = ctx.permissions | ctx.approver_permissions
         # Reserve the key (status 0) before running, in one write transaction: a retry that
@@ -397,6 +406,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def reserve():
             with db.transaction():
+                idempotency.drop_stale_auto(db, ctx, key)
                 hit = db.one("SELECT * FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?", ident)
                 if not hit:
                     if replay_only:
@@ -499,6 +509,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
                 if (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
+                        and req.method == "GET" and approvals.eligible(ctx, permission)):
+                    # a read is bound too: the grant is for this method, path and permission only
+                    challenge = await run_in_threadpool(
+                        approvals.challenge, ctx, req.state.session_token, action, permission, None)
+                    details = {**details, "summary": {"method": req.method, "target": req.url.path},
+                               "challenge": challenge}
+                elif (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
                     intent = await _approval_intent(req)
@@ -783,6 +800,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed("اختر ملف النسخة الاحتياطية")
         # the form is spooled whole before the 4 GiB check below: refuse a bigger or unsized body first (#324 X18)
         _length_guard(req, 4 * 1024 ** 3 + 1024 * 1024, required=True)
+        # the file is spooled in TEMP, then written as pending_restore.zip: refuse before either when a disk has
+        # no room for it (review e9). The restore itself checks again for what it unpacks.
+        n = int(req.headers["content-length"])
+        short = backup_mod.space_shortfall([(Path(tempfile.gettempdir()), n), (s.data_dir, n)])
+        if short:
+            raise ValidationFailed("مفيش مساحة كفاية لملف النسخة الاحتياطية: " + short, code="no_space")
         form = await req.form(max_files=1, max_fields=2)
         up = form.get("file")
         if up is None or not hasattr(up, "read"):
@@ -2499,19 +2522,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             headers={"Content-Disposition": "attachment; filename=order-suggestions.xlsx"})
 
     @handler
-    async def proc_smart(req):
-        from ..procurement import smart_order
-        ctx, qp = ctx_of(req), req.query_params
-        try:
-            dear = _hundredths(qp.get("expensive_from") or "300")
-        except (TypeError, ValueError, ArithmeticError):
-            raise ValidationFailed("قيم غير صحيحة")
-        if not 0 <= dear <= 10_000_000:
-            raise ValidationFailed("حد الصنف الغالي غير صحيح")
-        return J(await off_loop(smart_order.smart_order, db, ctx, scope=qp.get("scope") or "default",
-                                expensive_from=dear, **_sugg_params(req)))
-
-    @handler
     async def proc_plan(req):
         from ..procurement import purchase_plan as pp
         qp = req.query_params
@@ -2560,14 +2570,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import purchase_plan as pp
         b = await body(req)
         return J({"text": pp.message_draft(db, ctx_of(req), b.get("supplier_id"), b.get("lines"))})
-
-    @handler
-    async def proc_order_xlsx(req):
-        from ..procurement import smart_order
-        b = await body(req)
-        return Response(await off_loop(smart_order.order_xlsx, db, ctx_of(req), b.get("groups")), media_type=(
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-            headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
     @handler
     async def proc_health(req):
@@ -2927,9 +2929,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx.require("sales.read")
         b = await body(req)
         raw = await req.body()
-        key = req.headers.get("idempotency-key", "").strip()
         rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw +
                                registers.replay_scope(ctx)).hexdigest()
+        # no key from the client: the payout's own content is its key for a few seconds (review a-money item 9).
+        # A client key longer than allowed is never stored: such a request is guarded like one without a key, and
+        # can never pass for a server-made key (Codex P1 on #558).
+        key = req.headers.get("idempotency-key", "").strip()
+        if not key or len(key) > idempotency.MAX_CLIENT_KEY:
+            key = idempotency.auto_key(rhash)
 
         def perform():
             drawer = CashDrawer(db)
@@ -3831,8 +3838,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/suggestions", proc_suggest),
         Route("/api/procurement/suggestions.xlsx", proc_suggest_xlsx),
         Route("/api/procurement/health", proc_health),
-        Route("/api/procurement/smart", proc_smart),
-        Route("/api/procurement/order.xlsx", proc_order_xlsx, methods=["POST"]),
         Route("/api/procurement/plan", proc_plan),
         Route("/api/procurement/plan.xlsx", proc_plan_xlsx, methods=["POST"]),
         Route("/api/procurement/orders", proc_orders, methods=["GET", "POST"]),

@@ -443,7 +443,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   // invoice needs four), each added to the same token; a permission asked twice means it was not granted
   const perm = data?.error?.details?.permission;
   if (!r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS && !_asked.includes(perm)
-      && (method === "GET" || data.error.details?.challenge)) {
+      && data.error.details?.challenge) {
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
@@ -2786,9 +2786,11 @@ async function viewItems() {
   const sel = new Set();
   $("#itColsBox").innerHTML = colTools($("#itTable"), "items"); wireCols($("#itColsBox"), $("#itTable"), "items");
   const bulkUi = () => { if (!$("#bulk")) return; $("#bulk").hidden = !sel.size; $("#bulkN").textContent = `${sel.size} صنف مختار`; };
+  let request = 0;   // only the latest search draws: a slower answer to an older word came in last (review g7)
   const load = async () => {
-    const cat = $("#qCat").value;
+    const n = ++request, cat = $("#qCat").value;
     const r = await api(`/api/items?q=${encodeURIComponent($("#q").value)}&limit=100&meta=1${cat ? `&category=${encodeURIComponent(cat)}` : ""}`);
+    if (n !== request) return;
     rows = r.items; sel.clear(); bulkUi();
     $("#itemsHint").innerHTML = hintHtml(r.hint);
     $("#itemsBody").innerHTML = rows.map((it, i) => `<tr class="clickable" data-i="${i}">
@@ -4036,6 +4038,8 @@ async function viewSystem() {
       <p class="mt"><b>ما لا يُحذف أبدًا:</b> فواتير البيع والشراء، وحسابات العملاء والموردين، والخزينة والمصروفات، وحركة المخزون، وسجل العمليات. يُلزم القانون بحفظ الدفاتر سنوات، وحجمها صغير (تزيد الصيدلية النشطة نحو 20–40 ميجا في السنة).</p>
       <p><b>ما يُنظَّف تلقائيًا كل يوم:</b> الإشعارات الأقدم من ${x.policy.notifications_days} يومًا، وجلسات الدخول المنتهية بعد ${x.policy.sessions_days} يومًا، والنسخ الاحتياطية التلقائية الزائدة (تبقى آخر 10 نسخ + نسخة لكل يوم لمدة أسبوع + نسخة لكل أسبوع لمدة شهر).</p>
       <p class="muted">النسخ الاحتياطية مضغوطة (تشغل نحو عُشر حجم قاعدة البيانات). إذا قلّت المساحة يومًا، يمكن عمل أرشيف مضغوط للسنوات القديمة — وهذا يحتاج إلى قرارك.</p>
+      ${(x.raw_copies || []).length ? `<p class="badge b-warn">نسخ خام للطوارئ (مش نسخ احتياطية عادية): ${x.raw_copies.length}</p>
+        <ul>${x.raw_copies.map((r) => `<li><b>${esc(r.name)}</b> (${esc(r.folder)}) · ${esc(r.when.slice(0, 10))} · ${mb(r.bytes)}<br><span class="muted">${esc(r.note)}</span></li>`).join("")}</ul>` : ""}
       <p class="muted">عدد الفواتير: ${x.rows.sales} · سطور البيع: ${x.rows.sale_lines} · فواتير الشراء: ${x.rows.purchase_invoices} · حركات المخزون: ${x.rows.stock_movements}</p>`;
   }).catch((e) => { $("#stoBox").innerHTML = `<p class="badge b-err">✕ ${esc(e.message)}</p>`; });
 }
@@ -5500,7 +5504,9 @@ async function viewProcurement() {
     $("#prCounts").textContent = `منتظم ${c.regular} · شبه منتظم ${c.semi} · متقطع ${c.irregular} · مخفي من العرض الأساسي ${c.hidden}`;
     $("#prAsk").className = out.ask_about.length ? "" : "muted";
     $("#prAsk").innerHTML = out.ask_about.length ? `<ul>${out.ask_about.map((a) => `<li>${esc(a.label)} — ${a.why === "no_supplier" ? "مفيش مورد اشترينا منه في آخر سنة"
-      : a.why === "na" ? `مش موجود عند ${esc(a.supplier || "")} (${a.missing_packs} علبة)` : `ناقص ${a.missing_packs} علبة من ${esc(a.supplier || "")}`}</li>`).join("")}</ul>` : "مفيش.";
+      : a.why === "na" ? `مش موجود عند ${esc(a.supplier || "")} (${a.missing_packs} علبة)`
+      : a.why === "old_sent" ? `طلبية ${esc(a.supplier || "")} من ${esc(a.since || "")} لسه «اتبعتت» (${a.missing_packs} علبة)؛ عدّى أسبوعين فمش محسوبة في الطريق. علّم عليها أو اسأل المورد`
+      : `ناقص ${a.missing_packs} علبة من ${esc(a.supplier || "")}`}</li>`).join("")}</ul>` : "مفيش.";
     $("#prCheck").className = out.check_names.length ? "" : "muted";
     $("#prCheck").innerHTML = out.check_names.length ? `<ul>${out.check_names.map((c) => `<li>${esc(c.label)} ← اسمه في آخر فاتورة: «${esc(c.raw_name)}» · العبوة ${c.pack_size}</li>`).join("")}</ul>` : "مفيش.";
     draw();
@@ -5572,9 +5578,9 @@ async function viewProcurement() {
       if (!confirm(`سجّل إن طلبية ${supName(sid)} اتبعتت؟ (البرنامج ما بيبعتش حاجة؛ ده تسجيل للمتابعة بس)`)) return;
       sentBtn.disabled = true;               // one press at a time; a retry reuses the same key (ONCE_PATHS)
       try {
-        await api("/api/procurement/orders", { method: "POST", body: { supplier_id: sid, lines: lines(sid) } });
+        const rec = await api("/api/procurement/orders", { method: "POST", body: { supplier_id: sid, lines: lines(sid) } });
         const o = PR_ORDER.get(); Object.keys(o).forEach((k) => { if ((o[k].supplier_id || "") === sid) delete o[k]; }); PR_ORDER.set(o);
-        toast("اتسجلت للمتابعة"); await load(); drawTrack().catch(() => {});
+        toast(rec && rec.already_recorded ? "الطلبية دي متسجلة من شوية؛ ما اتسجلتش تاني" : "اتسجلت للمتابعة"); await load(); drawTrack().catch(() => {});
       } catch (er) { toast(er.message, true); } finally { sentBtn.disabled = false; }
     }
   });
@@ -5703,8 +5709,17 @@ async function openDraft(id) {
   POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; POS.details = false;
 }
 
-async function viewPos(afterCheckout = false) {
+async function viewPos(afterCheckout = false, doneId = null) {
   QUICK = null;      // stock may have changed since the last visit (a purchase approved): no stale "نفد" (11/01; «ناقص» = not in the market, update 1)
+  // U4-24 (owner 23/11: no lag going back to the sale screen): back from another screen, or on another invoice tab,
+  // the screen is drawn at once from what it kept (the invoices, the open invoice, the settings), and checked
+  // with the server right after; anything changed meanwhile (another PC, the settings) is drawn again.
+  if (!afterCheckout && POS.tabs && POS.tabsUser === ME.user.id && CHANNELS && SALE?.status === "draft") {
+    if (!POS.tabs.some((d) => d.id === SALE.id)) POS.tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
+    drawPos(POS.tabs);
+    posRevalidate(SALE.id);
+    return;
+  }
   CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);
   if (!afterCheckout) {
     // Another PC may have changed the settings since this screen was opened.
@@ -5712,11 +5727,89 @@ async function viewPos(afterCheckout = false) {
       api("/api/settings/receipt").catch(() => RCFG), api("/api/settings/ui").catch(() => ME.ui),
     ]);
   }
-  const tabs = (await api("/api/sales/drafts")).drafts;
+  // after a sale that was the only open invoice, the next empty one is asked for together with the list
+  // (one wait instead of two)
+  const alone = afterCheckout && doneId && POS.tabsUser === ME.user.id && POS.tabs?.length === 1 && POS.tabs[0].id === doneId;
+  const [tabs, fresh] = await Promise.all([api("/api/sales/drafts").then((r) => r.drafts),
+    alone && !SALE ? api("/api/sales", { method: "POST", body: {} }) : null]);
+  if (fresh) { SALE = fresh; POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; }
   if (!SALE || SALE.status !== "draft" || !tabs.some((d) => d.id === SALE.id)) {
-    await openDraft(tabs.at(-1)?.id);
-    if (!tabs.length) tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
+    if (!(fresh && SALE?.id === fresh.id)) await openDraft(tabs.at(-1)?.id);
+    if (!tabs.some((d) => d.id === SALE.id)) tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
   }
+  POS.tabs = tabs; POS.tabsUser = ME.user.id;
+  drawPos(tabs);
+}
+
+// U4-24: the kept screen is checked with the server; only a real difference draws it again. A redraw never
+// takes text the cashier is typing: then only the invoice and the payment side are drawn.
+async function posRevalidate(sid) {
+  const current = onThisScreen(), version = SALE.version;
+  let got;
+  try {
+    got = await Promise.all([api("/api/settings/receipt"), api("/api/settings/ui"),
+      api("/api/sales/drafts").then((r) => r.drafts), api(`/api/sales/${sid}`)]);
+  } catch { return; }                       // offline: what is shown stays; every change is checked by the server
+  if (!current() || SALE?.id !== sid) return;
+  const [rcfg, ui, tabs, sale] = got;
+  const key = (list) => JSON.stringify(list.map((d) => [d.id, d.kind, d.lines]));
+  const sameTabs = key(tabs) === key(POS.tabs || []);
+  const sameSettings = JSON.stringify(rcfg) === JSON.stringify(RCFG) && JSON.stringify(ui) === JSON.stringify(ME.ui);
+  RCFG = rcfg; ME.ui = ui; POS.tabs = tabs;
+  if (sale.status !== "draft" || !tabs.some((d) => d.id === sid)) { SALE = null; return viewPos(); }  // closed elsewhere
+  // a save still running (not one that finished long ago: POS.saving keeps its settled promise, Codex P2 on #470)
+  const saving = POS.saving && await new Promise((resolve) => {
+    let settled = false;
+    POS.saving.then(() => { settled = true; }, () => { settled = true; });
+    setTimeout(() => resolve(!settled), 0);
+  });
+  if (!current() || SALE?.id !== sid) return;
+  const busy = saving || pendingPosAdds(sid).length || SALE.version !== version;
+  const newer = !busy && sale.version !== SALE.version;
+  const custBefore = SALE.customer?.id ?? null;
+  if (newer) SALE = sale;
+  if (sameTabs && sameSettings && !newer) return;
+  const q = $("#posQ"), typing = (q && q.value) || $("#payGiven")?.value || (document.activeElement && document.activeElement !== q &&
+    document.activeElement !== document.body && app.contains(document.activeElement));     // a typed tender too (Codex P2)
+  if (busy || typing) {                      // only a changed invoice is drawn, and the box being typed in keeps its text
+    if (newer) keepTyping(() => { renderCart(); renderSide(); }, custBefore);
+    return;
+  }
+  drawPos(tabs);
+}
+// the focused box (an amount, a discount, the customer search) is found again after a redraw, with its text and caret
+function keepTyping(draw, custBefore) {
+  const a = document.activeElement;
+  const attr = a && [...a.attributes].find((x) => x.name.startsWith("data-") && x.name !== "data-tour");
+  const sel = a?.id ? `#${CSS.escape(a.id)}` : attr ? `[${attr.name}="${CSS.escape(attr.value)}"]` : null;
+  const typed = a && "value" in a ? a.value : null;
+  // a discount keeps its unit with its amount (Codex P1 on #470): the pound and percent boxes are separate fields
+  // (data-damt / data-disc), so the focused one is the unit
+  let caret = null;
+  try { caret = [a.selectionStart, a.selectionEnd]; } catch { /* number boxes have no caret */ }
+  const given = $("#payGiven")?.value || "";      // the tender is not saved on blur: kept even when not focused (Codex P2)
+  const keep = $("#keepChange")?.checked;      // with it, «خليها رصيد للعميل», for the same customer only (Codex P2)
+  draw();
+  const g = $("#payGiven");
+  if (g && given && g !== a && !g.value) { g.value = given; g.dispatchEvent(new Event("input", { bubbles: true })); }
+  const k = $("#keepChange");
+  if (k && keep && custBefore !== undefined && (SALE?.customer?.id ?? null) === custBefore && !k.checked) { k.checked = true; k.dispatchEvent(new Event("change", { bubbles: true })); }
+  const b = sel && app.querySelector(sel);
+  if (!b || typed == null) return;
+  const drawn = b.value;
+  if (b.value !== typed) { b.value = typed; b.dispatchEvent(new Event("input", { bubbles: true })); }
+  b.focus();
+  // the browser takes the text put back as the box's starting value, so leaving it would save nothing: the box
+  // reports its change itself when it is left with something other than what the server has
+  if (typed !== drawn) {
+    let changed = false;
+    b.addEventListener("change", () => { changed = true; }, { once: true });
+    b.addEventListener("blur", () => { if (!changed && b.value !== drawn) b.dispatchEvent(new Event("change", { bubbles: true })); }, { once: true });
+  }
+  try { if (caret?.[0] != null) b.setSelectionRange(...caret); } catch { /* not selectable */ }
+}
+
+function drawPos(tabs) {
   app.innerHTML = `
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
@@ -5754,9 +5847,15 @@ async function viewPos(afterCheckout = false) {
   }));
   document.querySelectorAll("[data-close]").forEach((x) => x.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const d = tabs.find((t) => t.id === x.dataset.close);
-    if (d?.lines && !confirm("هذه الفاتورة بها أصناف. هل تغلقها دون بيع؟")) return;
-    try { await api(`/api/sales/${x.dataset.close}/discard`, { method: "POST", body: {} }); if (SALE.id === x.dataset.close) SALE = null; viewPos(); }
+    const d = (POS.tabs || tabs).find((t) => t.id === x.dataset.close);
+    const n = x.dataset.close === SALE?.id ? SALE.lines.length : d?.lines;     // the open invoice: its real count
+    if ((n || n == null) && !confirm("هذه الفاتورة بها أصناف. هل تغلقها دون بيع؟")) return;
+    try {
+      await api(`/api/sales/${x.dataset.close}/discard`, { method: "POST", body: {} });
+      if (POS.tabs) POS.tabs = POS.tabs.filter((t) => t.id !== x.dataset.close);
+      if (SALE.id === x.dataset.close) SALE = null;
+      viewPos();
+    }
     catch (er) { toast(er.message, true); }
   }));
   $("#tabNew").addEventListener("click", newTab);
@@ -6662,6 +6761,8 @@ function newCustomerDialog() {
 
 function refreshTabLabel() {
   const t = document.querySelector(`.tab.on`);
+  const kept = SALE && POS.tabs?.find((d) => d.id === SALE.id);
+  if (kept) { kept.lines = SALE.lines.length; kept.kind = SALE.kind; }    // U4-24: the kept list stays true
   if (!t || !SALE) return;
   const n = (t.dataset.n ||= (t.firstChild.textContent.match(/\d+/) || ["1"])[0]);
   t.firstChild.textContent = `\n      فاتورة ${n}${SALE.kind === "delivery" ? " · توصيل" : ""} · ${SALE.lines.length ? `${SALE.lines.length} صنف` : "فارغة"}\n      `;
@@ -6800,7 +6901,7 @@ async function finishSale(findings, sid) {
     toast(`✓ تم البيع — فاتورة رقم ${done.sale_no}${done.kind === "delivery" ? (done.delivery?.cash_due ? ` (توصيل: ${money(done.delivery.cash_due)} ج نقدي مع مندوب التوصيل حتى يسلّمها)` : " (توصيل: مدفوعة من غير نقدي، مفيش فلوس مع المندوب)") : ""}`);
     if (SALE?.id === sid) SALE = null;
     try {
-      if (location.hash.startsWith("#/pos")) await viewPos(true);
+      if (location.hash.startsWith("#/pos")) await viewPos(true, sid);
     } finally {
       app.inert = false;
       $("#posQ")?.focus();

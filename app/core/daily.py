@@ -14,6 +14,9 @@ from .permissions import Context
 
 log = logging.getLogger("pharm.daily")
 
+# review b-stock 9: the expiry notices count only the pharmacy's own lots, not the hospital's
+PHARMACY_OWNED = " AND coalesce(b.owner,'pharmacy')='pharmacy'"
+
 
 def _state(db: Database, org_id: str) -> dict:
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key='daily_state'", (org_id,))
@@ -45,14 +48,16 @@ def run(db: Database, today: date | None = None) -> int:
         # The reads first, with no lock: in the database's WAL mode they never make a sale wait. Inside the write
         # transaction they held every sale behind them (206 ms on a synthetic 30,000-item, 2-year pharmacy,
         # tests/test_daily_never_blocks_a_sale.py). Only the notifications and the state are written under the lock.
+        # a hospital-owned lot (E-Stock's store 2) is not the pharmacy's shelf: same owner test as the purchase
+        # plan (review b-stock 4). A recalled lot still counts here: expired, it still has to come off the shelf.
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                         " WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<?",
+                         " WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<?" + PHARMACY_OWNED,
                          (o["id"], today.isoformat()))["c"]
         # batches entering the last 30 days: one notice for the ones that are new since last time
         soon = (today + timedelta(days=30)).isoformat()
         soon_ids = {r["batch_key"] for r in db.all(
             "SELECT DISTINCT sb.batch_key FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=?"
-            " AND sb.qty>0 AND b.expiry_date>=? AND b.expiry_date<=?", (o["id"], today.isoformat(), soon))}
+            " AND sb.qty>0 AND b.expiry_date>=? AND b.expiry_date<=?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
         # selling much faster than usual: last 7 days vs the 8 weeks before
         lo7, _ = local_day_bounds(today - timedelta(days=7))
         lo63, _ = local_day_bounds(today - timedelta(days=63))
