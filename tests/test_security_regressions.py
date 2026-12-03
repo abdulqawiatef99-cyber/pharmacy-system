@@ -46,6 +46,30 @@ class TestAuthenticationPolicy(APICase):
                              (self.ctx.org_id,))
         self.assertEqual(len(alerts), 1)
 
+    def test_repeated_wrong_approver_pin_warns_without_locking(self):
+        # review d-security 1: guessing the owner's PIN from the approvals screen raised no warning
+        people.set_pin(self.db, self.ctx, self.ctx.user_id, "5791")
+        people.add_user(self.db, self.ctx, username="staff-fixture", full_name="Staff fixture",
+                        password="Fixture-Pass-2026", role_code="assistant")
+        self.http_login("staff-fixture", "Fixture-Pass-2026")
+
+        def check(pin):
+            return self.c.post("/api/approvals/check", headers={**H, "X-Approver": self.ctx.user_id,
+                               "X-Approver-Pin": pin}, json={"permission": "items.write"})
+
+        def alerts():
+            return self.db.all("SELECT entity_id FROM notifications WHERE org_id=? AND kind='failed_pin'",
+                               (self.ctx.org_id,))
+        for guess in ("1357", "2468", "9753", "8642"):
+            self.assertEqual(check(guess).json()["error"]["code"], "invalid_pin")
+        self.assertEqual(alerts(), [])
+        for guess in ("1470", "2581"):
+            self.assertEqual(check(guess).json()["error"]["code"], "invalid_pin")
+        self.assertEqual([a["entity_id"] for a in alerts()], [self.ctx.user_id])
+        ok = check("5791")   # the account is never locked (owner decision 02/12)
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertTrue(ok.json()["ok"])
+
     def test_pin_sign_in_applies_browser_origin_admission(self):
         user = people.add_user(self.db, self.ctx, username="staff-fixture", full_name="Staff fixture",
                                password="Fixture-Pass-2026", role_code="assistant", pin="5791")

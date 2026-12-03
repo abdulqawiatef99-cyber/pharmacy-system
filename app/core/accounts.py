@@ -13,8 +13,12 @@ from .permissions import APPROVER_ROLES, DEFAULT_ROLES, PERMISSIONS, ROLE_ORDER,
 
 SESSION_TTL = timedelta(hours=12)
 SESSION_IDLE = timedelta(hours=2)
-MAX_FAILED_LOGINS = 5
-FAILED_LOGIN_WINDOW = timedelta(minutes=15)
+# Wrong passwords/PINs only WARN the owner and managers (this many within this window); they never lock an
+# account (owner decision 02/12, docs/SECURITY.md). The users columns failed_logins, locked_until, pin_failed and
+# pin_locked_until are left over from an early schema: no code reads or raises them, on purpose (review d-security 4;
+# a password reset still zeroes the first two). Dropping them would need a new migration; they stay unused instead.
+FAILED_SIGN_IN_WARN_AT = 5
+FAILED_SIGN_IN_WARN_WINDOW = timedelta(minutes=15)
 
 DEFAULT_FEATURES = ("catalog", "purchasing", "inventory", "sales", "counting", "procurement",
                     "recalls", "safety", "dataimport")
@@ -127,12 +131,10 @@ def login(db: Database, username: str, password: str, *, org_id: str | None = No
         raise generic
 
     with db.transaction():
-        updates = {"failed_logins": 0, "locked_until": None}
-        if security.needs_rehash(user["password_hash"]):
-            updates["password_hash"] = security.hash_password(password)
-        sets = ", ".join(f"{k}=?" for k in updates)
-        changed = db.execute(f"UPDATE users SET {sets} WHERE id=? AND password_hash=? AND is_active=1",
-                             (*updates.values(), user["id"], user["password_hash"]))
+        new_hash = security.hash_password(password) if security.needs_rehash(user["password_hash"]) else None
+        changed = db.execute("UPDATE users SET password_hash=coalesce(?, password_hash)"
+                             " WHERE id=? AND password_hash=? AND is_active=1",
+                             (new_hash, user["id"], user["password_hash"]))
         if not changed.rowcount or not db.one(
                 "SELECT 1 FROM memberships m JOIN organizations o ON o.id=m.org_id"
                 " WHERE m.user_id=? AND m.org_id=? AND m.is_active=1 AND o.status='active'",
@@ -142,17 +144,19 @@ def login(db: Database, username: str, password: str, *, org_id: str | None = No
 
 
 def _failed_password(db: Database, user, orgs: list[str], ip: str | None) -> None:
-    cutoff = iso(utcnow() - FAILED_LOGIN_WINDOW)
+    cutoff = iso(utcnow() - FAILED_SIGN_IN_WARN_WINDOW)
     with db.transaction():
         if not orgs:
             audit.record(db, None, "auth.login_failed", "user", user["id"], after={"ip": ip})
         for org_id in orgs:
             ctx = Context(user_id=None, org_id=org_id, branch_id=None, ip=ip)
             audit.record(db, ctx, "auth.login_failed", "user", user["id"])
+            # counted per account from every source: 4 tries from each of several addresses never reached the
+            # warning (review d-security 5). The account itself is never locked (owner 02/12)
             recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
-                            " AND action='auth.login_failed' AND at>=? AND ip IS ? LIMIT ?",
-                            (org_id, user["id"], cutoff, ip, MAX_FAILED_LOGINS))
-            if len(recent) == MAX_FAILED_LOGINS and not db.one(
+                            " AND action='auth.login_failed' AND at>=? LIMIT ?",
+                            (org_id, user["id"], cutoff, FAILED_SIGN_IN_WARN_AT))
+            if len(recent) == FAILED_SIGN_IN_WARN_AT and not db.one(
                     "SELECT 1 FROM notifications WHERE org_id=? AND created_at>=?"
                     " AND kind='failed_sign_in' AND entity_id=?", (org_id, cutoff, user["id"])):
                 notify.emit(db, ctx, "failed_sign_in", "warning", "محاولات دخول خاطئة متكررة",
@@ -210,8 +214,13 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
 
 def logout(db: Database, token: str) -> None:
     with db.transaction():
+        row = db.one("SELECT user_id, org_id, ip FROM sessions WHERE token_hash=? AND revoked_at IS NULL",
+                     (security.token_hash(token),))
         db.execute("UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
                    (iso(utcnow()), security.token_hash(token)))
+        if row:   # when someone left the program, next to auth.login (review d-security 6: shift disputes)
+            audit.record(db, None, "auth.logout", "user", row["user_id"], after={"ip": row["ip"]},
+                         org_id=row["org_id"], user_id=row["user_id"])
 
 
 def change_password(db: Database, ctx: Context, old: str, new: str) -> None:

@@ -152,10 +152,10 @@ class TestCodexReview361b(_R):
             t = self.report(tables=tb)
         self.assertTrue(self.res["ok"])
         first = t.splitlines()[1]
-        self.assertNotIn("كل حاجة اتنقلت", first)
-        self.assertIn("الخزنة والمحافظ", first)
+        self.assertNotIn("كل البيانات اتنقلت", first)
+        self.assertIn("الخزينة الرئيسية والمحافظ", first)
         sec = self.section(t, "١. محتاج قرارك", "٢. المطابقة")
-        e = [x for x in self.entries(sec) if "الخزنة والمحافظ" in x][0]
+        e = [x for x in self.entries(sec) if "الخزينة الرئيسية والمحافظ" in x][0]
         self.assertIn("500.00", e)                                 # owner 20/11 00:50: the treasury is a reference
         self.assertNotIn("1,200.00", e)
         self.assertIn("ما اتنقلتش", e)

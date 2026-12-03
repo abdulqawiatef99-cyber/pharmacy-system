@@ -283,6 +283,57 @@ class TestApply(SmartUpdateBase):
         self.assertEqual(releases.read_journal(self.home), {})                      # no database step
         self.assertTrue(list(self.backups.glob("*pre-update*.zip")))
 
+    def test_backup_is_verified_before_the_copy_is_migrated_and_the_log_does_not_say_otherwise(self):
+        """#550: the backup comes first; the audit log of the migrated copy (which goes live) must not claim
+        the update ran without one; the copy flag stays out of this process."""
+        self.add_migration()
+        self.build()
+        p = self.prepare()
+        order = []
+        real_backup, real_check = su._verified_backup, su.check_copy
+
+        def backup(*a, **k):
+            out = real_backup(*a, **k)
+            order.append(("backup", Path(out).exists()))
+            return out
+
+        def check(candidate, copy, deps, run):
+            order.append(("check", None))
+            return real_check(candidate, copy, deps, run)
+
+        with patch.object(su, "_verified_backup", backup), patch.object(su, "check_copy", check):
+            su.apply_prepared(self.s, self.legacy, p["release"], self.backups)
+        self.assertEqual(order, [("backup", True), ("check", None)])
+        self.assertNotIn("PHARM_MIGRATE_COPY", os.environ)
+        self.assertNotIn("PHARM_MIGRATE_WITHOUT_BACKUP", os.environ)
+        releases.resume_journal(self.home)
+        con = sqlite3.connect(self.s.db_path)
+        try:
+            self.assertIn("smart_update_probe", self.tables())
+            self.assertEqual(con.execute(
+                "SELECT count(*) FROM audit_log WHERE action='system.migrate_without_backup'").fetchone()[0], 0)
+        finally:
+            con.close()
+
+    def test_failed_backup_stops_the_update_before_the_copy_is_migrated(self):
+        self.add_migration()
+        self.build()
+        p = self.prepare()
+        before = self.live_bytes()
+        with patch.object(su, "_verified_backup", side_effect=UpdateError("no backup")), \
+                patch.object(su, "check_copy") as check:
+            with self.assertRaises(UpdateError):
+                su.apply_prepared(self.s, self.legacy, p["release"], self.backups)
+        check.assert_not_called()
+        self.assertEqual(self.live_bytes(), before)
+        self.assertNotIn("smart_update_probe", self.tables())
+
+    def test_candidate_env_is_a_copy_and_never_uses_the_developer_skip(self):
+        env = su._candidate_env(Path(self.tmp.name), None)
+        self.assertEqual(env["PHARM_MIGRATE_COPY"], "1")
+        self.assertNotEqual(env.get("PHARM_MIGRATE_WITHOUT_BACKUP"), "1")
+        self.assertNotIn("PHARM_MIGRATE_COPY", os.environ)
+
     def test_write_after_prepare_is_kept(self):
         """The apply copies the database as it is when the program stops, not the rehearsal snapshot."""
         self.add_migration()
@@ -430,7 +481,7 @@ class TestNeverDuringASale(SmartUpdateBase):
             db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, status, opening_cash, opened_by, opened_at)"
                        " VALUES ('s1', ?, ?, 'open', 0, 'u', '2026-11-20T10:00:00Z')", (org, branch))
         later = datetime.now(timezone.utc) + timedelta(minutes=5)
-        self.assertEqual(su.busy_reason(db, "after_close", later), "مستني قفل الوردية")
+        self.assertEqual(su.busy_reason(db, "after_close", later), "مستني قفل الشيفت")
         self.assertIsNone(su.busy_reason(db, "now", later))
 
 

@@ -1,5 +1,5 @@
 """تقارير الصاحب (من تاريخ لتاريخ): تغيير الأسعار، تغيير الوحدات، مبيعات العملاء، أداء الموظفين،
-تقفيلات الدرج، المرتجعات، الخصومات، الأصناف اللي ما اتباعتش.
+تقفيلات الخزينة، المرتجعات، الخصومات، الأصناف اللي ما اتباعتش.
 
 Read-only. Money in piasters. Every report is for the pharmacy's current branch and checks its
 own permission; cost-based numbers only for costs.read, expected cash only for cash.see_expected."""

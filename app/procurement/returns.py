@@ -337,11 +337,40 @@ def _invoice_lines(db: Database, ctx: Context, inv_id: str, *, line_ids: set[str
     return out
 
 
-def from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_no: str) -> dict:
-    """The approved purchase invoice of this supplier with this number, with each line's paid and bonus units,
-    what was already returned of each, the net price and the tax: the start of a return from the invoice."""
+INVOICE_PICK_CAP = 50
+
+
+def invoices_for(db: Database, ctx: Context, supplier_id: str, item_id: str | None = None) -> list[dict]:
+    """The supplier's approved purchase invoices to pick one to return from (review h7: the person has the item,
+    not the invoice number), newest first. With an item: whether it is on each invoice, and the invoices that
+    carry it are always among those sent, however old. The total only for who may see purchase values."""
     ctx.require("purchases.approve")
-    inv_row = _invoice(db, ctx, supplier_id, invoice_no=invoice_no)
+    if not supplier_id:
+        return []
+    item_id = item_id or None
+    rows = [dict(r) for r in db.all(
+        "SELECT pi.id, pi.invoice_no, pi.serial_no, pi.invoice_date, pi.approved_at,"
+        " coalesce(pi.computed_total, pi.declared_total) total,"
+        " EXISTS(SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id AND l.org_id=pi.org_id"
+        "        AND l.item_id=?) has_item"
+        " FROM purchase_invoices pi WHERE pi.org_id=? AND pi.supplier_id=? AND pi.status='approved'"
+        " ORDER BY has_item DESC, coalesce(pi.invoice_date, substr(pi.approved_at,1,10)) DESC, pi.approved_at DESC"
+        " LIMIT ?", (item_id, ctx.org_id, supplier_id, INVOICE_PICK_CAP))]
+    rows.sort(key=lambda r: (r["invoice_date"] or (r["approved_at"] or "")[:10], r["approved_at"] or ""), reverse=True)
+    show = ctx.can("suppliers.pay") or ctx.can("costs.read")
+    for r in rows:
+        r["has_item"] = bool(r["has_item"]) if item_id else None
+        if not show:
+            r.pop("total")
+    return rows
+
+
+def from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_no: str, invoice_id: str | None = None) -> dict:
+    """The approved purchase invoice of this supplier with this number (or picked from the list by its id), with
+    each line's paid and bonus units, what was already returned of each, the net price and the tax: the start of
+    a return from the invoice."""
+    ctx.require("purchases.approve")
+    inv_row = _invoice(db, ctx, supplier_id, invoice_no=invoice_no, invoice_id=invoice_id or None)
     lines = _invoice_lines(db, ctx, inv_row["id"])
     for line in lines:
         line.pop("credited")

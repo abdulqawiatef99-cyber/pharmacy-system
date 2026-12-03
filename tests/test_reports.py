@@ -77,6 +77,25 @@ class TestReports(Base):
         with self.assertRaises(Forbidden):
             rep.sales_report(self.db, self.a, today(), today())
 
+    def test_expiry_report_keeps_the_near_lots_after_many_expired(self):
+        # review b-stock 5: 520 expired lots filled the 500 rows and the lot expiring in 20 days was cut out,
+        # with no sign; and the horizon was 90 days where near stock is pushed 6 months ahead
+        from app.reports.service import EXPIRY_ROWS
+        with self.db.transaction():
+            for n in range(EXPIRY_ROWS + 20):
+                b = inv.get_or_create_batch(self.db, self.ctx, self.pan, f"X{n}", (T - timedelta(days=1 + n % 300)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=1, batch_id=b, movement_type="purchase",
+                                  unit_cost=Decimal("15"))
+            for no, days in (("NEAR", 20), ("FIVE_MONTHS", 150)):
+                b = inv.get_or_create_batch(self.db, self.ctx, self.pan, no, (T + timedelta(days=days)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=1, batch_id=b, movement_type="purchase",
+                                  unit_cost=Decimal("15"))
+        s = rep.stock_report(self.db, self.ctx, today=T)
+        names = [e["batch_no"] for e in s["expiring"]]
+        self.assertIn("NEAR", names)
+        self.assertIn("FIVE_MONTHS", names)
+        self.assertTrue(s["expiring_truncated"])
+
     def test_stock_and_home(self):
         with self.db.transaction():
             b = inv.get_or_create_batch(self.db, self.ctx, self.pan, "OLD", (T + timedelta(days=10)).isoformat())

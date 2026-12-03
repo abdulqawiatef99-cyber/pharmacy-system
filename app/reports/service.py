@@ -165,23 +165,35 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
     return top
 
 
+EXPIRY_HORIZON_DAYS = 180     # near-expiry stock is pushed 6 months ahead (review b-stock 5)
+EXPIRY_ROWS = 500
+
+
 def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
     ctx.require("inventory.read")
     today = today or local_today()
-    soon = (today + timedelta(days=90)).isoformat()
+    soon = (today + timedelta(days=EXPIRY_HORIZON_DAYS)).isoformat()
     out: dict = {}
-    exp = []
-    for r in db.all(
+    exp, truncated = [], False
+    # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
+    # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
+    for cond, args in (("b.expiry_date < ?", (today.isoformat(),)),
+                       ("b.expiry_date >= ? AND b.expiry_date <= ?", (today.isoformat(), soon))):
+        rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
             " coalesce(b.public_price, i.public_price) price FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
             " JOIN items i ON i.id=sb.item_id WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
-            " AND b.expiry_date <= ? AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT 500",
-            (ctx.org_id, ctx.branch_id, soon, int(ctx.can("items.hidden")))):
-        d = dict(r)
-        d["days_left"] = (date.fromisoformat(d["expiry_date"]) - today).days
-        d["value"] = retail_value(d["qty"], d["price"] or 0, d["pack_size"])
-        exp.append(d)
+            f" AND {cond} AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT ?",
+            (ctx.org_id, ctx.branch_id, *args, int(ctx.can("items.hidden")), EXPIRY_ROWS + 1))
+        truncated = truncated or len(rows) > EXPIRY_ROWS
+        for r in rows[:EXPIRY_ROWS]:
+            d = dict(r)
+            d["days_left"] = (date.fromisoformat(d["expiry_date"]) - today).days
+            d["value"] = retail_value(d["qty"], d["price"] or 0, d["pack_size"])
+            exp.append(d)
     out["expiring"] = exp
+    out["expiring_truncated"] = truncated
+    out["expiry_horizon_days"] = EXPIRY_HORIZON_DAYS
     if ctx.can("costs.read"):
         # cost summed in Decimal from the stored decimal cost (not SQLite REAL) and rounded once per category
         # by the sale's cost rule; retail priced per balance row by the sale's own pricing rule (exact integers)

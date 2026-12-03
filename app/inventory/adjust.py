@@ -51,9 +51,10 @@ def check_reason(reason: str, note: str | None, up: bool) -> str | None:
 
 
 def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | None, reason: str, note: str | None,
-         ref_type: str, ref_id: str | None, branch_id: str | None = None) -> int:
+         ref_type: str, ref_id: str | None, branch_id: str | None = None, pharmacy_only: bool = False) -> int:
     """Removes `qty` base units (from one batch, or the earliest-expiring first). Returns the value in piasters.
-    Must run inside the caller's transaction."""
+    Must run inside the caller's transaction. pharmacy_only: with no batch, never take a hospital-owned lot
+    (an item-level stocktake, review b7)."""
     branch_id = branch_id or ctx.branch_id
     cost = avg_cost(db, ctx.org_id, branch_id, item_id)
     mtype = "damage" if reason in DESTROY else "adjustment"
@@ -62,14 +63,26 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
         plan = [(batch_id, qty)]
     else:
         plan, left = [], qty
+        # "expired" with no lot takes only lots that really are expired: it used to take the earliest lots and
+        # write healthy stock off as expired once the expired ones ran out (review b-stock 2)
+        expired_only, params = "", [ctx.org_id, branch_id, item_id]
+        if reason == "expired":
+            from ..sales.service import local_today
+            expired_only = " AND b.expiry_date < ?"
+            params.append(local_today().isoformat())
+        if pharmacy_only:
+            expired_only += " AND coalesce(b.owner,'pharmacy')='pharmacy'"
         for r in db.all("SELECT sb.batch_key, sb.qty FROM stock_balances sb LEFT JOIN batches b ON b.id = nullif(sb.batch_key,'')"
-                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0"
-                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch_id, item_id)):
+                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + expired_only +
+                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", params):
             n = min(left, r["qty"])
             plan.append((r["batch_key"] or None, n))
             left -= n
             if not left:
                 break
+        if left and reason == "expired":
+            raise Conflict(f"المنتهي فعلًا {qty - left} وحدة فقط؛ اختر التشغيلة أو سجّل الباقي بسببه",
+                           code="expired_exceeds_expired_stock")
         if left:
             raise Conflict("الكمية أكبر من الرصيد المسجل", code="insufficient_stock")
     for b, n in plan:
@@ -86,15 +99,24 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
     item = db.one("SELECT id, name_en, name_ar FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
     if not item:
         raise NotFound("الصنف غير موجود")
-    if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND item_id=?", (batch_id, item_id)):
-        raise NotFound("التشغيلة لا تخص هذا الصنف")
+    if batch_id:
+        lot = db.one("SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=? AND item_id=?",  # org too (review b-stock 8)
+                     (batch_id, ctx.org_id, item_id))
+        if not lot:
+            raise NotFound("التشغيلة لا تخص هذا الصنف")
+        if lot["o"] != "pharmacy":
+            # independent review 03/12 item 4: the hand adjustment never touches the hospital's own stock
+            raise Conflict("التشغيلة دي ملك المستشفى؛ التسوية اليدوية على بضاعة الصيدلية بس", code="hospital_batch")
     if set_to is not None and (not isinstance(set_to, int) or isinstance(set_to, bool) or set_to < 0):
         raise ValidationFailed("الرصيد الجديد غير صحيح")
     name = item["name_en"] or item["name_ar"]
     with db.transaction():
         # read under the write lock: two "set to 12" read before it both added 2 and ended at 14 (#324 S16)
+        # the pharmacy's shelf only (independent review 03/12 item 4): a hospital-owned lot is not counted,
+        # so «zero the item» zeroes our stock and a typed figure compares with ours, never with the hospital's
         current = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id) if batch_id else \
-            db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=? AND item_id=?",
+            db.one("SELECT coalesce(sum(sb.qty),0) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                   " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=?" + inv.PHARMACY_OWNED,
                    (ctx.org_id, ctx.branch_id, item_id))["q"]
         if set_to is not None:
             qty_delta = set_to - current
@@ -105,7 +127,8 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             from ..sales.service import local_today
             # #461 P0 through the adjust screen (review of #472): a surplus with no lot while the item has an expired
             # or recalled lot would become sellable untracked stock. Same rule as the stocktake: add it by lot.
-            if db.one("SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
+            # a hospital-owned expired/recalled lot is not sellable stock of ours and must not force the lot
+            if db.one("SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?" + inv.PHARMACY_OWNED +
                       " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
                       " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
                       " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
@@ -120,7 +143,8 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             if -qty_delta > current:
                 raise Conflict("الكمية أكبر من الرصيد المسجل", code="insufficient_stock")
             value = -take(db, ctx, item_id, -qty_delta, batch_id=batch_id, reason=reason, note=note,
-                          ref_type="manual_adjust", ref_id=None)
+                          ref_type="manual_adjust", ref_id=None,
+                          pharmacy_only=True)      # independent review 03/12 item 4: never a hospital-owned lot
         audit.record(db, ctx, "stock.adjust", "item", item_id, before={"qty": current},
                      after={"qty": current + qty_delta, "reason": reason, "note": note, "batch": batch_id, "value": value})
         if value < 0:

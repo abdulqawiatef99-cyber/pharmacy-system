@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 
 from app import config
 from app.api.app import create_app
+from app.catalog import service as catalog
 from app.core import people
 from app.dataimport import estock_move
 from tests.helpers import DBTestCase, OWNER_PW, needs_browser
@@ -195,6 +196,94 @@ class TestMove(DBTestCase):
             self.assertIn("فواتير بيع", response.json()["error"]["message"])
             reader.assert_not_called()
 
+    def test_empty_draft_from_the_sale_screen_does_not_block_the_move(self):
+        # Opening the sale screen leaves an empty draft (Dr Adham's case); it is not a sale.
+        with self.db.transaction():
+            self.db.execute("INSERT INTO sales(id,org_id,branch_id,status,created_by) VALUES(?,?,?,?,?)",
+                            ("empty-draft", self.ctx.org_id, self.ctx.branch_id, "draft", self.ctx.user_id))
+        with mock.patch.object(estock_move, "read_export", side_effect=self.export):
+            self.assertEqual(self.c.post(URL, headers=POST).status_code, 202, "empty draft refused the move")
+            self.wait_for("done")
+
+    def test_draft_with_lines_still_blocks_the_move(self):
+        item = catalog.create_item(self.db, self.ctx, {"name_en": "Synthetic draft item", "pack_size": 1,
+                                                       "public_price": 100})
+        with self.db.transaction():
+            self.db.execute("INSERT INTO sales(id,org_id,branch_id,status,created_by) VALUES(?,?,?,?,?)",
+                            ("full-draft", self.ctx.org_id, self.ctx.branch_id, "draft", self.ctx.user_id))
+            self.db.execute("INSERT INTO sale_lines(id,sale_id,org_id,line_no,item_id,qty_base) VALUES(?,?,?,?,?,?)",
+                            ("full-draft-1", "full-draft", self.ctx.org_id, 1, item, 1))
+        with mock.patch.object(estock_move, "read_export") as reader:
+            self.assertEqual(self.c.post(URL, headers=POST).status_code, 409)
+            reader.assert_not_called()
+
+    def test_unexpected_failure_shows_its_real_type_and_phase_never_its_text(self):
+        def broken(folder, progress):
+            raise MemoryError("synthetic secret path C:/patients.db")
+
+        with mock.patch.object(estock_move, "read_export", side_effect=broken), \
+             self.assertLogs("pharm.estock_move", level="ERROR") as logs:
+            self.c.post(URL, headers=POST)
+            message = self.wait_for("failed")["message"]
+        self.assertIn("MemoryError", message)
+        self.assertIn("الرام", message)
+        self.assertNotIn("مساحة فاضية على الجهاز", message)
+        self.assertNotIn("patients", message)
+        self.assertIn("MemoryError", logs.output[0])
+        self.assertNotIn("patients", "".join(logs.output))
+
+    def test_disk_full_is_named_as_disk_full(self):
+        def full(folder, progress):
+            raise OSError(28, "No space left on device")
+
+        with mock.patch.object(estock_move, "read_export", side_effect=full), \
+             self.assertLogs("pharm.estock_move", level="ERROR"):
+            self.c.post(URL, headers=POST)
+            message = self.wait_for("failed")["message"]
+        self.assertIn("المساحة الفاضية على القرص خلصت", message)
+
+    def test_low_disk_space_refuses_before_reading(self):
+        usage = shutil._ntuple_diskusage(10 ** 12, 10 ** 12 - 10 ** 6, 10 ** 6)
+        with mock.patch.object(estock_move.shutil, "disk_usage", return_value=usage), \
+             mock.patch.object(estock_move, "read_export") as reader:
+            self.c.post(URL, headers=POST)
+            message = self.wait_for("failed")["message"]
+            reader.assert_not_called()
+        self.assertIn("فضّي مساحة", message)
+
+    def test_reader_failure_keeps_its_exit_code(self):
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO("RESULT: FAIL - synthetic login failed for user secret\n")
+        process.wait.return_value = 3
+        folder = self.tmp / "failed-read"
+        folder.mkdir()
+        with mock.patch.dict(os.environ, {"SystemRoot": str(self.tmp)}), \
+             mock.patch.object(estock_move.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+             mock.patch.object(estock_move.subprocess, "Popen", return_value=process), \
+             self.assertLogs("pharm.estock_move", level="WARNING") as logs:
+            with self.assertRaises(estock_move.ValidationFailed) as caught:
+                estock_move.read_export(folder, lambda *_: None)
+        self.assertIn("كود القارئ 3", caught.exception.message)
+        self.assertNotIn("secret", caught.exception.message)
+        self.assertIn("exit code 3", logs.output[0])
+
+    def test_known_reader_failure_also_keeps_its_exit_code(self):
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO("ESTOCK: NOT FOUND\n")
+        process.wait.return_value = 2
+        folder = self.tmp / "not-found-read"
+        folder.mkdir()
+        with mock.patch.dict(os.environ, {"SystemRoot": str(self.tmp)}), \
+             mock.patch.object(estock_move.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+             mock.patch.object(estock_move.subprocess, "Popen", return_value=process), \
+             self.assertLogs("pharm.estock_move", level="WARNING"):
+            with self.assertRaises(estock_move.ValidationFailed) as caught:
+                estock_move.read_export(folder, lambda *_: None)
+        self.assertIn("مقدرناش نلاقي قاعدة إي ستوك", caught.exception.message)
+        self.assertIn("كود القارئ 2", caught.exception.message)
+
     def test_windows_requirement_is_reported_without_starting_job(self):
         with mock.patch.object(estock_move, "supported", return_value=False):
             self.assertFalse(self.c.get(URL).json()["supported"])
@@ -275,7 +364,7 @@ class TestMove(DBTestCase):
         self.assertIn("ESTOCK: FOUND", result.stdout)
         self.assertIn("SYNTHETIC PERMITTED QUERY", result.stdout)
 
-    def synthetic_sql_reader(self, config_db):
+    def synthetic_sql_reader(self, config_db, *extra):
         """Exercise discovery through the script with synthetic SQL metadata and no network."""
         source = estock_move.SCRIPT.read_text(encoding="utf-8-sig")
         source = re.sub(r"Get-Service -ErrorAction SilentlyContinue \| Where-Object \{ .*? \}",
@@ -317,7 +406,8 @@ function Try-Open([string]$cs) {
         install.mkdir()
         (install / "data.config").write_text(f"Server=(local);Initial Catalog={config_db};Integrated Security=True")
         return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                 "-File", str(script), "-Guided", "-OutputDirectory", str(self.tmp / "export-test")],
+                                 "-File", str(script), "-Guided", "-OutputDirectory", str(self.tmp / "export-test"),
+                                 *extra],
                                 env={**os.environ, "LOCALAPPDATA": str(self.tmp), "COMPUTERNAME": "SYNTHETIC",
                                      "TEST_CATALOG": config_db},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,

@@ -28,6 +28,31 @@ class CountCase(DBTestCase):
 
 
 class TestCounting(CountCase):
+    def test_a_shortage_needs_a_chosen_reason(self):
+        # review b-stock 3 (owner 28/11): nothing is "lost" by default; the reason is chosen
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.cnt.record(self.actx, sid, item_id=self.a, qty=17)              # 3 missing
+        with self.assertRaises(ValidationFailed) as refused:
+            self.cnt.approve(self.ctx, sid)
+        self.assertEqual(refused.exception.code, "shortage_reason_required")
+        self.assertFalse(self.db.one("SELECT 1 FROM stock_movements WHERE ref_id=?", (sid,)))
+        line = f"{self.a}|"
+        rep = self.cnt.approve(self.ctx, sid, reasons={line: "damaged"})     # a reason per line is enough
+        self.assertEqual(rep["adjustment_lines"], 1)
+
+    def test_zeroing_uncounted_checks_its_reason(self):
+        # review b-stock 6: "found" (an increase) passed as the reason of a decrease
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.cnt.record(self.actx, sid, item_id=self.a, qty=20)
+        v = self.cnt.variances(self.ctx, sid)
+        ids = [u["item_id"] for u in v["uncounted_with_stock"]]
+        for bad, code in ((None, "zero_reason_required"), ("found", None)):
+            with self.assertRaises(ValidationFailed) as refused:
+                self.cnt.approve(self.ctx, sid, zero_uncounted=True, zero_reason=bad, reason="مش على الرف خالص",
+                                 uncounted_item_ids=ids, uncounted_confirmation=v["uncounted_confirmation"])
+            if code:
+                self.assertEqual(refused.exception.code, code)
+
     def test_full_cycle_with_item_level_shortage_fefo(self):
         sid = self.cnt.create(self.ctx, title="جرد أكتوبر")
         r = self.cnt.record(self.actx, sid, item_id=self.a, qty=17)        # 3 missing
@@ -37,7 +62,7 @@ class TestCounting(CountCase):
         d = {l["item_id"]: l["difference"] for l in v["lines"]}
         self.assertEqual(d, {self.a: -3, self.b: 1})
         self.assertEqual([u["item_id"] for u in v["uncounted_with_stock"]], [self.c])
-        rep = self.cnt.approve(self.ctx, sid)
+        rep = self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(rep["adjustment_lines"], 2)
         s = inv.stock_for_item(self.db, self.ctx, self.a)
         self.assertEqual({b["batch_no"]: b["qty"] for b in s["batches"]}, {"OLD": 7, "NEW": 10})
@@ -72,7 +97,7 @@ class TestCounting(CountCase):
             inv.post_movement(self.db, self.ctx, item_id=self.b, qty_delta=-2, movement_type="sale")
         v = self.cnt.variances(self.ctx, sid)
         self.assertEqual(v["lines"][0]["difference"], 0)
-        self.cnt.approve(self.ctx, sid)
+        self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.b)["total_qty"], 3)
 
     def test_location_scope(self):
@@ -86,9 +111,9 @@ class TestCounting(CountCase):
     def test_zero_uncounted_needs_reason(self):
         sid = self.cnt.create(self.ctx, title="x", scope="items", item_ids=[self.c])
         with self.assertRaises(ValidationFailed):
-            self.cnt.approve(self.ctx, sid, zero_uncounted=True)
+            self.cnt.approve(self.ctx, sid, zero_uncounted=True, zero_reason="lost")
         preview = self.cnt.variances(self.ctx, sid)
-        self.cnt.approve(self.ctx, sid, zero_uncounted=True, reason="الصنف مش موجود على الرف نهائيًا",
+        self.cnt.approve(self.ctx, sid, zero_uncounted=True, zero_reason="lost", reason="الصنف مش موجود على الرف نهائيًا",
                          uncounted_item_ids=[u["item_id"] for u in preview["uncounted_with_stock"]],
                          uncounted_confirmation=preview["uncounted_confirmation"])
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.c)["total_qty"], 0)
@@ -98,7 +123,7 @@ class TestCounting(CountCase):
         self.cnt.record(self.ctx, sid, item_id=self.a, qty=10, batch_id=self.ba1)
         self.cnt.record(self.ctx, sid, item_id=self.a, qty=10)
         with self.assertRaises(Conflict) as e:
-            self.cnt.approve(self.ctx, sid)
+            self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(e.exception.code, "count_problems")
 
     def test_permissions(self):
@@ -117,7 +142,7 @@ class TestCountingEdges(CountCase):
         with self.assertRaises(Conflict):
             self.cnt.record(self.actx, sid, item_id=self.b, qty=2)
         with self.assertRaises(Conflict):
-            self.cnt.approve(self.ctx, sid)
+            self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         with self.assertRaises(Conflict):
             self.cnt.cancel(self.ctx, sid)
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.b)["total_qty"], 5)
@@ -162,6 +187,6 @@ class TestCountingEdges(CountCase):
         v = self.cnt.variances(self.ctx, sid)
         self.assertEqual(v["lines"][0]["problem"], "negative_after_sales")
         with self.assertRaises(Conflict) as e:
-            self.cnt.approve(self.ctx, sid)
+            self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(e.exception.code, "count_problems")
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.b)["total_qty"], 2)    # untouched

@@ -49,6 +49,19 @@ def _db_keys(d: dict) -> dict:
 
 # rows of one purchase list answer; the totals always cover every match (list_with_totals)
 LIST_CAP = 5000
+# The purchase list's orders (owner request 36). The supplier's invoice number is compared as a number when it
+# is all digits (9 before 10, leading zeros ignored, any length); the others come after, as text,
+# and an invoice with no number last.
+_LIST_DAY = "coalesce(pi.invoice_date, substr(pi.created_at,1,10))"
+_NO = "trim(coalesce(pi.invoice_no,''))"
+_NUM = f"({_NO} <> '' AND {_NO} NOT GLOB '*[^0-9]*')"
+_LIST_NO = (f"NOT {_NUM}, {_NO} = '', CASE WHEN {_NUM} THEN length(ltrim({_NO},'0')) END,"
+            f" CASE WHEN {_NUM} THEN ltrim({_NO},'0') ELSE {_NO} END")
+LIST_ORDERS = {
+    "newest": f"{_LIST_DAY} DESC, pi.created_at DESC",
+    "date": f"{_LIST_DAY}, {_LIST_NO}, pi.created_at",                # oldest first, like a supplier statement
+    "number": f"{_LIST_NO}, {_LIST_DAY}, pi.created_at",
+}
 
 class Purchasing:
     def __init__(self, db: Database, settings: config_mod.Settings | None = None,
@@ -294,6 +307,24 @@ class Purchasing:
                     (ctx.org_id, receiving.branch_id, item["id"]))["q"]
         return {"items": items, "hint": {"kind": "gs1", **code} if code else None}
 
+    def last_supplier_discount(self, ctx: Context, inv_id: str, item_id: str) -> dict | None:
+        """Owner request 23: the discount % this item last came at from this invoice's supplier, as a suggestion
+        for the screen. Read only: nothing is written and no line takes it unless the user sends it."""
+        ctx.require("purchases.edit")
+        inv, _ = self._load(ctx, inv_id)
+        if not inv["supplier_id"] or not item_id:
+            return None
+        r = self.db.one(
+            "SELECT l.discount_bp, p.id invoice_id, p.invoice_no,"
+            " coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10)) day"
+            " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id AND l.org_id=p.org_id"
+            " WHERE p.org_id=? AND p.supplier_id=? AND p.status='approved' AND p.id<>?"
+            " AND l.item_id=? AND l.discount_bp IS NOT NULL AND l.qty>0"
+            " ORDER BY day DESC, p.approved_at DESC, p.id DESC, l.line_no DESC LIMIT 1",
+            (ctx.org_id, inv["supplier_id"], inv_id, str(item_id)[:100]))
+        return {"discount_bp": r["discount_bp"], "invoice_id": r["invoice_id"], "invoice_no": r["invoice_no"],
+                "date": r["day"]} if r else None
+
     def _load(self, ctx: Context, inv_id: str) -> tuple[dict, list[dict]]:
         r = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                         (inv_id, ctx.org_id))
@@ -464,6 +495,10 @@ class Purchasing:
         inv["acknowledged_issues"] = json.loads(inv["acknowledged_issues"])
         inv.pop("raw_extraction", None)
         inv["pay"] = self.pay_plan(ctx, inv)
+        # owner request 22: shown only, never stored and never used in a purchase amount
+        inv["public_total"], whole = validation.public_total(lines)
+        inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
+            if whole else None
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
@@ -493,8 +528,10 @@ class Purchasing:
         return where, params, dated
 
     def list(self, ctx: Context, status: str | None = None, limit: int = 50, date_from: str | None = None,
-             date_to: str | None = None, supplier_id: str | None = None) -> list[dict]:
+             date_to: str | None = None, supplier_id: str | None = None, order: str | None = None) -> list[dict]:
         ctx.require("purchases.read")
+        if (order or "newest") not in LIST_ORDERS:
+            raise ValidationFailed("ترتيب غير صحيح")
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
         q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
              " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
@@ -502,16 +539,17 @@ class Purchasing:
              " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id" + where)
         if dated:
             limit = LIST_CAP
-        q += " ORDER BY coalesce(pi.invoice_date, substr(pi.created_at,1,10)) DESC, pi.created_at DESC LIMIT ?"
+        q += f" ORDER BY {LIST_ORDERS[order or 'newest']} LIMIT ?"
         params.append(min(limit, LIST_CAP))
         return [dict(r) for r in self.db.all(q, tuple(params))]
 
     def list_with_totals(self, ctx: Context, status: str | None = None, date_from: str | None = None,
-                         date_to: str | None = None, supplier_id: str | None = None) -> dict:
+                         date_to: str | None = None, supplier_id: str | None = None,
+                         order: str | None = None) -> dict:
         """The list (up to LIST_CAP rows) and the totals of EVERY matching invoice (QA-29, like #479 for sales):
         the screen added up only the rows it got, so a period past the cap showed a short total silently.
         An approved invoice counts with what was posted (computed), as the screen does."""
-        rows = self.list(ctx, status, date_from=date_from, date_to=date_to, supplier_id=supplier_id)
+        rows = self.list(ctx, status, date_from=date_from, date_to=date_to, supplier_id=supplier_id, order=order)
         where, params, _ = self._list_where(ctx, status, date_from, date_to, supplier_id)
         t = self.db.one(
             "SELECT count(*) n, sum(pi.status='approved') na,"
@@ -948,7 +986,24 @@ class Purchasing:
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.issue_ack", "purchase_invoice", inv_id,
                          after=acks[-1])
+            if code == "very_short_expiry":
+                # owner 03/12/2026: whoever may approve the invoice accepts it with a reason, and the owner and
+                # managers are told every time (same transaction: no acceptance without its notification)
+                self._notify_very_short_expiry(ctx, inv, lines, line_id, now.details, reason.strip())
         return self.get(ctx, inv_id)
+
+    def _notify_very_short_expiry(self, ctx: Context, inv, lines: list[dict], line_id: str | None,
+                                  details: dict, reason: str) -> None:
+        line = next((l for l in lines if l["id"] == line_id), None) or {}
+        item = self.db.one("SELECT name_en, name_ar FROM items WHERE id=? AND org_id=?",
+                           (line.get("item_id") or "", ctx.org_id)) if line.get("item_id") else None
+        name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "صنف"
+        supplier = self.db.one("SELECT name FROM suppliers WHERE id=? AND org_id=?",
+                               (inv["supplier_id"], ctx.org_id)) if inv["supplier_id"] else None
+        body = (f"{name} — صلاحية {details.get('expiry', '')}، كمية {details.get('qty', '')}"
+                f"{'، المورد ' + supplier['name'] if supplier else ''}. السبب: {reason}")
+        notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
+                    "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])
 
     # ------------------------------------------------------------ approve
     def _price_review(self, ctx: Context, lines: list[dict]) -> dict:
@@ -1061,7 +1116,9 @@ class Purchasing:
     def approve(self, ctx: Context, inv_id: str, version: int | None, *, price_decisions: dict | None = None,
                 price_token: str | None = None, require_price_review: bool = False) -> dict:
         ctx.require("purchases.approve")
+        outer = self.db.conn.in_transaction
         with self.db.transaction():
+            names_before = matching.before_change(self.db, ctx.org_id, outer)
             inv = self._draft_for_update(ctx, inv_id, version)
             if inv["supplier_id"]:      # second line of defence: the liability never goes to another pharmacy's supplier
                 self._own_supplier(ctx, inv["supplier_id"])
@@ -1153,8 +1210,12 @@ class Purchasing:
                 # the branch is named so ix_moves_item(org_id, branch_id, item_id) answers from the item's own
                 # movements; without it every movement of the pharmacy was read for each line (#253: 4 s a
                 # line on 3.5 M movements, and the approval holds every screen while it runs)
-                last = self.db.one("SELECT unit_cost FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND"
-                                   " movement_type='purchase' AND unit_cost IS NOT NULL ORDER BY +rowid DESC LIMIT 1",
+                # a cancelled invoice is not "the last price" (review c-purchasing 6): its reversal is another
+                # movement type, so its purchase row stays in the ledger
+                last = self.db.one("SELECT unit_cost FROM stock_movements m WHERE org_id=? AND branch_id=? AND item_id=? AND"
+                                   " movement_type='purchase' AND unit_cost IS NOT NULL AND NOT EXISTS (SELECT 1 FROM"
+                                   " purchase_invoices pi WHERE pi.id=m.ref_id AND m.ref_type='purchase_invoice'"
+                                   " AND pi.status='cancelled') ORDER BY +rowid DESC LIMIT 1",
                                    (ctx.org_id, inv["branch_id"], item["id"]))
                 if last and Decimal(last["unit_cost"]) > 0 and unit_cost > Decimal(last["unit_cost"]) * Decimal("1.005"):
                     up_pct = (unit_cost / Decimal(last["unit_cost"]) - 1) * 100
@@ -1230,7 +1291,9 @@ class Purchasing:
                             f"تغيّر سعر الجمهور من فاتورة شراء ({len(price_changes)} صنف)",
                             "، ".join(price_changes[:4]) + (" …" if len(price_changes) > 4 else ""),
                             "purchase_invoice", inv_id)
-        matching.invalidate(ctx.org_id)
+            # approval writes prices, never names: the search index stays (review g-speed 1)
+            names_after = None if outer else matching._version(self.db, ctx.org_id)
+        matching.names_kept(ctx.org_id, names_before, names_after)
         # a recalled batch may arrive after the circular was registered
         try:
             from ..recalls.service import Recalls

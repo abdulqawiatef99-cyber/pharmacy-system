@@ -22,8 +22,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core.numbers import MAX_SAFE
 
 LOW_CONFIDENCE = 0.8
+VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
-                  "short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
+                  "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
 UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
 ACKNOWLEDGEABLE |= UNUSUAL
 NUMERIC_FIELDS = {
@@ -59,6 +60,7 @@ MESSAGES = {
     "public_price_changed": "سعر الجمهور مختلف عن السعر المسجل للصنف",
     "expired": "الصنف منتهي الصلاحية: الصلاحية لازم تكون النهارده أو بعده",
     "short_expiry": "صلاحية قصيرة: اكتب سبب قبولها",
+    "very_short_expiry": "تحذير: صلاحية أقل من 3 شهور. لو هتستلمه اكتب السبب، والمالك والمدير هيوصلهم إشعار",
     "slow_before_expiry": "الكمية أكبر من اللي هيتباع قبل ما يقرب ينتهي: اكتب السبب",
     "expiry_missing": "تاريخ الصلاحية غير موجود",
     "low_confidence": "قيمة غير مؤكدة من القراءة — راجعها",
@@ -185,6 +187,20 @@ def computed_total(invoice: dict, lines: list[dict]) -> int | None:
     if not lines or any(a is None for a in amounts):
         return None
     return sum(amounts) - (invoice.get("extra_discount") or 0) + (invoice.get("extra_tax") or 0)
+
+
+def public_total(lines: list[dict]) -> tuple[int | None, bool]:
+    """Paid packs at the public price, in piastres (display only), and whether every line could be counted."""
+    known = [l["qty"] * l["public_price"] for l in lines
+             if l.get("qty") is not None and l.get("public_price") is not None]
+    return (sum(known) if known else None), bool(lines) and len(known) == len(lines)
+
+
+def average_discount_bp(public: int | None, net: int | None) -> int | None:
+    """(public total - net total) / public total in basis points, rounded half up (display only)."""
+    if not public or public < 0 or net is None:
+        return None
+    return int((Decimal(public - net) * 10000 / Decimal(public)).quantize(Decimal("1"), ROUND_HALF_UP))
 
 
 def allocated_unit_cost(amount: int, gross: int, total: int, units: int, all_units: int) -> Decimal:
@@ -318,8 +334,10 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
         if exp_date:
             d = date.fromisoformat(exp_date)
             if 0 <= (d - today).days < short_expiry_days:
-                # details without the day count: an acceptance must not expire at midnight (independent review)
-                add("error", "short_expiry", lid, "expiry_date", expiry=exp_date, qty=qty)
+                # details without the day count: an acceptance must not expire at midnight (independent review).
+                # Under 3 months: accepted with a reason by whoever may approve, and the owner is told (owner 03/12)
+                code = "very_short_expiry" if (d - today).days < VERY_SHORT_EXPIRY_DAYS else "short_expiry"
+                add("error", code, lid, "expiry_date", expiry=exp_date, qty=qty)
                 issues[-1].message += f" ({(d - today).days} يوم)"
         elif item is None or item.get("is_drug") != 0:
             add("warning", "expiry_missing", lid, "expiry_date")

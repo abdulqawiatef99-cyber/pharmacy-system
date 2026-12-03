@@ -10,15 +10,23 @@
 #   so an out-of-range or odd value (seen 19/11 on the cashier PC: SqlDateTime overflow) cannot stop a table.
 # - Arguments: -Only <table[,table]> reads only these tables (schema.table, db.schema.table or table);
 #   -RetryFailed reads only the tables the last run listed as not read (estock-db-read-one.bat).
-param([string]$Only = '', [switch]$RetryFailed, [switch]$Guided, [string]$OutputDirectory = '')
+#   -Database MACHINE[\INSTANCE]/name (with -Guided): the E-Stock database the owner chose when several
+#   looked like E-Stock (review f10); guided discovery then prints "ESTOCK: CANDIDATE" lines to choose from.
+param([string]$Only = '', [switch]$RetryFailed, [switch]$Guided, [string]$OutputDirectory = '', [string]$Database = '')
 if ($Guided -and (-not $OutputDirectory -or $Only -or $RetryFailed)) {
     [Console]::Error.WriteLine('Guided requires OutputDirectory and a full read.')
+    exit 2
+}
+if ($Database -and -not $Guided) {
+    [Console]::Error.WriteLine('Database requires Guided.')
     exit 2
 }
 $ErrorActionPreference = 'Stop'
 # CSV dates and numbers in one fixed format (not the PC's Arabic culture: AM/PM marks, decimal comma)
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# Guided output goes to the program as UTF-8 (a database name in ESTOCK: CANDIDATE may be Arabic).
+if ($Guided) { try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { } }
 if ($Guided) { $out = $OutputDirectory }
 else { $out = Join-Path $env:LOCALAPPDATA "PharmacyPlatform\estock-db-read\$stamp" }
 $tables = Join-Path $out 'tables'
@@ -228,11 +236,42 @@ if ($conns.Count -eq 0) {
     Save; exit 2
 }
 
+# Rows of one table in a candidate database, -1 when it is missing or cannot be read (names only, no data).
+function Count-Rows($c, [string]$db, [string]$table) {
+    try {
+        $c.ChangeDatabase($db)
+        $r = Q $c ("SELECT COUNT_BIG(*) n FROM dbo." + (Qn $table) + " WITH (NOLOCK)")
+        return [long]$r.Rows[0].n
+    } catch { return -1 } finally { try { $c.ChangeDatabase('master') } catch { } }
+}
+
 $selected = $null
 if ($Guided) {
-    $candidates = @($guidedCandidates.Values)
+    $keys = @($guidedCandidates.Keys)
+    if ($Database) {
+        # the owner's choice from an earlier attempt (review f10): that database only
+        $keys = @($keys | Where-Object { $_ -ieq $Database })
+    } elseif ($keys.Count -gt 1) {
+        # several look like E-Stock (a restored copy, an old year): the only one with sales is the live one
+        $sales = @{}
+        foreach ($k in $keys) { $sales[$k] = Count-Rows $guidedCandidates[$k].Connection $guidedCandidates[$k].Database 'Sales_header' }
+        $sold = @($keys | Where-Object { $sales[$_] -gt 0 })
+        # a database whose sales could not be counted (-1) may be the live one: the owner chooses (Codex P2 on #571)
+        $unknown = @($keys | Where-Object { $sales[$_] -lt 0 })
+        if ($sold.Count -eq 1 -and $unknown.Count -eq 0) { $keys = $sold }
+    }
+    $candidates = @($keys | ForEach-Object { $guidedCandidates[$_] })
     if ($candidates.Count -ne 1) {
-        if ($candidates.Count) { [Console]::WriteLine('ESTOCK: AMBIGUOUS') }
+        if ($guidedCandidates.Count) {
+            [Console]::WriteLine('ESTOCK: AMBIGUOUS')
+            # what the owner chooses from: MACHINE[\INSTANCE]/database, products and sales invoices (counts only)
+            foreach ($k in $guidedCandidates.Keys) {
+                $m = $guidedCandidates[$k]
+                $p = Count-Rows $m.Connection $m.Database 'Products'
+                $n = Count-Rows $m.Connection $m.Database 'Sales_header'
+                [Console]::WriteLine("ESTOCK: CANDIDATE $p $n $k")
+            }
+        }
         else { [Console]::WriteLine('ESTOCK: NOT FOUND') }
         foreach ($pair in $conns) { $pair[1].Close() }
         Say 'RESULT: FAIL - expected one local E-Stock database.'

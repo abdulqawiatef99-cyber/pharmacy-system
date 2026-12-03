@@ -117,7 +117,7 @@ class TestApi(PlanCase):
                                                        "float_left": 30000, "handover": False})
         self.call("GET", f"/api/cash/shifts/{r['id']}/hunt")
         page = self.c.get(f"/shift-report/{r['id']}", headers={"X-Requested-With": "pharm"}).text
-        for text in ("فتح الدرج من غير بيع", "توقيع الكاشير", "اتحوّل للخزنة", "مدة الشيفت", "100 × 3"):
+        for text in ("فتح الدرج من غير بيع", "توقيع الكاشير", "اتحوّل للخزينة الرئيسية", "مدة الشيفت", "100 × 3"):
             self.assertIn(text, page)
         self.assertNotIn("يدويًا", page)
 
@@ -132,7 +132,7 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/shift');
   await p.waitForSelector('#shClose');
   await p.fill('#shClose [data-d="10000"]', '5');
-  await p.waitForFunction(() => /سيب في الدرج/.test(document.querySelector('#shSplit').textContent));
+  await p.waitForFunction(() => /سيب في الخزينة/.test(document.querySelector('#shSplit').textContent));
   const out = { split: await p.textContent('#shSplit'), fl: await p.inputValue('#shClose input[name=fl]') };
   await p.fill('#shClose input[name=note]', 'فرق تجربة');
   await p.click('#shClose button.big');
@@ -156,9 +156,9 @@ class TestNewShiftButton(PlanCase):
     def test_new_shift_opens_the_form_with_the_float(self):
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         self.assertEqual(out["fl"], "300.00")
-        self.assertIn("سيب في الدرج", out["split"])
+        self.assertIn("سيب في الخزينة", out["split"])
         self.assertEqual(out["prefill"], "300.00")
-        self.assertEqual(out["dialog"], "هيفضل في الدرج 300.00 ج، ويتحوّل للخزنة 200.00 ج. تكمّل التقفيل؟")  # QA-31
+        self.assertEqual(out["dialog"], "هيفضل في الخزينة 300.00 ج، ويتحوّل للخزينة الرئيسية 200.00 ج. تكمّل التقفيل؟")  # QA-31
 
 
 class TestCodexRound1(PlanCase):

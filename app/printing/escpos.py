@@ -554,7 +554,8 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
         if address and (is_delivery or is_credit):
             out.append(("customer", f"العنوان: {address}", ""))
 
-    method_names = {"cash": "كاش", "card": "فيزا", "transfer": "محفظة", "credit": "آجل"}
+    # owner 21/11 (review h-ux 2): «نقدي» not «كاش», «بطاقة» not «فيزا» (GLOSSARY), delivery is not a payment
+    method_names = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
     pays = sale.get("payments") or [
         {"method": method, "amount": sale[key]}
         for key, method in (("paid_cash", "cash"), ("paid_card", "card"),
@@ -562,7 +563,7 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
         if sale.get(key)
     ]
     methods = list(dict.fromkeys(method_names.get(p["method"], p["method"]) for p in pays))
-    payment_type = "توصيل" if is_delivery else " / ".join(methods)
+    payment_type = " / ".join(methods)
     if payment_type:
         out.append(("small", f"الدفع: {payment_type}", ""))
     out.extend([("rule", "", ""), ("columns", "الصنف", ("م", "الكمية", "السعر", "الإجمالي"))])
@@ -620,7 +621,7 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
         label = method_names.get(p["method"], p["method"])
         channel = f" · {p['channel']}" if p.get("channel") else ""
         if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
-            label = "كاش عند الاستلام"
+            label = "نقدي عند الاستلام"
         elif p["method"] != "credit":
             label = "مدفوع " + label
         out.append(("row", label + channel, amount(p["amount"])))
@@ -630,7 +631,6 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
     if total_discount > 0:
         out.append(("center", f"وفّرت: {amount(total_discount)} ج", ""))
     if is_credit:
-        out.append(("center", "هذه الفاتورة على الحساب", ""))
         # Sales.get provides the invoice balances only while the account is unchanged.
         if customer.get("balance_before") is not None and customer.get("balance") is not None:
             out.extend([("row", "الرصيد السابق", amount(customer["balance_before"])),

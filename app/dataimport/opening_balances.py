@@ -173,7 +173,7 @@ def correct(db: Database, ctx: Context, kind: str, party_id: str, amount: int, *
                            details={"opening": before["opening"]})
         diff = amount - before["opening"]
         if not diff:
-            raise ValidationFailed("الرصيد ده هو نفس الرصيد الحالي؛ مفيش حاجة تتصحح", code="no_change")
+            raise ValidationFailed("الرصيد ده هو نفس الرصيد الحالي؛ مفيش شيء يتصحح", code="no_change")
         # both recorded balances on the opening basis: statement = the corrected opening, program = the opening
         # before it, so the reconciliation row's own difference is statement - program (Codex P2 on #394)
         lid = reconcile.post_adjustment(db, ctx, kind, party_id, diff, "opening", note=said, ref_id=REF,

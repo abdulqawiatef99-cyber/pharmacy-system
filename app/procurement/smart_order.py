@@ -35,6 +35,11 @@ FAST, MEDIUM, SLOW = 12, 4, 1           # sale invoices in the window: fast >= 1
 TOP_SELLERS = 50                        # «الأكثر مبيعًا»: the 50 items with most sale invoices
 NEAR_EXPIRY_DAYS = 90
 HISTORY_DAYS = 365                      # purchases used for last / best supplier
+# «آخر مورد» (review c-purchasing 7), one definition for this screen and the purchases plan: the latest approved
+# purchase by the invoice's own date (the paper the pharmacist reads), the entry time only between invoices of the
+# same day. An old invoice typed in today is not the latest purchase. Needs result columns day, approved_at, inv.
+PURCHASE_DAY_SQL = "coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10))"
+LATEST_PURCHASE_FIRST = "day DESC, approved_at DESC, inv DESC"
 EXPENSIVE_DEFAULT = 30000               # piasters per pack: 300 EGP (owner's approval line in the order playbook)
 MAX_ORDER_LINES = 2000
 MAX_PACKS = 100000
@@ -85,10 +90,13 @@ def smart_order(db: Database, ctx: Context, *, today: date | None = None, scope:
     d = p._all_items(ctx, window_days)
     from . import demand
     arch, arch_from = demand.archive_window(db, ctx, f"{start}T00:00:00")
+    # an invoice whose units of the item all came back (returned or voided) is not a time it sold
     events = {r["item_id"]: int(r["n"]) for r in db.all(
-        "WITH w AS MATERIALIZED (SELECT item_id, ref_id FROM stock_movements WHERE org_id=? AND +branch_id=?"
-        " AND movement_type='sale' AND created_at >= ?)"
-        " SELECT item_id, count(DISTINCT coalesce(ref_id, '')) n FROM w GROUP BY item_id", (o, b, start))}
+        "WITH w AS MATERIALIZED (SELECT item_id, ref_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
+        " AND (movement_type='sale' OR (movement_type='sale_return' AND ref_type IN ('sale','sale_void')))"
+        " AND created_at >= ?),"
+        " k AS (SELECT item_id FROM w GROUP BY item_id, coalesce(ref_id, '') HAVING sum(qty_delta) < 0)"
+        " SELECT item_id, count(*) n FROM k GROUP BY item_id", (o, b, start))}
     soon = (today + timedelta(days=NEAR_EXPIRY_DAYS)).isoformat()
     near = {r["item_id"]: r["e"] for r in db.all(
         "SELECT sb.item_id, min(bt.expiry_date) e FROM stock_balances sb JOIN batches bt ON bt.id=sb.batch_key"
@@ -101,11 +109,11 @@ def smart_order(db: Database, ctx: Context, *, today: date | None = None, scope:
     best: dict[str, dict] = {}
     per_sup: dict[tuple, bool] = {}
     for r in db.all(
-            "SELECT l.item_id, p.supplier_id, coalesce(p.invoice_date, substr(p.approved_at,1,10)) day, p.approved_at,"
+            f"SELECT l.item_id, p.supplier_id, {PURCHASE_DAY_SQL} day, p.approved_at approved_at, p.id inv,"
             " l.qty, l.bonus_qty, l.public_price, l.discount_bp,"
             " l.unit_net_price + l.distributor_margin unit_net_price FROM purchase_invoice_lines l"
             " JOIN purchase_invoices p ON p.id=l.invoice_id WHERE p.org_id=? AND p.branch_id=? AND p.status='approved'"
-            " AND l.item_id IS NOT NULL AND l.qty>0 AND p.approved_at>=? ORDER BY p.approved_at DESC, l.line_no",
+            f" AND l.item_id IS NOT NULL AND l.qty>0 AND p.approved_at>=? ORDER BY {LATEST_PURCHASE_FIRST}, l.line_no",
             (o, b, since)):
         disc = real_discount_bp(r["public_price"], r["unit_net_price"], r["qty"], r["bonus_qty"], r["discount_bp"])
         sup = sups.get(r["supplier_id"])

@@ -15,7 +15,9 @@ average down):
 - monthly average = max(average of the last 3 months, average of the last 6), base units;
 - quantity for D days = ceil(avg x D / 30 - stock - arrived not entered - on order), in whole packs;
   stock = non-expired on hand (negative counts as 0); arrived not entered = draft purchase invoices + order lines
-  marked arrived whose invoice is not entered yet; on order = order lines marked sent (for SENT_DAYS days).
+  marked arrived whose invoice is not entered yet; on order = order lines marked sent (for SENT_DAYS days; an
+  older one is listed under ask-about instead). An order line is cleared by any supplier's invoice for the item,
+  its own supplier's first.
 - medicines only (coalesce(is_drug, 1) = 1) unless supplies are asked for; a shortage-book item always shows.
 Discounts: each active supplier's latest purchase in the last year, across the program and the E-Stock archive.
 The program wins on the same invoice day. Free units and the net price (including fixed margins) determine
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -37,11 +40,13 @@ from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
-from .smart_order import EXPENSIVE_DEFAULT, HISTORY_DAYS, _official_bp, real_discount_bp
+from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
+                          real_discount_bp)
 
 PERIODS = (7, 14, 30)
 PERIOD_DEFAULT = 7
 SENT_DAYS = 14                 # a sent line nobody marked counts as on order this long, then it is "old"
+SAME_ORDER_SECONDS = 120       # the same order again this soon is a double press, not a second order
 KEEP_DAYS = 120                # tracked orders older than this are dropped from the stored list
 MAX_ORDERS = 300
 MAX_LINES = 500
@@ -148,11 +153,32 @@ def create_order(db: Database, ctx: Context, *, supplier_id: str, lines: list, n
              "created_at": at, "created_by": ctx.user_id, "lines": out}
     with db.transaction():
         orders = _load(db, ctx.org_id)
+        same = _same_order(orders, order)
+        if same is not None:
+            return {**_shape(same), "already_recorded": True}
         orders.append(order)
         _save(db, ctx.org_id, orders, at)
         audit.record(db, ctx, "purchase_order.create", "purchase_order", order["id"],
                      after={"supplier_id": sup["id"], "lines": [(x["item_id"], x["packs"]) for x in out]})
     return _shape(order)
+
+
+def _same_order(orders: list[dict], new: dict) -> dict | None:
+    """The same order (branch, supplier, items and packs) recorded within SAME_ORDER_SECONDS and still all sent:
+    two quick presses without the screen's request key record it once (review c-purchasing 9)."""
+    t = datetime.fromisoformat(new["created_at"].replace("Z", "+00:00"))
+    want = sorted((x["item_id"], x["packs"]) for x in new["lines"])
+    for o in reversed(orders):
+        try:
+            age = (t - datetime.fromisoformat(str(o.get("created_at", "")).replace("Z", "+00:00"))).total_seconds()
+        except ValueError:
+            continue
+        if (0 <= age <= SAME_ORDER_SECONDS and o.get("branch_id") == new["branch_id"]
+                and o.get("supplier_id") == new["supplier_id"]
+                and all(ln.get("status") == "sent" for ln in o.get("lines", []))
+                and sorted((ln.get("item_id"), ln.get("packs")) for ln in o.get("lines", [])) == want):
+            return o
+    return None
 
 
 def set_line(db: Database, ctx: Context, order_id: str, item_id: str, *, status: str, got=None, now=None) -> dict:
@@ -202,9 +228,9 @@ def list_orders(db: Database, ctx: Context) -> list[dict]:
     return [_shape(o) for o in reversed(_load(db, ctx.org_id)) if o.get("branch_id") == ctx.branch_id]
 
 
-def _invoiced(db: Database, ctx: Context, since: str) -> tuple[dict[str, str], dict[tuple[str, str], list]]:
+def _invoiced(db: Database, ctx: Context, since: str) -> tuple[dict[str, str], dict[str, list]]:
     """({item: the latest time any supplier's invoice (draft or approved) with it was created},
-        {(supplier, item): [[created_at, packs paid + free], ...] oldest first}) for invoices since `since`."""
+        {item: [[created_at, packs paid + free, supplier], ...] oldest first}) for invoices since `since`."""
     latest, per = {}, {}
     for r in db.all("SELECT p.supplier_id s, l.item_id i, p.created_at t, coalesce(l.qty,0) + coalesce(l.bonus_qty,0) n"
                     " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id WHERE p.org_id=?"
@@ -212,18 +238,18 @@ def _invoiced(db: Database, ctx: Context, since: str) -> tuple[dict[str, str], d
                     " ORDER BY p.created_at, l.line_no", (ctx.org_id, ctx.branch_id, since)):
         if r["t"] > latest.get(r["i"], ""):
             latest[r["i"]] = r["t"]
-        per.setdefault((r["s"], r["i"]), []).append([r["t"], max(int(r["n"]), 0)])
+        per.setdefault(r["i"], []).append([r["t"], max(int(r["n"]), 0), r["s"]])
     return latest, per
 
 
-def _covered(invoices: list, since: str, need: int) -> int:
+def _covered(invoices: list, since: str, need: int, supplier=None) -> int:
     """Packs of `need` that invoices entered since `since` cover, oldest invoice first; what they cover is used up,
-    so one invoice never clears two orders (Codex P2)."""
+    so one invoice never clears two orders (Codex P2). With `supplier`, only that supplier's invoices."""
     got = 0
     for cell in invoices:
         if got >= need:
             break
-        if cell[0] >= since and cell[1] > 0:
+        if cell[0] >= since and cell[1] > 0 and (supplier is None or cell[2] == supplier):
             take = min(cell[1], need - got)
             cell[1] -= take
             got += take
@@ -240,33 +266,49 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
     orders.sort(key=lambda o: str(o["created_at"]))            # the oldest order takes an invoice first
     latest, per = _invoiced(db, ctx, orders[0]["created_at"])
     old = _now(today - timedelta(days=SENT_DAYS))
-    on_order, arrived, ask = {}, {}, []
+    # What each line waits for an invoice for: a sent line all its packs, an arrived / partial line what came.
+    todo = []
     for o in orders:
         for ln in o.get("lines", []):
-            iid, sid, p = ln["item_id"], o["supplier_id"], pack.get(ln["item_id"])
-            if p is None:
+            if pack.get(ln["item_id"]) is None:
                 continue
-            invs = per.get((sid, iid), [])
-            if ln["status"] == "sent":
-                left = int(ln["packs"]) - _covered(invs, o["created_at"], int(ln["packs"]))
-                if left > 0 and o["created_at"] >= old:             # nobody marked it for two weeks: not counted
-                    on_order[iid] = on_order.get(iid, 0) + left * p
-            elif ln["status"] in ("arrived", "partial"):
-                # what came is counted until its invoice is entered (before or after the line was ticked)
-                got = int(ln.get("got") or 0)
-                left = got - _covered(invs, o["created_at"], got)
-                if left > 0:
-                    arrived[iid] = arrived.get(iid, 0) + left * p
-                if latest.get(iid, "") >= (ln.get("at") or o["created_at"]):
-                    continue                    # bought since (here or elsewhere): nothing left to ask about
-                if ln["status"] == "partial":
-                    ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
-                                "missing_packs": int(ln["packs"]) - got, "why": "partial"})
-            elif ln["status"] == "na":
-                if latest.get(iid, "") >= o["created_at"]:
-                    continue                    # bought elsewhere since
+            need = int(ln["packs"]) if ln["status"] == "sent" else \
+                int(ln.get("got") or 0) if ln["status"] in ("arrived", "partial") else 0
+            todo.append([o, ln, need, 0])
+    # Coverage is by item (review c-purchasing 10): the supplier's own invoices first, then what is left of any
+    # other supplier's invoice for the item (ordered from one, delivered on another's invoice). Oldest line first,
+    # and an invoice's packs are used up, so one invoice never clears two lines.
+    for same in (True, False):
+        for t in todo:
+            o, ln, need, got = t
+            if got < need:
+                t[3] += _covered(per.get(ln["item_id"], []), o["created_at"], need - got,
+                                 o["supplier_id"] if same else None)
+    on_order, arrived, ask = {}, {}, []
+    for o, ln, need, got in todo:
+        iid, p = ln["item_id"], pack[ln["item_id"]]
+        left = need - got
+        if ln["status"] == "sent":
+            if left > 0 and o["created_at"] >= old:
+                on_order[iid] = on_order.get(iid, 0) + left * p
+            elif left > 0:
+                # nobody marked it for two weeks: no longer counted as coming, so it is shown (review c-purchasing 11)
                 ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
-                            "missing_packs": int(ln["packs"]), "why": "na"})
+                            "missing_packs": left, "why": "old_sent", "since": str(o["created_at"])[:10]})
+        elif ln["status"] in ("arrived", "partial"):
+            # what came is counted until its invoice is entered (before or after the line was ticked)
+            if left > 0:
+                arrived[iid] = arrived.get(iid, 0) + left * p
+            if latest.get(iid, "") >= (ln.get("at") or o["created_at"]):
+                continue                    # bought since (here or elsewhere): nothing left to ask about
+            if ln["status"] == "partial":
+                ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
+                            "missing_packs": int(ln["packs"]) - int(ln.get("got") or 0), "why": "partial"})
+        elif ln["status"] == "na":
+            if latest.get(iid, "") >= o["created_at"]:
+                continue                    # bought elsewhere since
+            ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
+                        "missing_packs": int(ln["packs"]), "why": "na"})
     return on_order, arrived, ask
 
 
@@ -275,17 +317,18 @@ def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: di
     params = {"org": ctx.org_id, "branch": ctx.branch_id, "since": since, "until": until,
               "items": None if item_ids is None else json.dumps(list(item_ids))}
     # Drive the join by invoice and use the line's invoice index, even when there are many lines in the org.
-    for r in db.all("""
+    for r in db.all(f"""
             WITH invoices AS MATERIALIZED (
-                SELECT id, supplier_id, approved_at, coalesce(nullif(invoice_date, ''), substr(approved_at,1,10)) day
-                FROM purchase_invoices WHERE org_id=:org AND branch_id=:branch AND status='approved'
+                SELECT p.id, p.supplier_id, p.approved_at, {PURCHASE_DAY_SQL} day
+                FROM purchase_invoices p WHERE p.org_id=:org AND p.branch_id=:branch AND p.status='approved'
             )
-            SELECT l.item_id, p.supplier_id, p.id inv, p.day, l.qty, l.bonus_qty, l.public_price, l.discount_bp,
+            SELECT l.item_id, p.supplier_id, p.id inv, p.day day, p.approved_at approved_at,
+                   l.qty, l.bonus_qty, l.public_price, l.discount_bp,
                    l.unit_net_price + l.distributor_margin unit_net_price, l.raw_name, l.match_status, l.match_method
             FROM invoices p CROSS JOIN purchase_invoice_lines l ON l.invoice_id=p.id
             WHERE p.day BETWEEN :since AND :until AND +l.org_id=:org AND l.item_id IS NOT NULL AND l.qty>0
               AND (:items IS NULL OR l.item_id IN (SELECT value FROM json_each(:items)))
-            ORDER BY p.day DESC, p.approved_at DESC, p.id DESC, l.line_no
+            ORDER BY {LATEST_PURCHASE_FIRST}, l.line_no
             """, params):
         sup = sups.get(r["supplier_id"])
         yield {"item_id": r["item_id"], "supplier_id": r["supplier_id"], "supplier": sup["name"] if sup else None,
@@ -296,6 +339,29 @@ def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: di
                                               r["bonus_qty"], r["discount_bp"]),
                "unsure": r["match_status"] == "suggested" or
                (r["match_method"] == "fuzzy" and r["match_status"] != "confirmed")}
+
+
+# The archive's purchase lines read for one plan, per archive file state (review c-purchasing 3): the query walks
+# every purchase line of the archive (about half a million at a real pharmacy, no usable index), and every open of
+# the plan screen asked it again. The archive only changes by a new import (a new file time or size).
+_ARCH_ROWS: dict = {}
+_ARCH_ROWS_MAX = 4
+_arch_lock = threading.Lock()
+
+
+def _archive_rows(path, con, org_id: str, sql: str, params: tuple) -> list[dict]:
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size, org_id, sql, params)
+    with _arch_lock:
+        hit = _ARCH_ROWS.get(key)
+    if hit is not None:
+        return hit
+    rows = [dict(r) for r in con.execute(sql, params)]
+    with _arch_lock:
+        if len(_ARCH_ROWS) >= _ARCH_ROWS_MAX:
+            _ARCH_ROWS.clear()
+        _ARCH_ROWS[key] = rows
+    return rows
 
 
 def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups: dict, item_ids):
@@ -343,7 +409,7 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
                   WHERE trim({pid}) IN (SELECT value FROM json_each(?)) AND substr({at},1,10) BETWEEN ? AND ?
                   ORDER BY day DESC, replace({at}, ' ', 'T') DESC, {entered} DESC, {inv} DESC, l.rowid"""
         product_prices = None
-        for r in con.execute(sql, (product_ids, since, until)):
+        for r in _archive_rows(eh.archive_path(db), con, ctx.org_id, sql, (product_ids, since, until)):
             qty, bonus = eh._dec(r["qty"]), eh._dec(r["bonus"]) or 0
             if qty is None or qty <= 0 or bonus < 0:
                 continue
@@ -428,6 +494,10 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
                    " WHERE i.org_id=? AND i.status='active' AND i.is_service=0", (o,))
     pack = {r["id"]: max(int(r["pack_size"] or 1), 1) for r in items}
     sent, arrived_t, ask = _tracked(db, ctx, today, pack)
+    stale: dict[str, list] = {}
+    for a in ask:
+        if a["why"] == "old_sent":
+            stale.setdefault(a["item_id"], []).append(a)
     lap("orders")
     see = ctx.can("costs.read")
     needed, counts = [], {"regular": 0, "semi": 0, "irregular": 0, "dead": 0, "hidden": 0}
@@ -506,6 +576,9 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             reasons.append(f"وصل ومش متسجل: {arrived} وحدة")
         if on_order:
             reasons.append(f"متطلب ولسه موصلش: {on_order} وحدة")
+        for a in stale.get(iid, ()):
+            reasons.append(f"طلبية قديمة من {a['supplier'] or ''} ({a['since']}) لسه «اتبعتت»: {a['missing_packs']} علبة"
+                           f" مش محسوبة في الطريق بعد {SENT_DAYS} يوم")
         if expired:
             reasons.append(f"منتهي ومش محسوب: {expired} وحدة")
         if not see:

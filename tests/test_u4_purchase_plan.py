@@ -156,6 +156,29 @@ class TestPlan(PlanBase):
                               ref_type="test", ref_id=new_id(), batch_id=b)
         self.assertEqual(self.rows()[self.reg]["on_hand"], 0)
 
+    def test_hospital_and_recalled_stock_do_not_count(self):
+        # review b-stock 4: a hospital-owned lot (and a confirmed-recall lot) counted as cover, so the item was
+        # never ordered while the sale screen could not sell a unit of it
+        lots = {}
+        with self.db.transaction():
+            for no in ("HOSP", "RECALL"):
+                lots[no] = inv.get_or_create_batch(self.db, self.ctx, self.reg, no, "2027-06-30")
+                inv.post_movement(self.db, self.ctx, item_id=self.reg, qty_delta=40, movement_type="adjustment",
+                                  ref_type="test", ref_id=new_id(), batch_id=lots[no])
+            self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (lots["HOSP"],))
+        self.db.conn.execute("PRAGMA foreign_keys=OFF")
+        with self.db.transaction():
+            self.db.execute("INSERT INTO recall_matches (id, org_id, notice_item_id, item_id, batch_id, match_basis,"
+                            " qty_in_stock, status) VALUES (?,?,?,?,?,?,?,?)",
+                            (new_id(), self.ctx.org_id, "x", self.reg, lots["RECALL"], "batch_only", 40, "confirmed"))
+        self.db.conn.execute("PRAGMA foreign_keys=ON")
+        r = self.rows()[self.reg]
+        self.assertEqual(r["on_hand"], 0)
+        self.assertEqual(r["qty"]["30"], 30)
+        from app.procurement.service import Procurement
+        sug = {x["item_id"]: x for x in Procurement(self.db).suggest(self.ctx, only_needed=False)}
+        self.assertEqual(sug[self.reg]["on_hand"], 0)
+
     def test_tenant_isolation(self):
         _, other = self.second_tenant()
         self.assertEqual(pp.plan(self.db, other, today=TODAY)["rows"], [])
@@ -387,8 +410,8 @@ class TestReviewFixes(PlanBase):
         ctx2 = replace(self.ctx, branch_id=b2)
         pp.create_order(self.db, self.ctx, supplier_id=self.s1, lines=[{"item_id": self.it, "packs": 1}], now=TODAY)
         with mock.patch.object(pp, "MAX_ORDERS", 3):
-            for _ in range(4):
-                pp.create_order(self.db, ctx2, supplier_id=self.s1, lines=[{"item_id": self.it, "packs": 1}], now=TODAY)
+            for n in range(1, 5):                  # different orders: the same one again is a double press (c9)
+                pp.create_order(self.db, ctx2, supplier_id=self.s1, lines=[{"item_id": self.it, "packs": n}], now=TODAY)
         self.assertEqual(len(pp.list_orders(self.db, self.ctx)), 1)
         self.assertEqual(len(pp.list_orders(self.db, ctx2)), 3)
 

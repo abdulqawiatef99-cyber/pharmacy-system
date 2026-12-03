@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from ..catalog.normalize import pack_question
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
@@ -42,10 +43,10 @@ def _void_drawer_message(ctx: Context, already_out: int):
             raise
         details = dict(e.details)
         owed = already_out + int(details.get("amount") or 0)
-        message = (f"الدرج مفيهوش نقدية كفاية علشان ترجّع {egp(owed)} ج للعميل. الأول حوّل المبلغ من الخزنة للدرج"
-                   " (الخزنة والحسابات ← تحويل بين الحسابات)، أو اطلب ده من المدير، وبعدين ألغِ الفاتورة تاني.")
+        message = (f"الخزينة مفيهاش نقدية كفاية علشان ترجّع {egp(owed)} ج للعميل. الأول حوّل المبلغ من الخزينة الرئيسية للخزينة"
+                   " (الخزينة الرئيسية والحسابات ← تحويل بين الحسابات)، أو اطلب ده من المدير، وبعدين ألغِ الفاتورة تاني.")
         if "balance" in details:
-            message += f" النقدية في الدرج دلوقتي {egp(max(0, details['balance'] + already_out))} ج."
+            message += f" النقدية في الخزينة دلوقتي {egp(max(0, details['balance'] + already_out))} ج."
         raise Conflict(message, code="drawer_negative", details=details) from None
 
 
@@ -154,7 +155,7 @@ def item_warnings(db: Database, item_ids: list[str], *, org_id: str | None = Non
                                message=f"{name}: يُصرف بوصفة طبية فقط (عليه غرامة إذا صُرف دون وصفة طبية). تأكد من الوصفة الطبية."))
         if it["misuse_risk"]:
             out.append(Finding(code="item_misuse", severity="moderate", item_ids=[iid], requires="acknowledge", basis="owner",
-                               message=f"{name}: صنف يُساء استخدامه. تأكد من الحاجة إليه والكمية."))
+                               message=f"{name}: صنف يُساء استخدامه. تأكد إن المريض محتاجه فعلًا ومن الكمية."))
         if it["sale_note"]:
             out.append(Finding(code="item_note", severity="info", item_ids=[iid], requires="acknowledge", basis="owner",
                                message=f"{name}: {it['sale_note']}"))
@@ -807,14 +808,26 @@ class Sales:
         lines = []
         subtotal = discount = 0
         used: dict = {}
+        elsewhere: dict = {}     # note only: units of each item held in the branch's OTHER open invoices; no reservation
+        if s["status"] == "draft":      # per item of THIS invoice, through the item index (no scan of the branch's sales)
+            for (iid,) in self.db.all("SELECT DISTINCT item_id FROM sale_lines WHERE sale_id=? AND org_id=?",
+                                       (sid, ctx.org_id)):
+                q = self.db.one("SELECT coalesce(sum(l.qty_base),0) q FROM sale_lines l JOIN sales o ON o.id=l.sale_id"
+                                " WHERE l.item_id=? AND l.sale_id<>? AND l.org_id=o.org_id AND o.org_id=? AND o.branch_id=?"
+                                " AND o.status='draft'", (iid, sid, ctx.org_id, s["branch_id"]))["q"]
+                if q:
+                    elsewhere[iid] = q
         for l in self.db.all("SELECT * FROM sale_lines WHERE sale_id=? ORDER BY line_no", (sid,)):
             l = dict(l)
             item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
+            if elsewhere.get(l["item_id"]):
+                l["other_open_qty"] = elsewhere[l["item_id"]]
             cat = self.db.one("SELECT name, mark, no_return FROM categories WHERE id=?",
                               (item["category_id"],)) if item.get("category_id") else None
             l["item"] = {"name": item["name_en"] or item["name_ar"], "name_en": item["name_en"],
                          "name_ar": item["name_ar"], "strength": item["strength_norm"],
                          "form": item["dosage_form"], "pack_size": item["pack_size"],
+                         "pack_question": pack_question(item["dosage_form"], item["name_en"], item["name_ar"]),
                          "base_unit": item["base_unit_name"], "pack_unit": item["pack_unit_name"],
                          "active_ingredient": item["active_ingredient"],
                          "rx_required": bool(item.get("rx_required")), "misuse_risk": bool(item.get("misuse_risk")),
@@ -1052,7 +1065,7 @@ class Sales:
             if (who["name"] or "").strip() == (who["org"] or "").strip() or re.search(
                     r"(^|؛ )كود إي ستوك: 1(؛|$)", who["notes"] or ""):
                 raise ValidationFailed("ده حساب الصيدلية نفسها: اختار العميل الحقيقي", code="keep_change_house")
-            # only real change (review P1, OWNER_RULES §13): less than the cash paid and at most 50 EGP. Anything more
+            # only real change (review P1, OWNER_RULES): less than the cash paid and at most 50 EGP. Anything more
             # is an advance payment, which goes through the customer's account by the owner / a manager
             if change_to_credit > KEEP_CHANGE_MAX or change_to_credit >= paid_cash:
                 raise ValidationFailed(f"الباقي اللي يتساب رصيد لحد {egp(KEEP_CHANGE_MAX)} ج وأقل من المدفوع نقدي؛"
@@ -1135,7 +1148,7 @@ class Sales:
                 # down to cost only, by the owner or a manager, with a written reason (U2-33)
                 ctx.require("sales.below_cost")
                 if not cost_reason or len(cost_reason) < 3:
-                    raise Conflict("الخصم بيوصّل الصنف لسعر التكلفة بالظبط: اكتب السبب", code="at_cost_reason",
+                    raise Conflict("الخصم بيوصّل الصنف لسعر التكلفة بالضبط: اكتب السبب", code="at_cost_reason",
                                    details={"lines": [{"line_no": b["line_no"], "name": b["name"]} for b in at_cost]})
             total += s["delivery_fee"] or 0
             if total != preview["total"]:
@@ -1476,7 +1489,7 @@ class Sales:
             name = l["item"]["name"]
             msg = (f"خصم التعاقد بينزّل {name} تحت التكلفة؛ ممنوع. بيعه من غير التعاقد أو شيل الصنف"
                    if l.get("discount_source") == "contract" else
-                   f"الخصم ده يخلّي {name} تحت التكلفة؛ ممنوع لأي حد (أقصى حاجة سعر التكلفة)")
+                   f"الخصم ده يخلّي {name} تحت التكلفة؛ ممنوع لأي حد (أقل سعر مسموح هو سعر التكلفة)")
             details = {"label": f"خصم تحت التكلفة على {name}", "line_id": lid}
             if ctx.can("costs.read"):
                 import math

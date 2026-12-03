@@ -294,6 +294,26 @@ def normalize_form(text: str | None) -> str | None:
     return None
 
 
+# The «how many in the box?» question for an item saved with pack size 1 (owner, review h-ux item 1):
+# tablets and capsules are sold by the strip; a sachet box by the sachet; every other form (syrup, cream,
+# drops, injection, effervescent, spray, suppository, gel, lotion, shampoo, solution, powder...) is one piece.
+_STRIP_FORMS = {"tab", "cap", "chew", "lozenge"}
+_SACHET_FORMS = {"sachet"}
+
+
+def pack_question(form: str | None, *names: str | None) -> str | None:
+    """'strips', 'sachets' or None (no question). The form is the item's saved dosage form, else read from
+    its names; an item whose form is not known keeps the strips question."""
+    code = (form if form in FORM_GROUP else normalize_form(form)) if form else None
+    for n in names:
+        if code:
+            break
+        code = parse_name(n).form if n else None
+    if code is None or code in _STRIP_FORMS:
+        return "strips"
+    return "sachets" if code in _SACHET_FORMS else None
+
+
 def normalize_barcode(code: str | None) -> str | None:
     if not code:
         return None
