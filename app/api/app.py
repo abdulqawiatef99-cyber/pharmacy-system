@@ -111,6 +111,9 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
                     ("/api/counts", "counting"), ("/api/procurement", "procurement"),
                     ("/api/recalls", "recalls"), ("/api/safety", "safety"))
 IDEMPOTENCY_TTL_DAYS = 7
+# Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
+# item 9). The cash movements route (payouts) does the same inside its own handler.
+AUTO_ONCE_PATHS = ("/api/supplier-returns",)
 
 CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
@@ -381,13 +384,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 (req.url.path.startswith("/api/customers/") and req.url.path.endswith("/payments"))):
             return await fn(req)
         key = req.headers.get("idempotency-key", "").strip()
+        # no key from the client on a money form: one made from the request itself (review a-money item 9)
+        auto = not key and req.method == "POST" and req.url.path in AUTO_ONCE_PATHS
         if ((req.method != "POST" and not getattr(req.state, "reserved_approval", False))
-                or not key or len(key) > 100 or req.url.path.startswith("/api/auth/")):
+                or (not key and not auto) or len(key) > idempotency.MAX_CLIENT_KEY
+                or req.url.path.startswith("/api/auth/")):
             return await fn(req)
         ctx = await run_in_threadpool(ctx_of, req)
         raw = await _read_body(req)
         rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req)
                                + _same_form(req, raw) + registers.replay_scope(ctx)).hexdigest()
+        if auto:
+            key = idempotency.auto_key(rhash)
         ident = (ctx.org_id, ctx.user_id, key)
         current_permissions = ctx.permissions | ctx.approver_permissions
         # Reserve the key (status 0) before running, in one write transaction: a retry that
@@ -397,6 +405,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def reserve():
             with db.transaction():
+                idempotency.drop_stale_auto(db, ctx, key)
                 hit = db.one("SELECT * FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?", ident)
                 if not hit:
                     if replay_only:
@@ -2927,9 +2936,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx.require("sales.read")
         b = await body(req)
         raw = await req.body()
-        key = req.headers.get("idempotency-key", "").strip()
         rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw +
                                registers.replay_scope(ctx)).hexdigest()
+        # no key from the client: the payout's own content is its key for a few seconds (review a-money item 9).
+        # A client key longer than allowed is never stored: such a request is guarded like one without a key, and
+        # can never pass for a server-made key (Codex P1 on #558).
+        key = req.headers.get("idempotency-key", "").strip()
+        if not key or len(key) > idempotency.MAX_CLIENT_KEY:
+            key = idempotency.auto_key(rhash)
 
         def perform():
             drawer = CashDrawer(db)
