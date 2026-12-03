@@ -28,11 +28,11 @@ from ..db import Database, new_id
 
 DRAWER = "drawer"
 OUTSIDE = "outside"
-TREASURY_NAME = "الخزنة الرئيسية"
-DRAWER_NAME = "درج الشيفت"
+TREASURY_NAME = "الخزينة الرئيسية"
+DRAWER_NAME = "خزينة الشيفت"
 OUTSIDE_LABEL = "من خارج حسابات البرنامج (جيب المالك)"
 
-ACCOUNT_KINDS = {"treasury": "الخزنة الرئيسية", "bank": "حساب بنكي أو إنستاباي", "wallet": "محفظة (فودافون كاش)",
+ACCOUNT_KINDS = {"treasury": "الخزينة الرئيسية", "bank": "حساب بنكي أو إنستاباي", "wallet": "محفظة (فودافون كاش)",
                  "other": "حساب آخر"}
 
 KINDS = {
@@ -208,11 +208,11 @@ def drawer_check(db: Database, ctx: Context, amount: int, branch_id: str | None 
     now = _drawer_expected(db, ctx, sid)
     if now - amount < 0:
         details = {"amount": amount}
-        message = "النقدية في الدرج لا تكفي. سجّل إيداع في الدرج قبل الصرف"
+        message = "النقدية في الخزينة لا تكفي. سجّل إيداع في الخزينة قبل الصرف"
         if ctx.can("cash.see_expected"):
             details["balance"] = now
             whole, fraction = divmod(max(0, now), 100)
-            message = f"النقدية في الدرج لا تكفي. الحد الأقصى المتاح {whole:,}.{fraction:02d} ج"
+            message = f"النقدية في الخزينة لا تكفي. الحد الأقصى المتاح {whole:,}.{fraction:02d} ج"
         raise Conflict(message, code="drawer_negative", details=details)
     return sid
 
@@ -338,7 +338,7 @@ def update_account(db: Database, ctx: Context, account_id: str, data: dict) -> d
         bal = balance(db, ctx.org_id, account_id)
         if "allow_negative" in data:
             if a["kind"] == "treasury" and data["allow_negative"]:
-                raise ValidationFailed("الخزنة الرئيسية لا تسمح برصيد سالب", code="physical_cash")
+                raise ValidationFailed("الخزينة الرئيسية لا تسمح برصيد سالب", code="physical_cash")
             changes["allow_negative"] = int(bool(data["allow_negative"]))
             if not changes["allow_negative"] and bal < 0:
                 raise Conflict("رصيد الحساب بالسالب؛ سوّه الأول قبل منع السالب", code="account_negative")
@@ -346,7 +346,7 @@ def update_account(db: Database, ctx: Context, account_id: str, data: dict) -> d
             changes["is_active"] = int(bool(data["is_active"]))
             if not changes["is_active"]:
                 if a["kind"] == "treasury":
-                    raise Conflict("الخزنة الرئيسية لا تُوقف")
+                    raise Conflict("الخزينة الرئيسية لا تُوقف")
                 if bal:
                     raise Conflict("الحساب فيه رصيد؛ حوّله لحساب تاني الأول", code="account_not_empty")
         changes = {k: v for k, v in changes.items() if a[k] != v}
@@ -428,7 +428,7 @@ def ensure_account(db: Database, ctx: Context, *, kind: str, name: str, code: st
                              before={k: found[k] for k in changes}, after=changes)
             return found["id"]
         if kind == "treasury":                     # unreachable: treasury_id() above always finds or makes it
-            raise Conflict("الخزنة الرئيسية موجودة")
+            raise Conflict("الخزينة الرئيسية موجودة")
         aid = new_id()
         db.execute("INSERT INTO money_accounts (id, org_id, kind, code, source_ref, name, is_active, sort, created_by)"
                    " VALUES (?,?,?,?,?,?,?, (SELECT coalesce(max(sort),0)+1 FROM money_accounts WHERE org_id=?), ?)",
@@ -672,7 +672,7 @@ def shift_close_transfer(db: Database, ctx: Context, shift_id: str, float_left: 
         else:
             left = _amount(float_left, allow_zero=True)
             if left > counted:
-                raise ValidationFailed("الفكة اللي هتفضل في الدرج أكبر من المعدود", code="float_too_large",
+                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large",
                                        details={"counted": counted, "float_left": left})
         moved = counted - left
         db.execute("UPDATE cash_shifts SET float_left=? WHERE id=? AND org_id=? AND float_left IS NULL",
@@ -1136,7 +1136,7 @@ def _drawer_kind(r) -> str:
     return "drawer_payout" if r["amount"] < 0 else "drawer_deposit"
 
 
-SUMMARY_EXTRA = {"drawer_payout": "صرف من الدرج", "drawer_deposit": "إيداع في الدرج", "void": "إلغاء فاتورة",
+SUMMARY_EXTRA = {"drawer_payout": "صرف من الخزينة", "drawer_deposit": "إيداع في الخزينة", "void": "إلغاء فاتورة",
                  "old_program_difference": "فرق عن البرنامج القديم"}
 # moves between the pharmacy's own places, opening balances and their corrections (the old program's
 # figure against the real money): shown, but not money in or out of the period

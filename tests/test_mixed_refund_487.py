@@ -110,7 +110,7 @@ class TestMixedRefund(WiringCase):
         self.assertEqual(activity["totals"]["n"], 1)
         self.assertEqual(activity["totals"]["by_method"], {"card": 500, "credit": 500, "cash": 1000})
         receipt = self.call("GET", f"/return-receipt/{result['return_id']}").text
-        for fragment in ("20.00", "5.00", "10.00", "بالبطاقة", "على حساب العميل", "نقدًا من الدرج"):
+        for fragment in ("20.00", "5.00", "10.00", "بالبطاقة", "على حساب العميل", "نقدًا من الخزينة"):
             self.assertIn(fragment, receipt)
         self.assertEqual(hikma_claim.claim(self.db, self.ctx, "shibin", self.today, self.today)["pharmacy"]["value"], 0)
         with self.db.transaction():

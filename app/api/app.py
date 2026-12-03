@@ -1608,14 +1608,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def register_update(req):
         ctx = ctx_of(req)
-        rid = _int(req.path_params["id"], "الدرج")
+        rid = _int(req.path_params["id"], "الخزينة")
         return J(registers.save(db, ctx, await body(req), rid))
 
     @handler
     async def register_bind(req):
         ctx = ctx_of(req)
         data = await body(req)
-        row, token = registers.bind(db, ctx, _int(data.get("register_id"), "الدرج"))
+        row, token = registers.bind(db, ctx, _int(data.get("register_id"), "الخزينة"))
         resp = J({"current": row})
         resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=s.cookie_secure,
                         max_age=registers.COOKIE_AGE, path="/")
@@ -3086,7 +3086,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_shifts(req):
         ctx = ctx_of(req)
         value = req.query_params.get("register")
-        register_id = _int(value, "الدرج") if value else None
+        register_id = _int(value, "الخزينة") if value else None
         return J({"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
                   "drawer_totals": money.drawer_totals(db, ctx)})
 
@@ -3172,7 +3172,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             except (TypeError, ValueError):
                 raise ValidationFailed("الفكة غير صحيحة")
             if not 0 <= fl <= total:
-                raise ValidationFailed("الفكة اللي هتفضل في الدرج أكبر من المعدود", code="float_too_large")
+                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large")
         elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
             from ..sales.cash import open_shift_id
             sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
@@ -3240,8 +3240,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         fl = r.get("float_left")
         kept = ""
         if r["status"] == "closed" and fl is not None:
-            kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الدرج</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزنة</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr></table>")
+            kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
+                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr></table>")
         hint = ""
         if r["status"] == "closed" and diff:
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
@@ -3317,7 +3317,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
         sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
-        MET = {"cash": "نقدًا من الدرج", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
+        MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
         exchange = x["exchange"]
         parts = exchange["refund_due"] if exchange else x["refund_payments"]
         total_back = exchange["settled"]["refund"] if exchange else r["total"]

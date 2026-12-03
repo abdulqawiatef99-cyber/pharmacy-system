@@ -28,7 +28,7 @@ class TestVoidEmptyDrawerMessage(test_sale_exchange.Base):
         e = error.exception
         self.assertEqual(e.code, "drawer_negative")
         self.assertIn("10.00", str(e))                 # the amount owed back to the customer
-        self.assertIn("الخزنة", str(e))
+        self.assertIn("الخزينة الرئيسية", str(e))
         self.assertIn("ألغِ الفاتورة تاني", str(e))
         self.assertEqual(e.details["amount"], 1000)
 
@@ -58,7 +58,7 @@ class TestEmptyFloatPreview(PlanCase):
         self.assertEqual(r["float_left"], sp["float_left"])
 
     def test_screen_previews_the_emptied_box_and_confirms_before_saving(self):
-        for text in ("empty_float: true", "هيفضل في الدرج", "ويتحوّل للخزنة"):
+        for text in ("empty_float: true", "هيفضل في الخزينة", "ويتحوّل للخزينة الرئيسية"):
             self.assertTrue(text in JS, text)
 
 
