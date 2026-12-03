@@ -76,18 +76,19 @@ const { chromium } = require("playwright");
     return (await b.count()) ? (await b.innerText()).trim() : null;
   };
   const cards = { syrup: await cardButton(syrup), sachet: await cardButton(sachet), tab: await cardButton(tab) };
-  const dialogs = [];
-  const answers = ["10", null, null, "Fixture check"];
-  p.on("dialog", async (d) => {
-    dialogs.push([d.type(), d.message(), d.defaultValue()]);
-    const a = answers[dialogs.length - 1];
-    await d.accept(a == null ? d.defaultValue() : a);
-  });
   await cardButton(sachet);
-  const saved = p.waitForResponse(r => r.url().includes("/pack-fix") && r.request().method() === "POST");
   await p.locator("#cardPackFix").click();
+  const dlg = p.locator("dialog[open]");
+  await dlg.locator("input[name=pack]").waitFor();
+  const question = (await dlg.locator("h2").innerText()).trim();
+  const unitDefault = await dlg.locator("input[name=unit]").inputValue();
+  await dlg.locator("input[name=pack]").fill("10");
+  await p.waitForFunction(() => /العبوة هتتغير/.test(document.querySelector("dialog[open] [data-preview]")?.textContent || ""));
+  await dlg.locator("input[name=reason]").fill("Fixture check");
+  const saved = p.waitForResponse(r => r.url().includes("/pack-fix") && r.request().method() === "POST");
+  await dlg.locator("input[name=reason]").press("Enter");
   const status = (await saved).status();
-  console.log(JSON.stringify({cards, dialogs, status}));
+  console.log(JSON.stringify({cards, question, unitDefault, status}));
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -104,8 +105,8 @@ class PackQuestionBrowser(_Case):
         self.assertEqual(result["cards"], {"syrup": None, "sachet": "كام كيس في العلبة؟",
                                            "tab": "العلبة فيها كام شريط؟"}, result)
         self.assertEqual(result["status"], 200, result)
-        self.assertEqual(result["dialogs"][0][1], "كام كيس في العلبة؟", result)
-        self.assertEqual(result["dialogs"][1][2], "كيس", result)          # the unit the sachet box is sold by
+        self.assertEqual(result["question"], "كام كيس في العلبة؟", result)
+        self.assertEqual(result["unitDefault"], "كيس", result)          # the unit the sachet box is sold by
         item = catalog.get_item(self.db, self.ctx, sachet)
         self.assertEqual((item["pack_size"], item["base_unit_name"]), (10, "كيس"), result)
 
