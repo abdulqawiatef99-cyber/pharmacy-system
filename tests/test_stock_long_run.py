@@ -176,7 +176,7 @@ class World:
             target = self.rng.randint(0, have)
             if target == have:
                 return
-            adjust.adjust(self.db, self.ctx, item, set_to=target, reason="expired")
+            adjust.adjust(self.db, self.ctx, item, set_to=target, reason="lost")   # healthy lots: not "expired" (b-stock 2)
             self.model.qty[item] = target
         else:
             return

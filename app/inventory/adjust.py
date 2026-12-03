@@ -62,14 +62,24 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
         plan = [(batch_id, qty)]
     else:
         plan, left = [], qty
+        # "expired" with no lot takes only lots that really are expired: it used to take the earliest lots and
+        # write healthy stock off as expired once the expired ones ran out (review b-stock 2)
+        expired_only, params = "", [ctx.org_id, branch_id, item_id]
+        if reason == "expired":
+            from ..sales.service import local_today
+            expired_only = " AND b.expiry_date < ?"
+            params.append(local_today().isoformat())
         for r in db.all("SELECT sb.batch_key, sb.qty FROM stock_balances sb LEFT JOIN batches b ON b.id = nullif(sb.batch_key,'')"
-                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0"
-                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch_id, item_id)):
+                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + expired_only +
+                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", params):
             n = min(left, r["qty"])
             plan.append((r["batch_key"] or None, n))
             left -= n
             if not left:
                 break
+        if left and reason == "expired":
+            raise Conflict(f"المنتهي فعلًا {qty - left} وحدة فقط؛ اختر التشغيلة أو سجّل الباقي بسببه",
+                           code="expired_exceeds_expired_stock")
         if left:
             raise Conflict("الكمية أكبر من الرصيد المسجل", code="insufficient_stock")
     for b, n in plan:
