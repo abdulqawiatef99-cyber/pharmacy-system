@@ -149,6 +149,27 @@ class TestBackupRestore(DBTestCase):
         out = su.candidate_check(settings, fixes_one)
         self.assertFalse([p for p in out["problems"] if "stock" in p], out)
 
+    def test_candidate_check_fails_when_an_old_broken_audit_row_is_edited_again(self):
+        # Codex P1 on #522: the old break is allowed only with the row exactly as it was
+        from app.core import smart_update as su
+        def edit(conn, value):          # bypass the app and its append-only trigger, as a tampering would
+            conn.execute("DROP TRIGGER IF EXISTS audit_log_no_update")
+            conn.execute("UPDATE audit_log SET after_json=? WHERE seq=(SELECT max(seq) FROM audit_log)", (value,))
+            conn.execute("CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log"
+                         " BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END")
+            conn.commit()
+        c = sqlite3.connect(self.db.path)
+        edit(c, "{}")
+        c.close()
+        settings = replace(config.load(), upload_dir=self.up, db_path=Path(self.db.path))
+
+        def edits_again(s):
+            db = Database(s.db_path)
+            edit(db.conn, '{"x": 1}')
+            return db
+        out = su.candidate_check(settings, edits_again)
+        self.assertTrue([p for p in out["problems"] if "audit" in p], out)
+
     def test_backup_refused_when_live_db_file_is_damaged(self):
         c = sqlite3.connect(self.db.path)
         c.execute("PRAGMA foreign_keys=OFF")

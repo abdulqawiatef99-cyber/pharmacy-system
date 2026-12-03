@@ -60,7 +60,14 @@ def logical_details(db: Database) -> dict:
     from . import audit
     stock = sorted((org["id"], d["branch_id"], d["item_id"], d["batch_key"], d["ledger_qty"], d["balance_qty"])
                    for org in db.all("SELECT id FROM organizations") for d in inventory.verify_balances(db, org["id"]))
-    return {"stock": stock, "audit": [dict(p) for p in audit.verify_chain(db)]}
+    chain = []
+    for p in audit.verify_chain(db):
+        # the row itself, not only its number and the kind of break: an update that edits an already broken
+        # row again must not pass as "the same old problem" (Codex P1 on #522)
+        row = db.one("SELECT * FROM audit_log WHERE seq=?", (p.get("seq"),)) if p.get("seq") is not None else None
+        digest = hashlib.sha256(repr(sorted(dict(row).items())).encode()).hexdigest() if row else None
+        chain.append({**dict(p), "row_sha256": digest})
+    return {"stock": stock, "audit": chain}
 
 
 def logical_problems(db: Database) -> list[str]:
