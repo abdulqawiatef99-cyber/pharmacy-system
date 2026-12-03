@@ -29,6 +29,8 @@ from . import service as inventory
 
 
 REPEAT_SECONDS = 2
+# the pharmacy's own lots (a hospital-owned lot is not ours: #520/#547); with "LEFT JOIN batches b"
+PHARMACY_OWNED = " AND coalesce(b.owner,'pharmacy')='pharmacy'"
 
 
 def _repeat_add(db, live, qty: int) -> bool:
@@ -215,14 +217,18 @@ class Counting:
         return out
 
     def _moves_after(self, ctx: Context, branch_id: str, item_id: str, batch_key: str | None,
-                     after_seq: int) -> int:
-        """Ledger position, not clock time: immune to timestamp precision/clock skew."""
+                     after_seq: int, pharmacy_only: bool = False) -> int:
+        """Ledger position, not clock time: immune to timestamp precision/clock skew.
+        pharmacy_only: leave out moves of hospital-owned lots (review b7)."""
         q = ("SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND branch_id=?"
              " AND item_id=? AND rowid > ?")
         params: list = [ctx.org_id, branch_id, item_id, after_seq]
         if batch_key is not None:
             q += " AND coalesce(batch_id,'')=?"
             params.append(batch_key)
+        if pharmacy_only:
+            q += (" AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id=stock_movements.batch_id"
+                  " AND coalesce(b.owner,'pharmacy')<>'pharmacy')")
         return int(self.db.one(q, tuple(params))["q"])
 
     def _moved_between(self, ctx: Context, branch_id: str, item_id: str, batch_key: str | None,
@@ -282,10 +288,13 @@ class Counting:
                 system = inventory.batch_qty(self.db, ctx.org_id, s["branch_id"], item_id, bk)
                 after = self._moves_after(ctx, s["branch_id"], item_id, bk, r["seq"])
             else:
-                system = self.db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=?"
-                                     " AND branch_id=? AND item_id=?",
+                # review b7: an item-level count is the pharmacy's shelf; a hospital-owned lot is not ours to
+                # count or write off, so the system figure and the moves after it leave those lots out
+                system = self.db.one("SELECT coalesce(sum(sb.qty),0) q FROM stock_balances sb LEFT JOIN batches b"
+                                     " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?"
+                                     " AND sb.item_id=?" + PHARMACY_OWNED,
                                      (ctx.org_id, s["branch_id"], item_id))["q"]
-                after = self._moves_after(ctx, s["branch_id"], item_id, None, r["seq"])
+                after = self._moves_after(ctx, s["branch_id"], item_id, None, r["seq"], pharmacy_only=True)
             expected_now = r["counted"] + after
             r.update(system_qty=system, moves_after_count=after, counted_now=expected_now,
                      difference=expected_now - system)
@@ -326,12 +335,15 @@ class Counting:
         uncounted, reviewed_stock = [], []
         # Use each item's last branch movement as well as its quantity. A transfer between lots can
         # change which units would be zeroed even when the total is unchanged.
+        # review b7: "zero what was not counted" zeroes the pharmacy's own stock only, never a hospital-owned lot
         for it in self.db.all("SELECT i.id, i.name_en, i.name_ar, i.location, sum(sb.qty) q,"
                               " (SELECT max(m.rowid) FROM stock_movements m WHERE m.org_id=i.org_id"
                               " AND m.branch_id=sb.branch_id AND m.item_id=i.id) last_movement"
                               " FROM items i JOIN stock_balances sb"
                               " ON sb.item_id=i.id AND sb.org_id=i.org_id AND sb.branch_id=?"
-                              " WHERE i.org_id=? AND i.status='active' GROUP BY i.id HAVING sum(sb.qty) <> 0"
+                              " LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                              " WHERE i.org_id=? AND i.status='active'" + PHARMACY_OWNED +
+                              " GROUP BY i.id HAVING sum(sb.qty) <> 0"
                               " ORDER BY i.id", (s["branch_id"], ctx.org_id)):
             if it["id"] in counted_items or not self._in_scope(s, dict(it)):
                 continue
@@ -425,7 +437,8 @@ class Counting:
             return
         try:   # shortage: from the counted batch, or the earliest expiry first
             adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
-                        ref_type="count_session", ref_id=sid, branch_id=s["branch_id"])
+                        ref_type="count_session", ref_id=sid, branch_id=s["branch_id"],
+                        pharmacy_only=batch_id is None)
         except Conflict as e:
             if e.code == "expired_exceeds_expired_stock":     # its own message: how much is really expired (Codex P1)
                 name = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
