@@ -575,7 +575,7 @@ def prepared(data_dir: Path) -> dict:
 # --------------------------------------------------------------------------- request and trigger
 def request(data_dir: Path, when: str, by: str, settings=None) -> dict:
     if when not in WHEN:
-        raise UpdateError("اختار: دلوقتي أو بعد قفل الوردية")
+        raise UpdateError("اختار: دلوقتي أو بعد قفل الشيفت")
     p = prepared(data_dir)
     if not p.get("release"):
         raise UpdateError("التحديث لسه ما اتجهزش")
@@ -618,7 +618,7 @@ def busy_reason(db, when: str, now: datetime | None = None) -> str | None:
             return "فاتورة بيع مفتوحة"
         if when == "after_close" and db.one(
                 "SELECT 1 FROM cash_shifts WHERE org_id=? AND status='open' LIMIT 1", (org["id"],)):
-            return "مستني قفل الوردية"
+            return "مستني قفل الشيفت"
     return None
 
 
