@@ -3285,6 +3285,7 @@ window.I18N_EN = {
 "آخر تحديث اتلغى قبل ما يغيّر حاجة": "The last update was cancelled before it changed anything",
 "الاسترجاع اترفض ومفيش حاجة اتغيرت:": "The restore was refused and nothing changed:",
 "شوف ملف restore.log": "see the file restore.log",
+"آخر استرجاع اترفض ومفيش حاجة اتغيرت:": "The last restore was refused and nothing changed:",
 "قفل الوردية": "the shift to close",
 "أول دقيقة هادية": "the first quiet minute",
 "مستني": "Waiting for",

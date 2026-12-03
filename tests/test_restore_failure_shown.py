@@ -13,6 +13,8 @@ from starlette.testclient import TestClient
 
 import launcher
 from app import config
+from tests.helpers import needs_browser
+from tests.pos_browser import run_node
 from app.api.app import create_app
 from app.db import Database
 
@@ -58,6 +60,42 @@ class TestRestoreFailureShown(unittest.TestCase):
         self.assertTrue(self.run_restore(0))
         self.assertTrue([p for p in (self.h / "backups").iterdir() if p.name.startswith("restored-")])
         self.assertFalse((self.h / "data" / launcher.RESTORE_FAILED).exists())
+
+
+SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base] = process.argv.slice(1);
+  const b = await chromium.launch();
+  const p = await b.newPage();
+  await p.goto(base + '/#/setup');
+  await p.waitForSelector('#restoreForm .badge', { timeout: 15000 });
+  const text = await p.textContent('#restoreForm .badge');
+  await b.close();
+  console.log(JSON.stringify({ text }));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestSetupShowsTheSavedFailure(unittest.TestCase):
+    """Codex P2 on #527: a refusal while the window was closed is shown on opening setup."""
+    def test_opening_setup_shows_the_last_refusal(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "data").mkdir()
+            (tmp / "data" / launcher.RESTORE_FAILED).write_text(json.dumps(
+                {"at": "20261203-010000", "reason": "RESTORE REFUSED: synthetic reason"}), encoding="utf-8")
+            db = Database(tmp / "t.db")
+            db.migrate()
+            self.app = create_app(db, replace(config.load(), upload_dir=tmp / "up", data_dir=tmp / "data"))
+            try:
+                out = run_node(self, SCRIPT)
+            finally:
+                db.close()
+            self.assertIn("synthetic reason", out["text"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
