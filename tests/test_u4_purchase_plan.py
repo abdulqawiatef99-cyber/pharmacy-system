@@ -410,8 +410,8 @@ class TestReviewFixes(PlanBase):
         ctx2 = replace(self.ctx, branch_id=b2)
         pp.create_order(self.db, self.ctx, supplier_id=self.s1, lines=[{"item_id": self.it, "packs": 1}], now=TODAY)
         with mock.patch.object(pp, "MAX_ORDERS", 3):
-            for _ in range(4):
-                pp.create_order(self.db, ctx2, supplier_id=self.s1, lines=[{"item_id": self.it, "packs": 1}], now=TODAY)
+            for n in range(1, 5):                  # different orders: the same one again is a double press (c9)
+                pp.create_order(self.db, ctx2, supplier_id=self.s1, lines=[{"item_id": self.it, "packs": n}], now=TODAY)
         self.assertEqual(len(pp.list_orders(self.db, self.ctx)), 1)
         self.assertEqual(len(pp.list_orders(self.db, ctx2)), 3)
 
