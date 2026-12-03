@@ -165,6 +165,7 @@ window.I18N_EN = {
 "آخر 0 فاتورة من إي ستوك (للاطلاع، مش داخلة في أرصدة البرنامج)": "The last 0 invoices from E-Stock (for reference, not in the program's balances)",
 "آخر 0 حركة من إي ستوك (للاطلاع، مش داخلة في رصيد البرنامج)": "The last 0 movements from E-Stock (for reference, not in the program's stock)",
 "البرنامج + إي ستوك: 0 ج": "Program + E-Stock: 0 EGP",
+"دي إي ستوك: 0 (أصناف 0، فواتير بيع 0)": "This is E-Stock: 0 (0 items, 0 sales invoices)",
 "ظاهر أول 500 فاتورة بس.": "Only the first 500 invoices are shown.",
 "فواتير إي ستوك في نفس الفترة": "E-Stock invoices in the same period",
 "أرقام إي ستوك زي ما هي، للاطلاع: مش داخلة في الخزينة ولا الأرصدة ولا تقارير البرنامج.": "E-Stock's figures as they are, for reference: not in the treasury, the balances or the program's reports.",

@@ -173,8 +173,12 @@ class EstockMove:
                 state["phase"] = "interrupted"
         return {**{k: v for k, v in state.items() if k not in {"fingerprint", "report_size"}}, "supported": supported()}
 
-    def start(self, ctx: Context, *, replace_id: str | None = None) -> None:
+    def start(self, ctx: Context, *, replace_id: str | None = None, database: str | None = None) -> None:
+        """database: the owner's choice when several databases looked like E-Stock (review f10), one of the
+        names the failed attempt listed; it is kept for the next attempts."""
         home = self._home(ctx)
+        if database is not None and (not isinstance(database, str) or not database.strip()):
+            raise ValidationFailed("اختار قاعدة إي ستوك من القايمة.")
         if not supported():
             raise ValidationFailed("تجربة نقل إي ستوك متاحة على ويندوز ١٠ و١١.")
         with self._guard:
@@ -204,12 +208,15 @@ class EstockMove:
                 run_id = previous["id"] if fingerprint else uuid4().hex
                 phase = "rehearsing" if fingerprint else "finding"
                 tables = previous["tables"] if fingerprint else 0
+                if database is not None and database not in {d.get("name") for d in previous.get("databases") or []}:
+                    raise ValidationFailed("القاعدة دي مش من القواعد اللي اتلاقت. اختار من القايمة.")
+                database = database or previous.get("database")
                 atomic_json(home / "state.json", {"id": run_id, "phase": phase, "tables": tables,
-                                                 "fingerprint": fingerprint})
+                                                 "fingerprint": fingerprint, "database": database})
                 self._active = (ctx.org_id, run_id)
                 self._progress = (phase, tables)
                 try:
-                    worker = threading.Thread(target=self._run, args=(ctx, home, run_id, fingerprint, lock),
+                    worker = threading.Thread(target=self._run, args=(ctx, home, run_id, fingerprint, lock, database),
                                               name="estock-move", daemon=True)
                     worker.start()
                 except BaseException:
@@ -220,7 +227,7 @@ class EstockMove:
                 if lock is not None:
                     lock.__exit__(None, None, None)
 
-    def _run(self, ctx, home, run_id, fingerprint, lock) -> None:
+    def _run(self, ctx, home, run_id, fingerprint, lock, database=None) -> None:
         work = home / run_id
         export = work / "export"
         preview = work / "preview"
@@ -234,7 +241,7 @@ class EstockMove:
             with self._guard:
                 tables = self._progress[1]
                 atomic_json(home / "state.json", {"id": run_id, "phase": phase, "tables": tables,
-                                                 "fingerprint": fingerprint, **detail})
+                                                 "fingerprint": fingerprint, "database": database, **detail})
                 self._progress = (phase, tables)
 
         try:
@@ -247,7 +254,15 @@ class EstockMove:
                 # cannot overwrite the new read or make an interrupted export look complete.
                 work.mkdir(parents=True, exist_ok=True)
                 read_export(export, progress)
-                fingerprint = export_fingerprint(export)
+                if database:        # kept with this read: the rehearsal and a resume of it use the same database
+                    (export / estock_db.DATABASE_CHOICE).write_text(database, encoding="utf-8")
+                try:
+                    fingerprint = export_fingerprint(export)
+                except estock_db.DatabaseChoice as exc:
+                    # review f10: several databases look like E-Stock; the screen lists them for the owner to
+                    # choose (not «اتأكد إن إي ستوك شغال»). The next attempt reads again with the choice.
+                    checkpoint("failed", message=exc.message, databases=exc.details["databases"])
+                    return
             else:
                 try:
                     intact = export_fingerprint(export) == fingerprint

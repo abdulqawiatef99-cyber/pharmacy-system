@@ -1311,8 +1311,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def estock_move_start(req):
         ctx = estock_move_context(req)
-        replace_id = (await body(req)).get("replace_id")
-        await run_in_threadpool(estock_move.start, ctx, replace_id=replace_id)
+        b = await body(req)
+        await run_in_threadpool(estock_move.start, ctx, replace_id=b.get("replace_id"), database=b.get("database"))
         return J({}, status_code=202)
 
     @handler

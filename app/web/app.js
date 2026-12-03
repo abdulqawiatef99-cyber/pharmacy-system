@@ -3783,11 +3783,12 @@ async function viewEstockMove() {
     <p class="muted">يفضّل توقف التسجيل في إي ستوك وقت القراية عشان التقرير يعكس البيانات في نفس الوقت.</p>
     <p id="estockMoveStatus" role="status"></p>
     <progress aria-label="تقدّم تجربة النقل" hidden></progress>
+    <div id="estockMoveChoice" class="row" hidden></div>
     <div class="row"><button class="btn" type="button" hidden></button><a class="btn secondary" href="#/system">ارجع للبرنامج</a></div>
     <pre id="estockMoveReport" dir="rtl" data-raw hidden></pre>
   </section>`;
   const panel = $("#estockMove"), button = panel.querySelector("button"), bar = panel.querySelector("progress");
-  const status = $("#estockMoveStatus"), report = $("#estockMoveReport");
+  const status = $("#estockMoveStatus"), report = $("#estockMoveReport"), choice = $("#estockMoveChoice");
   const path = "/api/estock/move";
   const isCurrent = () => panel.isConnected && location.hash === "#/estock-move";
   let state, lastMessage;
@@ -3812,7 +3813,21 @@ async function viewEstockMove() {
       const message = next.supported ? labels[next.phase] : "تجربة نقل إي ستوك متاحة على ويندوز ١٠ و١١.";
       if (lastMessage !== message) status.textContent = lastMessage = message;
       bar.hidden = !working;
-      button.hidden = !next.supported || working;
+      // review f10: several databases looked like E-Stock; the owner picks one and the read starts again with it
+      const choices = next.phase === "failed" && next.supported ? (next.databases || []) : [];
+      choice.hidden = !choices.length;
+      if (choice.dataset.list !== JSON.stringify(choices)) {
+        choice.dataset.list = JSON.stringify(choices);
+        choice.replaceChildren(...choices.map((d) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn secondary";
+          b.textContent = `دي إي ستوك: ${d.name} (أصناف ${d.products}، فواتير بيع ${d.sales})`;
+          b.addEventListener("click", () => withBusy(b, () => post({ database: d.name })));
+          return b;
+        }));
+      }
+      button.hidden = !next.supported || working || choices.length > 0;
       button.textContent = actions[next.phase] || "";
       report.hidden = next.phase !== "done";
       if (next.report) {
@@ -3827,17 +3842,18 @@ async function viewEstockMove() {
       lastMessage = undefined;
       // A running job can outlive a brief disconnect or browser reload.
       if (!err.code) setTimeout(refresh, 2000);
-      else { bar.hidden = true; button.hidden = true; report.hidden = true; report.textContent = ""; }
+      else { bar.hidden = true; button.hidden = true; choice.hidden = true; report.hidden = true; report.textContent = ""; }
     }
   }
-  button.addEventListener("click", () => withBusy(button, async () => {
+  async function post(body) {
     try {
-      await api(path, { method: "POST", body: state.phase === "done" ? { replace_id: state.id } : {} });
+      await api(path, { method: "POST", body });
       await refresh();
     } catch (err) {
       if (isCurrent()) toast(err.message, true);
     }
-  }));
+  }
+  button.addEventListener("click", () => withBusy(button, () => post(state.phase === "done" ? { replace_id: state.id } : {})));
   await refresh();
 }
 
