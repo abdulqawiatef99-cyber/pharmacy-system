@@ -10,6 +10,8 @@ window.I18N_EN = {
 "مضغوط": "Compact",
 "روابط البيع": "Sale links",
 "البيع السريع": "Quick sale",
+"اختر السبب": "Choose the reason",
+"اختر سبب العجز (لكل الأصناف أو لكل صنف)": "Choose the shortage reason (for all items or per item)",
 "تفاصيل الفاتورة": "Invoice details",
 "قواعد رد المدفوعات": "Refund rules",
 "حسب الأولوية": "By priority",

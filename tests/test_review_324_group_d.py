@@ -439,7 +439,7 @@ class TestS32LossReportRoundsOnce(_Base):
         c = Counting(self.db)
         sid = c.create(self.ctx, title="جرد", scope="items", item_ids=[it])
         c.record(self.ctx, sid, item_id=it, qty=0)
-        c.approve(self.ctx, sid)
+        c.approve(self.ctx, sid, shortage_reason="lost")
         day = local_today().isoformat()
         self.assertEqual(adjust.loss_report(self.db, self.ctx, day, day)["total"], -100)
 

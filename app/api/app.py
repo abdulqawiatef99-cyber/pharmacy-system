@@ -2429,7 +2429,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     confirmation = revision
         return J(counting.approve(ctx, req.path_params["id"], zero_uncounted=zero,
                                   reason=b.get("reason"), reasons=reasons,
-                                  shortage_reason=b.get("shortage_reason") or "lost", zero_reason=b.get("zero_reason") or "lost",
+                                  shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
                                   uncounted_item_ids=ids, uncounted_confirmation=confirmation))
 
     @handler
