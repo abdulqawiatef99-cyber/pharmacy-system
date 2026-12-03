@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import sys
 
@@ -93,9 +94,14 @@ def _db(s: config.Settings, create: bool = False) -> Database:
     db = Database(s.db_path)
     from app.db import MigrationError
     try:
-        if existed:
-            _backup_before_migration(db, s)
-        applied = db.migrate()
+        try:
+            if existed:
+                _backup_before_migration(db, s)
+            applied = db.migrate()
+        finally:
+            # a skip noted before migrating goes into the audit log now, even when a migration failed after
+            # others were committed (Codex P1 on #550), or at the next start when the log cannot take it yet
+            _record_migration_without_backup(db, s)
     except MigrationError as e:
         db.close()
         sys.exit("البرنامج لم يفتح البيانات: " + ("البيانات دي مكتوبة بنسخة أحدث من البرنامج؛ ثبّت آخر مثبّت. "
@@ -115,10 +121,54 @@ def _db(s: config.Settings, create: bool = False) -> Database:
     return db
 
 
+SKIP_RECORD = "migrate_without_backup.json"     # in the data folder until the audit log holds it
+
+
+def _note_migration_without_backup(s: config.Settings, pending: list[str]) -> None:
+    """Written BEFORE migrating, so a skip is never lost, whatever happens to the migrations."""
+    f = s.data_dir / SKIP_RECORD
+    try:
+        notes = json.loads(f.read_text(encoding="utf-8"))
+        notes = notes if isinstance(notes, list) else []
+    except (OSError, ValueError):
+        notes = []
+    notes.append({"at": datetime.now().isoformat(timespec="seconds"), "pending": list(pending)})
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(notes, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(f)
+
+
+def _record_migration_without_backup(db: Database, s: config.Settings) -> None:
+    """PHARM_MIGRATE_WITHOUT_BACKUP=1 skipped the backup before a database update: a printed warning is lost
+    with the window, so the skip goes into the audit log of every pharmacy (review e-backup 10), with the
+    migrations that really got applied. Never raises: when the audit log cannot take the row (a migration
+    failed early, the old audit table), the note stays in the data folder for the next start."""
+    f = s.data_dir / SKIP_RECORD
+    if not f.exists():
+        return
+    try:
+        notes = json.loads(f.read_text(encoding="utf-8"))
+        from app.core import audit
+        with db.transaction():
+            done = {r["version"] for r in db.all("SELECT version FROM schema_migrations")}
+            for n in notes:
+                pending = [str(v) for v in n.get("pending") or []]
+                for o in db.all("SELECT id FROM organizations"):
+                    audit.record(db, None, "system.migrate_without_backup", "system", None,
+                                 after={"env": "PHARM_MIGRATE_WITHOUT_BACKUP=1", "at": n.get("at"), "pending": pending,
+                                        "applied": [v for v in pending if v in done],
+                                        "note": "تحديث قاعدة البيانات اتعمل من غير نسخة احتياطية قبله"},
+                                 org_id=o["id"])
+        f.unlink()
+    except Exception as e:  # noqa: BLE001 - kept for the next start; the start itself goes on (or fails) as before
+        print(f"WARNING: the skipped backup is not in the audit log yet ({e}); kept in {f}", file=sys.stderr)
+
+
 def _backup_before_migration(db: Database, s: config.Settings) -> None:
     """A new installer brings new migrations and the first start applies them to the live data: take a
     verified backup first, and stop without migrating when it cannot be made. Only when the database
-    holds a pharmacy and something is pending, so new, empty and up-to-date databases start as fast as before."""
+    holds a pharmacy and something is pending, so new, empty and up-to-date databases start as fast as before.
+    Returns the pending migrations when PHARM_MIGRATE_WITHOUT_BACKUP=1 skipped the backup, else None."""
     pending = db.pending_migrations()
     if not pending or db.unknown_migrations():      # data from a newer program: migrate() refuses it unchanged
         return
@@ -126,7 +176,9 @@ def _backup_before_migration(db: Database, s: config.Settings) -> None:
             not db.one("SELECT count(*) n FROM organizations")["n"]:
         return
     if os.environ.get("PHARM_MIGRATE_WITHOUT_BACKUP") == "1":      # developer's decision, after a copy by hand
-        print("WARNING: migrating WITHOUT a backup (PHARM_MIGRATE_WITHOUT_BACKUP=1)", file=sys.stderr)
+        _note_migration_without_backup(s, pending)          # into the audit log by _db, even if a migration fails
+        print("WARNING: migrating WITHOUT a backup (PHARM_MIGRATE_WITHOUT_BACKUP=1); written in the audit log",
+              file=sys.stderr)
         return
     from app.core import backup
     try:
@@ -584,6 +636,9 @@ def cmd_import_estock_db(a, s):
     except DomainError as e:
         sys.exit(f"FAIL: {e.message}" + ("\nلو اتكتب جزء، كمّل بنفس الأمر ونفس التصدير، أو رجّع النسخة الاحتياطية"
                                          if a.apply else ""))
+    except MemoryError as e:
+        _estock_db_out_of_memory(e, "\nلو اتكتب جزء، كمّل بنفس الأمر ونفس التصدير، أو رجّع النسخة الاحتياطية"
+                                 if a.apply else "")
     finally:
         if tmp:
             target.close()
@@ -594,6 +649,18 @@ def cmd_import_estock_db(a, s):
         shutil.copy2(archive, copy)
         print("نسخة من أرشيف إي ستوك:", copy)
     _estock_db_print(a, res)
+
+
+def _estock_db_out_of_memory(exc: MemoryError, hint: str = "") -> None:
+    """Not enough RAM for the E-Stock tables: say so (never «disk space»), and log the type and the code lines
+    only: the exception text can hold source data or paths."""
+    import logging
+    import traceback
+    where = " <- ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}"
+                        for f in reversed(traceback.extract_tb(exc.__traceback__)[-6:]))
+    logging.getLogger("pharm.estock_db").error("E-Stock move failed: %s at %s", type(exc).__name__, where)
+    sys.exit("FAIL: ذاكرة الجهاز (الرام) ما كفتش لبيانات إي ستوك. اقفل البرامج التانية وجرّب تاني، "
+             "ولو اتكرر ابعت للدعم كود الخطأ: MemoryError" + hint)
 
 
 def _estock_db_rehearsal(a, s):
@@ -623,6 +690,8 @@ def _estock_db_rehearsal(a, s):
         target.close()
     except DomainError as e:
         sys.exit(f"FAIL: {e.message}")
+    except MemoryError as e:
+        _estock_db_out_of_memory(e)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     _estock_db_print(a, res)

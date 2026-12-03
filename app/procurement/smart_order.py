@@ -85,10 +85,13 @@ def smart_order(db: Database, ctx: Context, *, today: date | None = None, scope:
     d = p._all_items(ctx, window_days)
     from . import demand
     arch, arch_from = demand.archive_window(db, ctx, f"{start}T00:00:00")
+    # an invoice whose units of the item all came back (returned or voided) is not a time it sold
     events = {r["item_id"]: int(r["n"]) for r in db.all(
-        "WITH w AS MATERIALIZED (SELECT item_id, ref_id FROM stock_movements WHERE org_id=? AND +branch_id=?"
-        " AND movement_type='sale' AND created_at >= ?)"
-        " SELECT item_id, count(DISTINCT coalesce(ref_id, '')) n FROM w GROUP BY item_id", (o, b, start))}
+        "WITH w AS MATERIALIZED (SELECT item_id, ref_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
+        " AND (movement_type='sale' OR (movement_type='sale_return' AND ref_type IN ('sale','sale_void')))"
+        " AND created_at >= ?),"
+        " k AS (SELECT item_id FROM w GROUP BY item_id, coalesce(ref_id, '') HAVING sum(qty_delta) < 0)"
+        " SELECT item_id, count(*) n FROM k GROUP BY item_id", (o, b, start))}
     soon = (today + timedelta(days=NEAR_EXPIRY_DAYS)).isoformat()
     near = {r["item_id"]: r["e"] for r in db.all(
         "SELECT sb.item_id, min(bt.expiry_date) e FROM stock_balances sb JOIN batches bt ON bt.id=sb.batch_key"
