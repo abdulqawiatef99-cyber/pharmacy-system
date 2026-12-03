@@ -2051,6 +2051,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(purch.scan_item(ctx_of(req), req.path_params["id"], req.query_params.get("barcode", "")))
 
     @handler
+    async def purchase_last_discount(req):
+        return J({"last": purch.last_supplier_discount(ctx_of(req), req.path_params["id"],
+                                                       req.query_params.get("item", ""))})
+
+    @handler
     async def purchase_header(req):
         ctx = ctx_of(req)
         b = await body(req)
@@ -3809,6 +3814,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
         Route("/api/purchases/{id}", purchase_get),
         Route("/api/purchases/{id}/scan", purchase_scan),
+        Route("/api/purchases/{id}/last-discount", purchase_last_discount),
         Route("/api/purchases/{id}", purchase_header, methods=["PATCH"]),
         Route("/api/purchases/{id}/lines", line_add, methods=["POST"]),
         Route("/api/purchases/{id}/lines/{line_id}", line_update, methods=["PATCH"]),
