@@ -94,7 +94,7 @@ class KhazinaWords(unittest.TestCase):
 
     def test_glossary_has_the_pair(self):
         g = (ROOT / "docs" / "GLOSSARY.md").read_text(encoding="utf-8")
-        self.assertIn("| الدرج / درج الشيفت | الخزينة / خزينة الشيفت |", g)
+        self.assertIn("| الدرج | الخزينة |", g)
         self.assertIn("| الخزنة / الخزنة الرئيسية | الخزينة الرئيسية |", g)
 
 
