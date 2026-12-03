@@ -195,6 +195,21 @@ def space_shortfall(needs: list[tuple[Path, int]], margin: int = SPACE_MARGIN) -
     return None
 
 
+def _same_file(z: zipfile.ZipFile, member: zipfile.ZipInfo, path: Path) -> bool:
+    """True when path already holds exactly this archive member (same size and sha256): the same test the
+    copy below uses to leave a file alone, so a damaged file of the same size still counts as a write."""
+    try:
+        if not (path.is_file() and path.stat().st_size == member.file_size):
+            return False
+        h = hashlib.sha256()
+        with z.open(member) as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        return h.hexdigest() == _sha256(path)
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+        return False
+
+
 def _extract_db(z: zipfile.ZipFile, tmp: str) -> Path:
     """Write the database of a backup (either format) to tmp/pharmacy.db, never more than MAX_DB_BYTES
     (a small archive could otherwise expand until the disk is full)."""
@@ -684,7 +699,11 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
         raise RuntimeError("backup failed verification, nothing restored: " + "; ".join(info["problems"]))
     with zipfile.ZipFile(archive) as z:
         # the attachments are unpacked with no other limit: their declared sizes (zipfile never writes more)
-        up_bytes = sum(i.file_size for i in z.infolist() if i.filename.startswith("uploads/") and not i.is_dir())
+        ups = [i for i in z.infolist() if i.filename.startswith("uploads/") and not i.is_dir()]
+        up_bytes = sum(i.file_size for i in ups)
+        # the attachments folder only gets the files it does not already hold: they are named by their sha256,
+        # so one with the same content is left alone below and takes no room (Codex P2 on #562)
+        up_new = sum(i.file_size for i in ups if not _same_file(z, i, upload_dir / i.filename[len("uploads/"):]))
     if up_bytes > MAX_UPLOADS_BYTES:
         raise RuntimeError(f"ملفات الفواتير في النسخة أكبر من {MAX_UPLOADS_BYTES // 1024 ** 3} جيجا؛"
                            " لم يُسترجع شيء")
@@ -708,7 +727,7 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
     db_bytes = int(info.get("db_bytes") or 0)
     arch_bytes = int((info.get("estock_archive") or {}).get("bytes") or 0)
     short = space_shortfall([(Path(tempfile.gettempdir()), db_bytes + up_bytes + arch_bytes),
-                             (db_path.parent, db_bytes + arch_bytes), (upload_dir, up_bytes)])
+                             (db_path.parent, db_bytes + arch_bytes), (upload_dir, up_new)])
     if short:
         raise RuntimeError(f"مفيش مساحة كفاية للاسترجاع: {short}. لم يُسترجع شيء"
                            + (f"؛ البيانات الحالية محفوظة في {pre}" if pre else ""))

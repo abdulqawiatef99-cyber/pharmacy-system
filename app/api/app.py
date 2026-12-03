@@ -1745,7 +1745,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def users_list(req):
         ctx = ctx_of(req)
-        return J({"users": people.list_users(db, ctx), "roles": people.roles(db, ctx)})
+        return J({"users": people.list_users(db, ctx), "roles": people.roles(db, ctx),
+                  "guide": people.role_guide(db, ctx)})
 
     @handler
     async def users_create(req):
