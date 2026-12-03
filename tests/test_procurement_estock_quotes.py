@@ -147,6 +147,18 @@ class TestArchiveQuotes(PlanBase):
         self.assertEqual(before["check_names"], after["check_names"])
         self.assertEqual(before["rows"][0]["flags"], after["rows"][0]["flags"])
 
+    def test_the_archive_is_read_once_until_it_changes(self):
+        # review c-purchasing 3: every open of the plan walked every purchase line of the archive again
+        from app.procurement import purchase_plan as pp
+        self.old_buy("1")
+        pp._ARCH_ROWS.clear()
+        self.assertEqual(self.plan()["rows"][0]["best"]["unit_net_price"], 8500)
+        (rows,) = pp._ARCH_ROWS.values()
+        rows[0]["net"] = "70.00"                       # what the second open shows proves where it came from
+        self.assertEqual(self.plan()["rows"][0]["best"]["unit_net_price"], 7000)
+        self.old_buy("2", net="80.00")                 # a new import changes the file: read again
+        self.assertEqual(self.plan()["rows"][0]["best"]["unit_net_price"], 8000)
+
     def test_archive_is_limited_to_its_org_branch_and_purchase_window(self):
         self.old_buy("1", days_ago=366)
         self.old_buy("2", days_ago=-1)
