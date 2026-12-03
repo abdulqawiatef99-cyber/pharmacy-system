@@ -9220,10 +9220,19 @@ function viewMe() {
 // ------------------------------------------------------------------ users & permissions (owner)
 const ROLE_CLS = { owner: "b-brand", manager: "b-ok", pharmacist: "b-info", assistant: "b-plain" };
 const pctOf = (bp) => (bp == null ? "" : String(bp / 100));
+// idea 132: what each role does and what it starts with; the server sends the text and the real defaults
+function roleGuidePanel(guide) {
+  if (!guide?.roles?.length) return "";
+  return `<section class="panel" id="roleGuide"><h2>شغل كل نوع وصلاحياته الافتراضية</h2>
+    <p class="muted">${esc(guide.note)}</p>
+    ${guide.roles.map((r) => `<details class="mt"><summary><span class="badge ${ROLE_CLS[r.code] || ""}">${esc(r.name)}</span> <b>${esc(r.title)}</b> <span class="muted small">${r.count} / ${r.total}</span></summary>
+      <p>${esc(r.description)}</p>
+      ${r.groups.map((g) => `<div class="mt"><b>${esc(g.title)}</b><ul>${g.permissions.map((p) => `<li>${esc(p.label)}</li>`).join("")}</ul></div>`).join("")}</details>`).join("")}</section>`;
+}
 async function viewUsers() {
   // part 3 A: the manager (users.permissions) opens the page to switch staff permissions; the rest stays the owner's
   if (!ME.permissions.includes("users.manage") && !ME.permissions.includes("users.permissions")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
-  const [{ users, roles }, sales] = await Promise.all([api("/api/users"), api("/api/settings/sales")]);
+  const [{ users, roles, guide }, sales] = await Promise.all([api("/api/users"), api("/api/settings/sales")]);
   // U3-7: the dhikr strip (on for all, off for some) and each employee's hours (a reminder before the end)
   if (ME.permissions.includes("users.manage")) api("/api/settings/staff-ui?all=1").then((su) => {
     const box = $("#suPanel"); if (!box) return;
@@ -9261,6 +9270,7 @@ async function viewUsers() {
       <label class="f">الرقم السري (اختياري) <input name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></label>
       <label class="f">النوع <select name="role">${roles.filter((r) => r.code !== "owner").map((r) => `<option value="${r.code}" ${r.code === "assistant" ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
       <button class="btn">أضف</button></form></section>
+  ${roleGuidePanel(guide)}
   <section class="panel"><h2>حدود الخصم لكل نوع</h2>
     <p class="muted">الافتراضي: لا خصم لأحد غير المالك. ومهما كان الحد، لا يستطيع أحد غير المالك أن يخصم حتى ينزل السعر عن التكلفة.</p>
     <div class="row">${roles.filter((r) => r.code !== "owner").map((r) => `<label class="f">${esc(r.name)} — أقصى خصم %
