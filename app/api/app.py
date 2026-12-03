@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 from collections import OrderedDict, defaultdict, deque
@@ -799,6 +800,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed("اختر ملف النسخة الاحتياطية")
         # the form is spooled whole before the 4 GiB check below: refuse a bigger or unsized body first (#324 X18)
         _length_guard(req, 4 * 1024 ** 3 + 1024 * 1024, required=True)
+        # the file is spooled in TEMP, then written as pending_restore.zip: refuse before either when a disk has
+        # no room for it (review e9). The restore itself checks again for what it unpacks.
+        n = int(req.headers["content-length"])
+        short = backup_mod.space_shortfall([(Path(tempfile.gettempdir()), n), (s.data_dir, n)])
+        if short:
+            raise ValidationFailed("مفيش مساحة كفاية لملف النسخة الاحتياطية: " + short, code="no_space")
         form = await req.form(max_files=1, max_fields=2)
         up = form.get("file")
         if up is None or not hasattr(up, "read"):

@@ -169,6 +169,30 @@ def _sha256(path: Path) -> str:
 
 
 MAX_DB_BYTES = 8 * 1024 ** 3     # far above one pharmacy's database; a bigger expansion is refused (#324 X18)
+MAX_UPLOADS_BYTES = 16 * 1024 ** 3   # all attachments of one backup, unpacked: far above a pharmacy's invoices (e9)
+SPACE_MARGIN = 64 * 1024 ** 2        # left free on every disk after a restore's files are written
+
+
+def space_shortfall(needs: list[tuple[Path, int]], margin: int = SPACE_MARGIN) -> str | None:
+    """A short Arabic refusal when a disk has no room for what is about to be written there, else None.
+    needs: (folder, bytes) pairs; folders on one disk are added together. A disk that cannot be measured is
+    not refused here: the write itself then fails and is reported (review e9)."""
+    disks: dict[int, list[int]] = {}
+    for folder, n in needs:
+        p = Path(folder)
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        try:
+            dev, free = p.stat().st_dev, int(shutil.disk_usage(p).free)
+        except (OSError, ValueError):
+            continue
+        disks.setdefault(dev, [free, 0])[1] += max(0, int(n))
+    for free, need in disks.values():
+        if free < need + margin:
+            mb = 1024 ** 2
+            return (f"المساحة الفاضية على القرص {free // mb:,} ميجا ومحتاجين حوالي {(need + margin) // mb:,} ميجا."
+                    " فضّي مساحة وجرّب تاني")
+    return None
 
 
 def _extract_db(z: zipfile.ZipFile, tmp: str) -> Path:
@@ -658,6 +682,12 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
     hard, soft = split_problems(blocking(info) if accept_warnings else info["problems"])
     if hard or (soft and not allow_missing_attachments):
         raise RuntimeError("backup failed verification, nothing restored: " + "; ".join(info["problems"]))
+    with zipfile.ZipFile(archive) as z:
+        # the attachments are unpacked with no other limit: their declared sizes (zipfile never writes more)
+        up_bytes = sum(i.file_size for i in z.infolist() if i.filename.startswith("uploads/") and not i.is_dir())
+    if up_bytes > MAX_UPLOADS_BYTES:
+        raise RuntimeError(f"ملفات الفواتير في النسخة أكبر من {MAX_UPLOADS_BYTES // 1024 ** 3} جيجا؛"
+                           " لم يُسترجع شيء")
     pre, pre_kind, pre_error = None, None, None
     if db_path.exists():
         # raw copy first: merely opening a damaged database lets SQLite discard its -wal file
@@ -673,6 +703,15 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
         except (RuntimeError, sqlite3.Error) as e:      # damaged live data must not block its own repair
             pre, pre_kind, pre_error = raw, "raw_copy", str(e)
     bad = {attachment_source(p) for p in soft}
+    # room for everything written below, checked before the first file (after the safety copy above, which
+    # takes its own room): a full disk half way left thousands of files in TEMP and a failed restore (e9)
+    db_bytes = int(info.get("db_bytes") or 0)
+    arch_bytes = int((info.get("estock_archive") or {}).get("bytes") or 0)
+    short = space_shortfall([(Path(tempfile.gettempdir()), db_bytes + up_bytes + arch_bytes),
+                             (db_path.parent, db_bytes + arch_bytes), (upload_dir, up_bytes)])
+    if short:
+        raise RuntimeError(f"مفيش مساحة كفاية للاسترجاع: {short}. لم يُسترجع شيء"
+                           + (f"؛ البيانات الحالية محفوظة في {pre}" if pre else ""))
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(archive) as z:
         # 1) the database is staged next to the live one and checked there; the live one is untouched so far
         src = Database(_extract_db(z, tmp))
