@@ -10,7 +10,8 @@ from pathlib import Path
 
 from starlette.testclient import TestClient
 
-from app.core import approvals, people
+from app.api.app import COOKIE
+from app.core import accounts, approvals, people
 from tests.helpers import needs_browser
 from tests.test_api import APICase, H, approval_headers
 from tests.r3_debt import owe
@@ -54,15 +55,30 @@ class ApprovalToken(APICase):
         self.assertEqual(r.json()["error"]["code"], "approval_mismatch")
 
     def test_a_token_lends_only_the_permission_approved(self):
-        hdr = approval_headers(self.a, self.owner, "9753", "sales.void", USERS)  # approved: void, asked on /users
+        # approved: void, asked on /users (a challenge made as the server would; the read itself wants users.manage)
+        session = self.a.cookies.get(COOKIE)
+        void = approvals.challenge(accounts.resolve_session(self.db, session), session, f"GET {USERS}", "sales.void", None)
+        r = self.a.post("/api/approvals/check", json={"permission": "sales.void", "path": USERS, "challenge": void},
+                        headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"})
+        self.assertIn("token", r.json(), r.text)                                 # a token was really issued
+        hdr = {**H, "X-Approval": r.json()["token"]}
         r = self.a.get(USERS, headers=hdr)
         self.assertEqual(r.status_code, 403, r.text)
         self.assertEqual(r.json()["error"]["details"]["permission"], "users.manage")
 
     def test_two_permissions_on_one_action_are_asked_one_by_one(self):
-        first = self.a.post("/api/approvals/check", json={"permission": "sales.void", "path": USERS},
+        # the read refuses users.manage; a second refused permission on it gets its own server challenge
+        # (made here as the server would make it: no route today reads with two approval permissions)
+        session = self.a.cookies.get(COOKIE)
+        asst = accounts.resolve_session(self.db, session)
+        void = approvals.challenge(asst, session, f"GET {USERS}", "sales.void", None)
+        first = self.a.post("/api/approvals/check", json={"permission": "sales.void", "path": USERS,
+                                                          "challenge": void},
                             headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"}).json()
+        manage = self.a.get(USERS, headers={**H, "X-Approval": first["token"]}).json()["error"]["details"]
+        self.assertEqual(manage["permission"], "users.manage")
         r = self.a.post("/api/approvals/check", json={"permission": "users.manage", "path": USERS,
+                                                      "challenge": manage["challenge"],
                                                       "previous": first["token"]},
                         headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"}).json()
         self.assertNotEqual(r["token"], first["token"])
