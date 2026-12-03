@@ -112,6 +112,14 @@ class ExportError(ValidationFailed):
     pass
 
 
+class ManifestError(ExportError):
+    """manifest.csv not in the reader's shape (another reader version). The message names no path or data,
+    so the rehearsal screen can show it as is."""
+
+
+MANIFEST_COLUMNS = ("table", "file")
+
+
 # ---------------------------------------------------------------- reading the export
 csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))
 
@@ -239,7 +247,16 @@ class Export:
         rows = []
         for n, d in enumerate(dirs):
             with open(d / "manifest.csv", encoding="utf-8-sig", newline="") as f:
-                for r in csv.DictReader(f):
+                rd = csv.DictReader(f)
+                head = [(k or "").strip().lower() for k in rd.fieldnames or []]
+                lack = [c for c in MANIFEST_COLUMNS if c not in head]
+                if lack:
+                    raise ManifestError("ملف manifest.csv من قارئ إي ستوك ناقص فيه عمود " + " و".join(lack)
+                                        + ": نسخة القارئ غالبًا مختلفة عن البرنامج.")
+                for r in rd:
+                    if None in r:
+                        raise ManifestError(f"السطر {rd.line_num} في manifest.csv فيه خانات أكتر من العناوين:"
+                                            " نسخة القارئ غالبًا مختلفة عن البرنامج.")
                     r = {k.strip().lower(): (v or "").strip() for k, v in r.items()}
                     r["_dir"], r["_n"] = d, n
                     rows.append(r)
@@ -1869,8 +1886,10 @@ def _has_batch_owner(db: Database) -> bool:
     return any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)"))
 
 
-def refusal(db: Database, ctx: Context, export_sha: str) -> str | None:
-    """Only into a new database (launch night), or the same export again (resume after a failure)."""
+def refusal(db: Database, ctx: Context, export_sha: str | None) -> str | None:
+    """Only into a new database (launch night), or the same export again (resume after a failure).
+    export_sha None: the export is not read yet (before the rehearsal reads it), so only the database is checked;
+    the run itself checks again with the export's real fingerprint."""
     # An empty draft is what opening the sale screen leaves behind; it holds no sale and does not block.
     if db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND NOT (s.status='draft' AND NOT EXISTS"
               " (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)) LIMIT 1", (ctx.org_id,)):
@@ -1903,7 +1922,7 @@ def refusal(db: Database, ctx: Context, export_sha: str) -> str | None:
     for r in db.all("SELECT options FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied'",
                     (ctx.org_id,)):
         o = json.loads(r["options"] or "{}")
-        if o.get("export_sha") and o["export_sha"] != export_sha:
+        if export_sha is not None and o.get("export_sha") and o["export_sha"] != export_sha:
             return ("قاعدة البيانات فيها نقل من تصدير تاني لإي ستوك؛ نفس التصدير بس ينفع يكمّل. "
                     "مفيش أي حاجة اتكتبت")
     return None
