@@ -79,7 +79,7 @@ def export_fingerprint(folder: Path) -> str:
         raise estock_db.ExportError("القراية المحفوظة ناقصة. جرّب تقرا إي ستوك من الأول.")
     digest = hashlib.sha256()
     for path in (folder / "summary.txt", folder / "tables" / "manifest.csv"):
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(estock_db.file_sha256(path))
     digest.update(estock_db.Export(folder).source_sha().encode("ascii"))
     return digest.hexdigest()
 
@@ -200,10 +200,14 @@ class EstockMove:
                 # use a fresh rehearsal to read the same source under their own tenant.
                 if self.db.one("SELECT count(*) n FROM organizations")["n"] != 1:
                     raise Conflict("تجربة نقل إي ستوك متاحة على جهاز فيه صيدلية واحدة بس.")
-                why = estock_db.refusal(self.db, ctx, "")
+                # The export is not read yet: only the database is checked here (an earlier real move of the
+                # same export must not lock the rehearsal); the run checks again with the export's fingerprint.
+                why = estock_db.refusal(self.db, ctx, None)
                 if why:
                     raise Conflict(why, code="estock_db_refused")
-                resume = previous["phase"] in {"rehearsing", "done"} and not complete
+                # A failed rehearsal keeps its fingerprint only when the read itself was complete (see _run),
+                # so «جرّب تاني» does not read E-Stock again after a memory or disk failure.
+                resume = previous["phase"] in {"rehearsing", "done", "failed"} and not complete
                 fingerprint = previous.get("fingerprint") if resume else None
                 run_id = previous["id"] if fingerprint else uuid4().hex
                 phase = "rehearsing" if fingerprint else "finding"
@@ -285,10 +289,14 @@ class EstockMove:
             with report_path.open("rb+") as report:
                 os.fsync(report.fileno())
             checkpoint("done", reconciled=result["ok"], report_size=report_path.stat().st_size)
+        except estock_db.ManifestError as exc:
+            checkpoint("failed", fingerprint=None,
+                       message=exc.message + " اضغط «جرّب تاني»، ولو اتكرر ابعت الرسالة دي للدعم.")
         except estock_db.ExportError:
-            checkpoint("failed", message="قراية الجداول المطلوبة ما كملتش. اتأكد إن إي ستوك شغال واضغط «جرّب تاني».")
+            checkpoint("failed", fingerprint=None,
+                       message="قراية الجداول المطلوبة ما كملتش. اتأكد إن إي ستوك شغال واضغط «جرّب تاني».")
         except DomainError as exc:
-            checkpoint("failed", message=exc.message)
+            checkpoint("failed", fingerprint=None, message=exc.message)
         except Exception as exc:
             # Exceptions from SQL, disk or the importer can include source data and paths: the screen and
             # the log get the error type, the phase and the code lines only, never the exception text.
@@ -296,6 +304,8 @@ class EstockMove:
             where = " <- ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}"
                                 for f in reversed(traceback.extract_tb(exc.__traceback__)[-6:]))
             log.error("E-Stock rehearsal failed in phase %s: %s at %s", phase, type(exc).__name__, where)
+            # The checked export stays for «جرّب تاني» (fingerprint kept): a memory or disk failure in the
+            # rehearsal does not mean the read was wrong.
             checkpoint("failed", message=failure_message(exc, phase))
         finally:
             shutil.rmtree(scratch, ignore_errors=True)

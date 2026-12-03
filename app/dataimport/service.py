@@ -1002,15 +1002,18 @@ def export_catalog(db: Database, ctx: Context) -> bytes:
     """Data portability: full item list with barcodes and current stock as .xlsx."""
     ctx.require("items.read")
     from openpyxl import Workbook
+
+    from ..core.xlsx_safe import as_text, text_row
     # what this person may see elsewhere: hidden items only with items.hidden, stock only with
     # inventory.read (#324 S8 / X12)
     hidden_ok, stock_ok = ctx.can("items.hidden"), ctx.can("inventory.read")
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "items"
-    ws.append(["id", "code", "name_en", "name_ar", "active_ingredient", "strength", "dosage_form",
-               "manufacturer", "pack_size", "public_price_egp", "barcodes"] + (["stock_base_units"] if stock_ok else [])
-              + ["status"])
+    # write_only (review g5): each row goes straight to the file instead of a cell object per value kept for the
+    # whole catalog (2.4 s at 30,000 items). Same sheet, columns and values; text_row does what as_text did after it
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("items")
+    ws.append(text_row(ws, ["id", "code", "name_en", "name_ar", "active_ingredient", "strength", "dosage_form",
+                            "manufacturer", "pack_size", "public_price_egp", "barcodes"]
+                       + (["stock_base_units"] if stock_ok else []) + ["status"]))
     # three questions for the whole catalog (QA-29): one barcode and one stock question per item scanned the
     # barcode table once per item (it has no item_id index), 89.9 s at 30,000 items
     bcs: dict[str, list[str]] = {}
@@ -1020,12 +1023,11 @@ def export_catalog(db: Database, ctx: Context) -> bytes:
         "SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? GROUP BY item_id", (ctx.org_id,))} if stock_ok else {}
     for it in db.all("SELECT * FROM items WHERE org_id=? AND (hidden=0 OR ?) ORDER BY coalesce(name_en,name_ar)",
                      (ctx.org_id, int(hidden_ok))):
-        ws.append([it["id"], it["code"], it["name_en"], it["name_ar"], it["active_ingredient"],
+        ws.append(text_row(ws, [it["id"], it["code"], it["name_en"], it["name_ar"], it["active_ingredient"],
                    it["strength"], it["dosage_form"], it["manufacturer"], it["pack_size"],
                    (it["public_price"] or 0) / 100 if it["public_price"] is not None else None,
-                   ",".join(bcs.get(it["id"], ()))] + ([stock.get(it["id"], 0)] if stock_ok else []) + [it["status"]])
-    from ..core.xlsx_safe import as_text
-    as_text(wb)
+                   ",".join(bcs.get(it["id"], ()))] + ([stock.get(it["id"], 0)] if stock_ok else []) + [it["status"]]))
+    as_text(wb)                                      # checks every sheet went through text_row
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

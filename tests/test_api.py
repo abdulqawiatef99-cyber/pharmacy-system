@@ -18,8 +18,11 @@ def approval_headers(client, approver_id, pin, permission, path, method="GET", *
                      payload=None, key=None, previous=None):
     """Ask the actual action for its challenge, then get the supervisor's approval."""
     headers = dict(H)
-    challenge = None
-    if method != "GET":
+    if method == "GET":
+        refused = client.get(path, headers=headers)
+        details = refused.json().get("error", {}).get("details") or {} if refused.status_code == 403 else {}
+        challenge = details.get("challenge") if details.get("permission") == permission else None
+    else:
         from uuid import uuid4
         headers["Idempotency-Key"] = key or uuid4().hex
         refused = client.request(method, path, json=payload, headers=headers)
