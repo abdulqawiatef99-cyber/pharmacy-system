@@ -56,6 +56,32 @@ class TestNearExpiryGuard(PurchaseBase):
         inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=100)).isoformat())
         self.assertIn("short_expiry", self.codes(inv_id)[1])
 
+    def test_under_three_months_needs_the_owner_or_a_manager(self):
+        # review b-stock 1: under 3 months a pharmacist accepted it alone with any 5-letter reason
+        from app.core import people
+        from app.core.errors import Forbidden
+        inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=40)).isoformat())
+        d, issues = self.codes(inv_id)
+        self.assertNotIn("short_expiry", issues)
+        i = issues["very_short_expiry"]
+        people.add_user(self.db, self.ctx, username="pharm-fixture", full_name="Pharmacist fixture",
+                        password="Fixture-Pass-2026", role_code="pharmacist")
+        pharmacist = self.login("pharm-fixture", "Fixture-Pass-2026")
+        self.assertTrue(pharmacist.can("purchases.approve"))
+        with self.assertRaises(Forbidden) as refused:
+            self.p.acknowledge(pharmacist, inv_id, "very_short_expiry", "متفق على مرتجع", i["line_id"], None)
+        self.assertEqual(refused.exception.details["permission"], "purchases.short_expiry")
+        with self.assertRaises(Conflict):
+            self.p.approve(self.ctx, inv_id, d["invoice"]["version"])
+        self.p.acknowledge(self.ctx, inv_id, "very_short_expiry", "متفق على مرتجع", i["line_id"], None)
+        self.assertNotIn("very_short_expiry", self.codes(inv_id)[1])
+
+    def test_three_to_six_months_stays_a_reason_for_the_pharmacist(self):
+        inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=120)).isoformat())
+        _, issues = self.codes(inv_id)
+        self.assertIn("short_expiry", issues)
+        self.assertNotIn("very_short_expiry", issues)
+
     def test_new_item_never_sold_is_not_flagged(self):
         new = cat.create_item(self.db, self.ctx, {"name_en": "Brand New", "public_price": 1000})
         inv_id = self.draft(qty=300, expiry=(date.today() + timedelta(days=400)).isoformat(), item=new)
