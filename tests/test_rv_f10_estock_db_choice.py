@@ -199,3 +199,109 @@ class TestReaderUnknownSales(DBTestCase):
         self.assertIn("$unknown = @($keys | Where-Object { $sales[$_] -lt 0 })", text)
         self.assertIn("if ($sold.Count -eq 1 -and $unknown.Count -eq 0) { $keys = $sold }", text)
         self.assertNotIn("if ($sold.Count -eq 1) { $keys = $sold }", text)
+
+def two_databases_sales_unread(folder: Path, mode="missing") -> Path:
+    """Live PharmaB whose Sales_header the reader could not read (mode "missing": no manifest row, the
+    night-0312 review #5 scenario; mode "uncounted": a row the reader could not count), old copy PharmaA
+    fully read with sales. Export() must never pick PharmaA silently: the owner chooses."""
+    write_export(folder, base_tables())
+    man = folder / "tables" / "manifest.csv"
+    with open(man, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    out = []
+    for name in ("PharmaA", "PharmaB"):
+        for r in rows:
+            r = dict(r, database=name)
+            if name == "PharmaB" and r["table"] == "Sales_header":
+                if mode == "missing":
+                    continue                     # the live one's sales table failed to read: no manifest row
+                r["rows"] = "-1"                 # read, but the reader could not count it
+            out.append(r)
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    w.writeheader()
+    w.writerows(out)
+    man.write_bytes(b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8"))
+    (folder / "summary.txt").write_text("RESULT: PASS - synthetic\n", encoding="utf-8")
+    return folder
+
+
+class TestExportChoiceUnreadSales(DBTestCase):
+    """night-0312 independent review, item 5 (#571 not closed by #577): a database whose Sales_header the
+    reader could not read may be the live one, so the automatic «only one with sales» pick must not rule
+    it out. Same rule the reader itself follows ($unknown in estock-db-read.ps1)."""
+
+    def test_failed_sales_read_never_picks_the_other_database(self):
+        folder = two_databases_sales_unread(Path(tempfile.mkdtemp(dir=self.tmp)))
+        with self.assertRaises(estock_db.DatabaseChoice) as asked:
+            estock_db.Export(folder)
+        self.assertEqual([d["name"] for d in asked.exception.details["databases"]],
+                         ["PC/PharmaA", "PC/PharmaB"])
+        unread = asked.exception.details["databases"][1]
+        self.assertEqual(unread["sales"], -1)    # the owner sees «فواتير بيع ؟», not a misleading 0
+        self.assertIn("PC/PharmaB", asked.exception.message)
+        # the owner can still open the live one explicitly
+        self.assertEqual(estock_db.Export(folder, "PC/PharmaB").database, "PharmaB")
+
+    def test_uncounted_sales_rows_blocks_the_automatic_pick(self):
+        folder = two_databases_sales_unread(Path(tempfile.mkdtemp(dir=self.tmp)), mode="uncounted")
+        with self.assertRaises(estock_db.DatabaseChoice):
+            estock_db.Export(folder)
+
+def two_runs_recount_failed(root: Path) -> Path:
+    """Reviewer note 2 on the night-0312 fix: run01 (a full read) read both databases, PharmaB with sales;
+    run02 (a retry of run01) re-read PharmaB's Sales_header but could not count it (a manifest row with no
+    count). Latest-read-wins must see the failed recount, so PharmaB is never ruled out: the owner chooses."""
+    run1 = root / "20261203_01"
+    write_export(run1, base_tables())
+    man1 = run1 / "tables" / "manifest.csv"
+    with open(man1, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    out1 = []
+    for name, sold in (("PharmaA", 5), ("PharmaB", 35)):
+        for r in rows:
+            r = dict(r, database=name)
+            if r["table"] == "Sales_header":
+                r["rows"] = str(sold)
+            out1.append(r)
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    w.writeheader()
+    w.writerows(out1)
+    man1.write_bytes(b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8"))
+    (run1 / "summary.txt").write_text("RESULT: PASS - synthetic\n", encoding="utf-8")
+    run2 = root / "20261203_02"
+    (run2 / "tables").mkdir(parents=True)
+    retry = []
+    for r in rows:
+        if r["table"] == "Sales_header":
+            retry.append(dict(r, database="PharmaB", rows=""))    # the recount failed: a row without a count
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    w.writeheader()
+    w.writerows(retry)
+    (run2 / "tables" / "manifest.csv").write_bytes(b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8"))
+    (run2 / "summary.txt").write_text("retry of run 20261203_01:\nRESULT: PASS - synthetic\n",
+                                      encoding="utf-8")
+    return root
+
+
+class TestExportChoiceLatestReadWins(DBTestCase):
+    """Reviewer notes on the night-0312 fix: unknown counts display as «؟» (-1), and the pick guard follows
+    the same latest-read-wins rule as the row counting."""
+
+    def test_uncounted_sales_rows_shows_unknown_in_the_choice_list(self):
+        folder = two_databases_sales_unread(Path(tempfile.mkdtemp(dir=self.tmp)), mode="uncounted")
+        with self.assertRaises(estock_db.DatabaseChoice) as asked:
+            estock_db.Export(folder)
+        dbs = {d["name"]: d for d in asked.exception.details["databases"]}
+        self.assertEqual(dbs["PC/PharmaB"]["sales"], -1)          # «فواتير بيع ؟», not a misleading 0
+        self.assertEqual(dbs["PC/PharmaA"]["sales"], 2)
+
+    def test_a_failed_recount_after_a_good_read_never_rules_the_database_out(self):
+        folder = two_runs_recount_failed(Path(tempfile.mkdtemp(dir=self.tmp)))
+        with self.assertRaises(estock_db.DatabaseChoice) as asked:
+            estock_db.Export(folder)
+        dbs = {d["name"]: d for d in asked.exception.details["databases"]}
+        self.assertEqual(dbs["PC/PharmaB"]["sales"], -1)
+
