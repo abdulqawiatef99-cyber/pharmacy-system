@@ -256,7 +256,9 @@ if ($Guided) {
         $sales = @{}
         foreach ($k in $keys) { $sales[$k] = Count-Rows $guidedCandidates[$k].Connection $guidedCandidates[$k].Database 'Sales_header' }
         $sold = @($keys | Where-Object { $sales[$_] -gt 0 })
-        if ($sold.Count -eq 1) { $keys = $sold }
+        # an unknown count (-1: no permission, timeout) is not "no sales": then the owner chooses (Codex P2 on #571)
+        $unknown = @($keys | Where-Object { $sales[$_] -lt 0 })
+        if ($sold.Count -eq 1 -and $unknown.Count -eq 0) { $keys = $sold }
     }
     $candidates = @($keys | ForEach-Object { $guidedCandidates[$_] })
     if ($candidates.Count -ne 1) {

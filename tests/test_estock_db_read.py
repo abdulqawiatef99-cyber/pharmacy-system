@@ -199,5 +199,12 @@ class TestEstockDbRead(unittest.TestCase):
         self.assertIn("repo-abc/scripts/windows/estock-db-read.ps1", [m.filename for m in members])
 
 
+    def test_unknown_sales_count_never_auto_picks_a_database(self):
+        # Codex P2 on #571: -1 (count failed) on the live database must not make the old copy win silently.
+        text = PS1.read_bytes().decode("utf-8-sig")
+        self.assertIn("$unknown = @($keys | Where-Object { $sales[$_] -lt 0 })", text)
+        self.assertIn("if ($sold.Count -eq 1 -and $unknown.Count -eq 0) { $keys = $sold }", text)
+        self.assertNotIn("if ($sold.Count -eq 1) { $keys = $sold }", text)
+
 if __name__ == "__main__":
     unittest.main()
