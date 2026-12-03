@@ -15,6 +15,10 @@ from ..db import Database, new_id
 
 COST_Q = Decimal("0.000001")
 
+# A hospital-owned lot is not the pharmacy's (migration 0039): a figure or move for the pharmacy's own shelf
+# leaves it out (review b7; independent review 03/12 item 4). SQL fragment; expects aliases sb + b as below.
+PHARMACY_OWNED = " AND coalesce(b.owner,'pharmacy')='pharmacy'"
+
 
 def _now() -> str:
     from ..core.accounts import iso, utcnow

@@ -6,6 +6,7 @@
 - "%" in place of one or more letters you are unsure of: "asp%cid".
 - Wrong keyboard language: "شسحخؤهي" (typed with the Arabic layout) also searches
   "aspocid", and the other way round. The caller is told so it can show it.
+- The item's section as a tag: "#تلاجة" lists that section, "#تلاجة lan" searches inside it.
 """
 from __future__ import annotations
 
@@ -86,6 +87,26 @@ def _cat_sql(category: str | None) -> tuple[str, tuple]:
     return " AND category_id=?", (category,)
 
 
+def _tag_key(name: str | None) -> str:
+    # ث written ت (ثلاجة / تلاجة) and the spaces of a name of several words ("_" in the tag) are one
+    return normalize_text(str(name or "").replace("_", " ")).replace("ث", "ت").replace(" ", "")
+
+
+def _section_tag(db: Database, org_id: str, q: str) -> tuple[dict | None, str]:
+    """«#تلاجة lan» -> (the section, "lan"). Owner request 30 (2/12): the item's section is its tag. The whole
+    name first, then a name that starts with what was typed. Sections are a handful of rows read once, and only
+    for a query that starts with #, so the ordinary search does not change."""
+    tag, _, rest = q[1:].strip().partition(" ")
+    key = _tag_key(tag)
+    if not key:
+        return None, rest.strip()
+    cats = [dict(r) for r in db.all("SELECT id, name FROM categories WHERE org_id=? AND is_active=1"
+                                    " ORDER BY sort, name", (org_id,))]
+    hit = (next((c for c in cats if _tag_key(c["name"]) == key), None)
+           or next((c for c in cats if _tag_key(c["name"]).startswith(key)), None))
+    return hit, rest.strip()
+
+
 def _by_name(db: Database, org_id: str, q: str, limit: int, category: str | None = None) -> list[dict]:
     pats = _patterns(q)
     if not pats:
@@ -155,6 +176,17 @@ def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | 
 def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | None = None) -> dict:
     ctx.require("items.read")
     q = (q or "").strip()[:100]
+    if q.startswith("#"):
+        section, rest = _section_tag(db, ctx.org_id, q)
+        if not section or (category and category != section["id"]):
+            return {"items": [], "hint": {"kind": "section_unknown"} if not section else None}
+        # a code or barcode after the tag is looked up without the section: keep the tag's promise. A code
+        # typed in full matches two items at most (the code, and E + the code), so two rows more are asked
+        # for and an item outside the section never takes the place of one inside it
+        r = _search(db, ctx, rest, limit + 2, section["id"])
+        r["items"] = [i for i in r["items"] if i.get("category_id") == section["id"]][:limit]
+        r["hint"] = r["hint"] or {"kind": "section", "section": section["name"]}
+        return r
     if not q:
         csql, cparams = _cat_sql(category)
         rows = db.all(f"SELECT * FROM items WHERE org_id=? AND status='active'{csql}"

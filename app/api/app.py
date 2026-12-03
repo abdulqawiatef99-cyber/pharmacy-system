@@ -806,8 +806,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         short = backup_mod.space_shortfall([(Path(tempfile.gettempdir()), n), (s.data_dir, n)])
         if short:
             raise ValidationFailed("مفيش مساحة كفاية لملف النسخة الاحتياطية: " + short, code="no_space")
-        form = await req.form(max_files=1, max_fields=2)
+        form = await req.form(max_files=1, max_fields=3)
         up = form.get("file")
+        accepted = str(form.get("accept_warnings") or "").strip().lower() in ("1", "true", "yes", "on")
         if up is None or not hasattr(up, "read"):
             raise ValidationFailed("اختر ملف النسخة الاحتياطية")
         s.data_dir.mkdir(parents=True, exist_ok=True)
@@ -829,11 +830,25 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             info = await run_in_threadpool(backup_mod.verify_archive, pending)
         except Exception as e:  # noqa: BLE001 - not a zip / unreadable
             info = {"problems": [f"الملف ليس نسخة احتياطية ({type(e).__name__})"]}
-        if info["problems"]:
+        # A backup written while a stock difference (or a broken audit row) exists is a real backup: since #522
+        # the program keeps backing up with that warning instead of failing every 6 hours. Refusing it here
+        # left the pharmacy with no way back on a new PC exactly when it needed one (independent review 03/12,
+        # #522). So it is restored, but only after the owner read the warnings and confirmed. A damaged file,
+        # a bad checksum or a missing attachment is still refused before anything is written.
+        hard, warned = backup_mod.blocking(info), backup_mod.warnings_of(info)
+        if hard or (warned and not accepted):
             pending.unlink(missing_ok=True)
+            if warned and not hard:
+                raise Conflict("النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات"
+                               " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
+                               code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
             raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(info["problems"][:3]))
+        if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
+            (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
+                json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
+                encoding="utf-8")
         threading.Timer(1.0, lambda: os._exit(75)).start()
-        return J({"ok": True, "restarting": True})
+        return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
     @handler
     async def logout(req):
@@ -2050,6 +2065,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def purchase_scan(req):
         return J(purch.scan_item(ctx_of(req), req.path_params["id"], req.query_params.get("barcode", "")))
+
+    @handler
+    async def purchase_last_discount(req):
+        return J({"last": purch.last_supplier_discount(ctx_of(req), req.path_params["id"],
+                                                       req.query_params.get("item", ""))})
 
     @handler
     async def purchase_header(req):
@@ -3810,6 +3830,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
         Route("/api/purchases/{id}", purchase_get),
         Route("/api/purchases/{id}/scan", purchase_scan),
+        Route("/api/purchases/{id}/last-discount", purchase_last_discount),
         Route("/api/purchases/{id}", purchase_header, methods=["PATCH"]),
         Route("/api/purchases/{id}/lines", line_add, methods=["POST"]),
         Route("/api/purchases/{id}/lines/{line_id}", line_update, methods=["PATCH"]),

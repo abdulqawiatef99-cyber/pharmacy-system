@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import json
 import secrets
@@ -163,6 +164,24 @@ def recover(code_home: Path, h: Path, selected_id, attempts: int = 3) -> bool:
 
 
 RESTORE_FAILED = "restore_failed.json"
+RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"      # same name as app/core/backup.RESTORE_ACCEPTED
+
+
+def _accepted_by_owner(pending: Path, marker: Path) -> bool:
+    """The first-run screen writes this only after the owner read a backup's warnings (a stock difference) and
+    confirmed. It holds the sha256 of the file he confirmed, so a different file put in its place afterwards
+    cannot ride on that confirmation: the marker then does not apply and the restore is refused as before."""
+    try:
+        want = str(json.loads(marker.read_text(encoding="utf-8")).get("sha256") or "")
+        if len(want) != 64:
+            return False
+        h = hashlib.sha256()
+        with open(pending, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest() == want
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def run_pending_restore(program: Path, h: Path, env: dict, flags: int) -> bool | None:
@@ -174,9 +193,16 @@ def run_pending_restore(program: Path, h: Path, env: dict, flags: int) -> bool |
         return None
     (h / "logs").mkdir(parents=True, exist_ok=True)
     (h / "backups").mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([sys.executable, str(program / "manage.py"), "restore", str(pending), "--yes",
-                        "--pre-dir", str(h / "backups" / "pre-restore")], cwd=h, env=env,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags)
+    marker = h / "data" / RESTORE_ACCEPTED
+    args = [sys.executable, str(program / "manage.py"), "restore", str(pending), "--yes",
+            "--pre-dir", str(h / "backups" / "pre-restore")]
+    if _accepted_by_owner(pending, marker):
+        args.append("--accept-warnings")       # the owner saw the stock difference on the screen and said yes
+    try:
+        r = subprocess.run(args, cwd=h, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           creationflags=flags)
+    finally:
+        marker.unlink(missing_ok=True)          # one confirmation covers one file, never a later one
     out = (r.stdout or b"").decode("utf-8", "replace")
     with open(h / "logs" / "restore.log", "a", encoding="utf-8") as log:
         log.write(out)

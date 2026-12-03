@@ -8,6 +8,8 @@ let ME = null;
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (p) => (p == null ? "" : (p / 100).toFixed(2));
+// net and total figures: the same digits as money(), with the piastres as their own part (styled by .mny-q)
+const moneyParts = (p) => { const t = money(p), i = t.lastIndexOf("."); return t && `<span class="mny-p">${t.slice(0, i)}</span><span class="mny-q">${t.slice(i)}</span>`; };
 // the item lists send base_unit_name / pack_unit_name, a sale line's item base_unit / pack_unit (UX-27: both read)
 const unitName = (it) => { const u = it.base_unit_name ?? it.base_unit; return !u || u === "unit" ? "وحدة" : u; };
 const packName = (it) => { const u = it.pack_unit_name ?? it.pack_unit; return !u || u === "pack" ? "علبة" : u; };
@@ -234,7 +236,10 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
   const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}`, { settleAfterNavigation });
   return r;
 }
-const hintHtml = (h) => (!h ? "" : h.kind === "layout"
+const hintHtml = (h) => (!h ? "" : h.kind === "section"
+  ? `<p class="badge b-info search-hint">القسم: <bdi>${esc(h.section)}</bdi></p>`
+  : h.kind === "section_unknown" ? `<p class="badge b-warn search-hint">⚠ مفيش قسم بالاسم ده. اكتب # وبعدها اسم القسم.</p>`
+  : h.kind === "layout"
   ? `<p class="badge b-warn search-hint">⚠ لوحة المفاتيح كانت على اللغة الأخرى — جارٍ البحث عن: <bdi>${esc(h.query)}</bdi></p>`
   : `<p class="badge b-info search-hint">ℹ لا يوجد اسم مطابق تمامًا — هذه أقرب الأصناف</p>`);
 
@@ -1272,18 +1277,45 @@ function viewSetup() {
     lastRestoreFailure = j.restore_failed?.at;
     if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع اترفض ومفيش شيء اتغير: ${esc(j.restore_failed.reason || "شوف ملف restore.log")}</p>`);
   }).catch(() => {});
-  $("#restoreForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
+  // A backup written while a stock difference exists is a real backup (review 03/12, #522): the server answers
+  // restore_warnings with the lines to read, and the same file goes again only after the owner confirms.
+  const sendRestore = async (fd) => {
+    const btn = $("#restoreForm button[type='submit']"); btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
     const was = lastRestoreFailure;      // read before this restore is sent (Codex P2 on #527)
+    $("#restoreWarn")?.remove();
     try {
-      await api("/api/setup/restore", { method: "POST", form: new FormData(e.target) });
+      await api("/api/setup/restore", { method: "POST", form: fd });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
       const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
         if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش شيء اتغير: " + (j.restore_failed.reason || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
-    } catch (err) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast(err.message, true); }
-  });
+    } catch (err) {
+      btn.disabled = false; btn.textContent = "استرجع بياناتي";
+      if (err.code === "restore_warnings") return warnRestore(err.details?.warnings || [], fd);
+      toast(err.message, true);
+    }
+  };
+  const warnRestore = (lines, fd) => {
+    const box = document.createElement("div");
+    box.id = "restoreWarn"; box.className = "panel"; box.style.marginTop = "10px";
+    const head = document.createElement("p");
+    head.textContent = "النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات مقروءة، ولو استرجعتها هتدخل زي ما هي.";
+    box.appendChild(head);
+    if (lines.length) {
+      const ul = document.createElement("ul");
+      lines.forEach((l) => { const li = document.createElement("li"); li.textContent = l; ul.appendChild(li); });
+      box.appendChild(ul);
+    }
+    const note = document.createElement("p"); note.className = "muted";
+    note.textContent = "الأفضل تسأل المطوّر قبل ما تسترجع. لو هتكمل، اضغط زر الاسترجاع تحت.";
+    box.appendChild(note);
+    const ok = document.createElement("button");
+    ok.type = "button"; ok.className = "btn"; ok.textContent = "أعرف — استرجع النسخة زي ما هي";
+    ok.addEventListener("click", () => { fd.set("accept_warnings", "1"); sendRestore(fd); });
+    box.appendChild(ok);
+    $("#restoreForm").appendChild(box);
+  };
+  $("#restoreForm").addEventListener("submit", (e) => { e.preventDefault(); sendRestore(new FormData(e.target)); });
   $("#setupForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -1626,7 +1658,10 @@ function fieldInput(line, field, value, { type = "number", step = "0.01", descri
   const cls = [low ? "low" : "", src === "inferred" ? "inferred" : "", src === "ai" ? "ai" : ""].join(" ");
   const title = src ? `${SRC_LABEL[src] || src}${conf !== undefined ? ` — ثقة ${Math.round(conf * 100)}%` : ""}` : "";
   const dis = CUR.invoice.status !== "draft" ? "disabled" : "";
-  return `<input class="${cls}" data-line="${esc(line.id)}" data-field="${field}" type="${type}"
+  // net and total: the box is as wide as its number, so the piastres are never cut (owner request 24)
+  // (a class per length, not a style attribute: the page's security policy drops inline styles)
+  const wide = field === "unit_net_price" || field === "line_total" ? ` mny-in mny-w${Math.min(12, Math.max(6, String(value ?? "").length))}` : "";
+  return `<input class="${cls}${wide}" data-line="${esc(line.id)}" data-field="${field}" type="${type}"
     ${type === "number" ? `step="${step}" min="0"` : ""} value="${esc(value)}" title="${esc(title)}"
     autocomplete="off" aria-label="${esc(FIELD_AR[field] || field)}" ${describedBy ? `aria-describedby="${esc(describedBy)}"` : ""} ${dis}>
     ${low && !dis ? `<button class="btn small secondary" data-confirm="${esc(line.id)}" data-cfield="${field}">تأكيد</button>` : ""}`;
@@ -1747,11 +1782,11 @@ function renderInvoice(keepPicker = true) {
   <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">
     <div class="invoice-side-scroll">
     <div class="totals">
-      <div>إجمالي فاتورة المورد<b>${money(inv.declared_total) || "—"}</b></div>
-      <div>الإجمالي المحسوب<b>${money(inv.computed_total) || "—"}</b></div>
-      <div title="مجموع (الكمية × سعر الجمهور) من غير البونص">إجمالي الجمهور<b>${inv.public_total == null ? "—" : money(inv.public_total)}</b></div>
+      <div>إجمالي فاتورة المورد<b>${moneyParts(inv.declared_total) || "—"}</b></div>
+      <div>الإجمالي المحسوب<b>${moneyParts(inv.computed_total) || "—"}</b></div>
+      <div title="مجموع (الكمية × سعر الجمهور) من غير البونص">إجمالي الجمهور<b>${inv.public_total == null ? "—" : moneyParts(inv.public_total)}</b></div>
       <div title="الفرق بين إجمالي الجمهور والإجمالي المحسوب، كنسبة من إجمالي الجمهور">متوسط خصم الفاتورة<b>${inv.avg_discount_bp == null ? "—" : `${(inv.avg_discount_bp / 100).toFixed(2)}%`}</b></div>
-      <div class="${diff == null ? "" : diff === 0 ? "t-ok" : totalErr ? "t-err" : "t-warn"}">${diff == null ? "الفرق" : diff === 0 ? "✓ الإجماليان متطابقان" : totalErr ? "✕ الفرق" : "⚠ الفرق (مقبول)"}<b>${diff == null ? "—" : money(diff)}</b>
+      <div class="${diff == null ? "" : diff === 0 ? "t-ok" : totalErr ? "t-err" : "t-warn"}">${diff == null ? "الفرق" : diff === 0 ? "✓ الإجماليان متطابقان" : totalErr ? "✕ الفرق" : "⚠ الفرق (مقبول)"}<b>${diff == null ? "—" : moneyParts(diff)}</b>
         ${totalErr ? `<span>سطر زائد أو سطر ناقص؟ راجع قبل الاعتماد</span>` : ""}</div>
       ${lines.some((l) => l.distributor_margin) ? `<div title="مجموع (الكمية × هامش الموزع)، بيتزوّد على مجموع الأسطر زي آخر ورقة الموزع">هامش الموزع<b>${money(lines.reduce((a, l) => a + (l.qty || 0) * (l.distributor_margin || 0), 0))}</b></div>` : ""}
       <div>عدد الأصناف<b>${lines.length}</b></div>
@@ -1852,7 +1887,8 @@ function quickAddHtml() {
   const fields = {
     qty: `<label class="f">كمية (علبة)<input id="qaQty" autocomplete="off" type="number" min="1" step="1" value="1" class="narrow"></label>`,
     expiry: `<label class="f">الصلاحية (شهر/سنة)<input id="qaExp" autocomplete="off" placeholder="1128" class="narrow"><small class="muted" id="qaExpSee"></small></label>`,
-    discount: `<label class="f">خصم %<input id="qaDisc" autocomplete="off" type="number" min="0" max="100" step="0.01" class="narrow"></label>
+    discount: `<label class="f">خصم %<input id="qaDisc" autocomplete="off" type="number" min="0" max="100" step="0.01" class="narrow">
+        <button type="button" class="btn small secondary" id="qaLastDisc" tabindex="-1" title="اقتراح بس: اضغط عليه عشان يتكتب في خانة الخصم، وتقدر تعدله" hidden></button></label>
       <label class="f">سعر الصيدلي<input id="qaNet" autocomplete="off" type="number" min="0.01" step="0.01" class="narrow"></label>`,
     bonus: `<label class="f" id="qaBonusField" ${warehouse ? "hidden" : ""}>بونص<input id="qaBonus" ${warehouse ? "disabled" : ""} autocomplete="off" type="number" min="0" step="1" value="0" class="narrow"></label>`,
     batch: `<label class="f">التشغيلة<input id="qaBatch" autocomplete="off" class="narrow"></label>`,
@@ -1889,6 +1925,28 @@ function bindQuickAdd() {
     if (twins.length) $("#qaPicked").textContent += ` · ⚠ الصنف ده موجود في ${twins.map((l) => `سطر ${l.line_no}${l.expiry_date ? ` (صلاحية ${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}${l.batch_no ? `، تشغيلة ${l.batch_no}` : "، من غير تشغيلة"})` : ""}`).join("، ")}: لو نفس الصلاحية والتشغيلة زوّد الكمية هناك`;
     warnPrice();
   };
+  // owner request 23: the last discount of this item from the same supplier, offered and never typed for the user
+  let lastDiscSeq = 0, lastDiscSupplier = null;
+  const suggestDiscount = async (it) => {
+    const button = $("#qaLastDisc", picker), request = ++lastDiscSeq, supplier = CUR?.invoice.supplier_id || null;
+    lastDiscSupplier = supplier;
+    button.hidden = true; delete button.dataset.bp;
+    if (!it || !supplier) return;
+    const last = (await api(`/api/purchases/${picker.dataset.invoice}/last-discount?item=${encodeURIComponent(it.id)}`).catch(() => null))?.last;
+    // an answer for another item or for the supplier the invoice had before is dropped (Codex P2 on #585)
+    if (request !== lastDiscSeq || !button.isConnected || item?.id !== it.id || !last
+      || (CUR?.invoice.supplier_id || null) !== supplier) return;
+    button.dataset.bp = last.discount_bp;
+    button.textContent = `آخر خصم من نفس المورد: ${pct(last.discount_bp)}%${last.date ? ` (${last.date})` : ""}`;
+    button.hidden = false;
+  };
+  $("#qaLastDisc", picker).addEventListener("click", (e) => {
+    const field = $("#qaDisc", picker);
+    field.value = pct(+e.currentTarget.dataset.bp);
+    $("#qaNet", picker).value = "";       // a typed pharmacist price would win over the discount at save (Codex P2 on #585)
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.focus(); field.select();
+  });
   const pick = (it) => {
     if (entryItemId && entryItemId !== it.id) {
       for (const [id, value] of Object.entries({
@@ -1902,10 +1960,14 @@ function bindQuickAdd() {
     q.value = itemText(it);
     price.value = money(it.public_price);
     showPicked(it);
+    suggestDiscount(it);
     entryFields()[0]?.focus();
   };
   const entryFields = () => [...picker.querySelectorAll("[data-entry-field] :is(input, select):enabled")];
-  picker.addEventListener("invoice-lines-changed", () => { if (item) showPicked(item); });
+  picker.addEventListener("invoice-lines-changed", () => {
+    if (item) showPicked(item);
+    if ((CUR?.invoice.supplier_id || null) !== lastDiscSupplier) suggestDiscount(item);    // the supplier changed
+  });
   picker.addEventListener("invoice-item-saved", ({ detail }) => {
     res = res.map((r) => r.id === detail.id ? { ...r, ...detail } : r);
     res.forEach((r, i) => {
@@ -1961,6 +2023,7 @@ function bindQuickAdd() {
     .catch((err) => { if (current()) toast(err.message, true); });
   const resetResults = () => {
     item = null; resultsFor = ""; seq++; newFrom = null; clearTimeout(timer); warnPrice();
+    suggestDiscount(null);
     $("#qaRes").innerHTML = ""; $("#qaPicked").textContent = "";
   };
   q.addEventListener("input", () => {
@@ -2794,6 +2857,7 @@ async function viewItems() {
       <input id="q" lang="en" placeholder="مثال: panadol أو بنادول أو asp%cid أو 622..." autocomplete="off"></label>
       <label class="f">القسم <select id="qCat"><option value="">كل الأقسام</option><option value="none">بدون قسم</option>
         ${cats.filter((c) => c.is_active).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.items})</option>`).join("")}</select></label></div>
+    <p class="muted small">للبحث بالقسم اكتب # وبعدها اسم القسم، مثال: <bdi data-raw>#تلاجة</bdi> أو <bdi data-raw>#برطمان</bdi></p>
   </section>
   <section class="panel"><div id="itemsHint"></div>
     ${canW() ? `<div class="row bulk" id="bulk" hidden><b id="bulkN"></b> <select id="bulkCat"><option value="">— اختر قسمًا —</option>
@@ -4972,9 +5036,9 @@ async function viewSale(id) {
   <section class="panel"><div class="row between"><h1>فاتورة بيع ${s.sale_no ?? ""} ${s.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : ""}</h1>
     <div class="row"><a class="btn secondary" href="/receipt/${s.id}" target="_blank">طباعة</a><a href="#/sales">رجوع للفواتير</a></div></div>
 
-    <div class="totals"><div>الإجمالي<b>${money(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
+    <div class="totals"><div>الإجمالي<b>${moneyParts(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
       ${s.delivery_fee ? `<div>رسوم التوصيل<b>${money(s.delivery_fee)}</b></div>` : ""}
-      <div>المطلوب<b>${money(s.total + (s.rounding || 0))}</b>${s.rounding ? `<span>تقريب النقدي ${s.rounding > 0 ? "+" : "−"}${money(Math.abs(s.rounding))} (مش مبيعات)</span>` : ""}</div><div>نقدي<b>${money(s.paid_cash)}</b></div>
+      <div>المطلوب<b>${moneyParts(s.total + (s.rounding || 0))}</b>${s.rounding ? `<span>تقريب النقدي ${s.rounding > 0 ? "+" : "−"}${money(Math.abs(s.rounding))} (مش مبيعات)</span>` : ""}</div><div>نقدي<b>${money(s.paid_cash)}</b></div>
       <div>بطاقة<b>${money(s.paid_card)}</b></div>${s.paid_transfer ? `<div>تحويل<b>${money(s.paid_transfer)}</b></div>` : ""}<div>آجل<b>${money(s.on_credit)}</b></div><div>مرتجع<b>${money(s.returned_total)}</b></div>
       <div>العميل<b>${esc(s.customer?.name || "—")}</b></div></div>
     ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
@@ -6628,7 +6692,7 @@ function renderSide() {
         <label class="f">الهاتف <input data-dl="phone" inputmode="tel" value="${esc(d.phone || "")}" autocomplete="off"></label>
         <label class="f">مندوب التوصيل <input data-dl="courier" value="${esc(d.courier || "")}" autocomplete="off"></label>
         <label class="f">رسوم التوصيل (ج) <input data-dl="fee" type="number" min="0" step="0.5" value="${s.delivery_fee ? money(s.delivery_fee) : ""}" autocomplete="off"></label></div>` : ""}
-      <div class="sum"><span>الإجمالي</span><b>${money(s.subtotal)}</b></div>
+      <div class="sum"><span>الإجمالي</span><b>${moneyParts(s.subtotal)}</b></div>
       ${s.lines.length ? invDiscFields(s) : ""}
       ${s.discount_total ? `<div class="sum ok"><span>خصم</span><b>${money(s.discount_total)}</b></div>` : ""}
       ${s.delivery_fee ? `<div class="sum"><span>رسوم التوصيل</span><b>${money(s.delivery_fee)}</b></div>` : ""}
@@ -6660,7 +6724,7 @@ function renderSide() {
     </div>
     </div>
     <div class="pos-bar">
-      <div class="sum due"><span>المطلوب</span><b>${money(dueNow(s))}</b></div>
+      <div class="sum due"><span>المطلوب</span><b>${moneyParts(dueNow(s))}</b></div>
       <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
       <div class="pos-tender">
         ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}

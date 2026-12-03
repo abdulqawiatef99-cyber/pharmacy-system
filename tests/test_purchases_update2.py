@@ -56,25 +56,43 @@ class TestNearExpiryGuard(PurchaseBase):
         inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=100)).isoformat())
         self.assertIn("short_expiry", self.codes(inv_id)[1])
 
-    def test_under_three_months_needs_the_owner_or_a_manager(self):
-        # review b-stock 1: under 3 months a pharmacist accepted it alone with any 5-letter reason
-        from app.core import people
-        from app.core.errors import Forbidden
+    def test_under_three_months_is_a_warning_a_reason_and_a_notice(self):
+        # owner 03/12/2026: no job titles - whoever may approve the purchase invoice sees a warning, accepts
+        # it only with a written reason, and the owner and managers get a notification every time
+        from app.core import notify, people
+        from app.core.errors import Forbidden, ValidationFailed
         inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=40)).isoformat())
         d, issues = self.codes(inv_id)
         self.assertNotIn("short_expiry", issues)
         i = issues["very_short_expiry"]
+        self.assertIn("تحذير", i["message"])
+        with self.assertRaises(Conflict):
+            self.p.approve(self.ctx, inv_id, d["invoice"]["version"])
         people.add_user(self.db, self.ctx, username="pharm-fixture", full_name="Pharmacist fixture",
                         password="Fixture-Pass-2026", role_code="pharmacist")
         pharmacist = self.login("pharm-fixture", "Fixture-Pass-2026")
         self.assertTrue(pharmacist.can("purchases.approve"))
-        with self.assertRaises(Forbidden) as refused:
-            self.p.acknowledge(pharmacist, inv_id, "very_short_expiry", "متفق على مرتجع", i["line_id"], None)
-        self.assertEqual(refused.exception.details["permission"], "purchases.short_expiry")
-        with self.assertRaises(Conflict):
-            self.p.approve(self.ctx, inv_id, d["invoice"]["version"])
-        self.p.acknowledge(self.ctx, inv_id, "very_short_expiry", "متفق على مرتجع", i["line_id"], None)
+        with self.assertRaises(ValidationFailed):
+            self.p.acknowledge(pharmacist, inv_id, "very_short_expiry", "  ", i["line_id"], None)
+        before = notify.listing(self.db, self.ctx)["items"]
+        self.assertFalse([n for n in before if n["kind"] == "very_short_expiry_accepted"])
+        self.p.acknowledge(pharmacist, inv_id, "very_short_expiry", "متفق على مرتجع", i["line_id"], None)
         self.assertNotIn("very_short_expiry", self.codes(inv_id)[1])
+        sent = [n for n in notify.listing(self.db, self.ctx)["items"] if n["kind"] == "very_short_expiry_accepted"]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["severity"], "warning")
+        self.assertEqual(sent[0]["entity_id"], inv_id)
+        self.assertIn("متفق على مرتجع", sent[0]["body"])
+        self.assertIn(i["details"]["expiry"], sent[0]["body"])
+        self.assertEqual(sent[0]["actor_id"], pharmacist.user_id)
+        # no approval permission, no acceptance: the permission decides, not the title
+        people.add_user(self.db, self.ctx, username="asst-fixture", full_name="Assistant fixture",
+                        password="Fixture-Pass-2026", role_code="assistant")
+        assistant = self.login("asst-fixture", "Fixture-Pass-2026")
+        other = self.draft(qty=5, expiry=(date.today() + timedelta(days=40)).isoformat())
+        j = self.codes(other)[1]["very_short_expiry"]
+        with self.assertRaises(Forbidden):
+            self.p.acknowledge(assistant, other, "very_short_expiry", "متفق على مرتجع", j["line_id"], None)
 
     def test_three_to_six_months_stays_a_reason_for_the_pharmacist(self):
         inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=120)).isoformat())

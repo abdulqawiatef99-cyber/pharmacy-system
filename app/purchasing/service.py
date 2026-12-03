@@ -307,6 +307,24 @@ class Purchasing:
                     (ctx.org_id, receiving.branch_id, item["id"]))["q"]
         return {"items": items, "hint": {"kind": "gs1", **code} if code else None}
 
+    def last_supplier_discount(self, ctx: Context, inv_id: str, item_id: str) -> dict | None:
+        """Owner request 23: the discount % this item last came at from this invoice's supplier, as a suggestion
+        for the screen. Read only: nothing is written and no line takes it unless the user sends it."""
+        ctx.require("purchases.edit")
+        inv, _ = self._load(ctx, inv_id)
+        if not inv["supplier_id"] or not item_id:
+            return None
+        r = self.db.one(
+            "SELECT l.discount_bp, p.id invoice_id, p.invoice_no,"
+            " coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10)) day"
+            " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id AND l.org_id=p.org_id"
+            " WHERE p.org_id=? AND p.supplier_id=? AND p.status='approved' AND p.id<>?"
+            " AND l.item_id=? AND l.discount_bp IS NOT NULL AND l.qty>0"
+            " ORDER BY day DESC, p.approved_at DESC, p.id DESC, l.line_no DESC LIMIT 1",
+            (ctx.org_id, inv["supplier_id"], inv_id, str(item_id)[:100]))
+        return {"discount_bp": r["discount_bp"], "invoice_id": r["invoice_id"], "invoice_no": r["invoice_no"],
+                "date": r["day"]} if r else None
+
     def _load(self, ctx: Context, inv_id: str) -> tuple[dict, list[dict]]:
         r = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                         (inv_id, ctx.org_id))
@@ -948,8 +966,6 @@ class Purchasing:
         ctx.require("purchases.approve")
         if code not in validation.ACKNOWLEDGEABLE:
             raise ValidationFailed("هذا التنبيه لا يمكن تجاوزه")
-        if code == "very_short_expiry":
-            ctx.require("purchases.short_expiry")      # the owner or a manager, or his PIN on this screen
         if len((reason or "").strip()) < 5:
             raise ValidationFailed("اكتب سبب واضح لقبول الفرق")
         with self.db.transaction():
@@ -970,7 +986,24 @@ class Purchasing:
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.issue_ack", "purchase_invoice", inv_id,
                          after=acks[-1])
+            if code == "very_short_expiry":
+                # owner 03/12/2026: whoever may approve the invoice accepts it with a reason, and the owner and
+                # managers are told every time (same transaction: no acceptance without its notification)
+                self._notify_very_short_expiry(ctx, inv, lines, line_id, now.details, reason.strip())
         return self.get(ctx, inv_id)
+
+    def _notify_very_short_expiry(self, ctx: Context, inv, lines: list[dict], line_id: str | None,
+                                  details: dict, reason: str) -> None:
+        line = next((l for l in lines if l["id"] == line_id), None) or {}
+        item = self.db.one("SELECT name_en, name_ar FROM items WHERE id=? AND org_id=?",
+                           (line.get("item_id") or "", ctx.org_id)) if line.get("item_id") else None
+        name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "صنف"
+        supplier = self.db.one("SELECT name FROM suppliers WHERE id=? AND org_id=?",
+                               (inv["supplier_id"], ctx.org_id)) if inv["supplier_id"] else None
+        body = (f"{name} — صلاحية {details.get('expiry', '')}، كمية {details.get('qty', '')}"
+                f"{'، المورد ' + supplier['name'] if supplier else ''}. السبب: {reason}")
+        notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
+                    "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])
 
     # ------------------------------------------------------------ approve
     def _price_review(self, ctx: Context, lines: list[dict]) -> dict:

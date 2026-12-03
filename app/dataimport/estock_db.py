@@ -247,6 +247,26 @@ class Row(Mapping):
         return f"Row({dict(self)!r})"
 
 
+def _latest_table_row(manifest_rows: list[dict], table: str) -> dict | None:
+    """The latest read of this table in the manifest (a retry run replaces the first read, as _table_rows
+    counts it), or None when the reader never wrote a row for it."""
+    latest = None
+    for r in manifest_rows:
+        if r.get("table", "").lower() == table and (latest is None or r.get("_n", 0) > latest.get("_n", 0)):
+            latest = r
+    return latest
+
+
+def _table_rows_or_unknown(manifest_rows: list[dict], tables: tuple[str, ...]) -> int:
+    """_table_rows, but -1 when the count is unknown: the table has no manifest row, or its latest read has
+    no count — shown to the owner as «؟», never treated as 0 (night-0312 review, item 5)."""
+    for t in tables:
+        r = _latest_table_row(manifest_rows, t)
+        if r is None or not r.get("rows", "").isdigit():
+            return -1
+    return _table_rows(manifest_rows, tables)
+
+
 class Export:
     """manifest.csv + one CSV per table (estock-db-read.ps1): UTF-8 with BOM, a header row, every cell
     text; NULL is empty, dates are SQL Server style 126, byte[] is b64:...
@@ -300,11 +320,20 @@ class Export:
             # review f10: several databases with E-Stock's tables (a test copy, an old year): the only one with
             # sales is the live one; with sales in two or more (or none) the owner chooses
             sold = [g for g in pick if _table_rows(groups[g], ("sales_header",))]
-            if len(pick) > 1 and len(sold) == 1:
+            # night-0312 review, item 5: a database whose Sales_header the reader could not read (no manifest
+            # row, or a count it could not take) may be the live one; it is never ruled out silently — the
+            # owner chooses. The same rule the reader itself follows ($unknown in estock-db-read.ps1).
+            unread = []
+            for g in pick:
+                r = _latest_table_row(groups[g], "sales_header")   # latest read wins, as _table_rows counts
+                if r is None or not r.get("rows", "").isdigit():
+                    unread.append(g)
+            if len(pick) > 1 and len(sold) == 1 and not unread:
                 pick = sold
         if len(pick) != 1 and (database or len(found) > 1):
             listed = [{"name": f"{i}/{d}", "products": _table_rows(groups[(i, d)], ("products",)),
-                       "sales": _table_rows(groups[(i, d)], ("sales_header",))} for i, d in (found or groups)]
+                       "sales": _table_rows_or_unknown(groups[(i, d)], ("sales_header",))}
+                      for i, d in (found or groups)]
             raise database_choice(listed, database)
         if len(pick) != 1:
             raise ExportError("مش واضح أنهي قاعدة بيانات هي إي ستوك: "

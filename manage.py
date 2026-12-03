@@ -175,6 +175,8 @@ def _backup_before_migration(db: Database, s: config.Settings) -> None:
     if not db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organizations'") or \
             not db.one("SELECT count(*) n FROM organizations")["n"]:
         return
+    if os.environ.get("PHARM_MIGRATE_COPY") == "1":
+        return                  # smart update migrates a COPY of data whose verified backup is already taken: no skip
     if os.environ.get("PHARM_MIGRATE_WITHOUT_BACKUP") == "1":      # developer's decision, after a copy by hand
         _note_migration_without_backup(s, pending)          # into the audit log by _db, even if a migration fails
         print("WARNING: migrating WITHOUT a backup (PHARM_MIGRATE_WITHOUT_BACKUP=1); written in the audit log",
@@ -300,7 +302,7 @@ def cmd_restore(a, s):
         r = backup.restore(Path(a.archive), Path(s.db_path), s.upload_dir,
                            _backups(a.pre_dir, s, "pre-restore"),
                            allow_missing_attachments=a.allow_missing_attachments,
-                           accept_warnings=a.accept_warnings)
+                           accept_warnings=a.accept_warnings or backup.owner_accepted(Path(a.archive), s.data_dir))
     except RuntimeError as e:
         print("RESTORE REFUSED:", e)
         if not a.allow_missing_attachments and "attachment" in str(e):

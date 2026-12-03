@@ -31,7 +31,6 @@ BEFORE = {
     "purchases.approve": ["owner", "manager", "pharmacist"],
     "purchases.cancel": ["owner"],
     "purchases.return_bonus_part": ["owner"],
-    "purchases.short_expiry": ["owner", "manager"],
     "inventory.read": ["owner", "manager", "pharmacist", "assistant"],
     "inventory.adjust": ["owner", "manager"],
     "inventory.count": ["owner", "manager", "pharmacist", "assistant"],
@@ -71,7 +70,7 @@ REJECTED = ("يوديك", "حاجة", "زرار", "بالظبط", "دوس", "ا�
 
 class TestDefaultsDidNotChange(unittest.TestCase):
     def test_same_defaults_as_before(self):
-        self.assertEqual(len(BEFORE), 51)
+        self.assertEqual(len(BEFORE), 50)
         for code, roles in BEFORE.items():
             self.assertIn(code, PERMISSIONS)
             self.assertEqual([r for r in ROLE_ORDER if code in DEFAULT_ROLES[r][1]], roles, code)
