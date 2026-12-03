@@ -33,6 +33,7 @@ import shutil
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -166,6 +167,8 @@ class AutoBackup:
         self.run_started: float | None = None        # time.monotonic() while a run is in progress
         self.restarts = 0
         self._own = {"a": 0, "n": 0}                 # audit rows / notifications written by the current run
+        # Database.change_marker() as it will read once this run's own writes are in, if nobody else wrote (e7)
+        self._clean: str | None = None
 
     # ----------------------------------------------------------------- settings / state
     def _read(self, path: Path, default: dict) -> dict:
@@ -235,8 +238,9 @@ class AutoBackup:
 
     # ----------------------------------------------------------------- one backup
     def _fingerprint(self) -> str:
-        """Changes since last backup: total row writes are not tracked by SQLite, so use the
-        audit chain head + newest stock movement + counts of the busiest tables."""
+        """Audit chain head + counts of the busiest tables. Not enough alone: an edit with no audit row
+        (a stocktake count, a feedback status) changes none of them, so _run also compares
+        Database.change_marker(), which moves on every commit (review e7)."""
         r = self.db.one("SELECT (SELECT coalesce(max(seq),0) FROM audit_log) a,"
                         " (SELECT count(*) FROM stock_movements) m, (SELECT count(*) FROM sales) s,"
                         " (SELECT count(*) FROM sale_lines) l, (SELECT count(*) FROM purchase_invoice_lines) p,"
@@ -298,18 +302,21 @@ class AutoBackup:
     def _run(self, reason: str, force: bool) -> tuple[dict, bool]:
         """(state, was a backup attempted). Called with the backup lock held."""
         st = self.state()
+        self._clean = self.db.change_marker()          # before reading anything: a later commit always shows
         fp = self._fingerprint()
         self._own = {"a": 0, "n": 0}
         # nothing changed since the last good backup, and that backup is still on the disk: only then is there
         # nothing to do. A newest file deleted by hand or lost with its disk is made again now (F114); before,
         # an unchanged database was never backed up again.
-        if not force and st.get("last_ok") and st.get("fingerprint") == fp and not self._newest_missing(st):
+        if (not force and st.get("last_ok") and st.get("fingerprint") == fp and st.get("db_changes") == self._clean
+                and not self._newest_missing(st)):
             st["last_check_at"] = datetime.now().isoformat(timespec="seconds")
             # the disk is measured here too: the warning must clear when space is freed, and appear when it
             # runs low, without waiting for the next change to the data (Codex P2 on #350)
             self._measure_disk(st)
             st["fingerprint"] = self._after_own_writes(fp)
             self._offsite_catch_up(self.settings(), st)
+            st["db_changes"] = self._clean
             self._write(self.state_path, st)
             # #202: a change made outside the program (a hand edit, a damaged file) does not change the
             # fingerprint, so the stock check runs on the "no changes" path too (Codex P2 on #213)
@@ -358,7 +365,7 @@ class AutoBackup:
             self._offsite(out, cfg, st)
             if failed_before:
                 self._record("backup.recovered", {"file": out.name, "reason": reason})
-            st["fingerprint"] = self._after_own_writes(fp)
+            st["fingerprint"], st["db_changes"] = self._after_own_writes(fp), self._clean
         except Exception as e:                   # never let a failed backup take the program down
             log.exception("automatic backup failed")
             st.update(last_ok=False, last_error=str(e)[:300], last_fail_at=datetime.now().isoformat(timespec="seconds"))
@@ -441,7 +448,7 @@ class AutoBackup:
         except (TypeError, ValueError):               # a state file edited by hand: tell again
             pass
         try:
-            with self.db.transaction():
+            with self._own_writes():
                 for o in self.db.all("SELECT id FROM organizations WHERE status='active'"):
                     text = body.get(o["id"]) if isinstance(body, dict) else body
                     if text:
@@ -457,10 +464,22 @@ class AutoBackup:
             log.exception("could not record backup notification")
             return False
 
+    @contextmanager
+    def _own_writes(self):
+        """A write transaction for the backup's own notifications and audit rows: not a change to back up. With
+        the process write lock held, nobody else here commits between the two readings, so when nothing else had
+        been written the marker the next run compares with moves past this commit only."""
+        with self.db.write_lock:
+            before = self.db.change_marker()
+            with self.db.transaction():
+                yield
+            if before == self._clean:
+                self._clean = self.db.change_marker()
+
     def _record(self, action: str, after: dict) -> None:
         """An audit row in every pharmacy for a backup event that needs no notification."""
         try:
-            with self.db.transaction():
+            with self._own_writes():
                 for o in self.db.all("SELECT id FROM organizations WHERE status='active'"):
                     audit.record(self.db, None, action, "system", None, after=after, org_id=o["id"])
                     self._own["a"] += 1
@@ -663,7 +682,7 @@ class AutoBackup:
         last = st.get("last_at")
         due = (datetime.fromisoformat(last) + timedelta(minutes=cfg["interval_min"])) if last else None
         off = st.get("offsite_at")
-        shown = {k: v for k, v in st.items() if k != "fingerprint"}
+        shown = {k: v for k, v in st.items() if k not in ("fingerprint", "db_changes")}
         by_org = shown.get("last_warning_files")
         shown["last_warning_files"] = (by_org or {}).get(ctx.org_id, []) if isinstance(by_org, dict) else []
         return {"settings": cfg, "state": shown, "health": self.health(detail=True),
