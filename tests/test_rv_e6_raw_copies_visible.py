@@ -1,8 +1,6 @@
 """Review e-backup 6: the raw safety copies (pre-migrate-UNVERIFIED-*.db, RAW-damaged-database-*) were never
-listed anywhere and never removed. Now they are listed on the program page; an unverified pre-update copy is
-removed only when it is old AND a newer backup passes its check; a RAW-damaged folder (maybe the only copy of
-sales a restore replaced) is never removed by the program."""
-import json
+listed anywhere. Now they are listed on the program page with what each one is. The program never deletes
+them (a final delete of data files needs the owner's word)."""
 import os
 import time
 from pathlib import Path
@@ -33,9 +31,6 @@ class TestRawCopies(DBTestCase):
         _age(self.raw / "pharmacy.db", 300)
         _age(self.raw, 300)
 
-    def audit_rows(self):
-        return self.db.all("SELECT * FROM audit_log WHERE action='backup.raw_cleaned'")
-
     def test_listed_with_kind_size_and_note(self):
         rows = raw_copies.listing(self.bdir)
         self.assertEqual({r["name"] for r in rows}, {self.old_db.name, self.new_db.name, self.raw.name})
@@ -46,37 +41,17 @@ class TestRawCopies(DBTestCase):
         sizes = retention.sizes(self.db, Path(self.db.path), self.tmp / "uploads", self.bdir)
         self.assertEqual(len(sizes["raw_copies"]), 3)
 
-    def test_old_unverified_copy_goes_only_after_a_newer_good_backup(self):
-        self.assertEqual(raw_copies.clean(self.db, self.bdir), [])        # no backup at all: nothing removed
-        self.assertTrue(self.old_db.exists())
-        good = backup.create(self.db, self.tmp / "uploads", self.bdir, tag="auto")
-        removed = raw_copies.clean(self.db, self.bdir)
-        self.assertEqual(removed, [self.old_db.name])
-        self.assertFalse(self.old_db.exists())
-        self.assertTrue(self.new_db.exists())                             # younger than 90 days
-        self.assertTrue((self.raw / "pharmacy.db").exists())              # never removed
-        rows = self.audit_rows()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(json.loads(rows[0]["after_json"])["removed"], [self.old_db.name])
-        self.assertTrue(good.exists())
+    def test_listing_and_program_start_delete_nothing(self):
+        backup.create(self.db, self.tmp / "uploads", self.bdir, tag="auto")
+        raw_copies.listing(self.bdir)
+        from app.api.app import create_app
+        from starlette.testclient import TestClient
+        with TestClient(create_app(self.db)):
+            pass
+        self.assertTrue(self.old_db.exists() and self.new_db.exists() and (self.raw / "pharmacy.db").exists())
+        self.assertFalse(hasattr(raw_copies, "clean"))
 
-    def test_a_bad_newest_backup_keeps_everything(self):
-        good = backup.create(self.db, self.tmp / "uploads", self.bdir, tag="auto")
-        bad = self.bdir / "pharmacy-backup-20991231-000000.zip"
-        bad.write_bytes(good.read_bytes()[:200])                          # cut off on copy
-        _age(bad, -1)                                                     # the newest one
-        self.assertEqual(raw_copies.clean(self.db, self.bdir), [])
-        self.assertTrue(self.old_db.exists())
-        self.assertEqual(self.audit_rows(), [])
-
-    def test_a_backup_older_than_the_copy_does_not_count(self):
-        good = backup.create(self.db, self.tmp / "uploads", self.bdir, tag="auto")
-        _age(good, 200)                                                   # written before the raw copy
-        self.assertEqual(raw_copies.clean(self.db, self.bdir), [])
-        self.assertTrue(self.old_db.exists())
-
-    def test_clean_at_start_never_raises(self):
-        raw_copies.clean_quietly(self.db, self.tmp / "missing-folder")
+    def test_missing_folder_lists_nothing(self):
         self.assertEqual(raw_copies.listing(self.tmp / "missing-folder"), [])
 
 
