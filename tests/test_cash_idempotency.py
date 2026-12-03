@@ -172,13 +172,11 @@ idempotency.run(db, ctx, key="cash-once", method="POST", path="/api/cash/movemen
         self.assertEqual(self.db.one("SELECT count(*) FROM cash_movements")[0], 0)
 
     def test_no_key_still_allows_two_distinct_manual_operations(self):
-        for _ in range(2):
-            response = self.c.post("/api/cash/movements", headers=H, json=self.payload)
+        # two different payouts back to back (another reason): both post. The SAME payout sent again within
+        # seconds is a double submit and replays (review a-money item 9, tests/test_rv_a9_double_post_no_key.py)
+        for note in ("Synthetic payout", "Second synthetic payout"):
+            response = self.c.post("/api/cash/movements", headers=H, json={**self.payload, "note": note})
             self.assertEqual(response.status_code, 200)
             self.assertNotIn("Idempotent-Replay", response.headers)
-            # the same content again within seconds is a double submit and replays (review a-money item 9):
-            # a second real payout comes after that window
-            with self.db.transaction():
-                self.db.execute("UPDATE idempotency_keys SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour')")
         self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 8000)
         self.assertEqual(self.db.one("SELECT count(*) FROM cash_movements")[0], 2)

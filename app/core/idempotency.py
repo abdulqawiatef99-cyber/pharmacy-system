@@ -20,20 +20,32 @@ TTL_DAYS = 7
 # replayed instead of posted twice (the screen does the same with its 4-second key, app.js ONCE_MS). After the
 # window an identical request is a new one (review a-money item 9).
 AUTO_KEY_SECONDS = 10
-AUTO_PREFIX = "auto:"
+# A key from a client is at most this long (longer ones are never stored). A server-made key is longer, so no
+# client key can ever be taken for one, whatever it starts with (Codex P1 on #558).
+MAX_CLIENT_KEY = 100
+AUTO_PREFIX = "server-auto-key:"
 
 
 def auto_key(request_hash: str) -> str:
-    return AUTO_PREFIX + request_hash[:64]
+    """Padded past the longest client key: never one a client could have sent."""
+    return f"{AUTO_PREFIX}{request_hash}".ljust(MAX_CLIENT_KEY + 1, "~")
+
+
+def is_auto(key: str) -> bool:
+    return key.startswith(AUTO_PREFIX) and len(key) > MAX_CLIENT_KEY
 
 
 def drop_stale_auto(db: Database, ctx: Context, key: str) -> None:
-    """Call inside the write transaction, before the lookup: an automatic key older than the window is forgotten,
-    so the same content sent again later posts again."""
-    if key.startswith(AUTO_PREFIX):
-        db.execute("DELETE FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?"
+    """Call inside the write transaction, before the lookup: a server-made key whose answer was stored more than
+    the window ago is forgotten, so the same content sent again later posts again. A reservation whose outcome
+    is unknown (status 0: saved, but its answer was not stored) is kept, so a retry is refused, never re-run
+    (Codex P1 on #558)."""
+    if is_auto(key):
+        db.execute("DELETE FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=? AND status<>0"
                    " AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?)",
                    (ctx.org_id, ctx.user_id, key, f"-{AUTO_KEY_SECONDS} seconds"))
+
+
 # Old replay records are removed at most this often per database (and once a day by retention.clean). The table
 # has no index on created_at, so the clean-up reads every stored answer: on every fresh keyed POST that was a
 # whole-table scan under the write lock to delete nothing (Codex audit M2-25, 19/11).
@@ -66,7 +78,7 @@ def run(db: Database, ctx: Context, *, key: str, method: str, path: str,
     behavior (an empty key never comes from the cash route: it sends an auto_key), but
     response-generation failure still rolls back the cash write.
     """
-    use_key = bool(key) and len(key) <= 100
+    use_key = bool(key) and (len(key) <= MAX_CLIENT_KEY or is_auto(key))
     with db.transaction():
         if use_key:
             drop_stale_auto(db, ctx, key)

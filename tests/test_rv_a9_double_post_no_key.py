@@ -2,11 +2,18 @@
 Idempotency-Key were posted twice. The same request within a few seconds now replays the first answer; after the
 window an identical request is a new one. Synthetic data only."""
 from decimal import Decimal
+from unittest.mock import patch
 
 from app.core import idempotency
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.test_api import APICase, H
+
+
+def age_keys(db, seconds=idempotency.AUTO_KEY_SECONDS + 1):
+    with db.transaction():
+        db.execute("UPDATE idempotency_keys SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now',?)",
+                   (f"-{seconds} seconds",))
 
 
 class TestSupplierReturnWithoutKey(APICase):
@@ -52,6 +59,31 @@ class TestSupplierReturnWithoutKey(APICase):
         self.assertEqual(self.post().status_code, 200)
         self.assertEqual(self.count(), 2)
 
+    def test_a_client_key_that_looks_automatic_keeps_its_full_life(self):
+        keyed = {**H, "Idempotency-Key": "auto:" + "0" * 64}
+        first = self.c.post("/api/supplier-returns", json=self.body, headers=keyed)
+        self.assertEqual(first.status_code, 200, first.text)
+        age_keys(self.db)
+        again = self.c.post("/api/supplier-returns", json=self.body, headers=keyed)
+        self.assertEqual(again.headers.get("Idempotent-Replay"), "true", again.text)
+        self.assertEqual(self.count(), 1)
+
+    def test_an_unconfirmed_return_is_never_forgotten(self):
+        original = self.db.execute
+
+        def fail(sql, params=()):
+            if sql.startswith("UPDATE idempotency_keys SET status"):
+                raise OSError("Synthetic persistence failure")
+            return original(sql, params)
+
+        with patch.object(self.db, "execute", side_effect=fail):
+            self.assertEqual(self.post().status_code, 500)      # saved, but its answer was not stored
+        self.assertEqual(self.count(), 1)
+        age_keys(self.db)
+        again = self.post()
+        self.assertEqual((again.status_code, again.json()["error"]["code"]), (409, "idempotency_unconfirmed"))
+        self.assertEqual(self.count(), 1)
+
     def test_a_refused_return_does_not_block_the_corrected_one(self):
         self.body["lines"][0]["qty_base"] = 99
         self.assertEqual(self.post().status_code, 409)
@@ -90,6 +122,14 @@ class TestPayoutWithoutKey(APICase):
         self.assertNotIn("Idempotent-Replay", again.headers)
         self.assertEqual(self.payouts(), 2)
         self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 8000)
+
+    def test_a_client_key_that_looks_automatic_keeps_its_full_life(self):
+        keyed = {**H, "Idempotency-Key": "auto:" + "0" * 64}
+        self.assertEqual(self.c.post("/api/cash/movements", json=self.payload, headers=keyed).status_code, 200)
+        age_keys(self.db)
+        again = self.c.post("/api/cash/movements", json=self.payload, headers=keyed)
+        self.assertEqual(again.headers.get("Idempotent-Replay"), "true", again.text)
+        self.assertEqual(self.payouts(), 1)
 
     def test_a_keyed_request_keeps_its_own_key(self):
         self.assertEqual(self.c.post("/api/cash/movements", json=self.payload,

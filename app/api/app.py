@@ -386,7 +386,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # no key from the client on a money form: one made from the request itself (review a-money item 9)
         auto = not key and req.method == "POST" and req.url.path in AUTO_ONCE_PATHS
         if ((req.method != "POST" and not getattr(req.state, "reserved_approval", False))
-                or (not key and not auto) or len(key) > 100 or req.url.path.startswith("/api/auth/")):
+                or (not key and not auto) or len(key) > idempotency.MAX_CLIENT_KEY
+                or req.url.path.startswith("/api/auth/")):
             return await fn(req)
         ctx = await run_in_threadpool(ctx_of, req)
         raw = await _read_body(req)
@@ -2927,8 +2928,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         raw = await req.body()
         rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw +
                                registers.replay_scope(ctx)).hexdigest()
-        # no key from the client: the payout's own content is its key for a few seconds (review a-money item 9)
-        key = req.headers.get("idempotency-key", "").strip() or idempotency.auto_key(rhash)
+        # no key from the client: the payout's own content is its key for a few seconds (review a-money item 9).
+        # A client key longer than allowed is never stored: such a request is guarded like one without a key, and
+        # can never pass for a server-made key (Codex P1 on #558).
+        key = req.headers.get("idempotency-key", "").strip()
+        if not key or len(key) > idempotency.MAX_CLIENT_KEY:
+            key = idempotency.auto_key(rhash)
 
         def perform():
             drawer = CashDrawer(db)
