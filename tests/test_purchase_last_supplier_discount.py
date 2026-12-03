@@ -112,7 +112,7 @@ class TestLastSupplierDiscount(APICase):
 BROWSER = r"""
 const { chromium } = require('playwright');
 (async () => {
-  const [base, user, pw, invoice] = process.argv.slice(1);
+  const [base, user, pw, invoice, otherSupplier] = process.argv.slice(1);
 """ + LOGIN + r"""
   p.on('dialog', d => d.dismiss());
   await p.evaluate(async () => {
@@ -127,14 +127,20 @@ const { chromium } = require('playwright');
   await p.locator('#qaLastDisc').waitFor({ state: 'visible' });
   const text = await p.locator('#qaLastDisc').innerText();
   const before = await p.inputValue('#qaDisc');
+  await p.fill('#qaNet', '39');
   await p.locator('#qaLastDisc').click();
   const taken = await p.inputValue('#qaDisc');
+  const net = await p.inputValue('#qaNet');
   await p.fill('#qaDisc', '20');
   const edited = await p.inputValue('#qaDisc');
+  await p.selectOption('[data-h="supplier_id"]', otherSupplier);
+  await p.locator('#qaLastDisc').waitFor({ state: 'hidden' });
+  const picked = await p.inputValue('#qaQ');
+  const otherText = await p.locator('#qaLastDisc').textContent();
   await p.fill('#qaQ', 'Unrelated');
   await p.waitForTimeout(600);
   const hiddenAfter = await p.locator('#qaLastDisc').isHidden();
-  console.log(JSON.stringify({ hiddenFirst, text, before, taken, edited, hiddenAfter }));
+  console.log(JSON.stringify({ hiddenFirst, text, before, taken, net, edited, picked, otherText, hiddenAfter }));
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -153,10 +159,14 @@ class TestSuggestionOnScreen(APICase):
                                    "batch_no": "B1", "expiry_date": FUT}, None)
         p.approve(self.ctx, old, None)
         draft = p.create_manual(self.ctx, supplier_id=sup)
-        out = run_node(self, BROWSER, "owner", OWNER_PW, draft)
+        other = catalog.create_supplier(self.db, self.ctx, name="Synthetic Other", supplier_type="company")
+        out = run_node(self, BROWSER, "owner", OWNER_PW, draft, other)
         self.assertTrue(out["hiddenFirst"])
         self.assertIn("آخر خصم من نفس المورد: 22.5%", out["text"])
         self.assertEqual(out["before"], "")                 # shown, not typed
         self.assertEqual(out["taken"], "22.5")              # typed only when pressed
+        self.assertEqual(out["net"], "")                    # a typed pharmacist price no longer overrides it at save
         self.assertEqual(out["edited"], "20")               # and still editable
+        # the supplier changed with the item still picked: the first supplier's discount is no longer offered
+        self.assertIn("remember tab", out["picked"].lower())
         self.assertTrue(out["hiddenAfter"])                 # gone when the item is no longer picked

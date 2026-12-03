@@ -1878,13 +1878,16 @@ function bindQuickAdd() {
     warnPrice();
   };
   // owner request 23: the last discount of this item from the same supplier, offered and never typed for the user
-  let lastDiscSeq = 0;
+  let lastDiscSeq = 0, lastDiscSupplier = null;
   const suggestDiscount = async (it) => {
-    const button = $("#qaLastDisc", picker), request = ++lastDiscSeq;
+    const button = $("#qaLastDisc", picker), request = ++lastDiscSeq, supplier = CUR?.invoice.supplier_id || null;
+    lastDiscSupplier = supplier;
     button.hidden = true; delete button.dataset.bp;
-    if (!it || !CUR?.invoice.supplier_id) return;
+    if (!it || !supplier) return;
     const last = (await api(`/api/purchases/${picker.dataset.invoice}/last-discount?item=${encodeURIComponent(it.id)}`).catch(() => null))?.last;
-    if (request !== lastDiscSeq || !button.isConnected || item?.id !== it.id || !last) return;
+    // an answer for another item or for the supplier the invoice had before is dropped (Codex P2 on #585)
+    if (request !== lastDiscSeq || !button.isConnected || item?.id !== it.id || !last
+      || (CUR?.invoice.supplier_id || null) !== supplier) return;
     button.dataset.bp = last.discount_bp;
     button.textContent = `آخر خصم من نفس المورد: ${pct(last.discount_bp)}%${last.date ? ` (${last.date})` : ""}`;
     button.hidden = false;
@@ -1892,6 +1895,7 @@ function bindQuickAdd() {
   $("#qaLastDisc", picker).addEventListener("click", (e) => {
     const field = $("#qaDisc", picker);
     field.value = pct(+e.currentTarget.dataset.bp);
+    $("#qaNet", picker).value = "";       // a typed pharmacist price would win over the discount at save (Codex P2 on #585)
     field.dispatchEvent(new Event("input", { bubbles: true }));
     field.focus(); field.select();
   });
@@ -1912,7 +1916,10 @@ function bindQuickAdd() {
     entryFields()[0]?.focus();
   };
   const entryFields = () => [...picker.querySelectorAll("[data-entry-field] :is(input, select):enabled")];
-  picker.addEventListener("invoice-lines-changed", () => { if (item) showPicked(item); });
+  picker.addEventListener("invoice-lines-changed", () => {
+    if (item) showPicked(item);
+    if ((CUR?.invoice.supplier_id || null) !== lastDiscSupplier) suggestDiscount(item);    // the supplier changed
+  });
   picker.addEventListener("invoice-item-saved", ({ detail }) => {
     res = res.map((r) => r.id === detail.id ? { ...r, ...detail } : r);
     res.forEach((r, i) => {
