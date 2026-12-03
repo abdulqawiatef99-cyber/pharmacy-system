@@ -2103,6 +2103,8 @@ window.I18N_EN = {
 "⚠ هذا الكود المربع غير مسجل على أي صنف. سجّله من بطاقة الصنف.": "⚠ This 2D code is not registered on an item. Register it from the item card.",
 "⚠ الكود المربع ده مش متسجل على صنف. سجّله من كارت الصنف.": "⚠ This 2D code is not registered on an item. Register it from the item card.",
 "⚠ لوحة المفاتيح كانت على اللغة الأخرى — جارٍ البحث عن:": "⚠ The keyboard was on the other language — searching for:",
+"⚠ مفيش قسم بالاسم ده. اكتب # وبعدها اسم القسم.": "⚠ No section with this name. Type # then the section name.",
+"للبحث بالقسم اكتب # وبعدها اسم القسم، مثال:": "To search by section type # then the section name, for example:",
 "⚠ الكيبورد كان على اللغة التانية — بدوّر على:": "⚠ The keyboard was on the other language — searching for:",
 "⚠ النسخة خارج الجهاز بها مشكلة": "⚠ The off-computer copy has a problem",
 "⚠ النسخة برّه الجهاز فيها مشكلة": "⚠ The off-computer copy has a problem",

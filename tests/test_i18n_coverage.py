@@ -14,6 +14,7 @@ KNOWN = {
     "يوجد صنف مشابه: 0nهل أنت متأكد أنه صنف مختلف؟",            # confirm()
     "⛔ هذا البيع أقل من التكلفة (بخسارة):n0nnهل أنت متأكد أنك تريد المتابعة؟",   # confirm()
     "مثال: panadol أو بنادول أو asp%cid أو 622...",              # the example is an Arabic item name
+    "#تلاجة", "#برطمان",                                       # examples of the pharmacy's own section names
     "ملاحظات-البرنامج-0.json",                                  # a download file name
     "و", "علبة0", "0 · 0 0 في العلبة · 0رصيد:",                # extractor joins: translated at run time
 }
