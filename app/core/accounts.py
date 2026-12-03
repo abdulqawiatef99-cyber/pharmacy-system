@@ -149,9 +149,11 @@ def _failed_password(db: Database, user, orgs: list[str], ip: str | None) -> Non
         for org_id in orgs:
             ctx = Context(user_id=None, org_id=org_id, branch_id=None, ip=ip)
             audit.record(db, ctx, "auth.login_failed", "user", user["id"])
+            # counted per account from every source: 4 tries from each of several addresses never reached the
+            # warning (review d-security 5). The account itself is never locked (owner 02/12)
             recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
-                            " AND action='auth.login_failed' AND at>=? AND ip IS ? LIMIT ?",
-                            (org_id, user["id"], cutoff, ip, MAX_FAILED_LOGINS))
+                            " AND action='auth.login_failed' AND at>=? LIMIT ?",
+                            (org_id, user["id"], cutoff, MAX_FAILED_LOGINS))
             if len(recent) == MAX_FAILED_LOGINS and not db.one(
                     "SELECT 1 FROM notifications WHERE org_id=? AND created_at>=?"
                     " AND kind='failed_sign_in' AND entity_id=?", (org_id, cutoff, user["id"])):
@@ -210,8 +212,13 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
 
 def logout(db: Database, token: str) -> None:
     with db.transaction():
+        row = db.one("SELECT user_id, org_id, ip FROM sessions WHERE token_hash=? AND revoked_at IS NULL",
+                     (security.token_hash(token),))
         db.execute("UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
                    (iso(utcnow()), security.token_hash(token)))
+        if row:   # when someone left the program, next to auth.login (review d-security 6: shift disputes)
+            audit.record(db, None, "auth.logout", "user", row["user_id"], after={"ip": row["ip"]},
+                         org_id=row["org_id"], user_id=row["user_id"])
 
 
 def change_password(db: Database, ctx: Context, old: str, new: str) -> None:
@@ -346,11 +353,11 @@ def sync_system_roles(db: Database) -> int:
     return changed
 
 
-def with_approval(db: Database, ctx: Context, approver_id: str, pin: str) -> Context:
+def with_approval(db: Database, ctx: Context, approver_id: str, pin: str, *, allow_self: bool = False) -> Context:
     """The owner or a manager typed his PIN on this screen: the request may use his
     permissions. Visibility (ctx.can) stays the actor's own."""
     from . import people
-    if approver_id == ctx.user_id:
+    if approver_id == ctx.user_id and not allow_self:
         raise ValidationFailed("يجب أن تكون الموافقة من شخص آخر")
     access = effective_access(db, ctx.org_id, approver_id)
     if access["role_code"] not in APPROVER_ROLES:

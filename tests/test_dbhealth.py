@@ -188,7 +188,7 @@ class TestDailyMaintenance(_Case):
 class TestIntegrityOnEveryBackup(_Case):
     def test_a_damaged_database_stops_the_backup_and_tells_the_owner(self):
         ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
-        with mock.patch("app.core.backup.integrity_problems", return_value=["sqlite integrity_check: row 5 missing from index"]), \
+        with mock.patch("app.core.backup.file_problems", return_value=["sqlite integrity_check: row 5 missing from index"]), \
                 self.assertLogs("pharm.backup", level="ERROR"):
             st = ab.run()
         self.assertFalse(st["last_ok"])
@@ -198,7 +198,7 @@ class TestIntegrityOnEveryBackup(_Case):
 
     def test_a_good_backup_records_that_the_database_was_checked(self):
         ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
-        with mock.patch("app.core.backup.integrity_problems", wraps=backup.integrity_problems) as chk:
+        with mock.patch("app.core.backup.file_problems", wraps=backup.file_problems) as chk:
             st = ab.run()
         self.assertTrue(st["last_ok"])
         self.assertTrue(chk.called)

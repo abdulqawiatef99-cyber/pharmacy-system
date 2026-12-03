@@ -36,6 +36,7 @@ PERMISSIONS: dict[str, str] = {
     "purchases.approve": "اعتماد فواتير الشراء وإضافتها للمخزون",
     "purchases.cancel": "إلغاء فاتورة شراء معتمدة",
     "purchases.return_bonus_part": "مرتجع جزئي لسطر شراء عليه بونص (بسبب مكتوب)",
+    "purchases.short_expiry": "استلام صنف صلاحيته أقل من 3 شهور (بسبب مكتوب)",
     "inventory.read": "عرض المخزون",
     "inventory.adjust": "تسويات المخزون",
     "inventory.count": "تسجيل الجرد",
@@ -77,7 +78,7 @@ GROUPS: list[tuple[str, list[str]]] = [
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
-                         "purchases.cancel", "purchases.return_bonus_part", "items.read", "items.write", "items.price", "items.import", "items.no_return", "items.hidden",
+                         "purchases.cancel", "purchases.return_bonus_part", "purchases.short_expiry", "items.read", "items.write", "items.price", "items.import", "items.no_return", "items.hidden",
                          "items.groups", "suppliers.read", "suppliers.write", "suppliers.pay", "suppliers.pay_advance"]),
     ("المخزون", ["inventory.read", "inventory.count", "inventory.adjust"]),
     ("النقدية", ["cash.close", "cash.manage", "expenses.record", "expenses.approve", "balances.correct"]),
@@ -95,7 +96,7 @@ _EMPLOYEE = ["items.read", "suppliers.read", "purchases.read", "purchases.create
 DEFAULT_ROLES: dict[str, tuple[str, list[str], int]] = {
     "owner": ("المالك", list(PERMISSIONS), 10000),
     "manager": ("مدير", _EMPLOYEE + [
-        "items.write", "items.price", "items.hidden", "suppliers.write", "suppliers.pay", "suppliers.pay_advance", "purchases.approve", "inventory.adjust",
+        "items.write", "items.price", "items.hidden", "suppliers.write", "suppliers.pay", "suppliers.pay_advance", "purchases.approve", "purchases.short_expiry", "inventory.adjust",
         "sales.totals", "customers.manage", "cash.see_expected", "cash.manage", "notifications.read",
         "audit.read", "safety.override", "expenses.approve", "balances.correct", "users.permissions",
         "sales.refund_other_method", "sales.below_cost"], 0),
@@ -111,7 +112,7 @@ PIN_SESSION_PERMISSIONS = frozenset({
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-11-22b"
+ROLES_VERSION = "2026-12-03"
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,9 @@ class Context:
     approver_permissions: frozenset[str] = field(default_factory=frozenset)
     approver_discount_bp: int = 0
     auth_method: str = "password"
+    register_id: int | None = 1                 # internal calls use the main register unless scoped explicitly
+    register_device_hash: str | None = field(default=None, repr=False)
+    register_legacy_local: bool = False
 
     @property
     def is_owner(self) -> bool:

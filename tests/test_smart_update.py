@@ -430,7 +430,7 @@ class TestNeverDuringASale(SmartUpdateBase):
             db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, status, opening_cash, opened_by, opened_at)"
                        " VALUES ('s1', ?, ?, 'open', 0, 'u', '2026-11-20T10:00:00Z')", (org, branch))
         later = datetime.now(timezone.utc) + timedelta(minutes=5)
-        self.assertEqual(su.busy_reason(db, "after_close", later), "مستني قفل الوردية")
+        self.assertEqual(su.busy_reason(db, "after_close", later), "مستني قفل الشيفت")
         self.assertIsNone(su.busy_reason(db, "now", later))
 
 

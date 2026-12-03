@@ -41,13 +41,13 @@ class TestAdjustedSinceCount(DBTestCase):
         self.assertEqual(l["problem"], "adjusted_since_count")
         self.assertIn("أعد", l["problem_message"])
         with self.assertRaises(Conflict) as e:
-            self.cnt.approve(self.ctx, sid)
+            self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(e.exception.code, "count_problems")
         self.assertIn("Panadol", str(e.exception))
         self.assertEqual(self.qty(), 5)                                # nothing subtracted twice
         self.cnt.record(self.ctx, sid, item_id=self.item, qty=5, recount=True)
         self.assertIsNone(self.line(sid).get("problem"))
-        rep = self.cnt.approve(self.ctx, sid)
+        rep = self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(rep["adjustment_lines"], 0)
         self.assertEqual(self.qty(), 5)
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
@@ -58,7 +58,7 @@ class TestAdjustedSinceCount(DBTestCase):
         adjust.adjust(self.db, self.ctx, self.item, set_to=5, reason="lost")
         self.assertEqual(self.line(sid)["problem"], "adjusted_since_count")
         with self.assertRaises(Conflict):
-            self.cnt.approve(self.ctx, sid)
+            self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(self.qty(), 5)
 
     def test_two_overlapping_counts_do_not_both_post_the_shortage(self):
@@ -67,15 +67,15 @@ class TestAdjustedSinceCount(DBTestCase):
         self.cnt.record(self.ctx, s1, item_id=self.item, qty=5)
         self.cnt.record(self.ctx, s1, item_id=self.other, qty=4)
         self.cnt.record(self.ctx, s2, item_id=self.item, qty=5)
-        self.cnt.approve(self.ctx, s2)
+        self.cnt.approve(self.ctx, s2, shortage_reason="lost")
         self.assertEqual(self.qty(), 5)
         self.assertEqual(self.line(s1)["problem"], "adjusted_since_count")
         self.assertIsNone(self.line(s1, self.other).get("problem"))    # only the touched item
         with self.assertRaises(Conflict):
-            self.cnt.approve(self.ctx, s1)
+            self.cnt.approve(self.ctx, s1, shortage_reason="lost")
         self.assertEqual(self.qty(), 5)
         self.cnt.record(self.ctx, s1, item_id=self.item, qty=5, recount=True)
-        self.cnt.approve(self.ctx, s1)
+        self.cnt.approve(self.ctx, s1, shortage_reason="lost")
         self.assertEqual(self.qty(), 5)
 
     def test_adjustment_before_the_count_and_sales_after_it_are_not_problems(self):
@@ -91,5 +91,5 @@ class TestAdjustedSinceCount(DBTestCase):
         l = self.line(sid)
         self.assertIsNone(l.get("problem"))
         self.assertEqual(l["moves_after_count"], -2)
-        self.cnt.approve(self.ctx, sid)
+        self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(self.qty(), 4)                                # 6 counted - 2 sold

@@ -8,14 +8,31 @@ let ME = null;
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (p) => (p == null ? "" : (p / 100).toFixed(2));
-const unitName = (it) => (!it.base_unit_name || it.base_unit_name === "unit" ? "وحدة" : it.base_unit_name);
-// stock in base units -> "15 علبة + 2 وحدة"
+// the item lists send base_unit_name / pack_unit_name, a sale line's item base_unit / pack_unit (UX-27: both read)
+const unitName = (it) => { const u = it.base_unit_name ?? it.base_unit; return !u || u === "unit" ? "وحدة" : u; };
+const packName = (it) => { const u = it.pack_unit_name ?? it.pack_unit; return !u || u === "pack" ? "علبة" : u; };
+// stock in base units -> "15 علبة + 2 شريط" (the item's own pack and unit names)
 const fmtStock = (q, it) => {
   if (q == null) return "";
   if (q === 0) return "0";
   const p = it.pack_size || 1, packs = Math.trunc(q / p), rest = q % p;
-  return [packs ? `${packs} علبة` : "", rest ? `${rest} ${unitName(it)}` : ""].filter(Boolean).join(" + ");
+  if (p <= 1) return `${q} ${unitName(it)}`;
+  return [packs ? `${packs} ${packName(it)}` : "", rest ? `${rest} ${unitName(it)}` : ""].filter(Boolean).join(" + ");
 };
+// UX-27 (owner 26/11): one line carries boxes and strips, "1 علبة + 1 شريط" typed in one go -> base units.
+// Each part is a whole number (Arabic digits too, empty = 0); null when a part is not, or nothing is asked.
+// + / − on a line: a box when the line is whole boxes, else one strip
+const qtyStep = (q, ps) => (ps > 1 && q % ps === 0 ? ps : 1);
+function mixedQty(packs, units, ps) {
+  const whole = (v) => {
+    const t = String(v ?? "").trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+    return t === "" ? 0 : /^\d{1,6}$/.test(t) ? Number(t) : null;
+  };
+  const p = whole(packs), u = whole(units);
+  if (p == null || u == null) return null;
+  const q = p * Math.max(1, ps || 1) + u;
+  return q > 0 && Number.isSafeInteger(q) ? q : null;
+}
 const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(v) * 100));
 // exact piasters from the typed text, never rounded: "475.5" -> 47550, "-20" -> -2000; "475.005" or "1e3" -> null
 // (Codex P1 on #394: a fraction of a piaster is refused, not rounded)
@@ -35,14 +52,14 @@ const normExpiry = (v) => {
   return m && t.length >= 3 ? `${m[1]}-${m[2]}` : t;
 };
 // ------------------------------------------------------------------ person's screen preferences
-const PREFS_DEFAULT = { theme: "light", accent: null, font: "m", lang: "ar", names: "both", help: "on", logout_confirm: "on" };
+const PREFS_DEFAULT = { theme: "light", accent: null, font: "m", lang: "ar", names: "both", help: "on", logout_confirm: "on", density: "compact" };
 const FONT_STEPS = ["s", "m", "l", "xl"];
 let PREFS = { ...PREFS_DEFAULT };
 try { PREFS = { ...PREFS_DEFAULT, ...JSON.parse(localStorage.getItem("prefs") || "{}") }; } catch { /* storage blocked */ }
 function applyPrefs(p) {
   PREFS = { ...PREFS_DEFAULT, ...(p || {}) };
   const h = document.documentElement;
-  h.dataset.theme = PREFS.theme; h.dataset.font = PREFS.font;
+  h.dataset.theme = PREFS.theme; h.dataset.font = PREFS.font; h.dataset.density = PREFS.density;
   if (PREFS.accent && PREFS.theme !== "dark") h.style.setProperty("--brand", PREFS.accent);
   else h.style.removeProperty("--brand");
   try { localStorage.setItem("prefs", JSON.stringify(PREFS)); } catch { /* storage blocked */ }
@@ -86,12 +103,15 @@ const I18N_FULL_TEXT = [
     "The price changed from $1 to $2. Reprice the current stock ($3)?"],
   [/سعر الجمهور اتغير من ([\d.,]+) لـ ([\d.,]+)/g, "The public price changed from $1 to $2"],
   [/مبيعات ([\d.,]+) · مرتجع ([\d.,]+)/g, "Sales $1 · Refunds $2"],
+  [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
+  [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
 ];
 const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*فواتير|${NUM}\\s*فاتورة`, "g"), (m, a, b) => `${a || b} invoices`],
   [new RegExp(`${NUM}\\s*(?:يوم|أيام)(?![\\u0600-\\u06FF])`, "g"), "$1 days"],
   [new RegExp(`${NUM}\\s*(?:وحدة|وحدات)(?![\\u0600-\\u06FF])`, "g"), "$1 units"],
   [new RegExp(`${NUM}\\s*(?:علبة|علب)(?![\\u0600-\\u06FF])`, "g"), "$1 packs"],
+  [new RegExp(`\\(أقصى خصم لك ${NUM}%\\)`, "g"), "(your maximum discount $1%)"],
   [new RegExp(`${NUM}\\s*(?:صنف|أصناف)(?![\\u0600-\\u06FF])`, "g"), "$1 items"],
   [new RegExp(`${NUM}\\s*(?:شهر|شهور)(?![\\u0600-\\u06FF])`, "g"), "$1 months"],
   [new RegExp(`${NUM}\\s*(?:ساعة|ساعات)(?![\\u0600-\\u06FF])`, "g"), "$1 hours"],
@@ -199,9 +219,15 @@ document.addEventListener("mouseup", (e) => {   // the click that focused it wou
   zeroPick = null;
 });
 // item names as the person chose: both (English + Arabic under it), English only, Arabic only
-const itemText = (it) => (PREFS.names === "ar" ? it.name_ar || it.name_en : it.name_en || it.name_ar) || "";
+// UX-26 (owner 26/11): English letters in capitals on screen; what is stored is not rewritten
+function upperEn(t) {
+  return String(t ?? "").replace(/[a-z]+/g, (w) => w.toUpperCase());
+}
+const itemText = (it) => upperEn((PREFS.names === "ar" ? it.name_ar || it.name_en : it.name_en || it.name_ar) || "");
+// UX-26 (owner 26/11): each name in its own direction, so an English name reads left to right in Arabic screens
+const bidi = (t) => `<bdi>${esc(t)}</bdi>`;
 const itemHtml = (it) => (PREFS.names === "both" && it.name_en && it.name_ar
-  ? `${esc(it.name_en)}<span class="iname-ar">${esc(it.name_ar)}</span>` : esc(itemText(it)));
+  ? `${bidi(upperEn(it.name_en))}<span class="iname-ar">${bidi(it.name_ar)}</span>` : bidi(itemText(it)));
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
 async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false) {
   const sale = stock && location.hash === "#/pos" ? SALE?.id : null;
@@ -216,10 +242,49 @@ const toBp = (v) => (v === "" || v == null ? null : Math.round(parseFloat(v) * 1
 // the server's discount_of: integer basis points, half up, never through a float percentage (#348)
 const discountOf = (gross, bp) => (bp ? Math.floor((gross * bp + 5000) / 10000) : 0);
 
-function toast(msg, isError = false, ms = 0) {
+// QA-29: the browser's own field messages are English («Please fill out this field») on Arabic screens. Every
+// form check says it in Arabic instead: the field turns red, the first one gets the focus and the message shows.
+function fieldMessage(el) {
+  const v = el.validity, n = (x) => String(x).replace(/\.0+$/, "");
+  if (v.valueMissing) return el.tagName === "SELECT" || el.type === "radio" ? "اختار من القايمة، الخانة دي مطلوبة" : "الخانة دي مطلوبة";
+  if (v.badInput) return "اكتب رقم صحيح";
+  if (v.rangeUnderflow) return `أقل قيمة مسموحة ${n(el.min)}`;
+  if (v.rangeOverflow) return `أكبر قيمة مسموحة ${n(el.max)}`;
+  if (v.stepMismatch) return el.step === "1" || !el.step ? "اكتب رقم صحيح من غير كسور" : "الرقم فيه كسور أكتر من المسموح";
+  if (v.tooShort) return `أقل عدد حروف ${el.minLength}`;
+  if (v.tooLong) return `أقصى عدد حروف ${el.maxLength}`;
+  if (v.typeMismatch) return el.type === "email" ? "اكتب بريد إلكتروني صحيح" : "القيمة مش في الشكل الصحيح";
+  if (v.patternMismatch) return el.title || "القيمة مش في الشكل الصحيح";
+  return el.validationMessage;
+}
+let FIELD_MSG_AT = 0;
+document.addEventListener("invalid", (e) => {
+  const el = e.target;
+  if (I18N.on || !el.matches?.("input, select, textarea")) return;            // English screens keep the browser's text
+  e.preventDefault();                                                            // no English bubble
+  const msg = fieldMessage(el);
+  el.setAttribute("aria-invalid", "true");
+  const had = el.getAttribute("title");
+  el.title = msg;
+  const clear = () => {
+    el.removeAttribute("aria-invalid");
+    if (el.title === msg) { if (had == null) el.removeAttribute("title"); else el.title = had; }
+  };
+  el.addEventListener("input", clear, { once: true });
+  el.addEventListener("change", clear, { once: true });
+  if (Date.now() - FIELD_MSG_AT < 300) return;                                   // one message per submit: the first field
+  FIELD_MSG_AT = Date.now();
+  const label = el.closest("label")?.firstChild?.textContent?.trim();
+  toast(label ? `${label}: ${msg}` : msg, true);
+  // a hidden select behind a search box (supplier picker): the box the person sees gets the focus
+  const shown = el.classList.contains("spHide") ? el.parentElement?.querySelector(".spIn") || el : el;
+  shown.focus?.();
+}, true);
+
+function toast(msg, isError = false, ms = 0) {   // isError: true = red failure, "warn" = yellow note (QA-29)
   const t = $("#toast");
   t.textContent = msg;
-  t.className = isError ? "error" : "";
+  t.className = isError === "warn" ? "warn" : isError ? "error" : "";
   t.hidden = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (t.hidden = true), ms || (isError ? 7000 : 3000));
@@ -522,6 +587,7 @@ const routes = [
   [/^#\/deadstock$/, viewDeadstock],
   [/^#\/sales$/, async () => { await viewSales(); estockPanel("list", "sale"); }],
   [/^#\/system$/, viewSystem],
+  [/^#\/registers$/, viewRegisters],
   [/^#\/sales\/([\w-]+)$/, viewSale],
   [/^#\/pos$/, viewPos],
   [/^#\/counts\/([\w-]+)$/, viewCountSession],
@@ -641,7 +707,7 @@ const HELP = {
   "customer-name-review": ["راجع أسماء نفس الحساب في إي ستوك وتاريخ البيع.", ["اختار الاسم اللي هيظهر في البرنامج واضغط اعتمد الاسم."]],
   home: ["الصفحة الرئيسية: ملخص اليوم وما يحتاج إلى انتباهك.", ["اضغط على أي تنبيه لفتح الشاشة الخاصة به.", "يسجّل الموظف حضوره وانصرافه من هنا."]],
   pos: ["امسح الباركود أو اكتب أول حروف الصنف، ثم اختر طريقة الدفع وأتمم البيع.", ["Enter يضيف علبة، وShift+Enter يضيف وحدة. F1 البحث، و↑ ↓ تختار صنف من الفاتورة: F2 رصيده في الفروع، F3 كارته، F6 كميته، Delete يشيله. F10 يروح للدفع والمرة التانية يحفظ (وF9 يحفظ على طول)، F4 الإيصال، F11 (أو F8) يفتح الدرج بسبب لمن له صلاحية الخزينة، F7 مرتجع واستبدال، Insert فاتورة جديدة، Ctrl+Tab الفاتورة اللي بعدها، Ctrl+Delete إلغاء الفاتورة.", "الدرج يُفتح تلقائيًا مع أي مبلغ نقدي حتى بدون إيصال (مع الطابعة المباشرة فقط). \"اطبع إيصال آخر فاتورة\" يعيد الطباعة بدون فتح الدرج.", "أسرع بيع: امسح الأصناف، ثم Enter على البحث الفاضي يوديك لخانة «العميل دفع»، وEnter تاني يتمم البيع بالمبلغ بالظبط (أو اكتب المبلغ اللي دفعه الأول). المسح من أي خانة في الشاشة بيضيف الصنف ومبيكتبش في الخانة.", "البيع السريع صف واحد تحت الفاتورة: بيصغر بعد أول صنف، وزرار «افتح ▾» يفتحه.", "إذا كان الصنف ناقصًا اضغط \"↔ مثيل / بديل\".", "مسح الصنف نفسه مرة أخرى يزيد كميته في السطر نفسه.", "تحذيرات الأصناف يجب تأكيدها قبل البيع، ويُسجَّل التأكيد باسمك."]],
-  sales: ["فواتير البيع: ابحث وصفِّ واطبع، واضغط على أي فاتورة لعرض أصنافها.", ["يمكن اختيار أكثر من نوع فاتورة معًا.", "الرقم القصير يُبحث به كرقم فاتورة، والأطول كرقم هاتف أيضًا.", "اختر فواتير بعلامة ✓ ثم \"🖨 المحدد\" لطباعتها وحدها."]],
+  sales: ["فواتير البيع: ابحث وصفِّ واطبع، واضغط على أي فاتورة لعرض أصنافها.", ["يمكن اختيار أكثر من نوع فاتورة معًا.", "الرقم القصير يُبحث به كرقم فاتورة، والأطول كرقم هاتف أيضًا.", "اختر فواتير بعلامة ✓ ثم \"🖨 المحدد\" لطباعتها وحدها.", "«إلغاء الفاتورة» يلغي البيعة كأنها ماحصلتش: الأصناف ترجع والنقدي يطلع من الدرج. في نفس اليوم بس ولو مفيش مرتجع؛ بعد كده استخدم المرتجع."]],
   purchases: ["فواتير الشراء: ارفع ملف الفاتورة أو أدخلها يدويًا، وراجعها ثم اعتمدها.", ["لا يتغير المخزون إلا بعد الاعتماد.", "الخانات المنقطة تحتاج إلى مراجعة قبل الاعتماد."]],
   items: ["الأصناف: ابحث بالاسم العربي أو الإنجليزي أو الكود أو الباركود.", ["حدد أصنافًا بعلامة ✓ لنقلها إلى قسم أو وضع علامة عليها أو تثبيتها في البيع السريع.", "اضغط على الصنف لفتح بطاقته."]],
   "items/1": ["بطاقة الصنف: الرصيد والتشغيلات والأسعار والحركة والمثيل والبديل.", ["التسوية تحتاج إلى سبب، وتظهر في تقرير خسائر المخزون.", "المثيل يظهر عند كتابة المادة الفعالة والتركيز والشكل في تعديل الصنف."]],
@@ -672,6 +738,7 @@ const HELP = {
   procurement: ["الطلبية: الأصناف المنتظمة اللي هتخلص، والكشكول وطلبات العملاء، مقسمة على الموردين بأعلى خصم حقيقي.", ["اختار المدة: أسبوع (الافتراضي) أو أسبوعين أو شهر؛ الأعمدة التلاتة ظاهرة جنب بعض.", "التنبيهات (غالي، ثلاجة، خصم أقل، مطابقة مش مؤكدة) محتاجة موافقتك قبل الطلب.", "بعد ما تبعت الطلبية بنفسك اضغط «اتبعتت: تابعها»، وبعدين علّم كل صنف: وصل، وصل جزء، أو مش موجود عنده.", "لا يطلب البرنامج ولا يبعت شيئًا من تلقاء نفسه."]],
   deadstock: ["الرواكد: من تقارير البرنامج القديم.", []],
   system: ["البرنامج: التحديث، والنسخ الاحتياطي، وشكل الإيصال، وأجهزة البطاقات.", []],
+  registers: ["هذا الجهاز: اعرف الدرج اللي المتصفح مربوط بيه.", ["المالك أو المدير يقدر يربط درج ويضبط طابعاته من هنا."]],
   users: ["المستخدمون: الأدوار والصلاحيات وحدود الخصم.", []],
   notifications: ["الإشعارات: كل ما حدث ويحتاج إلى علمك.", []],
   me: ["المظهر واللغة ورقمي السري: إعدادات خاصة بك وحدك.", []],
@@ -765,7 +832,7 @@ const TOUR = {
     ["#puRep", "الفواتير", "كل فواتير الشراء. المسودة لسه ماغيّرتش المخزون؛ المعتمدة بس هي اللي زوّدته."],
   ],
   purchase: [
-    ["[data-h=supplier_id]", "المورد", "اختار المورد اللي جت منه الفاتورة."],
+    [".spIn[data-for=supplier_id]", "المورد", "اختار المورد اللي جت منه الفاتورة."],
     ["[data-h=invoice_no]", "رقم فاتورة المورد", "الرقم المطبوع على فاتورة المورد. المسلسل اللي جنب العنوان رقم الفاتورة في البرنامج."],
     ["#addLine", "الأصناف", "ضيف كل صنف بكميته وسعره وتاريخ الصلاحية، والبونص لو فيه."],
     ["#approve", "الاعتماد", "بعد المراجعة اعتمد الفاتورة: ساعتها بس المخزون يزيد وحساب المورد يتسجل."],
@@ -856,12 +923,12 @@ function tourDraw() {
     ring = document.createElement("div"); ring.id = "tourRing"; ring.className = "tour-ring noprint";
     bub = document.createElement("div"); bub.id = "tourBub"; bub.className = "tour-bub noprint";
     bub.setAttribute("role", "dialog"); bub.setAttribute("aria-modal", "false"); bub.setAttribute("aria-labelledby", "tourT");
-    // sale screen: pressing a tour button never takes the focus from the search box (the next scan lands there)
-    bub.addEventListener("mousedown", (e) => { if (location.hash.startsWith("#/pos")) e.preventDefault(); });
+    // QA-29: pressing a tour button never takes the focus from the box being typed in, on any screen
+    bub.addEventListener("mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });
     bub.addEventListener("click", (e) => {
       const b = e.target.closest("[data-tour-go]");
       if (!b) return;
-      if (b.dataset.tourGo === "skip") tourSkip(); else tourGo(+b.dataset.tourGo);
+      if (b.dataset.tourGo === "skip") tourSkip(); else if (b.dataset.tourGo === "close") tourClose(true); else tourGo(+b.dataset.tourGo);
     });
     document.body.append(ring, bub);
   }
@@ -869,28 +936,40 @@ function tourDraw() {
   const last = !r.steps.slice(r.i + 1).some((s) => tourTarget(s));
   const more = el.matches(TOUR_MORE) && step[0] !== TOUR_MORE ? "موجودة تحت «المزيد». " : "";
   bub.innerHTML = `<span class="tour-arrow" aria-hidden="true"></span>
+    <button type="button" class="link tour-x" data-tour-go="close" title="اقفل الشرح (Esc)" aria-label="اقفل الشرح">✕</button>
     <p class="tour-n muted small">${at} من ${n}</p><h3 id="tourT">${esc(step[1])}</h3><p>${esc(more + step[2])}</p>
     <div class="row tour-btns"><button type="button" class="btn small" data-tour-go="1">${last ? (r.then ? "التالي" : "تمام، فهمت") : "التالي"}</button>
       <button type="button" class="btn small secondary" data-tour-go="-1" ${at > 1 ? "" : "disabled"}>السابق</button>
       <button type="button" class="link" data-tour-go="skip">تخطّي</button></div>`;
   el.scrollIntoView({ block: "nearest", inline: "nearest" });
   tourPlace();
-  // keyboard: on the sale screen the focus stays where it is (the scanner types into the search box)
-  if (!location.hash.startsWith("#/pos")) bub.querySelector("[data-tour-go='1']").focus({ preventScroll: true });
+  // QA-29: the tour never takes the focus (it opened while a person typed and Enter pressed «التالي»);
+  // the mouse or Esc closes it, and «اشرح الشاشة دي» replays it
 }
 function tourPlace() {
   const r = TOUR_RUN, bub = $("#tourBub"), ring = $("#tourRing");
   if (!r || !bub) return;
   const el = tourTarget(r.steps[r.i]);
   if (!el) { tourGo(1); return; }
-  const t = el.getBoundingClientRect(), W = innerWidth, H = innerHeight, gap = 12;
+  const t = el.getBoundingClientRect(), W = innerWidth, gap = 12;
+  const bar = POS_COMPACT.matches ? $(".pos-bar") : null;
+  const H = bar ? bar.getBoundingClientRect().top : innerHeight;
   Object.assign(ring.style, { top: `${t.top - 4}px`, left: `${t.left - 4}px`, width: `${t.width + 8}px`, height: `${t.height + 8}px` });
   const bw = bub.offsetWidth, bh = bub.offsetHeight;
-  let top, side;
-  if (t.bottom + gap + bh <= H - 8) { top = t.bottom + gap; side = "up"; }               // under the control, arrow up
-  else if (t.top - gap - bh >= 8) { top = t.top - gap - bh; side = "down"; }             // over it, arrow down
-  else { top = Math.max(8, H - bh - 8); side = "none"; }                                   // a tall control: bottom of the window
-  const left = Math.min(Math.max(8, t.left + t.width / 2 - bw / 2), Math.max(8, W - bw - 8));
+  let left = Math.min(Math.max(8, t.left + t.width / 2 - bw / 2), Math.max(8, W - bw - 8));
+  // QA-29: never over the box being typed in or a search box (the sale search, the invoice item search)
+  const keep = [document.activeElement, ...document.querySelectorAll("#posQ, #qaQ, #q")]
+    .filter((x) => x && x !== document.body && x.matches?.("input, select, textarea") && tourVisible(x)).map((x) => x.getBoundingClientRect());
+  const free = (tp, lf) => keep.every((k) => lf + bw <= k.left || k.right <= lf || tp + bh <= k.top || k.bottom <= tp);
+  const tries = [];
+  if (t.bottom + gap + bh <= H - 8) tries.push([t.bottom + gap, "up"]);                    // under the control, arrow up
+  if (t.top - gap - bh >= 8) tries.push([t.top - gap - bh, "down"]);                        // over it, arrow down
+  tries.push([Math.max(8, H - bh - 8), "none"], [8, "none"]);                                // bottom, then top of the window
+  let [top, side] = tries.find(([tp]) => free(tp, left)) || tries[0];
+  if (!free(top, left)) {                                                                    // still covering: the other side
+    const other = left < W / 2 ? Math.max(8, W - bw - 8) : 8;
+    if (free(top, other)) { left = other; side = "none"; }
+  }
   Object.assign(bub.style, { top: `${top}px`, left: `${left}px` });
   bub.dataset.side = side;
   bub.style.setProperty("--ax", `${Math.min(Math.max(16, t.left + t.width / 2 - left), bw - 16)}px`);
@@ -1059,7 +1138,7 @@ function viewSetup() {
     <label class="f">أعد كتابة كلمة المرور <input name="password2" type="password" required minlength="10" autocomplete="new-password"></label><br>
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding" required><option value="">— اختار —</option>
       <option value="0">من غير تقريب</option><option value="25">ربع جنيه</option><option value="50">نص جنيه</option><option value="100">جنيه</option></select>
-      <span class="muted">التقريب بيظهر سطر لوحده في الفاتورة، وتقدر تغيّره بعدين من الإعدادات.</span></label><br>
+      <span class="muted">الإجمالي في الإيصال بيطلع بعد التقريب، وتقدر تظهر سطر التقريب من إعدادات الإيصال.</span></label><br>
     <button class="btn" type="submit">ابدأ</button>
     <p class="muted">احفظ كلمة المرور في مكان آمن، فبدونها لن تستطيع الدخول.</p>
   </form>
@@ -1069,13 +1148,21 @@ function viewSetup() {
     <input type="file" name="file" accept=".zip" required><br>
     <button class="btn secondary" type="submit">استرجع بياناتي</button>
   </form>`;
+  // a restore refused while the window was closed is shown on opening setup too (Codex P2 on #527)
+  let lastRestoreFailure;
+  api("/api/setup").then((j) => {
+    lastRestoreFailure = j.restore_failed?.at;
+    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع اترفض ومفيش حاجة اتغيرت: ${esc(j.restore_failed.reason || "شوف ملف restore.log")}</p>`);
+  }).catch(() => {});
   $("#restoreForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
+    const was = lastRestoreFailure;      // read before this restore is sent (Codex P2 on #527)
     try {
       await api("/api/setup/restore", { method: "POST", form: new FormData(e.target) });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
-      const wait = async () => { try { const r = await fetch("/api/setup"); if (r.ok && !(await r.json()).needed) { location.hash = "#/login"; location.reload(); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
+      const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
+        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش حاجة اتغيرت: " + (j.restore_failed.reason || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
     } catch (err) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast(err.message, true); }
   });
@@ -1115,7 +1202,8 @@ async function viewSetupPrinters() {
         <button type="button" class="btn secondary" id="spRcpt">اطبع إيصال تجربة</button></div>
     </form>
     ${carried ? "" : `<p class="muted">كان البرنامج شغال قبل كده؟ ممكن ترجع الإعدادات القديمة كلها من «البرنامج والنسخ الاحتياطي» ← «رجّع إعدادات الأجهزة والطباعة من نسخة قديمة».</p>`}
-    <button type="button" class="btn" id="spNext">كمّل ← نقل البيانات</button></section>`;
+    <div class="row mt"><button type="button" class="btn" id="spNext">كمّل ← نقل البيانات من إي ستوك</button>
+      <button type="button" class="btn secondary" id="spImport">برنامج تاني أو ملفات إكسيل</button></div></section>`;
   const f = $("#spForm");
   const vals = () => {
     const lt = f.label_target.value.trim();
@@ -1135,7 +1223,9 @@ async function viewSetupPrinters() {
     try { await api("/api/print/test", { method: "POST", body: { target: f.receipt_target.value.trim() } }); toast("تم الإرسال للطابعة"); }
     catch (e) { toast(e.message, true); }
   });
-  $("#spNext").addEventListener("click", () => { location.hash = "#/import"; toast("الخطوة التالية: نقل بياناتك من البرنامج القديم"); });
+  // review f-estock 6: «نقل البيانات» led to the general file import, not the E-Stock move
+  $("#spNext").addEventListener("click", () => { location.hash = "#/estock-move"; toast("الخطوة التالية: نقل بياناتك من إي ستوك"); });
+  $("#spImport").addEventListener("click", () => { location.hash = "#/import"; toast("الخطوة التالية: استيراد ملفات البرنامج القديم"); });
 }
 
 async function viewLogin() {
@@ -1294,6 +1384,8 @@ async function viewPurchases() {
       <label class="f">الحالة <select id="puSt"><option value="">الكل</option>${Object.entries(STATUS).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select></label></div>
     <div id="puBox"></div>
   </section>`;
+  supMetaSet(suppliers);
+  ["#upForm [name=supplier_id]", "#manForm [name=supplier_id]", "#puSup"].forEach((q) => supPicker($(q)));
   let savedPriceDefault = priceSetting?.default;
   $("#puPriceDefault")?.addEventListener("change", async (e) => {
     const select = e.currentTarget;
@@ -1305,7 +1397,7 @@ async function viewPurchases() {
     finally { select.disabled = false; }
   });
   if (entrySetting) bindPurchaseEntrySettings();
-  let rows = list, sub = "";
+  let rows = list, sub = "", totals = null, capped = false;   // QA-29: totals of every match come from the server
   const puSorted = (xs) => {
     const k = PU_SORT.k; if (!k) return xs;
     const val = (i) => (k === "total" ? amt(i) ?? 0 : k === "serial_no" ? i.serial_no ?? 0 : String(i[k] ?? ""));
@@ -1333,23 +1425,30 @@ async function viewPurchases() {
         <td><span class="badge ${STATUS[i.status][1]}">${STATUS[i.status][0]}</span></td>
         <td>${esc(i.source_type)}</td></tr>`).join("") ||
         `<tr><td colspan="9" class="muted">لا توجد فواتير بعد</td></tr>`}</tbody>
-    </table></div>${ok.length ? `<p><b>المعتمد: ${ok.length} فاتورة — ${money(ok.reduce((a, i) => a + (amt(i) || 0), 0))} ج</b></p>` : ""}`;
+    </table></div>${(() => {
+      // QA-29: with no text search the line counts every invoice of the period (server), never only the rows shown
+      const all = totals && !purchaseQuery(), n = all ? totals.approved_count : ok.length;
+      const sum = all ? totals.approved_total : ok.reduce((a, i) => a + (amt(i) || 0), 0);
+      return (n ? `<p><b>المعتمد: ${n} فاتورة — ${money(sum)} ج</b></p>` : "")
+        + (capped ? `<p class="t-warn">⚠ معروض أول ${rows.length} فاتورة من ${totals.count}${all ? "، والإجمالي فوق محسوب على كل الفواتير" : "، والبحث بيدوّر في المعروض بس: ضيّق المدة"}.</p>` : "");
+    })()}`;
     $("#puBox").querySelectorAll("[data-sk]").forEach((h) => h.addEventListener("click", () => {
       PU_SORT = { k: h.dataset.sk, desc: PU_SORT.k === h.dataset.sk ? !PU_SORT.desc : true }; drawList();
     }));
     // U4: E-Stock's purchases of the same period under ours; only with all / approved shown, no text search, and a
     // full (uncapped) program list is added up
     if (asked && !purchaseQuery() && (!asked.st || asked.st === "approved")) {
-      estockPurchasesBelow($("#puBox"), asked.f, asked.t, asked.sup, rows.length >= 5000 ? null : ok.reduce((a, i) => a + (amt(i) || 0), 0)).catch(() => {});
+      estockPurchasesBelow($("#puBox"), asked.f, asked.t, asked.sup, totals ? totals.approved_total : ok.reduce((a, i) => a + (amt(i) || 0), 0)).catch(() => {});
     } else { ES_PSEQ++; document.querySelector("#esPur")?.remove(); }
   };
   let asked = null, lseq = 0;                          // the request the list answers (not the live controls)
   const loadList = async (f, t) => {
     const qs = new URLSearchParams({ from: f, to: t }); if ($("#puSup").value) qs.set("supplier", $("#puSup").value); if ($("#puSt").value) qs.set("status", $("#puSt").value);
     const a = { f, t, sup: $("#puSup").value, st: $("#puSt").value }, n = ++lseq;
+    qs.set("totals", "1");
     const got = await api(`/api/purchases?${qs}`);
     if (n !== lseq) return;                            // a late answer never replaces a newer choice (review P2)
-    rows = got; sub = rangeText(f, t); asked = a; drawList();
+    rows = got.rows; totals = got.totals; capped = got.capped; sub = rangeText(f, t); asked = a; drawList();
   };
   const getRange = wireRange("puRange", (f, t) => loadList(f, t).catch((e) => toast(e.message, true)));
   ["#puSup", "#puSt"].forEach((id) => $(id).addEventListener("change", () => loadList(...getRange()).catch((e) => toast(e.message, true))));
@@ -1364,12 +1463,17 @@ async function viewPurchases() {
   });
   $("#manForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = new FormData(e.target);
+    const f = new FormData(e.target), go = e.target.querySelector("button[type=submit]");
+    if (go.disabled) return;
+    go.disabled = true;                                 // QA-29: a double click sent two creates
     try {
       const d = await api("/api/purchases", { method: "POST", body: { supplier_id: f.get("supplier_id"),
         invoice_no: f.get("invoice_no"), invoice_date: f.get("invoice_date") || null } });
       location.hash = `#/purchases/${d.invoice.id}`;
-    } catch (err) { toast(err.message, true); }
+    } catch (err) {
+      toast(err.message, true);
+      if (err.code === "duplicate_invoice" && err.details?.invoice_id) location.hash = `#/purchases/${err.details.invoice_id}`;
+    } finally { go.disabled = false; }
   });
   $("#upForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1437,6 +1541,24 @@ function invoiceCardButton(attribute, value, key) {
 
 function lineIssues(lineId) { return CUR.issues.filter((i) => i.line_id === lineId); }
 
+let invoiceChromeObserver;
+function sizeInvoiceLayout() {
+  if (invoiceChromeObserver) return;
+  const header = $("#topbar"), alerts = [$("#staleBar"), $("#stockAlert"), $("#backupAlert")];
+  const fit = () => {
+    app.style.setProperty("--invoice-header", `${header.offsetHeight}px`);
+    app.style.setProperty("--invoice-alerts", `${alerts.reduce((sum, el) => sum + el.offsetHeight, 0)}px`);
+  };
+  invoiceChromeObserver = new ResizeObserver(fit);
+  [header, ...alerts].forEach((el) => invoiceChromeObserver.observe(el));
+  fit();
+}
+
+function keepInvoiceScroll(selector) {
+  const pane = $(selector), top = pane?.scrollTop ?? 0, left = pane?.scrollLeft ?? 0;
+  return () => $(selector)?.scrollTo(left, top);
+}
+
 function renderInvoice(keepPicker = true) {
   const { invoice: inv, lines, issues } = CUR;
   const draft = inv.status === "draft";
@@ -1454,16 +1576,20 @@ function renderInvoice(keepPicker = true) {
 
   const diff = inv.declared_total != null && inv.computed_total != null ? inv.declared_total - inv.computed_total : null;
   const totalErr = issues.some((i) => i.code === "total_mismatch" && !i.acknowledged);
+  const restoreLines = keepInvoiceScroll(`.invoice-lines[data-invoice="${CSS.escape(inv.id)}"]`);
+  const restoreSummary = keepInvoiceScroll(`.purchase-summary[data-invoice="${CSS.escape(inv.id)}"] .invoice-side-scroll`);
   app.innerHTML = `
+  <div class="invoice-workspace purchase-workspace">
+  <div class="invoice-main">
   <nav class="tabs" id="pTabs" aria-label="فواتير الشراء المفتوحة"></nav>
-  <section class="panel">
+  <section class="panel purchase-header">
     <div class="row between">
       <h1>فاتورة شراء ${inv.serial_no ? `<span class="muted" title="المسلسل في البرنامج">مسلسل ${esc(inv.serial_no)}</span> ` : ""}<span class="badge ${STATUS[inv.status][1]}">${STATUS[inv.status][0]}</span>
         ${inv.extraction_method === "ai_vision" ? `<span class="badge b-ai">قراءة آلية — راجع كل القيم</span>` : ""}</h1>
       <a href="#/purchases">رجوع للفواتير</a>
     </div>
-    <div class="row">
-      <label class="f">المورد <select data-h="supplier_id" ${draft ? "" : "disabled"}>
+    <div class="row purchase-fields">
+      <label class="f">المورد <select data-h="supplier_id" class="spHide" tabindex="-1" ${draft ? "" : "disabled"}>
         <option value="">— اختر —</option></select></label>
       <label class="f">نوع المورد <span class="seg2 small" id="supType"></span></label>
       <label class="f">رقم فاتورة المورد <input data-h="invoice_no" autocomplete="off" value="${esc(inv.invoice_no || "")}" ${draft ? "" : "disabled"}></label>
@@ -1472,18 +1598,33 @@ function renderInvoice(keepPicker = true) {
       ${draft ? '<input type="date" id="puDatePicker" hidden><button class="btn small secondary" type="button" id="puDateOpen">التقويم</button>' : ""}
       <label class="f">تاريخ الإدخال على السيستم <input id="pinEntered" value="${esc(cairoWhen(inv.created_at))}" readonly disabled></label>
       ${inv.approved_at ? `<label class="f">تاريخ الاعتماد <input id="pinApproved" value="${esc(cairoWhen(inv.approved_at))}" readonly disabled></label>` : ""}
-      <label class="f">إجمالي فاتورة المورد (من الورقة) (ج) <input data-h="declared_total" autocomplete="off" type="number" step="0.01" min="0" value="${money(inv.declared_total)}" ${draft ? "" : "disabled"}>
-        <small class="muted">اكتب الإجمالي المكتوب في آخر ورقة المورد، والبرنامج يقارنه بمجموع الأصناف</small>
-        ${diff == null ? "" : diff === 0 ? `<small class="badge b-ok">✓ مطابق بالقرش</small>` : `<small class="badge ${totalErr ? "b-err" : "b-warn"}">الفرق ${Math.abs(diff)} قرش (${money(diff)} ج)</small>`}</label>
+      <label class="f">إجمالي فاتورة المورد (من الورقة) (ج) <input data-h="declared_total" aria-describedby="puDeclaredHint" autocomplete="off" type="number" step="0.01" min="0" value="${money(inv.declared_total)}" ${draft ? "" : "disabled"}>
+        ${diff == null ? "" : diff === 0 ? `<small class="badge b-ok">✓ مطابق تمامًا</small>` : `<small class="badge ${totalErr ? "b-err" : "b-warn"}">الفرق ${money(Math.abs(diff))} ج</small>`}</label>
       <label class="f">خصم إضافي على الفاتورة (ج) <input data-h="extra_discount" autocomplete="off" type="number" step="0.01" value="${money(inv.extra_discount)}" ${draft ? "" : "disabled"}></label>
       <label class="f">طريقة الدفع <select data-h="pay_source" id="paySrc" ${draft ? "" : "disabled"}></select>
         <small class="muted">${inv.pay?.default ? "الافتراضي حسب نوع المورد" : ""}</small></label>
       ${inv.pay && inv.pay.source !== "credit" ? `<label class="f" title="فاضي = الفاتورة كلها؛ الباقي يفضل على حساب المورد">المدفوع دلوقتي (ج)<input data-h="pay_amount" autocomplete="off" type="number" min="0" step="0.01" class="narrow" value="${inv.pay_amount == null ? "" : money(inv.pay_amount)}" placeholder="كلها" ${draft ? "" : "disabled"}></label>
         <label class="f">مرجع الدفع (رقم التحويل)<input data-h="pay_ref" autocomplete="off" value="${esc(inv.pay_ref || "")}" ${draft ? "" : "disabled"}></label>` : ""}
     </div>
+    <small class="muted" id="puDeclaredHint">اكتب الإجمالي المكتوب في آخر ورقة المورد، والبرنامج يقارنه بمجموع الأصناف</small>
     ${inv.supplier_name_raw && !inv.supplier_id ? `<p class="muted">اسم المورد في الملف: ${esc(inv.supplier_name_raw)}</p>` : ""}
   </section>
-  <section class="panel">
+  ${draft ? (keep ? `<div id="qaSlot"></div>` : quickAddHtml()) : ""}
+  <div class="${fileUrl ? "review" : ""}">
+    ${fileUrl ? `<section class="panel doc ${["image","pdf"].includes(inv.source_type) ? "" : "compact"}">${doc}</section>` : ""}
+    <section class="panel purchase-lines-panel">
+      <div class="legend"><span>الحقول المنقطة: قيمة غير مؤكدة تحتاج إلى مراجعة</span>
+        <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span></div>
+      <div class="tablewrap invoice-lines" data-invoice="${esc(inv.id)}" tabindex="0" role="region" aria-label="أصناف فاتورة الشراء"><table class="lines">
+        <thead><tr><th>#</th><th>الصنف</th><th>كمية</th><th>الرصيد</th><th data-purchase-bonus ${inv.supplier_type === "warehouse" ? "hidden" : ""}>بونص</th><th>سعر الجمهور</th><th>خصم %</th>
+          <th title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده">هامش الموزع</th><th>الصافي</th><th>ضريبة السطر</th><th>الإجمالي</th><th>التشغيلة</th><th>الصلاحية</th><th></th></tr></thead>
+        <tbody>${lines.map(renderLine).join("")}</tbody>
+      </table></div>
+    </section>
+  </div>
+  </div>
+  <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">
+    <div class="invoice-side-scroll">
     <div class="totals">
       <div>إجمالي فاتورة المورد<b>${money(inv.declared_total) || "—"}</b></div>
       <div>الإجمالي المحسوب<b>${money(inv.computed_total) || "—"}</b></div>
@@ -1492,40 +1633,32 @@ function renderInvoice(keepPicker = true) {
       ${lines.some((l) => l.distributor_margin) ? `<div title="مجموع (الكمية × هامش الموزع)، بيتزوّد على مجموع الأسطر زي آخر ورقة الموزع">هامش الموزع<b>${money(lines.reduce((a, l) => a + (l.qty || 0) * (l.distributor_margin || 0), 0))}</b></div>` : ""}
       <div>عدد الأصناف<b>${lines.length}</b></div>
     </div>
-    <h2 class="mt">${errs.length ? `⛔ ${errs.length} مشكلة يجب حلها قبل الاعتماد` : "✅ لا توجد مشكلات تمنع الاعتماد"}</h2>
+    ${draft ? `<h2 class="mt">${errs.length ? `⛔ ${errs.length} مشكلة يجب حلها قبل الاعتماد` : "✅ لا توجد مشكلات تمنع الاعتماد"}</h2>
     <ul class="issues">
       ${errs.map((i) => `<li class="${i.code.startsWith("unusual_") ? "warn" : "err"}">${i.line_id ? `سطر ${lineNo[i.line_id]}: ` : ""}${esc(i.message)}
         ${i.details?.difference != null ? ` (الفرق ${money(i.details.difference)} ج)` : ""}
         ${i.details?.expected != null ? ` (المتوقع ${money(i.details.expected)})` : ""}
         ${i.code === "low_confidence" && draft ? ` [${esc(FIELD_AR[i.field] || i.field)}] <button class="btn small secondary" data-confirm="${esc(i.line_id)}" data-cfield="${esc(i.field)}">القيمة صحيحة</button>` : ""}
         ${i.code === "unreadable" ? ` [${esc(FIELD_AR[i.field] || i.field)}]` : ""}
-        ${(["total_mismatch", "line_total_mismatch", "net_price_mismatch", "short_expiry", "slow_before_expiry"].includes(i.code) || i.code.startsWith("unusual_")) && draft && ME.permissions.includes("purchases.approve")
+        ${(["total_mismatch", "line_total_mismatch", "net_price_mismatch", "short_expiry", "very_short_expiry", "slow_before_expiry"].includes(i.code) || i.code.startsWith("unusual_")) && draft && ME.permissions.includes("purchases.approve")
           ? `<button class="btn small secondary" data-ack="${esc(i.code)}" data-ackline="${esc(i.line_id || "")}">${i.code.startsWith("unusual_") ? "تأكيد القيمة مع ذكر السبب" : "قبول الفرق مع ذكر السبب"}</button>` : ""}</li>`).join("")}
       ${warns.map((i) => `<li class="${i.level === "info" ? "muted" : "warn"}">${i.line_id ? `سطر ${lineNo[i.line_id]}: ` : ""}${esc(i.message)}${i.details?.other_line ? ` (سطر ${lineNo[i.details.other_line]})` : ""}
         ${i.details?.mergeable && draft ? `<button class="btn small secondary" data-merge="${esc(i.details.other_line)}" data-mergewith="${esc(i.line_id)}">دمج السطرين</button>` : ""}
         ${i.code === "public_price_changed" ? ` (${money(i.details.old)} ← ${money(i.details.new)})` : ""}
 </li>`).join("")}
-    </ul>
-    <div class="row">
+    </ul>` : ""}
+    </div>
+    <div class="row invoice-actions">
       ${draft ? `<button class="btn" id="approve" ${CUR.can_approve && (ME.permissions.includes("purchases.approve") || ME.permissions.includes("purchases.edit")) ? "" : "disabled"}>اعتماد الفاتورة وإضافتها للمخزون</button>
         ${fileUrl ? `<button class="btn secondary" id="addLine">إضافة سطر ناقص من الملف</button>` : ""}` : ""}
       ${inv.status === "approved" ? `<button class="btn secondary" id="invLabels">اطبع ملصقات الفاتورة</button>` : ""}
       ${inv.status !== "cancelled" ? `<button class="btn danger" id="cancelInv">إلغاء الفاتورة</button>` : ""}
     </div>
-  </section>
-  ${draft ? (keep ? `<div id="qaSlot"></div>` : quickAddHtml()) : ""}
-  <div class="${fileUrl ? "review" : ""}">
-    ${fileUrl ? `<section class="panel doc ${["image","pdf"].includes(inv.source_type) ? "" : "compact"}">${doc}</section>` : ""}
-    <section class="panel">
-      <div class="legend"><span>الحقول المنقطة: قيمة غير مؤكدة تحتاج إلى مراجعة</span>
-        <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span></div>
-      <div class="tablewrap"><table class="lines">
-        <thead><tr><th>#</th><th>الصنف</th><th>كمية</th><th>الرصيد</th><th data-purchase-bonus ${inv.supplier_type === "warehouse" ? "hidden" : ""}>بونص</th><th>سعر الجمهور</th><th>خصم %</th>
-          <th title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده">هامش الموزع</th><th>الصافي</th><th>ضريبة السطر</th><th>الإجمالي</th><th>التشغيلة</th><th>الصلاحية</th><th></th></tr></thead>
-        <tbody>${lines.map(renderLine).join("")}</tbody>
-      </table></div>
-    </section>
+  </aside>
   </div>`;
+  sizeInvoiceLayout();
+  restoreLines();
+  restoreSummary();
   fillSuppliers(inv.supplier_id, draft);
   fillPaySources(inv);
   const invoiceDate = $('[data-h="invoice_date"]'), calendar = $("#puDatePicker");
@@ -1614,9 +1747,12 @@ function quickAddHtml() {
       ${order.map(key => `<div class="row" data-entry-field="${key}" ${key === "bonus" && warehouse ? "hidden" : ""}>${fields[key]}</div>`).join("")}
       <button class="btn" id="qaAdd" type="button">إضافة</button>
     </div>
+    <p id="qaErr" class="t-err" role="alert"></p>
     <div id="qaRes" class="cands"></div><div id="qaPicked" class="muted"></div></section>`;
 }
 
+const newItemButton = () => (ME.permissions.includes("items.write")
+  ? ' <button type="button" class="btn small" data-qa-new title="الصنف مش موجود؟ ضيفه من هنا وكمّل الفاتورة">+ صنف جديد</button>' : "");
 function bindQuickAdd() {
   const q = $("#qaQ");
   if (!q) return;
@@ -1659,7 +1795,7 @@ function bindQuickAdd() {
     showPicked(item);
   });
   price.addEventListener("input", warnPrice);
-  let timer, seq = 0, res = [], resultsFor = "";
+  let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
   const resultLabel = (r) => `${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
@@ -1682,7 +1818,9 @@ function bindQuickAdd() {
     if (scan || code) {
       if (res.length === 1) { pickResult(res[0]); return; }
       if (!res.length) {
-        $("#qaRes").innerHTML = '<p class="badge b-warn">الباركود مش مسجل على أي صنف. سجّله من كارت الصنف.</p>';
+        // review P1: a GS1 code gives the new item its GTIN (not the raw scan) and the line its expiry and batch
+        newFrom = code ? { barcode: code.gtin, expiry: code.expiry, batch: code.batch } : { barcode: v };
+        $("#qaRes").innerHTML = '<p class="badge b-warn">الباركود مش مسجل على أي صنف. سجّله من كارت الصنف.</p>' + newItemButton();
         return;
       }
     } else if (res.length === 1 && (/^\d{6,}$/.test(v) || (/^\d{3,5}$/.test(v) && res[0].code === v))) {
@@ -1693,13 +1831,13 @@ function bindQuickAdd() {
       return;
     }
     $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
-      class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>');
+      class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
     .catch((err) => { if (current()) toast(err.message, true); });
   const resetResults = () => {
-    item = null; resultsFor = ""; seq++; clearTimeout(timer); warnPrice();
+    item = null; resultsFor = ""; seq++; newFrom = null; clearTimeout(timer); warnPrice();
     $("#qaRes").innerHTML = ""; $("#qaPicked").textContent = "";
   };
   q.addEventListener("input", () => {
@@ -1732,6 +1870,16 @@ function bindQuickAdd() {
   picker.addEventListener("click", (e) => {
     const button = e.target.closest("[data-qa-card]");
     if (button) openCard(button);
+    if (e.target.closest("[data-qa-new]")) {                     // UX-28: not found → a new item, then it is picked
+      clearTimeout(timer); seq++;
+      const from = newFrom;
+      showNewItemCard(from ? "" : q.value.trim(), (created) => {
+        if (!current() || !q.isConnected) { toast("الصنف اتضاف؛ دوّر عليه تاني عشان تحطه في الفاتورة"); return; }
+        pick(created);
+        if (from?.expiry) { $("#qaExp").value = from.expiry; $("#qaExpSee").textContent = "الصلاحية من الباركود"; }
+        if (from?.batch) $("#qaBatch").value = from.batch;
+      }, from?.barcode || null);
+    }
   });
   picker.addEventListener("keydown", (e) => {
     if (!purchaseCardShortcut(e)) return;
@@ -1739,8 +1887,22 @@ function bindQuickAdd() {
     const result = e.target.closest("[data-qa]")?.dataset.qa;
     openCard(e.target.closest("[data-qa-card]") || $(`[data-qa-card="${result ?? "picked"}"]`, picker));
   });
+  // QA-29: a box the line cannot do without is marked red next to the row, with what is missing; nothing is added
+  const need = (missing) => {
+    picker.querySelectorAll("[aria-invalid=true]").forEach((x) => x.removeAttribute("aria-invalid"));
+    $("#qaErr", picker).textContent = missing.length ? `ناقص: ${missing.map(([, t]) => t).join("، ")}` : "";
+    missing.forEach(([els]) => els.forEach((x) => x.setAttribute("aria-invalid", "true")));
+    if (missing.length) missing[0][0].find((x) => !x.disabled)?.focus();
+    return missing.length > 0;
+  };
+  picker.addEventListener("input", (e) => {
+    if (e.target.getAttribute("aria-invalid") !== "true") return;
+    const pair = { qaDisc: "#qaNet", qaNet: "#qaDisc" }[e.target.id];
+    [e.target, pair && $(pair, picker)].forEach((x) => x?.removeAttribute("aria-invalid"));
+    if (!picker.querySelector("[aria-invalid=true]")) $("#qaErr", picker).textContent = "";
+  });
   const add = async () => {
-    if (!item) { toast("اختر الصنف أولًا", true); q.focus(); return; }
+    if (!item) { need([[[q], "الصنف"]]); return; }
     const bad = entryFields().find(field => field.validity.badInput);
     if (bad) {
       toast(`اكتب رقم صحيح في خانة ${bad.labels[0].firstChild.textContent.trim()}`, true);
@@ -1748,7 +1910,12 @@ function bindQuickAdd() {
       return;
     }
     const qty = typedWhole($("#qaQty").value);
-    if (!(Number(qty) > 0)) { toast("اكتب الكمية", true); $("#qaQty").focus(); return; }
+    const missing = [];
+    if (!(Number(qty) > 0)) missing.push([[$("#qaQty")], "الكمية"]);
+    // the cost: the pharmacist's price, or the public price and a discount (0 when there is none)
+    if ($("#qaNet").value === "" && ($("#qaDisc").value === "" || $("#qaPrice").value === ""))
+      missing.push([[$("#qaDisc"), $("#qaNet")], $("#qaPrice").value === "" ? "سعر الجمهور والخصم، أو سعر الصيدلي" : "الخصم % (اكتب 0 لو مفيش) أو سعر الصيدلي"]);
+    if (need(missing)) return;
     const line = { item_id: item.id, qty, bonus_qty: $("#qaBonus").disabled ? 0 : typedWhole($("#qaBonus").value) ?? 0 };
     if ($("#qaPrice").value !== "") line.public_price = CONVERT.public_price($("#qaPrice").value);
     if ($("#qaNet").value !== "") line.unit_net_price = CONVERT.unit_net_price($("#qaNet").value);
@@ -1861,7 +2028,7 @@ function renderLine(l) {
   const hasErr = iss.some((i) => i.level === "error" && !i.acknowledged);
   let match;
   if (l.item_id && l.match_status !== "suggested") {
-    match = `<div><span data-line-item>${esc(itemLabel(l.item))}</span> <span class="badge b-ok">${l.match_status === "confirmed" ? "مؤكد" : "تلقائي"}</span></div>
+    match = `<div><span data-line-item dir="auto">${esc(itemLabel(l.item))}</span> <span class="badge b-ok">${l.match_status === "confirmed" ? "مؤكد" : "تلقائي"}</span></div>
       <div class="muted small" data-line-item-info>${esc(purchaseItemInfo(l.item))}</div>`;
   } else {
     const c = l.candidates || [];
@@ -1919,6 +2086,141 @@ async function fillPaySources(inv) {
 }
 
 const SUP_TYPE = { company: "شركة", warehouse: "مخزن" };
+// UX-28 supplier search: begin
+// (owner 26/11) every supplier picker is a search box: Arabic folded like the server's normalize_text (أ/إ/آ → ا,
+// ى → ي, ة → ه, ؤ → و, ئ → ي, no tashkeel), English in any case, the phone (Arabic numerals too) or the same keys
+// typed on the other keyboard language. An empty box lists the recent suppliers first; a stopped one comes last.
+// The letters below are written as \u escapes: they are key maps, not screen text (tests/test_i18n_coverage.py).
+const SP_AR = { "\u0623": "\u0627", "\u0625": "\u0627", "\u0622": "\u0627", "\u0671": "\u0627", "\u0649": "\u064a", "\u0629": "\u0647", "\u0624": "\u0648", "\u0626": "\u064a" };
+const SP_EN_AR = { q: "\u0636", w: "\u0635", e: "\u062b", r: "\u0642", t: "\u0641", y: "\u063a", u: "\u0639", i: "\u0647", o: "\u062e", p: "\u062d", "[": "\u062c", "]": "\u062f",
+  a: "\u0634", s: "\u0633", d: "\u064a", f: "\u0628", g: "\u0644", h: "\u0627", j: "\u062a", k: "\u0646", l: "\u0645", ";": "\u0643", "'": "\u0637", z: "\u0626", x: "\u0621", c: "\u0624",
+  v: "\u0631", b: "\u0644\u0627", n: "\u0649", m: "\u0629", ",": "\u0648", ".": "\u0632", "/": "\u0638", "`": "\u0630" };
+const SP_AR_EN = Object.fromEntries(Object.entries(SP_EN_AR).filter(([, v]) => v.length === 1).map(([k, v]) => [v, k]));
+Object.assign(SP_AR_EN, { "\u0623": "h", "\u0625": "y", "\u0622": "n" });
+const spDigits = (s) => String(s ?? "").replace(/[\u0660-\u0669]/g, (d) => "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669".indexOf(d));
+const spFold = (s) => spDigits(String(s ?? "").normalize("NFKC")).replace(/[\u0610-\u061a\u064b-\u065f\u0670\u0640]/g, "")
+  .replace(/[\u0623\u0625\u0622\u0671\u0649\u0629\u0624\u0626]/g, (c) => SP_AR[c]).toLowerCase().replace(/\s+/g, " ").trim();
+function spOtherLayout(q) {
+  const s = String(q ?? "").trim();
+  const ar = /[\u0600-\u06ff]/.test(s), en = /[a-z]/i.test(s);
+  if (ar && !en) return s.replace(/\u0644\u0627/g, "b").split("").map((c) => SP_AR_EN[c] ?? c).join("");
+  if (en && !ar) return s.toLowerCase().split("").map((c) => SP_EN_AR[c] ?? c).join("");
+  return "";
+}
+function supRank(list, q) {
+  const recent = (a, b) => (!!a.inactive - !!b.inactive) || String(b.last_used || "").localeCompare(String(a.last_used || ""))
+    || String(a.name).localeCompare(String(b.name), "ar");
+  const typed = spFold(q);
+  if (!typed) return [...list].sort(recent);
+  const score = (s, query) => {
+    const name = spFold(s.name), words = query.split(" ");
+    const phone = spDigits(s.phone || "").replace(/\D/g, ""), digits = query.replace(/\D/g, "");
+    if (words.every((w) => name.includes(w))) {
+      if (name.startsWith(query)) return 0;
+      return name.split(" ").some((n) => n.startsWith(words[0])) ? 1 : 2;
+    }
+    return digits.length >= 3 && digits === query.replace(/[\s-]/g, "") && phone.includes(digits) ? 3 : null;
+  };
+  const pass = (query) => list.map((s) => [score(s, query), s]).filter((h) => h[0] !== null);
+  let hits = pass(typed);
+  const alt = hits.length ? "" : spFold(spOtherLayout(q));       // nothing as typed: the same keys on the other layout
+  if (alt) hits = pass(alt);
+  return hits.sort((a, b) => (!!a[1].inactive - !!b[1].inactive) || a[0] - b[0] || recent(a[1], b[1])).map((h) => h[1]);
+}
+// UX-28 supplier search: end
+// The box sits next to the <select>, which stays underneath (see-through, out of the Tab order) as the value holder:
+// forms, `.value`, `selectedOptions` and change handlers work as before. Calling it again on the same select (after its
+// options were refilled) only refreshes the shown name. The rows' phone and recency come from SUP_META.
+let SUP_META = new Map();
+const supMetaSet = (list) => { (list || []).forEach((s) => SUP_META.set(s.id, s)); };
+function supPicker(sel) {
+  if (!sel) return null;
+  if (sel._sp) { sel._sp.sync(); return sel._sp; }
+  const wrap = document.createElement("span");
+  wrap.className = "sp";
+  wrap.innerHTML = `<input class="spIn" type="text" autocomplete="off" spellcheck="false" lang="ar" role="combobox" aria-autocomplete="list" aria-expanded="false"><div class="spList" role="listbox" hidden></div>`;
+  sel.after(wrap);
+  sel.classList.add("spHide");
+  sel.tabIndex = -1;
+  sel.setAttribute("aria-hidden", "true");
+  const inp = wrap.querySelector(".spIn"), box = wrap.querySelector(".spList");
+  inp.dataset.for = sel.dataset.h || sel.id || sel.name || "";
+  let rows = [], at = 0, open = false, typed = false;
+  const blank = () => [...sel.options].find((o) => o.value === "");
+  const entries = () => [...sel.options].filter((o) => o.value !== "").map((o) => {
+    const m = SUP_META.get(o.value) || {};
+    return { id: o.value, name: o.text, phone: m.phone, last_used: m.last_used, inactive: m.is_active === 0 };
+  });
+  const sync = () => {
+    const o = sel.selectedOptions[0];
+    inp.value = o && o.value !== "" ? o.text : "";
+    typed = false;                // the box shows the chosen name again: nothing typed
+    inp.placeholder = blank()?.text.replace(/^—\s*|\s*—$/g, "") || "اكتب اسم المورد";
+    inp.disabled = sel.disabled;
+  };
+  const close = () => { open = false; box.hidden = true; inp.setAttribute("aria-expanded", "false"); };
+  const draw = () => {
+    // Codex P2: the query is what was typed since the box got the focus, never inferred from the text matching
+    // the chosen name (a retyped name is a search like any other)
+    const q = typed ? inp.value : "";
+    const b = blank();
+    let ranked = supRank(entries(), q).slice(0, 15);
+    // Codex P2: with nothing typed the chosen supplier is always listed (first), even when 15 others rank above it
+    if (!q.trim() && sel.value && !ranked.some((r) => r.id === sel.value)) {
+      const cur = entries().find((r) => r.id === sel.value);
+      if (cur) ranked = [cur, ...ranked.slice(0, 14)];
+    }
+    rows = [...(b && !sel.required && !q.trim() ? [{ id: "", name: b.text }] : []), ...ranked];
+    if (at < 0) at = Math.max(0, rows.findIndex((r) => r.id === sel.value));
+    at = Math.max(0, Math.min(at, rows.length - 1));
+    box.innerHTML = rows.length ? rows.map((r, i) => `<div class="spOpt${i === at ? " on" : ""}${r.inactive ? " muted" : ""}" role="option" data-i="${i}" aria-selected="${i === at}">
+      <b>${esc(r.name)}</b>${r.phone ? ` <small dir="ltr">${esc(r.phone)}</small>` : ""}${r.inactive ? " <small>· موقوف</small>" : ""}</div>`).join("")
+      : `<div class="spNone muted">مفيش مورد بالاسم ده</div>`;
+    box.hidden = false; open = true; inp.setAttribute("aria-expanded", "true");
+    box.querySelector(".spOpt.on")?.scrollIntoView?.({ block: "nearest" });
+  };
+  const pick = (r) => {
+    close();
+    if (!r) { sync(); return; }
+    if (sel.value !== r.id) { sel.value = r.id; sel.dispatchEvent(new Event("change", { bubbles: true })); }
+    sync();
+  };
+  // review P1: the list opens on the supplier already chosen, so Enter with nothing typed keeps it
+  let edited = false;          // Enter with nothing typed or moved keeps the chosen supplier, whatever is listed
+  inp.addEventListener("focus", () => { inp.select(); at = -1; edited = false; typed = false; draw(); });
+  inp.addEventListener("input", () => { at = 0; edited = true; typed = true; draw(); });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) { draw(); return; }
+      edited = true;
+      at = (at + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % Math.max(rows.length, 1); draw();
+    } else if (e.key === "Enter") {
+      if (!open) return;
+      e.preventDefault(); e.stopPropagation();
+      if (!edited) { close(); sync(); return; }
+      pick(rows[at]);
+    } else if (e.key === "Escape") {
+      if (open) { e.preventDefault(); e.stopPropagation(); }
+      close(); sync();
+    }
+  });
+  box.addEventListener("mousedown", (e) => { e.preventDefault(); const o = e.target.closest(".spOpt"); if (o) pick(rows[+o.dataset.i]); });
+  inp.addEventListener("blur", () => { close(); sync(); });
+  inp.addEventListener("change", (e) => e.stopPropagation());           // the box itself is never a saved field
+  sel.addEventListener("change", sync);
+  // review P1: a click on the field's caption focuses the label's select: send it to the box (the select's own
+  // type-ahead would pick, and on the invoice header save, a supplier per key)
+  sel.addEventListener("focus", () => inp.focus());
+  sel.addEventListener("invalid", (e) => {
+    e.preventDefault();
+    if (sel.form && sel.form.querySelector(":invalid") !== sel) return;     // the browser points at the first one
+    toast("اختر المورد", true); inp.focus();
+  });
+  sel._sp = { sync, input: inp };
+  sync();
+  return sel._sp;
+}
 function updatePurchaseBonus(type) {
   const hidden = type === "warehouse";
   const bonus = $("#qaBonus");
@@ -1935,9 +2237,11 @@ async function fillSuppliers(selected, draft) {
   const sel = $('[data-h="supplier_id"]');
   const list = await api("/api/suppliers");
   if (!sel.isConnected) return;
+  supMetaSet(list);
   sel.innerHTML = `<option value="">— اختر —</option>` + list.map((s) =>
     `<option value="${esc(s.id)}" ${s.id === selected ? "selected" : ""}>${esc(s.name)}${SUP_TYPE[s.supplier_type] ? ` (${SUP_TYPE[s.supplier_type]})` : ""}</option>`).join("");
   sel.disabled = !draft;
+  supPicker(sel);
   const cur = list.find((x) => x.id === selected), box = $("#supType");
   updatePurchaseBonus(cur?.supplier_type);
   if (!box) return;
@@ -1955,9 +2259,13 @@ async function purchaseTabs(curId) {
   const drafts = (await api("/api/purchases?status=draft")).slice(0, 12);
   box.innerHTML = drafts.map((d) => `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}">${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}</a>`).join("")
     + `<button class="tab add" id="pNew">+ فاتورة شراء</button>`;
-  $("#pNew").addEventListener("click", async () => {
+  $("#pNew").addEventListener("click", async (e) => {
+    const b = e.currentTarget;
+    if (b.disabled) return;
+    b.disabled = true;                                  // QA-29: a double click made a second, empty draft
     try { const r = await api("/api/purchases", { method: "POST", body: {} }); location.hash = `#/purchases/${r.invoice.id}`; }
     catch (err) { toast(err.message, true); }
+    finally { b.disabled = false; }
   });
 }
 
@@ -2212,11 +2520,18 @@ app.addEventListener("click", async (e) => {
       payNow ? `هيتدفع للمورد دلوقتي ${money(payNow)} ج: ${$("#paySrc")?.selectedOptions[0]?.textContent || ""}` + (payNow < (CUR.invoice.computed_total || 0) ? "، والباقي على حسابه." : ".")
         : "الفاتورة كلها على حساب المورد (آجل)."].join("\n"))) return;
     const invoice = CUR.invoice;
+    // QA-29: approved (or changed) from another tab: this screen reloads and says so, never stays «مسودة»
+    const elsewhere = async () => {
+      await viewInvoice(invoice.id);
+      if (CUR?.invoice?.status === "approved") toast("الفاتورة دي معتمدة بالفعل (اتعتمدت من شاشة تانية)");
+      else if (CUR?.invoice?.status === "cancelled") toast("الفاتورة دي اتلغت من شاشة تانية", true);
+      else toast("الفاتورة اتعدلت قبل الاعتماد: اتحدثت، راجعها واعتمد تاني", true);
+    };
     t.disabled = true;
     try {
       const review = await api(`${base}/approve`);
       if (!t.isConnected || review.version !== invoice.version) {
-        if (t.isConnected) await viewInvoice(invoice.id);
+        if (t.isConnected) await elsewhere().catch((e2) => toast(e2.message, true));
         return;
       }
       const decisions = await choosePurchasePrices(review);
@@ -2231,8 +2546,9 @@ app.addEventListener("click", async (e) => {
       purchaseLabels(CUR);
     } catch (err) {
       if (!t.isConnected) return;
+      if (["not_draft", "stale_version"].includes(err.code)) { await elsewhere().catch((e2) => toast(e2.message, true)); return; }
       toast(err.message, true);
-      if (["stale_version", "has_blocking_issues"].includes(err.code)) await viewInvoice(invoice.id);
+      if (err.code === "has_blocking_issues") await viewInvoice(invoice.id);
     } finally { t.disabled = false; }
   } else if (t.id === "invLabels") {
     purchaseLabels(CUR);
@@ -2301,7 +2617,7 @@ async function altPanel(itemId, box, onAdd = null) {
   };
   const all = [...r.similar, ...r.other_strength, ...r.alternatives];
   const sec = (title, list, empty) => `<h3 class="mt">${title} <span class="muted">(${list.length})</span></h3>${list.map(row).join("") || `<p class="muted">${empty}</p>`}`;
-  box.innerHTML = `<div class="panel alts"><div class="row between"><h2>المثيل والبديل لـ ${esc(r.item.name_en || r.item.name_ar)}</h2>
+  box.innerHTML = `<div class="panel alts"><div class="row between"><h2>المثيل والبديل لـ ${bidi(upperEn(r.item.name_en || r.item.name_ar))}</h2>
       <button class="btn small secondary" data-aclose>✕ إغلاق</button></div>
     ${r.missing.includes("ingredient") ? `<p class="badge b-warn">⚠ المادة الفعالة غير مكتوبة في بطاقة هذا الصنف، لذلك لا يمكن العثور على المثيل. ${canW() ? `<a href="#/items/${esc(r.item.id)}/edit">أضِفها</a>` : "اطلب من المدير إضافتها."}</p>` : ""}
     ${r.missing.includes("strength") ? `<p class="badge b-warn">⚠ التركيز غير مكتوب، لذلك يُقارَن المثيل دون تركيز.</p>` : ""}
@@ -2321,13 +2637,18 @@ let LABEL_CFG = null;
 const labelSize = (f) => (f.label_preset.value === "custom" ? `${+f.label_w.value}x${+f.label_h.value}` : f.label_preset.value);
 const labelFields = (f) => Object.fromEntries([...f.querySelectorAll("[data-lf]")].map((x) => [x.dataset.lf, x.checked]));
 async function printLabels(list) {
-  const page = () => printInFrame(`/labels?items=${list.map(([id, n]) => `${encodeURIComponent(id)}:${n}`).join(",")}`);
-  try { LABEL_CFG ||= await api("/api/settings/receipt"); } catch { LABEL_CFG = { label_lang: "browser" }; }
-  if (LABEL_CFG.label_lang === "browser" || LABEL_CFG.label_lang === "a4") return page();
+  const q = list.map(([id, n]) => `${encodeURIComponent(id)}:${n}`).join(",");
+  // QA-29: the page is asked first (check=1 prints and records nothing), so a refusal is said, not lost in the frame
+  const page = async () => {
+    try { await api(`/labels?items=${q}&check=1`); } catch (er) { toast(er.message, true); return; }
+    printInFrame(`/labels?items=${q}`);
+  };
+  try { LABEL_CFG = await api("/api/settings/receipt"); } catch { LABEL_CFG = { label_lang: "browser" }; }
+  const mode = LABEL_CFG.device_label_lang || LABEL_CFG.label_lang;
+  if (mode === "browser" || mode === "a4") return page();
   try { const r = await api("/api/print/labels", { method: "POST", body: { items: list.map(([id, n]) => ({ id, count: n })) } }); toast(`✓ أُرسل ${r.labels} ملصق إلى الطابعة`); }
   catch (er) {
-    // the owner switched labels to the browser after this tab read the setting: print there, read it again next time (#324 R16)
-    if (er.code === "labels_in_browser") { LABEL_CFG = null; return page(); }
+    if (er.code === "labels_in_browser") return page();
     toast(er.message, true); if (er.code === "print_failed") page();
   }
 }
@@ -2340,9 +2661,11 @@ async function viewItems() {
       <div class="row">${canW() ? `<a class="btn" href="#/items/new">+ صنف جديد</a><a class="btn secondary" href="#/categories">الأقسام</a>` : ""}${ME.permissions.includes("settings.manage") ? `<a class="btn secondary" href="#/dispensing-notes">ملاحظات الصرف</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}
       ${ME.role === "owner" ? `<a class="btn secondary" href="#/pack-review">${PACK_REVIEW_TITLE}</a>` : ""}
       <a class="btn secondary" href="#/groups">المجموعات العلاجية (البدائل)</a>
-      <a href="/api/export/items.xlsx">تصدير Excel</a></div></div>
+      <details class="cols"><summary class="btn secondary">المزيد ▾</summary><div class="menu">
+        <a class="btn secondary" href="/api/export/items.xlsx">تصدير كل الأصناف Excel</a>
+        <span class="muted small">بياخد وقت مع كتالوج كبير (ممكن دقيقة)، والبيع شغال عادي في الوقت ده.</span></div></details></div></div>
     <div class="row"><label class="f grow">بحث بالاسم (عربي أو إنجليزي) أو الكود أو الباركود
-      <input id="q" placeholder="مثال: panadol أو بنادول أو asp%cid أو 622..." autocomplete="off"></label>
+      <input id="q" lang="en" placeholder="مثال: panadol أو بنادول أو asp%cid أو 622..." autocomplete="off"></label>
       <label class="f">القسم <select id="qCat"><option value="">كل الأقسام</option><option value="none">بدون قسم</option>
         ${cats.filter((c) => c.is_active).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.items})</option>`).join("")}</select></label></div>
   </section>
@@ -2539,6 +2862,88 @@ function invoiceCardDetails(c) {
         '<tr><td colspan="4" class="muted">لا يوجد شراء مسجل بعد</td></tr>'}</tbody></table></div>` : ""}`;
 }
 
+// UX-28 (owner 23/11, 26/11): a new item from inside the purchase invoice. A short card in place: names, barcode, the
+// pack and its small units, the public price and the group. Saved in one step (the group with the item: a refused
+// group refuses the whole item); the created item comes back to `onCreated` (the invoice's entry row picks it).
+// Codex P2: an abandoned request (the screen changed while the groups were loading) never settles, so the guard
+// is cleared on every screen change too
+let NEW_ITEM_OPENING = false;
+window.addEventListener("hashchange", () => { NEW_ITEM_OPENING = false; });
+// `scanned`: the barcode a scan gave (any characters), so it is never read as a name (Codex P2)
+async function showNewItemCard(query, onCreated, scanned = null) {
+  if ($("dialog[open]") || NEW_ITEM_OPENING) return;        // review P2: a double click opened two cards
+  NEW_ITEM_OPENING = true;
+  let cats;
+  try { cats = await loadCats(true).catch(() => []); } finally { NEW_ITEM_OPENING = false; }
+  if ($("dialog[open]")) return;
+  const focused = document.activeElement;
+  // digits typed on the Arabic keyboard count as digits; a short number (an item code) fills no name (review P2)
+  const q = String(query || "").trim().replace(/[٠-٩]/g, (x) => "٠١٢٣٤٥٦٧٨٩".indexOf(x));
+  const digits = !!scanned || /^\d+$/.test(q), code = scanned || (digits && q.length >= 6 ? q : ""), latin = /[a-z]/i.test(q);
+  const canPrice = ME.permissions.includes("items.price"), canNoReturn = ME.permissions.includes("items.no_return");
+  const d = document.createElement("dialog");
+  d.className = "invoice-item-card new-item-card";
+  d.setAttribute("aria-labelledby", "newItemTitle");
+  d.innerHTML = `<form id="niForm"><div class="row between"><h2 id="newItemTitle">صنف جديد</h2>
+      <button type="button" class="btn small secondary" data-ni-close>قفل</button></div>
+    <p class="err" role="alert" hidden></p>
+    <div class="formgrid">
+      <label class="f">الاسم بالإنجليزي<input name="name_en" lang="en" data-upper dir="ltr" autocomplete="off" value="${latin && !digits ? esc(upperEn(q)) : ""}"></label>
+      <label class="f">الاسم بالعربي<input name="name_ar" lang="ar" autocomplete="off" value="${!latin && !digits ? esc(q) : ""}"></label>
+      <label class="f">الباركود<input name="barcode" dir="ltr" inputmode="numeric" autocomplete="off" value="${esc(code)}"></label>
+      <label class="f">اسم العبوة<input name="pack_unit_name" autocomplete="off" value="علبة"></label>
+      <label class="f">عدد الوحدات الصغيرة في العبوة<input name="pack_size" type="number" min="1" step="1" value="1" required></label>
+      <label class="f">اسم الوحدة الصغيرة<input name="base_unit_name" autocomplete="off" placeholder="شريط / أمبول / قرص"></label>
+      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0.01" ${canPrice ? "" : "disabled"}>
+        ${canPrice ? "" : `<span class="muted">السعر للمالك والمدير؛ سعر الفاتورة بيتسجل مع الاعتماد</span>`}</label>
+      <label class="f">القسم<select name="category_id"><option value="">— بدون قسم —</option>${cats.filter((c) => c.is_active && (canNoReturn || !c.no_return))
+        .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
+    </div>
+    <div class="row mt"><button class="btn" type="submit">احفظ وحطه في الفاتورة</button></div></form>`;
+  const form = $("form", d), error = $("[role=alert]", d);
+  let busy = false;
+  const lifecycle = new AbortController();
+  const dismiss = () => {
+    if (!d.open) return;
+    d.close(); d.remove(); lifecycle.abort();
+    if (document.activeElement === document.body && focused?.isConnected) focused.focus();
+  };
+  // Codex P2: leaving the screen closes the card (as showInvoiceItemCard does): no item for an abandoned invoice
+  window.addEventListener("hashchange", dismiss, { signal: lifecycle.signal });
+  $("[data-ni-close]", d).addEventListener("click", () => { if (!busy) dismiss(); });
+  d.addEventListener("cancel", (e) => { e.preventDefault(); if (!busy) dismiss(); });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const f = form.elements, txt = (n) => f[n].value.trim() || null;
+    if (!txt("name_en") && !txt("name_ar")) { error.textContent = "اكتب اسم الصنف (عربي أو إنجليزي)"; error.hidden = false; f.name_en.focus(); return; }
+    // an empty field is left out (the item's own defaults: علبة / وحدة), never sent as null
+    const item = Object.fromEntries(Object.entries({ name_en: txt("name_en") && upperEn(txt("name_en")), name_ar: txt("name_ar"),
+      pack_size: typedWhole(f.pack_size.value) ?? f.pack_size.value, pack_unit_name: txt("pack_unit_name"),
+      base_unit_name: txt("base_unit_name") }).filter(([, v]) => v !== null && v !== ""));
+    if (canPrice && f.public_price.value.trim() !== "") item.public_price = exactPiasters(f.public_price.value) ?? f.public_price.value;
+    const body = { item, barcodes: txt("barcode") ? [txt("barcode")] : [], ...(f.category_id.value ? { category_id: f.category_id.value } : {}) };
+    busy = true; error.hidden = true;
+    try {
+      let created;
+      try { created = await api("/api/items", { method: "POST", body }); }
+      catch (err) {
+        if (err.code !== "possible_duplicate") throw err;
+        const names = (err.details?.duplicates || []).map((x) => x.label || x.name || x.name_en).join("، ");
+        if (!confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)) return;
+        created = await api("/api/items", { method: "POST", body: { ...body, force: true } });
+      }
+      dismiss();
+      onCreated?.(created);
+      toast("✓ اتضاف الصنف");
+    } catch (err) { if (d.open) { error.textContent = err.message; error.hidden = false; } }
+    finally { busy = false; }
+  });
+  document.body.append(d);
+  d.showModal();
+  (digits || !q ? form.elements.name_en : (latin ? form.elements.name_ar : form.elements.name_en)).focus();
+}
+
 function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCreate, onSaved, restore } = {}) {
   if ($("dialog[open]")) return;
   const focused = document.activeElement, current = onThisScreen();
@@ -2596,7 +3001,7 @@ function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCrea
   };
   const newItem = () => {
     box.innerHTML = `<form><h3>صنف جديد</h3>
-      <label class="f">اسم الصنف<input name="name_en" required value="${esc(newName || "")}"></label>
+      <label class="f">اسم الصنف<input name="name_en" lang="en" data-upper dir="ltr" required value="${esc(upperEn(newName))}"></label>
       <label class="f">عدد الوحدات في العبوة<input name="pack_size" type="number" min="1" step="1" value="1" required></label>
       <div class="row"><button class="btn">احفظ</button><button type="button" class="btn secondary" data-card-back>رجوع</button></div></form>`;
     const form = $("form", box);
@@ -2676,14 +3081,14 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     : `<div class="row between"><div><a href="${id ? `#/items/${esc(id)}` : "#/items"}">← رجوع</a>
       <h1>${id ? "تعديل صنف" : "صنف جديد"}</h1></div></div>`}
     <div class="formgrid">
-      <label class="f">الاسم بالإنجليزي <input name="name_en" dir="ltr" value="${esc(it.name_en || "")}"></label>
-      <label class="f">الاسم بالعربي <input name="name_ar" value="${esc(it.name_ar || "")}"></label>
+      <label class="f">الاسم بالإنجليزي <input name="name_en" lang="en" data-upper dir="ltr" value="${esc(it.name_en || "")}"></label>
+      <label class="f">الاسم بالعربي <input name="name_ar" lang="ar" value="${esc(it.name_ar || "")}"></label>
       <label class="f">الشركة <input name="manufacturer" value="${esc(it.manufacturer || "")}"></label>
       <label class="f">المادة الفعالة <input name="active_ingredient" dir="ltr" value="${esc(it.active_ingredient || "")}" placeholder="Amoxicillin + Clavulanic acid">
         <span class="muted">بالإنجليزية كما على العلبة، ومنها يُعثر على المثيل.</span></label>
       <label class="f">التركيز <input name="strength" dir="ltr" value="${esc(it.strength || it.strength_norm || "")}" placeholder="500 mg"></label>
       <label class="f">الشكل <select name="dosage_form"><option value="">—</option>${(it.dosage_form && !FORMS.some((x) => x[0] === it.dosage_form) ? [[it.dosage_form, it.dosage_form], ...FORMS] : FORMS).map(([c, t]) => `<option value="${esc(c)}" ${c === it.dosage_form ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
-      <label class="f">الكود الداخلي <input name="code" value="${esc(it.code || "")}"></label>
+      <label class="f">الكود الداخلي <input name="code" lang="en" dir="ltr" value="${esc(it.code || "")}"></label>
       <label class="f">القسم <select name="category_id"><option value="">— بدون قسم —</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === it.category_id ? "selected" : ""}>${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
       <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" type="number" step="0.01" min="0" value="${it.public_price != null ? money(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
         ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط</span>`}</label>
@@ -2710,7 +3115,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     <p class="muted">امسح هنا الباركود أو الكود المربع الموجود على العلبة. يُحفظ الكود المربع بالكود الدولي الذي بداخله.</p>
     <ul class="plain" id="bcList">${(it.barcodes || []).map((b) => `<li><bdi dir="ltr">${esc(b.code)}</bdi> ${b.gtin ? `<span class="badge b-ok">✓ دولي</span>` : ""}
       ${id ? `<button type="button" class="btn small secondary" data-rm="${esc(b.code)}">إزالة</button>` : ""}</li>`).join("")}</ul>
-    <div class="row"><input id="bcNew" dir="ltr" placeholder="امسح هنا" autocomplete="off"><button type="button" class="btn small secondary" id="bcAdd">أضف</button></div>
+    <div class="row"><input id="bcNew" lang="en" dir="ltr" placeholder="امسح هنا" autocomplete="off"><button type="button" class="btn small secondary" id="bcAdd">أضف</button></div>
     <div class="row mt"><button class="btn">احفظ</button></div></form>`;
   const newCodes = new Set(), removedCodes = new Set();
   const perform = modal ? modal.run : async (action) => {
@@ -2968,6 +3373,14 @@ const ISSUE_AR = {
   same_name_exists: "عميل بنفس الاسم موجود", duplicate_in_file: "مكرر في الملف", invalid_phone: "رقم هاتف غير صحيح",
   invalid_balance: "رصيد غير صحيح", invalid_credit_limit: "حد ائتمان غير صحيح",
   unknown_is_imported: "محلي/مستورد غير مفهوم", unknown_is_drug: "دواء/غير دواء غير مفهوم",
+  unknown_pack_layout: "عدد الشرائط في العلبة غير معروف — حدده",
+};
+// QA-007: the choices for a counted item whose file gives no pack layout (never guessed as "whole box")
+const packLayoutOptions = (x) => {
+  const lay = x.issues.find((i) => i.code === "unknown_pack_layout");
+  if (!lay) return "";
+  return (lay.suggest || []).filter((n) => n > 1 && n < lay.count).map((n) => `<option value="pack:${n}">${n} شريط × ${lay.count / n}</option>`).join("")
+    + `<option value="pack:${lay.count}">بالواحدة: ${lay.count} في العلبة</option><option value="pack:1">علبة كاملة فقط</option><option value="pack:?">عدد آخر في العلبة…</option>`;
 };
 const ACTION_AR = { create: "إضافة", update: "تحديث", link: "ربط", skip: "تجاهل", review: "مراجعة", error: "خطأ" };
 
@@ -2989,12 +3402,34 @@ function viewImport() {
       <label class="f">الملف (Excel / CSV) <input type="file" name="file" required accept=".xlsx,.csv"></label>
       <button class="btn" type="submit">تحليل الملف</button>
     </form>
+    <p class="muted small">ملف كبير (آلاف الأسطر) بياخد دقايق في التحليل، والبيع شغال عادي في الوقت ده.</p>
   </section>`;
   $("#impForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const form = e.target, go = form.querySelector("button[type=submit]");
+    if (go.disabled) return;
     try {
-      const r = await api("/api/imports", { method: "POST", form: new FormData(e.target) });
-      location.hash = `#/import/${r.id}`;
+      // QA-29: the file is analysed as a background job: the rest of the program (the sale screen too) keeps
+      // working, and this screen shows how far it got
+      const fd = new FormData(form); fd.set("background", "1");
+      go.disabled = true;
+      let job;
+      try { ({ job } = await api("/api/imports", { method: "POST", form: fd })); }
+      catch (er) { if (er.code === "import_running" && er.details?.job) job = er.details.job; else throw er; }   // follow the running one
+      let j, misses = 0;
+      for (;;) {
+        try { j = await api(`/api/imports/jobs/${encodeURIComponent(job)}`); misses = 0; }
+        catch (er) {                                   // a dropped poll never loses the job: try again (review P2)
+          if (er.code || ++misses > 30) throw er;     // a server answer (gone, refused) ends it; no answer is retried
+          await new Promise((res) => setTimeout(res, 2000)); continue;
+        }
+        if (j.status !== "running" || !form.isConnected) break;
+        go.textContent = j.total ? `بيحلل… ${j.done} من ${j.total} سطر` : "بيقرا الملف…";
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+      if (!form.isConnected) return;
+      if (j.status === "failed") throw Object.assign(new Error(j.error.message), { code: j.error.code, details: j.error.details });
+      location.hash = `#/import/${j.run_id}`;
     } catch (err) {
       toast(err.message, true);
       if (err.code === "missing_columns") {
@@ -3008,7 +3443,7 @@ function viewImport() {
           ${err.details.preview.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table></div>
           <p class="muted">أسماء الأعمدة غير معروفة. أرسل هذا الملف إلى المطوّر ليضيف هذه الأسماء.</p></section>`);
       }
-    }
+    } finally { go.disabled = false; go.textContent = "تحليل الملف"; }
   });
 }
 
@@ -3044,14 +3479,20 @@ async function viewImportRun(id) {
       <td>${open ? `<select data-dec="${esc(x.id)}">
         <option value="">${x.decision ? esc(x.decision) : "— اختر —"}</option>
         <option value="skip">تجاهل السطر</option>
-        ${x.action === "review" ? `<option value="create">${r.kind === "items" ? "إضافة كصنف جديد" : "تسجيل الرصيد"}</option>` : ""}
+        ${packLayoutOptions(x) || (x.action === "review" ? `<option value="create">${r.kind === "items" ? "إضافة كصنف جديد" : "تسجيل الرصيد"}</option>` : "")}
         ${x.target_id && r.kind === "items" ? `<option value="link:${esc(x.target_id)}">ربط بالصنف الموجود</option>` : ""}
       </select>` : esc(x.decision || "")}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">لا يوجد</td></tr>`}</tbody>
   </table></div></section>`;
   app.querySelectorAll("[data-dec]").forEach((s) => s.addEventListener("change", async () => {
     if (!s.value) return;
-    try { await api(`/api/imports/${id}/decide`, { method: "POST", body: { row_id: s.dataset.dec, decision: s.value } }); toast("تم الحفظ"); }
-    catch (e) { toast(e.message, true); }
+    let decision = s.value;
+    if (decision === "pack:?") {
+      const n = prompt("عدد وحدات البيع (الشرائط) في العلبة");
+      if (n === null || !/^[0-9]+$/.test(n.trim())) { s.value = ""; return; }
+      decision = `pack:${Number(n.trim())}`;
+    }
+    try { await api(`/api/imports/${id}/decide`, { method: "POST", body: { row_id: s.dataset.dec, decision } }); toast("تم الحفظ"); }
+    catch (e) { s.value = ""; toast(e.message, true); }
   }));
   $("#impApply")?.addEventListener("click", async () => {
     if (!confirm("تطبيق الاستيراد؟ العملية تتم مرة واحدة بالكامل أو لا شيء.")) return;
@@ -3182,7 +3623,7 @@ async function viewCountSession(id) {
   const chooseItem = (it) => {
     COUNT_ITEM = it;
     $("#cntPick").innerHTML = "";
-    $("#cntItem").innerHTML = `<div class="panel"><b>${esc(it.name_en || it.name_ar)}</b>
+    $("#cntItem").innerHTML = `<div class="panel"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
       <div class="muted">${esc(it.strength_norm || "")} ${esc(it.dosage_form || "")} — العبوة ${it.pack_size} ${esc(unitName(it))} — موقع ${esc(it.location || "—")}</div>
       <div class="row mt"><label class="f">الكمية <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>
       <label class="f">الموقع <input id="cntLoc" value="${esc(it.location || "")}"></label>
@@ -3192,18 +3633,24 @@ async function viewCountSession(id) {
     $("#cntSave").addEventListener("click", () => save(false));
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
   };
-  const save = async (recount) => {
+  let saving = false;
+  const save = async (recount, confirmRepeat = false) => {
     const qty = typedWhole($("#cntQty").value);
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
+    if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
+    saving = true;
     try {
-      await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
-        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount } });
-      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${qty}`);
+      const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
+        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat } });
+      // the running total after an «إضافة», not only the number typed
+      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}`);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
-      if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) return save(true);
+      if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
+      // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
+      if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
       toast(err.message, true);
-    }
+    } finally { saving = false; }
   };
   const lookup = async () => {
     const v = q.value.trim();
@@ -3246,7 +3693,7 @@ async function viewCountSession(id) {
           <td>${l.counted}</td><td>${l.moves_after_count}</td><td>${l.difference}</td><td>${esc(l.value ?? "")}</td>
           <td>${l.problem ? `<span class="badge b-err">${l.problem === "mixed_levels" ? "جرد بالتشغيلة وبدونها معًا" : l.problem === "adjusted_since_count" ? "اتعدّل بعد العدّ: أعد عدّه" : l.problem === "moved_between_counts" ? "اتباع بين عدّتين: أعد عدّه" : "رصيد سالب"}</span>`
             : l.difference < 0 ? `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>` : l.difference > 0 ? "زيادة وُجدت" : ""}</td></tr>`).join("")}</tbody></table></div>
-        <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy">${reasonOpts(R.adjust, "lost", false)}</select></label>
+        <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
           <button class="btn" id="cntApprove">اعتماد التسويات</button></div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
@@ -3256,11 +3703,13 @@ async function viewCountSession(id) {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
         const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
+        const short = v.lines.filter((l) => l.difference < 0 && !l.problem && !reasons[`${l.item_id}|${l.batch_key || ""}`]);
+        if (short.length && !$("#cntWhy").value) { toast("اختر سبب العجز (لكل الأصناف أو لكل صنف)", true); $("#cntWhy").focus(); return; }
         let reason = null;
         if (zero) { reason = prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
         if (!confirm("اعتماد الجرد وتسجيل التسويات في المخزون؟")) return;
         try {
-          await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value, zero_reason: zero ? z.slice(5) : "lost",
+          await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
             uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } });
           toast("تم اعتماد الجرد"); location.hash = "#/counts";
         } catch (err) { toast(err.message, true); }
@@ -3389,10 +3838,74 @@ async function viewEstockMove() {
   await refresh();
 }
 
+async function viewRegisters() {
+  const cfg = await api("/api/settings/registers");
+  const settings = "/api/settings/registers";
+  const current = cfg.current;
+  const printerList = (ME.permissions.includes("settings.manage")
+    ? (await api("/api/print/printers").catch(() => ({ printers: [] }))).printers : []);
+  const registerFields = (r = {}) => `
+    <label class="f">اسم الدرج <input name="name" value="${esc(r.name)}" maxlength="80" required></label>
+    <label class="f">طابعة الإيصال والدرج <input name="receipt_printer" dir="ltr" list="registerPrinters" value="${esc(r.receipt_printer)}" placeholder="طابعة البرنامج"></label>
+    <label class="f">طابعة الملصقات <input name="label_printer" dir="ltr" list="registerPrinters" value="${esc(r.label_printer)}" placeholder="طابعة البرنامج"></label>
+    <label class="f">فتح الدرج من الطابعة <select name="drawer_kick">
+      ${r.id === 1 ? `<option value="" ${r.drawer_kick == null ? "selected" : ""}>إعداد البرنامج</option>` : ""}
+      <option value="off" ${r.drawer_kick === 0 || !r.id ? "selected" : ""}>متوقف</option>
+      <option value="on" ${r.drawer_kick === 1 ? "selected" : ""}>شغّال</option></select></label>
+    ${r.id ? `<label class="chk"><input name="active" type="checkbox" ${r.active ? "checked" : ""}> درج نشط</label>` : ""}`;
+  app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>هذا الجهاز</h1><a href="#/shift">الشيفت</a></div>
+    ${current ? `<p>الدرج المرتبط: <b>${esc(current.name)}</b></p>` : `<p class="badge b-warn">الجهاز ده مش مربوط بدرج. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الدرج ويضغط «اربط هذا الجهاز».</p>`}
+    ${cfg.can_manage ? `<form id="registerBind" class="row"><label class="f">درج هذا الجهاز <select name="register_id">
+      ${cfg.registers.filter((r) => r.active).map((r) => `<option value="${r.id}" ${r.id === current?.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
+      </select></label><button class="btn" ${cfg.registers.some((r) => r.active) ? "" : "disabled"}>اربط هذا الجهاز</button></form>
+      <p class="muted">اعمل الربط من المتصفح اللي هتبيع منه. لو ربطت نفس الدرج هنا، المتصفح اللي كان مربوط بيه هيفقد الربط.</p>`
+      : `<p class="muted">المالك أو المدير يقدر يربط الدرج من المتصفح ده.</p>`}</section>
+    ${cfg.can_manage ? `<section class="panel"><h2>أدراج الكاشير</h2>
+      <datalist id="registerPrinters">${printerList.map((n) => `<option value="win:${esc(n)}"></option>`).join("")}</datalist>
+      <p class="muted">لو سيبت الطابعة فاضية هتستخدم طابعة البرنامج. للطابعة المشتركة اكتب اسمها زي ما هو متسجل على ويندوز في الجهاز الرئيسي.</p>
+      <p class="muted">فتح الدرج الفرعي من الطابعة يحتاج طابعة مخصصة له.</p>
+      ${cfg.registers.map((r) => `<details class="mt"><summary>${esc(r.name)}${r.active ? "" : " — متوقف"}</summary>
+        <form class="row" data-register="${r.id}">${registerFields(r)}<button class="btn secondary">احفظ</button></form></details>`).join("")}
+      <details class="mt"><summary>أضف درج جديد</summary><form class="row" data-register="">${registerFields()}<button class="btn">أضف</button></form></details></section>
+      <section class="panel"><h2>تشغيل جهاز فرعي</h2><ol>
+        <li>وصّل الجهازين بنفس الشبكة. من الجهاز الرئيسي فعّل الشبكة من <a href="#/system">البرنامج والنسخ الاحتياطي</a>.</li>
+        <li>على الجهاز الفرعي افتح المتصفح واكتب عنوان الجهاز الرئيسي:
+          ${cfg.lan_urls.length ? `<ul>${cfg.lan_urls.map((url) => `<li><code dir="ltr">${esc(url)}</code></li>`).join("")}</ul>` : `<p>عنوان الشبكة مش ظاهر. راجع اتصال الجهاز الرئيسي.</p>`}</li>
+        <li>لو هتستخدم اسم الجهاز، ضيفه في إعداد العناوين المسموح بها <code dir="ltr">PHARM_ALLOWED_HOSTS</code> على الجهاز الرئيسي وأعد تشغيل البرنامج.
+          <p>العناوين المسموح بها: ${cfg.allowed_hosts.length ? `<bdi>${esc(cfg.allowed_hosts.join(", "))}</bdi>` : "مفيش أسماء مضافة"}</p></li>
+        <li>سجّل دخول المالك أو المدير من الجهاز الفرعي، افتح «هذا الجهاز» واربطه بدرجه، وبعدها افتح شيفت الدرج ده.</li>
+      </ol></section>` : ""}`;
+  $("#registerBind")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    await withBusy(f.querySelector("button"), async () => {
+      try {
+        await api(settings + "/bind", { method: "POST", body: { register_id: +f.register_id.value } });
+        toast("تم ربط الجهاز");
+        await viewRegisters();
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+  document.querySelectorAll("[data-register]").forEach((form) => form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rid = form.dataset.register;
+    const body = { name: form.elements.name.value, receipt_printer: form.receipt_printer.value,
+      label_printer: form.label_printer.value, drawer_kick: form.drawer_kick.value ? form.drawer_kick.value === "on" : null };
+    if (rid) body.active = form.active.checked;
+    await withBusy(form.querySelector("button"), async () => {
+      try {
+        await api(rid ? settings + "/" + rid : settings, { method: rid ? "PATCH" : "POST", body });
+        toast("تم الحفظ");
+        await viewRegisters();
+      } catch (err) { toast(err.message, true); }
+    });
+  }));
+}
+
 async function viewSystem() {
   if (!ME.permissions.includes("settings.manage")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
   app.innerHTML = `<section class="panel"><h1>النسخ الاحتياطي</h1><div id="bkBox"><p class="muted">…</p></div></section>
-    <section class="panel"><h1>الهاتف المحمول على شبكة الصيدلية</h1><div id="lanBox"></div></section>
+    <section class="panel"><h1>الهاتف المحمول على شبكة الصيدلية</h1><div id="lanBox"></div><p><a href="#/registers">هذا الجهاز — تشغيل جهاز فرعي</a></p></section>
     <section class="panel"><h1>شكل الفاتورة المطبوعة والملصقات</h1><div id="rcBox"></div></section>
     <section class="panel" id="dvPanel"><h1>رجّع إعدادات الأجهزة والطباعة من نسخة قديمة</h1><div id="dvBox"><p class="muted">…</p></div></section>
     <section class="panel"><h1>مساحة البيانات ومدة الاحتفاظ بها</h1><div id="stoBox"><p class="muted">جارٍ الحساب…</p></div></section>
@@ -3432,13 +3945,14 @@ function updatePanelHtml(st) {
 }
 function smartLastHtml(u) {
   const res = u.result || {};
+  if (u.refused && !u.request) return `<p class="badge b-warn">التحديث ما بدأش والبرنامج ما اتقفلش: ${esc(u.refused.reason || "")}</p>`;
   return res.state === "rolled_back" ? `<p class="badge b-warn">آخر تحديث ما اشتغلش، فالبرنامج رجع لوحده للنسخة اللي قبله وبياناتك زي ما هي.</p>`
     : res.state === "aborted" ? `<p class="badge b-warn">آخر تحديث اتلغى قبل ما يغيّر حاجة: ${esc(res.reason || "")}</p>` : "";
 }
 function smartUpdateHtml(u) {
   const last = "";
   if (u.request) {
-    return `${last}<p class="badge b-ok">✓ التحديث جاهز ومستني <b>${u.request.when === "after_close" ? "قفل الوردية" : "أول دقيقة هادية"}</b></p>
+    return `${last}<p class="badge b-ok">✓ التحديث جاهز ومستني <b>${u.request.when === "after_close" ? "قفل الشيفت" : "أول دقيقة هادية"}</b></p>
       ${u.waiting ? `<p class="muted">مستني: ${esc(u.waiting)}</p>` : ""}
       <p class="muted">البرنامج هيقفل ويفتح لوحده (دقيقة تقريبًا)، ومش هيحصل وانت بتبيع.</p>
       <button class="btn secondary" id="updCancel">إلغاء الميعاد</button>`;
@@ -3450,7 +3964,7 @@ function smartUpdateHtml(u) {
     ${u.database ? `<p class="muted">فيه تعديل على قاعدة البيانات: هيتجرّب الأول على نسخة منها، وبياناتك الأصلية مش بتتلمس إلا لو كل الفحوص نجحت.</p>` : ""}
     <p class="muted">بياخد نسخة احتياطية الأول. لو أي حاجة فشلت، البرنامج بيرجع لوحده للنسخة القديمة.</p>
     <div class="row"><button class="btn" id="updNow">حدّث دلوقتي</button>
-      <button class="btn secondary" id="updClose">حدّث بعد قفل الوردية</button></div>`;
+      <button class="btn secondary" id="updClose">حدّث بعد قفل الشيفت</button></div>`;
 }
 function bindSmartUpdate() {
   const schedule = async (when, b) => {
@@ -3528,7 +4042,8 @@ function printLook(dataUrl) {
 }
 async function renderReceiptCfg(c) {
   const order = (await api("/api/settings/sales")).line_order;
-  const rstep = ME.permissions.includes("settings.manage") ? (await api("/api/settings/rounding")).step : 0;
+  const rcfg = ME.permissions.includes("settings.manage") ? await api("/api/settings/rounding") : { step: 0, manual_limit: 0 };
+  const rstep = rcfg.step;
   const pr = await api("/api/print/printers").catch(() => ({ printers: [], shaping: true }));
   const chk = (k, t) => `<label class="chk"><input type="checkbox" name="${k}" ${c[k] ? "checked" : ""}> ${t}</label>`;
   $("#rcBox").innerHTML = `<form id="rcForm" class="formgrid">
@@ -3553,6 +4068,8 @@ async function renderReceiptCfg(c) {
     <label class="f">أسماء الأصناف <select name="names"><option value="en" ${c.names === "en" ? "selected" : ""}>إنجليزي</option><option value="ar" ${c.names === "ar" ? "selected" : ""}>عربي</option><option value="both" ${c.names === "both" ? "selected" : ""}>الاثنان</option></select></label>
     <label class="f">ترتيب الأصناف في الفاتورة (على الشاشة والحفظ والطباعة) <select name="line_order"><option value="alpha" ${order === "alpha" ? "selected" : ""}>أبجدي A→Z (الافتراضي — أسرع في التحضير)</option><option value="entry" ${order === "entry" ? "selected" : ""}>كما أُدخلت</option></select></label>
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding">${[[0, "من غير تقريب"], [25, "ربع جنيه"], [50, "نص جنيه"], [100, "جنيه"]].map(([v, t]) => `<option value="${v}" ${rstep === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${money(rcfg.manual_limit)}" autocomplete="off">
+      <span class="muted">زرار «تقريب يدوي» في الدفع النقدي بيقرّب لأقرب جنيه تحت أو فوق، لحد المبلغ ده بس. صفر = الزرار مقفول. أقصى حاجة 5 جنيه.</span></label>
     <fieldset class="lblp"><legend>طابعة الإيصال والدرج</legend>
       <label class="f">الطابعة <input name="receipt_target" list="prnList" dir="ltr" value="${esc(c.receipt_target || "")}" placeholder="${pr.env !== "none" ? esc(pr.env) : "browser"}"></label>
       <datalist id="prnList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("")}</datalist>
@@ -3604,13 +4121,13 @@ async function renderReceiptCfg(c) {
       <label class="f">كود ثانٍ أسفل الإيصال (اختياري) <input name="qr2_text" dir="ltr" maxlength="213" value="${esc(c.qr2_text || "")}" placeholder="https://maps.app.goo.gl/..."></label>
       <label class="f">الكلمة تحته (فارغ = تلقائي) <input name="qr2_caption" maxlength="40" value="${esc(c.qr2_caption || "")}" placeholder="موقعنا على الخريطة"></label>
       <p class="muted">تطبع الطابعة الحرارية بالأبيض والأسود فقط: يختفي الرمادي الفاتح ويصير الغامق أسود. بعد الحفظ اضغط «اطبع آخر فاتورة كتجربة» وجرّب قراءة الكود بالهاتف.</p></fieldset>
-    <div>${chk("show_cashier", "اسم البائع")}${chk("show_customer", "اسم العميل")}${chk("show_expiry", "صلاحية كل صنف")}${chk("show_return_policy", "سياسة المرتجع (والأصناف التي لا يُقبل إرجاعها)")}${chk("show_item_count", "عدد الأصناف")}${chk("show_change", "المدفوع والباقي للعميل (وقت البيع)")}</div>
+    <div>${chk("show_cashier", "اسم البائع")}${chk("show_customer", "اسم العميل")}${chk("show_expiry", "صلاحية كل صنف")}${chk("show_return_policy", "سياسة المرتجع (والأصناف التي لا يُقبل إرجاعها)")}${chk("show_item_count", "عدد الأصناف")}${chk("show_change", "المدفوع والباقي للعميل (وقت البيع)")}${chk("show_item_discount", "سطر خصم الأصناف")}${chk("show_invoice_discount", "سطر خصم الفاتورة")}${chk("show_rounding", "سطر التقريب")}</div>
+    <p class="muted small">لو خبّيت سطر خصم، الإيصال يطبع الأسعار بعد الخصم والإجمالي النهائي بس. اسم البائع = اللي عمل البيعة.</p>
     <fieldset class="lblp lbprev"><legend>معاينة الإيصال</legend>
       <p id="rcPreviewMessage" class="muted" role="status"></p>
       <img id="rcPreview" hidden alt="معاينة الإيصال ببيانات تجريبية">
     </fieldset>
     <div class="row"><button class="btn">احفظ</button><a href="#" id="rcTry">اطبع آخر فاتورة كتجربة</a></div></form>`;
-  LABEL_CFG = c;
   RC_LOGO = undefined;
   $("#rcLogoFile").addEventListener("change", async (e) => {
     const file = e.target.files[0]; if (!file) return;
@@ -3631,7 +4148,7 @@ async function renderReceiptCfg(c) {
   const appearanceFields = ["title", "header", "footer", "tax_no", "cr_no", "time_format", "names",
     "template", "qr_text", "qr_caption", "qr2_text", "qr2_caption"];
   const appearanceChecks = ["show_cashier", "show_customer", "show_expiry", "show_return_policy",
-    "show_item_count", "show_change"];
+    "show_item_count", "show_change", "show_item_discount", "show_invoice_discount", "show_rounding"];
   const appearance = () => ({
     paper: +lf.paper.value, lines: [lf.l0.value, lf.l1.value, ...c.lines.slice(2)],
     ...Object.fromEntries(appearanceFields.map((key) => [key, lf.elements[key].value])),
@@ -3701,6 +4218,11 @@ async function renderReceiptCfg(c) {
     const f = e.target;
     try { await api("/api/settings/sales", { method: "PUT", body: { line_order: f.line_order.value } });
       if (f.rounding && +f.rounding.value !== rstep) await api("/api/settings/rounding", { method: "PUT", body: { step: +f.rounding.value } });
+      if (f.manual_limit) {
+        const ml = exactPiasters(f.manual_limit.value.trim() || "0");
+        if (ml == null || ml < 0 || ml > 500) throw new Error("أقصى تقريب يدوي من صفر لـ 5 جنيه");
+        if (ml !== rcfg.manual_limit) await api("/api/settings/rounding", { method: "PUT", body: { manual_limit: ml } });
+      }
       renderReceiptCfg(await api("/api/settings/receipt", { method: "PUT", body: { ...appearance(), auto_receipt: f.auto_receipt.checked,
       auto_receipt_min: toPiasters(f.auto_receipt_min.value) || 0, copies: +f.copies.value, drawer_on_cash: f.drawer_on_cash.checked, drawer_timing: f.drawer_timing.value,
       label_barcode_source: f.label_barcode_source.value, label_size: labelSize(f), label_fields: labelFields(f), label_pharmacy: f.label_pharmacy.value, label_phone: f.label_phone.value, label_a4: f.label_a4.value.trim(), label_lang: f.label_lang.value, label_target: f.label_target.value.trim(), receipt_target: f.receipt_target.value.trim(),
@@ -3872,6 +4394,7 @@ async function viewSalesAdvanced() {
   const now = new Date(), dt = (d, h) => `${isoDay(d)}T${h}`;
   const sel = new Set(), types = new Set();
   let R = null, item = null, open = null, loadSeq = 0;
+  let marks = [""];     // where each listed page starts: "" = the newest invoice, else the last invoice of the page before
   app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك ←</a></div>
     <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "today" ? "on" : ""}">${t}</button>`).join("")}</div>
       <label class="f">من <input type="datetime-local" id="iF" value="${dt(now, "00:00")}"></label><label class="f">إلى <input type="datetime-local" id="iT" value="${dt(now, "23:59")}"></label></div>
@@ -3883,26 +4406,65 @@ async function viewSalesAdvanced() {
       <button class="btn" id="iGo">اعرض</button></div><div id="iItemRes" class="cands"></div><div id="iItemChip"></div></section>
   <section class="panel" id="iRep"><div id="iBox"><p class="muted">جارٍ التحميل…</p></div></section><div id="iDetail"></div>`;
   const reportBox = $("#iBox");
-  const load = async () => {
-    const seq = ++loadSeq;
+  // a first load asks the question afresh; another page of the same answer keeps its totals and its moment
+  // (`until`), so the pages stay the ones the totals describe and nothing is added up again (#461)
+  // Pages are cut by the invoice they follow (`after`), not by a position: a void or a sale at the till between
+  // two clicks cannot push an invoice off both pages (Codex P2)
+  const load = async (page = 0) => {
+    const seq = ++loadSeq, keep = page && R ? R : null;
+    if (!keep) marks = [""];
     const current = () => seq === loadSeq && reportBox.isConnected;
     const f = $("#iF").value, t = $("#iT").value;
     if (!f || !t) return toast("اختر الفترة", true);
     $("#iBox").innerHTML = `<p class="muted">جارٍ التحميل…</p>`; $("#iDetail").innerHTML = ""; sel.clear(); open = null;
-    const qs = new URLSearchParams({ from: f, to: t, types: [...types].join(","), q: $("#iQ").value.trim(), item: item?.id || "", user: $("#iUser").value, lines: "1" });
-    const asked = { f, t, q: $("#iQ").value.trim(), user: $("#iUser").value, types: types.size, item: item ? item.id : "" };
+    // another page repeats the question that was answered, not the controls as they stand now
+    const qs = keep ? new URLSearchParams(keep.base)
+      : new URLSearchParams({ from: f, to: t, types: [...types].join(","), q: $("#iQ").value.trim(), item: item?.id || "", user: $("#iUser").value, lines: "1" });
+    const base = new URLSearchParams(qs);       // the same question, for the other pages and for an export
+    if (keep) { qs.set("after", marks[page]); qs.set("totals", "0"); qs.set("until", keep.as_of); }
+    const asked = keep ? keep.asked : { f, t, q: $("#iQ").value.trim(), user: $("#iUser").value, types: types.size, item: item ? item.id : "" };
     let result;
     try { result = await api(`/api/reports/invoices?${qs}`); }
     catch (er) { if (current()) { reportBox.innerHTML = ""; toast(er.message, true); } return; }
     if (!current()) return;
     R = result;
+    if (keep) { R.totals = keep.totals; R.as_of = keep.as_of; }
+    R.page = page;
+    if (R.next_after) marks[page + 1] = R.next_after;
+    R.base = base;
     R.asked = asked;               // the E-Stock side follows the request that was answered, not the live controls (Codex P2)
     if ($("#iUser").options.length === 1) $("#iUser").insertAdjacentHTML("beforeend", R.sellers.map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join(""));
     draw();
   };
   const sub = () => `${stamp(R.from)} ← ${stamp(R.to)}`;
   // a file or a printout of a capped list says so, as the screen does (#324 R22)
-  const subOut = () => sub() + (R.truncated ? " — ⚠ أول 3000 فاتورة فقط من الفترة" : "");
+  const paged = () => R.truncated || R.page > 0;
+  const pageText = () => `الفواتير ${R.offset + 1} إلى ${R.offset + R.rows.length} من ${R.total_rows}`;
+  const subOut = () => sub() + (paged() ? ` — ⚠ ${pageText()} — الإجماليات لكل الفترة` : "");
+  // every match of the period, page by page in the server's stable order; the totals came with the first answer (#461)
+  // The file is its own fresh answer: totals and rows asked together, each page strictly after the last invoice
+  // of the one before and nothing newer than the first answer. A void or a return at the till while the pages
+  // are read would leave rows that no longer add up to the totals: that is detected and the whole read is
+  // done again, so the file never carries a total its rows do not make (Codex P2).
+  const allRows = async () => {
+    if (!paged()) return { rows: R.rows, totals: R.totals };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const rows = []; let first = null;
+      for (let after = "", more = true; more;) {
+        const qs = new URLSearchParams(R.base);
+        if (first) { qs.set("totals", "0"); qs.set("until", first.as_of); qs.set("after", after); }
+        const page = await api(`/api/reports/invoices?${qs}`);
+        first = first || page;
+        rows.push(...page.rows);
+        after = page.next_after; more = Boolean(after);
+      }
+      const done = rows.filter((r) => r.status === "completed"), T = first.totals;
+      const sum = (k) => done.reduce((a, r) => a + r[k], 0);
+      if (rows.length === T.n && ["total", "returned_total", "net", "paid_cash", "paid_card", "paid_transfer", "on_credit"].every((k) => sum(k) === T[k])
+        && (!R.show_cost || done.reduce((a, r) => a + (r.unknown_cost ? 1 : 0), 0) === T.unknown_cost_n)) return { rows, totals: T };
+    }
+    throw new Error("الفواتير بتتغير دلوقتي على الكاشير؛ جرّب التصدير تاني بعد لحظة");
+  };
   const cls = (r) => (r.status === "voided" ? "inv-void" : r.status === "draft" ? "inv-draft" : r.returned_total ? "inv-ret" : r.discount_total ? "inv-disc" : "");
   const draw = () => {
     const T = R.totals, cost = R.show_cost;
@@ -3910,7 +4472,8 @@ async function viewSalesAdvanced() {
       <span class="row noprint"><button class="btn small secondary" id="iXl">⬇ Excel</button><button class="btn small secondary" data-pr="short">🖨 مختصر</button>
         <button class="btn small secondary" data-pr="full">🖨 كامل بالأصناف</button><button class="btn small secondary" data-pr="sel" disabled>🖨 المحدد</button>
         ${can("items.write") ? `<button class="btn small secondary" id="iShort" disabled>📝 أضف أصناف الفواتير المحددة إلى النواقص</button>` : ""}</span></div>
-      ${R.truncated ? `<p class="badge b-warn">⚠ أول 3000 فاتورة فقط — قلّل الفترة</p>` : ""}
+      ${paged() ? `<p class="row noprint"><span class="badge b-info">${pageText()} — <span>الإجماليات لكل فواتير الفترة، وملف Excel فيه كل الفواتير</span></span>
+        <button class="btn small secondary" id="iPrev" ${R.page ? "" : "disabled"}>→ السابق</button><button class="btn small secondary" id="iNext" ${R.truncated ? "" : "disabled"}>التالي ←</button></p>` : ""}
       <div class="totals"><div>الفواتير<b>${T.n}</b><span>${T.returned_n} <span>عليها مرتجع</span> · ${T.discounted_n} <span>عليها خصم</span></span></div><div>قبل الخصم<b>${money(T.subtotal)}</b></div>
         <div>خصم الأصناف<b>${money(T.item_discount)}</b></div><div>خصم العميل (تعاقد)<b>${money(T.customer_discount)}</b></div><div>بعد الخصم<b>${money(T.total)}</b>${T.delivery_fee ? `<span>منها توصيل ${money(T.delivery_fee)}</span>` : ""}</div>
         <div>المرتجع<b>${money(T.returned_total)}</b></div><div class="t-ok">الصافي<b>${money(T.net)}</b></div><div>النقدي<b>${money(T.paid_cash)}</b></div>
@@ -3940,14 +4503,22 @@ async function viewSalesAdvanced() {
     }));
     $("#iBox").querySelectorAll("[data-s]").forEach((cb) => cb.addEventListener("change", () => { cb.checked ? sel.add(+cb.dataset.s) : sel.delete(+cb.dataset.s); selUi(); }));
     $("#iAll")?.addEventListener("change", (e) => { $("#iBox").querySelectorAll("[data-s]").forEach((cb) => { cb.checked = e.target.checked; cb.checked ? sel.add(+cb.dataset.s) : sel.delete(+cb.dataset.s); }); selUi(); });
-    $("#iXl").addEventListener("click", () => exportXlsx("فواتير البيع", subOut(), sheets()));
+    $("#iXl").addEventListener("click", async (e) => {
+      const asked = R;
+      try {
+        const all = await withBusy(e.currentTarget, allRows);
+        if (all && asked === R) exportXlsx("فواتير البيع", sub(), sheets(all.rows, all.totals));
+      } catch (er) { toast(er.message, true); }
+    });
+    $("#iPrev")?.addEventListener("click", () => load(R.page - 1));
+    $("#iNext")?.addEventListener("click", () => load(R.page + 1));
     // E-Stock has no payment types or sellers here: with those filters on, its rows would not answer the question
-    // E-Stock counts whole days: part of a day would add sales outside the window; a capped program total (first
-    // 3000 invoices) is never added up (U4 review)
+    // E-Stock counts whole days: part of a day would add sales outside the window. The program total is the
+    // whole period's, whatever page is listed (#461)
     const A = R.asked, fullDays = A.f.slice(11) === "00:00" && A.t.slice(11) === "23:59";
     if (!A.types && !A.user && fullDays) {
       estockSalesBelow($("#iBox"), A.f.slice(0, 10), A.t.slice(0, 10), A.q,
-        A.item || R.truncated ? null : T.total, A.item).catch(() => {});
+        A.item ? null : T.total, A.item).catch(() => {});
     } else { ES_SEQ++; document.querySelector("#esBelow")?.remove(); }   // a pending answer is dropped too (Codex P2)
     $("#iBox").querySelectorAll("[data-pr]").forEach((b) => b.addEventListener("click", () => printInv(b.dataset.pr)));
     $("#iShort")?.addEventListener("click", async () => {
@@ -3976,22 +4547,22 @@ async function viewSalesAdvanced() {
     }));
     $("#iDet").scrollIntoView({ behavior: "smooth", block: "start" });
   };
-  const sheets = () => {
-    const cost = R.show_cost, T = R.totals;
+  const sheets = (all = R.rows, T = R.totals) => {
+    const cost = R.show_cost;
     return [{ name: "الفواتير", columns: [N("رقم"), Tx("الوقت"), Tx("الحالة"), Tx("العميل"), Tx("الموظف"), N("أصناف"), M("قبل الخصم"), M("خصم الأصناف"), M("خصم العميل"), M("بعد الخصم"),
         M("المرتجع"), M("الصافي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), ...(cost ? [M("الربح")] : [])],
-      rows: R.rows.map((r) => [r.sale_no, `${dayOf(r.completed_at || r.created_at)} ${hhmm(r.completed_at || r.created_at)}`, r.status === "voided" ? "ملغاة" : r.status === "draft" ? "معلقة" : r.returned_total ? "عليها مرتجع" : "مكتملة",
+      rows: all.map((r) => [r.sale_no, `${dayOf(r.completed_at || r.created_at)} ${hhmm(r.completed_at || r.created_at)}`, r.status === "voided" ? "ملغاة" : r.status === "draft" ? "معلقة" : r.returned_total ? "عليها مرتجع" : "مكتملة",
         r.customer || "", r.seller || "", r.lines, r.subtotal, r.item_discount, r.customer_discount, r.total, r.returned_total, r.net, r.paid_cash, r.paid_card, r.paid_transfer, r.on_credit, ...(cost ? [r.status === "completed" ? r.profit : null] : [])]),
       total: ["الإجمالي", "", "", "", "", null, T.subtotal, T.item_discount, T.customer_discount, T.total, T.returned_total, T.net, T.paid_cash, T.paid_card, T.paid_transfer, T.on_credit, ...(cost ? [T.profit] : [])] },
     { name: "الأصناف", columns: [N("رقم الفاتورة"), Tx("الصنف"), N("الكمية بالوحدة"), N("المُرتجع منها"), M("قبل الخصم"), Tx("الخصم"), M("بعد الخصم")],
-      rows: R.rows.flatMap((r) => (r.items || []).map((x) => [r.sale_no, x.name_en || x.name_ar, x.qty, x.returned, x.gross, x.discount_bp ? `${pct(x.discount_bp)}%` : "", x.net])) }];
+      rows: all.flatMap((r) => (r.items || []).map((x) => [r.sale_no, x.name_en || x.name_ar, x.qty, x.returned, x.gross, x.discount_bp ? `${pct(x.discount_bp)}%` : "", x.net])) }];
   };
   const printInv = (mode) => {
     const rows = mode === "sel" ? [...sel].sort((a, b) => a - b).map((i) => R.rows[i]) : R.rows;
     const box = document.createElement("div");
     if (mode === "full") {
       box.innerHTML = rows.map((r) => `<section class="inv-print"><h3>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(dayOf(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} — ${esc(r.customer || "بدون عميل")} — ${esc(r.seller || "")}</h3>
-        <table><thead><tr><th>الصنف</th><th>الكمية</th><th>المُرتجع</th><th>بعد الخصم</th></tr></thead><tbody>${(r.items || []).map((x) => `<tr><td>${esc(x.name_en || x.name_ar)}</td><td>${esc(fmtStock(x.qty, x))}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td><td class="num">${money(x.net)}</td></tr>`).join("")}</tbody>
+        <table><thead><tr><th>الصنف</th><th>الكمية</th><th>المُرتجع</th><th>بعد الخصم</th></tr></thead><tbody>${(r.items || []).map((x) => `<tr><td>${bidi(upperEn(x.name_en || x.name_ar))}</td><td>${esc(fmtStock(x.qty, x))}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td><td class="num">${money(x.net)}</td></tr>`).join("")}</tbody>
         <tfoot><tr><td colspan="3">الإجمالي${r.returned_total ? ` · مرتجع ${money(r.returned_total)} · الصافي ${money(r.net)}` : ""}</td><td class="num"><b>${money(r.total)}</b></td></tr></tfoot></table></section>`).join("");
     } else {
       const copy = $("#iBox").cloneNode(true);
@@ -4013,9 +4584,9 @@ async function viewSalesAdvanced() {
     document.querySelectorAll("[data-it]").forEach((x) => { const on = types.has(x.dataset.it); x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
     load();
   }));
-  $("#iGo").addEventListener("click", load);
+  $("#iGo").addEventListener("click", () => load());
   $("#iQ").addEventListener("keydown", (e) => { if (e.key === "Enter") load(); });
-  $("#iUser").addEventListener("change", load);
+  $("#iUser").addEventListener("change", () => load());
   let tm;
   $("#iItem").addEventListener("input", (e) => { clearTimeout(tm); tm = setTimeout(async () => {
     const v = e.target.value.trim(); if (v.length < 2) { $("#iItemRes").innerHTML = ""; return; }
@@ -4069,9 +4640,13 @@ async function viewSalesSimple() {
   }
 }
 
-// #114: the refund goes back the way the sale was paid (credit sale -> the customer's account, card only -> card);
-// the cashier can still pick another method
-function refundDefault(s) {
+// #487: mixed receipts default to the original tender allocation.
+function refundDefault(s, exchange = false) {
+  const tenders = [s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit].filter((n) => n > 0).length;
+  const cards = (s.payments || []).filter((p) => p.method === "card").map((p) => p.channel);
+  const wallets = (s.payments || []).filter((p) => p.method === "transfer").map((p) => p.channel_id);
+  if (tenders > 1 || new Set(cards).size > 1 || new Set(wallets).size > 1 ||
+      (exchange && (s.paid_card || s.paid_transfer))) return "original";
   if (s.on_credit > 0 && !s.paid_cash && s.customer_id) return "credit";
   if (s.paid_card > 0 && !s.paid_cash && !s.on_credit && !s.paid_transfer) return "card";
   if (s.paid_transfer > 0 && !s.paid_cash && !s.on_credit && !s.paid_card) return "transfer";
@@ -4088,15 +4663,22 @@ function cashRefundRoom(s) {
   return Math.max(0, cashIn + (s.paid_card || 0) + (s.paid_transfer || 0) - back);
 }
 
-function refundOptions(s, includeWallet = false) {
+function refundOptions(s, includeWallet = false, exchange = false) {
   const room = cashRefundRoom(s), left = (s.total || 0) + (s.rounding || 0) - (s.returned_total || 0);
-  const cash = !room ? "نقدًا من الخزينة — غير متاح: الفاتورة آجل" : room < left ? `نقدًا من الخزينة (حتى ${money(room)} ج)` : "نقدًا من الخزينة";
-  const opts = [["cash", cash, !room], ...(s.paid_card ? [["card", "بطاقة", false]] : []),
+  const cash = !room ? "نقدًا من الدرج — غير متاح: الفاتورة آجل" : room < left ? `نقدًا من الدرج (حتى ${money(room)} ج)` : "نقدًا من الدرج";
+  const want = refundDefault(s, exchange);
+  const opts = [["cash", cash, !room], ...(want === "original" ? [["original", "حسب وسائل الدفع الأصلية", false]] : []),
+    ...(s.paid_card && !exchange ? [["card", "بطاقة", false]] : []),
     ...(includeWallet && s.paid_transfer ? [["transfer", "رجّع للمحفظة الأصلية", false]] : []),
     ...(s.customer_id ? [["credit", "على حساب العميل", false]] : [])];
-  const want = refundDefault(s), ok = opts.filter((o) => !o[2]);
+  const ok = opts.filter((o) => !o[2]);
   const pick = ok.some((o) => o[0] === want) ? want : (ok[0] || opts[0])[0];
   return opts.map(([v, t, off]) => ({ value: v, label: t, disabled: off, selected: v === pick }));
+}
+
+const REFUND_METHOD_LABELS = { cash: "نقدي", card: "بطاقة", credit: "على الحساب", transfer: "المحفظة الأصلية" };
+function refundParts(parts) {
+  return parts.map((p) => `${REFUND_METHOD_LABELS[p.method]}${p.channel ? ` · ${p.channel}` : ""} ${money(p.amount)} ج`).join("، ");
 }
 
 // ------------------------------------------------------------------ return + replacement in one operation (part 3 item 6a)
@@ -4126,14 +4708,15 @@ async function viewExchange() {
     try {
       const t = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { preview: true, lines, new_sale_id: draft.id, draft_version: draft.version, refund_method: $("#exRm").value } });
       box.innerHTML = `<div class="totals"><div>قيمة المرتجع<b>${money(t.returned)}</b></div><div>فاتورة الاستبدال<b>${money(t.new_total)}</b></div>
-        <div class="${t.net >= 0 ? "" : "t-ok"}">${t.net >= 0 ? "العميل يدفع" : "يرجع للعميل"}<b>${money(Math.abs(t.net))}</b></div></div>`;
+        <div class="${t.net >= 0 ? "" : "t-ok"}">${t.net >= 0 ? "العميل يدفع" : "يرجع للعميل"}<b>${money(Math.abs(t.net))}</b></div></div>
+        ${t.refund_due?.length ? `<p>${esc(refundParts(t.refund_due))}</p>` : ""}`;
       return { lines, t };
     } catch (e) { box.innerHTML = `<p class="badge b-err">${esc(e.message)}</p>`; return null; }
   };
   const drawDraft = () => {
     // the replacement changed: decisions typed for the old findings never carry over (Codex P1 on #396)
     findings = []; if ($("#exSafe")) $("#exSafe").innerHTML = "";
-    $("#exNew").innerHTML = draft && draft.lines.length ? `<table><tbody>${draft.lines.map((l) => `<tr><td>${esc(l.item.name)}</td><td>${l.qty_base}</td><td class="num">${money(l.net)}</td>
+    $("#exNew").innerHTML = draft && draft.lines.length ? `<table><tbody>${draft.lines.map((l) => `<tr><td>${bidi(upperEn(l.item.name))}</td><td>${l.qty_base}</td><td class="num">${money(l.net)}</td>
       <td><button class="btn small secondary" data-xdel="${esc(l.id)}">✕</button></td></tr>`).join("")}</tbody></table>` : H("مفيش أصناف استبدال لسه");
     $("#exNew").querySelectorAll("[data-xdel]").forEach((b) => b.addEventListener("click", async () => {
       try { draft = await api(`/api/sales/${draft.id}/lines/${b.dataset.xdel}`, { method: "DELETE" }); drawDraft(); totals(); } catch (e) { toast(e.message, true); }
@@ -4145,16 +4728,20 @@ async function viewExchange() {
     $("#exSale").innerHTML = `<section class="panel"><div class="row between"><h2>فاتورة ${sale.sale_no} — ${esc(sale.customer || "بدون عميل")}</h2>
       ${sale.in_window ? `<span class="badge b-ok">في مدة المرتجع (المدة: ${sale.window_days})</span>` : `<span class="badge b-warn">⚠ بعد مدة المرتجع (${sale.age_days} يوم) — محتاج موافقة</span>`}</div>
       <table><thead><tr><th>الصنف</th><th>الكود</th><th>اتباع</th><th>اترجع قبل كده</th><th>متاح للمرتجع</th><th>الصافي بعد الخصم</th><th>كمية المرتجع</th></tr></thead><tbody>
-      ${sale.lines.map((l) => `<tr><td>${esc(l.name)}</td><td>${esc(l.code || "")}</td><td>${l.sold}</td><td>${l.returned}</td><td>${l.returnable}</td><td class="num">${money(l.net)}</td>
+      ${sale.lines.map((l) => `<tr><td>${bidi(upperEn(l.name))}</td><td>${esc(l.code || "")}</td><td>${l.sold}</td><td>${l.returned}</td><td>${l.returnable}</td><td class="num">${money(l.net)}</td>
         <td>${l.returnable ? `<input class="narrow" type="number" min="0" max="${l.returnable}" step="1" inputmode="numeric" data-xr="${esc(l.id)}">` : H("اترجع كله")}</td></tr>`).join("")}</tbody></table>
-      <div class="row mt"><label class="f">المرتجع يرجع<select id="exRm">${refundOptions(full).filter((o) => o.value !== "card").map((o) => `<option value="${o.value}" ${o.selected ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>
+      <div class="row mt"><label class="f">المرتجع يرجع<select id="exRm">${refundOptions(full, false, true).map((o) => `<option value="${o.value}" ${o.selected ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>
         <label class="f grow">السبب<input id="exWhy" placeholder="مثال: العميل غيّر الصنف"></label></div>
       <h3 class="mt">أصناف الاستبدال</h3><form class="row" id="exAdd"><input name="q" class="grow" placeholder="امسح الباركود أو اكتب الصنف"><input name="n" class="narrow" type="number" min="1" step="1" value="1"><button class="btn small secondary">ضيف</button></form>
       <div id="exNew" class="mt"></div><div id="exTot" class="mt"></div><div id="exSafe" class="mt"></div>
-      <div class="row mt"><label class="f">الفرق يتدفع<select id="exPm"><option value="cash">نقدي</option><option value="card">بطاقة</option>${sale.customer_id ? `<option value="credit">على حساب العميل</option>` : ""}</select></label>
-        <label class="f" id="exChW" hidden>الجهاز<select id="exCh">${(CHANNELS || []).filter((c) => c.kind === "card").map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
+      <div class="row mt"><label class="f">الفرق يتدفع<select id="exPm"><option value="cash">نقدي</option><option value="card">بطاقة</option><option value="transfer">تحويل</option>${sale.customer_id ? `<option value="credit">على حساب العميل</option>` : ""}</select></label>
+        <label class="f" id="exChW" hidden>وسيلة الدفع<select id="exCh"></select></label>
         <button class="btn big" id="exGo">سجّل المرتجع والاستبدال</button></div></section>`;
-    $("#exPm").addEventListener("change", () => { $("#exChW").hidden = $("#exPm").value !== "card" || !$("#exCh").options.length; });
+    $("#exPm").addEventListener("change", () => {
+      const channels = CHANNELS.filter((c) => c.kind === $("#exPm").value);
+      $("#exCh").innerHTML = channels.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+      $("#exChW").hidden = !channels.length;
+    });
     draft = null; drawDraft(); totals();
     // safety findings of the replacement items: shown here, decided here, sent with the exchange (Codex P2 on #396)
     const showFindings = (fs) => {
@@ -4192,9 +4779,9 @@ async function viewExchange() {
       await withBusy(btn, async () => {
         try {
           const r = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { lines: got.lines, new_sale_id: draft.id,
-            refund_method: $("#exRm").value, pay_method: $("#exPm").value, channel_id: $("#exPm").value === "card" ? $("#exCh").value || null : null, reason: $("#exWhy").value, version: draft.version, request_id: (draft.request_id ||= newKey()), safety_decisions: decisions(), expected_new_total: got.t.new_total, cost_reason: draft.cost_reason || null, receipt: true } });
+            refund_method: $("#exRm").value, pay_method: $("#exPm").value, channel_id: $("#exCh").value || null, reason: $("#exWhy").value, version: draft.version, request_id: (draft.request_id ||= newKey()), safety_decisions: decisions(), expected_new_total: got.t.new_total, expected_refund_due: got.t.refund_due, cost_reason: draft.cost_reason || null, receipt: true } });
           exchangeDevices(r);
-          toast(r.net >= 0 ? `✓ اتسجل — العميل يدفع ${money(r.net)} ج` : `✓ اتسجل — يرجع للعميل ${money(-r.net)} ج`);
+          toast(r.net >= 0 ? `✓ اتسجل — العميل يدفع ${money(r.net)} ج` : `✓ اتسجل — يرجع للعميل ${refundParts(r.refund_due || got.t.refund_due || [])}`);
           location.hash = `#/sales/${r.sale_id}`;
         } catch (err) {
           if (err.code === "at_cost_reason") {              // U2-33: down to cost only, with a written reason
@@ -4227,6 +4814,14 @@ async function viewSale(id) {
   const s = await api(`/api/sales/${id}`);
   const can = (p) => ME?.permissions?.includes(p);
   const wallets = [...new Map(s.payments.filter((p) => p.method === "transfer").map((p) => [p.channel_id, p.channel])).entries()];
+  const returns = new Map();
+  for (const row of s.returns) {
+    const id = row.part_of || row.id;
+    if (!returns.has(id)) returns.set(id, { ...row, total: 0, parts: [] });
+    const entry = returns.get(id);
+    entry.total += row.total;
+    entry.parts.push({ method: row.refund_method, channel: row.channel, amount: row.total });
+  }
   const returnable = (l) => l.allocations.reduce((t, a) => t + a.qty - (a.returned_qty || 0), 0);
   const fq = (q, l) => fmtStock(q, { pack_size: l.item.pack_size, base_unit_name: l.item.base_unit });
   app.innerHTML = `
@@ -4240,9 +4835,9 @@ async function viewSale(id) {
       <div>العميل<b>${esc(s.customer?.name || "—")}</b></div></div>
     ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
   ${s.returns.length ? `<section class="panel"><h2>المرتجعات</h2><table><thead><tr><th>اليوم</th><th>المبلغ</th><th>رُدّ</th><th>السبب</th><th>سجّله</th><th></th></tr></thead><tbody>
-    ${s.returns.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${{ cash: "نقدي", card: "بطاقة", credit: "على الحساب", transfer: "المحفظة الأصلية" }[r.refund_method]}${r.channel ? ` · ${esc(r.channel)}` : ""}</td>
+    ${[...returns.values()].map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${esc(refundParts(r.parts))}</td>
       <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><a class="btn small secondary" href="/return-receipt/${esc(r.id)}" target="_blank">🖨 إيصال المرتجع</a></td></tr>`).join("")}</tbody></table></section>` : ""}
-  ${s.paid_transfer || s.attachments.length ? `<section class="panel"><h2>صورة التحويل ${s.paid_transfer && !s.attachments.length ? `<span class="badge b-warn">⚠ لا توجد صورة</span>` : ""}</h2>
+  ${s.paid_transfer || s.attachments.length ? `<section class="panel"><h2>صورة التحويل ${s.paid_transfer > (s.verified_wallet_offset || 0) && !s.attachments.length ? `<span class="badge b-warn">⚠ لا توجد صورة</span>` : ""}</h2>
     <div class="proofs">${s.attachments.map((a) => `<figure>${a.mime_type === "application/pdf" ? `<a href="/api/attachments/${esc(a.id)}" target="_blank">📄 PDF</a>`
       : `<a href="/api/attachments/${esc(a.id)}" target="_blank"><img src="/api/attachments/${esc(a.id)}" alt="صورة التحويل" loading="lazy"></a>`}
       <figcaption><span class="badge ${{ ok: "b-ok", problem: "b-err", pending: "b-warn" }[a.review]}">${{ ok: "✓ تمت مراجعتها", problem: "✕ بها مشكلة", pending: "⚠ بانتظار المراجعة" }[a.review]}</span>
@@ -4253,7 +4848,7 @@ async function viewSale(id) {
     ${s.status !== "voided" && can("sales.create") ? `<label class="f mt">أضف صورة التحويل <input type="file" id="proofUp" accept="image/*,application/pdf"></label>` : ""}</section>` : ""}
   <section class="panel"><h2>الأصناف</h2><div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الجمهور</th><th>قبل الخصم</th><th>الخصم</th><th>الصافي</th>
     <th>التشغيلات</th>${s.status === "completed" && can("sales.return") ? "<th>كمية المرتجع (بالوحدة)</th>" : ""}</tr></thead><tbody>
-    ${s.lines.map((l) => `<tr><td>${esc(l.item.name)}</td>
+    ${s.lines.map((l) => `<tr><td>${bidi(upperEn(l.item.name))}</td>
       <td>${l.official_prices.map((p) => salePriceQty(p, l.item)).join("<br>") || esc(fq(l.qty_base, l))}</td>
       <td class="num">${l.official_prices.map((p) => money(p.price)).join("<br>")}</td>
       <td class="num">${l.official_prices.map((p) => money(p.gross)).join("<br>")}</td>
@@ -4268,10 +4863,11 @@ async function viewSale(id) {
       ${wallets.length ? `<label id="rWalletChoice" class="f" hidden>المحفظة الأصلية<select id="rWallet">
         ${wallets.map(([id, name]) => `<option value="${esc(id || "")}">${esc(name || "تحويل من غير قناة مسجلة")}</option>`).join("")}
       </select><small class="muted">الرد في حدود التحويل المؤكد وصوله</small></label>` : ""}
-      <label class="f grow">سبب المرتجع<input id="rReason" placeholder="مثال: العميل غيّر رأيه"></label>
+      <label class="f grow">سبب المرتجع<input id="rReason" lang="ar" placeholder="مثال: العميل غيّر رأيه"></label>
       <button class="btn" id="rGo">تسجيل المرتجع</button></div>` : ""}
     ${s.status === "completed" && can("sales.void") && !s.returned_total && !(s.returns || []).length ? `<div class="row mt"><label class="f grow">إلغاء الفاتورة (في اليوم نفسه فقط) — السبب
-      <input id="vReason"></label><button class="btn danger" id="vGo">إلغاء الفاتورة</button></div>` : ""}
+      <input id="vReason" lang="ar"></label><button class="btn danger" id="vGo">إلغاء الفاتورة</button>
+      <small class="muted void-why">يلغي البيعة كأنها ماحصلتش: الأصناف ترجع والنقدي يطلع من الدرج. في نفس اليوم بس ولو مفيش مرتجع؛ بعد كده استخدم المرتجع.</small></div>` : ""}
   </section>`;
   // owner 18/11: the field started at 0 and typing 3 gave 30; it starts empty and a click selects what is there
   app.querySelectorAll("[data-ret]").forEach((i) => i.addEventListener("focus", () => i.select()));
@@ -4292,7 +4888,7 @@ async function viewSale(id) {
       const refund_method = $("#rMethod").value;
       const channel_id = refund_method === "transfer" ? $("#rWallet")?.value || null : null;
       const r = await api(`/api/sales/${id}/return`, { method: "POST", body: { lines, refund_method, channel_id, reason: $("#rReason").value } });
-      toast(`تم تسجيل المرتجع: ${money(r.refund)} ج${r.change_back ? ` + رجّع له نقدي ${money(r.change_back)} ج باقي كان سايبه رصيد (المجموع ${money(r.refund + r.change_back)} ج)` : ""} — اطبع إيصاله من "المرتجعات" أسفل`); viewSale(id);
+      toast(`تم تسجيل المرتجع: ${r.refund_payments?.length > 1 ? refundParts(r.refund_payments) : money(r.refund) + " ج"}${r.change_back ? ` + رجّع له نقدي ${money(r.change_back)} ج باقي كان سايبه رصيد (المجموع ${money(r.refund + r.change_back)} ج)` : ""} — اطبع إيصاله من "المرتجعات" أسفل`); viewSale(id);
     } catch (e) { btn.disabled = false; toast(e.message, true); }
   });
   $("#proofUp")?.addEventListener("change", async (e) => {
@@ -4594,22 +5190,28 @@ async function viewItemHealth() {
   app.innerHTML = `<section class="panel"><div class="row between"><h1>فحص بيانات الأصناف</h1><button class="btn secondary" id="ihRe">افحص تاني</button></div>
     <p class="muted">البرنامج بيدوّر على الأخطاء في بيانات الأصناف ومبيغيّرش حاجة لوحده. «صحّح» بيفتح بطاقة الصنف وانت اللي بتقرر.</p>
     <div id="ihChips" class="row"></div><div id="ihOut" class="muted">بيفحص…</div></section>`;
-  let only = "";
+  let only = "", limit = 200, seq = 0;  // QA-29: the first 200 rows (of the chosen kind) and the full counts
   const load = async () => {
-    const r = await api("/api/reports/item-health");
+    const n = ++seq, kind = only;
+    const r = await api(`/api/reports/item-health?${new URLSearchParams({ limit: String(limit), ...(kind ? { key: kind } : {}) })}`);
+    if (n !== seq || !$("#ihOut")) return;              // a late answer never replaces a newer choice (Codex P2)
     const draw = () => {
-      $("#ihChips").innerHTML = `<button class="btn small ${only ? "secondary" : ""}" data-k="">الكل (${r.rows.length})</button>`
+      $("#ihChips").innerHTML = `<button class="btn small ${only ? "secondary" : ""}" data-k="">الكل (${r.total ?? r.rows.length})</button>`
         + Object.entries(r.counts).map(([k, n]) => `<button class="btn small ${only === k ? "" : "secondary"}" data-k="${esc(k)}">${esc(IH_KEYS[k] || k)} (${n})</button>`).join("");
-      const rows = r.rows.filter((x) => !only || x.key === only);
+      const rows = r.rows.filter((x) => !kind || x.key === kind), all = r.matching ?? rows.length;
       $("#ihOut").className = "";
       $("#ihOut").innerHTML = rows.length ? `<table><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
         ${rows.map((x) => `<tr><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
           <td class="row"><a class="btn small" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${x.key === "pack_vs_name" && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
-            ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}">صحّح العبوة</button>` : ""}</td></tr>`).join("")}</tbody></table>`
+            ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}">صحّح العبوة</button>` : ""}</td></tr>`).join("")}</tbody></table>
+        ${all > rows.length ? `<p><button class="btn secondary" id="ihMore">اعرض أكتر (${rows.length} من ${all})</button></p>` : ""}`
         : `<p class="t-ok">مفيش مشاكل${only ? " من النوع ده" : ""} في ${r.items_checked} صنف.</p>`;
-      document.querySelectorAll("#ihChips [data-k]").forEach((b) => b.addEventListener("click", () => { only = b.dataset.k; draw(); }));
+      document.querySelectorAll("#ihChips [data-k]").forEach((b) => b.addEventListener("click", () => {
+        only = b.dataset.k; limit = 200; load().catch((er) => toast(er.message, true));
+      }));
+      $("#ihMore")?.addEventListener("click", () => { limit += 200; load().catch((er) => toast(er.message, true)); });
       document.querySelectorAll("#ihOut [data-fix]").forEach((b) => b.addEventListener("click", async () => {
         if (await packFix(b.dataset.fix, b.dataset.s)) load().catch((er) => toast(er.message, true));
       }));
@@ -4639,7 +5241,7 @@ async function viewDayReview() {
         ${r.purchases.by_supplier.map((x) => row(`— ${esc(x.supplier || "")} (${x.n})`, x.total)).join("")}
         ${row(`مرتجع للموردين (${r.supplier_returns.n})`, r.supplier_returns.total)}
         ${row("المتوقع في الخزينة", r.drawer.expected)}${row("المعدود", r.drawer.counted)}</tbody></table></div>
-      ${r.drawer.shifts.map((x) => `<p class="muted small">شيفت اتقفل ${esc(stamp(x.closed_at))} — ${esc(x.closed_by || "")}: متوقع ${money(x.expected_cash)}، معدود ${money(x.counted_cash)}، فرق ${money(x.difference)}</p>`).join("")}`;
+      ${r.drawer.shifts.map((x) => `<p class="muted small">${esc(x.register_name)} — شيفت اتقفل ${esc(stamp(x.closed_at))} — ${esc(x.closed_by || "")}: متوقع ${money(x.expected_cash)}، معدود ${money(x.counted_cash)}، فرق ${money(x.difference)}</p>`).join("")}`;
   };
   $("#drDay").addEventListener("change", () => load().catch((er) => toast(er.message, true)));
   load().catch((er) => { $("#drOut").textContent = er.message; });
@@ -4735,6 +5337,7 @@ async function viewProcurement() {
       <td><button type="button" class="btn small ${order[r.item_id] ? "secondary" : ""} prAdd" data-id="${esc(r.item_id)}">${order[r.item_id] ? "في الطلبية ✓" : "ضيف للطلبية"}</button></td></tr>`).join("")
       || `<tr><td colspan="13" class="muted">مفيش أصناف ناقصة للمدة دي (جرّب مدة أطول، أو ارفع مبيعات شهر من تحت لو مفيش بيانات بيع)</td></tr>`;
     document.querySelectorAll("#prChips [data-chip]").forEach((b) => b.classList.toggle("on", st.chips.has(b.dataset.chip)));
+    document.querySelectorAll("#prBody .prSup").forEach(supPicker);
     drawOrder(); drawPrices();
   };
   const groups = () => {
@@ -4780,13 +5383,15 @@ async function viewProcurement() {
       : "مفيش طلبيات مفتوحة. بعد ما تبعت طلبية لمورد اضغط «اتبعتت: تابعها».";
   };
   const load = async () => {
-    const out = await api(`/api/procurement/plan?${params()}`);
+    const [out] = await Promise.all([api(`/api/procurement/plan?${params()}`),
+      ME.permissions.includes("suppliers.read") ? api("/api/suppliers").then(supMetaSet).catch(() => {}) : null]);  // recency for the pickers
     st.rows = out.rows;
     st.all = out.all_suppliers;
     st.sups = Object.fromEntries(out.all_suppliers.map((s) => [s.id, s.name]));
     $("#prSupSel").innerHTML = `<option value="">كل الموردين</option>${out.all_suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
     if (st.sup && !st.sups[st.sup]) st.sup = "";
     $("#prSupSel").value = st.sup;
+    supPicker($("#prSupSel"));
     const c = out.counts;
     $("#prCounts").textContent = `منتظم ${c.regular} · شبه منتظم ${c.semi} · متقطع ${c.irregular} · مخفي من العرض الأساسي ${c.hidden}`;
     $("#prAsk").className = out.ask_about.length ? "" : "muted";
@@ -4907,16 +5512,24 @@ async function viewProcurement() {
   $("#prForm").addEventListener("submit", (e) => { e.preventDefault(); load().catch((er) => toast(er.message, true)); });
   load().catch((er) => toast(er.message, true));
   drawTrack().catch(() => { $("#prTrack").textContent = "—"; });
-  api("/api/procurement/health").then((h) => {
+  // QA-29: the first 200 of each list and the full counts; «اعرض أكتر» asks for 200 more
+  let hLimit = 200;
+  const more = (shown, all) => (all > shown ? ` <button class="btn small secondary" data-hmore>اعرض أكتر (${shown} من ${all})</button>` : "");
+  const loadHealth = () => api(`/api/procurement/health?limit=${hLimit}`).then((h) => {
+    const c = h.counts || {};
     $("#prHealth").className = "";
     $("#prHealth").innerHTML = `
-      <h3>قرب انتهاء الصلاحية (${h.near_expiry.length})</h3>
+      <h3>قرب انتهاء الصلاحية (${c.near_expiry ?? h.near_expiry.length})${more(h.near_expiry.length, c.near_expiry)}</h3>
       <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>المتوقع بيعه</th><th>معرض للانتهاء</th><th>الإجراء</th></tr></thead>
       <tbody>${h.near_expiry.map((e) => `<tr class="${e.units_at_risk ? "has-err" : ""}"><td>${esc(e.label)}</td><td>${esc(e.batch_no)}</td><td>${esc(e.expiry_date)}</td>
         <td>${e.qty}</td><td>${e.expected_to_sell}</td><td>${e.units_at_risk}</td><td>${esc(e.action)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا يوجد</td></tr>`}</tbody></table></div>
-      <h3>راكد (${h.slow_movers.length})</h3><p>${h.slow_movers.map((s) => `${esc(s.label)} (${s.on_hand})`).join("، ") || "لا يوجد"}</p>
-      <h3>مخزون زائد (${h.overstock.length})</h3><p>${h.overstock.map((s) => `${esc(s.label)} (${s.days_of_cover} يوم)`).join("، ") || "لا يوجد"}</p>`;
-  }).catch(() => {});
+      <h3>راكد (${c.slow_movers ?? h.slow_movers.length})${more(h.slow_movers.length, c.slow_movers)}</h3><p>${h.slow_movers.map((x) => `${esc(x.label)} (${x.on_hand})`).join("، ") || "لا يوجد"}</p>
+      <h3>مخزون زائد (${c.overstock ?? h.overstock.length})${more(h.overstock.length, c.overstock)}</h3><p>${h.overstock.map((x) => `${esc(x.label)} (${x.days_of_cover} يوم)`).join("، ") || "لا يوجد"}</p>`;
+    $("#prHealth").querySelectorAll("[data-hmore]").forEach((btn) => btn.addEventListener("click", () => {
+      hLimit += 200; btn.disabled = true; loadHealth().catch((er) => toast(er.message, true));
+    }));
+  });
+  loadHealth().catch(() => {});
   $("#consForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -4941,6 +5554,14 @@ const SEV = {
 };
 let SALE = null;
 let CHANNELS = null;
+const POS_COMPACT = matchMedia("(max-width: 1000px), (max-height: 650px)");
+POS_COMPACT.addEventListener("change", () => {
+  const tools = $("#posTools");
+  if (tools) {
+    tools.open = !POS_COMPACT.matches;
+    syncQuick();
+  }
+});
 const POS = { method: "cash", channel: null, split: false, parts: [], rcpt: {}, saving: null,
               adding: new Map(), completing: false };
 // #81: no receipt unless the cashier asks (F4) or the owner's amount rule picks one. An explicit choice wins
@@ -4958,9 +5579,8 @@ const METHODS = [["cash", "نقدي"], ["card", "فيزا"], ["transfer", "مح�
 // screenshot of the transfer, saved with the invoice for the owner to check (optional)
 const proofInput = (s) => `<label class="f mt proof">📎 صورة التحويل ${(s.attachments || []).length ? `<span class="badge b-ok">✓ ${(s.attachments || []).length} صورة</span>` : `<span class="muted">(اختياري — للمراجعة)</span>`}
   <input type="file" id="posProof" accept="image/*,application/pdf"></label>`;
-const qtyText = (q, it) => (it.pack_size > 1 && q % it.pack_size === 0 ? `${q / it.pack_size} ${esc(it.pack_unit && it.pack_unit !== "pack" ? it.pack_unit : "علبة")}`
-  : it.pack_size > 1 && q > it.pack_size ? `${Math.floor(q / it.pack_size)} علبة + ${q % it.pack_size} ${esc(unitName({ base_unit_name: it.base_unit }))}`
-  : `${q} ${esc(unitName({ base_unit_name: it.base_unit }))}`);
+// a line's quantity in the item's own names: «2 علبة», «3 شريط», «1 علبة + 1 شريط» (UX-27: one rule with the stock)
+const qtyText = (q, it) => esc(it.pack_size > 1 ? fmtStock(q, it) : `${q} ${unitName(it)}`);
 
 // launch day 21/11: the price shown is the price of the unit the line is sold in (1 box of a 3-strip item showed
 // the strip's 32.00 while the total was the box's); a line of boxes + strips shows both
@@ -4976,7 +5596,7 @@ function linePrice(l) {
 }
 async function openDraft(id) {
   SALE = id ? await api(`/api/sales/${id}`) : await api("/api/sales", { method: "POST", body: {} });
-  POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = [];
+  POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; POS.details = false;
 }
 
 async function viewPos(afterCheckout = false, doneId = null) {
@@ -5052,14 +5672,11 @@ function keepTyping(draw) {
   const attr = a && [...a.attributes].find((x) => x.name.startsWith("data-") && x.name !== "data-tour");
   const sel = a?.id ? `#${CSS.escape(a.id)}` : attr ? `[${attr.name}="${CSS.escape(attr.value)}"]` : null;
   const typed = a && "value" in a ? a.value : null;
-  // a discount keeps its unit (% or ج) with its amount: 5 ج must never come back as 5 % (Codex P1 on #470)
-  const unitSel = a?.dataset?.disc ? `[data-dunit="${CSS.escape(a.dataset.disc)}"]` : a?.id === "posInvDisc" ? "#posInvDiscU" : null;
-  const unit = unitSel ? app.querySelector(unitSel)?.value : null;
+  // a discount keeps its unit with its amount (Codex P1 on #470): the pound and percent boxes are separate fields
+  // (data-damt / data-disc), so the focused one is the unit
   let caret = null;
   try { caret = [a.selectionStart, a.selectionEnd]; } catch { /* number boxes have no caret */ }
   draw();
-  const u = unitSel && app.querySelector(unitSel);
-  if (u && unit != null && u.value !== unit) u.value = unit;
   const b = sel && app.querySelector(sel);
   if (!b || typed == null) return;
   const drawn = b.value;
@@ -5077,23 +5694,35 @@ function keepTyping(draw) {
 
 function drawPos(tabs) {
   app.innerHTML = `
-  <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
+  <div class="pos invoice-workspace">
+    <section class="pos-main invoice-main">
+      <div class="pos-work">
+        <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
       فاتورة ${i + 1}${d.kind === "delivery" ? " · توصيل" : ""} · ${d.lines ? `${d.lines} صنف` : "فارغة"}
       <span class="x" data-close="${esc(d.id)}" title="أغلق هذه الفاتورة" aria-label="إغلاق">✕</span></button>`).join("")}
     <button class="tab add" id="tabNew" title="فاتورة جديدة (${esc(posKey("new_sale"))})">+ فاتورة <kbd>${esc(posKey("new_sale"))}</kbd></button></nav>
-  <div class="pos">
-    <section class="pos-main">
-      <label class="f">امسح الباركود أو الكود المربع، أو اكتب أول حروف الصنف
-        <input id="posQ" class="big" autocomplete="off" autofocus></label>
+      <div class="pos-entry">
+      <label class="f"><span class="pos-search-label">امسح الباركود أو الكود المربع، أو اكتب أول حروف الصنف</span>
+        <span class="pos-search-compact">صنف أو باركود</span>
+        <input id="posQ" lang="en" class="big" autocomplete="off" autofocus></label>
       <label class="small muted"><input type="checkbox" id="posAll" ${posShowAll() ? "checked" : ""}> اعرض كمان الأصناف اللي رصيدها صفر</label>
       <div id="posRes" class="results"></div>
+      </div>
       <section class="panel" id="posCart"></section>
+      </div>
+      <div id="posSafety"></div>
       <div id="posQuick"></div>
-      <p class="keys"><kbd>Enter</kbd> يضيف علبة · <kbd>Shift+Enter</kbd> يضيف وحدة · <kbd>Enter</kbd> على البحث الفاضي: للدفع، و<kbd>Enter</kbd> تاني: إتمام البيع · ${posKeysHtml()}</p>
+      <details id="posTools" ${POS_COMPACT.matches ? "" : "open"}>
+        <summary>روابط البيع</summary>
+        <div class="pos-tools-content">
+      <p class="keys"><kbd>Enter</kbd> يضيف علبة · <kbd>Shift+Enter</kbd> يضيف وحدة · <kbd>Alt+Enter</kbd> علبة + شريط مع بعض · <kbd>Enter</kbd> على البحث الفاضي: للدفع، و<kbd>Enter</kbd> تاني: إتمام البيع · ${posKeysHtml()}</p>
+          <p class="muted mt">${ME.permissions.includes("sales.totals") ? `<a href="#" id="posSummary">ملخص اليوم</a> · ` : ""}<a href="#" id="posShift">الخزينة</a> · <a href="#" id="posDeliv">التوصيلات المفتوحة</a>${lastSale() ? ` · <a href="#" id="posLast">🧾 اطبع إيصال آخر فاتورة (رقم ${esc(lastSale().no)})</a>` : ""}${ME.permissions.includes("cash.manage") ? ` · <a href="#" id="posKick">فتح الدرج (F8)</a>` : ""}</p><div id="posSum"></div>
+        </div>
+      </details>
     </section>
-    <aside class="pos-side" id="posSide"></aside>
-  </div>
-  <p class="muted mt">${ME.permissions.includes("sales.totals") ? `<a href="#" id="posSummary">ملخص اليوم</a> · ` : ""}<a href="#" id="posShift">الخزينة</a> · <a href="#" id="posDeliv">التوصيلات المفتوحة</a>${lastSale() ? ` · <a href="#" id="posLast">🧾 اطبع إيصال آخر فاتورة (رقم ${esc(lastSale().no)})</a>` : ""}${ME.permissions.includes("cash.manage") ? ` · <a href="#" id="posKick">فتح الدرج (F8)</a>` : ""}</p><div id="posSum"></div>`;
+    <aside class="pos-side invoice-side panel" id="posSide"></aside>
+  </div>`;
+  sizeInvoiceLayout();
   renderCart(); renderSide();                    // renderCart draws the quick row too (syncQuick)
   document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", async (e) => {
     if (e.target.dataset.close) return;
@@ -5137,7 +5766,8 @@ function drawPos(tabs) {
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const exactShort = !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     if (!live && res.length === 1 && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
-      return addItem(res[0], unit ? 0 : 1, unit ? 1 : 0, given != null);
+      const [packs, units, partial] = scanAddQty(res[0], unit);
+      return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "");
     }
     $("#posRes").innerHTML = (found.hint?.kind === "gs1" && !res.length
       ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>` : hintHtml(found.hint))
@@ -5147,7 +5777,8 @@ function drawPos(tabs) {
           ${r.pack_size > 1 && r.next_unit_price != null && r.next_pack_price != null ? `<div class="muted small">${money(r.next_unit_price)} ج / ${esc(unitName(r))}</div>` : ""}
           ${r.price_stock?.length > 1 ? `<div class="muted small">${r.price_stock.map((p) => `${money(p.price) || "بدون سعر"} ج · ${esc(fmtStock(p.qty, r))}`).join(" / ")}</div>` : ""}</div>
         ${r.is_service || r.available_qty >= r.pack_size ? `<button class="btn small" data-add="${i}" data-kind="pack">علبة${i === 0 ? " ↵" : ""}</button>` : ""}
-        ${r.pack_size > 1 && !r.is_service && r.available_qty > 0 ? `<button class="btn small secondary" data-add="${i}" data-kind="unit">${esc(unitName(r))}</button>` : ""}
+        ${r.pack_size > 1 && !r.is_service && r.available_qty > 0 ? `<button class="btn small secondary" data-add="${i}" data-kind="unit">${esc(unitName(r))}</button>
+          <button class="btn small secondary" data-mix="${i}" title="علبة وشريط مع بعض (Alt+Enter)">${esc(packName(r))} + ${esc(unitName(r))}</button>` : ""}
         ${!r.is_service && !r.available_qty ? `<span class="badge b-err">✕ نفد</span>` : ""}
         ${r.pack_size === 1 && !r.is_service && canFixPack() ? `<button class="btn small secondary" data-search-pack="${i}">${PACK_QUESTION}</button>` : ""}
         ${r.is_service ? "" : `<button class="btn small ${r.stock_qty ? "secondary" : ""}" data-alt="${i}" title="المثيل والبديل">↔ مثيل / بديل</button>`}</div>`).join("")
@@ -5156,6 +5787,7 @@ function drawPos(tabs) {
     $("#posShowZero")?.addEventListener("click", (e) => { e.preventDefault(); $("#posAll").checked = true; $("#posAll").dispatchEvent(new Event("change")); });
     $("#posRes").querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () =>
       addItem(res[+b.dataset.add], b.dataset.kind === "pack" ? 1 : 0, b.dataset.kind === "unit" ? 1 : 0)));
+    $("#posRes").querySelectorAll("[data-mix]").forEach((b) => b.addEventListener("click", () => addMixed(res[+b.dataset.mix])));
     $("#posRes").querySelectorAll("[data-search-pack]").forEach((button) => button.addEventListener("click", async () => {
       const item = res[+button.dataset.searchPack];
       if (await withBusy(button, () => packFix(item.id, null, true)) && q.isConnected) await search(false, true);
@@ -5181,7 +5813,9 @@ function drawPos(tabs) {
     clearTimeout(liveT); liveSeq++;
     const first = $("#posRes [data-add]");
     if (first && !/^\d{3,5}$/.test(q.value.trim()) && q.value.trim() === q.dataset.searched) {           // second Enter on the same text: add the first result
-      const r = res[+first.dataset.add]; if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
+      const r = res[+first.dataset.add];
+      if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
+      if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
@@ -5230,7 +5864,7 @@ const quickOpen = () => { try { return localStorage.getItem("posQuick") !== "0";
 // also remembered on this PC, as the old «إخفاء» was.
 const quickWide = () => {
   const mine = SALE && POS.quickWide?.[SALE.id];
-  return mine ?? (!(SALE?.lines.length) && quickOpen());
+  return mine ?? (!POS_COMPACT.matches && !(SALE?.lines.length) && quickOpen());
 };
 function syncQuick() {
   const box = $("#posQuick");
@@ -5244,14 +5878,14 @@ async function renderQuick() {
   if (!$("#posQuick") || box.dataset.wide !== String(open) || quickWide() !== open) return;   // a newer state draws itself
   const list = QUICK?.items || [];
   box.innerHTML = `<section class="panel qsale ${open ? "" : "shrunk"}"><div class="row between"><h2>⚡ البيع السريع</h2>
-      <span class="row">${open ? `<button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}">${open ? "صغّر ▴" : "افتح ▾"}</button></span></div>
-    ${open ? (list.length || (QUICK?.services || []).length ? `<div class="qgrid qrow">${list.map((x, i) => {
+      <span class="row">${open ? `<button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}"><span>${open ? "صغّر ▴" : "افتح ▾"}</span><span>البيع السريع</span></button></span></div>
+    ${open ? `<div class="quick-content">${(list.length || (QUICK?.services || []).length ? `<div class="qgrid qrow">${list.map((x, i) => {
       const can = x.is_service || x.stock_qty == null || x.stock_qty > 0;
       return `<button class="qbtn ${can ? "" : "out"}" data-q="${i}" ${can ? "" : "disabled"} title="${esc(x.name_en || x.name_ar)}">
-        ${x.pinned ? `<span class="pin" aria-label="مثبّت">📌</span>` : ""}<b class="qn">${esc(x.name_en || x.name_ar)}</b><span class="qp">${money(x.public_price)} ج</span>${can ? "" : `<span class="badge b-err">نفد</span>`}</button>`; }).join("")}${(QUICK?.services || []).map((x, i) => `<button class="qbtn svc" data-svc="${i}" title="${esc(x.name_ar || x.name_en)}">
+        ${x.pinned ? `<span class="pin" aria-label="مثبّت">📌</span>` : ""}<b class="qn">${bidi(upperEn(x.name_en || x.name_ar))}</b><span class="qp">${money(x.public_price)} ج</span>${x.stock_qty != null && !x.is_service ? `<span class="qs muted small">${esc(fmtStock(x.stock_qty, x) || "0")}</span>` : ""}${can ? "" : `<span class="badge b-err">نفد</span>`}</button>`; }).join("")}${(QUICK?.services || []).map((x, i) => `<button class="qbtn svc" data-svc="${i}" title="${esc(x.name_ar || x.name_en)}">
         <b class="qn">🛎 ${esc(x.name_ar || x.name_en)}</b><span class="qp">${x.public_price != null ? `${money(x.public_price)} ج` : "بدون سعر"}</span></button>`).join("")}</div>
       <p class="muted small">كل ضغطة تضيف علبة واحدة (أو مرة واحدة للخدمة). ${canW() ? `ثبّت أي صنف هنا من "تعديل الصنف" أو من شاشة الأصناف.` : ""}</p>`
-      : `<p class="muted">لم تُبع أصناف بعد في آخر ${QUICK?.days || 14} يومًا.${canW() ? ` ثبّت الأصناف التي تريدها من "تعديل الصنف".` : ""}</p>`) : ""}
+      : `<p class="muted">لم تُبع أصناف بعد في آخر ${QUICK?.days || 14} يومًا.${canW() ? ` ثبّت الأصناف التي تريدها من "تعديل الصنف".` : ""}</p>`)}</div>` : ""}
     ${open && canW() && (QUICK?.suggested_services || []).length ? `<p class="muted small">🛎 خدمات مقترحة تعملها من شاشة الأصناف (علّم «خدمة» وحط السعر): ${QUICK.suggested_services.map((x) => `<span class="chip">${esc(x)}</span>`).join(" ")}</p>` : ""}</section>`;
   $("#qkTgl").addEventListener("click", () => {
     if (!SALE) return;
@@ -5310,7 +5944,16 @@ function posMark() {
   const rows = [...document.querySelectorAll("#posCart tbody tr")].filter((r) => !r.querySelector("td[colspan]"));
   if (POS_SEL >= rows.length) POS_SEL = rows.length - 1;
   rows.forEach((r, i) => r.classList.toggle("sel", i === POS_SEL));
-  if (POS_SEL >= 0) rows[POS_SEL]?.scrollIntoView({ block: "nearest" });
+  if (POS_SEL >= 0) revealCartRow(rows[POS_SEL]);
+}
+function revealCartRow(row) {
+  if (!row) return;
+  const pane = $("#posCart .invoice-lines"), header = row.closest("table").tHead;
+  const top = header.rows[0].cells[0].getBoundingClientRect().bottom;
+  const bottom = pane.getBoundingClientRect().top + pane.clientHeight;
+  const bounds = row.getBoundingClientRect();
+  if (bounds.top < top) pane.scrollTop += bounds.top - top;
+  else if (bounds.bottom > bottom) pane.scrollTop += bounds.bottom - bottom;
 }
 function posLine() {
   if (!SALE || !SALE.lines.length) return null;
@@ -5320,7 +5963,7 @@ function posLine() {
 }
 function posInvoiceCard(line) {
   const sid = SALE.id, active = document.activeElement;
-  const attr = ["data-pos-card", "data-disc", "data-dunit", "data-unit", "data-plus", "data-minus", "data-rm"]
+  const attr = ["data-pos-card", "data-disc", "data-damt", "data-qp", "data-qu", "data-plus", "data-minus", "data-rm"]
     .find((name) => active.hasAttribute(name));
   showInvoiceItemCard(line.item_id, {
     restore: async () => {
@@ -5356,10 +5999,9 @@ document.addEventListener("keydown", async (e) => {
     const l = posLine();
     if (!l) return go(() => toast("مفيش صنف في الفاتورة", true));
     if (act === "branch_stock") return go(() => posBranchStock(l));
-    return go(() => {
-      const packs = l.item.pack_size > 1 && l.qty_base % l.item.pack_size === 0;
-      const v = typedWhole(prompt(packs ? "عدد العلب:" : "عدد الوحدات:", String(packs ? l.qty_base / l.item.pack_size : l.qty_base)) || "");
-      if (Number(v) > 0) patchLine(l.id, { qty_base: packs ? Number(v) * l.item.pack_size : Number(v) });
+    return go(async () => {
+      const r = await qtyDialog(l.item, l.qty_base);
+      if (r && r.qty !== l.qty_base) await patchLine(l.id, { qty_base: r.qty });
     });
   }
   if (act === "receipt") return go(() => $("#posRcpt")?.click());
@@ -5372,7 +6014,9 @@ document.addEventListener("keydown", async (e) => {
   if (act === "done") return go(finish);
   if (act === "pay") return go(() => {
     if ($("#posSide")?.contains(document.activeElement)) { finish(); return; }
-    ($("#posSide select, #posSide input:not([type=hidden]), #posSide button") || $("#posDone"))?.focus();
+    const target = POS_COMPACT.matches ? $("#payGiven:not([disabled]), .pos-tender [data-ch]") :
+      $("#posSide select, #posSide input:not([type=hidden]), #posSide button");
+    (target || $("#posDone"))?.focus();
   });
   if ((act === "drawer" || k === "F8") && ME.permissions.includes("cash.manage")) return go(() => drawerDialog());
   if (act === "exchange") return go(() => { location.hash = "#/exchange"; });
@@ -5417,6 +6061,36 @@ function drawerDialog() {
   f.reason.focus();
 }
 
+// UX-27: the quantity in boxes and strips together («1 علبة + 1 شريط»). Resolves { packs, units, qty } or null.
+// An item sold by the unit only asks for one number. The stock shown is a guide; the server decides.
+function qtyDialog(it, qty = 0, title = "الكمية", avail = null) {
+  const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;
+  return new Promise((done) => {
+    const d = document.createElement("dialog");
+    d.innerHTML = `<form method="dialog" class="formgrid qtydlg"><h2>${esc(title)}: ${itemHtml(it)}</h2>
+      <div class="row">${mix ? `<label class="f">${esc(packName(it))} <input name="p" inputmode="numeric" autocomplete="off" value="${Math.floor(qty / ps)}"></label>
+        <span class="plus">+</span>` : ""}
+        <label class="f">${esc(unitName(it))} <input name="u" inputmode="numeric" autocomplete="off" value="${mix ? qty % ps : qty}"></label></div>
+      ${avail != null ? `<p class="muted small">المتاح: <b>${esc(fmtStock(avail, it) || "0")}</b></p>` : ""}
+      <p class="err small" hidden></p>
+      <div class="row"><button class="btn" value="ok">تمام</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+    document.body.append(d);
+    const f = d.querySelector("form"), err = d.querySelector(".err");
+    let out = null;
+    f.addEventListener("submit", (e) => {
+      if (e.submitter?.value === "cancel") return;
+      const q = mixedQty(mix ? f.p.value : 0, f.u.value, ps);
+      if (q == null) { e.preventDefault(); err.hidden = false; err.textContent = "اكتب أرقام صحيحة (صفر أو أكتر)، والمجموع أكبر من صفر"; return; }
+      if (avail != null && q > avail) { e.preventDefault(); err.hidden = false; err.textContent = `أكتر من المتاح (${fmtStock(avail, it) || "0"})`; return; }
+      out = { qty: q, packs: Math.floor(q / ps), units: q % ps };
+      if (!mix) out = { qty: q, packs: 0, units: q };
+    });
+    d.addEventListener("close", () => { d.remove(); done(out); $("#posQ")?.focus(); });
+    d.showModal();
+    (mix ? f.p : f.u).select();
+  });
+}
+
 function pendingPosAdds(sid) {
   return [...POS.adding].filter(([, saleId]) => saleId === sid).map(([work]) => work);
 }
@@ -5437,45 +6111,133 @@ function trackPosAdd(work) {
   return pending;
 }
 
-// scanned = the field was already freed for the next scan: clearing it now would cut a barcode being typed
-function addItem(item, packs, units, scanned = false) {
-  return trackPosAdd(addPosLine(item, packs, units, scanned));
+// UX-26 (owner 26/11): a scan of an item with no full box left but some strips/units adds one unit
+// instead of being refused. [packs, units, partial]; with nothing left it stays a box and the server refuses.
+function scanAddQty(r, unit) {
+  if (unit) return [0, 1, false];
+  if (r.is_service || r.pack_size <= 1 || r.available_qty == null || r.available_qty >= r.pack_size || r.available_qty <= 0)
+    return [1, 0, false];
+  return [0, 1, true];
 }
 
-async function addPosLine(item, packs, units, scanned) {
+// scanned = the field was already freed for the next scan: clearing it now would cut a barcode being typed
+// note = a line for the cashier once the add succeeded (UX-26: a unit instead of a box), shown with any warning
+// UX-27: boxes and strips of one item in one add (one line, one request)
+async function addMixed(item) {
+  const want = (item.pack_size || 1) + 1, avail = item.available_qty ?? null;
+  const r = await qtyDialog(item, avail != null ? Math.max(1, Math.min(want, avail)) : want, "علبة + شريط", avail);
+  if (r) return addItem(item, r.packs, r.units);
+}
+
+function addItem(item, packs, units, scanned = false, note = "") {
+  return trackPosAdd(addPosLine(item, packs, units, scanned, note));
+}
+
+async function addPosLine(item, packs, units, scanned, note = "") {
   const sid = SALE.id;
   const update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { item_id: item.id, packs, units, client_ref: newKey() } });
   if (SALE?.id !== sid || !$("#posCart") || update.version < SALE.version) return;
   SALE = update;
   const added = SALE.lines.find((l) => l.item_id === item.id);
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
-    toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`].filter(Boolean).join(" · "), true);
+    toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
+  else if (note) toast(note);          // Codex P2 on #478: never replaces a dispensing warning
   $("#posRes").innerHTML = "";
   if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
   $("#posQ").focus();
   renderCart(); renderSide();
+  if (added) revealCartRow($(`#posCart [data-rm="${CSS.escape(added.id)}"]`)?.closest("tr"));
 }
 
-// a typed discount: "5" / "5%" = percent, "3ج" / "3 ج" / "3egp" = EGP (update 1); null when not a number
-function discAsk(v) {
+// UX-27 PR2 (owner 26/11): a discount is typed in EGP or in percent, in two fields side by side; the screen
+// remembers the last one each person used on this PC (the owner discounts in EGP). Per viewer only.
+const DISC_MODES = ["egp", "pct"];
+function discMode() {
+  try { const m = localStorage.getItem(`discMode:${ME?.user?.id || ""}`); return DISC_MODES.includes(m) ? m : "pct"; }
+  catch { return "pct"; }
+}
+function setDiscMode(m) {
+  try { if (DISC_MODES.includes(m)) localStorage.setItem(`discMode:${ME?.user?.id || ""}`, m); } catch { /* per-viewer only */ }
+}
+// a typed number as the screen reads it: Arabic digits, the Arabic decimal mark ٫ and «ز» (the "." key on the Arabic
+// keyboard) become a plain number; a trailing % or ج is the field's own sign (review of UX-27 PR2)
+const discText = (v) => String(v ?? "").trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+  .replace(/[٫ز]/g, ".").replace(/\s*(%|ج|جنيه)\s*$/, "");
+// what the other field shows while one is typed: the percent an EGP amount is of `gross`, or the EGP a percent
+// takes (the server's half-up discount_of). "" when the typed text is not a valid discount or there is no price.
+function discOther(mode, text, gross) {
+  const v = discText(text);
+  if (v === "" || !(gross > 0)) return "";
+  const n = exactPiasters(v);                    // EGP -> piasters; percent -> basis points (same 2-decimal rule)
+  if (n == null || n < 0) return "";
+  if (mode === "egp") return n > gross ? "" : pct(Math.round((n * 10000) / gross));
+  return n > 10000 ? "" : money(discountOf(gross, n));
+}
+// the body a typed discount sends: EGP exact to the piastre, percent exact to 0.01%; null when invalid
+function discBody(mode, text) {
+  const v = discText(text), n = v === "" ? 0 : exactPiasters(v);
+  if (n == null || n < 0 || (mode === "pct" && n > 10000)) return null;
+  return mode === "egp" ? { discount_amount: n } : { discount_bp: n };
+}
+// a typed discount: "5" / "5%" = percent, "3ج" / "3 ج" / "3egp" = EGP (update 1); a bare number follows the
+// person's last mode (UX-27); null when not a number
+function discAsk(v, mode = "pct") {
   const t = String(v ?? "").trim();
   if (!t) return null;
-  const egp = /(ج|جنيه|egp)\s*$/i.test(t), num = t.replace(/(ج|جنيه|egp|%)\s*$/i, "").trim();
+  const egp = /(ج|جنيه|egp)\s*$/i.test(t) || (mode === "egp" && !/%\s*$/.test(t)), num = t.replace(/(ج|جنيه|egp|%)\s*$/i, "").trim();
   if (egp) { const p = exactPiasters(num); return p == null || p < 0 ? (toast("مبلغ الخصم غير صحيح", true), null) : { discount_amount: p }; }
-  const bp = toBp(num);
-  return bp == null || Number.isNaN(bp) ? (toast("نسبة الخصم غير صحيحة", true), null) : { discount_bp: bp };
+  const bp = exactPiasters(num);              // exact to 0.01%, never rounded (review of UX-27 PR2)
+  return bp == null || bp < 0 || bp > 10000 ? (toast("نسبة الخصم غير صحيحة", true), null) : { discount_bp: bp };
 }
 
 async function patchLine(lineId, body) {
   POS.saving = (async () => {            // complete() waits for it (a discount typed, then F9); false = not saved
-    try { SALE = await api(`/api/sales/${SALE.id}/lines/${lineId}`, { method: "PATCH", body }); renderCart(); renderSide(); return true; }
+    try {
+      const sid = SALE.id, update = await api(`/api/sales/${sid}/lines/${lineId}`, { method: "PATCH", body });
+      if (SALE?.id !== sid || update.version < SALE.version) return true;       // a newer change already shown
+      SALE = update; renderCart(); renderSide(); return true;
+    }
     catch (er) { toast(er.message, true); renderCart(); return false; }     // the controls show what is saved
   })();
-  await POS.saving;
+  return POS.saving;
+}
+
+// the two discount fields of a line, the person's last mode first; each shows what is saved
+function discFields(l) {
+  const amt = l.discount_amount ? money(l.discount_amount) : l.discount_bp ? money(discountOf(l.gross, l.discount_bp)) : "";
+  const per = l.discount_bp ? pct(l.discount_bp) : l.discount_amount ? discOther("egp", money(l.discount_amount), l.gross) : "";
+  const most = ME.role === "owner" ? "" : ` (أقصى خصم لك ${pct(ME.max_discount_bp)}%)`;
+  const f = {
+    egp: `<label class="dfield"><input class="narrow" data-damt="${esc(l.id)}" inputmode="decimal" lang="en" value="${esc(amt)}" placeholder="0" autocomplete="off" aria-label="الخصم بالجنيه" title="${esc("الخصم بالجنيه" + most)}"> ج</label>`,
+    pct: `<label class="dfield"><input class="narrow" data-disc="${esc(l.id)}" inputmode="decimal" lang="en" value="${esc(per)}" placeholder="0" autocomplete="off" aria-label="الخصم بالنسبة" title="${esc("الخصم بالنسبة" + most)}"> %</label>`,
+  };
+  const m = discMode();
+  return `<span class="row nowrap disc2">${f[m]}${f[m === "egp" ? "pct" : "egp"]}</span>`;
+}
+
+// Codex on #490: a box/strip number being typed on one line survives a redraw caused by another line's save;
+// kept only while that line's saved quantity is still the one the fields were drawn from
+function keepTypedQty() {
+  const cart = $("#posCart"), active = document.activeElement, kept = [];
+  cart?.querySelectorAll("[data-qline]").forEach((box) => box.querySelectorAll("input").forEach((inp) => {
+    if (inp.value !== inp.defaultValue || inp === active)
+      kept.push({ line: box.dataset.qline, was: box.dataset.was, key: inp.hasAttribute("data-qp") ? "qp" : "qu",
+                  value: inp.value, focus: inp === active, at: inp.selectionStart });
+  }));
+  return () => kept.forEach((k) => {
+    const box = $(`[data-qline="${CSS.escape(k.line)}"]`, $("#posCart"));
+    if (!box || box.dataset.was !== k.was) return;
+    const inp = box.querySelector(`[data-${k.key}]`);
+    inp.value = k.value;
+    if (k.focus) { inp.focus(); try { inp.setSelectionRange(k.at, k.at); } catch { /* not a text field */ } }
+  });
 }
 
 function renderCart(findings = null) {
   const s = SALE, canDisc = ME.max_discount_bp > 0 || ME.role === "owner";
+  const restoreTyped = keepTypedQty();
+  const restoreLines = keepInvoiceScroll("#posCart .invoice-lines");
+  $("#posSafety").innerHTML = "";
   refreshTabLabel();
   const lastNo = Math.max(0, ...s.lines.map((l) => l.line_no));
   // U2-21: dispensing notes, shown once per invoice (a toast the first time) and kept as one line above the items
@@ -5483,32 +6245,37 @@ function renderCart(findings = null) {
   POS.dnSeen ||= {};
   const seen = (POS.dnSeen[s.id] ||= new Set());
   dn.filter((n) => !seen.has(n.ingredient)).forEach((n) => { seen.add(n.ingredient); toast(`📋 ${n.item}: ${n.rules.join(" · ")}`); });
-  $("#posCart").innerHTML = `
+  POS.redrawing = true;              // the old fields leave the page: their focusout is not the cashier leaving them
+  try { $("#posCart").innerHTML = `
     ${dn.length ? `<div class="badge b-info dnotes" role="note">${dn.map((n) => `📋 <b>${esc(n.item || n.ingredient)}</b>: ${esc(n.rules.join(" · "))}${n.source ? ` <span class="muted small">(${esc(n.source)})</span>` : ""}`).join("<br>")}</div>` : ""}
     ${s.lines.length > 1 ? `<p class="muted small">${s.line_order === "entry" ? "الأصناف بترتيب إدخالها" : "الأصناف مرتبة أبجديًا A→Z (أسرع في التحضير)"} — آخر صنف مُضاف عليه علامة ★ ورقم كل صنف هو ترتيب إدخاله</p>` : ""}
-    <div class="tablewrap"><table class="cart">
+    <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.map((l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
         <td><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b> ${markChip(l.item.mark)}
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
-          ${l.item.stock != null ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, { pack_size: l.item.pack_size, base_unit_name: l.item.base_unit }))}</div>` : ""}</td>
+          ${l.item.stock != null ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
+          ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           <b>${qtyText(l.qty_base, l.item)}</b><button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
-          ${l.item.pack_size > 1 && !l.item.is_service ? `<select class="small" data-unit="${esc(l.id)}" aria-label="الوحدة" title="غيّر الوحدة">
-            <option value="pack" ${l.qty_base % l.item.pack_size === 0 ? "selected" : ""}>${esc(l.item.pack_unit && l.item.pack_unit !== "pack" ? l.item.pack_unit : "علبة")}</option>
-            <option value="unit" ${l.qty_base % l.item.pack_size ? "selected" : ""}>${esc(unitName({ base_unit_name: l.item.base_unit }))}</option></select>` : ""}
+          ${l.item.pack_size > 1 && !l.item.is_service ? `<div class="qty mix" data-qline="${esc(l.id)}" data-was="${l.qty_base}">
+            <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
+            <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
           ${l.item.pack_size === 1 && !l.item.is_service && canFixPack()
             ? `<button type="button" class="btn small secondary" data-cart-pack="${esc(l.id)}">${PACK_QUESTION}</button>` : ""}</td>
         <td class="num">${linePrice(l)}</td>
         <td>${l.allocations.map((a) => `<span class="badge ${l.near_expiry ? "b-warn" : "b-ok"}">${l.near_expiry ? "⚠ " : ""}${esc((a.expiry_date || "—").slice(0, 7))}</span>`).join(" ")}</td>
-        <td>${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? `<span class="row nowrap"><input class="narrow" type="number" min="0" step="0.01" value="${l.discount_amount ? money(l.discount_amount) : l.discount_bp ? pct(l.discount_bp) : ""}" data-disc="${esc(l.id)}" placeholder="خصم" autocomplete="off"><select data-dunit="${esc(l.id)}" title="نسبة أو مبلغ"><option value="%" ${l.discount_amount ? "" : "selected"}>%</option><option value="egp" ${l.discount_amount ? "selected" : ""}>ج</option></select></span>`
+        <td>${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? discFields(l)
           : l.discount_amount ? `${money(l.discount_amount)} ج` : l.discount_bp ? `${pct(l.discount_bp)}%` : `<button class="btn small secondary" data-askdisc="${esc(l.id)}">خصم</button>`}${l.invoice_share ? `<div class="muted small" title="نصيبه من الخصم على الفاتورة">+ ${money(l.invoice_share)}</div>` : ""}</td>
         <td class="num"><b>${money(l.net)}</b></td>
         <td><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
         || `<tr><td colspan="7" class="muted">امسح أول صنف</td></tr>`}</tbody>
-    </table></div><div id="posSafety"></div>`;
+    </table></div>`;
+  } finally { POS.redrawing = false; }
+  restoreLines();
+  restoreTyped();
   posMark();
   syncQuick();
   const line = (id) => s.lines.find((l) => l.id === id);
@@ -5516,43 +6283,51 @@ function renderCart(findings = null) {
     posInvoiceCard(line(button.dataset.posCard))));
   $("#posCart").querySelectorAll("[data-cart-pack]").forEach((button) => button.addEventListener("click", () =>
     withBusy(button, () => packFix(line(button.dataset.cartPack).item_id, null, true))));
-  const step = (l) => (l.item.pack_size > 1 && l.qty_base % l.item.pack_size === 0 ? l.item.pack_size : 1);
-  // U2-13: the same count in the other unit (1 box -> 1 strip, 2 strips -> 2 boxes); the server re-checks the stock
-  $("#posCart").querySelectorAll("[data-unit]").forEach((sel) => sel.addEventListener("change", () => {
-    const l = line(sel.dataset.unit), ps = l.item.pack_size, q = l.qty_base, isPack = q % ps === 0;
-    let want = q;
-    if (sel.value === "unit" && isPack) want = q / ps;                 // 2 boxes -> 2 strips
-    else if (sel.value === "pack" && !isPack) {
-      // a few strips -> the same number of boxes; a mixed line ("2 boxes + 1 strip") -> its whole boxes, never
-      // multiplied (5 strips became 5 boxes in the independent review)
-      want = q < ps ? q * ps : Math.floor(q / ps) * ps;
-      if (q > ps && !confirm(`السطر هيبقى ${want / ps} علبة بدل ${qtyText(q, l.item)}؟`)) { renderCart(); return; }
-    }
-    if (want !== q) patchLine(l.id, { qty_base: want });
-  }));
-  $("#posCart").querySelectorAll("[data-plus]").forEach((b) => b.addEventListener("click", () => { const l = line(b.dataset.plus); patchLine(l.id, { qty_base: l.qty_base + step(l) }); }));
+  const step = (l, q = l.qty_base) => qtyStep(q, l.item.pack_size);
+  // UX-27: boxes and strips of one line in two fields; saved once the cashier leaves the pair (or Enter), so typing
+  // the box then Tab to the strip is one change. The server re-checks the stock and refuses beyond it.
+  $("#posCart").querySelectorAll("[data-qline]").forEach((box) => {
+    const l = line(box.dataset.qline);
+    const save = (back) => {
+      const q = mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size);
+      if (q == null) { POS.saving = Promise.resolve(false); toast("الكمية غير صحيحة: اكتب عدد العلب وعدد الشرايط أرقام صحيحة", true); renderCart(); }
+      else if (q !== l.qty_base) patchLine(l.id, { qty_base: q }).then(() => back && $("#posQ")?.focus());
+      else if (back) $("#posQ")?.focus();
+    };
+    box.addEventListener("focusout", (e) => { if (!POS.redrawing && !box.contains(e.relatedTarget) && box.isConnected) save(false); });
+    box.querySelectorAll("input").forEach((inp) => {
+      inp.addEventListener("focus", () => inp.select());
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); inp.blur(); $("#posQ")?.focus(); } });
+    });
+  });
+  // UX-27 review: a quantity typed in the line's fields and not saved yet is the base for + / −
+  const typedQty = (l) => {
+    const box = $(`[data-qline="${CSS.escape(l.id)}"]`, $("#posCart"));
+    return (box && mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size)) || l.qty_base;
+  };
+  $("#posCart").querySelectorAll("[data-plus]").forEach((b) => b.addEventListener("click", () => { const l = line(b.dataset.plus); const q = typedQty(l); patchLine(l.id, { qty_base: q + step(l, q) }); }));
   $("#posCart").querySelectorAll("[data-minus]").forEach((b) => b.addEventListener("click", async () => {
-    const l = line(b.dataset.minus), n = l.qty_base - step(l);
+    const l = line(b.dataset.minus), q = typedQty(l), n = q - step(l, q);     // Codex on #490: the typed quantity's step
     if (n <= 0) { SALE = await api(`/api/sales/${SALE.id}/lines/${l.id}`, { method: "DELETE" }); renderCart(); renderSide(); }
     else patchLine(l.id, { qty_base: n });
   }));
-  const sendDisc = (id) => {
-    const inp = $(`[data-disc="${CSS.escape(id)}"]`, $("#posCart")), unit = $(`[data-dunit="${CSS.escape(id)}"]`, $("#posCart")).value;
-    const v = inp.value.trim();
-    if (unit === "egp") {
-      const p = v === "" ? 0 : exactPiasters(v);
-      if (p == null || p < 0) { POS.saving = Promise.resolve(false); return toast("مبلغ الخصم غير صحيح", true); }
-      return patchLine(id, { discount_amount: p });
-    }
-    patchLine(id, { discount_bp: toBp(v) || 0 });
+  // UX-27 PR2: typing in one field fills the other; the typed one is what is saved (and remembered)
+  const sendDisc = (id, mode, text) => {
+    const body = discBody(mode, text);
+    if (!body) { POS.saving = Promise.resolve(false); return toast(mode === "egp" ? "مبلغ الخصم غير صحيح" : "نسبة الخصم غير صحيحة", true); }
+    return patchLine(id, body).then((ok) => { if (ok) setDiscMode(mode); return ok; });
   };
-  $("#posCart").querySelectorAll("[data-disc]").forEach((inp) => inp.addEventListener("change", () => sendDisc(inp.dataset.disc)));
-  $("#posCart").querySelectorAll("[data-dunit]").forEach((sel) => sel.addEventListener("change", () => {
-    if ($(`[data-disc="${CSS.escape(sel.dataset.dunit)}"]`, $("#posCart")).value.trim() !== "") sendDisc(sel.dataset.dunit);
-  }));
+  [["damt", "egp", "disc"], ["disc", "pct", "damt"]].forEach(([key, mode, other]) => {
+    $("#posCart").querySelectorAll(`[data-${key}]`).forEach((inp) => {
+      const id = inp.dataset[key], l = line(id), twin = () => $(`[data-${other}="${CSS.escape(id)}"]`, $("#posCart"));
+      inp.addEventListener("input", () => { if (twin()) twin().value = discOther(mode, inp.value, l.gross); });
+      inp.addEventListener("change", () => sendDisc(id, mode, inp.value));
+    });
+  });
   $("#posCart").querySelectorAll("[data-askdisc]").forEach((b) => b.addEventListener("click", () => {
-    const v = discAsk(prompt("الخصم: نسبة (مثال 5) أو مبلغ بالجنيه (مثال 3ج):"));
-    if (v) patchLine(b.dataset.askdisc, v);
+    const m = discMode();
+    const v = discAsk(prompt(m === "egp" ? "الخصم بالجنيه (مثال 3)، أو نسبة (مثال 5%):" : "الخصم: نسبة (مثال 5) أو مبلغ بالجنيه (مثال 3ج):"), m);
+    if (v) patchLine(b.dataset.askdisc, v).then((ok) => { if (ok) setDiscMode(v.discount_amount != null ? "egp" : "pct"); });
   }));
   $("#posCart").querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", async () => {
     SALE = await api(`/api/sales/${SALE.id}/lines/${b.dataset.rm}`, { method: "DELETE" }); renderCart(); renderSide();
@@ -5580,26 +6355,45 @@ async function posUsual() {
   if (SALE?.customer_id !== cid || SALE?.id !== sale || !$("#posUsual")) return;
   const items = all.slice(0, 8);
   $("#posUsual").innerHTML = items.length ? `<p class="muted small">أدويته المعتادة (آخر 6 شهور):</p>${items.map((x, i) =>
-    `<button class="btn small secondary" data-usual="${i}" ${x.in_stock ? "" : "disabled title=\"مش متوفر\""}>＋ ${esc(x.name_en || x.name_ar || "")}
+    `<button class="btn small secondary" data-usual="${i}" ${x.in_stock ? "" : "disabled title=\"مش متوفر\""}>＋ ${bidi(upperEn(x.name_en || x.name_ar || ""))}
       <span class="muted">${esc(fmtStock(x.last_qty || 1, x))}${x.in_stock && x.add_qty < (x.last_qty || 1) ? ` · المتاح ${esc(fmtStock(x.add_qty, x))}` : ""}${x.refill_days_left != null ? ` · ميعاده ${x.refill_days_left <= 0 ? "دلوقتي" : `بعد ${x.refill_days_left} يوم`}` : ""}</span></button>`).join("")}` : "";
   $("#posUsual").querySelectorAll("[data-usual]").forEach((b) => b.addEventListener("click", () => {
     const x = items[+b.dataset.usual], q = x.add_qty || x.last_qty || 1, ps = x.pack_size || 1;   // no more than in stock
     addItem({ ...x, id: x.item_id }, q % ps === 0 ? q / ps : 0, q % ps === 0 ? 0 : q);
   }));
 }
+// the invoice discount, the same two fields; its percent is of the lines after their own discounts (the server's base)
+const invDiscBase = (s) => s.lines.reduce((a, l) => a + Math.max(0, l.net + (l.invoice_share || 0)), 0);
+function invDiscFields(s) {
+  const base = invDiscBase(s), share = s.lines.reduce((a, l) => a + (l.invoice_share || 0), 0);
+  const amt = s.invoice_discount_amount ? money(s.invoice_discount_amount) : s.invoice_discount_bp ? money(share) : "";
+  const per = s.invoice_discount_bp ? pct(s.invoice_discount_bp) : s.invoice_discount_amount ? discOther("egp", money(s.invoice_discount_amount), base) : "";
+  const f = {
+    egp: `<label class="dfield"><input id="posInvAmt" class="narrow" inputmode="decimal" lang="en" value="${esc(amt)}" placeholder="0" autocomplete="off" aria-label="خصم الفاتورة بالجنيه"> ج</label>`,
+    pct: `<label class="dfield"><input id="posInvDisc" class="narrow" inputmode="decimal" lang="en" value="${esc(per)}" placeholder="0" autocomplete="off" aria-label="خصم الفاتورة بالنسبة"> %</label>`,
+  };
+  const m = discMode();
+  return `<div class="row nowrap mt disc2" id="posInvDiscRow"><span class="f">خصم على الفاتورة</span>${f[m]}${f[m === "egp" ? "pct" : "egp"]}</div>`;
+}
+
 function renderSide() {
   const s = SALE, d = s.delivery || {};
   if (!POS.split) POS.parts = [];
   const remaining = dueNow(s) - POS.parts.reduce((a, p) => a + (p.amount || 0), 0);
   const rnd = dueNow(s) - s.total;                       // U2-14: the cash rounding of this payment
+  const restoreSide = keepInvoiceScroll(POS_COMPACT.matches ? "#posDetails" : "#posSide .invoice-side-scroll");
   $("#posSide").innerHTML = `
-    <section class="panel">
+    <div class="invoice-side-scroll">
+    <section class="pos-customer">
       <div class="seg2" role="radiogroup" aria-label="نوع الفاتورة">
         <button class="${s.kind !== "delivery" ? "on" : ""}" data-kind="store">${s.kind !== "delivery" ? "✓ " : ""}في الصيدلية</button>
         <button class="${s.kind === "delivery" ? "on" : ""}" data-kind="delivery">${s.kind === "delivery" ? "✓ " : ""}توصيل للمنزل</button></div>
       <label class="f mt">العميل ${s.kind === "delivery" ? "" : "(اختياري)"}
         <input id="posCust" placeholder="الاسم أو الموبايل أو الكود" value="${s.customer ? esc(s.customer.name) : ""}" autocomplete="off"></label>
       <div id="posCustRes" class="cands"></div>
+    </section>
+    <div class="pos-details ${POS.details ? "on" : ""}" id="posDetails">
+    <section class="panel pos-invoice-details">
       ${s.customer ? `<p class="muted">رصيده ${money(s.customer.balance)} / حد الآجل ${money(s.customer.credit_limit)} <a href="#" id="custClear">إزالة العميل</a></p>
         ${s.customer.balance < 0 && s.lines.length && s.kind !== "delivery" ? `<p><button class="btn small" id="useCredit" type="button">💰 له رصيد ${money(-s.customer.balance)} ج — استخدمه في الفاتورة</button></p>` : ""}
         ${s.contract ? `<p><span class="chip">🤝 تعاقد ${esc(s.contract.name)}: محلي ${pct(s.contract.discount_local_bp)}% / مستورد ${pct(s.contract.discount_imported_bp)}%</span></p>` : ""}
@@ -5610,15 +6404,15 @@ function renderSide() {
         <label class="f">مندوب التوصيل <input data-dl="courier" value="${esc(d.courier || "")}" autocomplete="off"></label>
         <label class="f">رسوم التوصيل (ج) <input data-dl="fee" type="number" min="0" step="0.5" value="${s.delivery_fee ? money(s.delivery_fee) : ""}" autocomplete="off"></label></div>` : ""}
       <div class="sum"><span>الإجمالي</span><b>${money(s.subtotal)}</b></div>
-      ${s.lines.length ? `<div class="row nowrap mt" id="posInvDiscRow"><label class="f">خصم على الفاتورة
-        <input id="posInvDisc" class="narrow" type="number" min="0" step="0.01" value="${s.invoice_discount_amount ? money(s.invoice_discount_amount) : s.invoice_discount_bp ? pct(s.invoice_discount_bp) : ""}" placeholder="0" autocomplete="off"></label>
-        <select id="posInvDiscU" title="نسبة أو مبلغ"><option value="%" ${s.invoice_discount_amount ? "" : "selected"}>%</option><option value="egp" ${s.invoice_discount_amount ? "selected" : ""}>ج</option></select></div>` : ""}
+      ${s.lines.length ? invDiscFields(s) : ""}
       ${s.discount_total ? `<div class="sum ok"><span>خصم</span><b>${money(s.discount_total)}</b></div>` : ""}
       ${s.delivery_fee ? `<div class="sum"><span>رسوم التوصيل</span><b>${money(s.delivery_fee)}</b></div>` : ""}
-      ${rnd ? `<div class="sum"><span>تقريب النقدي</span><b>${rnd > 0 ? "+" : "−"}${money(Math.abs(rnd))}</b></div>` : ""}
-      <div class="sum due"><span>المطلوب</span><b>${money(dueNow(s))}</b></div>
+      ${rnd ? `<div class="sum"><span>${posManual(s) != null ? "تقريب يدوي" : "تقريب النقدي"}</span><b>${rnd > 0 ? "+" : "−"}${money(Math.abs(rnd))}</b></div>` : ""}
+      ${!POS.split && POS.method === "cash" && s.lines.length && manualRoundChoices(s.total, s.manual_rounding_limit).length ? `<div class="row mround"><span class="muted small">تقريب يدوي:</span>
+        ${manualRoundChoices(s.total, s.manual_rounding_limit).map((d) => `<button type="button" class="btn small secondary ${posManual(s) === d ? "on" : ""}" data-mround="${d}">${money(s.total + d)} ج</button>`).join("")}
+        ${posManual(s) != null ? `<button type="button" class="btn small secondary" data-mround="off">رجّع التقريب العادي</button>` : ""}</div>` : ""}
     </section>
-    <section class="panel">
+    <section class="pos-advanced">
       ${POS.split ? `<h2>تقسيم الدفع</h2>${POS.parts.map((p, i) => `<div class="row part">
           <select data-pm="${i}">${METHODS.map(([m, t]) => `<option value="${m}" ${p.method === m ? "selected" : ""}>${t}</option>`).join("")}</select>
           ${["card", "transfer"].includes(p.method) ? chanOptions(p.method, p.channel_id).replace("data-ch", `data-pc="${i}"`) : ""}
@@ -5628,11 +6422,8 @@ function renderSide() {
         <button class="btn small secondary" id="partAdd">+ طريقة دفع</button>
         <p class="badge ${remaining === 0 ? "b-ok" : "b-warn"} mt">${remaining === 0 ? "✓ الدفع كامل" : `⚠ المتبقي ${money(remaining)}`}</p>
         <p><a href="#" id="splitOff">رجوع لطريقة دفع واحدة</a></p>`
-      : `<div class="paym">${METHODS.map(([m, t]) => `<button class="${POS.method === m ? "on" : ""}" data-m="${m}" ${m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
-        ${["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
-        ${POS.method === "transfer" ? proofInput(s) : ""}
-        ${POS.method === "cash" ? `<label class="f mt">العميل دفع <input id="payGiven" type="number" step="0.01" min="0" class="big" placeholder="${money(dueNow(s))}" ${s.lines.length ? "" : 'disabled title="ضيف صنف الأول"'} autocomplete="off"></label>
-          <div class="sum ok" id="changeBox" hidden><span>الباقي للعميل</span><b id="changeV"></b></div>
+      : `${POS.method === "transfer" ? proofInput(s) : ""}
+        ${POS.method === "cash" ? `
           ${s.customer ? `<label class="f" id="keepBox" hidden><input type="checkbox" id="keepChange"> خليها رصيد للعميل (الباقي يتسجل له في حسابه)</label>` : ""}
           <div id="noChange" hidden><button class="btn small secondary" id="noChangeBtn" type="button">🪙 مفيش فكة</button>
             <span class="muted small" id="noChangeHint" hidden>آخر تقفيل مفيهوش جنيهات فكة</span><div id="noChangeRes"></div></div>` : ""}
@@ -5640,8 +6431,27 @@ function renderSide() {
       <div class="row rcpt">
         <label class="chk" title="${s.kind === "delivery" ? "التوصيل يطبع إيصالًا واحدًا تلقائيًا" : `اطبع إيصال لهذا البيع (${esc(posKey("receipt"))})`}"><input type="checkbox" id="posRcpt" ${receiptWanted(s, RCFG, POS.rcpt[s.id]) ? "checked" : ""} ${s.kind === "delivery" ? "disabled" : ""}> 🧾 إيصال <kbd>${esc(posKey("receipt"))}</kbd></label>
         ${s.kind !== "delivery" && POS.rcpt[s.id] == null && RCFG?.auto_receipt ? `<span class="muted small">تلقائي من ${money(RCFG.auto_receipt_min)} ج</span>` : ""}</div>
-      <button class="btn big" id="posDone" ${s.lines.length || pendingPosAdds(s.id).length ? "" : "disabled"}>إتمام البيع <kbd>${esc(posKey("done"))}</kbd></button>
-    </section>`;
+    </section>
+    </div>
+    </div>
+    <div class="pos-bar">
+      <div class="sum due"><span>المطلوب</span><b>${money(dueNow(s))}</b></div>
+      <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
+      <div class="pos-tender">
+        ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
+        ${!POS.split && POS.method === "cash" ? `<label class="f mt">العميل دفع <input id="payGiven" type="number" step="0.01" min="0" class="big" placeholder="${money(dueNow(s))}" ${s.lines.length ? "" : 'disabled title="ضيف صنف الأول"'} autocomplete="off"></label>
+          <div class="sum ok" id="changeBox" hidden><span>الباقي للعميل</span><b id="changeV"></b></div>` : ""}
+      </div>
+      <button type="button" class="btn small secondary" id="posDetailsToggle" aria-controls="posDetails" aria-expanded="${!!POS.details}">تفاصيل الفاتورة</button>
+      <div class="invoice-actions">
+        <button class="btn big" id="posDone" aria-keyshortcuts="${esc(posKey("done"))}" ${s.lines.length || pendingPosAdds(s.id).length ? "" : "disabled"}>إتمام البيع <kbd>${esc(posKey("done"))}</kbd></button>
+      </div>
+    </div>`;
+  restoreSide();
+  $("#posDetailsToggle").addEventListener("click", (e) => {
+    POS.details = $("#posDetails").classList.toggle("on");
+    e.currentTarget.setAttribute("aria-expanded", POS.details);
+  });
   $("#posProof")?.addEventListener("change", async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append("file", f);
@@ -5664,7 +6474,10 @@ function renderSide() {
     document.querySelectorAll("#posSide [data-kind]").forEach((x) => { x.disabled = true; });
     try { SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { kind: b.dataset.kind } }); await fillFromCustomer(); }
     catch (er) { toast(er.message, true); }
-    finally { POS.kindBusy = false; renderSide(); refreshTabLabel(); }
+    finally {
+      if (POS_COMPACT.matches && SALE.kind === "delivery") POS.details = true;
+      POS.kindBusy = false; renderSide(); refreshTabLabel();
+    }
   }));
   document.querySelectorAll("[data-dl]").forEach((inp) => inp.addEventListener("change", async () => {
     const k = inp.dataset.dl, v = k === "fee" ? toPiasters(inp.value) || 0 : inp.value;
@@ -5686,21 +6499,34 @@ function renderSide() {
   });
   $("#custClear")?.addEventListener("click", async (e) => { e.preventDefault(); SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: null } }); if (POS.method === "credit") POS.method = "cash"; renderSide(); });
   $("#posCustNew")?.addEventListener("click", (e) => { e.preventDefault(); newCustomerDialog(); });
-  const invDisc = async () => {         // one discount on the whole invoice, spread over the lines (update 1)
-    const v = $("#posInvDisc").value.trim(), egp = $("#posInvDiscU").value === "egp";
-    const body = egp ? { amount: v === "" ? 0 : exactPiasters(v) } : { bp: toBp(v) || 0 };
-    if ((egp && (body.amount == null || body.amount < 0)) || (!egp && (Number.isNaN(body.bp) || body.bp < 0))) {
+  $("#posSide").querySelectorAll("[data-mround]").forEach((b) => b.addEventListener("click", () => {
+    POS.manual ||= {};
+    if (b.dataset.mround === "off") delete POS.manual[SALE.id];
+    else POS.manual[SALE.id] = { total: SALE.total, d: +b.dataset.mround };
+    const given = $("#payGiven")?.value || "";       // Codex on #492: the tender typed before stays, its change recalculated
+    renderSide();
+    const g = $("#payGiven");
+    if (g && given) { g.value = given; g.dispatchEvent(new Event("input")); }
+    g?.focus();
+  }));
+  const invDisc = async (mode) => {     // one discount on the whole invoice, spread over the lines (update 1)
+    const typed = discBody(mode, $(mode === "egp" ? "#posInvAmt" : "#posInvDisc").value);
+    if (!typed) {
       POS.saving = Promise.resolve(false);          // an invalid discount stops F9 too (Codex #400)
       return toast("الخصم غير صحيح", true);
     }
+    const body = mode === "egp" ? { amount: typed.discount_amount } : { bp: typed.discount_bp };
     POS.saving = (async () => {          // complete() waits for it; false = not saved, the sale waits (Codex #400)
       try { SALE = await api(`/api/sales/${SALE.id}/invoice-discount`, { method: "PUT", body }); renderCart(); renderSide(); return true; }
       catch (er) { toast(er.message, true); renderSide(); return false; }
     })();
-    await POS.saving;
+    if (await POS.saving) setDiscMode(mode);
   };
-  $("#posInvDisc")?.addEventListener("change", invDisc);
-  $("#posInvDiscU")?.addEventListener("change", () => { if ($("#posInvDisc").value.trim() !== "") invDisc(); });
+  [["#posInvAmt", "egp", "#posInvDisc"], ["#posInvDisc", "pct", "#posInvAmt"]].forEach(([sel, mode, other]) => {
+    const inp = $(sel); if (!inp) return;
+    inp.addEventListener("input", () => { if ($(other)) $(other).value = discOther(mode, inp.value, invDiscBase(SALE)); });
+    inp.addEventListener("change", () => invDisc(mode));
+  });
   document.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
     POS.method = b.dataset.m; POS.channel = CHANNELS.find((c) => c.kind === POS.method)?.id || null; renderSide();
   }));
@@ -5782,10 +6608,10 @@ function newCustomerDialog() {
   const saleId = SALE.id;                          // the invoice this form belongs to, even if the save is slow
   const d = document.createElement("dialog"); d.id = "custNewDlg";
   d.innerHTML = `<form method="dialog" class="formgrid"><h2>عميل جديد</h2>
-    <label class="f">اسم العميل <input name="name" maxlength="120" required autocomplete="off" value="${isPhone ? "" : esc(typed)}"></label>
+    <label class="f">اسم العميل <input name="name" lang="ar" maxlength="120" required autocomplete="off" value="${isPhone ? "" : esc(typed)}"></label>
     <label class="f">الموبايل (اختياري) <input name="phone" inputmode="tel" maxlength="20" autocomplete="off" value="${isPhone ? esc(typed) : ""}"></label>
     <label class="f">رقم تاني (اختياري) <input name="phone2" inputmode="tel" maxlength="20" autocomplete="off"></label>
-    <label class="f">العنوان (اختياري) <input name="address1" maxlength="200" autocomplete="off" value="${esc(SALE?.kind === "delivery" ? SALE.delivery?.address || "" : "")}"></label>
+    <label class="f">العنوان (اختياري) <input name="address1" lang="ar" maxlength="200" autocomplete="off" value="${esc(SALE?.kind === "delivery" ? SALE.delivery?.address || "" : "")}"></label>
     <p class="badge b-err" data-err hidden></p>
     <div class="row"><button class="btn" value="ok">حفظ واختيار العميل</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
   document.body.append(d);
@@ -5853,9 +6679,23 @@ function cashRoundingOf(s, parts) {
   const nonCash = parts.filter((p) => p.method !== "cash").reduce((t, p) => t + (p.amount || 0), 0);
   return roundNear(s.total - nonCash, s.rounding_step || 0);
 }
+// UX-27 PR3 (owner 26/11, final): the cashier's own rounding of a single cash payment to the whole pound below or
+// above, within the owner's small limit; the server checks it again. [] when off or nothing to round.
+function manualRoundChoices(total, limit) {
+  if (!(limit > 0) || !(total > 0)) return [];
+  const down = Math.floor(total / 100) * 100 - total, up = Math.ceil(total / 100) * 100 - total;
+  return [down, up].filter((d, i, a) => d !== 0 && Math.abs(d) <= limit && total + d > 0 && a.indexOf(d) === i);
+}
+// the chosen manual rounding, only while the invoice total is the one it was chosen for (a line changed: gone)
+function posManual(s) {
+  const m = POS.manual?.[s.id];
+  return m && m.total === s.total && !POS.split && POS.method === "cash" && manualRoundChoices(s.total, s.manual_rounding_limit).includes(m.d) ? m.d : null;
+}
 // what the customer is asked for with the chosen payment (a single cash payment: the rounded total)
 function dueNow(s) {
   if (POS.split) return s.total + cashRoundingOf(s, POS.parts);
+  const manual = posManual(s);
+  if (manual != null) return s.total + manual;
   return POS.method === "cash" ? s.total + roundNear(s.total, s.rounding_step || 0) : s.total;
 }
 function currentPayments() {
@@ -5864,7 +6704,7 @@ function currentPayments() {
 }
 
 // a discount still being typed (line or invoice): saved before completion like a delivery field (Codex #400)
-const isDiscField = (el) => !!(el?.dataset?.disc || el?.id === "posInvDisc");
+const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");
 async function complete(findings = null) {
   if (POS.completing || !SALE || !$("#posDone")) return;
   POS.completing = true;
@@ -5873,7 +6713,7 @@ async function complete(findings = null) {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
     posScanStop?.flush?.();                       // typing held back by the scan detector goes back first
     const active = document.activeElement;
-    if (active?.dataset?.dl || active?.dataset?.pa || isDiscField(active)) active.blur();
+    if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline]") || isDiscField(active)) active.blur();
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
     const added = await Promise.all(pendingPosAdds(sid));
@@ -5937,6 +6777,7 @@ async function finishSale(findings, sid) {
   try {
     const done = await api(`/api/sales/${sid}/complete`, { method: "POST",
       body: { payments, safety_decisions: decisions, version: SALE.version, request_id: SALE.request_id, cash_given: given, keep_change: keepIt,
+              ...(posManual(SALE) != null ? { manual_rounding: posManual(SALE) } : {}),
               cost_reason: SALE.cost_reason || null, receipt: receiptWanted(SALE, RCFG, POS.rcpt[sid]), defer_devices: true } });
     delete POS.rcpt[sid]; POS.noCoinsAsked = false;
     try { sessionStorage.setItem("posLast", JSON.stringify({ id: done.id, no: done.sale_no })); } catch { /* this tab only */ }
@@ -5998,8 +6839,9 @@ function checkoutDeviceNotice(sale, receipt, drawer, message) {
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
   if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج ← طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");
-  if (warn.length) toast(`فاتورة ${sale.sale_no}
-${warn.join("\n")}`, true, 15000);
+  // QA-29: the sale IS saved: say that first; a printer or drawer problem is a yellow note, not a red failure
+  if (warn.length) toast(`✓ اتحفظ البيع — فاتورة ${sale.sale_no}
+${warn.join("\n")}`, "warn", 15000);
   else if (receipt === "sent" || drawer === "sent") toast(`فاتورة ${sale.sale_no}`
     + (receipt === "sent" ? " · أُرسل الإيصال للطابعة" : "") + (drawer === "sent" ? " · أُرسل أمر فتح الدرج" : ""));
 }
@@ -6065,8 +6907,20 @@ function wireHunt() {
     if (sm) {
       try {
         const r = await api(`/api/cash/shifts/${sm.dataset.id}/owner-summary`);
-        $("#shHuntOut").innerHTML = `<section class="panel"><h3>ملخص للمالك</h3><textarea id="shSumT" rows="10" readonly>${esc(r.text)}</textarea>
-          <div class="row"><button class="btn" id="shSumCopy">انسخ</button><span class="muted">البرنامج مبيبعتش حاجة: انسخه وابعته بنفسك.</span></div></section>`;
+        const ev = [
+          ...r.voids.map((x) => ({ ...x, kind: "إلغاء" })),
+          ...r.cash_refunds.map((x) => ({ ...x, kind: "مرتجع نقدي" })),
+          ...(r.refund_payments || []).filter((x) => x.method !== "cash").map((x) => ({
+            ...x, at: x.created_at, kind: REFUND_METHOD_LABELS[x.method] + (x.channel ? ` · ${x.channel}` : ""),
+          })),
+        ];
+        $("#shHuntOut").innerHTML = `<section class="panel"><h3>ملخص للمالك</h3><textarea id="shSumT" rows="${Math.min(24, 10 + ev.length)}" readonly>${esc(r.text)}</textarea>
+          <div class="row"><button class="btn" id="shSumCopy">انسخ</button><span class="muted">البرنامج مبيبعتش حاجة: انسخه وابعته بنفسك.</span></div>
+          <h4>الإلغاء والمرتجعات في الشيفت</h4>${ev.length ? `<div class="tablewrap"><table id="shSumEv"><thead><tr><th>النوع</th><th>الفاتورة</th><th>المبلغ</th><th>الوقت</th><th>مين</th><th>باعها</th><th>السبب</th></tr></thead><tbody>
+          ${ev.map((x) => `<tr><td><span class="badge ${x.kind === "إلغاء" ? "b-err" : "b-warn"}">${esc(x.kind)}</span></td><td>${x.sale_id ? `<a href="#/sales/${esc(x.sale_id)}">${esc(x.sale_no)}</a>` : esc(x.sale_no)}</td>
+            <td class="num">${money(x.amount)}</td><td>${esc(stamp(x.at))}</td><td>${esc(x.by || "")}</td><td>${esc(x.sold_by || "")}</td><td>${esc(x.reason || "")}</td></tr>`).join("")}</tbody></table></div>`
+          : `<p class="muted">مفيش إلغاء ولا مرتجعات في الشيفت ده</p>`}
+          <p><b>إجمالي اليوم ${esc(r.day_date)} (كل الشيفتات):</b> إلغاء ${r.day.voids} فاتورة بـ ${money(r.day.voids_total)} ج · مرتجع نقدي ${r.day.cash_refunds} بـ ${money(r.day.cash_refunds_total)} ج</p></section>`;
         $("#shSumCopy").addEventListener("click", async () => {
           try { await navigator.clipboard.writeText(r.text); toast("اتنسخ"); } catch { $("#shSumT").select(); document.execCommand("copy"); toast("اتنسخ"); }
         });
@@ -6088,18 +6942,35 @@ function wireHunt() {
 }
 
 async function viewShift(opts = {}) {
-  let sh = null;
-  try { sh = await api("/api/cash/current"); } catch { /* none open */ }
+  let sh = null, unbound = "";
+  try { sh = await api(opts.shift ? `/api/cash/shifts/${encodeURIComponent(opts.shift)}` : "/api/cash/current"); }
+  catch (err) {
+    if (err.code === "device_unbound") unbound = err.message;
+    else if (err.code !== "not_found") throw err;
+  }
   const seeAll = ME.permissions.includes("cash.see_expected"), keeps = ME.permissions.includes("cash.manage");
-  const recent = seeAll ? (await api("/api/cash/shifts")).shifts : [];
-  const accs = await moneyAccounts(true), lastFloat = opts.float ?? (accs.find((a) => a.id === "drawer") || {}).balance;
-  const hist = recent.length ? `<section class="panel" id="shHist"><div class="row between"><h2>آخر الشيفتات</h2>${reportTools("shifts")}</div><table><thead><tr><th>من</th><th>إلى</th><th>أغلقها</th><th>المتوقع</th><th>المعدود</th><th>النتيجة</th><th></th></tr></thead><tbody>
-    ${recent.map((r) => `<tr><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
+  const management = ["owner", "manager"].includes(ME.role);
+  const shiftList = seeAll && (!unbound || management) ? await api("/api/cash/shifts") : { shifts: [] };
+  const recent = shiftList.shifts;
+  const accs = await moneyAccounts(true), drawer = accs.find((a) => a.id === "drawer");
+  const lastFloat = opts.float ?? drawer?.balance;
+  const deviceLink = `<a href="#/registers">هذا الجهاز</a>`;
+  const totals = shiftList.drawer_totals?.registers?.length > 1
+    ? `<div class="totals"><div>إجمالي الأدراج<b>${money(shiftList.drawer_totals.balance)} ج</b></div>
+      ${shiftList.drawer_totals.registers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : "";
+  const hist = recent.length ? `<section class="panel" id="shHist"><div class="row between"><h2>آخر الشيفتات</h2>${reportTools("shifts")}</div>${totals}<table><thead><tr><th>الدرج</th><th>من</th><th>إلى</th><th>أغلقها</th><th>المتوقع</th><th>المعدود</th><th>النتيجة</th><th></th></tr></thead><tbody>
+    ${recent.map((r) => `<tr><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
       <td>${esc(r.closed_by_name || "")}</td><td class="num">${r.status === "closed" ? money(r.expected_cash) : ""}</td><td class="num">${r.status === "closed" ? money(r.counted_cash) : ""}</td>
       <td>${r.status !== "closed" ? "" : !r.difference ? `<span class="badge b-ok">✓ مطابق</span>` : r.difference < 0 ? `<span class="badge b-err">✕ عجز ${money(-r.difference)}</span>` : `<span class="badge b-warn">⚠ زيادة ${money(r.difference)}</span>`}</td>
-      <td>${r.status === "closed" ? `<a href="/shift-report/${esc(r.id)}" target="_blank">التقرير</a>${r.difference ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
+      <td>${r.status === "closed" ? `<a href="/shift-report/${esc(r.id)}" target="_blank">التقرير</a>${r.difference ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الدرج</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
+  if (unbound) {
+    app.innerHTML = `<section class="panel narrowpanel"><h1>الشيفت</h1><p class="badge b-warn">${esc(unbound)}</p><p>${deviceLink}</p></section>${hist}`;
+    wireHist();
+    wireHunt();
+    return;
+  }
   if (!sh) {
-    app.innerHTML = `<section class="panel narrowpanel"><h1>الشيفت</h1>${seeAll ? `<p class="noprint"><a href="#/money">الخزنة والحسابات ←</a></p>` : ""}<p class="badge b-warn">⚠ لا يوجد شيفت مفتوح — البيع النقدي متوقف</p>
+    app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>الشيفت</h1>${deviceLink}</div>${drawer?.register_name ? `<p>${esc(drawer.register_name)}</p>` : ""}${seeAll ? `<p class="noprint"><a href="#/money">الخزنة والحسابات ←</a></p>` : ""}<p class="badge b-warn">⚠ لا يوجد شيفت مفتوح — البيع النقدي متوقف</p>
       <form id="shOpen" class="row mt"><label class="f">النقدية في الخزينة الآن (ج) <input name="v" type="number" step="0.25" min="0" value="${lastFloat != null ? money(lastFloat) : "0"}" class="big"></label>
       <button class="btn">افتح الشيفت</button></form></section>${hist}`;
     wireHist();
@@ -6113,19 +6984,21 @@ async function viewShift(opts = {}) {
   }
   const k = sh.cash_by_kind || {};
   const moneyLink = seeAll ? `<p class="noprint"><a href="#/money">الخزنة والحسابات ←</a></p>` : "";
-  app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span></div>${moneyLink}
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح — ${esc(sh.register_name)}</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span>${deviceLink}</div>${moneyLink}
     ${sh.blind ? `<p class="badge b-info">ℹ عُدّ النقدية في الخزينة فئةً فئة واكتب العدد. تظهر النتيجة بعد الإغلاق.</p>`
     : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div><div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>
       <div>مرتجع وإلغاء<b>${money((k.refund || 0) + (k.void || 0))}</b></div><div>تحصيل آجل<b>${money(k.customer_payment || 0)}</b></div>
       <div>مصروفات<b>${money(k.payout || 0)}</b></div>${sh.rounding_total ? `<div>منها تقريب النقدي<b>${money(sh.rounding_total)}</b></div>` : ""}<div>المتوقع في الخزينة<b>${money(sh.expected_cash)}</b></div>
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
-      ${sh.with_courier ? `<div>مع مندوب التوصيل<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
-    ${ME.permissions.includes("cash.manage") ? `<form id="shPay" class="row mt"><label class="f">مصروف من الخزينة (ج) <input name="a" type="number" step="0.25" min="0"></label>
+      ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
+    ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
+      <ul>${sh.refund_payments.map((p) => `<li>فاتورة ${esc(p.sale_no)} — ${esc(refundParts([p]))}</li>`).join("")}</ul></details>` : ""}
+    ${keeps && !opts.shift ? `<form id="shPay" class="row mt"><label class="f">مصروف من الخزينة (ج) <input name="a" type="number" step="0.25" min="0"></label>
       <label class="f grow">السبب <input name="n"></label><button class="btn secondary small">سجّل</button></form>` : ""}
   </section>
   ${ME.permissions.includes("cash.close") ? `<section class="panel" id="shHealth"><h2>صحة اليوم والجهاز</h2><p class="muted">بيتحسب…</p></section>` : ""}
-  ${ME.permissions.includes("cash.close") ? `<form class="panel" id="shClose"><h2>إغلاق الشيفت — عدّ الخزينة</h2>
+  ${ME.permissions.includes("cash.close") ? `<form class="panel" id="shClose"><h2>إغلاق الشيفت — عدّ الخزينة</h2><p>${esc(sh.register_name)}</p>
     <table class="denoms"><thead><tr><th>الفئة</th><th>العدد</th><th>المبلغ</th></tr></thead><tbody>
     ${DENOMS.map((d) => `<tr><td>${denomLabel(d)}</td><td><input type="number" min="0" step="1" inputmode="numeric" data-d="${d}" class="narrow"></td><td class="num" id="dt${d}">0.00</td></tr>`).join("")}</tbody>
     <tfoot><tr><th>الإجمالي المعدود</th><th></th><th class="num big" id="dTotal">0.00</th></tr></tfoot></table>
@@ -6150,8 +7023,8 @@ async function viewShift(opts = {}) {
     splitSoon();
   };
   // U2-30: which notes stay for the next shift and which go to the treasury, by the owner's target
-  let splitT = null;
-  const splitSoon = () => { clearTimeout(splitT); splitT = setTimeout(showSplit, 250); };
+  let splitT = null, lastSplit = null, splitSeq = 0;
+  const splitSoon = () => { clearTimeout(splitT); lastSplit = null; splitSeq++; splitT = setTimeout(showSplit, 250); };
   async function showSplit() {
     const out = $("#shSplit"); if (!out) return;
     const den = {};
@@ -6163,11 +7036,19 @@ async function viewShift(opts = {}) {
     }
     try {
       const f0 = $("#shClose"), own = f0?.fl?.dataset.touched ? toPiasters(f0.fl.value) : null;
-      const sp = await api("/api/cash/float-preview", { method: "POST", body: { denominations: den, ...(own != null ? { float_left: own } : {}) } });
+      // QA-31: an emptied box closes with the server's default float (the opening cash, or less): preview that one
+      const emptied = !!f0?.fl?.dataset.touched && own == null;
+      const seq = ++splitSeq;
+      const sp = await api("/api/cash/float-preview", { method: "POST", body: { denominations: den, shift_id: sh.id,
+        ...(own != null ? { float_left: own } : emptied ? { empty_float: true } : {}) } });
+      if (seq !== splitSeq) return;                  // an older answer after an edit: the newer one decides
+      lastSplit = sp;
       const lbl = (d) => `${+d / 100 >= 1 ? +d / 100 : `${+d} قرش`}`;
       const list = (o) => Object.entries(o).sort((a, b) => b[0] - a[0]).map(([d, n]) => `${lbl(d)} × ${n}`).join("، ") || "—";
       out.innerHTML = sp.exact === false ? `<b>سيب في الدرج:</b> ${money(sp.float_left)} ج — مفيش فئات بتعمل المبلغ ده بالظبط، عدّها بإيدك<br><b>حوّل للخزنة:</b> ${money(sp.to_treasury)} ج`
         : `<b>سيب في الدرج:</b> ${list(sp.keep)} = ${money(sp.float_left)} ج<br><b>حوّل للخزنة:</b> ${list(sp.move)} = ${money(sp.to_treasury)} ج${sp.short ? `<br>⚠ الفكة ناقصة ${money(sp.short)} ج عن المطلوب` : ""}`;
+      if (sp.wanted != null && sp.float_left < sp.wanted)
+        out.innerHTML += `<br>⚠ الفئات اللي عدّيتها ما تعملش فكة ${money(sp.wanted)} ج بالظبط، فهيفضل في الدرج ${money(sp.float_left)} ج بس`;
       const f = $("#shClose"); if (f && f.fl && !f.fl.dataset.touched) f.fl.value = money(sp.float_left);
     } catch { out.innerHTML = ""; }
   }
@@ -6188,9 +7069,13 @@ async function viewShift(opts = {}) {
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
   wireHist();
   if ($("#shHealth")) dayHealth($("#shHealth")).catch(() => { $("#shHealth").remove(); });
-  function wireHist() { if (recent.length) wireTools("shifts", () => ({ title: "آخر الشيفتات", subtitle: "", el: $("#shHist"), sheets: [
-    { name: "الشيفتات", columns: [Tx("من"), Tx("إلى"), Tx("أغلقها"), M("المتوقع"), M("المعدود"), M("الفرق"), Tx("ملاحظة")],
-      rows: recent.map((r) => [stamp(r.opened_at), r.closed_at ? stamp(r.closed_at) : "مفتوح", r.closed_by_name || "",
+  function wireHist() {
+    document.querySelectorAll("[data-count-shift]").forEach((b) => b.addEventListener("click", () => {
+      viewShift({ shift: b.dataset.countShift }).catch((err) => toast(err.message, true));
+    }));
+    if (recent.length) wireTools("shifts", () => ({ title: "آخر الشيفتات", subtitle: "", el: $("#shHist"), sheets: [
+    { name: "الشيفتات", columns: [Tx("الدرج"), Tx("من"), Tx("إلى"), Tx("أغلقها"), M("المتوقع"), M("المعدود"), M("الفرق"), Tx("ملاحظة")],
+      rows: recent.map((r) => [r.register_name, stamp(r.opened_at), r.closed_at ? stamp(r.closed_at) : "مفتوح", r.closed_by_name || "",
         r.expected_cash, r.counted_cash, r.difference, r.close_note || ""]) }] })); }
   $("#shPay")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -6202,18 +7087,27 @@ async function viewShift(opts = {}) {
     const den = {};
     document.querySelectorAll("[data-d]").forEach((inp) => { if (+inp.value) den[inp.dataset.d] = +inp.value; });
     if (!Object.keys(den).length && !confirm("لم تكتب أي فئة — أي أن الخزينة فارغة. هل تتابع؟")) return;
+    if ((keeps || e.target.ho.checked) && Object.keys(den).length) {     // QA-31: say what stays and what moves before saving
+      const countKey = () => JSON.stringify([...document.querySelectorAll("[data-d]")].map((i) => +i.value || 0))
+        + `|${e.target.fl?.value}|${e.target.ho?.checked}`;
+      const key = countKey();
+      clearTimeout(splitT); if (!lastSplit) await showSplit();
+      // Codex P2: a count edited while the preview loaded is never saved with the old numbers
+      if (countKey() !== key) { toast("العدد اتغيّر وانت بتأكد. راجع الأرقام واضغط إغلاق الشيفت تاني", true); return; }
+      if (lastSplit && !confirm(`هيفضل في الدرج ${money(lastSplit.float_left)} ج، ويتحوّل للخزنة ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
+    }
     try {
       const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
       if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
       const r = await api("/api/cash/close", { method: "POST", body });
       const d = r.difference, moved = r.float_left != null ? r.counted_cash - r.float_left : null;
-      app.innerHTML = `<section class="panel narrowpanel"><h1>تم إغلاق الشيفت</h1>
+      app.innerHTML = `<section class="panel narrowpanel"><h1>تم إغلاق الشيفت</h1><p>${esc(r.register_name || sh.register_name)}</p>
         <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
         <div class="totals"><div>المتوقع<b>${money(r.expected_cash)}</b></div><div>المعدود<b>${money(r.counted_cash)}</b></div>
           ${moved != null ? `<div>اتحوّل من الدرج<b>${money(moved)}</b></div><div>الفكة للشيفت الجاي<b>${money(r.float_left)}</b></div>` : ""}</div>
         <div class="row mt"><a class="btn" href="/shift-report/${esc(r.id)}" target="_blank">اطبع التقرير</a><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
-      $("#shNew").addEventListener("click", () => viewShift({ float: r.float_left ?? undefined }));
+      $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
       printInFrame(`/shift-report/${r.id}`);
     } catch (err) {
       toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
@@ -6249,15 +7143,18 @@ const MV_SIGN = (a) => (a < 0 ? `<span class="err">− ${money(-a)}</span>` : `<
 
 async function viewMoney() {
   const accs = await moneyAccounts(true), owner = isOwnerMe(), canM = ME.permissions.includes("cash.manage");
-  const total = accs.reduce((x, a) => x + (a.balance || 0), 0);
+  const drawers = MONEY.drawer_totals?.registers;
+  const total = accs.reduce((x, a) => x + (a.id === "drawer" && drawers ? MONEY.drawer_totals.balance : a.balance || 0), 0);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الخزنة والحسابات</h1><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء ←</a>${ME.permissions.includes("balances.correct") ? ` · <a href="#/opening-fix">تصحيح الأرصدة بعد النقل ←</a>` : ""}</div>
     <div class="totals"><div>كل الفلوس في البرنامج<b>${money(total)} ج</b><span>عدد الأماكن: ${accs.length}</span></div></div>
     <table><thead><tr><th>المكان</th><th>النوع</th><th>الرصيد</th><th></th></tr></thead><tbody>
-    ${accs.map((a) => `<tr><td><b>${esc(a.name)}</b>${a.is_active ? "" : ` <span class="badge b-plain">موقوف</span>`}${a.allow_negative ? ` <span class="chip">مسموح بالسالب</span>` : ""}</td>
+    ${accs.map((a) => `<tr><td><b>${esc(drawers?.length > 1 ? a.register_name || a.name : a.name)}</b>${a.is_active ? "" : ` <span class="badge b-plain">موقوف</span>`}${a.allow_negative ? ` <span class="chip">مسموح بالسالب</span>` : ""}</td>
       <td>${a.id === "drawer" ? (a.shift_open ? "الشيفت مفتوح" : "الفكة من آخر شيفت") : esc(a.kind_label || "")}</td>
       <td class="num"><b>${money(a.balance)}</b></td>
       <td class="row">${a.id === "drawer" ? `<a href="#/shift">الشيفت</a>` : `<a class="btn small secondary" href="#/money/${esc(a.id)}">كشف الحساب</a>
         ${canM && a.is_active ? `<button class="btn small secondary" data-count="${esc(a.id)}" data-name="${esc(a.name)}" data-bal="${a.balance}">جرد الحساب</button>` : ""}`}</td></tr>`).join("")}</tbody></table>
+    ${drawers?.length > 1 ? `<div class="totals"><div>إجمالي الأدراج<b>${money(MONEY.drawer_totals.balance)} ج</b></div>
+      ${drawers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : ""}
     <div id="mCount"></div></section>
   ${canM ? `<div class="grid2"><form class="panel" id="mTr"><h2>تحويل بين الحسابات</h2>
       <label class="f">من <select name="from">${srcOptions(accs, "drawer", { outside: false })}</select></label>
@@ -6769,8 +7666,9 @@ const LEDGER_KIND = { opening: "رصيد أول المدة", purchase: "فاتو
 async function viewSuppliers() {
   const list = (await api("/api/suppliers/all")).suppliers, showBal = list.length && "balance" in list[0];
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الموردون</h1>
-    ${ME.permissions.includes("suppliers.write") ? `<form id="supNew" class="row"><input name="name" placeholder="اسم المورد" required>
+    ${ME.permissions.includes("suppliers.write") ? `<form id="supNew" class="row"><input name="name" lang="ar" placeholder="اسم المورد" required>
       <select name="t"><option value="company">شركة</option><option value="warehouse" selected>مخزن</option></select><button class="btn small">أضف موردًا</button></form>` : ""}</div>
+    <label class="f">افتح حساب مورد (للدفع أو كشف الحساب) <select id="supGo"><option value="">اكتب اسم المورد أو تليفونه</option>${list.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
     <table><thead><tr><th>المورد</th><th>النوع</th><th>آخر فاتورة</th>${showBal ? "<th>مستحق له علينا</th>" : ""}</tr></thead><tbody>
     ${list.map((x) => `<tr class="clickable" data-go="${esc(x.id)}"><td><b>${esc(x.name)}</b>${x.is_active ? "" : ` <span class="badge b-plain">موقوف</span>`}</td>
       <td>${SUP_TYPE[x.supplier_type] ? `<span class="chip">${SUP_TYPE[x.supplier_type]}</span>` : `<span class="badge b-warn">⚠ حدد النوع</span>`}</td>
@@ -6782,6 +7680,8 @@ async function viewSuppliers() {
     <div class="row noprint">${rangeBar("stRange", "last")}<label class="f">النوع <select id="stType"><option value="">الكل</option>${Object.entries(SUP_TYPE).map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
     <div id="stBox"></div></section>` : ""}`;
   document.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/suppliers/${tr.dataset.go}`; }));
+  supMetaSet(list.map((x) => ({ ...x, last_used: x.last_used ?? x.last_invoice }))); supPicker($("#supGo"));
+  $("#supGo").addEventListener("change", (e) => { if (e.target.value) location.hash = `#/suppliers/${e.target.value}`; });
   if (showBal) {
     let st = null;
     const load = async (f, t) => {
@@ -6913,6 +7813,7 @@ async function viewSupplierReturnInvoice() {
   app.innerHTML = `<section class="panel"><a href="#/supplier-returns">← المرتجعات</a><h1>مرتجع من فاتورة شراء</h1>
     <form class="row" id="siF"><label class="f">المورد <select name="sup" required><option value="">— اختر —</option>${sups.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
       <label class="f">رقم الفاتورة <input name="no" required></label><button class="btn small">هات الفاتورة</button></form><div id="siBox" class="mt"></div></section>`;
+  supMetaSet(sups); supPicker($("#siF [name=sup]"));
   $("#siF").addEventListener("submit", async (e) => {
     e.preventDefault();
     const sup = e.target.sup.value;
@@ -6959,6 +7860,7 @@ async function viewSupplierReturns(arg) {
       <div class="row mt"><label class="f grow">ملاحظة (اسم المندوب مثلًا) <input id="srNote"></label><b id="srTot"></b><button class="btn" id="srGo">سجّل المرتجع واطبع الإذن</button></div>
       <p class="muted">تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر.</p></section>` : ""}
     <section class="panel" id="srRep"><div class="row between"><h2>المرتجعات للموردين</h2>${reportTools("sr")}</div>${rangeBar("srRange")}<div id="srBox"></div></section>`;
+  supMetaSet(sups); supPicker($("#srSup"));
   // ---- new return
   const lines = [];
   const draw = () => {
@@ -7124,20 +8026,23 @@ async function viewAudit() {
 
 // ------------------------------------------------------------------ shortages (النواقص)
 const SH_REASON = { marked: ["b-warn", "⚠ مسجل ناقصًا"], below_min: ["b-warn", "⚠ تحت حد الطلب"], sold_out: ["b-err", "✕ نفد وكان يُباع"] };
+const shPct = (bp) => `${(bp / 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 async function viewShortages() {
   const items = (await api("/api/shortages")).items;
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
   app.innerHTML = `<section class="panel" id="shRep"><div class="row between"><h1>النواقص (${items.length})</h1>${reportTools("short")}</div>
     <p class="muted">أصناف سجّلها أحد ناقصة، أو وصلت إلى حد الطلب، أو نفدت وكانت تُباع في آخر 60 يومًا. تُزال العلامة تلقائيًا عند اعتماد فاتورة شراء الصنف.</p>
-    <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>السبب</th><th>الرصيد</th><th>حد الطلب</th><th>المبيع في 60 يومًا</th><th>المقترح</th><th>آخر مورد</th></tr></thead><tbody>
+    <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>السبب</th><th>الرصيد</th><th>حد الطلب</th><th>المبيع في 60 يومًا</th><th>المقترح</th><th>سعر الجمهور</th><th>آخر مورد</th><th>خصم آخر مرة</th><th>سعر الصيدلي آخر مرة</th></tr></thead><tbody>
     ${items.map((r) => `<tr class="clickable" data-go="${esc(r.id)}"><td>${itemHtml(r)}</td><td>${r.reasons.map((x) => `<span class="badge ${SH_REASON[x][0]}">${SH_REASON[x][1]}</span>`).join(" ")}</td>
       <td>${esc(fmtStock(r.stock, it(r)) || "0")}</td><td>${r.min_stock ? esc(fmtStock(r.min_stock, it(r))) : "—"}</td><td>${esc(fmtStock(r.sold_60d, it(r)) || "0")}</td>
-      <td><b>${r.suggest_base ? esc(fmtStock(r.suggest_base, it(r))) : "—"}</b></td><td>${esc(r.last_supplier || "—")}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">✓ لا توجد نواقص</td></tr>`}</tbody></table></div></section>`;
+      <td><b>${r.suggest_base ? esc(fmtStock(r.suggest_base, it(r))) : "—"}</b></td><td>${r.public_price != null ? esc(money(r.public_price)) : "—"}</td><td>${esc(r.last_supplier || "—")}${r.last_date ? `<div class="muted small">${esc(r.last_date)}</div>` : ""}</td>
+      <td>${r.last_discount_bp != null ? esc(shPct(r.last_discount_bp)) : "—"}</td><td>${r.last_net_price != null ? esc(money(r.last_net_price)) : "—"}</td></tr>`).join("") || `<tr><td colspan="10" class="muted">✓ لا توجد نواقص</td></tr>`}</tbody></table></div></section>`;
   document.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
   wireTools("short", () => ({ title: "النواقص", subtitle: isoDay(new Date()), el: $("#shRep"), sheets: [
-    { name: "النواقص", columns: [Tx("الصنف"), Tx("السبب"), Tx("الرصيد"), Tx("حد الطلب"), Tx("المبيع في 60 يومًا"), Tx("المقترح"), N("المقترح بالوحدة"), Tx("آخر مورد")],
+    { name: "النواقص", columns: [Tx("الصنف"), Tx("السبب"), Tx("الرصيد"), Tx("حد الطلب"), Tx("المبيع في 60 يومًا"), Tx("المقترح"), N("المقترح بالوحدة"), M("سعر الجمهور"), Tx("آخر مورد"), Tx("تاريخ آخر شراء"), { label: "خصم آخر مرة %", type: "num" }, M("سعر الصيدلي آخر مرة")],
       rows: items.map((r) => [r.name_en || r.name_ar, r.reasons.map((x) => SH_REASON[x][1].replace(/^[⚠✕] /, "")).join("، "), fmtStock(r.stock, it(r)) || "0",
-        r.min_stock ? fmtStock(r.min_stock, it(r)) : "", fmtStock(r.sold_60d, it(r)) || "0", r.suggest_base ? fmtStock(r.suggest_base, it(r)) : "", r.suggest_base || "", r.last_supplier || ""]) }] }));
+        r.min_stock ? fmtStock(r.min_stock, it(r)) : "", fmtStock(r.sold_60d, it(r)) || "0", r.suggest_base ? fmtStock(r.suggest_base, it(r)) : "", r.suggest_base || "", r.public_price ?? "", r.last_supplier || "", r.last_date || "",
+        r.last_discount_bp != null ? r.last_discount_bp / 100 : "", r.last_net_price ?? ""]) }] }));
 }
 
 // ------------------------------------------------------------------ customers
@@ -7151,10 +8056,10 @@ async function viewCustomers(filter = "") {
     <table class="mt"><thead><tr><th>الكود</th><th>العميل</th><th>الهاتف</th><th>عليه</th><th>الطلب الشهري</th></tr></thead><tbody id="cuBody"></tbody></table><p id="cuSum"></p></section>
   ${canM ? `<section class="panel" id="cuDup" hidden></section>` : ""}
   ${ME.permissions.includes("contracts.manage") || ME.permissions.includes("sales.totals") ? `<section class="panel" id="ktBox"></section>` : ""}
-  ${canM ? `<form class="panel row" id="cuNew"><h2 class="grow">عميل جديد</h2><label class="f">الاسم بالعربي <input name="name" required></label>
+  ${canM ? `<form class="panel row" id="cuNew"><h2 class="grow">عميل جديد</h2><label class="f">الاسم بالعربي <input name="name" lang="ar" required></label>
     <label class="f">اسم آخر (بالإنجليزية أو اسم الزوجة) <input name="name_alt"></label>
     <label class="f">الهاتف <input name="phone" inputmode="tel"></label><label class="f">هاتف 2 <input name="phone2" inputmode="tel"></label>
-    <label class="f">العنوان <input name="address1"></label><label class="f">حد الآجل (ج) <input name="lim" type="number" min="0" value="0" class="narrow"></label>
+    <label class="f">العنوان <input name="address1" lang="ar"></label><label class="f">حد الآجل (ج) <input name="lim" type="number" min="0" value="0" class="narrow"></label>
     <button class="btn">أضف</button></form>` : ""}`;
   const today = isoDay(new Date());
   let cur = { list: [], f: "" };
@@ -7651,15 +8556,15 @@ const OWNER_REPORTS = [
   { key: "shifts", title: "إغلاقات الخزينة", perm: "cash.see_expected",
     html: (r) => `<div class="totals"><div>شيفتات أُغلقت<b>${r.totals.n}</b></div><div class="${r.totals.short ? "t-err" : ""}">العجز<b>${money(r.totals.short)}</b><span>${r.totals.short_n} <span>شيفت</span></span></div>
       <div>الزيادة<b>${money(r.totals.over)}</b><span>${r.totals.over_n} <span>شيفت</span></span></div><div>الصافي<b>${money(r.totals.net)}</b></div></div>
-      <div class="tablewrap mt"><table><thead><tr><th>فُتحت</th><th>أُغلقت</th><th>فتحها</th><th>أغلقها</th><th>البداية</th><th>فواتير</th><th>بيع نقدي</th><th>مرتجع/إلغاء</th><th>مصروف من الخزينة</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th><th>السبب</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.opened_at))}</td><td>${esc(stamp(x.closed_at))}</td><td>${esc(x.opened_by_name || "")}</td><td>${esc(x.closed_by_name || "")}</td>
+      <div class="tablewrap mt"><table><thead><tr><th>الدرج</th><th>فُتحت</th><th>أُغلقت</th><th>فتحها</th><th>أغلقها</th><th>البداية</th><th>فواتير</th><th>بيع نقدي</th><th>مرتجع/إلغاء</th><th>مصروف من الخزينة</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th><th>السبب</th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td>${esc(x.register_name)}</td><td>${esc(stamp(x.opened_at))}</td><td>${esc(stamp(x.closed_at))}</td><td>${esc(x.opened_by_name || "")}</td><td>${esc(x.closed_by_name || "")}</td>
         <td class="num">${money(x.opening_cash)}</td><td>${x.sales_n}</td><td class="num">${money(x.cash_sales)}</td><td class="num">${money(x.refunds)}</td><td class="num">${money(x.payouts)}</td>
         <td class="num">${money(x.expected_cash)}</td><td class="num">${money(x.counted_cash)}</td>
         <td class="num">${x.difference ? `<span class="badge ${x.difference < 0 ? "b-err" : "b-warn"}">${money(x.difference)}</span>` : `<span class="badge b-ok">✓ مطابق</span>`}</td><td>${esc(x.close_note || "")}</td></tr>`).join("")
-        || `<tr><td colspan="13" class="muted">لا توجد شيفتات أُغلقت في هذه الفترة</td></tr>`}</tbody></table></div>`,
-    sheets: (r) => [{ name: "إغلاقات الخزينة", columns: [Tx("فُتحت"), Tx("أُغلقت"), Tx("فتحها"), Tx("أغلقها"), M("البداية"), N("فواتير"), M("بيع نقدي"), M("مرتجع/إلغاء"), M("مصروف من الخزينة"), M("المتوقع"), M("المعدود"), M("الفرق"), Tx("السبب")],
-      rows: r.rows.map((x) => [stamp(x.opened_at), stamp(x.closed_at), x.opened_by_name || "", x.closed_by_name || "", x.opening_cash, x.sales_n, x.cash_sales, x.refunds, x.payouts, x.expected_cash, x.counted_cash, x.difference, x.close_note || ""]),
-      total: ["الإجمالي", "", "", "", null, null, null, null, null, null, null, r.totals.net, ""] }] },
+        || `<tr><td colspan="14" class="muted">لا توجد شيفتات أُغلقت في هذه الفترة</td></tr>`}</tbody></table></div>`,
+    sheets: (r) => [{ name: "إغلاقات الخزينة", columns: [Tx("الدرج"), Tx("فُتحت"), Tx("أُغلقت"), Tx("فتحها"), Tx("أغلقها"), M("البداية"), N("فواتير"), M("بيع نقدي"), M("مرتجع/إلغاء"), M("مصروف من الخزينة"), M("المتوقع"), M("المعدود"), M("الفرق"), Tx("السبب")],
+      rows: r.rows.map((x) => [x.register_name, stamp(x.opened_at), stamp(x.closed_at), x.opened_by_name || "", x.closed_by_name || "", x.opening_cash, x.sales_n, x.cash_sales, x.refunds, x.payouts, x.expected_cash, x.counted_cash, x.difference, x.close_note || ""]),
+      total: ["الإجمالي", "", "", "", "", null, null, null, null, null, null, null, r.totals.net, ""] }] },
   { key: "returns", title: "المرتجعات", perm: "sales.totals",
     html: (r) => `<div class="totals"><div>المرتجعات<b>${money(r.totals.total)}</b><span>${r.totals.n} <span>مرة</span></span></div><div>من المبيعات<b>${pctTxt(r.totals.pct_bp)}</b></div>
       ${Object.entries(r.totals.by_method).map(([m, v]) => `<div>${esc({ cash: "نقدي", card: "بطاقة", credit: "على الحساب", transfer: "المحفظة الأصلية" }[m] || m)}<b>${money(v)}</b></div>`).join("")}
@@ -7877,15 +8782,16 @@ async function viewReports() {
     const s = await api("/api/reports/stock");
     $("#rStock").innerHTML = `${s.value_by_category ? `<section class="panel mt" id="rValBox"><div class="row between"><h2>قيمة المخزون</h2>${reportTools("value")}</div><div class="totals"><div>بالتكلفة<b>${money(s.value_cost)}</b></div><div>بسعر الجمهور<b>${money(s.value_retail)}</b></div></div>
       <table class="mt"><thead><tr><th>القسم</th><th>أصناف</th><th>بالتكلفة</th><th>بسعر الجمهور</th></tr></thead><tbody>${s.value_by_category.map((c) => `<tr><td>${esc(c.category)}</td><td>${c.items}</td><td class="num">${money(c.cost)}</td><td class="num">${money(c.retail)}</td></tr>`).join("")}</tbody></table></section>` : ""}
-    <section class="panel mt" id="rExpBox"><div class="row between"><h2>الصلاحية خلال 90 يومًا (${s.expiring.length})</h2>${reportTools("expiry")}</div>
+    <section class="panel mt" id="rExpBox"><div class="row between"><h2>الصلاحية خلال 6 شهور (${s.expiring.length}${s.expiring_truncated ? "+" : ""})</h2>${reportTools("expiry")}</div>
       <table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>القيمة (جمهور)</th></tr></thead><tbody>
       ${s.expiring.map((e) => `<tr class="clickable" data-go="${esc(e.item_id)}"><td>${itemHtml(e)}</td><td>${esc(e.batch_no || "—")}</td>
         <td><span class="badge ${e.days_left < 0 ? "b-err" : e.days_left <= 30 ? "b-warn" : "b-info"}">${e.days_left < 0 ? "✕ انتهت" : e.days_left <= 30 ? "⚠" : "ℹ"} ${esc(e.expiry_date.slice(0, 7))} (${e.days_left} يوم)</span></td>
         <td>${esc(fmtStock(e.qty, it(e)))}</td><td class="num">${money(e.value)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">✓ لا يوجد</td></tr>`}</tbody></table>
+      ${s.expiring_truncated ? `<p class="badge b-warn">القايمة طويلة ومش ظاهر كلها: ابدأ بالأقرب</p>` : ""}
       <p class="muted">ابدأ ببيع الأقرب، أو أرجعه للمورد قبل انتهائه إذا كان يقبل المرتجع.</p></section>`;
     document.querySelectorAll("#rStock [data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
     const today = isoDay(new Date());
-    wireTools("expiry", () => ({ title: "تقرير الصلاحية (90 يوم)", subtitle: `إلى ${today}`, el: $("#rExpBox"), sheets: [
+    wireTools("expiry", () => ({ title: "تقرير الصلاحية (6 شهور)", subtitle: `إلى ${today}`, el: $("#rExpBox"), sheets: [
       { name: "الصلاحية", columns: [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
         rows: s.expiring.map((e) => [e.name_en || e.name_ar, e.batch_no || "", e.expiry_date, e.days_left, e.qty, fmtStock(e.qty, it(e)), e.value]) }] }));
     if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: today, el: $("#rValBox"), sheets: [
@@ -7995,8 +8901,10 @@ async function refreshBell() {
 const NSEV = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
 async function viewNotifications() {
   const r = await api("/api/notifications?limit=100");
+  const t = r.today;          // UX-28: today's voids and cash refunds over every shift (owner / manager)
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الإشعارات</h1>
     <button class="btn small secondary" id="nRead" ${r.unread ? "" : "disabled"}>تعليم الكل كمقروء</button></div>
+    ${t ? `<p id="nToday" class="${t.voids || t.cash_refunds ? "" : "muted"}"><b>النهاردة:</b> إلغاء ${t.voids} فاتورة بـ ${money(t.voids_total)} ج · مرتجع نقدي ${t.cash_refunds} بـ ${money(t.cash_refunds_total)} ج</p>` : ""}
     <ul class="notes">${r.items.map((n) => {
       const [cls, ic] = NSEV[n.severity] || NSEV.info;
       return `<li class="${n.seen ? "" : "new"}"><span class="badge ${cls}">${ic}</span>
@@ -8024,7 +8932,7 @@ function contrastWhite(hex) {
 function viewMe() {
   const p = PREFS, cur = (p.accent || "#0F5E54").toUpperCase();
   const radio = (name, v, label, extra = "") => `<label><input type="radio" name="${name}" value="${v}" ${p[name] === v ? "checked" : ""} ${extra}> ${label}</label>`;
-  app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>الشكل واللغة</h1>
+  app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>المظهر واللغة</h1>
       <button class="btn small secondary" id="prReset">↺ أعد كل شيء إلى الافتراضي</button></div>
     <p class="muted">هذه الإعدادات خاصة بك وحدك، وتُحفظ على حسابك. الافتراضي هو الأريح للعمل طوال اليوم.</p>
     <h2 class="mt">الألوان</h2>
@@ -8040,6 +8948,8 @@ function viewMe() {
     <h2 class="mt">حجم الخط</h2>
     <div class="seg">${radio("font", "s", "صغير")}${radio("font", "m", "عادي (الافتراضي)")}${radio("font", "l", "كبير")}${radio("font", "xl", "كبير جدًا")}</div>
     <p class="muted">اختصار: Ctrl و + أو Ctrl و −</p>
+    <h2 class="mt">كثافة الصفوف</h2>
+    <div class="seg">${radio("density", "comfortable", "مريح")}${radio("density", "compact", "مضغوط")}</div>
     <h2 class="mt">أسماء الأصناف</h2>
     <div class="seg">${radio("names", "both", "الاثنان (الافتراضي)")}${radio("names", "en", "إنجليزي فقط")}${radio("names", "ar", "عربي فقط")}</div>
     <h2 class="mt">تأكيد الخروج</h2>
@@ -8126,7 +9036,21 @@ async function viewUsers() {
   <section class="panel"><h2>مدة المرتجع</h2>
     <form id="retWin" class="row"><label class="f">عدد الأيام <input class="narrow" type="number" min="0" max="365" name="days" value="${sales.return_window_days}"></label>
     <button class="btn small secondary">احفظ</button></form>
-    <p class="muted">بعد هذه المدة يحتاج المرتجع إلى المالك (أو من منحه المالك هذه الصلاحية "مرتجع بعد مدة المرتجع").</p></section>`;
+    <p class="muted">بعد هذه المدة يحتاج المرتجع إلى المالك (أو من منحه المالك هذه الصلاحية "مرتجع بعد مدة المرتجع").</p></section>
+  ${ME.user.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
+    <form id="refundRules">
+      <label class="f">توزيع مرتجع الدفع المختلط<select name="allocation">
+        <option value="original_order" ${sales.refund_allocation === "original_order" ? "selected" : ""}>حسب الأولوية</option>
+        <option value="proportional" ${sales.refund_allocation === "proportional" ? "selected" : ""}>بنسبة المبلغ المتبقي في كل وسيلة</option>
+      </select></label>
+      <fieldset class="mt"><legend>ترتيب رد وسائل الدفع</legend><div class="row">
+        ${sales.refund_order.map((method, i) => `<label class="f">الأولوية ${i + 1}<select name="tender">
+          ${Object.entries(REFUND_METHOD_LABELS).map(([key, label]) => `<option value="${key}" ${method === key ? "selected" : ""}>${esc(label)}</option>`).join("")}
+        </select></label>`).join("")}</div></fieldset>
+      <label class="chk mt"><input type="checkbox" name="unreviewed" ${sales.refund_unreviewed_wallet ? "checked" : ""}> السماح برد تحويل المحفظة قبل مراجعته</label>
+      <label class="chk mt"><input type="checkbox" name="capCredit" ${sales.refund_cap_mixed_credit ? "checked" : ""}> حدّ الرد على حساب العميل في الدفع المختلط هو الجزء الآجل</label>
+      <button class="btn small secondary mt">احفظ</button>
+    </form></section>` : ""}`;
   document.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/users/${tr.dataset.go}`; }));
   $("#uNew").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -8145,6 +9069,27 @@ async function viewUsers() {
     try { await api("/api/settings/sales", { method: "PUT", body: { return_window_days: +e.target.days.value } }); toast("تم الحفظ"); }
     catch (err) { toast(err.message, true); }
   });
+  const refundRules = $("#refundRules");
+  if (refundRules) {
+    const tenders = [...refundRules.querySelectorAll('[name="tender"]')];
+    let order = tenders.map((select) => select.value);
+    tenders.forEach((select, i) => select.addEventListener("change", () => {
+      const other = order.indexOf(select.value);
+      tenders[other].value = order[i];
+      order = tenders.map((input) => input.value);
+    }));
+    refundRules.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fields = e.target.elements;
+      try {
+        await api("/api/settings/sales", { method: "PUT", body: {
+          refund_allocation: fields.allocation.value, refund_order: order,
+          refund_unreviewed_wallet: fields.unreviewed.checked, refund_cap_mixed_credit: fields.capCredit.checked,
+        } });
+        toast("تم الحفظ");
+      } catch (err) { toast(err.message, true); }
+    });
+  }
 }
 
 async function viewUser(id) {
@@ -8198,6 +9143,47 @@ async function viewUser(id) {
   $("#uPin").addEventListener("submit", (e) => { e.preventDefault(); post("pin", { pin: e.target.pin.value, ...(mine ? { current_password: e.target.current.value } : {}) }); });
   $("#uPw")?.addEventListener("submit", (e) => { e.preventDefault(); post("password", { password: e.target.password.value, ...(mine ? { current_password: e.target.current.value } : {}) }); });
 }
+
+// UX-26 (owner 26/11): the keyboard follows the field. A field marked lang="ar" asks the PC for the Arabic layout,
+// lang="en" (barcode, English name, codes, item search) for the English one. Fire-and-forget and debounced: it never
+// waits, never shows an error, and turns itself off when the PC cannot switch (404 / not supported).
+function keyboardSwitcher(send, delay = 120) {
+  let timer = null, last = null, off = false, busy = false, want = null;
+  const fire = (lang) => {
+    if (off) return;
+    if (busy) { want = lang; return; }                // one request at a time; the newest wish (even = last) goes after it
+    if (lang === last) return;
+    last = lang; busy = true; want = null;
+    Promise.resolve().then(() => send("/api/system/keyboard-layout", {
+      method: "POST", credentials: "same-origin",
+      ...(typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(1500) } : {}),
+      headers: { "X-Requested-With": "pharm", "Content-Type": "application/json" },     // no Idempotency-Key: no DB write
+      body: JSON.stringify({ lang }),
+    })).then((r) => { if (r && [404, 405, 501].includes(r.status)) off = true; else if (!r?.ok) last = null; })
+      .catch(() => { last = null; })
+      .finally(() => { busy = false; const next = want; want = null; if (next) fire(next); });
+  };
+  return (lang) => {
+    if (off || (lang !== "ar" && lang !== "en")) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => fire(lang), delay);
+  };
+}
+const KB_SWITCH = keyboardSwitcher((url, opts) => fetch(url, opts));
+document.addEventListener("focusin", (e) => {
+  const el = e.target;
+  if (el?.matches?.("input:not([type=checkbox]):not([type=radio]):not([type=number]), textarea")) KB_SWITCH(el.getAttribute("lang"));
+});
+// English-name fields write capitals as they are typed (data-upper); the cursor stays where it was
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (!el?.matches?.("input[data-upper]") || e.isComposing) return;
+  const up = upperEn(el.value);
+  if (up === el.value) return;
+  const a = el.selectionStart, b = el.selectionEnd;
+  el.value = up;
+  try { el.setSelectionRange(a, b); } catch { /* not a text field */ }
+});
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 route();

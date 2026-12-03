@@ -7,6 +7,7 @@ from unittest import mock
 
 from app.catalog import matching, service as cat
 from tests.helpers import DBTestCase
+from tests.test_u2_purchase_base import PurchaseBase
 
 
 class TestNameIndexReuse(DBTestCase):
@@ -78,3 +79,33 @@ class TestNameIndexReuse(DBTestCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class TestApprovalKeepsTheIndex(PurchaseBase):
+    """Review g-speed 1: approving any purchase invoice dropped the whole search index (and a new public price
+    moved the catalog version), so the first fuzzy search after it waited for a rebuild."""
+    def setUp(self):
+        super().setUp()
+        matching.forget(self.ctx.org_id)
+
+    def approve_with_a_new_price(self):
+        from datetime import date, timedelta
+        inv_id = self.draft(qty=5, expiry=(date.today() + timedelta(days=700)).isoformat())
+        line = self.p.get(self.ctx, inv_id)["lines"][0]
+        d = self.p.update_line(self.ctx, inv_id, line["id"], {"public_price": 1200, "unit_net_price": 960}, None)
+        self.p.approve(self.ctx, inv_id, d["invoice"]["version"])
+        self.assertEqual(self.db.one("SELECT public_price FROM items WHERE id=?", (self.item,))["public_price"], 1200)
+
+    def test_the_index_survives_an_approval_that_changes_a_price(self):
+        built = matching._index(self.db, self.ctx.org_id)
+        self.approve_with_a_new_price()
+        with mock.patch.object(matching, "_parse_item", wraps=matching._parse_item) as parsed:
+            again = matching._index(self.db, self.ctx.org_id)
+        self.assertIs(again, built)
+        self.assertEqual(parsed.call_count, 0)
+
+    def test_a_name_changed_meanwhile_still_rebuilds(self):
+        built = matching._index(self.db, self.ctx.org_id)
+        cat.update_item(self.db, self.ctx, self.item, {"name_en": "Guard Renamed Tab"})
+        self.approve_with_a_new_price()
+        self.assertEqual(matching._index(self.db, self.ctx.org_id).items[self.item].label, "Guard Renamed Tab")

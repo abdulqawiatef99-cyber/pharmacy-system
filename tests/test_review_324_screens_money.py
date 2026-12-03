@@ -35,6 +35,7 @@ function printInFrame(u) { pages.push(u); }
 function toast(m, bad) { toasts.push([m, !!bad]); }
 async function api(path) {
   if (path === "/api/settings/receipt") { asked++; return { label_lang: asked === 1 ? "ar" : "browser" }; }
+  if (path.endsWith("&check=1")) return { ok: true };        // QA-29: the label page is checked before printing
   const e = new Error("browser"); e.code = "labels_in_browser"; throw e;
 }
 """ + fn + """
@@ -51,7 +52,10 @@ class TestR22CappedExportsSaySo(unittest.TestCase):
         start = JS.index('const sub = () => `${stamp(R.from)} ← ${stamp(R.to)}`;')
         body = JS[start:JS.index("\nasync function ", start)]
         self.assertIn("R.truncated", body[:400])
-        self.assertIn('exportXlsx("فواتير البيع", subOut()', body)
+        self.assertIn("pageText()", body[:400])               # the printout of one page says which page it is
+        # since #461 the file is no longer capped: it is built from every page of the period
+        self.assertIn("await withBusy(e.currentTarget, allRows)", body)
+        self.assertIn('exportXlsx("فواتير البيع", sub(), sheets(all.rows, all.totals))', body)
         self.assertIn("subOut())", body[body.index("printPreview(box"):][:200])
 
 

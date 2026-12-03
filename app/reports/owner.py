@@ -109,7 +109,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
                     " GROUP BY s.created_by", (o, b, lo, hi)):
         x = p(r["u"])
         x.update(n=r["n"], gross=r["g"], discount=r["d"], total=r["t"], lines=r["lines"], returned_on_his=r["ret"])
-    for r in db.all("SELECT r.created_by u, count(*) n, sum(r.total) t FROM sale_returns r JOIN sales s ON s.id=r.sale_id"
+    for r in db.all("SELECT r.created_by u, count(DISTINCT coalesce(r.part_of,r.id)) n, sum(r.total) t FROM sale_returns r JOIN sales s ON s.id=r.sale_id"
                     " WHERE r.org_id=? AND s.branch_id=? AND r.created_at>=? AND r.created_at<? GROUP BY r.created_by", (o, b, lo, hi)):
         p(r["u"]).update(returns_n=r["n"], returns=r["t"])
     for r in db.all("SELECT voided_by u, count(*) n, sum(total) t FROM sales WHERE org_id=? AND branch_id=? AND status='voided'"
@@ -151,16 +151,18 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
 
 # ------------------------------------------------------------------ drawer closings
 def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
+    from ..sales.cash import sale_counted_on_shift
+
     ctx.require("cash.see_expected")
     d1, d2, lo, hi = _period(date_from, date_to)
     rows = [dict(r) for r in db.all(
         "SELECT c.id, c.opened_at, c.closed_at, c.opening_cash, c.expected_cash, c.counted_cash, c.difference, c.close_note,"
-        " uo.full_name opened_by_name, uc.full_name closed_by_name,"
+        " uo.full_name opened_by_name, uc.full_name closed_by_name, c.register_id, r.name register_name,"
         # the row says what the shift's own slip says (sales/cash.py): a sale of this shift voided after its
         # close still counts here (the void takes the cash out of the shift open at that moment), and money
         # put in the drawer is shown, so what the row shows adds up to its expected cash (#324 R18)
-        " (SELECT count(*) FROM sales s WHERE s.shift_id=c.id AND (s.status='completed' OR (s.status='voided'"
-        "  AND s.sale_no IS NOT NULL AND s.voided_at>=c.closed_at))) sales_n,"
+        " (SELECT count(*) FROM sales x WHERE x.shift_id=c.id AND x.org_id=c.org_id"
+        f" AND {sale_counted_on_shift('c.closed_at')}) sales_n,"
         " (SELECT coalesce(sum(amount),0) FROM cash_movements m WHERE m.shift_id=c.id AND m.kind='sale') cash_sales,"
         " (SELECT coalesce(sum(amount),0) FROM cash_movements m WHERE m.shift_id=c.id AND m.kind IN ('refund','void')) refunds,"
         " (SELECT coalesce(sum(amount),0) FROM cash_movements m WHERE m.shift_id=c.id AND m.kind='payout') payouts,"
@@ -168,6 +170,7 @@ def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         " (SELECT coalesce(sum(amount),0) FROM cash_movements m WHERE m.shift_id=c.id"
         "  AND m.kind NOT IN ('sale','refund','void','payout','deposit')) other"
         " FROM cash_shifts c LEFT JOIN users uo ON uo.id=c.opened_by LEFT JOIN users uc ON uc.id=c.closed_by"
+        " JOIN registers r ON r.org_id=c.org_id AND r.branch_id=c.branch_id AND r.id=c.register_id"
         " WHERE c.org_id=? AND c.branch_id=? AND c.status='closed' AND c.closed_at>=? AND c.closed_at<? ORDER BY c.closed_at DESC",
         (ctx.org_id, ctx.branch_id, lo, hi))]
     diffs = [r["difference"] or 0 for r in rows]
@@ -183,13 +186,23 @@ def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> 
     d1, d2, lo, hi = _period(date_from, date_to)
     window = return_window_days(db, ctx.org_id)
     rows = []
+    by_method = {}
+    grouped = {}
     for r in db.all(
-            "SELECT r.id, r.created_at at, r.total, r.refund_method, r.reason, r.created_by, s.id sale_id, s.sale_no, s.completed_at,"
-            " s.created_by sold_by, c.name customer, u.full_name by_name, us.full_name sold_by_name FROM sale_returns r"
-            " JOIN sales s ON s.id=r.sale_id LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=r.created_by"
-            " LEFT JOIN users us ON us.id=s.created_by WHERE r.org_id=? AND s.branch_id=? AND r.created_at>=? AND r.created_at<?"
-            " ORDER BY r.created_at DESC", (ctx.org_id, ctx.branch_id, lo, hi)):
-        d = dict(r)
+            "SELECT r.id, r.part_of, r.created_at at, r.total, r.refund_method, r.reason, r.created_by,"
+            " s.id sale_id, s.sale_no, s.completed_at, s.created_by sold_by, c.name customer,"
+            " u.full_name by_name, us.full_name sold_by_name, p.name channel FROM sale_returns r"
+            " JOIN sales s ON s.id=r.sale_id AND s.org_id=r.org_id LEFT JOIN customers c ON c.id=s.customer_id"
+            " LEFT JOIN users u ON u.id=r.created_by LEFT JOIN users us ON us.id=s.created_by"
+            " LEFT JOIN payment_channels p ON p.id=r.channel_id AND p.org_id=r.org_id"
+            " WHERE r.org_id=? AND s.branch_id=? AND r.created_at>=? AND r.created_at<?"
+            " ORDER BY r.created_at DESC, r.rowid", (ctx.org_id, ctx.branch_id, lo, hi)):
+        method = r["refund_method"]
+        by_method[method] = by_method.get(method, 0) + r["total"]
+        d = grouped.setdefault(r["part_of"] or r["id"], {**dict(r), "total": 0, "refund_payments": []})
+        d["total"] += r["total"]
+        d["refund_payments"].append({"method": method, "amount": r["total"], "channel": r["channel"]})
+    for d in grouped.values():
         a = db.one("SELECT after_json FROM audit_log WHERE org_id=? AND entity_type='sale' AND entity_id=? AND action='sale.return'"
                    " AND json_extract(after_json,'$.return_id')=?", (ctx.org_id, d["sale_id"], d["id"]))   # org_id: uses the index
         lines = json.loads(a["after_json"]).get("lines", {}) if a else {}
@@ -200,14 +213,12 @@ def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> 
             if it:
                 items.append({**dict(it), "qty": q})
         d["items"] = items
-        d["method_label"] = METHODS.get(d["refund_method"], d["refund_method"])
+        d["method_label"] = "، ".join(
+            METHODS[p["method"]] + (f" · {p['channel']}" if p["channel"] else "") for p in d["refund_payments"])
         d["age_days"] = (_local_date(d["at"]) - _local_date(d["completed_at"])).days if d["completed_at"] else None
         d["late"] = d["age_days"] is not None and d["age_days"] > window
         d["other_seller"] = d["created_by"] != d["sold_by"]
         rows.append(d)
-    by_method = {}
-    for r in rows:
-        by_method[r["refund_method"]] = by_method.get(r["refund_method"], 0) + r["total"]
     sold = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                   " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, lo, hi))["t"]
     total = sum(r["total"] for r in rows)

@@ -62,14 +62,24 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
         plan = [(batch_id, qty)]
     else:
         plan, left = [], qty
+        # "expired" with no lot takes only lots that really are expired: it used to take the earliest lots and
+        # write healthy stock off as expired once the expired ones ran out (review b-stock 2)
+        expired_only, params = "", [ctx.org_id, branch_id, item_id]
+        if reason == "expired":
+            from ..sales.service import local_today
+            expired_only = " AND b.expiry_date < ?"
+            params.append(local_today().isoformat())
         for r in db.all("SELECT sb.batch_key, sb.qty FROM stock_balances sb LEFT JOIN batches b ON b.id = nullif(sb.batch_key,'')"
-                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0"
-                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch_id, item_id)):
+                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + expired_only +
+                        " ORDER BY b.expiry_date IS NULL, b.expiry_date", params):
             n = min(left, r["qty"])
             plan.append((r["batch_key"] or None, n))
             left -= n
             if not left:
                 break
+        if left and reason == "expired":
+            raise Conflict(f"المنتهي فعلًا {qty - left} وحدة فقط؛ اختر التشغيلة أو سجّل الباقي بسببه",
+                           code="expired_exceeds_expired_stock")
         if left:
             raise Conflict("الكمية أكبر من الرصيد المسجل", code="insufficient_stock")
     for b, n in plan:
@@ -101,6 +111,16 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:
             raise ValidationFailed("لا يوجد تغيير في الرصيد")
         note = check_reason(reason, note, qty_delta > 0)
+        if qty_delta > 0 and not batch_id:
+            from ..sales.service import local_today
+            # #461 P0 through the adjust screen (review of #472): a surplus with no lot while the item has an expired
+            # or recalled lot would become sellable untracked stock. Same rule as the stocktake: add it by lot.
+            if db.one("SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
+                      " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
+                      " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
+                      " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
+                raise Conflict(f"«{name}»: فيه تشغيلة منتهية أو مسحوبة؛ الزيادة لازم تتسجل على التشغيلة الفعلية",
+                               code="surplus_requires_batch")
         if qty_delta > 0:
             cost = avg_cost(db, ctx.org_id, ctx.branch_id, item_id)
             inv.post_movement(db, ctx, item_id=item_id, qty_delta=qty_delta, batch_id=batch_id, movement_type="adjustment",

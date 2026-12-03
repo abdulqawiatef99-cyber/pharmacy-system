@@ -2,7 +2,7 @@
 
 Prepared 2026-10-30 so that the device sessions do not spend their usage re-reading docs. Sources:
 `WINDOWS_ACCEPTANCE.md` §0 (R1–R10), the 12-step table in
-`archive/HANDOFF_2026-10-30_before_compaction.md`, and `OWNER_TEST_PLAN.md` P1–P2.
+`OWNER_TEST_PLAN.md` P1–P2.
 Installer: run 72, artifact `PharmacySetup`, sha256 `913ad6027c81d7a32274f4026f82165f28b1c57757adaafbedc7509d722d5dd5`.
 R8 candidate: `b632981`. It is identical to `c9906a9` except that `app/version.py` says rc2 (verified).
 CLI commands: `backup`, `restore`, `verify`, `preflight`, `update`, `selftest`, `init`, `serve`.
@@ -42,3 +42,11 @@ port 8000 is in use.
 5. If every line passes and nothing `launch-critical` fails: go straight to #19 (`OWNER_TEST_PLAN.md` P1–P2
    with the real scanner, printer and drawer) in the same session. Otherwise stop, file the Issues, and fix
    them in the cloud.
+
+## Two cashier drawers on one LAN
+
+1. On the main PC, enable the pharmacy network under «البرنامج والنسخ الاحتياطي». Open «هذا الجهاز» to see the browser address and the `PHARM_ALLOWED_HOSTS` setting for a PC name.
+2. Add the secondary register. For direct printing, use a Windows printer queue installed on the main PC, including a queue shared by the secondary PC. The secondary drawer requires a dedicated receipt printer queue before its drawer pulse can be enabled.
+3. Open the shown address on the secondary PC. Sign in as owner or manager, open «هذا الجهاز», and bind the browser to the secondary register. Use the same browser profile and address for cashier work. Linking a register in another browser replaces the existing browser binding.
+4. With synthetic data, open both shifts and check that each browser shows its own register. Post a small sale on each, refund one from the other browser, and compare both drawer balances and printed receipts. Close both shifts and check the two transfers in the single main treasury.
+5. The smart update assigns the existing shift to «الجهاز الرئيسي». The main PC's local browser continues to use that drawer until an owner or manager explicitly binds it. After an explicit binding, a new profile needs its own setup.

@@ -47,6 +47,9 @@ def _db_keys(d: dict) -> dict:
     return {_KEY_MAP.get(k, k): v for k, v in d.items()}
 
 
+# rows of one purchase list answer; the totals always cover every match (list_with_totals)
+LIST_CAP = 5000
+
 class Purchasing:
     def __init__(self, db: Database, settings: config_mod.Settings | None = None,
                  ai_extract=None):
@@ -130,6 +133,15 @@ class Purchasing:
             accounts.consume_usage(self.db, ctx, "ai_extraction")
         file_id, _ = self._store_file(ctx, data, filename, mime)
         return self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
+
+    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None) -> str | None:
+        """The live invoice already holding this supplier's number, if any (the check update_header makes)."""
+        ctx.require("purchases.create")
+        if not supplier_id or not invoice_no:
+            return None
+        r = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
+                        " AND status<>'cancelled'", (ctx.org_id, supplier_id, invoice_no))
+        return r["id"] if r else None
 
     def create_manual(self, ctx: Context, *, supplier_id: str | None = None) -> str:
         ctx.require("purchases.create")
@@ -425,6 +437,9 @@ class Purchasing:
     def get(self, ctx: Context, inv_id: str, *, with_candidates: bool = True) -> dict:
         ctx.require("purchases.read")
         inv, lines = self._load(ctx, inv_id)
+        if inv["status"] == "draft":
+            # A draft saved by a previous version may still have its old cached calculation.
+            inv["computed_total"] = validation.computed_total(inv, lines)
         issues = self.issues(ctx, inv, lines)
         items = {}
         for l in lines:
@@ -458,32 +473,52 @@ class Purchasing:
                 "entry_order": entry_settings.get(self.db, ctx.org_id)["field_order"],
                 "can_approve": inv["status"] == "draft" and not validation.blocking(issues)}
 
-    def list(self, ctx: Context, status: str | None = None, limit: int = 50, date_from: str | None = None,
-             date_to: str | None = None, supplier_id: str | None = None) -> list[dict]:
-        ctx.require("purchases.read")
-        q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
-             " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
-             " (SELECT count(*) FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id) lines"
-             " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id"
-             " WHERE pi.org_id=?")
-        params: list = [ctx.org_id]
+    def _list_where(self, ctx: Context, status, date_from, date_to, supplier_id) -> tuple[str, list, bool]:
+        where, params = " WHERE pi.org_id=?", [ctx.org_id]
         if status:
-            q += " AND pi.status=?"
+            where += " AND pi.status=?"
             params.append(status)
         if supplier_id:
-            q += " AND pi.supplier_id=?"
+            where += " AND pi.supplier_id=?"
             params.append(supplier_id)
+        dated = False
         if date_from and date_to and status != "draft":      # open drafts always show, whatever their date
             try:
                 d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
             except ValueError:
                 raise ValidationFailed("التاريخ غير صحيح")
-            q += " AND coalesce(pi.invoice_date, substr(pi.created_at,1,10)) BETWEEN ? AND ?"
+            where += " AND coalesce(pi.invoice_date, substr(pi.created_at,1,10)) BETWEEN ? AND ?"
             params += [d1.isoformat(), d2.isoformat()]
-            limit = 5000
+            dated = True
+        return where, params, dated
+
+    def list(self, ctx: Context, status: str | None = None, limit: int = 50, date_from: str | None = None,
+             date_to: str | None = None, supplier_id: str | None = None) -> list[dict]:
+        ctx.require("purchases.read")
+        where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
+        q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
+             " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
+             " (SELECT count(*) FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id) lines"
+             " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id" + where)
+        if dated:
+            limit = LIST_CAP
         q += " ORDER BY coalesce(pi.invoice_date, substr(pi.created_at,1,10)) DESC, pi.created_at DESC LIMIT ?"
-        params.append(min(limit, 5000))
+        params.append(min(limit, LIST_CAP))
         return [dict(r) for r in self.db.all(q, tuple(params))]
+
+    def list_with_totals(self, ctx: Context, status: str | None = None, date_from: str | None = None,
+                         date_to: str | None = None, supplier_id: str | None = None) -> dict:
+        """The list (up to LIST_CAP rows) and the totals of EVERY matching invoice (QA-29, like #479 for sales):
+        the screen added up only the rows it got, so a period past the cap showed a short total silently.
+        An approved invoice counts with what was posted (computed), as the screen does."""
+        rows = self.list(ctx, status, date_from=date_from, date_to=date_to, supplier_id=supplier_id)
+        where, params, _ = self._list_where(ctx, status, date_from, date_to, supplier_id)
+        t = self.db.one(
+            "SELECT count(*) n, sum(pi.status='approved') na,"
+            " sum(CASE WHEN pi.status='approved' THEN coalesce(pi.computed_total, pi.declared_total, 0) END) total"
+            " FROM purchase_invoices pi" + where, tuple(params))
+        totals = {"count": t["n"], "approved_count": t["na"] or 0, "approved_total": t["total"] or 0}
+        return {"rows": rows, "totals": totals, "capped": t["n"] > len(rows)}
 
     # ------------------------------------------------------------ edit
     def _draft_for_update(self, ctx: Context, inv_id: str, version: int | None) -> dict:
@@ -666,10 +701,11 @@ class Purchasing:
             merged = {**line, **upd, "field_sources": src, "field_confidence": conf}
             validation.derive_line(merged)
             from ..sales.service import local_today
-            for code, _, related in validation.impossible_line(merged, local_today(), tax_only=inv["extra_tax"] > 0):
+            for code, _, related in validation.impossible_line(merged, local_today(),
+                                                                tax_only=inv["extra_tax"] > 0, draft=True):
                 if related.intersection(changes):
                     raise ValidationFailed(validation.MESSAGES[code], code=code)
-            amount = validation.effective_amount(merged)
+            amount = validation.effective_amount(merged, draft=True)
             if amount is not None and abs(amount) > MAX_SAFE:
                 raise ValidationFailed("إجمالي السطر أكبر من الحد المسموح")
             if merged["item_id"] and merged["qty"]:
@@ -773,13 +809,13 @@ class Purchasing:
             # in payable amounts (validation.effective_amount): a total printed without tax on one line and with
             # tax on the other must not change what the invoice pays (Codex P1 on #406)
             # without the distributor's margin, which is per pack and follows the quantity (B3)
-            pay_a, pay_b = validation.line_amount(dict(a)), validation.line_amount(dict(b))
+            pay_a, pay_b = validation.line_amount(dict(a), draft=True), validation.line_amount(dict(b), draft=True)
             tax = None if a["tax_amount"] is None and b["tax_amount"] is None else (a["tax_amount"] or 0) + (b["tax_amount"] or 0)
             merged = {**dict(a), "qty": a["qty"] + b["qty"], "tax_amount": tax,
                       "line_total": None if a["line_total"] is None and b["line_total"] is None
                       else (pay_a + pay_b if pay_a is not None and pay_b is not None else None)}
             if (pay_a is None) != (pay_b is None) or (merged["line_total"] is None and (a["line_total"], b["line_total"]) != (None, None)) \
-                    or (pay_a is not None and validation.line_amount(merged) != pay_a + pay_b):
+                    or (pay_a is not None and validation.line_amount(merged, draft=True) != pay_a + pay_b):
                 raise ValidationFailed("السطرين مش هيتدمجوا من غير ما إجمالي الفاتورة يتغير؛ عدّل الكمية يدويًا", code="not_mergeable")
             sources = json.loads(a["field_sources"])
             if a["tax_included"] is not None and merged["line_total"] is not None:
@@ -824,7 +860,7 @@ class Purchasing:
             # add up to what the line had (independent review: a None share dropped the tax from the invoice)
             half_up = lambda v: None if v is None else (2 * v * qty + a["qty"]) // (2 * a["qty"])   # noqa: E731
             # the line's own amount; the distributor's margin is per pack and follows each part's quantity (B3)
-            pay = validation.line_amount(dict(a))
+            pay = validation.line_amount(dict(a), draft=True)
             moved_tax = half_up(a["tax_amount"])
             # the new line takes its share of what the line PAYS (tax included, half up); the original keeps the rest,
             # so the invoice total cannot move (Codex P1 on #406: raw total and tax split apart re-read the tax)
@@ -848,12 +884,12 @@ class Purchasing:
                 # validator would read that one as "before tax", the same share minus its tax
                 for part, share in ((row, moved_total), (rest, pay - moved_total)):
                     for cand in (share, share - (part["tax_amount"] or 0)):
-                        if validation.line_amount({**part, "line_total": cand}) == share:
+                        if validation.line_amount({**part, "line_total": cand}, draft=True) == share:
                             part["line_total"] = cand
                             break
                 self.db.execute("UPDATE purchase_invoice_lines SET line_total=? WHERE id=? AND org_id=?",
                                 (row["line_total"], row["id"], ctx.org_id))
-            if pay is not None and validation.line_amount(row) + validation.line_amount(rest) != pay:
+            if pay is not None and validation.line_amount(row, draft=True) + validation.line_amount(rest, draft=True) != pay:
                 raise ValidationFailed("التقسيم كان هيغيّر إجمالي السطر؛ قسّمه يدويًا", code="split_changes_total")
             self.db.execute("UPDATE purchase_invoice_lines SET qty=?, line_total=?, tax_amount=?, field_sources=?"
                             " WHERE id=? AND org_id=?",
@@ -892,6 +928,8 @@ class Purchasing:
         ctx.require("purchases.approve")
         if code not in validation.ACKNOWLEDGEABLE:
             raise ValidationFailed("هذا التنبيه لا يمكن تجاوزه")
+        if code == "very_short_expiry":
+            ctx.require("purchases.short_expiry")      # the owner or a manager, or his PIN on this screen
         if len((reason or "").strip()) < 5:
             raise ValidationFailed("اكتب سبب واضح لقبول الفرق")
         with self.db.transaction():
@@ -1025,7 +1063,9 @@ class Purchasing:
     def approve(self, ctx: Context, inv_id: str, version: int | None, *, price_decisions: dict | None = None,
                 price_token: str | None = None, require_price_review: bool = False) -> dict:
         ctx.require("purchases.approve")
+        outer = self.db.conn.in_transaction
         with self.db.transaction():
+            names_before = matching.before_change(self.db, ctx.org_id, outer)
             inv = self._draft_for_update(ctx, inv_id, version)
             if inv["supplier_id"]:      # second line of defence: the liability never goes to another pharmacy's supplier
                 self._own_supplier(ctx, inv["supplier_id"])
@@ -1041,7 +1081,7 @@ class Purchasing:
                 if date.fromisoformat(inv["invoice_date"]) > local_today():     # U2-0: an import may carry it
                     raise Conflict("تاريخ فاتورة المورد بعد النهارده: مستحيل، صحّح التاريخ قبل الاعتماد",
                                    code="invoice_date_future")
-            amounts = [validation.effective_amount(l) for l in lines]
+            amounts = [validation.effective_amount(l, draft=True) for l in lines]
             cost_ups: list[str] = []
             price_changes: list[str] = []
             if any(a < 0 for a in amounts) or inv["extra_discount"] < 0 or inv["extra_tax"] < 0:
@@ -1069,6 +1109,11 @@ class Purchasing:
             units = {l["id"]: (l["qty"] + (l["bonus_qty"] or 0)) * packs_of[l["id"]] for l in lines}
             all_units = sum(units.values())
             for l, amount in zip(lines, amounts):
+                if l["line_total"] is not None and amount != validation.effective_amount(l):
+                    # Keep the corrected VAT basis for later invoice returns. Historical approved lines keep
+                    # their original basis and can still be credited for what was charged.
+                    self.db.execute("UPDATE purchase_invoice_lines SET tax_included=0 WHERE id=? AND org_id=?",
+                                    (l["id"], ctx.org_id))
                 # read again per line: an earlier line of the same item may have changed its public price
                 # (the preloaded row skipped the second change and logged a stale previous price, #336 review)
                 item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))
@@ -1112,8 +1157,12 @@ class Purchasing:
                 # the branch is named so ix_moves_item(org_id, branch_id, item_id) answers from the item's own
                 # movements; without it every movement of the pharmacy was read for each line (#253: 4 s a
                 # line on 3.5 M movements, and the approval holds every screen while it runs)
-                last = self.db.one("SELECT unit_cost FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND"
-                                   " movement_type='purchase' AND unit_cost IS NOT NULL ORDER BY +rowid DESC LIMIT 1",
+                # a cancelled invoice is not "the last price" (review c-purchasing 6): its reversal is another
+                # movement type, so its purchase row stays in the ledger
+                last = self.db.one("SELECT unit_cost FROM stock_movements m WHERE org_id=? AND branch_id=? AND item_id=? AND"
+                                   " movement_type='purchase' AND unit_cost IS NOT NULL AND NOT EXISTS (SELECT 1 FROM"
+                                   " purchase_invoices pi WHERE pi.id=m.ref_id AND m.ref_type='purchase_invoice'"
+                                   " AND pi.status='cancelled') ORDER BY +rowid DESC LIMIT 1",
                                    (ctx.org_id, inv["branch_id"], item["id"]))
                 if last and Decimal(last["unit_cost"]) > 0 and unit_cost > Decimal(last["unit_cost"]) * Decimal("1.005"):
                     up_pct = (unit_cost / Decimal(last["unit_cost"]) - 1) * 100
@@ -1189,7 +1238,9 @@ class Purchasing:
                             f"تغيّر سعر الجمهور من فاتورة شراء ({len(price_changes)} صنف)",
                             "، ".join(price_changes[:4]) + (" …" if len(price_changes) > 4 else ""),
                             "purchase_invoice", inv_id)
-        matching.invalidate(ctx.org_id)
+            # approval writes prices, never names: the search index stays (review g-speed 1)
+            names_after = None if outer else matching._version(self.db, ctx.org_id)
+        matching.names_kept(ctx.org_id, names_before, names_after)
         # a recalled batch may arrive after the circular was registered
         try:
             from ..recalls.service import Recalls
@@ -1266,18 +1317,21 @@ class Purchasing:
         return lot_receipts(self.db, ctx, branch_id, item_id, batch_id)
 
 
-def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch_id: str | None) -> list[dict]:
+def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch_id: str | None, *,
+                 unmatched_credit: dict[str, int] | None = None) -> list[dict]:
     """Every receipt of one lot in ledger order, with what is still its own: `left` = received, minus what
     its cancellation reversed, minus what went back to its supplier; `took` = those returns as
     (units, piasters credited for them, tax included). A return made from an invoice (part 3 item 6b) names
     its purchase line and is taken from that receipt first; a return by item and lot is taken from that
-    supplier's receipts of the lot, oldest first (Codex P1 x2 on #396)."""
+    supplier's receipts of the lot, oldest first (Codex P1 x2 on #396). If requested, record excess
+    credit from legacy returns that exhausted a known supplier's receipts before taking all their units."""
     receipts: list[dict] = []
-    by_line: dict[tuple, dict] = {}
+    invoiced_suppliers = set()
+    by_line: dict[str, dict] = {}
     for r in db.all(
             "SELECT m.rowid seq, m.id, m.qty_delta, m.movement_type, m.ref_type, m.ref_id, m.ref_line_id,"
             " pi.supplier_id bought_from, sr.supplier_id returned_to, sl.unit_value,"
-            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, sr.purchase_invoice_id"
+            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, pi.status invoice_status"
             " FROM stock_movements m"
             " LEFT JOIN purchase_invoices pi ON m.ref_type='purchase_invoice' AND pi.id=m.ref_id AND pi.org_id=m.org_id"
             " LEFT JOIN supplier_returns sr ON m.movement_type='supplier_return' AND sr.id=m.ref_id AND sr.org_id=m.org_id"
@@ -1288,17 +1342,19 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
         if r["movement_type"] in ("purchase", "opening"):
             if r["qty_delta"] > 0:
                 p = {"seq": r["seq"], "id": r["id"], "ref_id": r["ref_id"] if r["ref_type"] == "purchase_invoice" else None,
-                     "supplier_id": r["bought_from"], "left": r["qty_delta"], "took": []}
+                     "supplier_id": r["bought_from"], "line_id": r["ref_line_id"],
+                     "invoice_status": r["invoice_status"], "left": r["qty_delta"], "took": []}
                 receipts.append(p)
-                if p["ref_id"]:
-                    by_line[(r["ref_id"], r["ref_line_id"])] = p
+                if p["ref_id"] and p["line_id"]:
+                    by_line[p["line_id"]] = p
+                    invoiced_suppliers.add(p["supplier_id"])
         elif r["movement_type"] == "purchase_reversal":
-            p = by_line.get((r["ref_id"], r["ref_line_id"]))
+            p = by_line.get(r["ref_line_id"])
             if p:
                 p["left"] = max(p["left"] + r["qty_delta"], 0)
         elif r["returned_to"]:
             n, tax = -r["qty_delta"], r["tax_value"]
-            named = by_line.get((r["purchase_invoice_id"], r["purchase_line_id"])) if r["purchase_line_id"] else None
+            named = by_line.get(r["purchase_line_id"])
             for p in ([named] if named else []) + receipts:
                 if n <= 0:
                     break
@@ -1308,4 +1364,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
                     p["took"].append((t, t * (r["unit_value"] or 0) + tax, r["purchase_line_id"]))
                     tax = 0                   # the row's tax is credited once, with its first units
                     n -= t
+            if n > 0 and unmatched_credit is not None and r["returned_to"] in invoiced_suppliers:
+                supplier = r["returned_to"]
+                unmatched_credit[supplier] = unmatched_credit.get(supplier, 0) + n * (r["unit_value"] or 0) + tax
     return receipts

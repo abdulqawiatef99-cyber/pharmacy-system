@@ -24,6 +24,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -32,14 +33,50 @@ from ..db import Database
 
 
 def integrity_problems(db: Database) -> list[str]:
-    from ..inventory import service as inventory
-    from . import audit
+    return file_problems(db) + logical_problems(db)
+
+
+def blocking(info: dict) -> list[str]:
+    """The problems of verify_archive() that make a written backup unusable as a backup (all but warnings)."""
+    warned = set(info.get("warnings") or [])
+    return [p for p in info["problems"] if p not in warned]
+
+
+def file_problems(db: Database) -> list[str]:
+    """A damaged database file: no backup is written from it and no backup with it is restored."""
     problems = []
     r = db.one("PRAGMA integrity_check")[0]
     if r != "ok":
         problems.append(f"sqlite integrity_check: {r}")
     if db.all("PRAGMA foreign_key_check"):
         problems.append("foreign key violations")
+    return problems
+
+
+def logical_details(db: Database) -> dict:
+    """Every differing stock row (pharmacy, branch, item, lot, ledger, balance) and every audit chain problem:
+    what an update must leave exactly as it found it (Codex P1 on #522: the count alone hid a changed figure)."""
+    from ..inventory import service as inventory
+    from . import audit
+    stock = sorted((org["id"], d["branch_id"], d["item_id"], d["batch_key"], d["ledger_qty"], d["balance_qty"])
+                   for org in db.all("SELECT id FROM organizations") for d in inventory.verify_balances(db, org["id"]))
+    chain = []
+    for p in audit.verify_chain(db):
+        # the row itself, not only its number and the kind of break: an update that edits an already broken
+        # row again must not pass as "the same old problem" (Codex P1 on #522)
+        row = db.one("SELECT * FROM audit_log WHERE seq=?", (p.get("seq"),)) if p.get("seq") is not None else None
+        digest = hashlib.sha256(repr(sorted(dict(row).items())).encode()).hexdigest() if row else None
+        chain.append({**dict(p), "row_sha256": digest})
+    return {"stock": stock, "audit": chain}
+
+
+def logical_problems(db: Database) -> list[str]:
+    """Stock balances that differ from the ledger, a broken audit chain. They are reported (the stock check
+    after every backup run alerts the owner), never a reason to stop backing up or updating: one difference
+    used to stop every backup and with it the update that could fix it (review e-backup 1)."""
+    from ..inventory import service as inventory
+    from . import audit
+    problems = []
     for org in db.all("SELECT id, name FROM organizations"):
         diffs = inventory.verify_balances(db, org["id"])
         if diffs:
@@ -289,7 +326,8 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
         snapshot(db, snap)
         check = Database(snap)
         try:
-            problems = integrity_problems(check)
+            problems = file_problems(check)
+            warnings = logical_problems(check) if not problems else []
             counts = _counts(check)
         finally:
             check.close()
@@ -297,6 +335,8 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
             raise RuntimeError("the live database failed verification; backup NOT written: " + "; ".join(problems))
         manifest = {"created_at": datetime.now().isoformat(timespec="seconds"), "counts": counts,
                     "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2}
+        if warnings:
+            manifest["warnings"] = warnings
         arch = _estock_archive_of(db.path)
         arch_xz = None
         if arch:
@@ -363,7 +403,11 @@ def _verify_archive(archive: Path) -> dict:
                 if newer:
                     problems.append("this backup was written by a newer version of the program (unknown database"
                                     " update: " + ", ".join(newer) + "); install the newer program to restore it")
-                problems += integrity_problems(db)
+                problems += file_problems(db)
+                # listed with the problems (a restore still refuses them: a re-sealed backup could carry edited
+                # stock or audit rows) and also as warnings: the pre-update backup is kept with them
+                manifest["warnings"] = logical_problems(db)
+                problems += manifest["warnings"]
                 problems += _attachment_problems(db, z)
                 if _counts(db) != manifest.get("counts"):
                     problems.append("record counts differ from the manifest")
@@ -396,8 +440,111 @@ def _raw_copy(db_path: Path, dest_dir: Path) -> Path:
     return folder
 
 
+RESTORE_JOURNAL = "restore-in-progress.json"     # next to the database while a restore moves files
+OLD_SIDE = ".before-restore"
+JOURNAL_READ_TRIES = 10
+
+
+def _write_journal(db_path: Path, journal: dict) -> None:
+    path = db_path.parent / RESTORE_JOURNAL
+    part = path.with_name(RESTORE_JOURNAL + ".part")
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(journal, f)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    part.replace(path)
+
+
+def _force_unlink(path: Path) -> None:
+    if path.exists():
+        path.chmod(0o644)                       # Windows refuses to delete a read-only file
+        path.unlink()
+
+
+def _undo_restore(db_path: Path, journal: dict) -> None:
+    """Back to the original set. Only valid while the staged database has NOT replaced the live one."""
+    folder = db_path.parent
+    live_arch = folder / ESTOCK_ARCHIVE
+    aside = folder / Path(journal["archive_aside"]).name if journal.get("archive_aside") else None
+    if aside is not None and aside.exists():             # the live history was moved aside: it goes back
+        _force_unlink(live_arch)                         # the backup's history, if it already took the place
+        aside.replace(live_arch)
+    elif aside is None and journal.get("archive_new"):   # there was no history before: the new one goes
+        _force_unlink(live_arch)
+    if aside is not None and journal.get("archive_readonly") and live_arch.exists():
+        live_arch.chmod(0o444)
+    # only the side files THIS restore moved (its own name, from the journal): a leftover that an earlier,
+    # finished restore could not delete belongs to another database and must never come back (Codex P1)
+    mark = Path(str(journal.get("side_mark") or "")).name
+    for suffix in ("-wal", "-shm"):
+        old = Path(str(db_path) + suffix + mark)
+        if mark.startswith(OLD_SIDE) and old.exists():
+            old.replace(Path(str(db_path) + suffix))
+    live_arch.with_suffix(".part").unlink(missing_ok=True)
+    (folder / RESTORE_JOURNAL).unlink(missing_ok=True)
+    staged = folder / Path(journal["staged"]).name
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(staged) + suffix).unlink(missing_ok=True)
+
+
+def _restore_done(db_path: Path, journal: dict) -> None:
+    """The restored database is in place: drop what belonged to the old one. Best effort: the restore is
+    finished whatever happens here, and a leftover that Windows will not delete right now (antivirus, the
+    indexer) is harmless: the side files are renamed out of SQLite's sight, the compressed-history cache is
+    checked by sha256 before every use, and a journal without a staged database only means "finished"."""
+    folder = db_path.parent
+    names = [RESTORE_JOURNAL] + [f.name for suffix in ("-wal", "-shm")       # this restore's and any older leftover
+                                 for f in folder.glob(db_path.name + suffix + OLD_SIDE + "*")]
+    if journal.get("archive_aside") or journal.get("archive_new"):
+        names += [ARCHIVE_MEMBER, ARCHIVE_MEMBER + ".sha256"]
+    for name in names:
+        try:
+            (folder / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def finish_interrupted_restore(db_path: Path) -> str | None:
+    """Settle a restore that was cut (power, kill) between its file moves. Called before the database is
+    opened. Returns 'rolled_back' (original set again), 'completed' (restored set) or None (nothing to do).
+
+    The staged database is moved over the live one in one atomic step, last: while the staged file is still
+    there the live database is the original, so everything goes back; once it is gone the restore finished."""
+    db_path = Path(db_path)
+    path = db_path.parent / RESTORE_JOURNAL
+    if str(db_path) == ":memory:" or not path.is_file():
+        return None
+    text = None
+    for attempt in range(JOURNAL_READ_TRIES):   # Windows: antivirus may hold the file for a moment
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            if attempt == JOURNAL_READ_TRIES - 1:
+                # a journal that is there but cannot be read may describe a half-moved set: never open it
+                raise RuntimeError(f"an interrupted restore cannot be settled: {RESTORE_JOURNAL} is held by"
+                                   f" another program ({e}). Close what uses the data folder and start again") from e
+            time.sleep(0.3)
+    try:
+        journal = json.loads(text)
+        if not isinstance(journal, dict) or journal.get("db") != db_path.name or not journal.get("staged"):
+            raise ValueError("not this database's restore journal")
+    except ValueError:
+        return None                             # written whole or not at all (.part + rename): not ours
+    if (db_path.parent / Path(journal["staged"]).name).exists():
+        _undo_restore(db_path, journal)
+        return "rolled_back"
+    _restore_done(db_path, journal)
+    return "completed"
+
+
 def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Path, *,
-            allow_missing_attachments: bool = False) -> dict:
+            allow_missing_attachments: bool = False, accept_warnings: bool = False) -> dict:
     """Server must be stopped. Returns {'pre_restore_backup', 'pre_restore_kind', 'pre_restore_error',
     'missing_attachments', 'manifest'}.
 
@@ -411,8 +558,15 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
     allow_missing_attachments: then the database and the files that are there are restored and
     missing_attachments lists the rest ({'source_id', 'filename', 'problem'}). Any other problem
     (database, checksum, counts) is always refused."""
+    finish_interrupted_restore(db_path)             # an earlier restore that was cut: settle it first
+    if str(db_path) != ":memory:" and (Path(db_path).parent / RESTORE_JOURNAL).exists():
+        # an old journal read together with this restore's staged files would undo the wrong restore
+        raise RuntimeError(f"the journal of an earlier restore ({RESTORE_JOURNAL}) cannot be removed (a program"
+                           " is holding it); nothing restored. Close what uses the data folder and repeat")
     info = verify_archive(archive)
-    hard, soft = split_problems(info["problems"])
+    # accept_warnings: a backup written with stock differences / a broken audit chain (its warnings) is
+    # restored only when someone says so explicitly; by default it is refused like any problem
+    hard, soft = split_problems(blocking(info) if accept_warnings else info["problems"])
     if hard or (soft and not allow_missing_attachments):
         raise RuntimeError("backup failed verification, nothing restored: " + "; ".join(info["problems"]))
     pre, pre_kind, pre_error = None, None, None
@@ -448,7 +602,7 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             src.close()
         restored = Database(staged)
         try:
-            problems = integrity_problems(restored)
+            problems = file_problems(restored) if accept_warnings else integrity_problems(restored)
             if problems:
                 raise RuntimeError("restored database failed verification: " + "; ".join(problems)
                                    + f" — nothing replaced; previous data kept in {pre}")
@@ -483,34 +637,74 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                     if f.is_file():
                         target = upload_dir / f.relative_to(up_src)
                         target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(f, target)
+                        # files are named by their sha256: an identical one is left alone, and a new one
+                        # arrives whole or not at all (a copy cut by a full disk never truncates a good file)
+                        if target.is_file() and target.stat().st_size == f.stat().st_size \
+                                and _sha256(target) == _sha256(f):
+                            continue
+                        part = target.with_name(target.name + ".part")
+                        try:
+                            shutil.copy2(f, part)
+                            part.replace(target)
+                        except BaseException:
+                            part.unlink(missing_ok=True)
+                            raise
         except BaseException:
             staged.unlink(missing_ok=True)
             raise
-        # the E-Stock history goes back with its database; one that the backup does not have is kept aside,
-        # renamed, never deleted (it is in the pre-restore backup too)
+        # 3) the E-Stock history and the database change places together. Everything is staged first; the
+        # moves are journaled, so a failure (or a power cut: finish_interrupted_restore at the next start)
+        # leaves the original database with its own history, or the whole restored set, never a mix (#461).
+        # A history the backup does not have is kept aside, renamed, never deleted.
         live_arch = db_path.parent / ESTOCK_ARCHIVE
+        arch_part = live_arch.with_suffix(".part")
         try:
             arch_new = _extract_archive(z, tmp) if info.get("estock_archive") else None
-            if arch_new and live_arch.exists() and _sha256(live_arch) == _sha256(arch_new):
-                arch_new = None                         # the same history: nothing to move
-            elif live_arch.exists():
-                live_arch.chmod(0o644)
-                aside = live_arch.with_name(f"estock-archive-replaced-{datetime.now():%Y%m%d-%H%M%S}.sqlite")
-                live_arch.replace(aside)
-            for f in (live_arch.with_name(ARCHIVE_MEMBER), live_arch.with_name(ARCHIVE_MEMBER + ".sha256")):
-                f.unlink(missing_ok=True)
-            if arch_new:
-                shutil.copy2(arch_new, live_arch.with_suffix(".part"))
-                live_arch.with_suffix(".part").replace(live_arch)
-                live_arch.chmod(0o444)
+            same = bool(arch_new and live_arch.exists() and _sha256(live_arch) == _sha256(arch_new))
+            arch_part.unlink(missing_ok=True)
+            if arch_new and not same:
+                shutil.copy2(arch_new, arch_part)
         except BaseException:
+            arch_part.unlink(missing_ok=True)
             staged.unlink(missing_ok=True)
             raise
-        # 3) only now the database itself
-        for suffix in ("-wal", "-shm"):
-            Path(str(db_path) + suffix).unlink(missing_ok=True)
-        staged.replace(db_path)
+        try:
+            aside = None
+            if live_arch.exists() and not same:
+                stamp, n = f"estock-archive-replaced-{datetime.now():%Y%m%d-%H%M%S}", 1
+                aside = live_arch.with_name(stamp + ".sqlite")
+                while aside.exists():                       # never over an earlier kept history
+                    aside = live_arch.with_name(f"{stamp}-{n}.sqlite")
+                    n += 1
+            side_mark = f"{OLD_SIDE}-{datetime.now():%Y%m%d-%H%M%S}"
+            n = 1
+            while any(Path(str(db_path) + suffix + side_mark).exists() for suffix in ("-wal", "-shm")):
+                side_mark, n = f"{OLD_SIDE}-{datetime.now():%Y%m%d-%H%M%S}-{n}", n + 1
+            journal = {"db": db_path.name, "staged": staged.name, "archive_aside": aside.name if aside else None,
+                       "side_mark": side_mark,
+                       "archive_new": arch_part.exists(),
+                       "archive_readonly": bool(aside and not live_arch.stat().st_mode & 0o200)}
+            _write_journal(db_path, journal)
+        except BaseException:                           # nothing moved yet: only the staged files go
+            for f in (arch_part, staged, db_path.parent / (RESTORE_JOURNAL + ".part")):
+                f.unlink(missing_ok=True)
+            raise
+        try:
+            if aside:
+                live_arch.chmod(0o644)
+                live_arch.replace(aside)
+            if arch_part.exists():
+                arch_part.replace(live_arch)
+                live_arch.chmod(0o444)
+            for suffix in ("-wal", "-shm"):             # the old database's own side files, out of SQLite's sight
+                side = Path(str(db_path) + suffix)
+                if side.exists():
+                    side.replace(Path(str(side) + side_mark))
+            staged.replace(db_path)
+        except BaseException:
+            _undo_restore(db_path, journal)
+            raise
+        _restore_done(db_path, journal)
     return {"pre_restore_backup": str(pre) if pre else None, "pre_restore_kind": pre_kind,
             "pre_restore_error": pre_error, "missing_attachments": missing, "manifest": info}
 

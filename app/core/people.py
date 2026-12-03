@@ -55,10 +55,26 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str) -> dict:
         security.dummy_verify(str(pin))
         raise generic
     if not security.verify_password(str(pin), u["pin_hash"]):
-        with db.transaction():
-            audit.record(db, None, "auth.pin_failed", "user", user_id, org_id=org_id)
+        _failed_pin(db, u, org_id)
         raise generic
     return dict(u)
+
+
+def _failed_pin(db: Database, user, org_id: str) -> None:
+    """Record a wrong PIN and warn the owner and managers after repeated failures on this PIN, from any
+    screen or source (review d-security 1). Owner decision 02/12: the account is never locked."""
+    cutoff = accounts.iso(accounts.utcnow() - accounts.FAILED_LOGIN_WINDOW)
+    with db.transaction():
+        audit.record(db, None, "auth.pin_failed", "user", user["id"], org_id=org_id)
+        recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
+                        " AND action='auth.pin_failed' AND at>=? LIMIT ?",
+                        (org_id, user["id"], cutoff, accounts.MAX_FAILED_LOGINS))
+        if len(recent) == accounts.MAX_FAILED_LOGINS and not db.one(
+                "SELECT 1 FROM notifications WHERE org_id=? AND created_at>=? AND kind='failed_pin'"
+                " AND entity_id=?", (org_id, cutoff, user["id"])):
+            ctx = Context(user_id=None, org_id=org_id, branch_id=None)
+            accounts.notify.emit(db, ctx, "failed_pin", "warning", "محاولات خاطئة متكررة للرقم السري",
+                                 user["username"], "user", user["id"])
 
 
 def pin_login(db: Database, org_id: str, user_id: str, pin: str, *, ip: str | None = None,
@@ -87,14 +103,14 @@ def quick_users(db: Database) -> list[dict]:
         " AND r.code IN (?,?) ORDER BY u.full_name", (orgs[0]["id"], *PIN_LOGIN_ROLES))]
 
 
-def approvers(db: Database, ctx: Context) -> list[dict]:
-    """Who can approve on this screen: active owner/managers with a PIN, except me."""
+def approvers(db: Database, ctx: Context, *, include_self: bool = False) -> list[dict]:
+    """Active owner and managers with a PIN. A cash refund exception can require the actor's own PIN."""
     marks = ",".join("?" * len(APPROVER_ROLES))
     return [dict(r) for r in db.all(
         "SELECT u.id, u.full_name, r.name role_name FROM memberships m JOIN users u ON u.id=m.user_id"
         f" JOIN roles r ON r.id=m.role_id WHERE m.org_id=? AND r.code IN ({marks}) AND m.is_active=1"
-        " AND u.is_active=1 AND u.pin_hash IS NOT NULL AND u.id<>? ORDER BY r.code='owner' DESC, u.full_name",
-        (ctx.org_id, *APPROVER_ROLES, ctx.user_id))]
+        " AND u.is_active=1 AND u.pin_hash IS NOT NULL AND (? OR u.id<>?) ORDER BY r.code='owner' DESC, u.full_name",
+        (ctx.org_id, *APPROVER_ROLES, include_self, ctx.user_id))]
 
 
 # -------------------------------------------------------------------------- owner: users screen
@@ -313,10 +329,10 @@ def add_user(db: Database, ctx: Context, *, username: str, full_name: str, passw
 
 # -------------------------------------------------------------------------- screen preferences
 PREF_DEFAULTS = {"theme": "light", "accent": None, "font": "m", "lang": "ar", "names": "both", "help": "on",
-                 "logout_confirm": "on"}
+                 "logout_confirm": "on", "density": "compact"}
 _PREF_CHOICES = {"theme": ("light", "dark", "contrast"), "font": ("s", "m", "l", "xl"),
                  "lang": ("ar", "en"), "names": ("both", "en", "ar"), "help": ("on", "off"),
-                 "logout_confirm": ("on", "off")}
+                 "logout_confirm": ("on", "off"), "density": ("compact", "comfortable")}
 
 
 def _luminance(hex6: str) -> float:
@@ -341,7 +357,7 @@ def get_prefs(db: Database, user_id: str) -> dict:
 
 
 def set_prefs(db: Database, ctx: Context, changes: dict) -> dict:
-    """Each person's own screen: colors, font size, language, item names. Defaults are the
+    """Each person's own screen: colors, font size, row density, language, item names. Defaults are the
     recommended setup; 'reset' brings them back."""
     if changes.get("reset"):
         new = dict(PREF_DEFAULTS)

@@ -47,15 +47,14 @@ const { chromium } = require('playwright');
   const slow = (r) => setTimeout(() => r.continue().catch(() => {}), 1500);
   for (const u of ['**/api/sales/drafts', '**/api/settings/receipt', '**/api/settings/ui', `**/api/sales/${sid}`]) await p.route(u, slow);
   await p.evaluate(() => { location.hash = '#/pos'; });
-  await p.waitForSelector('[data-dunit]');
-  const unit = p.locator('[data-dunit]').first(), lineId = await unit.getAttribute('data-dunit');
-  await unit.selectOption('egp');
-  await p.locator(`[data-disc="${lineId}"]`).click();
+  await p.waitForSelector('[data-damt]');
+  const lineId = await p.locator('[data-damt]').first().getAttribute('data-damt');
+  await p.locator(`[data-damt="${lineId}"]`).click();
   await p.keyboard.type('5', { delay: 60 });
   await p.waitForFunction(() => [...document.querySelectorAll('table.cart tbody tr .qty b')]
     .reduce((t, b) => t + (parseInt(b.innerText) || 0), 0) >= 4, null, { timeout: 15000 });   // the check redrew the invoice
-  out.unitAfter = await p.locator(`[data-dunit="${lineId}"]`).inputValue();
-  out.amountAfter = await p.locator(`[data-disc="${lineId}"]`).inputValue();
+  out.amountAfter = await p.locator(`[data-damt="${lineId}"]`).inputValue();   // the pound box keeps 5
+  out.unitAfter = (await p.locator(`[data-disc="${lineId}"]`).inputValue()) === out.amountAfter ? 'pct' : 'egp';
   await p.unrouteAll({ behavior: 'ignoreErrors' });
   await p.locator('table.cart thead').click();                 // leave the box: whatever is typed is saved
   await p.waitForTimeout(800);

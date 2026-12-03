@@ -156,8 +156,13 @@ class World:
                           " ORDER BY qty DESC, batch_key LIMIT 1", (self.ctx.org_id, self.ctx.branch_id, item))
         if not row or row["qty"] < n:
             return
-        returns.create(self.db, self.ctx, self.case.sup, [{"item_id": item, "batch_id": row["batch_key"] or None,
-                                                           "qty_base": n, "reason": "overstock"}])
+        try:
+            returns.create(self.db, self.ctx, self.case.sup, [{"item_id": item, "batch_id": row["batch_key"] or None,
+                                                               "qty_base": n, "reason": "overstock"}])
+        except Conflict as error:  # the random lot may belong to the imported invoice's supplier
+            self.case.assertEqual(error.code, "return_supplier_mismatch")
+            self.tick("supplier_return_refused")
+            return
         self.model.add(item, -n)
         self.tick("supplier_return")
 
@@ -171,7 +176,7 @@ class World:
             target = self.rng.randint(0, have)
             if target == have:
                 return
-            adjust.adjust(self.db, self.ctx, item, set_to=target, reason="expired")
+            adjust.adjust(self.db, self.ctx, item, set_to=target, reason="lost")   # healthy lots: not "expired" (b-stock 2)
             self.model.qty[item] = target
         else:
             return
@@ -192,7 +197,7 @@ class World:
         sid = self.counting.create(self.ctx, title="جرد دوري", scope="items", item_ids=[item])
         self.counting.record(self.ctx, sid, item_id=item, qty=counted, batch_id=b)
         try:
-            self.counting.approve(self.ctx, sid)
+            self.counting.approve(self.ctx, sid, shortage_reason="lost")
         except DomainError:
             self.counting.cancel(self.ctx, sid)
             return

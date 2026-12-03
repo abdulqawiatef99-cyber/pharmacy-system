@@ -41,17 +41,18 @@ from ..core import accounts, approvals, audit, idempotency, notify, people
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.numbers import whole_number
 from ..finance import money, reconcile
-from ..db import Database
+from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..purchasing import entry_settings
 from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
-from ..dataimport.service import DataImport, export_catalog, template_xlsx
+from ..dataimport.service import DataImport, template_xlsx
 from ..safety.engine import SafetyEngine
 from ..recalls.service import Recalls, extract_batches
 from ..inventory.counting import Counting
-from ..procurement.service import Procurement, import_consumption, suggestions_xlsx
+from ..procurement.service import Procurement, import_consumption
 from ..procurement import deadstock
+from ..sales import registers
 from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
 from ..printing import service as printing
@@ -190,6 +191,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     s = settings or config_mod.load()
     if db is None:
         s.data_dir.mkdir(parents=True, exist_ok=True)
+        from ..core import backup as _backup
+        _backup.finish_interrupted_restore(Path(s.db_path))   # a restore cut by a power loss: one whole set
         db = Database(s.db_path)
         db.migrate()
     accounts.sync_system_roles(db)
@@ -258,13 +261,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not token:
             raise Unauthorized("سجّل الدخول أولًا")
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
+        peer = client_ip(req)
+        # A local reverse proxy can present a remote browser over a loopback connection.
+        local = (peer in ("127.0.0.1", "::1")
+                 and not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-") for h in req.headers))
+        ctx = registers.for_request(db, ctx, req.cookies.get(registers.COOKIE), local=local)
         req.state.session_token = token
         req.scope.setdefault("state", {})["org_id"] = ctx.org_id    # the slow-request log keeps each pharmacy apart
-        approver = req.headers.get("x-approver", "").strip()
-        if approver and req.url.path == "/api/approvals/check":
-            # the PIN is typed once and checked here only; every other request carries the approval token (#137)
-            approver_limiter.check(ctx.user_id)
-            ctx = accounts.with_approval(db, ctx, approver[:64], req.headers.get("x-approver-pin", "")[:6])
         for prefix, feature in FEATURE_PREFIXES:
             if req.url.path.startswith(prefix):
                 accounts.require_feature(db, ctx, feature)
@@ -346,7 +349,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         media = req.headers.get("content-type", "")
         media = media.partition(";")[0].strip().lower() if media.lower().startswith("multipart/form-data") else media
         fingerprint = hashlib.sha256(req.method.encode() + b" " + req.url.path.encode() + _query_part(req)
-                                     + b"\0" + media.encode() + b"\0" + _same_form(req, raw)).hexdigest()
+                                     + b"\0" + media.encode() + b"\0" + _same_form(req, raw)
+                                     + registers.replay_scope(ctx_of(req))).hexdigest()
         return approvals.Intent(key, fingerprint)
 
     async def _approval_summary(req: Request) -> dict:
@@ -369,6 +373,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def _idempotent(req: Request, fn):
         """Replay the stored response for a repeated POST with the same
         Idempotency-Key (client retry after a network drop / double click)."""
+        if req.url.path == "/api/settings/registers/bind":
+            return await fn(req)  # binding returns a fresh HttpOnly cookie instead of a cacheable result
         # This database-only route commits its action and replay record together.
         if req.method == "POST" and (req.url.path in ("/api/cash/movements", "/api/estock/move") or
                 (req.url.path.startswith("/api/customers/") and req.url.path.endswith("/payments"))):
@@ -380,7 +386,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         raw = await _read_body(req)
         rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req)
-                               + _same_form(req, raw)).hexdigest()
+                               + _same_form(req, raw) + registers.replay_scope(ctx)).hexdigest()
         ident = (ctx.org_id, ctx.user_id, key)
         current_permissions = ctx.permissions | ctx.approver_permissions
         # Reserve the key (status 0) before running, in one write transaction: a retry that
@@ -570,7 +576,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def setup_status(req):
-        return J({"needed": _setup_needed()})
+        needed = _setup_needed()
+        out = {"needed": needed}
+        failed = s.data_dir / "restore_failed.json"       # written by the launcher (review e-backup 2)
+        if needed and failed.exists():
+            try:
+                out["restore_failed"] = json.loads(failed.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                out["restore_failed"] = {"reason": ""}
+        return J(out)
 
     @handler
     async def setup_create(req):
@@ -650,7 +664,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import smart_update as su, update_sign, updater
         import release_bootstrap as releases
         out = {"enabled": False, "prepared": su.prepared(s.data_dir) or None,
-               "request": su.pending_request(s.data_dir) or None, "result": su.last_result(s.data_dir) or None}
+               "request": su.pending_request(s.data_dir) or None, "result": su.last_result(s.data_dir) or None,
+               "refused": su.last_refusal(s.data_dir) or None}
         try:
             home = su.home_of(s.data_dir)
             legacy = releases.installer_root(upd_root)
@@ -733,7 +748,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if action == "schedule":
             when = b.get("when")
             try:
-                value = su.request(s.data_dir, when, ctx.user_id)
+                # off the event loop: the space check reads the whole E-Stock archive (its sha256)
+                value = await run_in_threadpool(su.request, s.data_dir, when, ctx.user_id, settings=s)
             except updater.UpdateError as e:
                 raise ValidationFailed(str(e), code="update_failed") from e
             with db.transaction():
@@ -858,9 +874,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales import rounding as rnd
         ctx = ctx_of(req)
         if req.method == "PUT":
-            return J({"step": rnd.set_step(db, ctx, (await body(req)).get("step"))})
+            ctx.require("settings.manage")
+            b = await body(req)
+            ml = b.get("manual_limit")
+            if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
+                raise ValidationFailed("أقصى تقريب يدوي من صفر لـ 5 جنيه (بالقرش)")      # nothing saved
+            if "step" in b:
+                rnd.set_step(db, ctx, b.get("step"))
+            if "manual_limit" in b:
+                rnd.set_manual_limit(db, ctx, b.get("manual_limit"))
+            return J({"step": rnd.step(db, ctx.org_id), "manual_limit": rnd.manual_limit(db, ctx.org_id)})
         ctx.require("sales.read")
-        return J({"step": rnd.step(db, ctx.org_id)})
+        return J({"step": rnd.step(db, ctx.org_id), "manual_limit": rnd.manual_limit(db, ctx.org_id)})
 
     @handler
     async def ui_settings_api(req):
@@ -928,7 +953,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_health_api(req):
         from ..reports.item_health import item_health
-        return J(await off_loop(item_health, db, ctx_of(req)))
+        return J(await off_loop(item_health, db, ctx_of(req), key=req.query_params.get("key") or None,
+                                limit=_qlimit(req, 200, 1_000_000)))
 
     @handler
     async def item_pack_preview(req):
@@ -1053,9 +1079,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def invoices_report(req):
         from ..reports import invoices
         qp = req.query_params
+        offset = qp.get("offset") or "0"
+        if not (offset.isascii() and offset.isdigit()) or len(offset) > 9:
+            raise ValidationFailed("رقم الصفحة غير صحيح")
         return J(await off_loop(invoices.report, db, ctx_of(req), date_from=qp.get("from", ""), date_to=qp.get("to", ""),
                                  types=[t for t in qp.get("types", "").split(",") if t], q=qp.get("q"),
-                                 item_id=qp.get("item") or None, user_id=qp.get("user") or None, with_lines=qp.get("lines") == "1"))
+                                 item_id=qp.get("item") or None, user_id=qp.get("user") or None, with_lines=qp.get("lines") == "1",
+                                 offset=int(offset), totals=qp.get("totals") != "0",
+                                 after=qp.get("after") or None, until=qp.get("until") or None))
 
     @handler
     async def owner_report(req):
@@ -1114,7 +1145,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(returns.create_from_invoice(db, ctx, str(b.get("supplier_id") or ""), str(b["invoice_id"]),
                                                  b.get("lines") or [], credit_note_no=b.get("credit_note_no"),
                                                  note=b.get("note"), partial_bonus_reason=b.get("partial_bonus_reason")))
-        return J(returns.create(db, ctx, str(b.get("supplier_id") or ""), b.get("lines") or [], b.get("note")))
+        return J(returns.create(db, ctx, str(b.get("supplier_id") or ""), b.get("lines") or [], b.get("note"),
+                                explicit_unit_values=True))
 
     @handler
     async def supplier_return_page(req):
@@ -1549,6 +1581,39 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return sorted(ip for ip in ips if not ip.startswith("127.") and not ip.startswith("169.254."))
 
     @handler
+    async def register_settings(req):
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            return J(registers.save(db, ctx, await body(req)), status_code=201)
+        out = registers.status(db, ctx)
+        if out["can_manage"]:
+            from .hostcheck import LOOPBACK
+            port = req.url.port or (443 if req.url.scheme == "https" else 80)
+            hosts = set(await run_in_threadpool(_lan_addresses)) | set(s.allowed_hosts)
+            if req.url.hostname and req.url.hostname not in LOOPBACK:
+                hosts.add(req.url.hostname)
+            authorities = [f"[{h.strip('[]')}]" if ":" in h else h for h in sorted(hosts)]
+            out.update(lan_urls=[f"http://{h}:{port}" for h in authorities],
+                       allowed_hosts=list(s.allowed_hosts))
+        return J(out)
+
+    @handler
+    async def register_update(req):
+        ctx = ctx_of(req)
+        rid = _int(req.path_params["id"], "الدرج")
+        return J(registers.save(db, ctx, await body(req), rid))
+
+    @handler
+    async def register_bind(req):
+        ctx = ctx_of(req)
+        data = await body(req)
+        row, token = registers.bind(db, ctx, _int(data.get("register_id"), "الدرج"))
+        resp = J({"current": row})
+        resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=s.cookie_secure,
+                        max_age=registers.COOKIE_AGE, path="/")
+        return resp
+
+    @handler
     async def system_storage(req):
         from ..core import retention
         ctx = ctx_of(req)
@@ -1619,17 +1684,26 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def approvers_list(req):
-        return J({"approvers": people.approvers(db, ctx_of(req))})
+        ctx = ctx_of(req)
+        own_pin = ctx.can(approvals.CASH_REFUND) and approvals.cash_refund_challenge_pending(ctx, req.state.session_token)
+        return J({"approvers": people.approvers(db, ctx, include_self=own_pin)})
 
     @handler
     async def approval_check(req):
         """The approver typed his PIN: confirm it before the screen retries the action."""
         ctx = await run_in_threadpool(ctx_of, req)
-        if not ctx.approver_id:
+        approver = req.headers.get("x-approver", "").strip()[:64]
+        if not approver:
             raise ValidationFailed("اختر من سيوافق")
         b = await body(req)
         perm, path = str(b.get("permission", "")), str(b.get("path", "")).split("?")[0]
         method = str(b.get("method") or "GET").upper()
+        # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
+        own_pin = (perm == approvals.CASH_REFUND and method == "POST"
+                   and re.fullmatch(r"/api/sales/[^/]+/(?:return|exchange)", path) is not None)
+        approver_limiter.check(ctx.user_id)
+        ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
+                                      req.headers.get("x-approver-pin", "")[:6], allow_self=own_pin)
         ok = approvals.eligible(ctx, perm) and (
             ctx.allowed(perm) if perm in accounts.PERMISSIONS else perm == approvals.DISCOUNT)
         out = {"ok": ok, "discount_limit_bp": ctx.discount_limit_bp}
@@ -1699,8 +1773,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def notifications_list(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        return J(await off_loop(notify.listing, db, ctx, unread_only=req.query_params.get("unread") == "1",
-                                limit=_qlimit(req, 50, 200)))
+        out = await off_loop(notify.listing, db, ctx, unread_only=req.query_params.get("unread") == "1",
+                             limit=_qlimit(req, 50, 200))
+        if ctx.can("cash.see_expected") and req.query_params.get("unread") != "1":
+            from ..reports.owner_summary import day_totals    # UX-28: today's voids and cash refunds, every shift
+            out["today"] = await off_loop(day_totals, db, ctx)
+        return J(out)
 
     @handler
     async def notifications_read(req):
@@ -1727,35 +1805,60 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_settings(req):
+        from ..sales.refunds import ALLOCATION_POLICIES, METHODS, RULE_DEFAULTS, allocation_policy, rule_settings
         from ..sales.service import LINE_ORDERS, line_order, return_window_days
         ctx = ctx_of(req)
         if req.method == "PUT":
             ctx.require("settings.manage")
             b = await body(req)
-            if "line_order" in b:
-                if b["line_order"] not in LINE_ORDERS:
-                    raise ValidationFailed("اختر ترتيب الأصناف")
-                with db.transaction():
-                    before = line_order(db, ctx.org_id)
-                    db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'line_order', ?)"
-                               " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value", (ctx.org_id, b["line_order"]))
-                    audit.record(db, ctx, "settings.line_order", "organization", ctx.org_id,
-                                 before={"order": before}, after={"order": b["line_order"]})
-                if "return_window_days" not in b:
-                    return J({"return_window_days": return_window_days(db, ctx.org_id), "line_order": line_order(db, ctx.org_id)})
-            try:
-                days = whole_number(b.get("return_window_days"))
-            except (TypeError, ValueError):
-                raise ValidationFailed("اكتب عدد الأيام")
-            if not 0 <= days <= 365:
-                raise ValidationFailed("مدة المرتجع من 0 إلى 365 يومًا")
+            rules = RULE_DEFAULTS.keys() & b.keys()
+            if (rules or "refund_allocation" in b) and not ctx.is_owner:
+                raise Forbidden("إعدادات رد المدفوعات للمالك فقط")
+            if "line_order" in b and b["line_order"] not in LINE_ORDERS:
+                raise ValidationFailed("اختر ترتيب الأصناف")
+            if "refund_allocation" in b and b["refund_allocation"] not in ALLOCATION_POLICIES:
+                raise ValidationFailed("اختر طريقة توزيع المرتجع")
+            if "refund_order" in rules:
+                order = b["refund_order"]
+                if (not isinstance(order, list) or len(order) != len(METHODS)
+                        or not all(m in METHODS for m in order) or len(set(order)) != len(METHODS)):
+                    raise ValidationFailed("اختار ترتيب فيه كل وسيلة رد مرة واحدة")
+            for key in rules - {"refund_order"}:
+                if type(b[key]) is not bool:
+                    raise ValidationFailed("اختار تشغيل أو إيقاف لقاعدة المرتجع")
+            days = None
+            if "return_window_days" in b or not (rules or {"line_order", "refund_allocation"}.intersection(b)):
+                try:
+                    days = whole_number(b.get("return_window_days"))
+                except (TypeError, ValueError):
+                    raise ValidationFailed("اكتب عدد الأيام")
+                if not 0 <= days <= 365:
+                    raise ValidationFailed("مدة المرتجع من 0 إلى 365 يومًا")
             with db.transaction():
-                before = return_window_days(db, ctx.org_id)
-                db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'return_window_days', ?)"
-                           " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value", (ctx.org_id, str(days)))
-                audit.record(db, ctx, "settings.return_window", "organization", ctx.org_id,
-                             before={"days": before}, after={"days": days})
-        return J({"return_window_days": return_window_days(db, ctx.org_id), "line_order": line_order(db, ctx.org_id)})
+                previous = rule_settings(db, ctx.org_id)
+                changes = [
+                    ("line_order", line_order(db, ctx.org_id), b.get("line_order"), "order"),
+                    ("return_window_days", return_window_days(db, ctx.org_id), days, "days"),
+                    ("refund_allocation", allocation_policy(db, ctx.org_id), b.get("refund_allocation"), "allocation"),
+                    *((key, previous[key], b[key], "value") for key in RULE_DEFAULTS if key in rules),
+                ]
+                for key, before, value, field in changes:
+                    if value is None:
+                        continue
+                    if isinstance(value, bool):
+                        stored = "1" if value else "0"
+                    elif isinstance(value, list):
+                        stored = ",".join(value)
+                    else:
+                        stored = str(value)
+                    db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, ?, ?)"
+                               " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value",
+                               (ctx.org_id, key, stored))
+                    action = "settings.return_window" if key == "return_window_days" else f"settings.{key}"
+                    audit.record(db, ctx, action, "organization", ctx.org_id,
+                                 before={field: before}, after={field: value})
+        return J({"return_window_days": return_window_days(db, ctx.org_id), "line_order": line_order(db, ctx.org_id),
+                  "refund_allocation": allocation_policy(db, ctx.org_id), **rule_settings(db, ctx.org_id)})
 
     # ------------------------------------------------------------- catalog
     @handler
@@ -1814,8 +1917,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
 
         def create():
-            iid = catalog.create_item(db, ctx, b.get("item") or {}, barcodes=b.get("barcodes") or [],
-                                      force=bool(b.get("force")))
+            # UX-28: the group (section) of a new item is saved with it, so a refused group (unknown, or a
+            # no-return one without the owner's right) refuses the whole item, never leaves it half made
+            def make():
+                return catalog.create_item(db, ctx, b.get("item") or {}, barcodes=b.get("barcodes") or [],
+                                           force=bool(b.get("force")))
+            if b.get("category_id"):
+                with db.transaction():
+                    iid = make()
+                    item_card.set_category(db, ctx, [iid], str(b["category_id"]))
+            else:
+                iid = make()          # review P2: no outer transaction, so the search index is patched, not dropped
             return J(catalog.get_item(db, ctx, iid), status_code=201)
 
         return await run_in_threadpool(create)
@@ -1850,8 +1962,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def purchases_list(req):
         qp = req.query_params
-        return J(purch.list(ctx_of(req), qp.get("status") or None, date_from=qp.get("from") or None,
-                            date_to=qp.get("to") or None, supplier_id=qp.get("supplier") or None))
+        args = dict(date_from=qp.get("from") or None, date_to=qp.get("to") or None,
+                    supplier_id=qp.get("supplier") or None)
+        if qp.get("totals") == "1":                # QA-29: totals of every match, not of the rows sent
+            return J(await off_loop(purch.list_with_totals, ctx_of(req), qp.get("status") or None, **args))
+        return J(purch.list(ctx_of(req), qp.get("status") or None, **args))
 
     @handler
     async def purchases_import(req):
@@ -1876,8 +1991,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def purchases_manual(req):
         ctx = ctx_of(req)
         b = await body(req)
-        inv_id = purch.create_manual(ctx, supplier_id=b.get("supplier_id"))
         head = {k: b[k] for k in ("invoice_no", "invoice_date") if b.get(k)}
+        sid = b.get("supplier_id") or None
+        # QA-29: a refused number never leaves a cancelled empty draft behind (checked before creating)
+        dup = purch.duplicate_of(ctx, sid, head.get("invoice_no"))
+        if dup:
+            raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل", code="duplicate_invoice",
+                           details={"invoice_id": dup})
+        inv_id = purch.create_manual(ctx, supplier_id=sid)
         if head:
             try:
                 purch.update_header(ctx, inv_id, head, purch.get(ctx, inv_id)["invoice"]["version"])
@@ -2030,9 +2151,65 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if mapping is not None and not (isinstance(mapping, dict) and all(
                 k.isdigit() and isinstance(v, str) for k, v in mapping.items())):
             raise ValidationFailed("قيم غير صحيحة")
-        run = dimp.analyze(ctx, data, name, kind=fields.get("kind") or "items", mapping=mapping,
-                           source_system=fields.get("source_system") or "generic", options=options)
-        return J(dimp.get(ctx, run), status_code=201)
+        kwargs = dict(kind=fields.get("kind") or "items", mapping=mapping,
+                      source_system=fields.get("source_system") or "generic", options=options)
+        if fields.get("background") == "1":     # QA-29: a job with progress; the screen asks for it
+            # the permissions first, here: a refusal inside the job never reached the approval dialog (Codex P2)
+            from ..dataimport import service as dimp_service
+            ctx.require("items.import")
+            dimp_service._require_kind(ctx, kwargs["kind"])
+            return J({"job": _start_import_job(ctx, data, name, kwargs)}, status_code=202)
+        # QA-29: in a worker thread; on the event loop a 20,000-row file stopped every request for 164 s
+        run = await run_in_threadpool(lambda: dimp.analyze(ctx, data, name, **kwargs))
+        return J(await run_in_threadpool(dimp.get, ctx, run), status_code=201)
+
+    # QA-29: background analysis jobs, in memory (an analysis writes nothing until its end, so a restart only
+    # loses the job, never half a run). One running job per person; a finished job is kept for an hour.
+    import_jobs: dict[str, dict] = {}
+    import_jobs_lock = threading.Lock()
+    # two reused workers (Codex P2 on #501): a thread per job opened a SQLite connection per job, never closed
+    from concurrent.futures import ThreadPoolExecutor
+    import_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="import")
+
+    def _start_import_job(ctx, data: bytes, name: str, kwargs: dict) -> str:
+        now = time.monotonic()
+        with import_jobs_lock:
+            for k in [k for k, j in import_jobs.items() if j["status"] != "running" and now - j["at"] > 3600]:
+                import_jobs.pop(k)
+            running = next((k for k, j in import_jobs.items() if j["status"] == "running"
+                            and j["org_id"] == ctx.org_id and j["user_id"] == ctx.user_id), None)
+            if running:      # the screen follows that job instead (review P2)
+                raise Conflict("فيه ملف لسه بيتحلل، استنى لما يخلص", code="import_running", details={"job": running})
+            job_id = new_id()
+            job = import_jobs[job_id] = {"org_id": ctx.org_id, "user_id": ctx.user_id, "status": "running",
+                                         "done": 0, "total": None, "run_id": None, "error": None, "at": now}
+
+        def progress(done, total):
+            job["done"], job["total"] = done, total
+
+        def run():
+            try:
+                rid = dimp.analyze(ctx, data, name, progress=progress, **kwargs)
+                job.update(run_id=rid, status="done", done=job["total"] or 0)
+            except DomainError as e:
+                job.update(status="failed", error={"code": e.code, "message": e.message, "details": e.details})
+            except Exception:
+                log.exception("import analysis failed")
+                job.update(status="failed", error={"code": "internal", "message": "حدث خطأ غير متوقع", "details": {}})
+            finally:
+                job["at"] = time.monotonic()
+        # not tied to the request's event loop (nor waited for when that loop ends)
+        import_pool.submit(run)
+        return job_id
+
+    @handler
+    async def import_job(req):
+        ctx = ctx_of(req)
+        ctx.require("items.import")
+        job = import_jobs.get(req.path_params["id"])
+        if not job or job["org_id"] != ctx.org_id or job["user_id"] != ctx.user_id:
+            raise NotFound("المهمة غير موجودة")
+        return J({k: job[k] for k in ("status", "done", "total", "run_id", "error")})
 
     @handler
     async def import_get(req):
@@ -2048,7 +2225,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def import_apply(req):
         ctx = ctx_of(req)
-        return J(dimp.apply(ctx, req.path_params["id"]))
+        return J(await run_in_threadpool(dimp.apply, ctx, req.path_params["id"]))      # QA-29: off the loop
 
     @handler
     async def import_discard(req):
@@ -2066,8 +2243,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def export_items(req):
+        from ..dataimport import service as dimp_service
         ctx = ctx_of(req)
-        return Response(export_catalog(db, ctx), media_type=(
+        # QA-29: off the event loop (the whole program waited ~170 s for it at 30k items)
+        return Response(await off_loop(dimp_service.export_catalog, db, ctx), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=items-export.xlsx"})
 
@@ -2226,11 +2405,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(counting.record(ctx, req.path_params["id"], item_id=str(b.get("item_id", "")),
                                  qty=qty, batch_id=b.get("batch_id"),
                                  location=str(b.get("location") or ""), mode=b.get("mode", "set"),
-                                 recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80]))
+                                 recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
+                                 confirm_repeat=b.get("confirm_repeat") is True))
 
     @handler
     async def counts_variances(req):
-        return J(counting.variances(ctx_of(req), req.path_params["id"]))
+        report = counting.variances(ctx_of(req), req.path_params["id"])
+        # The count screen echoes these IDs from the report it is displaying. Carry the
+        # stock revision in the first reference so existing tabs submit their own preview.
+        if report["uncounted_with_stock"]:
+            first = report["uncounted_with_stock"][0]
+            first["stock_item_id"] = first["item_id"]
+            first["item_id"] = f'{first["stock_item_id"]}:{report["uncounted_confirmation"]}'
+        return J(report)
 
     @handler
     async def counts_approve(req):
@@ -2240,10 +2427,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         zero = b.get("zero_uncounted", False)
         if not isinstance(zero, bool):       # the string "false" was truthy and zeroed every uncounted item (#324 X20)
             raise ValidationFailed("قيمة تصفير الأصناف غير المجرودة غير صحيحة")
+        ids = b.get("uncounted_item_ids")
+        confirmation = b.get("uncounted_confirmation")
+        if zero and isinstance(ids, list) and ids and isinstance(ids[0], str):
+            item_id, separator, revision = ids[0].partition(":")
+            if separator:
+                ids = [item_id, *ids[1:]]
+                if confirmation is None:
+                    confirmation = revision
         return J(counting.approve(ctx, req.path_params["id"], zero_uncounted=zero,
                                   reason=b.get("reason"), reasons=reasons,
-                                  shortage_reason=b.get("shortage_reason") or "lost", zero_reason=b.get("zero_reason") or "lost",
-                                  uncounted_item_ids=b.get("uncounted_item_ids")))
+                                  shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
+                                  uncounted_item_ids=ids, uncounted_confirmation=confirmation))
 
     @handler
     async def counts_cancel(req):
@@ -2284,9 +2479,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def proc_suggest_xlsx(req):
-        ctx = ctx_of(req)
-        rows = Procurement(db).suggest(ctx, **_sugg_params(req))
-        return Response(suggestions_xlsx(rows, db, ctx), media_type=(
+        from ..procurement import service as proc_service
+        ctx, params = ctx_of(req), _sugg_params(req)
+
+        def build():
+            return proc_service.suggestions_xlsx(Procurement(db).suggest(ctx, **params), db, ctx)
+        return Response(await off_loop(build), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-suggestions.xlsx"})
 
@@ -2320,7 +2518,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_plan_xlsx(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
-        return Response(pp.order_xlsx(db, ctx_of(req), b.get("groups")), media_type=(
+        return Response(await off_loop(pp.order_xlsx, db, ctx_of(req), b.get("groups")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
@@ -2357,13 +2555,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_order_xlsx(req):
         from ..procurement import smart_order
         b = await body(req)
-        return Response(smart_order.order_xlsx(db, ctx_of(req), b.get("groups")), media_type=(
+        return Response(await off_loop(smart_order.order_xlsx, db, ctx_of(req), b.get("groups")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
     @handler
     async def proc_health(req):
-        return J(await off_loop(Procurement(db).stock_health, ctx_of(req)))
+        return J(await off_loop(Procurement(db).stock_health, ctx_of(req), limit=_qlimit(req, 200, 1_000_000)))
 
     @handler
     async def proc_supplier_costs(req):
@@ -2413,7 +2611,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rep = await run_in_threadpool(deadstock.compute, files["stock"], files["sales"], files["purchases"],
                                       store=str(form.get("store") or "الصيدلية"))
         if req.query_params.get("format") == "xlsx":
-            return Response(deadstock.to_xlsx(rep), media_type=(
+            return Response(await run_in_threadpool(deadstock.to_xlsx, rep), media_type=(
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
                 headers={"Content-Disposition": f"attachment; filename=deadstock-{rep['as_of']}.xlsx"})
         return J(rep)
@@ -2539,11 +2737,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
                                     payments=b.get("payments") if isinstance(b.get("payments"), list) else None,
                                     # «خليها رصيد للعميل»: the change he leaves, kept as his credit in the same posting
-                                    change_to_credit=(given - cash_part) if b.get("keep_change") is True and given > cash_part else 0)
+                                    change_to_credit=(given - cash_part) if b.get("keep_change") is True and given > cash_part else 0,
+                                    manual_rounding=b.get("manual_rounding"))
         receipt = b.get("receipt") is True
         kept = given - cash_part if b.get("keep_change") is True and given > cash_part else 0
         if b.get("defer_devices") is True:
-            key = (ctx.org_id, ctx.user_id, done["id"])
+            key = (ctx.org_id, ctx.user_id, ctx.register_id, done["id"])
             if not done.get("replayed"):
                 checkout_results[key] = None
                 task = BackgroundTask(finish_checkout_devices, key, ctx, done, receipt, given - kept)
@@ -2579,7 +2778,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def sales_devices(req):
         ctx = await run_in_threadpool(ctx_of, req)
         ctx.require("sales.create")
-        key = (ctx.org_id, ctx.user_id, req.path_params["id"])
+        key = (ctx.org_id, ctx.user_id, ctx.register_id, req.path_params["id"])
         if key not in checkout_results:
             raise NotFound("نتيجة أجهزة الفاتورة غير متاحة")
         return J({"devices": checkout_results[key]})
@@ -2594,7 +2793,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         return J(Sales(db).return_items(ctx, req.path_params["id"], lines,
                                         refund_method=str(b.get("refund_method", "")),
-                                        reason=str(b.get("reason", "")), channel_id=b.get("channel_id")))
+                                        reason=b.get("reason", ""), channel_id=b.get("channel_id")))
 
     @handler
     async def sales_exchange(req):
@@ -2605,29 +2804,25 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not isinstance(raw, dict) or not raw:
             raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
-        if b.get("preview"):               # the three totals before the cashier confirms; writes nothing
-            sales = Sales(db)
-            if b.get("new_sale_id"):          # both totals in one simulation, the returned units back first
-                r_value, n_total = sales.return_value(ctx, req.path_params["id"], lines, new_sid=str(b["new_sale_id"]),
-                                                      refund_method=str(b.get("refund_method", "")))
-            else:
-                r_value, n_total = sales.return_value(ctx, req.path_params["id"], lines,
-                                                      refund_method=str(b.get("refund_method", ""))), 0
-            return J({"returned": r_value, "new_total": n_total, "net": n_total - r_value})
+        if b.get("preview"):
+            return J(Sales(db).return_value(ctx, req.path_params["id"], lines,
+                                            new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
+                                            refund_method=str(b.get("refund_method", "")),
+                                            channel_id=b.get("refund_channel_id"), quote=True))
         decisions = {int(k): str(v) for k, v in (b.get("safety_decisions") or {}).items()}
         done = Sales(db).exchange(ctx, req.path_params["id"], lines, str(b.get("new_sale_id", "")),
                                   refund_method=str(b.get("refund_method", "")), pay_method=str(b.get("pay_method", "cash")),
-                                  reason=str(b.get("reason", "")), channel_id=b.get("channel_id") or None,
+                                  reason=b.get("reason", ""), channel_id=b.get("channel_id") or None,
+                                  refund_channel_id=b.get("refund_channel_id") or None,
                                   version=b.get("version"),
                                   request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
                                   safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
+                                  expected_refund_due=b.get("expected_refund_due"),
                                   expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
                                                       if b.get("expected_new_total") is not None else None))
         if not done.get("replayed"):        # the receipt, and the drawer only when cash really moves
             sale = done["sale"]
-            if not (done["settled"]["pay"] and done["pay_method"] == "cash") and not (
-                    done["settled"]["refund"] and done["refund_method"] == "cash"):
-                sale = {**sale, "paid_cash": 0}
+            sale = {**sale, "paid_cash": abs(done["cash_delta"])}
             done["devices"] = await run_in_threadpool(printing.checkout_devices, db, ctx, sale, b.get("receipt") is True, 0)
         return J(done)
 
@@ -2680,7 +2875,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         raw = await req.body()
         key = req.headers.get("idempotency-key", "").strip()
-        rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw).hexdigest()
+        rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw +
+                               registers.replay_scope(ctx)).hexdigest()
 
         def perform():
             resp = J({"balance": Sales(db).customer_payment(
@@ -2722,7 +2918,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         raw = await req.body()
         key = req.headers.get("idempotency-key", "").strip()
-        rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw).hexdigest()
+        rhash = hashlib.sha256(req.method.encode() + req.url.path.encode() + _query_part(req) + raw +
+                               registers.replay_scope(ctx)).hexdigest()
 
         def perform():
             drawer = CashDrawer(db)
@@ -2771,6 +2968,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                           allow_negative=b.get("allow_negative") is True), status_code=201)
         return J({"accounts": await off_loop(money.accounts, db, ctx,
                                              include_inactive=req.query_params.get("all") == "1"),
+                  "drawer_totals": await off_loop(money.drawer_totals, db, ctx),
                   "kinds": money.ACCOUNT_KINDS, "movement_kinds": money.KINDS})
 
     @handler
@@ -2876,7 +3074,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_shifts(req):
-        return J({"shifts": CashDrawer(db).recent(ctx_of(req))})
+        ctx = ctx_of(req)
+        value = req.query_params.get("register")
+        register_id = _int(value, "الدرج") if value else None
+        return J({"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
+                  "drawer_totals": money.drawer_totals(db, ctx)})
 
     @handler
     async def customer_usual(req):
@@ -2950,6 +3152,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales.cash import count_total
         ctx = ctx_of(req)
         ctx.require("cash.close")
+        registers.require_current(db, ctx)
         b = await body(req)
         total, clean = count_total(b.get("denominations") or {})
         fl = b.get("float_left")
@@ -2960,6 +3163,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise ValidationFailed("الفكة غير صحيحة")
             if not 0 <= fl <= total:
                 raise ValidationFailed("الفكة اللي هتفضل في الدرج أكبر من المعدود", code="float_too_large")
+        elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
+            from ..sales.cash import open_shift_id
+            sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
+            sid = sid or open_shift_id(db, ctx)
+            row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=? AND status='open'",
+                         (sid, ctx.org_id, ctx.branch_id)) if sid else None
+            wanted = min(row["opening_cash"] if row else 0, total)
+            fl = shift_tools.default_float(clean, wanted, total)
+            return J({**shift_tools.split_for(clean, shift_tools.get_target(db, ctx.org_id), fl), "wanted": wanted})
         return J(shift_tools.split_for(clean, shift_tools.get_target(db, ctx.org_id), fl))
 
     @handler
@@ -3026,7 +3238,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>إغلاق الشيفت</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}"></head><body>
-<div class="r"><h1>{e(org)}</h1><p>تقرير إغلاق الشيفت<br>من {t(r['opened_at'])} ({e(r['opened_by_name'] or '')})<br>
+<div class="r"><h1>{e(org)}</h1><p>تقرير إغلاق الشيفت — {e(r['register_name'])}<br>من {t(r['opened_at'])} ({e(r['opened_by_name'] or '')})<br>
 إلى {t(r['closed_at'])} ({e(r['closed_by_name'] or '')}){dur}</p>
 <table><tr><td>عدد الفواتير</td><td>{r['sales_count']}</td></tr><tr><td>إجمالي المبيعات</td><td>{m(r['sales_total'])}</td></tr>
 {f"<tr><td>الخصومات</td><td>{m(r['discount_total'])}</td></tr>" if r['discount_total'] else ""}
@@ -3074,7 +3286,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def return_receipt(req):
         """Printed slip for a return: what came back, how much, how it was refunded, who and why."""
-        from ..printing import settings as rs
+        from ..printing import escpos as _esc, settings as rs
         ctx = ctx_of(req)
         x = Sales(db).return_receipt(ctx, req.path_params["id"])
         r, sale = x["return"], x["sale"]
@@ -3089,13 +3301,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
                 return "—"
             if cfg["names"] == "ar":
-                return e(it.get("name_ar") or it["name"])
-            return e(it.get("name_en") or it["name"])
+                return f"<bdi>{e(_esc.upper_en(it.get('name_ar') or it['name']))}</bdi>"
+            return f"<bdi>{e(_esc.upper_en(it.get('name_en') or it['name']))}</bdi>"
         rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else 'وحدة')}</small></td><td></td></tr>"
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
         sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
-        MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
+        MET = {"cash": "نقدًا من الدرج", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
+        exchange = x["exchange"]
+        parts = exchange["refund_due"] if exchange else x["refund_payments"]
+        total_back = exchange["settled"]["refund"] if exchange else r["total"]
+        tenders = "".join(
+            f"<tr><td>{MET.get(p['method'], '')}{' · ' + e(p['channel']) if p['channel'] else ''}</td>"
+            f"<td>{m(p['amount'])}</td></tr>" for p in parts)
+        exchange_value = (f"<tr><td>قيمة الأصناف المرتجعة في الاستبدال</td><td>{m(r['total'])}</td></tr>"
+                          if exchange else "")
         head = "".join(f"<p>{e(v)}</p>" for v in cfg["lines"] if v)
         info = [f"إيصال مرتجع — فاتورة رقم {sale['sale_no']}", f"بيعت <bdi dir='ltr'>{sold}</bdi> · أُرجعت <bdi dir='ltr'>{when}</bdi>",
                 f"سجّله: {e(r['by_name'] or '')}"]
@@ -3106,7 +3326,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
 <div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}<h1>{e(cfg['title'] or org)}</h1>{head}<p class="tag">مرتجع</p><p>{'<br>'.join(info)}</p><hr>
 <table>{rows}</table><hr><table>
-<tr class="t"><td>المبلغ المرتجع</td><td>{m(r['total'])}</td></tr><tr><td>رُدّ</td><td>{MET.get(r['refund_method'], '')}{' · ' + e(r['channel']) if r['channel'] else ''}</td></tr></table>
+{exchange_value}<tr class="t"><td>المبلغ المرتجع</td><td>{m(total_back)}</td></tr>{tenders}</table>
 <p class="s">السبب: {e(r['reason'])}</p><p class="sig">توقيع العميل: ................</p></div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
@@ -3130,32 +3350,33 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
                 return "—"
             if cfg["names"] == "ar":
-                return e(it.get("name_ar") or it["name"])
+                return f"<bdi>{e(_esc.upper_en(it.get('name_ar') or it['name']))}</bdi>"
             if cfg["names"] == "both" and it.get("name_ar") and it.get("name_en"):
-                return f"{e(it['name_en'])}<br><small>{e(it['name_ar'])}</small>"
-            return e(it.get("name_en") or it["name"])
+                return f"<bdi>{e(_esc.upper_en(it['name_en']))}</bdi><br><small><bdi>{e(it['name_ar'])}</bdi></small>"
+            return f"<bdi>{e(_esc.upper_en(it.get('name_en') or it['name']))}</bdi>"   # UX-26: an English name reads left to right
 
         from ..printing import escpos as _esc
 
         rows = []
         restricted = False
-        for l in sale["lines"]:
+        view = _esc.discount_view(sale, cfg)            # UX-26: hidden discount kinds folded into the lines
+        for l, prices, item_off in view["lines"]:
             restricted |= bool(l["item"].get("no_return"))
             exp = ""
             if cfg["show_expiry"]:
                 exps = sorted({(a.get("expiry_date") or "")[:7] for a in l["allocations"] if a.get("expiry_date")})
                 exp = f" · صلاحية {' / '.join(exps)}" if exps else ""
-            disc = f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
+            disc = "" if not item_off else f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
                 f" · خصم {m(l['discount_amount'])} ج" if l.get("discount_amount") else ""
             star = " ✱" if l["item"].get("no_return") else ""
-            for i, (qty, price, gross) in enumerate(_esc.public_price_rows(l)):
+            for i, (qty, price, gross) in enumerate(prices):
                 title = f"{name(l['item'])}{star}<br>" if not i else ""
                 shown = e(qty) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
         MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "تحويل", "credit": "آجل"}
         pays = sale.get("payments") or []
-        pay = "".join(f"<tr><td>{MET[p['method']]}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
+        pay = "".join(f"<tr><td>{MET.get(p['method'], '')}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
                       for p in pays)
         if not pays:
             pay = "".join(f"<tr><td>{lbl}</td><td>{m(sale[k])}</td></tr>" for k, lbl in
@@ -3212,11 +3433,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             info.append(f"البائع: {e(cashier['full_name'])}")
         if cfg["show_customer"] and sale.get("customer"):
             cu = sale["customer"]
-            info.append(f"العميل: {e(cu['name'])}" + (f" (كود {e(str(cu['estock_code']))})" if cu.get("estock_code") is not None else ""))
+            # UX-26 (owner 26/11): the customer's name, phone and address bold and larger
+            info.append('<b class="cu">' + f"العميل: {e(cu['name'])}" + (f" (كود {e(str(cu['estock_code']))})" if cu.get("estock_code") is not None else "") + "</b>")
             if sale.get("on_credit") and sale.get("kind") != "delivery":   # U2-23 (a delivery prints its own line)
-                info += [f"{lbl}: {e(cu[k])}" for k, lbl in (("phone", "موبايل"), ("address1", "العنوان")) if cu.get(k)]
+                info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in (("phone", "موبايل"), ("address1", "العنوان")) if cu.get(k)]
         if sale.get("kind") == "delivery":
-            info.append("توصيل: " + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)))
+            info.append('<b class="cu">توصيل: ' + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
         policy = ""
         if cfg["show_return_policy"]:
             # one text for both receipts (B1): Arabic number agreement, 0 days, the ✱ note
@@ -3226,13 +3448,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
 <div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>
 <table>{''.join(rows)}</table><hr><table>{count}
-<tr><td>الإجمالي</td><td>{m(sale['subtotal'])}</td></tr>
-<tr><td>الخصم</td><td>{m(sale['discount_total'])}</td></tr>
+<tr><td>الإجمالي</td><td>{m(view['subtotal'])}</td></tr>
+{f"<tr><td>الخصم</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
 {f"<tr><td>رسوم التوصيل</td><td>{m(sale['delivery_fee'])}</td></tr>" if sale.get('delivery_fee') else ""}
-{f"<tr><td>التقريب</td><td>{'+' if sale['rounding'] > 0 else '-'}{m(abs(sale['rounding']))}</td></tr>" if sale.get('rounding') else ""}
+{f"<tr><td>التقريب</td><td>{'+' if sale['rounding'] > 0 else '-'}{m(abs(sale['rounding']))}</td></tr>" if sale.get('rounding') and cfg['show_rounding'] else ""}
 <tr class="t"><td>المطلوب</td><td>{m(sale['total'] + (sale.get('rounding') or 0))}</td></tr>{pay}</table>
 <p class="f">{e(cfg['footer'])}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
+
+    def _label_barcode_ok(cfg: dict, it, data: dict) -> None:
+        """QA-29: a barcode that cannot be drawn (Code 128 is English letters and digits only; an Arabic item code
+        with no barcode) is refused with what to do, before anything prints. It was a 500 inside the hidden print
+        frame: nothing printed and nothing was said."""
+        from ..printing import barcode as bc
+        if not cfg["label_fields"].get("barcode"):
+            return
+        try:
+            bc.svg(data["value"])
+            return
+        except ValueError:
+            pass
+        name = it["name_ar"] or it["name_en"] or it["code"] or ""
+        why = (f"الكود «{data['value']}» فيه حروف مش إنجليزي، والباركود بيتطبع بحروف إنجليزية وأرقام بس"
+               if data["value"] else "مالوش باركود ولا كود يتطبع")
+        raise ValidationFailed(f"ملصق «{name}»: {why}. ضيف باركود للصنف، أو غيّر الكود لحروف إنجليزية وأرقام،"
+                               " أو اطبع الملصق من غير باركود (إعدادات الملصق).", code="label_barcode",
+                               details={"item_id": it["id"]})
 
     @handler
     async def labels_page(req):
@@ -3255,6 +3496,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if not it or (it["hidden"] and not ctx.can("items.hidden")):
                 continue
             data = ps.label_data(db, ctx, it, cfg)
+            _label_barcode_ok(cfg, it, data)
             try:
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
             except lb.PrinterError as err:
@@ -3271,6 +3513,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             cells += [f'<div class="lb">{top}{mark}{content}</div>'] * n
         if not cells:
             raise ValidationFailed("اختر الأصناف")
+        if req.query_params.get("check") == "1":       # QA-29: the screen asks first; nothing printed, nothing recorded
+            return Response(status_code=204)
         with db.transaction():
             audit.record(db, ctx, "print.labels", "item", None, after={"labels": len(cells), "size": f"{w:g}x{h:g}"})
         a4 = cfg["label_lang"] == "a4"
@@ -3368,7 +3612,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for x in (b.get("items") or [])[:200]:
             if isinstance(x, dict) and x.get("id"):
                 wanted.append((str(x["id"]), x.get("count", 1)))
-        return J(await run_in_threadpool(ps.print_labels, db, ctx, wanted, size=b.get("size")))
+
+        def run():
+            from ..printing import settings as rs
+            ctx.require("items.read")                  # before the check names an item (review P2)
+            cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))    # this device's own label printer wins
+            if cfg["label_lang"] not in ("browser", "a4"):          # QA-29: refused with a reason, before the printer
+                for iid, _n in wanted:
+                    it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
+                    if it and not (it["hidden"] and not ctx.can("items.hidden")):
+                        _label_barcode_ok(cfg, it, ps.label_data(db, ctx, it, cfg))
+            return ps.print_labels(db, ctx, wanted, size=b.get("size"))
+        return J(await run_in_threadpool(run))
 
     @handler
     async def receipt_logo(req):
@@ -3386,7 +3641,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             return J(rs.save(db, ctx, await body(req)))
-        return J(rs.get(db, ctx.org_id))
+        cfg = rs.get(db, ctx.org_id)
+        return J({**cfg, "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"]})
 
     @handler
     async def health(req):
@@ -3394,6 +3650,33 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         last = db.one("SELECT max(version) v FROM schema_migrations")["v"]
         return J({"ok": True, "version": __version__, "schema": last, "boot_id": os.environ.get("PHARM_BOOT_ID"),
                   "web": _web_build()})
+
+    async def keyboard_layout(req):
+        """POST {"lang": "ar" | "en"}: the input language of the window in front, on the cashier PC itself.
+        No session and no database (it must answer while a sale is being written, and the sign-in screen
+        may ask too): only this PC's own screen may call it, and it can do nothing but switch the language.
+        It never raises. The body is always {"ok": ...} (app/core/keyboard_layout.py); the status is what the
+        screen reads (keyboardSwitcher): 200 asked; 503 could not just now (no window in front, refused): it
+        asks again on the next field; 501 this device can never switch (not Windows, language not installed,
+        not the cashier PC itself): it stops asking; 403 not this program's screen; 400 not "ar" / "en"."""
+        from ..core import keyboard_layout
+        no = lambda detail, status: J({"ok": False, "reason": "unsupported", "detail": detail}, status_code=status)  # noqa: E731
+        try:
+            if client_ip(req) not in ("127.0.0.1", "::1", "testclient"):
+                return no("not_local", 501)
+            try:
+                _auth_screen(req, screen_only=True)      # the sign-in screen's own rule, so the two cannot drift
+            except Unauthorized:
+                return no("not_this_screen", 403)
+            try:
+                b = json.loads(await req.body() or b"{}")
+            except ValueError:
+                b = {}
+            out = keyboard_layout.switch(b.get("lang") if isinstance(b, dict) else None)
+            status = 200 if out.get("ok") else {"not_windows": 501, "not_installed": 501, "bad_lang": 400}.get(out.get("detail"), 503)
+            return J(out, status_code=status)
+        except Exception:
+            return no("error", 503)
 
     async def index(req):
         return HTMLResponse(_index_html(), headers={"Cache-Control": "no-cache"})
@@ -3410,6 +3693,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/update", system_update_run, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
+        Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
         Route("/api/setup", setup_create, methods=["POST"]),
         Route("/api/setup/restore", setup_restore, methods=["POST"]),
         Route("/api/auth/logout", logout, methods=["POST"]),
@@ -3520,6 +3804,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/files/{id}", file_get),
         Route("/api/imports", import_analyze, methods=["POST"]),
         Route("/api/imports/templates/{kind}.xlsx", import_template),
+        Route("/api/imports/jobs/{id}", import_job),
         Route("/api/imports/{id}", import_get),
         Route("/api/imports/{id}/decide", import_decide, methods=["POST"]),
         Route("/api/imports/{id}/apply", import_apply, methods=["POST"]),
@@ -3611,6 +3896,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/device-restore/preview", device_restore_preview, methods=["POST"]),
         Route("/api/settings/device-restore/apply", device_restore_apply, methods=["POST"]),
         Route("/api/print/label-calibrate", print_label_calibrate, methods=["POST"]),
+        Route("/api/settings/registers", register_settings, methods=["GET", "POST"]),
+        Route("/api/settings/registers/bind", register_bind, methods=["POST"]),
+        Route("/api/settings/registers/{id}", register_update, methods=["PATCH"]),
         Route("/api/cash/open", cash_open, methods=["POST"]),
         Route("/api/cash/current", cash_current),
         Route("/api/cash/movements", cash_move, methods=["POST"]),

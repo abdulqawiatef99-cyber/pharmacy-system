@@ -1871,7 +1871,9 @@ def _has_batch_owner(db: Database) -> bool:
 
 def refusal(db: Database, ctx: Context, export_sha: str) -> str | None:
     """Only into a new database (launch night), or the same export again (resume after a failure)."""
-    if db.one("SELECT 1 FROM sales WHERE org_id=? LIMIT 1", (ctx.org_id,)):
+    # An empty draft is what opening the sale screen leaves behind; it holds no sale and does not block.
+    if db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND NOT (s.status='draft' AND NOT EXISTS"
+              " (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)) LIMIT 1", (ctx.org_id,)):
         return "قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي حاجة اتكتبت"
     ours = "(SELECT id FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied')"
     if db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND NOT (coalesce(ref_type,'')='import_run' AND"

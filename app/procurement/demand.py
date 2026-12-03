@@ -83,8 +83,9 @@ def _archive_months(db: Database, ctx: Context, cut: str | None, lo: str | None 
         return {}                                          # another pharmacy's archive: nothing (#345)
     if not _archive_branch_ok(db, ctx):
         return {}                                          # E-Stock's history belongs to the branch it moved into
-    ver = db.one("SELECT count(*) n, max(updated_at) u FROM items WHERE org_id=?", (ctx.org_id,))
-    key = (str(p), Path(p).stat().st_mtime, ctx.org_id, ctx.branch_id, cut, lo, ver["n"], ver["u"])
+    # What the read depends on is the items' ids and codes, not their prices: a price edit keeps the read.
+    sig = hash(tuple((r["id"], r["code"]) for r in db.all("SELECT id, code FROM items WHERE org_id=? ORDER BY id", (ctx.org_id,))))
+    key = (str(p), Path(p).stat().st_mtime, ctx.org_id, ctx.branch_id, cut, lo, sig)
     with _lock:
         if key in _cache:
             return _cache[key]
@@ -106,7 +107,8 @@ def _archive_branch_ok(db: Database, ctx: Context) -> bool:
                " ORDER BY created_at DESC LIMIT 1", (ctx.org_id,))
     if r:
         return r["branch_id"] == ctx.branch_id
-    return db.one("SELECT count(*) n FROM branches WHERE org_id=?", (ctx.org_id,))["n"] <= 1
+    r = db.one("SELECT count(*) n, min(id) id FROM branches WHERE org_id=?", (ctx.org_id,))
+    return r["n"] == 1 and r["id"] == ctx.branch_id
 
 
 def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None) -> dict:

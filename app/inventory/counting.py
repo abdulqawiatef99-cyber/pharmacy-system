@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -25,6 +26,22 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import service as inventory
+
+
+REPEAT_SECONDS = 2
+
+
+def _repeat_add(db, live, qty: int) -> bool:
+    """Was the live entry itself an add of exactly `qty`, saved less than REPEAT_SECONDS ago?"""
+    from ..core.accounts import parse_iso, utcnow
+    try:
+        age = (utcnow() - parse_iso(live["counted_at"])).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    if not 0 <= age < REPEAT_SECONDS:
+        return False
+    prev = db.one("SELECT qty FROM count_entries WHERE superseded_by=? AND org_id=?", (live["id"], live["org_id"]))
+    return live["qty"] - (prev["qty"] if prev else 0) == qty
 
 
 def _now() -> str:
@@ -143,7 +160,7 @@ class Counting:
 
     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
                location: str = "", mode: str = "set", recount: bool = False,
-               device: str | None = None) -> dict:
+               device: str | None = None, confirm_repeat: bool = False) -> dict:
         ctx.require("inventory.count")
         if mode not in ("set", "add"):
             raise ValidationFailed("وضع غير صحيح")
@@ -172,6 +189,12 @@ class Counting:
                     if self._moved_between(ctx, s["branch_id"], item_id, key, live["ledger_seq"], None):
                         raise Conflict("الصنف ده اتباع أو اتحرك بعد ما بدأت تعدّه؛ عدّه من الأول (عدّ جديد مش إضافة)",
                                        code="moved_since_first_scan")
+                    # QA-29: the same +N by the same person on the same line within REPEAT_SECONDS is a double
+                    # click or a double scanner read until the person says it is real: +3 twice silently became 6
+                    if not confirm_repeat and _repeat_add(self.db, live, qty):
+                        raise Conflict(f"اتسجل +{qty} للصنف ده من ثانية. تضيف {qty} كمان (الإجمالي يبقى {live['qty'] + qty})؟",
+                                       code="repeat_add", details={"qty": qty, "total": live["qty"],
+                                                                   "would_be": live["qty"] + qty})
                     new_qty = live["qty"] + qty
                 elif live["counted_by"] != ctx.user_id and not recount:
                     raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="already_counted",
@@ -230,6 +253,12 @@ class Counting:
 
     def variances(self, ctx: Context, sid: str) -> dict:
         ctx.require("inventory.adjust")
+        with self.db.read_snapshot():
+            return self._variances(ctx, sid)
+
+    def _variances(self, ctx: Context, sid: str) -> dict:
+        from ..sales.service import local_today
+
         s = self._session(ctx, sid)
         entries = [dict(e) for e in self.db.all(
             "SELECT * FROM count_entries WHERE session_id=? AND superseded_by IS NULL", (sid,))]
@@ -269,8 +298,16 @@ class Counting:
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
             r["_order"] = (1, abs(Decimal(c["avg_cost"]) * r["difference"])) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
                 else (0, Decimal(abs(r["difference"])))
-            r["label"] = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=?",
-                                     (item_id,))["n"]
+            r["label"] = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
+                                     (item_id, ctx.org_id))["n"]
+            if not bk and r["difference"] > 0 and self.db.one(
+                    "SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
+                    " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
+                    " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
+                    " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
+                r["problem"] = "surplus_requires_batch"
+                r["problem_message"] = (f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
+                                        " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
             if expected_now < 0:
                 r["problem"] = "negative_after_sales"
             if r["last_seq"] > r["seq"] and self._moved_between(ctx, s["branch_id"], item_id, bk or None,
@@ -286,19 +323,26 @@ class Counting:
             r.pop("last_seq")
             out.append(r)
         counted_items = {r["item_id"] for r in out}
-        uncounted = []
-        # one grouped query (not one per item): 20,000 items stay quick on a weak PC
-        for it in self.db.all("SELECT i.id, i.name_en, i.name_ar, i.location, sum(sb.qty) q FROM items i"
-                              " JOIN stock_balances sb ON sb.item_id=i.id AND sb.org_id=i.org_id AND sb.branch_id=?"
-                              " WHERE i.org_id=? AND i.status='active' GROUP BY i.id HAVING sum(sb.qty) <> 0",
-                              (s["branch_id"], ctx.org_id)):
+        uncounted, reviewed_stock = [], []
+        # Use each item's last branch movement as well as its quantity. A transfer between lots can
+        # change which units would be zeroed even when the total is unchanged.
+        for it in self.db.all("SELECT i.id, i.name_en, i.name_ar, i.location, sum(sb.qty) q,"
+                              " (SELECT max(m.rowid) FROM stock_movements m WHERE m.org_id=i.org_id"
+                              " AND m.branch_id=sb.branch_id AND m.item_id=i.id) last_movement"
+                              " FROM items i JOIN stock_balances sb"
+                              " ON sb.item_id=i.id AND sb.org_id=i.org_id AND sb.branch_id=?"
+                              " WHERE i.org_id=? AND i.status='active' GROUP BY i.id HAVING sum(sb.qty) <> 0"
+                              " ORDER BY i.id", (s["branch_id"], ctx.org_id)):
             if it["id"] in counted_items or not self._in_scope(s, dict(it)):
                 continue
             uncounted.append({"item_id": it["id"], "label": it["name_en"] or it["name_ar"], "system_qty": it["q"]})
+            reviewed_stock.append((it["id"], it["q"], it["last_movement"]))
+        confirmation = hashlib.sha256(json.dumps([sid, reviewed_stock]).encode("ascii")).hexdigest()
         out.sort(key=lambda r: (*r["_order"], abs(r["difference"])), reverse=True)
         for r in out:
             r.pop("_order", None)
         return {"session": s, "lines": out, "uncounted_with_stock": uncounted,
+                "uncounted_confirmation": confirmation,
                 "summary": {"counted_lines": len(out),
                             "shortage_units": -sum(r["difference"] for r in out if r["difference"] < 0),
                             "excess_units": sum(r["difference"] for r in out if r["difference"] > 0),
@@ -306,12 +350,11 @@ class Counting:
 
     def approve(self, ctx: Context, sid: str, *, zero_uncounted: bool = False,
                 reason: str | None = None, reasons: dict | None = None,
-                shortage_reason: str = "lost", zero_reason: str = "lost",
-                uncounted_item_ids: list[str] | None = None) -> dict:
+                shortage_reason: str | None = None, zero_reason: str | None = None,
+                uncounted_item_ids: list[str] | None = None, uncounted_confirmation: str | None = None) -> dict:
         """reasons: {"item_id|batch_key": reason code} for single lines; others take
         shortage_reason (less than the system) or "found" (more than the system).
-        zero_uncounted zeroes exactly the uncounted items the approver was shown (uncounted_item_ids):
-        an item received after the preview is refused, never zeroed unseen (#324 S15)."""
+        zero_uncounted requires the list and stock revision from the approver's preview."""
         from . import adjust
         ctx.require("inventory.adjust")
         if zero_uncounted is not True and zero_uncounted is not False:
@@ -322,33 +365,43 @@ class Counting:
             raise ValidationFailed("قائمة الأصناف غير المجرودة المعروضة مطلوبة للتصفير", code="uncounted_list_required")
         reasons = reasons or {}
         for code in [shortage_reason, zero_reason, *reasons.values()]:
-            if code not in adjust.REASONS:
+            if code is not None and code not in adjust.REASONS:
                 raise ValidationFailed("سبب غير معروف")
+        # owner 28/11 (review b-stock 3): the shortage reason starts empty and is chosen; nothing is "lost" by
+        # default. Zeroing what was not counted is a shortage too: its reason is checked like any other (b-stock 6)
+        if zero_uncounted:
+            if zero_reason is None:
+                raise ValidationFailed("اختر سبب تصفير الأصناف اللي ماتجردتش", code="zero_reason_required")
+            adjust.check_reason(zero_reason, reason, False)
         with self.db.transaction():
             s = self._session(ctx, sid, open_only=True)
             v = self.variances(ctx, sid)
             bad = [r for r in v["lines"] if r.get("problem")]
             if bad:
-                stale = [r["problem_message"] for r in bad if r["problem"] == "adjusted_since_count"]
+                messages = [r["problem_message"] for r in bad if r.get("problem_message")]
                 msg = "توجد أصناف تحتاج إلى مراجعة قبل الاعتماد"
-                if stale:
-                    msg = "لا يمكن اعتماد الجرد: " + stale[0] + (
-                        f" (و{len(stale) - 1} صنف آخر بالحالة نفسها)" if len(stale) > 1 else "")
+                if messages:
+                    msg = "لا يمكن اعتماد الجرد: " + messages[0]
                 raise Conflict(msg, code="count_problems",
                                details={"lines": bad})
+            if zero_uncounted and (
+                    uncounted_confirmation != v["uncounted_confirmation"]
+                    or {u["item_id"] for u in v["uncounted_with_stock"]} != {str(x) for x in uncounted_item_ids}):
+                raise Conflict("رصيد الأصناف اللي لم تُجرد اتغيّر أو التقرير قديم؛ اعرض الفروق تاني قبل التصفير",
+                               code="uncounted_changed")
             posted = 0
             for r in v["lines"]:
                 diff = r["difference"]
                 if diff == 0:
                     continue
                 why = reasons.get(f"{r['item_id']}|{r['batch_key'] or ''}") or ("found" if diff > 0 else shortage_reason)
+                if why is None:
+                    raise ValidationFailed(f"«{r.get('label') or r['item_id']}»: اختر سبب العجز",
+                                           code="shortage_reason_required")
                 adjust.check_reason(why, "تسوية جرد" if why == "other" else None, diff > 0)
                 self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
                 posted += 1
             if zero_uncounted:
-                if {u["item_id"] for u in v["uncounted_with_stock"]} != {str(x) for x in uncounted_item_ids}:
-                    raise Conflict("الأصناف اللي لم تُجرد اتغيّرت بعد ما عرضت التقرير (صنف اتورد أو اتباع)؛"
-                                   " اعرض الفروق تاني قبل التصفير", code="uncounted_changed")
                 for u in v["uncounted_with_stock"]:
                     self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
                     posted += 1
@@ -373,7 +426,11 @@ class Counting:
         try:   # shortage: from the counted batch, or the earliest expiry first
             adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
                         ref_type="count_session", ref_id=sid, branch_id=s["branch_id"])
-        except Conflict:
+        except Conflict as e:
+            if e.code == "expired_exceeds_expired_stock":     # its own message: how much is really expired (Codex P1)
+                name = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
+                                   (item_id, ctx.org_id))
+                raise Conflict(f"«{name['n'] if name else item_id}»: {e.message}", code=e.code)
             raise Conflict("العجز أكبر من الرصيد المسجل", code="shortage_exceeds_stock")
 
     def cancel(self, ctx: Context, sid: str) -> None:

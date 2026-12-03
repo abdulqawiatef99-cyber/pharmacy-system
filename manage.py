@@ -87,6 +87,8 @@ def _db(s: config.Settings, create: bool = False) -> Database:
                  "حدد مكان البيانات: set PHARM_DATA_DIR=%LOCALAPPDATA%\\PharmacyPlatform\\data ثم أعد الأمر. "
                  "(no database here; nothing was created)")
     s.data_dir.mkdir(parents=True, exist_ok=True)
+    from app.core import backup as _backup
+    _backup.finish_interrupted_restore(Path(s.db_path))     # a restore cut by a power loss: one whole set
     existed = s.db_path.exists()
     db = Database(s.db_path)
     from app.db import MigrationError
@@ -186,11 +188,15 @@ def cmd_serve(a, s):
         from app.core import tools_folder
         tools_folder.refresh(Path(__file__).resolve().parent, s.data_dir.parent)
     from app.core.accesslog import uvicorn_log_config
+    from app.core.smart_update import UpdateAdmission, home_of
     db = _db(s, create=True)
     import threading
     from app.catalog import matching          # update 1: the fuzzy index is built at start, not on a keystroke
     threading.Thread(target=matching.prewarm, args=(db,), daemon=True, name="fuzzy-prewarm").start()
-    uvicorn.run(create_app(db, s, auto_backup=True), host=a.host, port=a.port, proxy_headers=False,
+    web_app = create_app(db, s, auto_backup=True)
+    # The installed launcher remains in place on a smart update, so the candidate itself must guard its API.
+    web_app.add_middleware(UpdateAdmission, home=home_of(s.data_dir))
+    uvicorn.run(web_app, host=a.host, port=a.port, proxy_headers=False,
                 server_header=False, log_config=uvicorn_log_config())
 
 
@@ -201,9 +207,11 @@ def cmd_backup(a, s):
         sys.exit(f"قاعدة البيانات في {s.db_path} فاضية (لا توجد صيدلية): لم تُعمل نسخة. تأكد من PHARM_DATA_DIR.")
     out = backup.create(db, s.upload_dir, _backups(a.dest, s))
     info = backup.verify_archive(out)
-    if info["problems"]:
-        print("BACKUP FAILED VERIFICATION:", info["problems"])
+    if backup.blocking(info):
+        print("BACKUP FAILED VERIFICATION:", backup.blocking(info))
         sys.exit(1)
+    for w in info.get("warnings") or []:
+        print("WARNING:", w)
     print(f"backup written and verified: {out} ({out.stat().st_size} bytes, {info['files']} files)")
 
 
@@ -212,6 +220,8 @@ def cmd_verify(a, s):
     if a.archive:
         info = backup.verify_archive(Path(a.archive))
         problems = info["problems"]
+        for w in info.get("warnings") or []:
+            print("WARNING:", w)
     else:
         problems = backup.integrity_problems(_db(s))
     for p in problems:
@@ -237,7 +247,8 @@ def cmd_restore(a, s):
     try:
         r = backup.restore(Path(a.archive), Path(s.db_path), s.upload_dir,
                            _backups(a.pre_dir, s, "pre-restore"),
-                           allow_missing_attachments=a.allow_missing_attachments)
+                           allow_missing_attachments=a.allow_missing_attachments,
+                           accept_warnings=a.accept_warnings)
     except RuntimeError as e:
         print("RESTORE REFUSED:", e)
         if not a.allow_missing_attachments and "attachment" in str(e):
@@ -788,6 +799,8 @@ def main(argv=None):
     rs.add_argument("archive")
     rs.add_argument("--yes", action="store_true")
     rs.add_argument("--pre-dir", default=None)
+    rs.add_argument("--accept-warnings", action="store_true",
+                    help="restore a backup that was written with stock differences or a broken audit chain")
     rs.add_argument("--allow-missing-attachments", action="store_true",
                     help="restore the database even when invoice/transfer files are missing from the backup")
     f = sub.add_parser("feature")

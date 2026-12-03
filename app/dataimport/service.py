@@ -207,6 +207,10 @@ def _read(data: bytes, filename: str, import_kind: str | None = None) -> list[li
     raise ValidationFailed("استيراد البيانات يقبل ملفات Excel (.xlsx) أو CSV فقط")
 
 
+# same normalized name, any maker: the bare key, or any key "<base>|m:<maker>" (the range ":" .. ";" holds them all)
+SAME_NAME_ANY_MAKER = ("SELECT id FROM items WHERE org_id=? AND (dedupe_key=? OR (dedupe_key>=? AND dedupe_key<?))"
+                       " LIMIT 1")
+
 class DataImport:
     def __init__(self, db: Database):
         self.db = db
@@ -214,16 +218,12 @@ class DataImport:
     # ------------------------------------------------------------ analyze
     def analyze(self, ctx: Context, data: bytes, filename: str, *, kind: str = "items",
                 mapping: dict[int, str] | None = None, source_system: str = "generic",
-                options: dict | None = None) -> str:
+                options: dict | None = None, packs_set_later: bool = False, progress=None) -> str:
+        """`progress(done, total)` (QA-29): called as rows are planned, for the background job's screen."""
         ctx.require("items.import")
         if kind not in HEADERS_BY_KIND:
             raise ValidationFailed("نوع استيراد غير معروف")
-        if kind == "opening_stock":
-            ctx.require("inventory.adjust")
-        if kind == "suppliers":
-            ctx.require("suppliers.write")
-        if kind == "customers":
-            ctx.require("customers.manage")
+        _require_kind(ctx, kind)
         options = {"qty_unit": "pack", **(options or {})}
         if options["qty_unit"] not in ("pack", "base"):
             raise ValidationFailed("وحدة الكمية يجب أن تكون pack أو base")
@@ -262,7 +262,12 @@ class DataImport:
         seen_code: dict[str, int] = {}
         seen_bc: dict[str, int] = {}
         seen_key: dict[str, int] = {}
-        for idx, r in enumerate(rows[header_row + 1:], start=header_row + 2):
+        body_rows = rows[header_row + 1:]
+        if progress:
+            progress(0, len(body_rows))
+        for idx, r in enumerate(body_rows, start=header_row + 2):
+            if progress and (idx - header_row - 1) % 200 == 0:
+                progress(idx - header_row - 2, len(body_rows))
             raw = {cmap[j]: (r[j] if j < len(r) else None) for j in cmap}
             if all(v in (None, "") for v in raw.values()):
                 continue
@@ -315,6 +320,14 @@ class DataImport:
                             action = "review"
                     else:
                         store[key] = idx
+            # QA-007: a counted product with no pack layout in the file is never created as "whole box
+            # only" by silence. Only the E-Stock move is exempt (packs_set_later: it sets packs from its own
+            # reviewed file right after); never by the source name, which the import screen sends.
+            if kind == "items" and not packs_set_later and action in ("create", "review"):
+                layout = _unknown_layout(d)
+                if layout:
+                    issues.append(layout)
+                    action = "review"
             if any(i["code"].startswith("missing_") or i["code"].startswith("invalid_")
                    for i in issues) and action != "skip":
                 action = "error" if not d.get("_name") and not d.get("code") else (
@@ -574,8 +587,8 @@ class DataImport:
             dup = self.db.one("SELECT id FROM items WHERE org_id=? AND (dedupe_key=? OR dedupe_key=?)",
                               (ctx.org_id, full, base))
         else:                 # unknown maker: any maker
-            dup = self.db.one("SELECT id FROM items WHERE org_id=? AND (dedupe_key=? OR"
-                              " substr(dedupe_key, 1, ?)=?)", (ctx.org_id, base, len(base) + 3, base + "|m:"))
+            # a key range on the (org_id, dedupe_key) index: substr() scanned every item for each row (QA-29)
+            dup = self.db.one(SAME_NAME_ANY_MAKER, (ctx.org_id, base, base + "|m:", base + "|m;"))
         if dup:
             return "review", dup["id"], [{"code": "same_item_exists", "item_id": dup["id"]}]
         cands = [c for c in matching.fuzzy_candidates(self.db, ctx.org_id, d["_name"], 3)
@@ -657,6 +670,7 @@ class DataImport:
         run = self.db.one("SELECT * FROM import_runs WHERE id=? AND org_id=?", (run_id, ctx.org_id))
         if not run:
             raise NotFound("عملية الاستيراد غير موجودة")
+        _require_kind(ctx, run["kind"])
         q = "SELECT * FROM import_rows WHERE run_id=?"
         params: list = [run_id]
         if action:
@@ -681,6 +695,8 @@ class DataImport:
         run = self.db.one("SELECT * FROM import_runs WHERE id=? AND org_id=?", (run_id, ctx.org_id))
         if not run:
             raise NotFound("عملية الاستيراد غير موجودة")
+        # a row decision is consumed by a later authorized apply: it needs what analyze and apply need (#324 S7)
+        _require_kind(ctx, run["kind"])
         if run["status"] != "analyzed":
             raise Conflict("عملية الاستيراد مطبقة أو ملغاة")
         row = self.db.one("SELECT * FROM import_rows WHERE id=? AND run_id=?", (row_id, run_id))
@@ -693,8 +709,19 @@ class DataImport:
             if not self.db.one(f"SELECT 1 FROM {target_table} WHERE id=? AND org_id=?",
                                (decision[5:], ctx.org_id)):
                 raise NotFound("السجل المراد الربط به غير موجود")
+        elif decision.startswith("pack:"):
+            layout = next((i for i in json.loads(row["issues"]) if i["code"] == "unknown_pack_layout"), None)
+            if run["kind"] != "items" or not layout:
+                raise ValidationFailed("هذا السطر لا يحتاج إلى تحديد عدد الشرائط")
+            n = decision[5:]
+            if not (n.isascii() and n.isdigit()) or int(n) < 1 or layout["count"] % int(n):
+                raise ValidationFailed(f"عدد الوحدات في العلبة لازم يكون رقمًا صحيحًا يقسم {layout['count']}"
+                                       " بالتساوي (أو 1 لو الصنف بيتباع علبة كاملة فقط)")
         elif decision not in ("create", "skip"):
             raise ValidationFailed("قرار غير صحيح")
+        if decision == "create" and any(i["code"] == "unknown_pack_layout" for i in json.loads(row["issues"])):
+            raise ValidationFailed("عدد الشرائط في العلبة غير معروف لهذا الصنف؛ حدده أولًا"
+                                   " (أو اختر «علبة كاملة فقط»)")
         if run["kind"] == "opening_stock" and decision == "create" and row["action"] == "review":
             issues = {i["code"] for i in json.loads(row["issues"])}
             if "item_has_history" in issues:
@@ -717,14 +744,9 @@ class DataImport:
                               (run_id, ctx.org_id))
             if not run:
                 raise NotFound("عملية الاستيراد غير موجودة")
+            _require_kind(ctx, run["kind"])
             if run["status"] != "analyzed":
                 raise Conflict("عملية الاستيراد مطبقة أو ملغاة", code="already_applied")
-            if run["kind"] == "opening_stock":
-                ctx.require("inventory.adjust")
-            if run["kind"] == "suppliers":
-                ctx.require("suppliers.write")
-            if run["kind"] == "customers":
-                ctx.require("customers.manage")
             rows = [dict(r) for r in self.db.all(
                 "SELECT * FROM import_rows WHERE run_id=? ORDER BY row_no", (run_id,))]
             pending = [r["row_no"] for r in rows if r["action"] == "review" and not r["decision"]]
@@ -763,10 +785,19 @@ class DataImport:
                     action, target = "link", r["decision"][5:]
                 elif r["decision"] == "create":
                     action = "create"
+                elif r["decision"] and r["decision"].startswith("pack:") and run["kind"] == "items":
+                    action, d["pack_size"] = "create", int(r["decision"][5:])     # the layout a person confirmed
                 if run["kind"] == "items":
-                    dup = r["decision"] == "create" and any(
+                    dup = action == "create" and bool(r["decision"]) and any(
                         i["code"] in ("duplicate_item_in_file", "same_item_exists", "duplicate_code_in_file")
                         for i in json.loads(r["issues"]))
+                    if action == "create" and (r["decision"] or "").startswith("pack:") and not dup:
+                        # the confirmed layout can make this the same item as an existing one (the analysis
+                        # compared with pack 1): the person chose a separate item, so it is kept apart
+                        key = dedupe_key(d.get("_name") or "", d.get("strength"), d.get("dosage_form"),
+                                         d["pack_size"], d.get("manufacturer"))
+                        dup = bool(self.db.one("SELECT 1 FROM items WHERE org_id=? AND dedupe_key=?",
+                                               (ctx.org_id, key)))
                     self._apply_item(ctx, d, action, target, run_id, done,
                                      keep_duplicate=d.get("code") or r["row_no"] if dup else None)
                 elif run["kind"] in ("suppliers", "customers"):
@@ -930,11 +961,40 @@ class DataImport:
     def discard(self, ctx: Context, run_id: str) -> None:
         ctx.require("items.import")
         with self.db.transaction():
+            run = self.db.one("SELECT kind FROM import_runs WHERE id=? AND org_id=?", (run_id, ctx.org_id))
+            if not run:
+                raise Conflict("لا يمكن إلغاء هذه العملية")
+            _require_kind(ctx, run["kind"])
             n = self.db.execute("UPDATE import_runs SET status='discarded' WHERE id=? AND org_id=?"
                                 " AND status='analyzed'", (run_id, ctx.org_id)).rowcount
             if not n:
                 raise Conflict("لا يمكن إلغاء هذه العملية")
             audit.record(self.db, ctx, "import.discard", "import_run", run_id)
+
+
+def _unknown_layout(d: dict) -> dict | None:
+    """The issue for an item row whose name says "N tablets" (a counted form) while the file gives no pack
+    layout: N cannot be split by guessing, so a person says how many strips, or "whole box only"."""
+    if d.get("pack_size") is not None or not d.get("_name"):
+        return None
+    from ..reports.item_health import _COUNTED_FORMS, strip_suggestions
+    p = parse_name(d["_name"])
+    if not p.form and d.get("dosage_form"):         # the form in its own column: read the name with it
+        p = parse_name(f"{d['_name']} {d['dosage_form']}")
+    if not p.pack_count or p.pack_count < 2 or p.form not in _COUNTED_FORMS:
+        return None
+    return {"code": "unknown_pack_layout", "count": p.pack_count, "suggest": strip_suggestions(p.pack_count)}
+
+
+KIND_PERMISSION = {"opening_stock": "inventory.adjust", "suppliers": "suppliers.write", "customers": "customers.manage"}
+
+
+def _require_kind(ctx: Context, kind: str) -> None:
+    """What a run of this kind needs besides items.import, on EVERY entry point (analyze, read, decide,
+    apply, cancel): the file holds stock, supplier or customer data and its decisions end in that data."""
+    need = KIND_PERMISSION.get(kind)
+    if need:
+        ctx.require(need)
 
 
 # ---------------------------------------------------------------- export
@@ -951,16 +1011,19 @@ def export_catalog(db: Database, ctx: Context) -> bytes:
     ws.append(["id", "code", "name_en", "name_ar", "active_ingredient", "strength", "dosage_form",
                "manufacturer", "pack_size", "public_price_egp", "barcodes"] + (["stock_base_units"] if stock_ok else [])
               + ["status"])
+    # three questions for the whole catalog (QA-29): one barcode and one stock question per item scanned the
+    # barcode table once per item (it has no item_id index), 89.9 s at 30,000 items
+    bcs: dict[str, list[str]] = {}
+    for r in db.all("SELECT item_id, barcode FROM item_barcodes WHERE org_id=? ORDER BY item_id, rowid", (ctx.org_id,)):
+        bcs.setdefault(r["item_id"], []).append(r["barcode"])
+    stock = {r["item_id"]: r["q"] for r in db.all(
+        "SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? GROUP BY item_id", (ctx.org_id,))} if stock_ok else {}
     for it in db.all("SELECT * FROM items WHERE org_id=? AND (hidden=0 OR ?) ORDER BY coalesce(name_en,name_ar)",
                      (ctx.org_id, int(hidden_ok))):
-        bcs = ",".join(r["barcode"] for r in db.all(
-            "SELECT barcode FROM item_barcodes WHERE org_id=? AND item_id=?", (ctx.org_id, it["id"])))
-        q = db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND item_id=?",
-                   (ctx.org_id, it["id"]))["q"] if stock_ok else None
         ws.append([it["id"], it["code"], it["name_en"], it["name_ar"], it["active_ingredient"],
                    it["strength"], it["dosage_form"], it["manufacturer"], it["pack_size"],
                    (it["public_price"] or 0) / 100 if it["public_price"] is not None else None,
-                   bcs] + ([q] if stock_ok else []) + [it["status"]])
+                   ",".join(bcs.get(it["id"], ()))] + ([stock.get(it["id"], 0)] if stock_ok else []) + [it["status"]])
     from ..core.xlsx_safe import as_text
     as_text(wb)
     buf = io.BytesIO()

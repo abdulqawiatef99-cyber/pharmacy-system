@@ -33,16 +33,26 @@ class ReceiptContentTests(unittest.TestCase):
                    seller="بائع تجريبي", cashier="أمين صندوق تجريبي", given=6000, return_days=14)
         self.assertEqual(out[0], ("title", "صيدلية المثال", ""))
         self.assertIn(("small", "فاتورة رقم 12048", "2026-11-23 14:05"), out)
-        for label in ("البائع: بائع تجريبي", "الكاشير: أمين صندوق تجريبي", "الدفع: كاش"):
+        for label in ("البائع: بائع تجريبي", "الدفع: نقدي"):
             self.assertIn(("small", label, ""), out)
-        self.assertIn(("item", "Sample Relief 24 tablets", ("1", "1 علبة", "50.00", "50.00")), out)
+        self.assertFalse(any(r[1].startswith("الكاشير") for r in out))      # UX-26: one name only
+        self.assertIn(("item", "SAMPLE RELIEF 24 TABLETS", ("1", "1 علبة", "50.00", "50.00")), out)   # UX-26: capitals
         self.assertIn(("small", "عدد الأصناف: 1", ""), out)
         self.assertIn(("small", "عدد القطع: 1", ""), out)
         self.assertIn(("total", "المطلوب", "50.00"), out)
-        self.assertIn(("row", "مدفوع كاش", "50.00"), out)
+        self.assertIn(("row", "مدفوع نقدي", "50.00"), out)
         self.assertIn(("total", "الباقي", "10.00"), out)
         self.assertIn(("barcode", "12048", ""), out)
         self.assertEqual(out[-1], ("center", "شكرًا لزيارتكم", ""))
+
+    def test_card_receipt_says_card(self):
+        # review h-ux 2 / GLOSSARY: «بطاقة», never «فيزا» (Codex P1 on #532: no card case asserted it)
+        sale = sample_sale()
+        sale.update(paid_cash=0, paid_card=5000)
+        out = rows(sale)
+        self.assertIn(("small", "الدفع: بطاقة", ""), out)
+        self.assertIn(("row", "مدفوع بطاقة", "50.00"), out)
+        self.assertFalse([r for r in out if "فيزا" in r[1]])
 
     def test_saved_public_prices_separate_box_strip_and_different_prices(self):
         sale = sample_sale()
@@ -65,7 +75,7 @@ class ReceiptContentTests(unittest.TestCase):
         sale = sample_sale()
         sale["lines"][0].update(discount_bp=1000, discount=900, invoice_share=400, line_total=4100)
         sale.update(discount_total=900, rounding=-10, total=4100, paid_cash=4090)
-        out = rows(sale)
+        out = rows(sale, {"show_rounding": True})                        # UX-26: the line is opt-in
         self.assertIn(("detail", "خصم 10% −5.00", ""), out)
         self.assertIn(("row", "الإجمالي قبل الخصم", "50.00"), out)
         self.assertIn(("row", "خصم الأصناف", "5.00"), out)
@@ -85,9 +95,9 @@ class ReceiptContentTests(unittest.TestCase):
         })
         out = rows(sale, {"show_customer": False})
         self.assertIn(("small", "الدفع: آجل", ""), out)
-        self.assertIn(("small", "العميل: عميل تجريبي (كود 35)", ""), out)
-        self.assertIn(("small", "موبايل: 01000000000", ""), out)
-        self.assertIn(("center", "هذه الفاتورة على الحساب", ""), out)
+        self.assertIn(("customer", "العميل: عميل تجريبي (كود 35)", ""), out)
+        self.assertIn(("customer", "موبايل: 01000000000", ""), out)
+        self.assertFalse([r for r in out if "على الحساب" in r[1]])          # owner 21/11: the line is gone
         self.assertIn(("row", "الرصيد السابق", "12.00"), out)
         self.assertIn(("row", "الرصيد الحالي", "62.00"), out)
 
@@ -98,19 +108,19 @@ class ReceiptContentTests(unittest.TestCase):
                     delivery={"address": "عنوان التوصيل", "phone": "01000000001"},
                     payments=[{"method": "transfer", "channel": "محفظة تجربة", "amount": 5200}])
         out = rows(sale, {"show_customer": False})
-        self.assertIn(("small", "الدفع: توصيل", ""), out)
-        self.assertIn(("small", "العنوان: عنوان التوصيل", ""), out)
-        self.assertIn(("small", "موبايل: 01000000001", ""), out)
+        self.assertIn(("small", "الدفع: محفظة", ""), out)                    # delivery is not a payment method
+        self.assertIn(("customer", "العنوان: عنوان التوصيل", ""), out)
+        self.assertIn(("customer", "موبايل: 01000000001", ""), out)
         self.assertIn(("row", "رسوم التوصيل", "2.00"), out)
         self.assertIn(("row", "مدفوع محفظة · محفظة تجربة", "52.00"), out)
 
     def test_cash_delivery_shows_cash_due_until_customer_receives_order(self):
         sale = sample_sale()
         sale.update(kind="delivery", delivery={"address": "عنوان التوصيل", "status": "out"})
-        self.assertIn(("row", "كاش عند الاستلام", "50.00"), rows(sale))
-        self.assertNotIn(("row", "مدفوع كاش", "50.00"), rows(sale))
+        self.assertIn(("row", "نقدي عند الاستلام", "50.00"), rows(sale))
+        self.assertNotIn(("row", "مدفوع نقدي", "50.00"), rows(sale))
         sale["delivery"]["status"] = "delivered"
-        self.assertIn(("row", "مدفوع كاش", "50.00"), rows(sale))
+        self.assertIn(("row", "مدفوع نقدي", "50.00"), rows(sale))
 
 
 @unittest.skipUnless(escpos.shaping_available(), "The thermal raster requires libraqm")
