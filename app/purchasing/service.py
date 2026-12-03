@@ -49,6 +49,19 @@ def _db_keys(d: dict) -> dict:
 
 # rows of one purchase list answer; the totals always cover every match (list_with_totals)
 LIST_CAP = 5000
+# The purchase list's orders (owner request 36). The supplier's invoice number is compared as a number when it
+# is all digits (9 before 10, leading zeros ignored, any length); the others come after, as text,
+# and an invoice with no number last.
+_LIST_DAY = "coalesce(pi.invoice_date, substr(pi.created_at,1,10))"
+_NO = "trim(coalesce(pi.invoice_no,''))"
+_NUM = f"({_NO} <> '' AND {_NO} NOT GLOB '*[^0-9]*')"
+_LIST_NO = (f"NOT {_NUM}, {_NO} = '', CASE WHEN {_NUM} THEN length(ltrim({_NO},'0')) END,"
+            f" CASE WHEN {_NUM} THEN ltrim({_NO},'0') ELSE {_NO} END")
+LIST_ORDERS = {
+    "newest": f"{_LIST_DAY} DESC, pi.created_at DESC",
+    "date": f"{_LIST_DAY}, {_LIST_NO}, pi.created_at",                # oldest first, like a supplier statement
+    "number": f"{_LIST_NO}, {_LIST_DAY}, pi.created_at",
+}
 
 class Purchasing:
     def __init__(self, db: Database, settings: config_mod.Settings | None = None,
@@ -497,8 +510,10 @@ class Purchasing:
         return where, params, dated
 
     def list(self, ctx: Context, status: str | None = None, limit: int = 50, date_from: str | None = None,
-             date_to: str | None = None, supplier_id: str | None = None) -> list[dict]:
+             date_to: str | None = None, supplier_id: str | None = None, order: str | None = None) -> list[dict]:
         ctx.require("purchases.read")
+        if (order or "newest") not in LIST_ORDERS:
+            raise ValidationFailed("ترتيب غير صحيح")
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
         q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
              " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
@@ -506,16 +521,17 @@ class Purchasing:
              " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id" + where)
         if dated:
             limit = LIST_CAP
-        q += " ORDER BY coalesce(pi.invoice_date, substr(pi.created_at,1,10)) DESC, pi.created_at DESC LIMIT ?"
+        q += f" ORDER BY {LIST_ORDERS[order or 'newest']} LIMIT ?"
         params.append(min(limit, LIST_CAP))
         return [dict(r) for r in self.db.all(q, tuple(params))]
 
     def list_with_totals(self, ctx: Context, status: str | None = None, date_from: str | None = None,
-                         date_to: str | None = None, supplier_id: str | None = None) -> dict:
+                         date_to: str | None = None, supplier_id: str | None = None,
+                         order: str | None = None) -> dict:
         """The list (up to LIST_CAP rows) and the totals of EVERY matching invoice (QA-29, like #479 for sales):
         the screen added up only the rows it got, so a period past the cap showed a short total silently.
         An approved invoice counts with what was posted (computed), as the screen does."""
-        rows = self.list(ctx, status, date_from=date_from, date_to=date_to, supplier_id=supplier_id)
+        rows = self.list(ctx, status, date_from=date_from, date_to=date_to, supplier_id=supplier_id, order=order)
         where, params, _ = self._list_where(ctx, status, date_from, date_to, supplier_id)
         t = self.db.one(
             "SELECT count(*) n, sum(pi.status='approved') na,"

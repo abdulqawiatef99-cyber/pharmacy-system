@@ -5,9 +5,9 @@ import sqlite3
 from typing import Any
 
 from ..core import audit, notify
-from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.numbers import whole_number
-from ..core.permissions import Context
+from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id, row_to_dict
 from . import matching
 from .normalize import (dedupe_key, ingredient_key, normalize_barcode, normalize_form, normalize_text,
@@ -18,6 +18,7 @@ ITEM_FIELDS = ("code", "name_en", "name_ar", "active_ingredient", "strength", "d
                "base_unit_name", "pack_unit_name", "public_price", "min_stock", "max_stock", "location",
                "status", "rx_required", "misuse_risk", "sale_note", "is_service", "hide_on_receipt", "hidden", "quick_pin")
 DUPLICATE_SCORE = 0.93
+ADD_DUPLICATE = "items.add_duplicate"
 
 
 # ---------------------------------------------------------------- suppliers
@@ -151,6 +152,16 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
         if dups:
             raise Conflict("يوجد صنف مشابه جدًا، راجع قبل الإضافة", code="possible_duplicate",
                            details={"duplicates": dups})
+    elif source != "import" and not ctx.allowed(ADD_DUPLICATE):
+        # owner request 31: a person adds a look-alike item "anyway" only with the owner's or a manager's
+        # word (his own right, or an approver's PIN). Imports are not a person typing a name.
+        dups = find_duplicates(db, ctx, name)
+        if dups:
+            names = "، ".join(d["label"] for d in dups)
+            raise Forbidden(f"الصنف ده شبه صنف متسجل: {names}. إضافته تاني محتاجة موافقة المالك أو المدير",
+                            code="approval_required",
+                            details={"permission": ADD_DUPLICATE, "label": PERMISSIONS[ADD_DUPLICATE],
+                                     "duplicates": dups})
     item_id = new_id()
     d["id"], d["org_id"] = item_id, ctx.org_id
     cols = ", ".join(d)

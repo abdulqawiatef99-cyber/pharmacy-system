@@ -306,6 +306,14 @@ const approvalHeaders = (action, operation) => {
 };
 window.addEventListener("hashchange", () => { APPROVAL = null; });
 
+// Owner request 31: a new item that looks like one already there. The warning names the existing item; adding it
+// anyway is the owner's or a manager's call (items.add_duplicate), anyone else is told so before his PIN is asked.
+function confirmSimilarItem(err) {
+  const names = (err.details?.duplicates || []).map((x) => x.label || x.name || x.name_en).filter(Boolean).join("، ");
+  return ME?.permissions?.includes("items.add_duplicate")
+    ? confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)
+    : confirm(`يوجد صنف مشابه: ${names}\nإضافته تاني محتاجة موافقة المالك أو المدير. تكمل؟`);
+}
 async function askApproval(details, message, method, path, operation) {
   let list = [];
   try { list = (await api("/api/approvers")).approvers; } catch { /* offline */ }
@@ -1494,7 +1502,8 @@ async function viewPurchases() {
     <div class="row noprint">${rangeBar("puRange")}
       <label class="f">بحث <input id="puQ" autocomplete="off" placeholder="مورد، رقم، مسلسل أو تاريخ"></label>
       <label class="f">المورد <select id="puSup"><option value="">الكل</option>${suppliers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
-      <label class="f">الحالة <select id="puSt"><option value="">الكل</option>${Object.entries(STATUS).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select></label></div>
+      <label class="f">الحالة <select id="puSt"><option value="">الكل</option>${Object.entries(STATUS).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+      <label class="f">الترتيب <select id="puOrd"><option value="">الأحدث الأول</option><option value="date">بالتاريخ (زي كشف حساب المورد)</option><option value="number">برقم فاتورة المورد</option></select></label></div>
     <div id="puBox"></div>
   </section>`;
   supMetaSet(suppliers);
@@ -1557,6 +1566,7 @@ async function viewPurchases() {
   let asked = null, lseq = 0;                          // the request the list answers (not the live controls)
   const loadList = async (f, t) => {
     const qs = new URLSearchParams({ from: f, to: t }); if ($("#puSup").value) qs.set("supplier", $("#puSup").value); if ($("#puSt").value) qs.set("status", $("#puSt").value);
+    if ($("#puOrd").value) qs.set("order", $("#puOrd").value);
     const a = { f, t, sup: $("#puSup").value, st: $("#puSt").value }, n = ++lseq;
     qs.set("totals", "1");
     const got = await api(`/api/purchases?${qs}`);
@@ -1565,6 +1575,7 @@ async function viewPurchases() {
   };
   const getRange = wireRange("puRange", (f, t) => loadList(f, t).catch((e) => toast(e.message, true)));
   ["#puSup", "#puSt"].forEach((id) => $(id).addEventListener("change", () => loadList(...getRange()).catch((e) => toast(e.message, true))));
+  $("#puOrd").addEventListener("change", () => { PU_SORT = { k: null, desc: true }; loadList(...getRange()).catch((e) => toast(e.message, true)); });   // request 36: the server's order, not an older column click
   wireTools("pur", () => ({ title: "فواتير الشراء", subtitle: sub + ($("#puSup").value ? ` — ${$("#puSup").selectedOptions[0].text}` : ""), el: $("#puRep"), sheets: [
     { name: "فواتير الشراء", columns: [N("مسلسل"), Tx("المورد"), Tx("رقم فاتورة المورد"), Dt("تاريخ فاتورة المورد"), Tx("تاريخ الإدخال على السيستم"), N("الأصناف"), M("الإجمالي"), Tx("الحالة")],
       rows: visiblePurchases().map((i) => [i.serial_no ?? "", i.supplier_name || "", i.invoice_no || "", i.invoice_date || "", cairoWhen(i.created_at), i.lines, amt(i), STATUS[i.status][0]]) }] }));
@@ -3050,8 +3061,7 @@ async function showNewItemCard(query, onCreated, scanned = null) {
       try { created = await api("/api/items", { method: "POST", body }); }
       catch (err) {
         if (err.code !== "possible_duplicate") throw err;
-        const names = (err.details?.duplicates || []).map((x) => x.label || x.name || x.name_en).join("، ");
-        if (!confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)) return;
+        if (!confirmSimilarItem(err)) return;
         created = await api("/api/items", { method: "POST", body: { ...body, force: true } });
       }
       dismiss();
@@ -3135,8 +3145,7 @@ function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCrea
         try { await finish(onCreate, item, false); }
         catch (err) {
           if (err.code !== "possible_duplicate") throw err;
-          const labels = (err.details?.duplicates || []).map((entry) => entry.label).join("، ");
-          if (confirm(`يوجد صنف مشابه: ${labels}\nهل أنت متأكد أنه صنف مختلف؟`)) await finish(onCreate, item, true);
+          if (confirmSimilarItem(err)) await finish(onCreate, item, true);
         }
       });
     });
@@ -3324,8 +3333,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
         try { iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes] } })).id; }
         catch (err) {
           if (err.code !== "possible_duplicate") throw err;
-          const d = (err.details?.duplicates || []).map((x) => x.name || x.name_en).join("، ");
-          if (!confirm(`يوجد صنف مشابه: ${d}\nهل أنت متأكد أنه صنف مختلف؟`)) return;
+          if (!confirmSimilarItem(err)) return;
           iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes], force: true } })).id;
         }
       }

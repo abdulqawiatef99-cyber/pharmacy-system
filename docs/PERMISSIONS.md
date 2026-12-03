@@ -33,6 +33,7 @@
 | الشراء والأصناف | `purchases.short_expiry` | استلام صنف صلاحيته أقل من 3 شهور (بسبب مكتوب) | ✓ | ✓ |  |  |
 | الشراء والأصناف | `items.read` | عرض الأصناف | ✓ | ✓ | ✓ | ✓ |
 | الشراء والأصناف | `items.write` | إضافة وتعديل الأصناف | ✓ | ✓ | ✓ |  |
+| الشراء والأصناف | `items.add_duplicate` | إضافة صنف شبه صنف متسجل (صنف مكرر) | ✓ | ✓ |  |  |
 | الشراء والأصناف | `items.price` | تحديث سعر الجمهور | ✓ | ✓ |  |  |
 | الشراء والأصناف | `items.import` | استيراد الأصناف | ✓ |  |  |  |
 | الشراء والأصناف | `items.no_return` | تحديد الأقسام التي لا يُقبل إرجاعها | ✓ |  |  |  |
@@ -60,14 +61,14 @@
 | الإدارة | `settings.manage` | الإعدادات والنسخ الاحتياطي والتحديث | ✓ |  |  |  |
 | الإدارة | `payroll.manage` | الحضور والرواتب والسلف | ✓ |  |  |  |
 
-الإجمالي: 51 صلاحية.
+الإجمالي: 52 صلاحية.
 
 ## مراجعة مع مجموعات إي ستوك الـ 12 (مرجع بس، مش قاعدة)
 
 | مجموعة إي ستوك | عندنا | ملاحظة |
 |---|---|---|
 | البيانات العامة | `settings.manage`، `items.groups`، `items.no_return` | الإعدادات والأقسام والمجموعات العلاجية |
-| الأصناف | `items.read`، `items.write`، `items.price`، `items.import`، `items.hidden` | سعر الجمهور منفصل عن تعديل الصنف |
+| الأصناف | `items.read`، `items.write`، `items.add_duplicate`، `items.price`، `items.import`، `items.hidden` | سعر الجمهور منفصل عن تعديل الصنف |
 | المخازن | `inventory.read`، `inventory.count`، `inventory.adjust` | الجرد منفصل عن التسوية |
 | الموردين | `suppliers.read`، `suppliers.write`، `suppliers.pay`، `suppliers.pay_advance` | |
 | المشتريات | `purchases.read`، `purchases.create`، `purchases.edit`، `purchases.approve`، `purchases.cancel`، `purchases.return_bonus_part`، `purchases.short_expiry` | الاعتماد بس هو اللي بيحرّك المخزون |
