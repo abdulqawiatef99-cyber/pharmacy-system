@@ -276,7 +276,7 @@ def download(source, home: Path, asset: dict) -> Path:
     source.fetch(asset["name"], dest, asset["size"])
     if dest.stat().st_size != asset["size"] or releases.file_sha256(dest) != asset["sha256"]:
         dest.unlink(missing_ok=True)
-        raise UpdateError("الملف اللي اتنزل مش مطابق للتوقيع؛ اتمسح ومتغيرش حاجة")
+        raise UpdateError("الملف اللي اتنزل مش مطابق للتوقيع؛ اتمسح ومفيش شيء اتغير")
     return dest
 
 

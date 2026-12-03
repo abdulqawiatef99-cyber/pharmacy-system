@@ -1003,7 +1003,7 @@ def _plan_quarantine(ex: Export, p: Plan) -> None:
                     kind="review")
         if copies:
             p.issue(name, "", "", "exact copy", f"{copies} سطر",
-                    "سطر موجود مرتين في تاريخ إي ستوك نفسه بنفس الرقم ونفس البيانات بالظبط: اتحسب مرة واحدة"
+                    "سطر موجود مرتين في تاريخ إي ستوك نفسه بنفس الرقم ونفس البيانات بالضبط: اتحسب مرة واحدة"
                     f" (النسخة التانية محفوظة لوحدها في الأرشيف q_{name})", kind="info")
         if bad:
             sample = "؛ ".join(sorted({w.split("=")[0] + "=" + w.split("=", 1)[1][:20] for v in bad.values()
@@ -1048,7 +1048,7 @@ def _plan_snapshot(ex: Export, p: Plan) -> None:
         elif same:
             p.issue(table, ", ".join("/".join(k) for k in same[:10]), "", fld,
                     f"{sum(copies[k] for k in same)} نسخة زيادة",
-                    "سطر موجود مرتين في إي ستوك نفسه بنفس الرقم ونفس البيانات بالظبط: اتحسب مرة واحدة"
+                    "سطر موجود مرتين في إي ستوك نفسه بنفس الرقم ونفس البيانات بالضبط: اتحسب مرة واحدة"
                     " (الأرشيف فيه السطور زي إي ستوك)", kind="info")
         diff = [k for k in groups if len(groups[k]) > 1]
         if not diff:
@@ -1084,7 +1084,7 @@ def _plan_snapshot(ex: Export, p: Plan) -> None:
     p.checks["snapshot_ends"] = ends
     if len(set(ends.values())) > 1:
         p.issue("export", "", "", "insert_date", "، ".join(f"{t} {v}" for t, v in sorted(ends.items())),
-                "آخر حركة متسجلة في كل جدول (للعلم): كل جدول بيخلص عند آخر حاجة اتسجلت فيه (آخر بيع، آخر دفعة،"
+                "آخر حركة متسجلة في كل جدول (للعلم): كل جدول بيخلص عند آخر عملية اتسجلت فيه (آخر بيع، آخر دفعة،"
                 " آخر شراء)، فطبيعي يختلفوا", kind="info")
     gf_head = [dec(r.get("gf_id")) for r in ex.rows("Sales_header") if dec(r.get("gf_id"))]
     gf_led = [dec(r.get("gf_id")) for r in ex.rows("Gedo_Financial") if dec(r.get("gf_id"))]
@@ -1874,38 +1874,38 @@ def refusal(db: Database, ctx: Context, export_sha: str) -> str | None:
     # An empty draft is what opening the sale screen leaves behind; it holds no sale and does not block.
     if db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND NOT (s.status='draft' AND NOT EXISTS"
               " (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)) LIMIT 1", (ctx.org_id,)):
-        return "قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي حاجة اتكتبت"
+        return "قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
     ours = "(SELECT id FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied')"
     if db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND NOT (coalesce(ref_type,'')='import_run' AND"
               f" ref_id IN {ours}) LIMIT 1", (ctx.org_id, ctx.org_id)):
-        return "قاعدة البيانات فيها حركات مخزون: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي حاجة اتكتبت"
+        return "قاعدة البيانات فيها حركات مخزون: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
     for table, what in (("customer_ledger", "حركات في حسابات العملاء"), ("supplier_ledger", "حركات في حسابات الموردين")):
         if db.one(f"SELECT 1 FROM {table} WHERE org_id=? AND coalesce(ref_id,'') NOT IN {ours} LIMIT 1",
                   (ctx.org_id, ctx.org_id)):
-            return f"قاعدة البيانات فيها {what} مش من النقل ده: مفيش أي حاجة اتكتبت"
+            return f"قاعدة البيانات فيها {what} مش من النقل ده: مفيش أي شيء اتكتب"
     if db.one("SELECT 1 FROM audit_log WHERE org_id=? AND action='estock.opening_confirm' LIMIT 1", (ctx.org_id,)):
         # the owner confirmed balances in the program (even with no difference, #339 review): the import is closed
-        return "الأرصدة الافتتاحية اتأكدت من البرنامج: النقل من إي ستوك اتقفل. مفيش أي حاجة اتكتبت"
+        return "الأرصدة الافتتاحية اتأكدت من البرنامج: النقل من إي ستوك اتقفل. مفيش أي شيء اتكتب"
     for table in ("cash_movements", "purchase_invoices", "expenses"):
         mine = (f" AND id NOT IN (SELECT target_id FROM import_rows WHERE target_id IS NOT NULL AND run_id IN {ours})"
                 if table == "purchase_invoices" else "")
         if db.one(f"SELECT 1 FROM {table} WHERE org_id=?{mine} LIMIT 1",
                   (ctx.org_id, ctx.org_id) if mine else (ctx.org_id,)):
-            return f"قاعدة البيانات فيها حركات فلوس ({table}): النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي حاجة اتكتبت"
+            return f"قاعدة البيانات فيها حركات فلوس ({table}): النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
     if _has_money(db) and db.one("SELECT 1 FROM money_movements WHERE org_id=? AND NOT (kind='opening' AND"
                                  " coalesce(ref_id,'') LIKE 'Cash_depots:%') LIMIT 1", (ctx.org_id,)):
-        return "قاعدة البيانات فيها حركات في حسابات الفلوس مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي حاجة اتكتبت"
+        return "قاعدة البيانات فيها حركات في حسابات الفلوس مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
     for table in ("items", "customers", "suppliers"):
         if db.one(f"SELECT 1 FROM {table} t WHERE t.org_id=? AND t.id NOT IN (SELECT target_id FROM import_rows"
                   f" WHERE target_id IS NOT NULL AND run_id IN {ours}) LIMIT 1", (ctx.org_id, ctx.org_id)):
             return (f"قاعدة البيانات فيها بيانات ({table}) مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس."
-                    " مفيش أي حاجة اتكتبت")
+                    " مفيش أي شيء اتكتب")
     for r in db.all("SELECT options FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied'",
                     (ctx.org_id,)):
         o = json.loads(r["options"] or "{}")
         if o.get("export_sha") and o["export_sha"] != export_sha:
             return ("قاعدة البيانات فيها نقل من تصدير تاني لإي ستوك؛ نفس التصدير بس ينفع يكمّل. "
-                    "مفيش أي حاجة اتكتبت")
+                    "مفيش أي شيء اتكتب")
     return None
 
 
@@ -1917,7 +1917,7 @@ def _step(db: Database, ctx: Context, kind: str, step: str, sha: str, export_sha
     for r in db.all("SELECT options FROM import_runs WHERE org_id=? AND kind=? AND source_system=? AND status='applied'",
                     (ctx.org_id, kind, SOURCE)):
         if json.loads(r["options"] or "{}").get("step") == step:
-            raise Conflict(f"خطوة {step} اتطبقت قبل كده ببيانات مختلفة؛ مفيش أي حاجة اتكتبت", code="estock_db_step_differs")
+            raise Conflict(f"خطوة {step} اتطبقت قبل كده ببيانات مختلفة؛ مفيش أي شيء اتكتب", code="estock_db_step_differs")
     run_id = new_id()
     with db.transaction():
         db.execute("INSERT INTO import_runs (id, org_id, branch_id, kind, source_system, filename, file_sha256,"
@@ -2315,7 +2315,7 @@ ESTOCK_SETTINGS = (       # (E-Stock's setting, what the program has, recommende
     ("تنبيه لو فيه صلاحية أقرب", "مفيش إعداد: البرنامج بيبيع الأقرب صلاحية الأول لوحده", "المقترح: مش محتاج"),
     ("شريط الصلاحية 6 شهور", "إعداد تشغيل (PHARM_SHORT_EXPIRY_DAYS=180)", "المقترح: 180 يوم زي ما هو"),
     ("مفيش إيصال تحت 20 جنيه", "مفيش إعداد", "المقترح: 20 جنيه لما الإعداد يتعمل"),
-    ("يسأل قبل كل طباعة", "مفيش إعداد", "المقترح: لأ (الطباعة بزرار)"),
+    ("يسأل قبل كل طباعة", "مفيش إعداد", "المقترح: لأ (الطباعة بزر)"),
     ("نص أول وآخر الإيصال", "فيه (إعداد الإيصال)", "المقترح: نفس نص إي ستوك، يتنقل من شاشته"),
     ("شكل الليبل", "مفيش إعداد", "المقترح: نفس مقاس ليبل إي ستوك لما الإعداد يتعمل"),
 )
@@ -2386,7 +2386,7 @@ def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsa
                  f"مش دواء {sum(d['severity'] == 'info' for d in exp)} (عادي)")
     mi = plan.checks.get("money_info") or {}
     lines.append("MONEY OPENING: PENDING — خزنة إي ستوك والمحافظ بتتنقل كأرصدة افتتاحية لما خدمة F105 تخلص؛"
-                 " لحد دلوقتي مكتوبة هنا بمصدرها ومفيش حاجة اتسابت:")
+                 " لحد دلوقتي مكتوبة هنا بمصدرها ومفيش شيء اتساب:")
     for t in mi.get("tables", []):
         lines.append(f"  {t['table']}: {t['rows']} سطر" + ("، " + "، ".join(f"{a}={b}" for a, b in t["sums"].items())
                                                          if t["sums"] else "") + f" (الأعمدة: {', '.join(t['columns'])})")
@@ -2458,7 +2458,7 @@ def run(db: Database, ctx: Context, *, export_dir: Path, out_dir: Path, archive_
                            block=True)
     if write_archive and archive_path.exists() and (estock_archive.source_sha(archive_path) != ex.source_sha()
                                                     or estock_archive.owner_org(archive_path) != ctx.org_id):
-        raise Conflict(f"فيه أرشيف إي ستوك من تصدير تاني: {archive_path}. مفيش أي حاجة اتكتبت", code="estock_db_refused")
+        raise Conflict(f"فيه أرشيف إي ستوك من تصدير تاني: {archive_path}. مفيش أي شيء اتكتب", code="estock_db_refused")
     extra = {"export": f"{ex.instance}/{ex.database}", "export_sha": ex.source_sha()[:16],
              "confirm_file": str(confirm_file or ""), "packs_file": str(packs_file or "")}
     if plan.blocking:
