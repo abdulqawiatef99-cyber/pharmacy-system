@@ -30,7 +30,7 @@ from . import service as inventory
 
 REPEAT_SECONDS = 2
 # the pharmacy's own lots (a hospital-owned lot is not ours: #520/#547); with "LEFT JOIN batches b"
-PHARMACY_OWNED = " AND coalesce(b.owner,'pharmacy')='pharmacy'"
+PHARMACY_OWNED = inventory.PHARMACY_OWNED
 
 
 def _repeat_add(db, live, qty: int) -> bool:
