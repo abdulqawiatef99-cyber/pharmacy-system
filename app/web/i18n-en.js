@@ -1296,6 +1296,8 @@ window.I18N_EN = {
 "خروج": "Sign out",
 "خصم": "Discount",
 "خصم %": "Discount %",
+"آخر خصم من نفس المورد": "Last discount from this supplier",
+"اقتراح بس: اضغط عليه عشان يتكتب في خانة الخصم، وتقدر تعدله": "A suggestion only: press it to write it in the discount box; you can still change it",
 "طريقة الدفع": "Payment method",
 "الافتراضي حسب نوع المورد": "Default for the supplier type",
 "المدفوع دلوقتي (ج)": "Paid now (EGP)",

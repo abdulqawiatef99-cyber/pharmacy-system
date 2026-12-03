@@ -307,6 +307,24 @@ class Purchasing:
                     (ctx.org_id, receiving.branch_id, item["id"]))["q"]
         return {"items": items, "hint": {"kind": "gs1", **code} if code else None}
 
+    def last_supplier_discount(self, ctx: Context, inv_id: str, item_id: str) -> dict | None:
+        """Owner request 23: the discount % this item last came at from this invoice's supplier, as a suggestion
+        for the screen. Read only: nothing is written and no line takes it unless the user sends it."""
+        ctx.require("purchases.edit")
+        inv, _ = self._load(ctx, inv_id)
+        if not inv["supplier_id"] or not item_id:
+            return None
+        r = self.db.one(
+            "SELECT l.discount_bp, p.id invoice_id, p.invoice_no,"
+            " coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10)) day"
+            " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id AND l.org_id=p.org_id"
+            " WHERE p.org_id=? AND p.supplier_id=? AND p.status='approved' AND p.id<>?"
+            " AND l.item_id=? AND l.discount_bp IS NOT NULL AND l.qty>0"
+            " ORDER BY day DESC, p.approved_at DESC, p.id DESC, l.line_no DESC LIMIT 1",
+            (ctx.org_id, inv["supplier_id"], inv_id, str(item_id)[:100]))
+        return {"discount_bp": r["discount_bp"], "invoice_id": r["invoice_id"], "invoice_no": r["invoice_no"],
+                "date": r["day"]} if r else None
+
     def _load(self, ctx: Context, inv_id: str) -> tuple[dict, list[dict]]:
         r = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                         (inv_id, ctx.org_id))
