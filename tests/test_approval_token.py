@@ -55,7 +55,13 @@ class ApprovalToken(APICase):
         self.assertEqual(r.json()["error"]["code"], "approval_mismatch")
 
     def test_a_token_lends_only_the_permission_approved(self):
-        hdr = approval_headers(self.a, self.owner, "9753", "sales.void", USERS)  # approved: void, asked on /users
+        # approved: void, asked on /users (a challenge made as the server would; the read itself wants users.manage)
+        session = self.a.cookies.get(COOKIE)
+        void = approvals.challenge(accounts.resolve_session(self.db, session), session, f"GET {USERS}", "sales.void", None)
+        r = self.a.post("/api/approvals/check", json={"permission": "sales.void", "path": USERS, "challenge": void},
+                        headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"})
+        self.assertIn("token", r.json(), r.text)                                 # a token was really issued
+        hdr = {**H, "X-Approval": r.json()["token"]}
         r = self.a.get(USERS, headers=hdr)
         self.assertEqual(r.status_code, 403, r.text)
         self.assertEqual(r.json()["error"]["details"]["permission"], "users.manage")
