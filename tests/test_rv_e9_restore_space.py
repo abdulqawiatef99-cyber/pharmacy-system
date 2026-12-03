@@ -85,6 +85,29 @@ class TestRestoreSpace(DBTestCase):
                                                          margin=0))
 
 
+    def test_attachments_already_there_need_no_room(self):
+        """Codex P2 on #562: identical attachments are left alone, so they are not counted as new writes."""
+        backup.restore(self.arch, self.db_path, self.up, self.tmp / "pre")     # the files are there now
+        self.db = Database(self.db_path)
+        self.db.close()
+        with mock.patch.object(backup, "space_shortfall", wraps=backup.space_shortfall) as check:
+            backup.restore(self.arch, self.db_path, self.up, self.tmp / "pre2")
+        needs = dict((str(Path(f)), n) for f, n in check.call_args[0][0])
+        self.assertEqual(needs[str(self.up)], 0)
+        self.assertGreater(needs[str(Path(__import__("tempfile").gettempdir()))], 0)
+
+    def test_a_damaged_attachment_of_the_same_size_still_needs_room(self):
+        """Codex P2 on #578: same size but different content is copied again, so it is counted."""
+        backup.restore(self.arch, self.db_path, self.up, self.tmp / "pre")
+        self.db = Database(self.db_path)
+        self.db.close()
+        f = next(x for x in self.up.rglob("*") if x.is_file())
+        f.write_bytes(b"x" * f.stat().st_size)
+        with mock.patch.object(backup, "space_shortfall", wraps=backup.space_shortfall) as check:
+            backup.restore(self.arch, self.db_path, self.up, self.tmp / "pre2")
+        needs = dict((str(Path(p)), n) for p, n in check.call_args[0][0])
+        self.assertEqual(needs[str(self.up)], f.stat().st_size)
+
 class TestFirstRunUploadSpace(DBTestCase):
     def test_the_backup_file_is_refused_before_it_is_written(self):
         db = Database(self.tmp / "fresh.db")
