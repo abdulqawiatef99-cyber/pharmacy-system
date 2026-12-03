@@ -22,7 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core.numbers import MAX_SAFE
 
 LOW_CONFIDENCE = 0.8
-VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: the owner's or a manager's acceptance (PIN) and a reason
+VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
                   "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
 UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
@@ -60,7 +60,7 @@ MESSAGES = {
     "public_price_changed": "سعر الجمهور مختلف عن السعر المسجل للصنف",
     "expired": "الصنف منتهي الصلاحية: الصلاحية لازم تكون النهارده أو بعده",
     "short_expiry": "صلاحية قصيرة: اكتب سبب قبولها",
-    "very_short_expiry": "صلاحية أقل من 3 شهور: الاستلام بموافقة المالك أو المدير وسبب مكتوب",
+    "very_short_expiry": "تحذير: صلاحية أقل من 3 شهور. لو هتستلمه اكتب السبب، والمالك والمدير هيوصلهم إشعار",
     "slow_before_expiry": "الكمية أكبر من اللي هيتباع قبل ما يقرب ينتهي: اكتب السبب",
     "expiry_missing": "تاريخ الصلاحية غير موجود",
     "low_confidence": "قيمة غير مؤكدة من القراءة — راجعها",
@@ -335,7 +335,7 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
             d = date.fromisoformat(exp_date)
             if 0 <= (d - today).days < short_expiry_days:
                 # details without the day count: an acceptance must not expire at midnight (independent review).
-                # Under 3 months only the owner or a manager accepts it (owner's rule; review b-stock 1)
+                # Under 3 months: accepted with a reason by whoever may approve, and the owner is told (owner 03/12)
                 code = "very_short_expiry" if (d - today).days < VERY_SHORT_EXPIRY_DAYS else "short_expiry"
                 add("error", code, lid, "expiry_date", expiry=exp_date, qty=qty)
                 issues[-1].message += f" ({(d - today).days} يوم)"
