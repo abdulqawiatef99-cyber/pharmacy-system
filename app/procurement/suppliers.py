@@ -44,7 +44,9 @@ def update(db: Database, ctx: Context, sid: str, data: dict) -> dict:
     for k in ("phone", "payment_terms"):
         if k in data:
             changes[k] = (str(data[k] or "").strip() or None)
-    if "name" in data and str(data["name"]).strip():
+    if "name" in data and not str(data["name"] or "").strip():
+        raise ValidationFailed("اكتب اسم المورد")          # was ignored silently (review c-purchasing 16)
+    if "name" in data:
         from ..catalog.normalize import normalize_text
         changes["name"] = str(data["name"]).strip()
         changes["name_norm"] = normalize_text(changes["name"])
