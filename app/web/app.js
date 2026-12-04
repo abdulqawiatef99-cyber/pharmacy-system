@@ -5817,7 +5817,7 @@ async function viewProcurement() {
       || `<tr><td colspan="13" class="muted">مفيش أصناف ناقصة للمدة دي (جرّب مدة أطول، أو ارفع مبيعات شهر من تحت لو مفيش بيانات بيع)</td></tr>`;
     document.querySelectorAll("#prChips [data-chip]").forEach((b) => b.classList.toggle("on", st.chips.has(b.dataset.chip)));
     document.querySelectorAll("#prBody .prSup").forEach(supPicker);
-    drawOrder(); drawPrices();
+    drawOrder(); drawPrices(); refreshCost().catch(() => {});
   };
   const groups = () => {
     const g = {};
@@ -5859,6 +5859,42 @@ async function viewProcurement() {
     PR_ORDER.set(o);
   };
   const lines = (sid) => (groups()[sid] || []).map((l) => ({ item_id: l.item_id, packs: l.packs }));
+  // what the split costs, and what taking the cheaper supplier would have saved (costs.read only). The money is
+  // written next to each supplier's group and each line after the list is drawn, so the list itself stays as it is
+  const refreshCost = async () => {
+    document.querySelectorAll(".prCost, .prCheap").forEach((x) => { x.textContent = ""; });
+    const g = groups(), ks = Object.keys(g), box = $("#prOrder");
+    let tot = $("#prTotal");
+    if (!tot && box) { tot = Object.assign(document.createElement("div"), { id: "prTotal", className: "muted" }); box.after(tot); }
+    if (tot) tot.textContent = "";
+    if (!ks.length || !box) return;
+    let r;
+    try { r = await api("/api/procurement/order-cost", { method: "POST", body: { groups: ks.map((sid) => ({ supplier_id: sid || null, lines: lines(sid) })) } }); }
+    catch { return; }                      // no costs.read: the split stays without money, as before
+    const byS = Object.fromEntries(r.groups.map((x) => [x.supplier_id || "", x]));
+    box.querySelectorAll(".prGroup").forEach((el) => {
+      const x = byS[el.dataset.sid]; if (!x) return;
+      const span = Object.assign(document.createElement("span"), { className: "prCost" });
+      span.textContent = x.unknown && !x.cost ? "التكلفة مش معروفة (مفيش شراء سابق)"
+        : `التكلفة التقديرية ${money(x.cost)} ج${x.unknown ? ` + ${x.unknown} صنف بدون سعر معروف` : ""}`;
+      el.querySelector("h3").append(" — ", span);
+    });
+    r.groups.forEach((x) => x.items.forEach((it) => {
+      const li = [...box.querySelectorAll(".prGroup li")].find((l) => l.querySelector(`.prDel[data-id="${CSS.escape(it.item_id)}"]`));
+      if (!li) return;
+      if (it.date) {
+        const when = Object.assign(document.createElement("span"), { className: "prCheap muted" });
+        when.textContent = ` · بسعر شراء ${it.date}`;
+        li.append(when);
+      }
+      if (!it.cheaper) return;
+      const span = Object.assign(document.createElement("span"), { className: "prCheap" });
+      span.textContent = ` · أرخص عند ${it.cheaper.supplier || "مورد تاني"} بـ ${money(it.cheaper.diff)} ج${it.cheaper.date ? ` (سعر ${it.cheaper.date})` : ""}`;
+      li.append(span);
+    }));
+    if (tot) tot.innerHTML = `<b>${esc(`إجمالي الطلبية التقديري: ${money(r.total)} ج`)}</b>${r.unknown ? ` · ${esc(`${r.unknown} سطر بدون سعر معروف`)} ${esc("(مش داخل في الإجمالي)")}` : ""}
+      <span class="muted">الأسعار بسعر الشراء آخر مرة لكل مورد في آخر سنة، ومش تغيير لسعر ولا طلب.</span>`;
+  };
   const drawTrack = async () => {
     const out = await api("/api/procurement/orders");
     const open = out.orders.filter((o) => o.status !== "done" && o.status !== "arrived").concat(out.orders.filter((o) => o.status === "arrived").slice(0, 5));
@@ -5934,7 +5970,7 @@ async function viewProcurement() {
     const o = PR_ORDER.get(), n = prPacks(i.value);
     st.qty[i.dataset.id] = i.value;
     if (!n) { toast("اكتب الكمية رقم صحيح (علبة واحدة على الأقل)", true); return; }
-    if (o[i.dataset.id]) { o[i.dataset.id].packs = n; PR_ORDER.set(o); drawOrder(); }
+    if (o[i.dataset.id]) { o[i.dataset.id].packs = n; PR_ORDER.set(o); drawOrder(); refreshCost().catch(() => {}); }
   });
   $("#prAddAll").addEventListener("click", () => { visible().filter((r) => r.shown).forEach((r) => add(r, true)); draw(); });
   $("#prOrder").addEventListener("change", async (e) => {

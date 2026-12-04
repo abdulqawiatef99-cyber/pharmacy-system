@@ -612,6 +612,113 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm}
 
 
+# ------------------------------------------------------------------ what the split costs (night 05/12, P2)
+def _unit_price(rec: dict) -> dict | None:
+    """The price of one box as delivered: the net price with the bonus spread over the free boxes, and the real
+    discount the split ranks on. Both from the same purchase, so money and ranking cannot point two ways."""
+    from ..dataimport import estock_history as eh      # the archive stores a fractional quantity as text
+    net, qty, bonus = rec.get("unit_net_price"), eh._dec(rec.get("qty")), eh._dec(rec.get("bonus")) or 0
+    bp = rec.get("discount_bp")
+    if net is None or qty is None or qty <= 0 or bonus < 0:
+        return None
+    den = qty + bonus
+    eff = int(Fraction(int(net)) * Fraction(qty) / Fraction(den) + Fraction(1, 2))   # half up, in piastres
+    return {"net": int(net), "eff": eff, "bp": int(bp) if bp is not None else None}
+
+
+def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None) -> dict:
+    """What the picked order costs per supplier, and what taking the cheaper supplier would have saved.
+
+    Read-only: no price is changed and nothing is ordered. The price of a line is the net price per box on that
+    supplier's latest purchase in the last year (bonus already inside real_discount_bp), the same figure the split
+    recommends on. A line whose supplier has no purchase in that year has no known price and is counted, never
+    guessed; the E-Stock archive counts as a purchase. Costs only for whoever may read costs (as on #402)."""
+    ctx.require("purchases.read")
+    ctx.require("costs.read")
+    if not isinstance(groups, list) or len(groups) > 100:
+        raise ValidationFailed("بيانات الطلبية غير صحيحة")
+    day = today or date.today()
+    clean, item_ids = [], set()
+    for g in groups:
+        if not isinstance(g, dict):
+            raise ValidationFailed("بيانات الطلبية غير صحيحة")
+        sid = str(g.get("supplier_id") or "") or None
+        lines = g.get("lines")
+        if not isinstance(lines, list) or len(lines) > MAX_LINES:
+            raise ValidationFailed("بيانات الطلبية غير صحيحة")
+        out = []
+        for ln in lines:
+            if not isinstance(ln, dict):
+                raise ValidationFailed("بيانات الطلبية غير صحيحة")
+            iid = str(ln.get("item_id") or "")
+            if iid in item_ids:
+                raise ValidationFailed("الصنف مكرر في الطلبية")
+            item_ids.add(iid)
+            out.append({"item_id": iid, "packs": _packs(ln.get("packs"))})
+        clean.append({"supplier_id": sid, "lines": out})
+    if not item_ids:
+        return {"groups": [], "total": 0, "unknown": 0, "suppliers": 0,
+                "prices_from": "آخر شراء لكل مورد في آخر سنة"}
+    items = {r["id"]: r for r in db.all(
+        "SELECT id, coalesce(name_en, name_ar) label FROM items WHERE org_id=? AND id IN (%s)"
+        % ",".join("?" * len(item_ids)), (ctx.org_id, *sorted(item_ids)))}
+    if item_ids - set(items):
+        raise NotFound("الصنف غير موجود")
+    sups = {r["id"]: dict(r) for r in db.all(
+        "SELECT id, name, is_active FROM suppliers WHERE org_id=?", (ctx.org_id,))}
+    for g in clean:
+        if g["supplier_id"] and g["supplier_id"] not in sups:
+            raise NotFound("المورد غير موجود")
+    _last, per = _purchases(db, ctx, day, sups, item_ids)
+    prices = {}
+    for iid, histories in per.items():
+        for key, recs in histories.items():
+            rec = recs[0]
+            if key[0] != "program" or not rec.get("supplier_id"):
+                # an unmapped archive supplier cannot receive the order, and a line with no supplier has no price
+                continue
+            p = _unit_price(rec)
+            if p is None:
+                continue
+            prices.setdefault(iid, {})[rec["supplier_id"]] = {
+                **p, "supplier": rec.get("supplier"), "active": bool(rec.get("active")),
+                "date": rec.get("date")}
+    total, unknown, per_group = 0, 0, []
+    for g in clean:
+        gcost, gunknown, glines = 0, 0, []
+        for ln in g["lines"]:
+            iid, packs = ln["item_id"], ln["packs"]
+            known = prices.get(iid, {})
+            mine = known.get(g["supplier_id"]) if g["supplier_id"] else None
+            cost = mine["eff"] * packs if mine else None
+            if cost is None:
+                gunknown += 1
+            else:
+                gcost += cost
+            cheaper = None
+            if mine is not None:
+                # the money decides: the cheapest box delivered among the suppliers we can still buy from. The
+                # discount stays beside it only to say why; the split ranks by discount, the money by price.
+                best = min((v for k, v in known.items() if v["active"] and k != g["supplier_id"]),
+                           key=lambda v: v["eff"], default=None)
+                if best is not None and best["eff"] < mine["eff"]:
+                    cheaper = {"eff_unit": best["eff"], "date": best["date"], "bp": best["bp"],
+                               "supplier": best.get("supplier"), "diff": (mine["eff"] - best["eff"]) * packs}
+            glines.append({"item_id": iid, "label": items[iid]["label"], "packs": packs,
+                           "net_unit": mine["net"] if mine else None, "eff_unit": mine["eff"] if mine else None,
+                           "date": mine["date"] if mine else None, "bp": mine["bp"] if mine else None,
+                           "cost": cost, "cheaper": cheaper})
+        sid = g["supplier_id"]
+        per_group.append({"supplier_id": sid, "supplier": (sups.get(sid) or {}).get("name"),
+                          "lines": len(glines), "packs": sum(x["packs"] for x in glines), "cost": gcost,
+                          "unknown": gunknown, "items": glines})
+        total += gcost
+        unknown += gunknown
+    return {"groups": per_group, "total": total, "unknown": unknown,
+            "suppliers": len({g["supplier_id"] for g in clean if g["supplier_id"]}),
+            "prices_from": "آخر شراء لكل مورد في آخر سنة"}
+
+
 # ------------------------------------------------------------------ names, Excel, message
 def supplier_names(db: Database, ctx: Context, supplier_id: str | None, item_ids: list[str]) -> dict[str, str]:
     """The supplier's own name for each item: the one the owner remembered, else the name on that supplier's

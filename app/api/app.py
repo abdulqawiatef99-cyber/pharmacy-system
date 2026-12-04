@@ -2615,6 +2615,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
     @handler
+    async def proc_order_cost(req):
+        """What the picked order costs per supplier and what the cheaper supplier would have saved (read-only)."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        return J(await off_loop(pp.order_cost, db, ctx_of(req), b.get("groups")))
+
+    @handler
     async def proc_orders(req):
         from ..procurement import purchase_plan as pp
         ctx = ctx_of(req)
@@ -4054,6 +4061,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
+        Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
         Route("/api/sales", sales_create, methods=["POST"]),
         Route("/api/sales", sales_list),
