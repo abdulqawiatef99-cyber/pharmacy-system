@@ -74,6 +74,21 @@ LIST_ORDERS = {
     "number": f"{_LIST_NO}, {_LIST_DAY}, pi.created_at",
 }
 
+# What a purchase price is made of (owner decision F1, 17/11: the price belongs to the owner). Removed from a
+# read answer for a person without costs.read, on an invoice that is no longer a draft (review M-039).
+COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "line_total")
+COST_INVOICE_FIELDS = ("declared_total", "computed_total", "extra_discount", "extra_tax", "avg_discount_bp",
+                       "pay")
+
+
+def _hide_purchase_cost(inv: dict, lines: list[dict]) -> None:
+    for line in lines:
+        for key in COST_LINE_FIELDS:
+            line.pop(key, None)
+    for key in COST_INVOICE_FIELDS:
+        inv.pop(key, None)
+
+
 class Purchasing:
     def __init__(self, db: Database, settings: config_mod.Settings | None = None,
                  ai_extract=None):
@@ -335,6 +350,7 @@ class Purchasing:
         """Owner request 23: the discount % this item last came at from this invoice's supplier, as a suggestion
         for the screen. Read only: nothing is written and no line takes it unless the user sends it."""
         ctx.require("purchases.edit")
+        ctx.require("costs.read")      # M-039: a discount % off an approved invoice is a purchase price
         inv, _ = self._load(ctx, inv_id)
         if not inv["supplier_id"] or not item_id:
             return None
@@ -535,6 +551,11 @@ class Purchasing:
         inv["public_total"], whole = validation.public_total(lines)
         inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
             if whole else None
+        if inv["status"] != "draft" and not ctx.can("costs.read"):
+            # owner decision F1 (17/11): the purchase price is the owner's; an approved invoice is a record, so
+            # whoever enters invoices (purchases.edit) still sees a draft's prices, and nobody else sees an
+            # approved one (review full-2026-12-04 M-039)
+            _hide_purchase_cost(inv, lines)
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
@@ -569,8 +590,12 @@ class Purchasing:
         if (order or "newest") not in LIST_ORDERS:
             raise ValidationFailed("ترتيب غير صحيح")
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
+        # owner decision F1 (17/11) / review full-2026-12-04 M-039: the invoice's own money columns are the
+        # owner's too, not only the invoice screen's - the list and its totals used to hand them to every
+        # purchases.read holder, which is the assistant
+        cost = "pi.declared_total, pi.computed_total," if ctx.can("costs.read") else ""
         q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
-             " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
+             f" {cost} pi.created_at, pi.approved_at, s.name supplier_name,"
              " (SELECT count(*) FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id) lines"
              " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id" + where)
         if dated:
@@ -591,7 +616,9 @@ class Purchasing:
             "SELECT count(*) n, sum(pi.status='approved') na,"
             " sum(CASE WHEN pi.status='approved' THEN coalesce(pi.computed_total, pi.declared_total, 0) END) total"
             " FROM purchase_invoices pi" + where, tuple(params))
-        totals = {"count": t["n"], "approved_count": t["na"] or 0, "approved_total": t["total"] or 0}
+        totals = {"count": t["n"], "approved_count": t["na"] or 0}
+        if ctx.can("costs.read"):                 # M-039: the money total of the period, the owner's alone
+            totals["approved_total"] = t["total"] or 0
         return {"rows": rows, "totals": totals, "capped": t["n"] > len(rows)}
 
     # ------------------------------------------------------------ edit

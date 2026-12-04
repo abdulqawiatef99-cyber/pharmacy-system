@@ -73,7 +73,13 @@ def account(db: Database, ctx: Context, sid: str) -> dict:
     out["invoices"] = [dict(r) for r in db.all(
         "SELECT id, invoice_no, invoice_date, status, computed_total, declared_total FROM purchase_invoices"
         " WHERE org_id=? AND supplier_id=? ORDER BY coalesce(invoice_date, created_at) DESC LIMIT 100", (ctx.org_id, sid))]
-    if ctx.can("suppliers.pay") or ctx.can("costs.read"):
+    money = ctx.can("suppliers.pay") or ctx.can("costs.read")
+    if not money:
+        # the invoice's cost is the supplier's price, the same thing the balance is hidden for (review M-039)
+        for inv in out["invoices"]:
+            inv.pop("computed_total", None)
+            inv.pop("declared_total", None)
+    if money:
         out["balance"] = balance(db, ctx.org_id, sid)
         out["ledger"] = [dict(r) for r in db.all(
             "SELECT l.amount, l.kind, l.note, l.created_at, l.ref_id, u.full_name by_name FROM supplier_ledger l"
