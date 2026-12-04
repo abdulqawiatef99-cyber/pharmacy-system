@@ -147,15 +147,24 @@ def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
                (org_id, branch_id, item_id, str(new.quantize(COST_Q, ROUND_HALF_UP)), _now()))
 
 
-def stock_for_item(db: Database, ctx: Context, item_id: str, branch_id: str | None = None) -> dict:
+def stock_for_item(db: Database, ctx: Context, item_id: str, branch_id: str | None = None,
+                   sellable_only: bool = False) -> dict:
+    """sellable_only: leave out the hospital's lots and the expired ones, as the sale does (review M-009).
+    A recalled lot still counts (it is held, not gone). Default is everything (count sheet, ledger checks); the item API asks for sellable_only."""
     ctx.require("inventory.read")
     branch_id = branch_id or ctx.branch_id
+    only = ""
+    args: tuple = ()
+    if sellable_only:
+        from ..sales.service import local_today
+        only = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)")
+        args = (local_today().isoformat(),)
     rows = db.all(
         "SELECT sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.expiry_precision"
         " FROM stock_balances sb LEFT JOIN batches b ON b.id = nullif(sb.batch_key,'')"
-        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
+        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0" + only +
         " ORDER BY b.expiry_date IS NULL, b.expiry_date",
-        (ctx.org_id, branch_id, item_id))
+        (ctx.org_id, branch_id, item_id, *args))
     out = {"item_id": item_id, "total_qty": sum(r["qty"] for r in rows),
            "batches": [dict(r) for r in rows]}
     if ctx.can("costs.read"):

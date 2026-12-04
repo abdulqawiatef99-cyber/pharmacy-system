@@ -117,9 +117,15 @@ def pc_checks(db: Database, data_dir: Path, *, org_id: str, now: datetime | None
     out.append(_c("db", "warn" if wal_big else "ok", "ملف البيانات",
                   f"حجمه {rep['db_bytes'] / 1024 ** 2:.1f} ميجا" + (" — ملف السجل كبر، البرنامج بيصغره لوحده بالليل" if wal_big else ""),
                   db_bytes=rep["db_bytes"], wal_bytes=rep["wal_bytes"]))
-    qc = db.conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+    # No full-file scan here (M-014): PRAGMA quick_check read the whole database on every open of this screen.
+    # The full integrity_check already runs on every backup snapshot (core/backup.py); this is a cheap read test.
+    try:
+        qc = "ok" if db.conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] >= 0 else "bad"
+    except Exception:
+        qc = "bad"
     out.append(_c("sqlite", "ok" if qc == "ok" else "bad", "سلامة قاعدة البيانات",
-                  "سليمة" if qc == "ok" else "فيها مشكلة — متقفلش البرنامج وبلّغ المالك فورًا"))
+                  "بتتقرا سليم (الفحص الكامل بيتعمل مع كل نسخة احتياطية)" if qc == "ok"
+                  else "فيها مشكلة — متقفلش البرنامج وبلّغ المالك فورًا"))
     now = now or datetime.now(timezone.utc)
     last = db.one("SELECT max(at) a FROM audit_log WHERE org_id=?", (org_id,))["a"]
     behind = False
