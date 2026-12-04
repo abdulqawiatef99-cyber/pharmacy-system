@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from fractions import Fraction
 from datetime import date
@@ -45,6 +46,16 @@ def _db_keys(d: dict) -> dict:
     """Extraction field names -> DB column names, so a later user edit of the
     column clears the matching confidence flag."""
     return {_KEY_MAP.get(k, k): v for k, v in d.items()}
+
+
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def norm_invoice_no(no) -> str:
+    """A supplier's invoice number as it is compared: Latin digits, no spaces, upper case. «١٢٣٤٥», «12345»
+    and «12345 » are one invoice: the same paper typed twice was two invoices and the supplier was paid twice
+    (review 04/12, M-071). The stored number keeps what the person typed; only the comparison is normalized."""
+    return re.sub(r"\s+", "", str(no or "").translate(_AR_DIGITS)).upper()
 
 
 # rows of one purchase list answer; the totals always cover every match (list_with_totals)
@@ -147,14 +158,29 @@ class Purchasing:
         file_id, _ = self._store_file(ctx, data, filename, mime)
         return self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
 
-    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None) -> str | None:
-        """The live invoice already holding this supplier's number, if any (the check update_header makes)."""
+    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
+                     exclude_id: str | None = None) -> str | None:
+        """The live invoice already holding this supplier's number, if any (the check update_header makes).
+        Compared as one number, not as raw text (M-071)."""
         ctx.require("purchases.create")
+        return self._dup_invoice(ctx, supplier_id, invoice_no, exclude_id)
+
+    def _dup_invoice(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
+                     exclude_id: str | None = None) -> str | None:
+        """duplicate_of without the permission check: the invoice's own issues are built for readers too."""
         if not supplier_id or not invoice_no:
             return None
         r = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
-                        " AND status<>'cancelled'", (ctx.org_id, supplier_id, invoice_no))
-        return r["id"] if r else None
+                        " AND status<>'cancelled' AND id<>?", (ctx.org_id, supplier_id, invoice_no,
+                                                               exclude_id or ""))
+        if r:
+            return r["id"]
+        want = norm_invoice_no(invoice_no)
+        if not want:
+            return None
+        rows = self.db.all("SELECT id, invoice_no FROM purchase_invoices WHERE org_id=? AND supplier_id=?"
+                           " AND status<>'cancelled' AND id<>?", (ctx.org_id, supplier_id, exclude_id or ""))
+        return next((x["id"] for x in rows if norm_invoice_no(x["invoice_no"]) == want), None)
 
     def create_manual(self, ctx: Context, *, supplier_id: str | None = None) -> str:
         ctx.require("purchases.create")
@@ -180,12 +206,10 @@ class Purchasing:
                 if supplier_id:
                     break
         if supplier_id and ex.invoice_no:
-            dup = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=?"
-                              " AND invoice_no=? AND status<>'cancelled'",
-                              (ctx.org_id, supplier_id, ex.invoice_no))
+            dup = self.duplicate_of(ctx, supplier_id, ex.invoice_no)
             if dup:
                 raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
-                               code="duplicate_invoice", details={"invoice_id": dup["id"]})
+                               code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         with self.db.transaction():
             if file_id:
@@ -344,10 +368,8 @@ class Purchasing:
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
-        dup_no = bool(inv["supplier_id"] and inv["invoice_no"] and self.db.one(
-            "SELECT 1 FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
-            " AND status<>'cancelled' AND id<>?",
-            (ctx.org_id, inv["supplier_id"], inv["invoice_no"], inv["id"])))
+        dup_no = bool(inv["supplier_id"] and inv["invoice_no"]
+                      and self._dup_invoice(ctx, inv["supplier_id"], inv["invoice_no"], exclude_id=inv["id"]))
         dup_content = bool(inv["content_hash"] and self.db.one(
             "SELECT 1 FROM purchase_invoices WHERE org_id=? AND content_hash=? AND status<>'cancelled'"
             " AND id<>? AND coalesce(supplier_id,'')=coalesce(?, '')",
@@ -623,6 +645,13 @@ class Purchasing:
                                                code="invoice_date_future")
                     v = d.isoformat()
                 clean[k] = v
+            if clean.get("invoice_no"):
+                # the unique index only knows the exact text; «12345 » or «١٢٣٤٥» slipped past it (M-071)
+                dup = self.duplicate_of(ctx, clean.get("supplier_id", inv["supplier_id"]), clean["invoice_no"],
+                                        exclude_id=inv_id)
+                if dup:
+                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                                   code="duplicate_invoice", details={"invoice_id": dup})
             if clean:
                 sets = ", ".join(f"{k}=?" for k in clean)
                 try:
