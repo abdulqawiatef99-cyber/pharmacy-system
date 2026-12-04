@@ -2204,7 +2204,7 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
             for h in hosp:
                 iid = item_map[h["product_id"]]
                 bid = inventory.get_or_create_batch(db, ctx, iid, h["batch_no"], h["expiry"],
-                                                    "day" if h["expiry"] else None)
+                                                    "day" if h["expiry"] else None, owner="hospital")
                 db.execute("UPDATE batches SET owner='hospital' WHERE id=? AND org_id=?", (bid, ctx.org_id))
                 inventory.post_movement(db, ctx, item_id=iid, qty_delta=h["units"], movement_type="opening",
                                         batch_id=bid, unit_cost=h["unit_cost"], ref_type="import_run", ref_id=run_id,

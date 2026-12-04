@@ -193,7 +193,10 @@ def post_opening(db: Database, ctx: Context, lines: list, ref: str, note: str = 
                   (ctx.org_id, REF_TYPE, ref)):
             raise Conflict("الرصيد ده اتدخل قبل كده", code="already_loaded")
         for x in ok:
-            bid = inventory.get_or_create_batch(db, ctx, x["item_id"], x["batch_no"], x["expiry_date"], "day")
+            # the hospital's own lot: asked for as the hospital's, or a second load of the same number and
+            # expiry would create a new lot instead of finding the one the first load made (M-045 review)
+            bid = inventory.get_or_create_batch(db, ctx, x["item_id"], x["batch_no"], x["expiry_date"], "day",
+                                                owner="hospital")
             b = db.one("SELECT owner, public_price FROM batches WHERE id=? AND org_id=?", (bid, ctx.org_id))
             if b["owner"] != "hospital":
                 taken = db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND batch_id=? LIMIT 1", (ctx.org_id, bid))
