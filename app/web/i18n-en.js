@@ -4028,4 +4028,7 @@ window.I18N_EN = {
 "مخزن مستشفى الحكمة – ميت خلف": "Hikma hospital store – Mit Khalaf",
 "✓ الفاتورة دي من مخزن المستشفى": "✓ This invoice sells from the hospital store",
 "✓ الفاتورة دي من مخزن الصيدلية": "✓ This invoice sells from the pharmacy store",
+"رصيد مخزن مستشفى الحكمة لوحده، مش من رصيد الصيدلية ولا قيمتها. بيتباع بس على فاتورة «مخزن البيع: مخزن مستشفى الحكمة» لعميل فرع شبين أو ميت خلف.": "The Hikma hospital store's stock on its own, not the pharmacy's stock or value. It is sold only on an invoice with «Sale store: Hikma hospital store» for the Shibin or Mit Khalaf branch customer.",
+"الرصيد بيدخل من ملف hospital-stock.csv بتاع نقل إي ستوك (معاينة الأول)، أو يدوي لأصناف قليلة.": "Stock is loaded from the E-Stock move file hospital-stock.csv (preview first), or by hand for a few items.",
+"المالك بيفتح الميزة ويقفلها من هنا.": "The owner opens and closes the feature here.",
 };
