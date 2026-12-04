@@ -631,9 +631,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         failed = s.data_dir / "restore_failed.json"       # written by the launcher (review e-backup 2)
         if needed and failed.exists():
             try:
-                out["restore_failed"] = json.loads(failed.read_text(encoding="utf-8"))
+                from ..core import backup as backup_mod
+                payload = json.loads(failed.read_text(encoding="utf-8"))
+                # the launcher keeps the raw English line for the log; the screen reads Arabic (M-064)
+                payload["reason_ar"] = backup_mod.restore_reason_ar(payload.get("reason"), payload.get("code"))
+                out["restore_failed"] = payload
             except (OSError, ValueError):
-                out["restore_failed"] = {"reason": ""}
+                out["restore_failed"] = {"reason": "", "reason_ar": "شوف ملف logs/restore.log"}
         return J(out)
 
     @handler
@@ -874,7 +878,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise Conflict("النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات"
                                " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
-            raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(info["problems"][:3]))
+            raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
         if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
             (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
                 json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),

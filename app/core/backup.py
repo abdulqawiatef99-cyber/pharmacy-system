@@ -70,6 +70,73 @@ def warnings_ar(problems: list[str]) -> list[str]:
     return out
 
 
+# the English a restore writes into its log and its manifest is not text for the screen: the owner reads one
+# Arabic sentence he can act on, and the technical word stays in the log for support (M-064)
+_PROBLEM_AR = (
+    # the E-Stock archive is one part of the backup: it is not the database and the backup itself may be fine
+    ("e-stock archive checksum does not match", "أرشيف إي ستوك جوه النسخة بصمته مش مطابقة، فالجزء ده ممكن يكون اتغيّر أو تلف"),
+    ("e-stock archive unreadable", "أرشيف إي ستوك جوه النسخة مش مقروء، فالجزء ده تالف والنسخة نفسها ممكن تكون سليمة"),
+    ("e-stock archive is missing", "أرشيف إي ستوك مش موجود جوه النسخة الاحتياطية"),
+    ("duplicate members in backup archive", "النسخة فيها أكتر من جزء بنفس الاسم، فمينفعش تتسترجع زي ما هي"),
+    ("invalid attachment path", "ملف مرفق جوه النسخة مساره غير صحيح"),
+    ("unknown attachment layout", "ملف مرفق جوه النسخة شكله مش معروف للبرنامج"),
+    # the screen has no "allow missing attachments" option: telling the owner to use it sends him to an action
+    # he cannot take from where he stands, so the sentence says what he can do (M-064 review)
+    ("missing original attachment", "ملف مرفق ناقص من النسخة، والنسخة دي مش هتتسترجع من الشاشة دي. ابعت logs/restore.log للدعم"),
+    ("attachment size mismatch", "حجم ملف مرفق جوه النسخة مش مطابق"),
+    ("attachment checksum mismatch", "بصمة ملف مرفق جوه النسخة مش مطابقة"),
+    ("not a readable backup file", "الملف مش مقروء، ممكن يكون تلف أو مش نسخة احتياطية"),
+    ("badzipfile", "الملف مش مقروء، ممكن يكون تلف أو مش نسخة احتياطية"),
+    ("not a pharmacy backup", "الملف مش نسخة احتياطية للبرنامج (مفيش جواه قاعدة بيانات ولا بيان)"),
+    ("checksum does not match", "بصمة قاعدة البيانات مش مطابقة للبيان، فالملف ممكن يكون اتغيّر أو تلف"),
+    ("record counts differ", "عدد السجلات جوه الملف مش مطابق للبيان"),
+    ("newer version", "النسخة دي مكتوبة بإصدار أحدث من البرنامج المثبت، فحدّث البرنامج الأول"),
+    ("corrupt member in zip", "الملف جواه جزء تالف"),
+    ("sqlite integrity_check", "قاعدة البيانات جوه الملف فيها تلف (فحص السلامة فشل)"),
+    ("foreign key violations", "قاعدة البيانات جوه الملف فيها روابط مكسورة بين الجداول"),
+    ("database unreadable", "قاعدة البيانات جوه الملف مش مقروءة"),
+    ("unreadable", "الملف مش مقروء، ممكن يكون تلف أو مش نسخة احتياطية"),
+)
+PROBLEM_UNKNOWN_AR = "الملف اترفض لسبب مش معروف للبرنامج، ابعته للدعم مع ملف logs/restore.log"
+
+
+_ARABIC = re.compile(r"[\u0600-\u06ff]")
+
+
+def problem_ar(text: str) -> str:
+    """One problem line from a backup check, in the words the owner reads. A line the program already wrote in
+    Arabic (the restore raises some itself: no disk space, attachments too large) is shown as it is - replacing a
+    good Arabic reason with «send it to support» made the message worse (M-064 review)."""
+    low = (text or "").lower()
+    for needle, ar in _PROBLEM_AR:
+        if needle in low:
+            return ar
+    if _ARABIC.search(text or ""):
+        return text.strip()
+    return PROBLEM_UNKNOWN_AR
+
+
+def problems_ar(problems: list[str]) -> list[str]:
+    """The blocking problems of a refused backup, in Arabic and without repeats."""
+    out = []
+    for p in problems:
+        ar = problem_ar(p)
+        if ar not in out:
+            out.append(ar)
+    return out
+
+
+def restore_reason_ar(reason: str | None, code: int | str | None = None) -> str:
+    """The launcher's refused-restore reason (its raw English line from the restore run) as one Arabic sentence,
+    with the exit code kept for support."""
+    text = f" ({code})" if code not in (None, "") else ""
+    if not (reason or "").strip():
+        return "شوف ملف logs/restore.log" + text
+    # the launcher keeps only the last refused line, and that line can join several causes: say where the rest is
+    more = "؛ التفاصيل في logs/restore.log" if ";" in (reason or "") else ""
+    return problem_ar(reason) + more + text
+
+
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
 
 
