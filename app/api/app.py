@@ -3720,8 +3720,39 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def health(req):
         from ..version import __version__
         last = db.one("SELECT max(version) v FROM schema_migrations")["v"]
+        from ..core import app_window
         return J({"ok": True, "version": __version__, "schema": last, "boot_id": os.environ.get("PHARM_BOOT_ID"),
-                  "web": _web_build()})
+                  "web": _web_build(), "app_window_only": app_window.only(s.data_dir)})
+
+    async def open_app_window(req):
+        """POST, from a browser tab on this PC only: open the program in its own window (owner 04/12/2026). No
+        session needed: it starts a window on this PC and writes nothing. A tab on a phone is never blocked."""
+        from ..core import app_window
+        if client_ip(req) not in ("127.0.0.1", "::1", "testclient"):
+            return J({"ok": False, "reason": "not_local"}, status_code=403)
+        try:
+            _auth_screen(req, screen_only=True)          # the program's own screen only, as the keyboard switch
+        except Unauthorized:
+            return J({"ok": False, "reason": "not_this_screen"}, status_code=403)
+        if os.environ.get("PHARM_LAUNCHER") != "1":    # a test or developer server never starts a window
+            return J({"ok": False, "reason": "not_installed"}, status_code=503)
+        port = req.url.port or 80
+        out = await run_in_threadpool(app_window.open_window, s.data_dir, f"http://127.0.0.1:{port}/")
+        return J(out, status_code=200 if out["ok"] else 503)
+
+    @handler
+    async def app_window_setting(req):
+        """The owner turns «only in its own window» on or off (settings.manage)."""
+        from ..core import app_window
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            want = bool((await body(req)).get("only"))
+            before = app_window.only(s.data_dir)
+            app_window.set_only(s.data_dir, want)
+            with db.transaction():
+                audit.record(db, ctx, "system.app_window", "system", None, before={"only": before}, after={"only": want})
+        return J({"only": app_window.only(s.data_dir)})
 
     async def keyboard_layout(req):
         """POST {"lang": "ar" | "en"}: the input language of the window in front, on the cashier PC itself.
@@ -3766,6 +3797,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
+        Route("/api/system/open-window", open_app_window, methods=["POST"]),
+        Route("/api/system/app-window", app_window_setting, methods=["GET", "PUT"]),
         Route("/api/setup", setup_create, methods=["POST"]),
         Route("/api/setup/restore", setup_restore, methods=["POST"]),
         Route("/api/auth/logout", logout, methods=["POST"]),
