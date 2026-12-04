@@ -14,6 +14,7 @@ import gc
 import heapq
 import re
 from collections import Counter
+from functools import lru_cache
 from itertools import islice
 from operator import itemgetter
 import threading
@@ -68,12 +69,22 @@ def _grams(p: ParsedName) -> tuple[frozenset, frozenset]:
     counting the shared ones costs a fraction of comparing the names."""
     words, skel = set(), set()
     for t in p.core_tokens:
-        w = f"^{t}$"
-        words.update(w[i:i + 3] for i in range(len(w) - 2))
+        words.update(_token_grams(t))
     for sk in p.skeleton.split():
-        w = f"#{sk}#"
-        skel.update("~" + w[i:i + 2] for i in range(len(w) - 1))
+        skel.update(_skel_grams(sk))
     return frozenset(words), frozenset(skel)
+
+
+@lru_cache(maxsize=65536)
+def _token_grams(t: str) -> tuple:
+    w = f"^{t}$"
+    return tuple(w[i:i + 3] for i in range(len(w) - 2))
+
+
+@lru_cache(maxsize=65536)
+def _skel_grams(sk: str) -> tuple:
+    w = f"#{sk}#"
+    return tuple("~" + w[i:i + 2] for i in range(len(w) - 1))
 
 
 def _numbers(p: ParsedName) -> frozenset:

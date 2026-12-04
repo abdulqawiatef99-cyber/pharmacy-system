@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 _AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _AR_NORMAL = str.maketrans({
@@ -49,6 +50,19 @@ _FORMS: list[tuple[str, str]] = [
 ]
 _FORM_RES = [(re.compile(rf"(?<![a-z؀-ۿ])(?:{p})(?![a-z؀-ۿ])"), c)
              for p, c in _FORMS]
+
+# Text every match of a form pattern must contain (one per pattern, same order as _FORMS). The loop in
+# parse_name reads the name 24 times; a plain `in` test says which patterns cannot match, so a name
+# pays for the regexes of its own form only (30,000 names: tests/test_search_build_speed.py).
+_FORM_NEEDLES: tuple[tuple[str, ...], ...] = (
+    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "اقراص", "اقرص"),
+    ("cap", "كبسول"), ("syr", "شراب"), ("susp", "معلق"), ("drop", "نقط", "نقاط"),
+    ("amp", "امبول", "حقن"), ("vial", "فيال"), ("inj",), ("cream", "crm", "كريم"), ("oint", "مرهم"),
+    ("gel", "جل"), ("supp", "لبوس", "اقماع"), ("sach", "اكياس", "كيس", "ظرف"),
+    ("spray", "بخاخ", "سبراي"), ("inhaler", "معلق استنشاق"), ("lotion", "لوشن"), ("shampoo", "شامبو"),
+    ("sol", "محلول"), ("powder", "بودره"), ("lozenge", "استحلاب"), ("drop", "قطره عين"),
+)
+_FORM_CHECKS = [(rx, code, needles) for (rx, code), needles in zip(_FORM_RES, _FORM_NEEDLES, strict=True)]
 
 # compatible groups: a 'tab' item may be written 'eff' only if truly eff, etc.
 FORM_GROUP = {"tab": "solid", "chew": "solid", "cap": "solid", "eff": "eff", "lozenge": "solid",
@@ -100,21 +114,30 @@ class ParsedName:
     skeleton: str = ""
 
 
+_N_COMMA = re.compile(r"(?<=\d),(?=\d)")
+_N_PUNCT = re.compile(r"[^\w\s.%/']")
+_N_DOT = re.compile(r"(?<!\d)\.|\.(?!\d)")
+_N_DIGLET = re.compile(r"(\d)([a-z\u0600-\u06ff])")
+_N_LETDIG = re.compile(r"(?<![a-z\u0600-\u06ff])([a-wyz])\s?(\d{1,2})(?![\d.])")
+_N_LETDIG2 = re.compile(r"([a-z\u0600-\u06ff])(?<![^a-z\u0600-\u06ff][a-wyz])(?<!^[a-wyz])(\d)")
+_N_SPACES = re.compile(r"\s+")
+
+
 def normalize_text(s: str | None) -> str:
     if not s:
         return ""
     s = unicodedata.normalize("NFKC", s)
     s = s.translate(_AR_DIGITS).translate(_AR_NORMAL)
     s = _TASHKEEL.sub("", s).lower()
-    s = re.sub(r"(?<=\d),(?=\d)", ".", s)             # 2,5 -> 2.5
-    s = re.sub(r"[^\w\s.%/']", " ", s)
-    s = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", s)           # keep decimal points only
-    s = re.sub(r"(\d)([a-z\u0600-\u06ff])", r"\1 \2", s)  # 500mg -> 500 mg
+    s = _N_COMMA.sub(".", s)                          # 2,5 -> 2.5
+    s = _N_PUNCT.sub(" ", s)
+    s = _N_DOT.sub(" ", s)                              # keep decimal points only
+    s = _N_DIGLET.sub(r"\1 \2", s)                     # 500mg -> 500 mg
     # letter->digit split ("x20", "tab14") except name codes such as vitamin
     # B12 / D3 / K2 / Q10 and Omega-3, which must stay distinct from B6 / Omega-6
-    s = re.sub(r"(?<![a-z\u0600-\u06ff])([a-wyz])\s?(\d{1,2})(?![\d.])", r"\1\2", s)
-    s = re.sub(r"([a-z\u0600-\u06ff])(?<![^a-z\u0600-\u06ff][a-wyz])(?<!^[a-wyz])(\d)", r"\1 \2", s)
-    return re.sub(r"\s+", " ", s).strip()
+    s = _N_LETDIG.sub(r"\1\2", s)
+    s = _N_LETDIG2.sub(r"\1 \2", s)
+    return _N_SPACES.sub(" ", s).strip()
 
 
 _SKEL_DROP = str.maketrans("", "", "اوي")
@@ -152,17 +175,25 @@ def _norm_strength(nums: str, unit: str, per: str | None, per_unit: str | None) 
 _CONTENT_FORMS = {"cream", "oint", "gel", "lotion", "shampoo", "spray"}
 
 
+_P_SLASH = re.compile(r"(?<=[a-z\u0600-\u06ff])/(?=[a-z\u0600-\u06ff])")
+_P_SR = re.compile(r"(?<![a-z])([sxemc]) r(?![a-z])")
+_P_FC = re.compile(r"(?<![a-z])f c(?![a-z])")
+
+
 def parse_name(raw: str) -> ParsedName:
     norm = normalize_text(raw)
     work = f" {norm} "
-    work = re.sub(r"(?<=[a-z\u0600-\u06ff])/(?=[a-z\u0600-\u06ff])", " ", work)
+    if "/" in work:
+        work = _P_SLASH.sub(" ", work)
     # "S.R." / "X.R." are normalized to "s r": rejoin so the release modifier is kept
-    work = re.sub(r"(?<![a-z])([sxemc]) r(?![a-z])", r"\1r", work)
-    work = re.sub(r"(?<![a-z])f c(?![a-z])", "fc", work)     # F.C. = film coated (noise)
+    if " r" in work:
+        work = _P_SR.sub(r"\1r", work)
+    if "f c" in work:
+        work = _P_FC.sub("fc", work)     # F.C. = film coated (noise)
 
     form = None
-    for rx, code in _FORM_RES:
-        if rx.search(work):
+    for rx, code, needles in _FORM_CHECKS:
+        if any(n in work for n in needles) and rx.search(work):
             form = form or code
             work = rx.sub(" ", work)
 
@@ -218,21 +249,28 @@ _EN_SUBS = [("ph", "f"), ("ch", "s"), ("sh", "s"), ("th", "t"), ("ck", "k"), ("q
             ("w", ""), ("y", "")]
 
 
+_SK_AR = re.compile(r"[؀-ۿ]")
+_SK_NONLAT = re.compile(r"[^a-z]")
+_SK_VOWEL = re.compile(r"[aeiou]")
+_SK_DOUBLE = re.compile(r"(.)\1+")
+
+
+@lru_cache(maxsize=65536)
+def _skeleton_word(word: str) -> str:
+    """The skeleton of one word. Words repeat all over a catalog (tab, mg, brand parts), so this is cached."""
+    if _SK_AR.search(word):
+        w = "".join(_AR_SKEL.get(ch, "") for ch in word)
+    else:
+        w = _SK_NONLAT.sub("", word)
+        for a, b in _EN_SUBS:
+            w = w.replace(a, b)
+        w = _SK_VOWEL.sub("", w)
+    w = _SK_DOUBLE.sub(r"\1", w)   # collapse doubles
+    return w.replace("h", "") if len(w) > 2 else w
+
+
 def skeleton(text: str) -> str:
-    out = []
-    for word in text.split():
-        if re.search(r"[؀-ۿ]", word):
-            w = "".join(_AR_SKEL.get(ch, "") for ch in word)
-        else:
-            w = re.sub(r"[^a-z]", "", word)
-            for a, b in _EN_SUBS:
-                w = w.replace(a, b)
-            w = re.sub(r"[aeiou]", "", w)
-        w = re.sub(r"(.)\1+", r"\1", w)   # collapse doubles
-        w = w.replace("h", "") if len(w) > 2 else w
-        if w:
-            out.append(w)
-    return " ".join(out)
+    return " ".join(w for w in map(_skeleton_word, text.split()) if w)
 
 
 _UNKNOWN_MAKER = {"غير معرفه", "غير معروف", "unknown", "-"}
