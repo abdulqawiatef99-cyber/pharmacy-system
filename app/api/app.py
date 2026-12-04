@@ -1269,6 +1269,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         if action == "shortage":
             item_card.set_shortage(db, ctx, iid, bool(b.get("on")))
+        elif action == "shortage-note":
+            from ..procurement import suppliers as sup
+            return J({"note": sup.set_shortage_note(db, ctx, iid, b.get("note"), b.get("qty"))})
         elif action == "category":
             item_card.set_category(db, ctx, [iid], b.get("category_id") or None)
         elif action == "barcode":
