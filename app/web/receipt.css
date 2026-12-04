@@ -35,3 +35,6 @@ body.w58 .hd.one img { max-width: 36mm; }
 /* UX-26 (owner 26/11): the customer's name, phone and address bold and larger */
 b.cu { font-size: 14px; }
 body.w58 b.cu { font-size: 12px; }
+/* owner 04/12: the void slip of a cancelled invoice */
+.void { border: 2px solid #000; padding: 4px; margin: 4px 0; text-align: center; }
+.void h2 { font-size: 16px; margin: 2px 0; }

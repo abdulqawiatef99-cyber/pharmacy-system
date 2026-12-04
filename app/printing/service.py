@@ -72,14 +72,20 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
     """open_drawer is the automatic checkout pulse only (checkout_devices); a reprint never opens the drawer."""
     ctx.require("sales.read")
     sale = Sales(db).get(ctx, sale_id)
-    if sale["status"] != "completed":
-        raise ValidationFailed("الإيصال متاح للفواتير المكتملة فقط")
+    if sale["status"] not in ("completed", "voided"):     # a voided invoice prints its void slip (owner 04/12)
+        raise ValidationFailed("الإيصال متاح للفواتير المكتملة أو الملغاة فقط")
+    if sale["status"] == "voided":
+        open_drawer = False                                 # a void slip never opens the drawer
+        by = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
+        sale = {**sale, "voided_by_name": by["full_name"] if by else ""}
     if open_drawer:
         ctx.require("sales.create")
     org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
     from . import settings as rs
     cfg = rs.get(db, ctx.org_id)
     when = rs.fmt_when(accounts.parse_iso(sale["completed_at"]).astimezone(), cfg["time_format"])
+    if sale["status"] == "voided" and sale.get("voided_at"):
+        sale = {**sale, "voided_when": rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"])}
     dest = target or _receipt_destination(db, ctx, registers.current(db, ctx))
     if dest == "none":                      # browser printing chosen: not an error to show the cashier
         raise PrintFailed("لم تُختر طابعة الإيصال (البرنامج ← طابعة الإيصال والدرج)", code="no_printer")
