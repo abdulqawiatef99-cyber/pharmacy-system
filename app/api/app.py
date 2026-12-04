@@ -2644,6 +2644,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({"text": pp.message_draft(db, ctx_of(req), b.get("supplier_id"), b.get("lines"))})
 
     @handler
+    async def proc_draft(req):
+        """The order list the branch is working on (one list for every PC) and the decision taken on it."""
+        from ..procurement import purchase_plan as pp
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(pp.save_draft(db, ctx, b.get("lines")))
+        return J(pp.get_draft(db, ctx))
+
+    @handler
+    async def proc_draft_approve(req):
+        from ..procurement import purchase_plan as pp
+        return J(pp.approve_draft(db, ctx_of(req)))
+
+    @handler
     async def proc_health(req):
         return J(await off_loop(Procurement(db).stock_health, ctx_of(req), limit=_qlimit(req, 200, 1_000_000)))
 
@@ -4030,6 +4045,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/plan", proc_plan),
         Route("/api/procurement/plan.xlsx", proc_plan_xlsx, methods=["POST"]),
         Route("/api/procurement/orders", proc_orders, methods=["GET", "POST"]),
+        Route("/api/procurement/draft", proc_draft, methods=["GET", "PUT"]),
+        Route("/api/procurement/draft/approve", proc_draft_approve, methods=["POST"]),
         Route("/api/procurement/orders/{id}/line", proc_order_line, methods=["POST"]),
         Route("/api/procurement/supplier-name", proc_supplier_name, methods=["POST"]),
         Route("/api/procurement/message", proc_message, methods=["POST"]),

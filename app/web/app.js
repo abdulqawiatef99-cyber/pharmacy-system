@@ -5727,7 +5727,21 @@ const prStore = (k) => ({
   get() { try { return JSON.parse(localStorage.getItem(prKey(k)) || "{}") || {}; } catch { return {}; } },
   set(v) { try { localStorage.setItem(prKey(k), JSON.stringify(v)); } catch { /* private window */ } },
 });
-const PR_ORDER = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices");
+// the picked list lives on the server (one list for both PCs, and the decision is frozen on it); the browser copy
+// stays as the offline fallback for a dropped connection
+const PR_RAW = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices");
+// the same list written by two screens must compare equal: keys in a fixed order, values field by field
+const prCanon = (o) => Object.keys(o).sort().map((k) => `${k}:${Object.keys(o[k] || {}).sort().map((f) => `${f}=${o[k][f]}`).join(",")}`).join(";");
+let prPush = null, prSaved = null;
+const PR_ORDER = {
+  get: () => PR_RAW.get(),
+  set(v) { PR_RAW.set(v); clearTimeout(prPush); prPush = setTimeout(async () => {
+    try {
+      const r = await api("/api/procurement/draft", { method: "PUT", body: { lines: v } });
+      if (prSaved) prSaved(r);                 // the save answers with the decision state: no reload needed
+    } catch { /* offline: the browser copy stays and is pushed up when the server answers again */ }
+  }, 500); },
+};
 
 async function viewProcurement() {
   app.innerHTML = `
@@ -5755,7 +5769,9 @@ async function viewProcurement() {
   <section class="panel"><h2>الطلبية مقسمة على الموردين</h2>
     <p class="muted">كل صنف عند المورد صاحب أعلى خصم حقيقي (البونص والسعر الصافي محسوبين) من آخر شراء عند كل مورد في آخر سنة. اسم الصنف هو اسمه عند المورد: صحّحه والبرنامج يفتكره للمرة الجاية.</p>
     <div id="prOrder" class="muted">لسه مفيش أصناف في الطلبية.</div>
-    <div class="row"><button class="btn" type="button" id="prOrderXlsx">تحميل Excel لكل مورد</button>
+    <div id="prDecision" class="muted"></div>
+    <div class="row">${ME.permissions.includes("purchases.approve") ? `<button class="btn" type="button" id="prApprove">اعتمد الطلبية (قرار الشراء)</button>` : ""}
+      <button class="btn" type="button" id="prOrderXlsx">تحميل Excel لكل مورد</button>
       <button class="btn secondary" type="button" id="prOrderClear">امسح الطلبية</button></div>
     <div id="prMsg"></div></section>
   <section class="panel"><h2>متابعة الطلبيات</h2><div id="prTrack" class="muted">…</div></section>
@@ -5809,6 +5825,12 @@ async function viewProcurement() {
     return g;
   };
   const supName = (sid) => (sid ? (st.sups[sid] || "مورد") : "بدون مورد سابق");
+  const drawDecision = () => {
+    const a = st.approved, box = $("#prDecision"); if (!box) return;
+    box.className = a ? "" : "muted";
+    box.innerHTML = a ? `<b>القرار معتمد</b> — ${a.lines.length} صنف، ${a.total_packs} علبة، بواسطة ${esc(a.by_name || "—")} في ${esc(stamp(a.at))}${a.changed_since_approval ? ` <span class="badge b-warn">الطلبية اتغيرت بعد الاعتماد</span>` : ""}`
+      : "الطلبية لسه ما اتعتمدتش. الاعتماد بيسجل مين وافق وإمتى، وأي تعديل بعده بيبان — تقدر ترجع في القرار.";
+  };
   const drawOrder = () => {
     const g = groups(), ks = Object.keys(g);
     $("#prOrder").className = ks.length ? "" : "muted";
@@ -5819,6 +5841,7 @@ async function viewProcurement() {
       <div class="row">${sid ? `<button type="button" class="btn small secondary prMsgBtn">نص الرسالة (للنسخ)</button>
         <button type="button" class="btn small prSent">اتبعتت: تابعها</button>` : `<span class="muted">اختار مورد للأصناف دي من الجدول.</span>`}</div></div>`).join("")
       : "لسه مفيش أصناف في الطلبية.";
+    drawDecision();
   };
   const drawPrices = () => {
     const p = PR_PRICES.get(), ks = Object.keys(p);
@@ -5849,6 +5872,18 @@ async function viewProcurement() {
     const [out] = await Promise.all([api(`/api/procurement/plan?${params()}`),
       ME.permissions.includes("suppliers.read") ? api("/api/suppliers").then(supMetaSet).catch(() => {}) : null]);  // recency for the pickers
     st.rows = out.rows;
+    // one list for every PC: the server copy wins; a list still living only in this browser is pushed up once
+    const draft = await api("/api/procurement/draft").catch(() => null);
+    if (draft) {
+      st.approved = draft.approved || null;
+      const local = PR_RAW.get();
+      if (draft.lines && Object.keys(draft.lines).length) {
+        if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
+          toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
+        PR_RAW.set(draft.lines); st.order = draft.lines;
+      }
+      else if (Object.keys(local).length) api("/api/procurement/draft", { method: "PUT", body: { lines: local } }).catch(() => {});
+    }
     st.all = out.all_suppliers;
     st.sups = Object.fromEntries(out.all_suppliers.map((s) => [s.id, s.name]));
     $("#prSupSel").innerHTML = `<option value="">كل الموردين</option>${out.all_suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
@@ -5960,6 +5995,19 @@ async function viewProcurement() {
     } catch (er) { toast(er.message, true); }
   });
   $("#prOrderClear").addEventListener("click", () => { PR_ORDER.set({}); $("#prMsg").innerHTML = ""; draw(); });
+  prSaved = (r) => { st.approved = (r && r.approved) || null; drawDecision(); };   // the save answers with the decision
+  $("#prApprove")?.addEventListener("click", async () => {
+    const b = $("#prApprove"); if (b.disabled) return;
+    if (!Object.keys(PR_ORDER.get()).length) { toast("الطلبية فاضية", true); return; }
+    if (!confirm("اعتماد الطلبية يسجل مين وافق وإمتى على الأصناف والكميات دي. البرنامج ما بيبعتهاش ولا بيشتري أي صنف. تكمل؟")) return;
+    b.disabled = true;
+    try {
+      const r = await api("/api/procurement/draft/approve", { method: "POST" });
+      st.approved = r.approved || null;
+      toast(r.already_approved ? "الطلبية دي معتمدة من قبل؛ ما اتسجلتش تاني" : "اتعتمدت");
+      draw();
+    } catch (er) { toast(er.message, true); } finally { b.disabled = false; }
+  });
   $("#prOrderXlsx").addEventListener("click", async () => {
     const g = groups();
     const body = { groups: Object.keys(g).map((sid) => ({ supplier_id: sid || null, lines: lines(sid) })) };

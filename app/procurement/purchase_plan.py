@@ -733,3 +733,159 @@ def message_draft(db: Database, ctx: Context, supplier_id, lines) -> str:
     body = "\n".join(f"{i}) {n} × {q} علبة" for i, (n, q, _) in enumerate(_lines(db, ctx, supplier_id, lines), 1))
     return (f"السلام عليكم يا {name}،\nطلبية {org['name'] if org else 'الصيدلية'}:\n{body}\n\n"
             "لو فيه صنف ناقص أو له بديل، بلغونا قبل الطباعة من فضلكم، وابعتوا صورة الفاتورة قبل الطباعة.\nشكرًا.")
+
+
+# ------------------------------------------------------------------ the decision (night 05/12, P1)
+# The picked order was kept only in the browser's localStorage on one PC: the second PC never saw it, clearing the
+# browser lost it, and nothing recorded that the owner looked at it and approved it. It now lives in org_settings
+# (no database change, ships through «تحديث» like the order tracking) per pharmacy and branch, and the approval
+# is a frozen copy with who and when, so a later edit is visible instead of silently changing the decision.
+DRAFT_KEY = "purchase_draft"
+APPROVALS_KEY = "purchase_approvals"
+MAX_APPROVALS = 200          # per branch, the way order tracking caps
+
+
+def _setting(db: Database, org_id: str, key: str, default):
+    r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, key))
+    if not r:
+        return default
+    try:
+        v = json.loads(r["value"])
+    except (TypeError, ValueError):
+        return default
+    return v if isinstance(v, type(default)) else default
+
+
+def _put_setting(db: Database, org_id: str, key: str, value) -> None:
+    db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
+               " DO UPDATE SET value=excluded.value", (org_id, key, json.dumps(value, ensure_ascii=False)))
+
+
+def _full_name(db: Database, user_id) -> str | None:
+    if not user_id:
+        return None
+    r = db.one("SELECT full_name FROM users WHERE id=?", (str(user_id),))
+    return r["full_name"] if r else None
+
+
+def _draft_of(db: Database, org_id: str, branch_id: str) -> dict:
+    doc = _setting(db, org_id, DRAFT_KEY, {})
+    branches = doc.get("branches") if isinstance(doc, dict) else None
+    br = (branches or {}).get(branch_id) if isinstance(branches, dict) else None
+    return br if isinstance(br, dict) else {}
+
+
+def _packs_total(lines: dict) -> int:
+    return sum(int((ln or {}).get("packs") or 0) for ln in lines.values() if isinstance(ln, dict))
+
+
+def _fingerprint(lines: dict) -> str:
+    """What was decided: item, packs and supplier of every line. Order of keys never matters."""
+    import hashlib
+    want = sorted((str(k), int((v or {}).get("packs") or 0), (v or {}).get("supplier_id") or "")
+                  for k, v in lines.items() if isinstance(v, dict))
+    return hashlib.sha256(json.dumps(want, ensure_ascii=False).encode()).hexdigest()
+
+
+def _clean_draft_lines(db: Database, ctx: Context, lines) -> dict:
+    """Only items and suppliers of this pharmacy, whole boxes 1..MAX_PACKS, at most MAX_LINES lines."""
+    if not isinstance(lines, dict):
+        raise ValidationFailed("بيانات الطلبية غير صحيحة")
+    if len(lines) > MAX_LINES:
+        raise ValidationFailed("الطلبية كبيرة")
+    clean = {}
+    for key, ln in lines.items():
+        if not isinstance(ln, dict):
+            raise ValidationFailed("بيانات الطلبية غير صحيحة")
+        iid = str(key or "")
+        packs = _packs(ln.get("packs"))
+        it = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=? AND status='active'",
+                    (iid, ctx.org_id))
+        if not it:
+            raise NotFound("الصنف غير موجود")
+        sid = str(ln.get("supplier_id") or "") or None
+        if sid and not db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (sid, ctx.org_id)):
+            raise NotFound("المورد غير موجود")
+        name = str(ln.get("supplier_name") or "").strip()[:120] or None
+        clean[iid] = {"packs": packs, "supplier_id": sid, "label": it["n"], "supplier_name": name}
+    return clean
+
+
+def _latest_approval(db: Database, ctx: Context) -> dict | None:
+    doc = _setting(db, ctx.org_id, APPROVALS_KEY, {})
+    lst = doc.get("list") if isinstance(doc, dict) else None
+    for rec in reversed(lst if isinstance(lst, list) else []):
+        if isinstance(rec, dict) and rec.get("branch_id") == ctx.branch_id:
+            return rec
+    return None
+
+
+def _draft_view(db: Database, ctx: Context) -> dict:
+    br = _draft_of(db, ctx.org_id, ctx.branch_id)
+    lines = br.get("lines") if isinstance(br.get("lines"), dict) else {}
+    approved = _latest_approval(db, ctx)
+    if approved is not None:
+        approved = {**approved, "changed_since_approval": _fingerprint(lines) != approved.get("fingerprint")}
+    return {"lines": lines, "updated_at": br.get("updated_at"), "updated_by": br.get("updated_by"),
+            "updated_by_name": _full_name(db, br.get("updated_by")), "approved": approved,
+            "changed_since_approval": bool(approved and approved["changed_since_approval"])}
+
+
+def get_draft(db: Database, ctx: Context) -> dict:
+    """The order list this branch is working on, and the last decision taken on it."""
+    ctx.require("purchases.read")
+    return _draft_view(db, ctx)
+
+
+def save_draft(db: Database, ctx: Context, lines) -> dict:
+    """Save the picked order for this branch. One list for every PC; the last save wins and is audited."""
+    ctx.require("purchases.create")
+    clean = _clean_draft_lines(db, ctx, lines)
+    at = _now(None)
+    with db.transaction():
+        doc = _setting(db, ctx.org_id, DRAFT_KEY, {})
+        if not isinstance(doc, dict):
+            doc = {}
+        branches = doc.get("branches") if isinstance(doc.get("branches"), dict) else {}
+        before = ((branches.get(ctx.branch_id) or {}).get("lines")) or {}
+        branches[ctx.branch_id] = {"lines": clean, "updated_at": at, "updated_by": ctx.user_id}
+        doc["branches"] = branches
+        _put_setting(db, ctx.org_id, DRAFT_KEY, doc)
+        audit.record(db, ctx, "purchase_draft.save", "purchase_draft", ctx.branch_id,
+                     before={"lines": len(before), "packs": _packs_total(before)},
+                     after={"lines": len(clean), "packs": _packs_total(clean)})
+    return _draft_view(db, ctx)
+
+
+def approve_draft(db: Database, ctx: Context) -> dict:
+    """Freeze the current list as the decision that was taken: who, when, and every line. Approving the same
+    list twice is one decision, not two. Any later change stays possible and shows as «اتغيرت بعد الاعتماد»."""
+    ctx.require("purchases.approve")
+    br = _draft_of(db, ctx.org_id, ctx.branch_id)
+    lines = br.get("lines") if isinstance(br.get("lines"), dict) else {}
+    if not lines:
+        raise ValidationFailed("الطلبية فاضية؛ ضيف أصناف قبل الاعتماد")
+    fp = _fingerprint(lines)
+    with db.transaction():
+        doc = _setting(db, ctx.org_id, APPROVALS_KEY, {})
+        lst = doc.get("list") if isinstance(doc, dict) else None
+        lst = list(lst) if isinstance(lst, list) else []
+        last = _latest_approval(db, ctx)
+        if last is not None and last.get("fingerprint") == fp:
+            return {**_draft_view(db, ctx), "already_approved": True}
+        rec = {"id": new_id(), "branch_id": ctx.branch_id, "at": _now(None), "by": ctx.user_id,
+               "by_name": _full_name(db, ctx.user_id), "fingerprint": fp,
+               "total_packs": _packs_total(lines),
+               "suppliers": len({(v or {}).get("supplier_id") for v in lines.values() if isinstance(v, dict)}),
+               "lines": [{"item_id": k, "label": v.get("label"), "packs": int(v.get("packs") or 0),
+                          "supplier_id": v.get("supplier_id"), "supplier_name": v.get("supplier_name")}
+                         for k, v in sorted(lines.items()) if isinstance(v, dict)]}
+        lst.append(rec)
+        # the cap is per branch: a busy branch must not push another branch's decision out
+        keep = [x for x in lst if x.get("branch_id") == ctx.branch_id][-MAX_APPROVALS:]
+        _put_setting(db, ctx.org_id, APPROVALS_KEY,
+                     {"list": [x for x in lst if x.get("branch_id") != ctx.branch_id] + keep})
+        audit.record(db, ctx, "purchase_draft.approve", "purchase_draft", rec["id"],
+                     after={"lines": len(rec["lines"]), "packs": rec["total_packs"],
+                            "suppliers": rec["suppliers"]})
+    return _draft_view(db, ctx)
