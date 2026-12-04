@@ -3982,4 +3982,5 @@ window.I18N_EN = {
 "إجمالي المرتجع 0 ج": "Total refund 0 EGP",
 "تأكيد وحفظ": "Confirm and save",
 "+ رجّع له نقدي 0 ج باقي كان سايبه رصيد": "+ 0 EGP cash change handed back",
+"مفيش فلوس هترجع: الأصناف بس ترجع المخزون": "No money goes back: only the items go back to stock",
 };

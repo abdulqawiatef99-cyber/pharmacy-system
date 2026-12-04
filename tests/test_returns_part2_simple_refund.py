@@ -236,7 +236,10 @@ class TestTheFourCasesTheReviewerFound(PlanCase):
     def test_the_screen_posts_a_wallet_only_for_a_wallet_refund(self):
         """Findings 1 and 2 on the screen itself: the body it builds decides the channel from the method."""
         at = JS.index('const picked = $("#rMethod")')
-        self.assertIn('refund_method === "transfer" ? ($("#rWallet")?.value || null) : null', JS[at:at + 400])
+        body = JS[at:at + 600]
+        self.assertIn("const refund_method = picked;", body)            # one way paid: the server decides (Codex #599)
+        self.assertIn('wayIsWallet ? ($("#rWallet")?.value || null) : null', body)
+        self.assertNotIn("s.refund_plan?.method || \"auto\"", body)
 
 
 class TestTheReviewerLowItems(PlanCase):
@@ -307,3 +310,52 @@ class TestTheScreenItself(unittest.TestCase):
         body = JS[start:start + 1400]
         for text in ("الأصناف اللي راجعة المخزون", "الفلوس رايحة فين", "تأكيد وحفظ"):
             self.assertIn(text, body)
+
+
+class TestCodexOn599(PlanCase):
+    """Codex on #599: a gift line still goes back to stock after the money ran out; and a one-way wallet sale whose
+    wallet the server already picked saves with no list and no channel posted from the screen."""
+
+    def setUp(self):
+        super().setUp()
+        from app.catalog import service as cat
+        from app.inventory import service as inv
+        self.gift = cat.create_item(self.db, self.ctx, {"name_en": "Gift Sample", "public_price": 500})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.gift, qty_delta=5, movement_type="opening")
+
+    def test_a_gift_line_still_goes_back_after_the_money_ran_out(self):
+        from app.inventory import service as inv
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, self.pan, units=2)
+        d = self.s.add_line(self.ctx, sid, self.gift, units=1, discount_bp=10000)
+        paid = next(l for l in d["lines"] if l["discount_bp"] != 10000)
+        gift = next(l for l in d["lines"] if l["discount_bp"] == 10000)
+        self.done(d, [{"method": "cash", "amount": d["total"]}])
+        self.s.return_items(self.ctx, sid, {paid["id"]: 2}, refund_method="auto", reason="مرتجع المدفوع")
+        p = self.plan(sid)
+        self.assertEqual((p["mode"], p["method"]), ("single", "cash"))
+        self.assertIn("الأصناف بس ترجع المخزون", p["note"])
+        before = inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"]
+        r = self.s.return_items(self.ctx, sid, {gift["id"]: 1}, refund_method="auto", reason="الهدية رجعت")
+        self.assertEqual(r["refund"], 0)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"], before + 1)
+        self.assertEqual(self.plan(sid)["mode"], "none")          # nothing left at all: the plain sentence again
+        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+
+    def test_one_wallet_left_saves_with_auto_and_no_channel_from_the_screen(self):
+        with self.db.transaction():
+            self.db.execute("INSERT INTO payment_channels (id, org_id, name, kind, is_active)"
+                            " VALUES ('ch-probe-3', ?, 'محفظة تانية', 'transfer', 1)", (self.ctx.org_id,))
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'refund_unreviewed_wallet', '1')"
+                            " ON CONFLICT DO NOTHING", (self.ctx.org_id,))
+        d = self.draft()
+        self.done(d, [{"method": "transfer", "amount": 2000, "channel_id": self.insta},
+                      {"method": "transfer", "amount": 2000, "channel_id": "ch-probe-3"}])
+        self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="transfer",
+                            channel_id=self.insta, reason="مرتجع أول")
+        p = self.plan(d["id"])
+        self.assertEqual((p["mode"], p["method"], p["channel_id"]), ("single", "transfer", "ch-probe-3"))
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto",
+                                channel_id=None, reason="مرتجع تاني", _preview=True)
+        self.assertEqual([(x["method"], x["channel_id"]) for x in r["refund_payments"]], [("transfer", "ch-probe-3")])

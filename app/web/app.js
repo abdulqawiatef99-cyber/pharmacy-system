@@ -4892,7 +4892,7 @@ function refundRow(s, wallets) {
   const plan = s.refund_plan;
   if (!plan) return "";                                   // a server from before this change: no row, no guessing
   if (plan.mode === "none" || plan.mode === "blocked") return `<p class="muted mt" id="rWhy">${esc(plan.note)}</p>`;
-  const how = plan.mode === "single" ? `<p class="mt" id="rHow">الفلوس ترجع ${esc(plan.label)}</p>`
+  const how = plan.mode === "single" ? `<p class="mt" id="rHow">${plan.note ? esc(plan.note) : `الفلوس ترجع ${esc(plan.label)}`}</p>`
     : `<label class="f">طريقة الاسترداد<select id="rMethod">${(plan.options || []).map((o) =>
         `<option value="${esc(o.value)}" ${o.value === (plan.selected || "original") ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
   const needsWallet = plan.mode === "mixed" || (plan.method === "transfer" && !plan.channel_id);
@@ -4909,6 +4909,7 @@ function refundRow(s, wallets) {
 function confirmReturnScreen(s, lines, q) {
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
+    d.id = "rConfirm";
     const byId = new Map((s.lines || []).map((l) => [l.id, l]));
     const items = Object.entries(lines).map(([lid, qty]) => {
       const l = byId.get(lid);
@@ -5145,8 +5146,10 @@ async function viewSale(id) {
     btn.disabled = true;
     try {
       const picked = $("#rMethod")?.value || "auto";             // no list when the sale was paid one way
-      const refund_method = picked === "auto" ? (s.refund_plan?.method || "auto") : picked;
-      const channel_id = refund_method === "transfer" ? ($("#rWallet")?.value || null) : null;
+      // one way paid: the server works out the way and the wallet it already picked (Codex on #599)
+      const refund_method = picked;
+      const wayIsWallet = refund_method === "transfer" || (refund_method === "auto" && s.refund_plan?.method === "transfer");
+      const channel_id = wayIsWallet ? ($("#rWallet")?.value || null) : null;
       const q = await api(`/api/sales/${id}/return`, { method: "POST", body: { preview: true, lines, refund_method, channel_id } });
       if (!(await confirmReturnScreen(s, lines, q))) { btn.disabled = false; return; }
       const r = await api(`/api/sales/${id}/return`, { method: "POST", body: { lines, refund_method, channel_id, reason: $("#rReason").value, expected_refund: q.refund, expected_change_back: q.change_back || 0 } });

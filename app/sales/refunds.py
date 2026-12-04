@@ -186,6 +186,23 @@ def _nothing_left(db, ctx, sale, method=None):
             "note": "الفلوس اللي اتدفعت في الفاتورة دي رجعت خلاص"}
 
 
+def _items_left(db, ctx, sale):
+    """Some quantity of this invoice can still come back to stock, even when no money is left to give back
+    (a free or fully discounted item after the paid ones were returned: Codex on #599)."""
+    return bool(db.one(
+        "SELECT 1 FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id WHERE l.sale_id=?"
+        " AND l.org_id=? AND a.qty_base > a.returned_qty LIMIT 1", (sale["id"], ctx.org_id)))
+
+
+def _stock_only(db, ctx, sale, method):
+    """No money left, items left: the return still goes through for the stock, at zero value, the plain way."""
+    blocked = _nothing_left(db, ctx, sale, method)
+    if blocked["mode"] == "blocked" or not _items_left(db, ctx, sale):
+        return blocked
+    return {"mode": "single", "method": method, "channel_id": None, "options": [],
+            "label": REFUND_WAYS[method], "note": "مفيش فلوس هترجع: الأصناف بس ترجع المخزون"}
+
+
 def plan(db, ctx, sale, *, rules, rounding_left=None):
     """How the money goes back on this invoice, as the return screen shows it (owner 04/12/2026, part 2 of
     simple returns: «الفلوس ترجع بنفس طريقة الدفع من غير قايمة، والقايمة تظهر بس لو الدفع مختلط، والاختيار
@@ -213,7 +230,7 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
     if len(ways) == 1:
         method = ways[0]
         if room[method] <= 0:
-            return _nothing_left(db, ctx, sale, method)
+            return _stock_only(db, ctx, sale, method)
         channel = None
         if method == "transfer":              # only a wallet refund takes a channel; a card machine is not one
             open_channels = [c for (mm, c), cap in caps.items() if mm == "transfer" and cap > 0]
@@ -223,7 +240,7 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
     options = [{"value": "original", "label": "حسب وسائل الدفع الأصلية"}]
     options += [{"value": m, "label": REFUND_WAYS[m]} for m in ways if room[m] > 0]
     if len(options) == 1:          # no way left to give anything back: no choice worth showing
-        return _nothing_left(db, ctx, sale)
+        return _stock_only(db, ctx, sale, ways[0])
     return {"mode": "mixed", "method": None, "channel_id": None, "options": options, "selected": "original",
             "label": "حسب وسائل الدفع الأصلية", "note": ""}
 
