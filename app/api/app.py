@@ -2641,6 +2641,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              status=str(b.get("status") or ""), got=b.get("got")))
 
     @handler
+    async def proc_order_receipt(req):
+        """الوارد: record one delivery on an order line (how many boxes came). No stock moves here."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        return J(pp.add_receipt(db, ctx_of(req), req.path_params["id"], str(b.get("item_id") or ""),
+                                packs=b.get("packs"), key=b.get("key")))
+
+    @handler
     async def proc_supplier_name(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
@@ -4051,6 +4059,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/safety/sources", safety_source_add, methods=["POST"]),
         Route("/api/procurement/suggestions", proc_suggest),
         Route("/api/procurement/suggestions.xlsx", proc_suggest_xlsx),
+        Route("/api/procurement/orders/{id}/line/receipt", proc_order_receipt, methods=["POST"]),
         Route("/api/procurement/health", proc_health),
         Route("/api/procurement/plan", proc_plan),
         Route("/api/procurement/plan.xlsx", proc_plan_xlsx, methods=["POST"]),

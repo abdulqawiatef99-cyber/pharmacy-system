@@ -202,9 +202,46 @@ def set_line(db: Database, ctx: Context, order_id: str, item_id: str, *, status:
         else:
             ln["got"] = int(ln["packs"]) if status == "arrived" else 0
         ln["status"], ln["at"] = status, (at if status in ("arrived", "partial") else None)
+        if status in ("sent", "na"):
+            ln.pop("receipts", None)               # a reset line carries no deliveries any more
         _save(db, ctx.org_id, orders, at)
         audit.record(db, ctx, "purchase_order.line", "purchase_order", order_id, before=before,
                      after={"item_id": item_id, "status": status, "got": ln["got"]})
+    return _shape(o)
+
+
+def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, packs, key=None, now=None) -> dict:
+    """الوارد: one delivery recorded on a line — how many boxes came and when. Two deliveries add up, the line
+    becomes «وصل» when the whole quantity is in, and more than was ordered is refused instead of swallowed.
+    A record only: stock still moves through the approved purchase invoice (night 05/12, P4)."""
+    ctx.require("purchases.create")
+    n = _packs(packs)
+    at = _now(now)
+    with db.transaction():
+        orders = _load(db, ctx.org_id)
+        o = next((x for x in orders if x.get("id") == order_id and x.get("branch_id") == ctx.branch_id), None)
+        ln = next((x for x in (o or {}).get("lines", []) if x.get("item_id") == item_id), None)
+        if not ln:
+            raise NotFound("الطلبية أو الصنف غير موجود")
+        if key and ln.get("last_key") == key:
+            return _shape(o)                       # the same submit twice is one delivery, not two
+        if ln.get("status") == "na":
+            raise ValidationFailed("السطر ده متعلم «مش موجود عنده»؛ رجّعه «اتبعتت» الأول")
+        want, got = int(ln.get("packs") or 0), int(ln.get("got") or 0)
+        if got + n > want:
+            raise ValidationFailed(f"الواصل أكبر من المطلوب: الباقي {want - got} علبة بس")
+        receipts = ln.get("receipts") if isinstance(ln.get("receipts"), list) else []
+        receipts.append({"at": at, "packs": n, "by": ctx.user_id})
+        ln["receipts"] = receipts
+        if key:
+            ln["last_key"] = key
+        ln["got"] = got + n
+        ln["status"] = "arrived" if ln["got"] >= want else "partial"
+        ln["at"] = at
+        _save(db, ctx.org_id, orders, at)
+        audit.record(db, ctx, "purchase_order.receipt", "purchase_order", order_id,
+                     before={"got": got, "status": "sent" if not got else "partial"},
+                     after={"item_id": item_id, "packs": n, "got": ln["got"], "status": ln["status"]})
     return _shape(o)
 
 
@@ -220,7 +257,13 @@ def _status(o: dict) -> str:
 
 
 def _shape(o: dict) -> dict:
-    return {**o, "status": _status(o)}
+    """received = what the deliveries brought so far; missing = what the supplier still owes (a line he did not
+    have is not owed)."""
+    lines = o.get("lines", [])
+    received = sum(int(ln.get("got") or 0) for ln in lines)
+    missing = sum(max(int(ln.get("packs") or 0) - int(ln.get("got") or 0), 0)
+                  for ln in lines if ln.get("status") != "na")
+    return {**o, "status": _status(o), "received": received, "missing": missing}
 
 
 def list_orders(db: Database, ctx: Context) -> list[dict]:

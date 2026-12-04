@@ -5899,8 +5899,8 @@ async function viewProcurement() {
     const out = await api("/api/procurement/orders");
     const open = out.orders.filter((o) => o.status !== "done" && o.status !== "arrived").concat(out.orders.filter((o) => o.status === "arrived").slice(0, 5));
     $("#prTrack").className = open.length ? "" : "muted";
-    $("#prTrack").innerHTML = open.length ? open.map((o) => `<div><h3>${esc(o.supplier)} · ${esc(String(o.created_at).slice(0, 10))}</h3><ul>
-      ${o.lines.map((l) => `<li>${esc(l.label)} × ${l.packs} — <b>${PR_LINE_AR[l.status]}${l.status === "partial" ? ` ${l.got}` : ""}</b>
+    $("#prTrack").innerHTML = open.length ? open.map((o) => `<div><h3>${esc(o.supplier)} · ${esc(String(o.created_at).slice(0, 10))} — وصل ${o.received} · لسه ${o.missing}</h3><ul>
+      ${o.lines.map((l) => `<li>${esc(l.label)} × ${l.packs} — <b>${PR_LINE_AR[l.status]}${l.status === "partial" ? ` ${l.got}/${l.packs}` : ""}</b>
         ${["arrived", "partial", "na", "sent"].filter((s) => s !== l.status || s === "partial").map((s) => `<button type="button" class="chip tgl prLine" data-o="${esc(o.id)}" data-i="${esc(l.item_id)}" data-s="${s}" data-n="${l.packs}">${PR_LINE_AR[s]}</button>`).join(" ")}</li>`).join("")}</ul></div>`).join("")
       : "مفيش طلبيات مفتوحة. بعد ما تبعت طلبية لمورد اضغط «اتبعتت: تابعها».";
   };
@@ -6012,12 +6012,18 @@ async function viewProcurement() {
   });
   $("#prTrack").addEventListener("click", async (e) => {
     const b = e.target.closest(".prLine"); if (!b) return;
-    const body = { item_id: b.dataset.i, status: b.dataset.s };
-    if (b.dataset.s === "partial") {
-      const t = (prompt(`وصل كام علبة من ${b.dataset.n}؟`) || "").trim();
+    if (b.dataset.s === "partial") {          // a delivery: how many boxes came this time; two deliveries add up
+      const t = (prompt(`وصل كام علبة في الدفعة دي؟ (المطلوب ${b.dataset.n})`) || "").trim();
       if (!t) return;
-      body.got = t;
+      b.disabled = true;                       // one delivery per press, even on a slow connection
+      try {
+        await api(`/api/procurement/orders/${encodeURIComponent(b.dataset.o)}/line/receipt`, { method: "POST", body: { item_id: b.dataset.i, packs: t, key: newKey() } });
+        await drawTrack(); load().catch(() => {});
+      } catch (er) { toast(er.message, true); }
+      finally { b.disabled = false; }
+      return;
     }
+    const body = { item_id: b.dataset.i, status: b.dataset.s };
     try { await api(`/api/procurement/orders/${encodeURIComponent(b.dataset.o)}/line`, { method: "POST", body }); await drawTrack(); load().catch(() => {}); }
     catch (er) { toast(er.message, true); }
   });

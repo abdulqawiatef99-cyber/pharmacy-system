@@ -190,6 +190,8 @@ window.I18N_EN = {
 "أسبوع": "Week",
 "أسبوعين": "2 weeks",
 "اتبعتت": "Sent",
+"0 · 0 — وصل 0 · لسه 0": "0 · 0 — received 0 · still 0",
+"وصل كام علبة في الدفعة دي؟ (المطلوب 0)": "How many boxes came in this delivery? (ordered 0)",
 "وصل": "Arrived",
 "وصل جزء": "Partly arrived",
 "مش موجود عنده": "Not available there",
