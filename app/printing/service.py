@@ -240,7 +240,8 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
                     out["drawer"] = "sent" if (e.details or {}).get("drawer_opened") else "failed"
     except Exception as e:  # noqa: BLE001 — the sale is saved; report the device problem, never fail the sale
         log.exception("checkout devices failed for sale %s", sale.get("id"))
-        out["message"] = str(e)
+        # a printing failure must reach the screen as words, never as a raw exception text (M-064)
+        out["message"] = str(e) if isinstance(e, escpos.PrinterError) else "تعذر تجهيز الطباعة أو الدرج، راجع إعداد الطابعة"
         out["receipt"] = "failed" if want_receipt else "none"
         out["drawer"] = "failed" if want_drawer and out["drawer"] == "none" else out["drawer"]
     if want_drawer and out["drawer"] == "failed":

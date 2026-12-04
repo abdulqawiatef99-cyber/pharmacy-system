@@ -52,6 +52,14 @@ class Page(NamedTuple):
         return f"{f(self.w_mm)}x{f(self.h_mm)}"
 
 
+def win_error_text(e: BaseException, what: str) -> str:
+    """A Windows driver failure in the words the cashier reads: the driver's own English (pywintypes.error) is
+    kept out of the sentence, and its code stays for support when Windows gave one (M-064)."""
+    args = getattr(e, "args", ())
+    code = args[0] if args and isinstance(args[0], int) and args[0] > 0 else None
+    return what + (f" (كود {code})" if code else "")
+
+
 def _modules():
     try:
         import win32gui  # type: ignore
@@ -66,14 +74,14 @@ def _open(win32gui, printer: str):
     try:
         return win32gui.CreateDC("WINSPOOL", printer, None)    # None: the printer's own "Printing preferences"
     except Exception as e:  # noqa: BLE001 — pywintypes.error
-        raise PrinterError(f"طابعة ويندوز «{printer}» غير موجودة أو غير متاحة: {e}") from e
+        raise PrinterError(win_error_text(e, f"طابعة ويندوز «{printer}» غير موجودة أو غير متاحة، راجع اسم الطابعة في الإعدادات")) from e
 
 
 def _page(win32print, hdc) -> Page:
     try:
         pg = Page(*(int(win32print.GetDeviceCaps(hdc, i)) for i in (HORZRES, VERTRES, LOGPIXELSX, LOGPIXELSY)))
     except Exception as e:  # noqa: BLE001 — pywintypes.error
-        raise PrinterError(f"تعذر قراءة مقاس الورق من تعريف الطابعة في ويندوز: {e}") from e
+        raise PrinterError(win_error_text(e, "تعذر قراءة مقاس الورق من تعريف الطابعة في ويندوز، راجع مقاس الورق في إعدادات الطابعة")) from e
     if min(pg) <= 0:
         raise PrinterError("لم يُرجع تعريف الطابعة في ويندوز مقاس الورق")
     return pg
@@ -130,7 +138,7 @@ def print_pages(printer: str, make_pages: Callable[[Page], list[tuple[Image.Imag
         except PrinterError:
             raise
         except Exception as e:  # noqa: BLE001 — pywintypes.error from the driver or the spooler
-            raise PrinterError(f"تعذرت الطباعة عن طريق تعريف ويندوز: {e}") from e
+            raise PrinterError(win_error_text(e, "تعذرت الطباعة عن طريق تعريف ويندوز، راجع الطابعة في الإعدادات")) from e
     finally:
         win32gui.DeleteDC(hdc)
     if isinstance(job, int) and job > 0:
