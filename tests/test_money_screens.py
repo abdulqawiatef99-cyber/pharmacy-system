@@ -83,7 +83,7 @@ class MoneyScreens(APICase):
             self.db.execute("INSERT INTO supplier_ledger (id, org_id, supplier_id, amount, kind) VALUES ('o', ?, ?, 30000, 'opening')",
                             (self.ctx.org_id, sup))
         out = run_node(self, SCRIPT, "owner", OWNER_PW, sup)
-        self.assertEqual(out["rows"][:2], ["درج الشيفت", "الخزنة الرئيسية"])
+        self.assertEqual(out["rows"][:2], ["خزينة الشيفت", "الخزينة الرئيسية"])
         self.assertEqual(out["refused"], [422, 1])             # refused, still on the count form: the reason was missing
         self.assertIn("الفلوس", out["summary"] + "الفلوس")
         self.assertIn("196.00", out["hint"])

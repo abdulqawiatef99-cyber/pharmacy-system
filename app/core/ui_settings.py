@@ -88,7 +88,7 @@ def save(db: Database, ctx: Context, changes: dict) -> dict:
             seen: dict = {}
             for a, k in full.items():
                 if k in seen:
-                    raise ValidationFailed(f"الزرار {k} متاخد لحاجة تانية في شاشة البيع", code="key_conflict",
+                    raise ValidationFailed(f"الزر {k} متاخد لأمر تاني في شاشة البيع", code="key_conflict",
                                            details={"key": k, "actions": [seen[k], a]})
                 seen[k] = a
             new["pos_keys"] = full

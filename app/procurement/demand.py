@@ -206,22 +206,22 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
                 c = acc.setdefault(iid, {}).setdefault(mo, [Decimal(0), 0])
                 c[0] += packs * pack[iid]
                 c[1] += len(sids)
-    start_local = f"{ms[0]}-01T00:00:00"
+    # review g-speed 3: the program's own sales are summed per item and calendar month inside the database (each
+    # local month turned into its UTC bounds) instead of reading every movement of the year into Python
+    bounds = [_utc(f"{mo}-01T00:00:00") for mo in ms] + [_utc(_next_month(ms[-1]) + "-01T00:00:00")]
+    month_of = "CASE " + " ".join("WHEN created_at >= ? THEN ?" for _ in ms) + " END"
+    month_args = [a for i in range(len(ms) - 1, -1, -1) for a in (bounds[i], ms[i])]     # newest edge first
     for r in db.all(
-            "WITH w AS MATERIALIZED (SELECT item_id, ref_id, movement_type, qty_delta, created_at FROM stock_movements"
-            " WHERE org_id=? AND +branch_id=? AND movement_type IN ('sale','sale_return') AND created_at >= ?)"
-            " SELECT item_id, ref_id, movement_type, qty_delta, created_at FROM w",
-            (ctx.org_id, ctx.branch_id, _utc(start_local))):
-        mo = _local(r["created_at"])[:7]
-        if mo not in keep:
-            continue
-        c = acc.setdefault(r["item_id"], {}).setdefault(mo, [Decimal(0), 0, set()])
-        if len(c) == 2:
-            c.append(set())
-        c[0] -= int(r["qty_delta"])
-        if r["movement_type"] == "sale" and r["ref_id"] not in c[2]:
-            c[2].add(r["ref_id"])
-            c[1] += 1
+            "WITH w AS MATERIALIZED (SELECT item_id, ref_id, movement_type, qty_delta,"
+            f" {month_of} mo FROM stock_movements"
+            " WHERE org_id=? AND +branch_id=? AND movement_type IN ('sale','sale_return') AND created_at >= ?"
+            " AND created_at < ?)"
+            " SELECT item_id, mo, -sum(qty_delta) units,"
+            " count(DISTINCT CASE WHEN movement_type='sale' THEN ref_id END) events FROM w GROUP BY item_id, mo",
+            (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1])):
+        c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Decimal(0), 0])
+        c[0] += int(r["units"])
+        c[1] += int(r["events"])
     first = arch.get("first")
     for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
                     " AND branch_id=?", (ctx.org_id, ctx.branch_id)):
@@ -238,6 +238,11 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     items = {iid: {mo: {"units": max(int(c[0].quantize(Decimal(1), ROUND_HALF_UP)), 0), "events": int(c[1])}
                    for mo, c in per.items()} for iid, per in acc.items()}
     return {"months": ms, "items": items, "cutoff": cut, "archive_from": first}
+
+
+def _next_month(mo: str) -> str:
+    y, m = int(mo[:4]), int(mo[5:7])
+    return f"{y + (m == 12):04d}-{m % 12 + 1:02d}"
 
 
 def _local_day(local_iso: str) -> str:

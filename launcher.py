@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import json
 import secrets
@@ -162,6 +163,64 @@ def recover(code_home: Path, h: Path, selected_id, attempts: int = 3) -> bool:
     return False
 
 
+RESTORE_FAILED = "restore_failed.json"
+RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"      # same name as app/core/backup.RESTORE_ACCEPTED
+
+
+def _accepted_by_owner(pending: Path, marker: Path) -> bool:
+    """The first-run screen writes this only after the owner read a backup's warnings (a stock difference) and
+    confirmed. It holds the sha256 of the file he confirmed, so a different file put in its place afterwards
+    cannot ride on that confirmation: the marker then does not apply and the restore is refused as before."""
+    try:
+        want = str(json.loads(marker.read_text(encoding="utf-8")).get("sha256") or "")
+        if len(want) != 64:
+            return False
+        h = hashlib.sha256()
+        with open(pending, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest() == want
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def run_pending_restore(program: Path, h: Path, env: dict, flags: int) -> bool | None:
+    """A restore asked from the first-run screen. A refused restore used to be renamed "restored-..." and the
+    program opened on the empty setup screen with the reason only in logs/restore.log (review e-backup 2): now
+    the file is kept as "restore-FAILED-..." and the reason is left for the first-run screen to show."""
+    pending = h / "data" / "pending_restore.zip"
+    if not pending.exists():
+        return None
+    (h / "logs").mkdir(parents=True, exist_ok=True)
+    (h / "backups").mkdir(parents=True, exist_ok=True)
+    marker = h / "data" / RESTORE_ACCEPTED
+    args = [sys.executable, str(program / "manage.py"), "restore", str(pending), "--yes",
+            "--pre-dir", str(h / "backups" / "pre-restore")]
+    if _accepted_by_owner(pending, marker):
+        args.append("--accept-warnings")       # the owner saw the stock difference on the screen and said yes
+    try:
+        r = subprocess.run(args, cwd=h, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           creationflags=flags)
+    finally:
+        marker.unlink(missing_ok=True)          # one confirmation covers one file, never a later one
+    out = (r.stdout or b"").decode("utf-8", "replace")
+    with open(h / "logs" / "restore.log", "a", encoding="utf-8") as log:
+        log.write(out)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    marker = h / "data" / RESTORE_FAILED
+    if r.returncode == 0:
+        pending.replace(h / "backups" / f"restored-{stamp}.zip")
+        marker.unlink(missing_ok=True)
+        return True
+    kept = h / "backups" / f"restore-FAILED-{stamp}.zip"
+    pending.replace(kept)
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    reason = next((x for x in reversed(lines) if "REFUSED" in x or "Error" in x), lines[-1] if lines else "")
+    marker.write_text(json.dumps({"at": stamp, "file": kept.name, "code": r.returncode, "reason": reason[:500]},
+                                 ensure_ascii=False), encoding="utf-8")
+    return False
+
+
 def main() -> int:
     if running():
         open_program(URL)
@@ -211,13 +270,7 @@ def _main(h: Path) -> int:
             if not recover(code_home, h, selected_id):
                 return 1
             continue
-        pending = h / "data" / "pending_restore.zip"
-        if pending.exists():                     # restore asked from the first-run screen
-            with open(h / "logs" / "restore.log", "a", encoding="utf-8") as log:
-                subprocess.run([sys.executable, str(program / "manage.py"), "restore", str(pending), "--yes",
-                                "--pre-dir", str(h / "backups" / "pre-restore")], cwd=h, env=env,
-                               stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
-            pending.replace(h / "backups" / f"restored-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+        run_pending_restore(program, h, env, flags)
         with open(h / "logs" / "server.log", "a", encoding="utf-8") as log:
             host = "0.0.0.0" if lan_enabled(h) else "127.0.0.1"
             boot_id = secrets.token_hex(16)

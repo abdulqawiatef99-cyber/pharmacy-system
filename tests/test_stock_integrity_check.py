@@ -2,6 +2,7 @@
 each backup run; a mismatch raises a red alert (error notification + banner on /api/me) and an audit row, and
 is never repaired silently. Damage is simulated with raw SQLite writes, as a damaged file or a hand edit
 would be. Synthetic data only."""
+import json
 import sqlite3
 import time
 from dataclasses import replace
@@ -257,14 +258,14 @@ class TestScale(Base):
 
 
 class TestWhenItRuns(Base):
-    def test_after_every_backup_run_even_a_refused_one(self):
+    def test_after_every_backup_run_also_one_with_a_difference(self):
         ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
         st = ab.run()
         self.assertTrue(st["last_ok"])
         self.assertEqual(self.audits(integrity.MISMATCH), [])
         self.raw("UPDATE stock_balances SET qty = qty + 2 WHERE item_id=?", (self.pan,))
         st = ab.run(force=True)
-        self.assertFalse(st["last_ok"])                                  # backup.create refuses a mismatched db
+        self.assertTrue(st["last_ok"])          # written with a warning (review e-backup 1); the check still alerts
         self.assertEqual(len(self.audits(integrity.MISMATCH)), 1)
         self.assertEqual(len(self.alerts()), 1)
         self.assertIn("backup", self.audits(integrity.MISMATCH)[0]["after_json"])
@@ -273,8 +274,13 @@ class TestWhenItRuns(Base):
         ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
         self.assertTrue(ab.run()["last_ok"])
         self.raw("UPDATE stock_balances SET qty = qty + 2 WHERE item_id=?", (self.pan,))   # outside the program
+        # review e7: an edit outside the program is now seen and backed up; to reach the "no changes" path with
+        # the difference in place, the state is set as if the change check had not seen it
+        state = json.loads(ab.state_path.read_text(encoding="utf-8"))
+        state["db_changes"] = self.db.change_marker()
+        ab.state_path.write_text(json.dumps(state), encoding="utf-8")
         st = ab.run()
-        self.assertEqual(st.get("skipped"), "no_changes")          # the fingerprint did not see it ...
+        self.assertEqual(st.get("skipped"), "no_changes")          # the change check did not see it ...
         self.assertEqual(len(self.audits(integrity.MISMATCH)), 1)  # ... the stock check did
         self.assertEqual(len(self.alerts()), 1)
 

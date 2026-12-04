@@ -38,7 +38,7 @@ def require_open_shift(db: Database, ctx: Context, branch_id: str | None = None)
     register = registers.require_current(db, ctx, branch_id)
     sid = _register_shift(db, ctx, register["id"])
     if not sid:
-        raise Conflict("الدرج ده مفيش فيه شيفت مفتوح — افتح شيفت قبل أي عملية نقدية", code="no_open_shift")
+        raise Conflict("الخزينة دي مفيش فيها شيفت مفتوح — افتح شيفت قبل أي عملية نقدية", code="no_open_shift")
     return sid
 
 
@@ -53,7 +53,7 @@ def _report_access(db: Database, ctx: Context, s) -> None:
         return
     register = registers.current(db, ctx, s["branch_id"])
     if not register or register["id"] != s["register_id"]:
-        raise Forbidden("الشيفت ده يخص درج تاني", code="other_register_shift")
+        raise Forbidden("الشيفت ده يخص خزينة تانية", code="other_register_shift")
 
 
 def record(db: Database, ctx: Context, amount: int, kind: str, ref_id: str | None = None,
@@ -140,6 +140,31 @@ def _return_rows(db: Database, s) -> list[dict]:
         " LEFT JOIN payment_channels c ON c.id=r.channel_id AND c.org_id=r.org_id"
         " ORDER BY r.created_at,r.id", (s["id"], s["org_id"], s["org_id"], s["id"], s["register_id"],
                                        s["org_id"], s["branch_id"], s["opened_at"], s["closed_at"] or "9999-12-31"))]
+
+
+def _other_refund_rows(db: Database, s) -> list[dict]:
+    """Cash refunds of this drawer with no sale_returns row (review a-money 5): an old E-Stock invoice's return
+    (ref: its return id) and the kept change the return that emptied an invoice gave back (ref: the sale; it
+    belongs to that return, so it is not one more return). Shown as their own lines; amounts as in the drawer."""
+    rows = db.all(
+        "SELECT m.id, m.ref_id, -m.amount amount, m.note, m.created_at, u.full_name by, x.id sale_id, x.sale_no,"
+        " sold.full_name sold_by, (SELECT coalesce(r.part_of,r.id) FROM sale_returns r WHERE r.org_id=m.org_id"
+        " AND r.sale_id=x.id ORDER BY r.rowid DESC LIMIT 1) back_of FROM cash_movements m"
+        " LEFT JOIN sales x ON x.id=m.ref_id AND x.org_id=m.org_id"
+        " LEFT JOIN users u ON u.id=m.created_by LEFT JOIN users sold ON sold.id=x.created_by"
+        " WHERE m.shift_id=? AND m.org_id=? AND m.kind='refund'"
+        " AND NOT EXISTS (SELECT 1 FROM sale_returns r WHERE r.id=m.ref_id AND r.org_id=m.org_id)"
+        " ORDER BY m.created_at, m.id", (s["id"], s["org_id"]))
+    return [{"id": r["id"], "return_id": r["back_of"] or r["ref_id"] or r["id"], "sale_id": r["sale_id"],
+             "sale_no": r["sale_no"], "created_at": r["created_at"], "method": "cash", "amount": r["amount"],
+             "rounding": 0, "channel_id": None, "channel": "", "reason": r["note"], "by": r["by"],
+             "sold_by": r["sold_by"], "kind": "kept_change_back" if r["sale_id"] else "estock_return",
+             "note": r["note"]} for r in rows]
+
+
+def _refund_rows(db: Database, s) -> list[dict]:
+    rows = _return_rows(db, s) + _other_refund_rows(db, s)
+    return sorted(rows, key=lambda r: (r["created_at"], r["id"]))
 
 
 def _returns_of(rows: list[dict]) -> dict:
@@ -264,7 +289,7 @@ class CashDrawer:
         where, args = _sales_of(s)
         card = self.db.one("SELECT coalesce(sum(paid_card),0) c, coalesce(sum(paid_transfer),0) t, coalesce(sum(rounding),0) rd,"
                            f" coalesce(sum(on_credit),0) cr, count(*) n FROM sales x WHERE {where}", args)
-        refund_payments = _return_rows(self.db, s)
+        refund_payments = _refund_rows(self.db, s)
         by_channel = _channels_of(self.db, where, args, refund_payments)
         rets = _returns_of(refund_payments)
         # from the deliveries still with a courier (few), not from every sale of the branch (#113)
@@ -287,7 +312,7 @@ class CashDrawer:
         return s["opening_cash"] + m["t"]
 
     def movement(self, ctx: Context, amount: int, kind: str, note: str) -> None:
-        """Payout (مصروف من الدرج) or deposit by an authorized user, with a reason."""
+        """Payout (مصروف من الخزينة) or deposit by an authorized user, with a reason."""
         ctx.require("cash.manage")
         if kind not in ("payout", "deposit") or type(amount) is not int or amount <= 0:
             raise ValidationFailed("بيانات الحركة غير صحيحة")
@@ -304,10 +329,10 @@ class CashDrawer:
         shift = _shift_row(self.db, ctx, shift_id)
         if shift and shift["branch_id"] == ctx.branch_id:
             if shift["register_id"] != register["id"] and not registers.can_manage(ctx):
-                raise Forbidden("إغلاق شيفت درج تاني للمالك أو المدير", code="other_register_shift")
+                raise Forbidden("إغلاق شيفت خزينة تانية للمالك أو المدير", code="other_register_shift")
             if shift["status"] == "open":
                 return shift
-        raise Conflict("الشيفت ده اتقفل أو اتغيّر. حدّث الشاشة وعدّ الدرج من جديد", code="shift_changed")
+        raise Conflict("الشيفت ده اتقفل أو اتغيّر. حدّث الشاشة وعدّ الخزينة من جديد", code="shift_changed")
 
     def close(self, ctx: Context, counted_cash: int | None = None, note: str | None = None,
               denominations: dict | None = None, shift_id: str | None = None, *, float_left: int | None = None,
@@ -334,9 +359,9 @@ class CashDrawer:
             else:
                 left = min(shift["opening_cash"], counted_cash) if float_left is None else float_left
             if not isinstance(left, int) or isinstance(left, bool) or left < 0:
-                raise ValidationFailed("الفكة اللي هتفضل في الدرج غير صحيحة")
+                raise ValidationFailed("الفكة اللي هتفضل في الخزينة غير صحيحة")
             if left > counted_cash:
-                raise ValidationFailed("الفكة اللي هتفضل في الدرج أكبر من المعدود", code="float_too_large",
+                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large",
                                        details={"counted": counted_cash, "float_left": left})
             split = None
             if detail and float_left is None and left:
@@ -345,7 +370,7 @@ class CashDrawer:
             if detail:
                 split = shift_tools.split_for(detail, shift_tools.get_target(self.db, ctx.org_id), left)
                 if split.get("exact") is False:
-                    raise ValidationFailed("الفئات المعدودة ما تكوّنش الفكة اللي هتفضل في الدرج. اختار مبلغ من الفئات دي،"
+                    raise ValidationFailed("الفئات المعدودة ما تكوّنش الفكة اللي هتفضل في الخزينة. اختار مبلغ من الفئات دي،"
                                            " أو بدّل الفئات وعدّها تاني قبل التقفيل",
                                            code="float_split_impossible", details={"float_left": left})
             receiver = self._receiver(ctx, counted_cash - left, handover)
@@ -368,7 +393,7 @@ class CashDrawer:
                 who = self.db.one("SELECT full_name FROM users WHERE id=?", (ctx.user_id,))["full_name"]
                 notify.emit(self.db, ctx, "cash_difference", "error" if diff < 0 else "warning",
                             f"{'عجز' if diff < 0 else 'زيادة'} في الخزينة {abs(diff) / 100:,.2f} ج",
-                            f"إغلاق الشيفت: {who} · الدرج: {shift['register_name']}" + (f" · {note.strip()}" if (note or "").strip() else ""),
+                            f"إغلاق الشيفت: {who} · الخزينة: {shift['register_name']}" + (f" · {note.strip()}" if (note or "").strip() else ""),
                             "cash_shift", sid)
         from ..core import autobackup
         autobackup.trigger("shift_close")
@@ -427,7 +452,7 @@ class CashDrawer:
                             f" coalesce(sum(discount_total),0) discount, coalesce(sum(rounding),0) rounding FROM sales x WHERE {where}", args)
         voided = sum(self.db.one(f"SELECT count(*) n FROM sales x WHERE {clause}", args)["n"]
                      for clause, args in shift_void_filters(s))
-        refund_payments = _return_rows(self.db, s)
+        refund_payments = _refund_rows(self.db, s)
         rets = _returns_of(refund_payments)
         by_channel = _channels_of(self.db, where, args, refund_payments)
         names = {u["id"]: u["full_name"] for u in self.db.all(

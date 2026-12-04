@@ -1,7 +1,8 @@
 """Short-lived authorization for a supervisor's on-screen approval.
 
-A write challenge comes from a permission refusal and identifies the exact
-request the supervisor sees. A grant may authorize that write once.
+A challenge comes from a permission refusal and identifies the exact request
+(method, path, permission) the supervisor sees, for reads and writes alike: a
+grant is only issued against one. A write grant may authorize that write once.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ class Challenge:
     subject: tuple[str, str, str]
     action: str
     permission: str
-    intent: Intent
+    intent: Intent | None          # None for a read (GET): bound to its method, path and permission only
     until: float
     pin_confirmed: bool = False
 
@@ -77,7 +78,7 @@ def clear() -> None:
         _challenges.clear()
 
 
-def challenge(ctx: Context, session: str, action: str, permission: str, intent: Intent) -> str:
+def challenge(ctx: Context, session: str, action: str, permission: str, intent: Intent | None) -> str:
     now = time.monotonic()
     with _lock:
         return _store(_challenges, Challenge(_subject(ctx, session), action, permission, intent,
@@ -102,14 +103,14 @@ def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, 
     now = time.monotonic()
     subject = _subject(ctx, session)
     perms = {perm}
-    intent = None
     with _lock:
-        if not action.startswith("GET "):
-            origin = _challenges.get(_digest(challenge_token))
-            if (origin is None or origin.until <= now
-                    or (origin.subject, origin.action, origin.permission) != (subject, action, perm)):
-                raise ValidationFailed("اطلب الموافقة من العملية نفسها", code="approval_intent_required")
-            intent = origin.intent
+        # reads too (review d-security 2): a grant only for the refusal the server itself answered
+        origin = _challenges.get(_digest(challenge_token))
+        if (origin is None or origin.until <= now
+                or (origin.subject, origin.action, origin.permission) != (subject, action, perm)
+                or (origin.intent is None) != action.startswith("GET ")):
+            raise ValidationFailed("اطلب الموافقة من العملية نفسها", code="approval_intent_required")
+        intent = origin.intent
         key = _digest(previous) if previous else None
         old = _grants.get(key)
         if (old and not old.used and old.until > now and (old.subject, old.approver_id, old.action, old.intent)

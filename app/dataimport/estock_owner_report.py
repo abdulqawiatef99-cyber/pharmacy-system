@@ -15,10 +15,10 @@ from pathlib import Path
 TABLE_AR = {
     "Products": "صنف", "Product_Amount": "رصيد تشغيلة", "Branches_Product_Amount": "رصيد تشغيلة (نسخة الفرع)",
     "Customer": "عميل", "Vendor": "مورد", "Purchase_header": "فاتورة شراء", "Sales_header": "فاتورة بيع",
-    "sales lines": "سطر بيع", "Cash_depots": "خزنة أو محفظة", "Gedo_customers": "كشوف حساب العملاء",
+    "sales lines": "سطر بيع", "Cash_depots": "خزينة أو محفظة", "Gedo_customers": "كشوف حساب العملاء",
     "Gedo_Vendors": "كشوف حساب الموردين", "Gedo_branches": "حساب الصيدلية التانية", "stock": "المخزون",
     "export": "قراية إي ستوك", "Shortcoming": "النواقص", "Stores": "مخزن", "Companys": "شركة",
-    "Cash_disk_close": "قفل الخزنة", "Gedo_Financial": "دفتر الفلوس", "Back_sales_header": "مرتجع بيع",
+    "Cash_disk_close": "قفل الخزينة", "Gedo_Financial": "دفتر الفلوس", "Back_sales_header": "مرتجع بيع",
     "Branches_sales_details": "سطور البيع", "Sales_details": "سطور البيع", "Purchase_details": "سطور الشراء",
     "Product_groups": "مجموعة أصناف", "Product_units": "وحدة", "Users": "موظف", "Employees": "موظف",
 }
@@ -48,7 +48,7 @@ ASKS: list[tuple] = [   # (pattern, what, ask[, what the program did])
     (r"confirmed balance", "رصيد اتغيّر في إي ستوك بعد ما أكدته", "أكّد الرصيد تاني على التقرير الجديد"),
     (r"balance sign", "إشارة الأرصدة شكلها بالعكس", "افتح كشف حساب 3 عملاء أو موردين في إي ستوك وقول الإشارة الصح"),
     (r"مش موجود في قايمة إي ستوك", "التاريخ فيه أرقام عملاء أو موردين مش في القايمة",
-     "مفيش حاجة لازمة: السطور محفوظة. لو تعرف الأرقام دي مين قول", "السطور محفوظة في الأرشيف زي ما هي"),
+     "مش مطلوب منك أي شيء: السطور محفوظة. لو تعرف الأرقام دي مين قول", "السطور محفوظة في الأرشيف زي ما هي"),
     (r"فاتورة شراء متعلقة ومورّدها", "فاتورة شراء متعلقة من غير مورد معروف", "قول الفاتورة دي من أنهي مورد",
      "ما اتعملتش مسودة؛ مكتوبة هنا وفي الأرشيف بس"),
     (r"سطر بيع كبير", "سطر بيع بقيمة كبيرة", "اتأكد إن الرقم ده صح في إي ستوك (غالبًا غلطة إدخال)",
@@ -61,12 +61,12 @@ ASKS: list[tuple] = [   # (pattern, what, ask[, what the program did])
      "تحت التصريف = بضاعة المورد عندك لحد ما تتباع: البرنامج لسه مابيفرّقهاش عن بضاعتك، فرصيدها بيتنقل في مخزونك"
      " ورصيد المورد زي إي ستوك، واتعلّمت كده في التقرير"),
      "الفواتير محفوظة في الأرشيف زي ما هي؛ ولا واحدة اتحسبت بضاعة تحت التصريف ولا دين جديد"),
-    (r"مالوش حساب في البرنامج", "خزنة من غير حساب في البرنامج وعليها رصيد", "قول الرصيد ده يروح أنهي حساب",
+    (r"مالوش حساب في البرنامج", "خزينة من غير حساب في البرنامج وعليها رصيد", "قول الرصيد ده يروح أنهي حساب",
      "ما اتعملهاش حساب (قرارك)؛ رصيدها مكتوب هنا وتاريخها في الأرشيف"),
     (r"^impossible values$", "سطور بقيم مستحيلة في إي ستوك",
      "القراية النهائية تبقى وإي ستوك مقفول خالص؛ لو السطور دي فضلت بعدها، ابعت أرقام الفواتير دي من شاشة إي ستوك",
      "اتحفظت لوحدها في الأرشيف ومش داخلة في أي حساب ولا مرتجع ولا تقرير ولا مطابقة فلوس"),
-    (r"درج الشيفت", "مش واضح أنهي درج هو درج الشيفت", "قول أنهي درج هو درج الشيفت",
+    (r"درج الشيفت", "مش واضح أنهي خزينة هي خزينة الشيفت", "قول أنهي خزينة هي خزينة الشيفت",
      "ما اتنقلش لسه: الرصيد مستني خدمة الحسابات (F105)، ومكتوب هنا بمصدره"),
 ]
 
@@ -165,7 +165,7 @@ def _balances_line(plan) -> dict | None:
             "estock": f"إجمالي الأرصدة في إي ستوك {_money(src)} ج (الأكبر الأول في openings-to-confirm.xlsx)",
             "done": done,
             "ask": "أكّد الرصيد الحقيقي لكل مورد وعميل: بعد النقل من شاشة «تصحيح الأرصدة بعد النقل» في البرنامج"
-                   " (من «الخزنة والحسابات»)، أو في openings-to-confirm.xlsx قبله؛ الفرق بيتسجل تسوية افتتاحية مش دفع",
+                   " (من «الخزينة الرئيسية والحسابات»)، أو في openings-to-confirm.xlsx قبله؛ الفرق بيتسجل تسوية افتتاحية مش دفع",
             "value": src}
 
 
@@ -196,9 +196,9 @@ def _money_moved_line(pending: list[dict], money: dict) -> dict:
             + ("" if not money.get("mismatches") else f" إلا {money['mismatches']} (القسم ٢)"))
     if shift:
         done += "؛ " + "، ".join(f"«{d['name']}» {_money(d['balance'])} ج" for d in shift) + \
-            " درج الشيفت: مش حساب، يبقى نقدية أول شيفت لما تفتح الشيفت"
-    return {"what": "حسابات الفلوس من إي ستوك (الخزنة والبنك والمحافظ)", "estock": f"{parts} — القيمة {_money(tot)} ج",
-            "done": done, "ask": "اعدّ الخزنة وراجع كل محفظة وحساب بنك؛ أي فرق يتسجل بالجرد من شاشة الحسابات",
+            " خزينة الشيفت: مش حساب، يبقى نقدية أول شيفت لما تفتح الشيفت"
+    return {"what": "حسابات الفلوس من إي ستوك (الخزينة الرئيسية والبنك والمحافظ)", "estock": f"{parts} — القيمة {_money(tot)} ج",
+            "done": done, "ask": "اعدّ الخزينة الرئيسية وراجع كل محفظة وحساب بنك؛ أي فرق يتسجل بالجرد من شاشة الحسابات",
             "value": tot}
 
 
@@ -206,12 +206,12 @@ def _money_line(pending: list[dict]) -> dict | None:
     if not pending:
         return None
     tot = sum(abs(d["balance"]) for d in pending)
-    parts = "، ".join(f"«{d['name']}» {_money(d['balance'])} ج" + (" (درج الشيفت: نقدية أول شيفت)" if d["shift"] else "")
+    parts = "، ".join(f"«{d['name']}» {_money(d['balance'])} ج" + (" (خزينة الشيفت: نقدية أول شيفت)" if d["shift"] else "")
                       for d in sorted(pending, key=lambda d: -abs(d["balance"])))
-    return {"what": f"رصيد الخزنة والمحافظ ({len(pending)} حساب) في إي ستوك",
+    return {"what": f"رصيد الخزينة الرئيسية والمحافظ ({len(pending)} حساب) في إي ستوك",
             "estock": f"{parts} — القيمة {_money(tot)} ج",
             "done": "ما اتنقلتش لسه: بتتنقل أرصدة افتتاحية بخدمة الحسابات (F105) لما تنزل؛ مكتوبة هنا بمصدرها",
-            "ask": "اعدّ الخزنة وراجع المحافظ وأكّد إن الأرصدة دي صح؛ ولحد ما تتنقل ماتعتمدش على رصيدها في البرنامج",
+            "ask": "اعدّ الخزينة الرئيسية وراجع المحافظ وأكّد إن الأرصدة دي صح؛ ولحد ما تتنقل ماتعتمدش على رصيدها في البرنامج",
             "value": tot}
 
 
@@ -228,7 +228,7 @@ def _pct(a, b) -> str:
 def _margin(plan, rec: dict) -> list[str]:
     out = []
     if "items" not in rec:
-        return ["  النقل وقف قبل ما يكتب حاجة: المطابقة بتتعمل بعد ما تقرر اللي في أول التقرير."]
+        return ["  النقل وقف قبل ما يكتب أي شيء: المطابقة بتتعمل بعد ما تقرر اللي في أول التقرير."]
     it = rec["items"]
     out.append(f"  الأصناف: إي ستوك {it['estock']}، البرنامج {it['program']} — اتطابق {min(it['estock'], it['program'])}"
                f" من {it['estock']} ({_pct(it['program'], it['estock'])})")
@@ -356,12 +356,12 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
     places = _money_pending(plan)
     pending = [] if moved_money else places
     if blocked:
-        result = f"النتيجة: النقل وقف — فيه {len(plan.blocking)} حاجة لازم تقررها الأول، ومفيش أي حاجة اتكتبت"
+        result = f"النتيجة: النقل وقف — فيه {len(plan.blocking)} نقطة لازم تقررها الأول، ومفيش أي شيء اتكتب"
     elif rec.get("ok") and pending:
         result = ("النتيجة: الأصناف والمخزون والموردين والعملاء والتاريخ اتنقلوا والمطابقة 100%؛"
-                  f" رصيد الخزنة والمحافظ ({_money(sum(abs(d['balance']) for d in pending))} ج) لسه ما اتنقلش — القسم ١")
+                  f" رصيد الخزينة الرئيسية والمحافظ ({_money(sum(abs(d['balance']) for d in pending))} ج) لسه ما اتنقلش — القسم ١")
     elif rec.get("ok"):
-        result = "النتيجة: كل حاجة اتنقلت والمطابقة 100% — اللي تحت محتاج تأكيدك بس"
+        result = "النتيجة: كل البيانات اتنقلت والمطابقة 100% — اللي تحت محتاج تأكيدك بس"
     else:
         result = f"النتيجة: اتنقل لكن المطابقة فيها {len(rec.get('mismatches') or [])} فرق — شوف القسم ٢"
     lines = ["تقرير نقل إي ستوك للمالك"]
@@ -378,7 +378,7 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
                         "estock": (f"{FIELD_AR[d['field']]} " if d.get("field") in FIELD_AR else "") + f"{d['estock_value']}"
                                   + (f" — القيمة {_money(v)} ج" if v else "")
                                   + (f" ({_plain(d['action']).split(':')[0]})" if done else ""),
-                        "done": "وقف النقل لحد قرارك (مفيش حاجة اتكتبت)" if d["severity"] == "block"
+                        "done": "وقف النقل لحد قرارك (مفيش شيء اتكتب)" if d["severity"] == "block"
                                 else (done or _plain(d["action"])),
                         "ask": ask, "value": v, "stops": d["severity"] == "block"})
     ml = _money_moved_line(places, moved_money) if moved_money else _money_line(pending)
@@ -397,11 +397,11 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
                   f"     المطلوب منك: {e['ask']}"]
     lines += ["", "٢. المطابقة (قد إيه اتطابق وقد إيه لأ):"] + _margin(plan, rec)
     if moved_money:
-        lines.append(f"  الخزنة والمحافظ: {moved_money['accounts']} حساب اتنقل بإجمالي {_money(moved_money['program_total'])} ج"
+        lines.append(f"  الخزينة الرئيسية والمحافظ: {moved_money['accounts']} حساب اتنقل بإجمالي {_money(moved_money['program_total'])} ج"
                      f" — اتطابق {moved_money['accounts'] - moved_money['mismatches']} من {moved_money['accounts']}"
                      f" ({_pct(moved_money['accounts'] - moved_money['mismatches'], moved_money['accounts'])})")
     if pending:
-        lines.append(f"  الخزنة والمحافظ: {len(pending)} حساب بإجمالي {_money(sum(abs(d['balance']) for d in pending))} ج"
+        lines.append(f"  الخزينة الرئيسية والمحافظ: {len(pending)} حساب بإجمالي {_money(sum(abs(d['balance']) for d in pending))} ج"
                      " لسه ما اتنقلتش (خدمة الحسابات F105)؛ مش داخلين في المطابقة لحد ما يتنقلوا")
     groups: dict[str, list] = defaultdict(list)
     for d in rest:
@@ -431,7 +431,7 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
     if refs:
         lines += ["", "  أرقام مرجع بس (مش فلوس اتنقلت):"]
         lines += [f"    - «{d['name']}» في إي ستوك {_money(d.get('balance') or 0)} ج: قرار المالك إنها مش فلوس حقيقية؛"
-                  " حسابها بيبدأ بصفر ودرج أول شيفت = اللي تعدّه ليلة النقل" for d in refs]
+                  " حسابها بيبدأ بصفر وخزينة أول شيفت = اللي تعدّه ليلة النقل" for d in refs]
     doubt = [d for d in plan.dq if d["table"] == "Products" and d["severity"] in ("review", "block")
              and not _for_owner(d)]
     if doubt:

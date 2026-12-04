@@ -44,7 +44,9 @@ def update(db: Database, ctx: Context, sid: str, data: dict) -> dict:
     for k in ("phone", "payment_terms"):
         if k in data:
             changes[k] = (str(data[k] or "").strip() or None)
-    if "name" in data and str(data["name"]).strip():
+    if "name" in data and not str(data["name"] or "").strip():
+        raise ValidationFailed("اكتب اسم المورد")          # was ignored silently (review c-purchasing 16)
+    if "name" in data:
         from ..catalog.normalize import normalize_text
         changes["name"] = str(data["name"]).strip()
         changes["name_norm"] = normalize_text(changes["name"])
@@ -252,20 +254,30 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     """Items to order: marked short by someone, at/below their reorder level, or sold out while
     they sold in the last 60 days."""
     ctx.require("inventory.read")
-    since = ((today or date.today()) - timedelta(days=60)).isoformat()
+    day = today or date.today()
+    since = (day - timedelta(days=60)).isoformat()
+    # stock: what can still be sold (expired lots are not on the shelf, as in the order plan); sold: this
+    # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
     rows = db.all(
-        "WITH st AS (SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? AND branch_id=? GROUP BY item_id),"
-        " sold AS (SELECT l.item_id, sum(l.qty_base) q FROM sale_lines l JOIN sales s ON s.id=l.sale_id"
-        "  WHERE s.org_id=? AND s.status='completed' AND s.completed_at>=? GROUP BY l.item_id)"
+        "WITH st AS (SELECT sb.item_id, sum(sb.qty) - coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
+        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
+        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+        "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? GROUP BY sb.item_id),"
+        " w AS MATERIALIZED (SELECT item_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
+        "  AND movement_type IN ('sale','sale_return') AND created_at>=?),"
+        " sold AS (SELECT item_id, -sum(qty_delta) q FROM w GROUP BY item_id)"
         " SELECT i.id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.pack_unit_name, i.min_stock, i.max_stock,"
-        "  i.shortage_at, i.location, i.public_price, coalesce(st.q,0) stock, coalesce(sold.q,0) sold_60d,"
+        "  i.shortage_at, i.location, i.public_price, coalesce(st.q,0) stock, coalesce(st.x,0) expired,"
+        "  max(coalesce(sold.q,0),0) sold_60d,"
         "  (SELECT sp.name FROM purchase_invoice_lines pl JOIN purchase_invoices p ON p.id=pl.invoice_id JOIN suppliers sp"
-        "   ON sp.id=p.supplier_id WHERE pl.item_id=i.id AND p.status='approved' ORDER BY p.approved_at DESC LIMIT 1) last_supplier"
+        "   ON sp.id=p.supplier_id WHERE pl.item_id=i.id AND p.org_id=i.org_id AND p.branch_id=? AND p.status='approved'"
+        "   ORDER BY p.approved_at DESC LIMIT 1) last_supplier"
         " FROM items i LEFT JOIN st ON st.item_id=i.id LEFT JOIN sold ON sold.item_id=i.id"
         " WHERE i.org_id=? AND i.status='active' AND i.is_service=0 AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
-        (ctx.org_id, ctx.branch_id, ctx.org_id, since, ctx.org_id))
+        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since,
+         ctx.branch_id, ctx.org_id))
     out = []
     for r in rows:
         d = dict(r)

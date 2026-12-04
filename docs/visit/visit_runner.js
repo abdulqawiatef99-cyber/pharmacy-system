@@ -326,10 +326,14 @@
     };
     let qty = null;
     for (let i = 0; i < 80 && !qty && !dl.over(); i++) { await sleep(100); qty = ours(); }
+    // part 2 of simple returns (owner 04/12): a sale paid one way shows its way as one sentence, no list
     const sel = document.getElementById("rMethod");
-    if (!qty || !sel) { location.hash = back; return [row("B9 UI", "FAIL", `invoice ${sale.sale_no}: its return form did not show; nothing was clicked`)]; }
-    rows.push(row("B9 default", sel.value === "credit" ? "PASS" : "FAIL",
-                  `TEST credit sale no. ${sale.sale_no} (${money(sale.total)} آجل): refund method preselected "${sel.value}", expected "credit"`));
+    const how = document.getElementById("rHow");
+    if (!qty || !(sel || how)) { location.hash = back; return [row("B9 UI", "FAIL", `invoice ${sale.sale_no}: its return form did not show; nothing was clicked`)]; }
+    const shown = sel ? sel.value : how.textContent.trim();
+    const isCredit = sel ? sel.value === "credit" : /على حساب العميل/.test(shown);
+    rows.push(row("B9 default", isCredit ? "PASS" : "FAIL",
+                  `TEST credit sale no. ${sale.sale_no} (${money(sale.total)} آجل): refund way shown "${shown}", expected the customer's account`));
     const reason = document.getElementById("rReason");
     const go = document.getElementById("rGo");
     qty.value = "1";
@@ -337,6 +341,12 @@
     if (ours() !== qty) { location.hash = back; return [...rows, row("B9 double click", "FAIL", "the screen changed before the click; nothing was clicked")]; }
     go.click(); go.click();                      // a fast double click
     await sleep(60); go.click();                 // and a late third click while the first is saving
+    // the one confirmation screen: confirm it once (a second dialog would mean a second return was started)
+    let dlg = null;
+    for (let i = 0; i < 50 && !dlg && !dl.over(); i++) { await sleep(100); dlg = document.getElementById("rConfirm"); }
+    const dialogs = document.querySelectorAll("#rConfirm").length;
+    if (dlg) dlg.querySelector('button[value="ok"]').click();
+    if (dialogs > 1) rows.push(row("B9 one confirmation", "FAIL", `${dialogs} confirmation screens opened`));
     let s = null;
     for (let i = 0; i < 30 && !s && !dl.over(); i++) {
       await sleep(200);

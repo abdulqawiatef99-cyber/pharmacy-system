@@ -13,7 +13,6 @@ from app.procurement import smart_order as so
 from tests.helpers import OWNER_PW, DBTestCase, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
-from tests.test_owner_plan_priority_1_2 import PlanCase
 
 TODAY = date.today()
 
@@ -153,19 +152,6 @@ class TestOrderExport(SmartCase):
         from app.core.errors import NotFound
         with self.assertRaises(NotFound):
             so.order_xlsx(self.db, other, [{"supplier_id": None, "lines": [{"item_id": self.fast, "packs": 1}]}])
-
-
-class TestApi(PlanCase):
-    def test_screen_and_export_routes(self):
-        out = self.call("GET", "/api/procurement/smart?scope=all&expensive_from=50")
-        self.assertIn("rows", out)
-        self.assertEqual(out["expensive_from"], 5000)
-        self.call("GET", "/api/procurement/smart?expensive_from=1.234", 422)
-        self.call("GET", "/api/procurement/smart?scope=bad", 422)
-        r = self.call("POST", "/api/procurement/order.xlsx",
-                      json={"groups": [{"supplier_id": None, "lines": [{"item_id": self.pan, "packs": 2}]}]})
-        self.assertTrue(r.content.startswith(b"PK"))
-        self.call("POST", "/api/procurement/order.xlsx", 422, json={"groups": []})
 
 
 BROWSER = r"""

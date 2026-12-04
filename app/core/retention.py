@@ -67,11 +67,13 @@ def sizes(db: Database, db_path: Path, upload_dir: Path, backup_dir: Path) -> di
             return p.stat().st_size
         except OSError:
             return 0
+    from . import raw_copies
     first = db.one("SELECT min(completed_at) d FROM sales WHERE status='completed'")["d"]
     return {"db": f(db_path) + f(db_path.with_name(db_path.name + "-wal")), "uploads": _dir_size(upload_dir),
             "backups": _dir_size(backup_dir),
             "rows": {t: db.one(f"SELECT count(*) c FROM {t}")["c"] for t in ("sales", "sale_lines", "purchase_invoices",
                                                                            "stock_movements", "audit_log", "notifications")},
             "since": first[:10] if first else None,
+            "raw_copies": raw_copies.listing(backup_dir),        # not backups; never removed by the -auto retention
             "policy": {"notifications_days": NOTIFICATION_DAYS, "sessions_days": SESSION_DAYS,
                        "kept_for_ever": list(KEPT_FOR_EVER), "server_log_max_mb": _log_max_mb()}}

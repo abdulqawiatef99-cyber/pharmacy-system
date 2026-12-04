@@ -12,8 +12,8 @@ from ..db import Database
 
 COOKIE = "pharm_register"
 COOKIE_AGE = 365 * 24 * 60 * 60
-UNBOUND = ("الجهاز ده مش مربوط بدرج. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، "
-           "ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الدرج ويضغط «اربط هذا الجهاز».")
+UNBOUND = ("الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، "
+           "ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».")
 PUBLIC_COLUMNS = "id, name, receipt_printer, label_printer, drawer_kick, active"
 
 
@@ -74,7 +74,7 @@ def _get(db: Database, ctx: Context, rid: int) -> Row:
     row = db.one(f"SELECT {PUBLIC_COLUMNS} FROM registers WHERE org_id=? AND branch_id=? AND id=?",
                  (ctx.org_id, ctx.branch_id, rid))
     if not row:
-        raise NotFound("الدرج غير موجود")
+        raise NotFound("الخزينة غير موجودة")
     return row
 
 
@@ -107,10 +107,10 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
                                  "label_printer": None, "drawer_kick": False})
         if "name" in data:
             if not isinstance(data["name"], str):
-                raise ValidationFailed("اكتب اسم الدرج")
+                raise ValidationFailed("اكتب اسم الخزينة")
             fields["name"] = data["name"].strip()
         if not 1 <= len(fields["name"]) <= 80:
-            raise ValidationFailed("اسم الدرج من حرف واحد لـ ٨٠ حرف")
+            raise ValidationFailed("اسم الخزينة من حرف واحد لـ ٨٠ حرف")
         for key in ("receipt_printer", "label_printer"):
             if key in data:
                 fields[key] = check_target(data[key], allow_browser=key == "receipt_printer") or None
@@ -127,7 +127,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
         kick_enabled = fields["drawer_kick"] != 0 if rid == 1 else bool(fields["drawer_kick"])
         if routing_changed and fields["active"] and kick_enabled:
             if not drawer_printer_allowed(db, ctx, rid, fields["receipt_printer"]):
-                raise ValidationFailed("اختار طابعة إيصال خاصة بالدرج ده قبل تشغيل فتح الدرج",
+                raise ValidationFailed("اختار طابعة إيصال خاصة بالخزينة دي قبل تشغيل فتح الدرج",
                                        code="drawer_needs_own_printer")
         if before is None:
             db.execute("INSERT INTO registers (org_id, branch_id, id, name, receipt_printer, label_printer,"
@@ -139,7 +139,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
                 "SELECT 1 FROM cash_shifts WHERE org_id=? AND branch_id=? AND register_id=? AND status='open'",
                 (ctx.org_id, ctx.branch_id, rid),
             ):
-                raise Conflict("اقفل شيفت الدرج قبل إيقافه", code="register_shift_open")
+                raise Conflict("اقفل شيفت الخزينة قبل إيقافها", code="register_shift_open")
             db.execute("UPDATE registers SET name=?, receipt_printer=?, label_printer=?, drawer_kick=?, active=?,"
                        " device_hash=CASE WHEN ? THEN device_hash END,"
                        " legacy_local=CASE WHEN ? THEN legacy_local ELSE 0 END"
@@ -157,7 +157,7 @@ def bind(db: Database, ctx: Context, rid: int) -> tuple[dict, str]:
     with db.transaction():
         row = _get(db, ctx, rid)
         if not row["active"]:
-            raise Conflict("الدرج متوقف", code="register_inactive")
+            raise Conflict("الخزينة متوقفة", code="register_inactive")
         if ctx.register_device_hash:
             db.execute("UPDATE registers SET device_hash=NULL WHERE org_id=? AND branch_id=? AND device_hash=?",
                        (ctx.org_id, ctx.branch_id, ctx.register_device_hash))
@@ -176,4 +176,4 @@ def replay_scope(ctx: Context) -> bytes:
 
 def alert_suffix(db: Database, ctx: Context, branch_id: str) -> str:
     row = current(db, ctx, branch_id)
-    return f" · الدرج: {row['name']}" if row else ""
+    return f" · الخزينة: {row['name']}" if row else ""

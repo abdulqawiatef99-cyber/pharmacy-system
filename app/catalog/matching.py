@@ -269,6 +269,22 @@ def invalidate(org_id: str) -> None:
         _cache.pop(org_id, None)
 
 
+def names_kept(org_id: str, before: str | None, after: str | None) -> None:
+    """A committed write changed items but no name (a purchase approval moves public prices, so updated_at):
+    the index built at `before` is the same index at `after`, so it is kept instead of rebuilt (review g-speed
+    1: the first fuzzy search after any received invoice waited for a rebuild). Both versions are read inside
+    that write transaction (nothing else could commit between them); if anything else changed since, the real
+    version differs from `after` and the next question rebuilds as before."""
+    if before is None or after is None:
+        return invalidate(org_id)
+    with _cache_lock:
+        hit = _cache.get(org_id)
+        if hit is not None and hit[0] == before:
+            _cache[org_id] = (after, hit[1])
+        else:
+            _cache.pop(org_id, None)
+
+
 def before_change(db: Database, org_id: str, outer: bool) -> str | None:
     """Called by the writer of one item inside its own transaction, before it writes: the catalog version the
     change starts from, or None when the write is part of a bigger operation (`outer`: a transaction was

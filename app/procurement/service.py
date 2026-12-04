@@ -23,6 +23,12 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 
 
+# Stock that is not the pharmacy's cover when buying (review b-stock 4): a hospital-owned lot (0039, E-Stock's
+# store 2) and a lot under a recall the pharmacy confirmed. The sale screen never sells either.
+NOT_COVER = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND NOT EXISTS (SELECT 1 FROM recall_matches rm"
+             " WHERE rm.org_id=sb.org_id AND rm.batch_id=sb.batch_key AND rm.status='confirmed')")
+
+
 @dataclass
 class Suggestion:
     item_id: str
@@ -117,7 +123,7 @@ class Procurement:
         stock = {r["item_id"]: (int(r["q"]), int(r["x"])) for r in self.db.all(
             "SELECT sb.item_id, coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
             " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
-            " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? GROUP BY sb.item_id",
+            " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + NOT_COVER + " GROUP BY sb.item_id",
             (self.today.isoformat(), o, b))}
         on_order = {r["item_id"]: int(r["q"]) for r in self.db.all(
             "SELECT l.item_id, coalesce(sum((l.qty + l.bonus_qty) * i.pack_size),0) q"
@@ -127,16 +133,17 @@ class Procurement:
         return {"sold": sold, "periods": periods, "stock": stock, "on_order": on_order}
 
     def _on_hand(self, ctx: Context, item_id: str) -> int:
-        return int(self.db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND"
-                               " branch_id=? AND item_id=?", (ctx.org_id, ctx.branch_id, item_id))["q"])
+        return int(self.db.one("SELECT coalesce(sum(sb.qty),0) q FROM stock_balances sb LEFT JOIN batches b"
+                               " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=?"
+                               + NOT_COVER, (ctx.org_id, ctx.branch_id, item_id))["q"])
 
     def _sellable(self, ctx: Context, item_id: str) -> tuple[int, int]:
         """(units that can still be sold, units past their date). Expired stock is not cover: thirty expired
         units and nothing else used to hide the item from the order list (#324 S38)."""
         r = self.db.one("SELECT coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
                         " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
-                        " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=?",
-                        (self.today.isoformat(), ctx.org_id, ctx.branch_id, item_id))
+                        " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=?"
+                        + NOT_COVER, (self.today.isoformat(), ctx.org_id, ctx.branch_id, item_id))
         return int(r["q"]) - int(r["x"]), int(r["x"])
 
     def _on_order(self, ctx: Context, item_id: str) -> int:
@@ -207,12 +214,22 @@ class Procurement:
         slow, over, expiring = [], [], []
         d = self._all_items(ctx, slow_days)
         lots: dict[str, list] = {}       # every dated lot in stock, earliest expiry first, in one question
+        # only lots inside the window: a later lot is skipped below before it counts in `spent`, so leaving it in
+        # the database changes nothing but the 30,000 rows read for a panel of 200 (review g4). A date not written
+        # YYYY-MM-DD (fromisoformat also takes 20270131) does not compare as text, so it still goes to Python
+        horizon = (self.today + timedelta(days=expiry_days)).isoformat()
         for b in self.db.all(
                 "SELECT sb.item_id, b.batch_no, b.expiry_date, sb.qty FROM stock_balances sb JOIN batches b"
                 " ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
-                " ORDER BY sb.item_id, b.expiry_date", (ctx.org_id, ctx.branch_id)):
+                " AND (b.expiry_date<=? OR b.expiry_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')"
+                + NOT_COVER + " ORDER BY sb.item_id, b.expiry_date",
+                (ctx.org_id, ctx.branch_id, horizon)):
             lots.setdefault(b["item_id"], []).append(b)
-        for it in self.db.all("SELECT * FROM items WHERE org_id=? AND status='active'", (ctx.org_id,)):
+        # only the three columns used, of the items with something on a shelf here (an item with nothing in stock
+        # is skipped below anyway); every column of every item was most of this screen's time at 30,000 items
+        for it in self.db.all("SELECT id, name_en, name_ar FROM items WHERE org_id=? AND status='active'"
+                              " AND id IN (SELECT item_id FROM stock_balances WHERE org_id=? AND branch_id=? AND qty>0)",
+                              (ctx.org_id, ctx.org_id, ctx.branch_id)):
             on_hand = d["stock"].get(it["id"], (0, 0))[0]
             if on_hand <= 0:
                 continue

@@ -34,7 +34,7 @@ GROUPS = {
     "logo": ("لوجو الإيصال", ("receipt_logo",), True),
     "cards": ("مكن الفيزا والمحافظ الإلكترونية", (), True),
     "screen": ("تخصيص الشاشة (الشريط العلوي والاختصارات والأعمدة ومفاتيح البيع)", ("ui",), True),
-    "cash": ("إعدادات الخزينة والفاتورة (عهدة الدرج، حد مصروفات المدير، ترتيب الأصناف، أيام المرتجع، التقريب)",
+    "cash": ("إعدادات الخزينة والفاتورة (عهدة الخزينة، حد مصروفات المدير، ترتيب الأصناف، أيام المرتجع، التقريب)",
              ("float_target", "manager_expense_limit", "line_order", "return_window_days", "invoice_rounding"), False),
 }
 CARRY_GROUPS = ("printing", "logo", "cards", "screen")      # what a clean start keeps by itself
@@ -217,7 +217,7 @@ def _describe(group: str, snap: dict) -> list[str]:
             out.append("أعمدة مخفية في الجداول")
         return out or ["تخصيص الشاشة محفوظ"]
     if group == "cash":
-        words = {"float_target": "عهدة الدرج", "manager_expense_limit": "حد مصروفات المدير (قرش)",
+        words = {"float_target": "عهدة الخزينة", "manager_expense_limit": "حد مصروفات المدير (قرش)",
                  "line_order": "ترتيب الأصناف", "return_window_days": "أيام المرتجع", "invoice_rounding": "التقريب (قرش)"}
         return [f"{w}: {st[k] if k != 'float_target' else 'محفوظة'}" for k, w in words.items() if k in st]
     return []

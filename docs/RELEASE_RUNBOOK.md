@@ -2,6 +2,11 @@
 
 آخر تحديث: 2026-11-11 · Claude. المرجع: [#20](https://github.com/abdulqawiatef99-cyber/pharmacy-system/issues/20)، وقرار [#104](https://github.com/abdulqawiatef99-cyber/pharmacy-system/issues/104) (الخيار 1).
 
+> **الطريق الحالي (03/12):** الأقسام 0 لـ 9 سجل ليلة الإصدار الأول. دلوقتي مفيش مثبّت جديد أبدًا، والدمج في `main` مابيبنيش
+> `installer-latest` (آخر مثبّت، من 22/11). الإصدار = PR من `develop` لـ `main`، وبعده حزمة التحديث الموقّعة `update-main`
+> (`.github/workflows/update-bundle.yml`) وزرار «تحديث» على جهاز الصيدلية بنسخة احتياطية قبله (`docs/OWNER_RULES.md` القسم 7،
+> `docs/SMART_UPDATE.md`). أي ذكر لـ `installer-latest` تحت تاريخ بس.
+
 الخطوات المكتوبة بالعربي إنت اللي بتعملها أو بتوافق عليها. الأوامر بالإنجليزي اللي في المربعات أنا (Claude) اللي بشغّلها.
 **كل خطوة ليها علامة ✓ أو ✗. أي ✗ = وقّف، ومفيش خطوة بعدها لحد ما نقرر.**
 
@@ -69,6 +74,7 @@ git push origin v0.4.0                  # tags trigger no workflow
 ```
 
 ## 4. بوابة نشر المثبّت
+(تاريخ: المثبّت دلوقتي بيتبني يدوي بس كـ `installer-review` للمراجعة؛ الإصدار بيتنشر كحزمة `update-main`.)
 الدمج في `main` بيشغّل "Windows installer" لوحده (مفيش تشغيل يدوي، ومفيش إعادة تشغيل من غير موافقتك).
 | ✓ | الفحص |
 |---|---|
@@ -103,6 +109,7 @@ type "%LOCALAPPDATA%\Programs\PharmacyPlatform\program\build_info.json" > "E:\v0
 | | اكتب على ورقة: عدد الأصناف، رصيد صنف تعرفه، رقم آخر فاتورة بيع |
 
 ## 6. التثبيت (بالمثبّت بس)
+(تاريخ: ده كان أول انتقال من النسخة القديمة. أي إصدار بعده بينزل من زرار «تحديث»، مش من `installer-latest`.)
 - **ماتستخدمش** زرار «حدّث البرنامج دلوقتي» ولا `update.bat` للانتقال ده. أول انتقال بالمثبّت بس (`UPDATE.md`).
 - إنت بتنزّل `PharmacySetup.exe` من صفحة Releases ← `installer-latest` في المتصفح على الجهاز.
 ```powershell

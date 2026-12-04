@@ -80,7 +80,7 @@ class TestAutoBackup(DBTestCase):
         usb.mkdir()
         self.ab.update_settings(self.ctx, {"offsite_dir": str(usb)})
         st = self.ab.run()
-        self.assertTrue((usb / st["last_file"]).exists())
+        self.assertTrue((usb / self.ab.device_folder() / st["last_file"]).exists())   # this PC's own subfolder
         self.assertIsNone(st["offsite_error"])
         self.ab.update_settings(self.ctx, {"offsite_dir": str(self.tmp / "unplugged")})
         st = self.ab.run(force=True)
@@ -115,10 +115,10 @@ class TestAutoBackup(DBTestCase):
             st = self.ab.run(force=True)
         self.assertTrue(st["last_ok"])                       # the backup on the PC itself is fine
         self.assertIn("تطابق", st["offsite_error"])
-        self.assertEqual(list(usb.iterdir()), [])            # neither the bad copy nor a .part remains
+        self.assertEqual([p for p in usb.rglob("*") if p.is_file()], [])   # neither the bad copy nor a .part remains
         st = self.ab.run(force=True)                         # a healthy drive works again
         self.assertIsNone(st["offsite_error"])
-        self.assertEqual(backup._sha256(usb / st["last_file"]), backup._sha256(self.bdir / st["last_file"]))
+        self.assertEqual(backup._sha256(usb / self.ab.device_folder() / st["last_file"]), backup._sha256(self.bdir / st["last_file"]))
 
     def test_settings_validation_and_owner_only(self):
         for bad in ({"interval_min": 45}, {"keep_last": 0}, {"offsite_dir": "relative/path"},

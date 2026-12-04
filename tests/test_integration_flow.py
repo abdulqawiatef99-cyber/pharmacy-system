@@ -103,7 +103,7 @@ class TestOneMonth(DBTestCase):
         cnt = Counting(self.db)
         sid = cnt.create(ctx, title="جرد آخر الشهر", scope="items", item_ids=[pan])
         cnt.record(ctx, sid, item_id=pan, qty=23)
-        cnt.approve(ctx, sid)
+        cnt.approve(ctx, sid, shortage_reason="lost")
         self.assertEqual(self.qty(pan), 23)
         self.consistent("count")
 

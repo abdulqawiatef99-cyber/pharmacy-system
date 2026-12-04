@@ -33,14 +33,104 @@ from ..db import Database
 
 
 def integrity_problems(db: Database) -> list[str]:
-    from ..inventory import service as inventory
-    from . import audit
+    return file_problems(db) + logical_problems(db)
+
+
+def blocking(info: dict) -> list[str]:
+    """The problems of verify_archive() that make a written backup unusable as a backup (all but warnings)."""
+    warned = set(info.get("warnings") or [])
+    return [p for p in info["problems"] if p not in warned]
+
+
+def warnings_of(info: dict) -> list[str]:
+    """The problems of verify_archive() that are only warnings (a stock balance difference, a broken audit
+    chain): the file is intact and the data is readable, but a figure does not match its own ledger."""
+    warned = set(info.get("warnings") or [])
+    return [p for p in info["problems"] if p in warned]
+
+
+_STOCK_WARNING = re.compile(r"^(?P<org>.+): (?P<n>\d+) stock balance differences$")
+_CHAIN_WARNING = re.compile(r"^audit chain broken at seq (?P<seq>\d+) \((?P<problem>.+)\)$")
+
+
+def warnings_ar(problems: list[str]) -> list[str]:
+    """The warnings in the words the owner reads on the first-run restore screen (the manifest keeps the
+    English lines: they are what the update check compares, never text for the screen)."""
+    out = []
+    for p in problems:
+        m = _STOCK_WARNING.match(p)
+        if m:
+            out.append(f"{m['org']}: {m['n']} صنف رصيده في المخزون مش مطابق لحركته")
+            continue
+        m = _CHAIN_WARNING.match(p)
+        if m:
+            out.append(f"سجل المراجعة مكسور عند السطر {m['seq']} ({m['problem']})")
+            continue
+        out.append(p)
+    return out
+
+
+RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
+
+
+def owner_accepted(archive: Path, data_dir: Path) -> bool:
+    """True when the first-run screen recorded the owner's confirmation for this very file (its sha256).
+    Read by `manage.py restore`, which the smart update keeps current: the installed launcher stays the one
+    from the last installer (docs/SMART_UPDATE.md), so the confirmation cannot depend on it (Codex P1 on
+    #591). The marker covers one restore only and is removed once read, matching or not."""
+    marker = Path(data_dir) / RESTORE_ACCEPTED
+    if not marker.exists():
+        return False
+    try:
+        want = str(json.loads(marker.read_text(encoding="utf-8")).get("sha256") or "")
+        return len(want) == 64 and Path(archive).is_file() and archive_sha256(Path(archive)) == want
+    except (OSError, ValueError, AttributeError):
+        return False
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def archive_sha256(archive: Path) -> str:
+    """The sha256 of the backup file itself: the owner's confirmation on the first-run screen is bound to it,
+    so a different file put in its place afterwards cannot ride on that confirmation."""
+    return _sha256(Path(archive))
+
+
+def file_problems(db: Database) -> list[str]:
+    """A damaged database file: no backup is written from it and no backup with it is restored."""
     problems = []
     r = db.one("PRAGMA integrity_check")[0]
     if r != "ok":
         problems.append(f"sqlite integrity_check: {r}")
     if db.all("PRAGMA foreign_key_check"):
         problems.append("foreign key violations")
+    return problems
+
+
+def logical_details(db: Database) -> dict:
+    """Every differing stock row (pharmacy, branch, item, lot, ledger, balance) and every audit chain problem:
+    what an update must leave exactly as it found it (Codex P1 on #522: the count alone hid a changed figure)."""
+    from ..inventory import service as inventory
+    from . import audit
+    stock = sorted((org["id"], d["branch_id"], d["item_id"], d["batch_key"], d["ledger_qty"], d["balance_qty"])
+                   for org in db.all("SELECT id FROM organizations") for d in inventory.verify_balances(db, org["id"]))
+    chain = []
+    for p in audit.verify_chain(db):
+        # the row itself, not only its number and the kind of break: an update that edits an already broken
+        # row again must not pass as "the same old problem" (Codex P1 on #522)
+        row = db.one("SELECT * FROM audit_log WHERE seq=?", (p.get("seq"),)) if p.get("seq") is not None else None
+        digest = hashlib.sha256(repr(sorted(dict(row).items())).encode()).hexdigest() if row else None
+        chain.append({**dict(p), "row_sha256": digest})
+    return {"stock": stock, "audit": chain}
+
+
+def logical_problems(db: Database) -> list[str]:
+    """Stock balances that differ from the ledger, a broken audit chain. They are reported (the stock check
+    after every backup run alerts the owner), never a reason to stop backing up or updating: one difference
+    used to stop every backup and with it the update that could fix it (review e-backup 1)."""
+    from ..inventory import service as inventory
+    from . import audit
+    problems = []
     for org in db.all("SELECT id, name FROM organizations"):
         diffs = inventory.verify_balances(db, org["id"])
         if diffs:
@@ -57,6 +147,12 @@ def _counts(db: Database) -> dict:
     return {t: db.one(f"SELECT count(*) c FROM {t}")["c"] for t in tables}
 
 
+# Settings kept in small files in the data folder, not in the database (review e-backup 5): the backup records
+# their non-secret values (never a key or a token) only so a restore can tell the owner which ones did NOT come
+# back with it and must be set again on this PC. They are never applied from a backup.
+DEVICE_FILES = {"backup_settings.json": ("interval_min", "keep_last", "keep_daily", "keep_weekly", "on_shift_close",
+                                         "offsite_dir"),
+                "network.json": ("lan",)}
 XZ_PRESET = 1          # measured on a real pharmacy: 102 MB -> ~14 MB in ~4 s
 ESTOCK_ARCHIVE = "estock-archive.sqlite"     # owner data next to the database: it goes into every backup
 ARCHIVE_MEMBER = ESTOCK_ARCHIVE + ".xz"
@@ -127,6 +223,45 @@ def _sha256(path: Path) -> str:
 
 
 MAX_DB_BYTES = 8 * 1024 ** 3     # far above one pharmacy's database; a bigger expansion is refused (#324 X18)
+MAX_UPLOADS_BYTES = 16 * 1024 ** 3   # all attachments of one backup, unpacked: far above a pharmacy's invoices (e9)
+SPACE_MARGIN = 64 * 1024 ** 2        # left free on every disk after a restore's files are written
+
+
+def space_shortfall(needs: list[tuple[Path, int]], margin: int = SPACE_MARGIN) -> str | None:
+    """A short Arabic refusal when a disk has no room for what is about to be written there, else None.
+    needs: (folder, bytes) pairs; folders on one disk are added together. A disk that cannot be measured is
+    not refused here: the write itself then fails and is reported (review e9)."""
+    disks: dict[int, list[int]] = {}
+    for folder, n in needs:
+        p = Path(folder)
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        try:
+            dev, free = p.stat().st_dev, int(shutil.disk_usage(p).free)
+        except (OSError, ValueError):
+            continue
+        disks.setdefault(dev, [free, 0])[1] += max(0, int(n))
+    for free, need in disks.values():
+        if free < need + margin:
+            mb = 1024 ** 2
+            return (f"المساحة الفاضية على القرص {free // mb:,} ميجا ومحتاجين حوالي {(need + margin) // mb:,} ميجا."
+                    " فضّي مساحة وجرّب تاني")
+    return None
+
+
+def _same_file(z: zipfile.ZipFile, member: zipfile.ZipInfo, path: Path) -> bool:
+    """True when path already holds exactly this archive member (same size and sha256): the same test the
+    copy below uses to leave a file alone, so a damaged file of the same size still counts as a write."""
+    try:
+        if not (path.is_file() and path.stat().st_size == member.file_size):
+            return False
+        h = hashlib.sha256()
+        with z.open(member) as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        return h.hexdigest() == _sha256(path)
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+        return False
 
 
 def _extract_db(z: zipfile.ZipFile, tmp: str) -> Path:
@@ -276,6 +411,85 @@ def snapshot(db: Database, dest: Path, *, pages: int = SNAPSHOT_STEP_PAGES, on_s
             os.close(fd)
 
 
+def _clean_setting(key: str, v):
+    """A value read from a settings file or from a backup's manifest (not covered by its checksum): only the
+    plain types each setting has, else None (= not known)."""
+    if key in ("on_shift_close", "lan"):
+        return v if isinstance(v, bool) else None
+    if key == "offsite_dir":
+        return v.strip()[:260] if isinstance(v, str) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100_000 else None
+
+
+def device_settings(data_dir: Path) -> dict:
+    """The non-secret settings kept in files in the data folder, each with its default when not set."""
+    from .autobackup import DEFAULTS
+    out = {}
+    for name, keys in DEVICE_FILES.items():
+        try:
+            raw = json.loads((Path(data_dir) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        for k in keys:
+            v = _clean_setting(k, raw.get(k))
+            out[k] = v if v is not None else (False if k == "lan" else DEFAULTS[k])
+    return out
+
+
+NOTE_BODY = 500          # notify.emit keeps this much of a body
+
+
+def _short(path: str) -> str:
+    """A long folder path, shortened in the middle so a line always fits one notification."""
+    return path if len(path) <= 120 else path[:50] + "…" + path[-50:]
+
+
+def _bodies(lines: list[str]) -> list[str]:
+    """The lines packed into notification bodies of at most NOTE_BODY characters, never cutting a line
+    (Codex P2 on #553: one joined body lost the later lines)."""
+    out: list[str] = []
+    for line in lines:
+        if out and len(out[-1]) + 1 + len(line) <= NOTE_BODY:
+            out[-1] += " " + line
+        else:
+            out.append(line)
+    return out
+
+
+def _yes_no(v: bool) -> str:
+    return "شغّال" if v else "مقفول"
+
+
+_SETTING_LINES = {
+    "offsite_dir": ("النسخ للفلاشة أو المجلد الخارجي", lambda v: f"على «{_short(v)}»" if v else "مقفول",
+                    "اضبطه تاني من الإعدادات ← النسخ الاحتياطي"),
+    "interval_min": ("فترة النسخ التلقائي", lambda v: f"كل {v} دقيقة", "من الإعدادات ← النسخ الاحتياطي"),
+    "keep_last": ("عدد آخر النسخ المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "keep_daily": ("نسخ الأيام المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "keep_weekly": ("نسخ الأسابيع المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "on_shift_close": ("نسخة مع قفل الشيفت", _yes_no, "من الإعدادات ← النسخ الاحتياطي"),
+    "lan": ("موبايلات على واي فاي الصيدلية", _yes_no, "من صفحة البرنامج لو محتاجها"),
+}
+
+
+def not_carried(manifest: dict, data_dir: Path) -> list[str]:
+    """Arabic lines for the owner: the settings kept on the PC (outside the database) whose value in the backup
+    differs from this PC's. They are NOT restored; empty when nothing differs."""
+    saved = manifest.get("device_settings")
+    if not isinstance(saved, dict):
+        return ["النسخة دي ما بتسجلش إعدادات الجهاز، فما رجعتش معاها: النسخ للفلاشة أو المجلد الخارجي، وفترة النسخ"
+                " وعدد النسخ المحفوظة، وموبايلات على واي فاي الصيدلية. راجعها من الإعدادات."]
+    here = device_settings(data_dir)
+    lines = []
+    for k, (title, show, where) in _SETTING_LINES.items():
+        v = _clean_setting(k, saved.get(k))
+        if v is None or v == here[k]:
+            continue
+        lines.append(f"{title}: كان {show(v)} في النسخة، ودلوقتي {show(here[k])} على الجهاز ده. {where}.")
+    return lines
+
+
 def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> Path:
     """tag 'auto' marks scheduled backups: only those are ever deleted by retention."""
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -290,7 +504,8 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
         snapshot(db, snap)
         check = Database(snap)
         try:
-            problems = integrity_problems(check)
+            problems = file_problems(check)
+            warnings = logical_problems(check) if not problems else []
             counts = _counts(check)
         finally:
             check.close()
@@ -298,6 +513,10 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
             raise RuntimeError("the live database failed verification; backup NOT written: " + "; ".join(problems))
         manifest = {"created_at": datetime.now().isoformat(timespec="seconds"), "counts": counts,
                     "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2}
+        if warnings:
+            manifest["warnings"] = warnings
+        if str(db.path) != ":memory:":
+            manifest["device_settings"] = device_settings(Path(db.path).parent)
         arch = _estock_archive_of(db.path)
         arch_xz = None
         if arch:
@@ -364,7 +583,11 @@ def _verify_archive(archive: Path) -> dict:
                 if newer:
                     problems.append("this backup was written by a newer version of the program (unknown database"
                                     " update: " + ", ".join(newer) + "); install the newer program to restore it")
-                problems += integrity_problems(db)
+                problems += file_problems(db)
+                # listed with the problems (a restore still refuses them: a re-sealed backup could carry edited
+                # stock or audit rows) and also as warnings: the pre-update backup is kept with them
+                manifest["warnings"] = logical_problems(db)
+                problems += manifest["warnings"]
                 problems += _attachment_problems(db, z)
                 if _counts(db) != manifest.get("counts"):
                     problems.append("record counts differ from the manifest")
@@ -501,9 +724,11 @@ def finish_interrupted_restore(db_path: Path) -> str | None:
 
 
 def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Path, *,
-            allow_missing_attachments: bool = False) -> dict:
+            allow_missing_attachments: bool = False, accept_warnings: bool = False) -> dict:
     """Server must be stopped. Returns {'pre_restore_backup', 'pre_restore_kind', 'pre_restore_error',
-    'missing_attachments', 'manifest'}.
+    'missing_attachments', 'manifest', 'not_carried'}. not_carried: Arabic lines naming the settings kept on
+    the PC (not in the database) whose value in the backup differs from this PC's; the owner also gets them
+    as a notification in the restored data.
 
     The current data is always kept first. pre_restore_kind says how: 'verified_backup' (a normal backup
     ZIP), or 'raw_copy' when the current database fails verification or cannot be read at all, which is
@@ -521,9 +746,21 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
         raise RuntimeError(f"the journal of an earlier restore ({RESTORE_JOURNAL}) cannot be removed (a program"
                            " is holding it); nothing restored. Close what uses the data folder and repeat")
     info = verify_archive(archive)
-    hard, soft = split_problems(info["problems"])
+    # accept_warnings: a backup written with stock differences / a broken audit chain (its warnings) is
+    # restored only when someone says so explicitly; by default it is refused like any problem
+    hard, soft = split_problems(blocking(info) if accept_warnings else info["problems"])
     if hard or (soft and not allow_missing_attachments):
         raise RuntimeError("backup failed verification, nothing restored: " + "; ".join(info["problems"]))
+    with zipfile.ZipFile(archive) as z:
+        # the attachments are unpacked with no other limit: their declared sizes (zipfile never writes more)
+        ups = [i for i in z.infolist() if i.filename.startswith("uploads/") and not i.is_dir()]
+        up_bytes = sum(i.file_size for i in ups)
+        # the attachments folder only gets the files it does not already hold: they are named by their sha256,
+        # so one with the same content is left alone below and takes no room (Codex P2 on #562)
+        up_new = sum(i.file_size for i in ups if not _same_file(z, i, upload_dir / i.filename[len("uploads/"):]))
+    if up_bytes > MAX_UPLOADS_BYTES:
+        raise RuntimeError(f"ملفات الفواتير في النسخة أكبر من {MAX_UPLOADS_BYTES // 1024 ** 3} جيجا؛"
+                           " لم يُسترجع شيء")
     pre, pre_kind, pre_error = None, None, None
     if db_path.exists():
         # raw copy first: merely opening a damaged database lets SQLite discard its -wal file
@@ -539,6 +776,15 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
         except (RuntimeError, sqlite3.Error) as e:      # damaged live data must not block its own repair
             pre, pre_kind, pre_error = raw, "raw_copy", str(e)
     bad = {attachment_source(p) for p in soft}
+    # room for everything written below, checked before the first file (after the safety copy above, which
+    # takes its own room): a full disk half way left thousands of files in TEMP and a failed restore (e9)
+    db_bytes = int(info.get("db_bytes") or 0)
+    arch_bytes = int((info.get("estock_archive") or {}).get("bytes") or 0)
+    short = space_shortfall([(Path(tempfile.gettempdir()), db_bytes + up_bytes + arch_bytes),
+                             (db_path.parent, db_bytes + arch_bytes), (upload_dir, up_new)])
+    if short:
+        raise RuntimeError(f"مفيش مساحة كفاية للاسترجاع: {short}. لم يُسترجع شيء"
+                           + (f"؛ البيانات الحالية محفوظة في {pre}" if pre else ""))
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(archive) as z:
         # 1) the database is staged next to the live one and checked there; the live one is untouched so far
         src = Database(_extract_db(z, tmp))
@@ -557,15 +803,26 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             src.close()
         restored = Database(staged)
         try:
-            problems = integrity_problems(restored)
+            problems = file_problems(restored) if accept_warnings else integrity_problems(restored)
             if problems:
                 raise RuntimeError("restored database failed verification: " + "; ".join(problems)
                                    + f" — nothing replaced; previous data kept in {pre}")
             # sessions saved in the backup (taken before a logout or a password change) would sign in
             # again: everyone signs in anew after a restore (#324 X17)
+            # the settings kept on the PC are not in the backup: the owner is told which ones differ (e-backup 5)
+            todo = not_carried(info, Path(db_path).parent)
             with restored.transaction():
                 restored.execute("UPDATE sessions SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')"
                                  " WHERE revoked_at IS NULL")
+                if todo:
+                    from . import notify
+                    from .permissions import Context
+                    bodies = _bodies(todo)
+                    for o in restored.all("SELECT id FROM organizations"):
+                        for i, text in enumerate(bodies, 1):
+                            notify.emit(restored, Context(user_id="system", org_id=o["id"], branch_id=None),
+                                        "restore_settings", "warning", "إعدادات الجهاز ما رجعتش مع النسخة، اضبطها تاني"
+                                        + (f" ({i} من {len(bodies)})" if len(bodies) > 1 else ""), text)
             restored.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")    # into the file that is moved below
             missing = []
             for p in soft:
@@ -661,7 +918,8 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             raise
         _restore_done(db_path, journal)
     return {"pre_restore_backup": str(pre) if pre else None, "pre_restore_kind": pre_kind,
-            "pre_restore_error": pre_error, "missing_attachments": missing, "manifest": info}
+            "pre_restore_error": pre_error, "missing_attachments": missing, "manifest": info,
+            "not_carried": todo}
 
 
 def quick_check(archive: Path) -> list[str]:

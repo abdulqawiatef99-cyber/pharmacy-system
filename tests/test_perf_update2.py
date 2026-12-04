@@ -22,7 +22,10 @@ class TestSlowLog(PlanCase):
         r = self.call("GET", "/api/system/slow-requests")
         hit = [x for x in r["requests"] if x["path"] == "/api/customers"]
         self.assertTrue(hit)
-        self.assertNotIn("0101", str(r))
+        # the phone number never reaches the log; the time stamp is left out of the check, since its digits can
+        # hold "0101" by chance (1796401017.99 failed CI on 04/12)
+        self.assertNotIn("01012345678", str(r))
+        self.assertNotIn("0101", str([{k: v for k, v in x.items() if k != "at"} for x in r["requests"]]))
         # another pharmacy on the same server never sees them (Codex P1 on #407)
         self.second_tenant()
         from starlette.testclient import TestClient

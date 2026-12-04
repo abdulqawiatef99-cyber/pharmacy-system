@@ -165,23 +165,35 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
     return top
 
 
+EXPIRY_HORIZON_DAYS = 180     # near-expiry stock is pushed 6 months ahead (review b-stock 5)
+EXPIRY_ROWS = 500
+
+
 def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
     ctx.require("inventory.read")
     today = today or local_today()
-    soon = (today + timedelta(days=90)).isoformat()
+    soon = (today + timedelta(days=EXPIRY_HORIZON_DAYS)).isoformat()
     out: dict = {}
-    exp = []
-    for r in db.all(
+    exp, truncated = [], False
+    # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
+    # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
+    for cond, args in (("b.expiry_date < ?", (today.isoformat(),)),
+                       ("b.expiry_date >= ? AND b.expiry_date <= ?", (today.isoformat(), soon))):
+        rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
             " coalesce(b.public_price, i.public_price) price FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
             " JOIN items i ON i.id=sb.item_id WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
-            " AND b.expiry_date <= ? AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT 500",
-            (ctx.org_id, ctx.branch_id, soon, int(ctx.can("items.hidden")))):
-        d = dict(r)
-        d["days_left"] = (date.fromisoformat(d["expiry_date"]) - today).days
-        d["value"] = retail_value(d["qty"], d["price"] or 0, d["pack_size"])
-        exp.append(d)
+            f" AND {cond} AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT ?",
+            (ctx.org_id, ctx.branch_id, *args, int(ctx.can("items.hidden")), EXPIRY_ROWS + 1))
+        truncated = truncated or len(rows) > EXPIRY_ROWS
+        for r in rows[:EXPIRY_ROWS]:
+            d = dict(r)
+            d["days_left"] = (date.fromisoformat(d["expiry_date"]) - today).days
+            d["value"] = retail_value(d["qty"], d["price"] or 0, d["pack_size"])
+            exp.append(d)
     out["expiring"] = exp
+    out["expiring_truncated"] = truncated
+    out["expiry_horizon_days"] = EXPIRY_HORIZON_DAYS
     if ctx.can("costs.read"):
         # cost summed in Decimal from the stored decimal cost (not SQLite REAL) and rounded once per category
         # by the sale's cost rule; retail priced per balance row by the sale's own pricing rule (exact integers)
@@ -194,7 +206,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
                         " FROM stock_balances sb JOIN items i ON i.id=sb.item_id LEFT JOIN categories c ON c.id=i.category_id"
                         " LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                         " LEFT JOIN item_costs ic ON ic.item_id=i.id AND ic.org_id=sb.org_id AND ic.branch_id=sb.branch_id"
-                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0", (ctx.org_id, ctx.branch_id)):
+                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND coalesce(b.owner,'pharmacy')='pharmacy'",
+                        (ctx.org_id, ctx.branch_id)):
             g = cats.setdefault(r["category"], [Decimal(0), {}])
             g[0] += r["qty"] * Decimal(r["avg_cost"] or 0) * 100
             # an item's balances over several batches are one quantity, as a sale prices them (line_gross):
@@ -234,9 +247,9 @@ def home(db: Database, ctx: Context) -> dict:
     if ctx.can("inventory.read"):
         soon = (today + timedelta(days=30)).isoformat()
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                   " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=?", (ctx.org_id, ctx.branch_id, soon))["c"]
+                   " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, soon))["c"]
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<?", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
+                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
         if expired:
             out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports"})
         if n - expired > 0:
