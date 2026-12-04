@@ -45,6 +45,16 @@ class TestVoidSlipLines(SalesCase):
         self.assertFalse(self.db.all("SELECT id FROM audit_log WHERE action='cash.drawer_auto' AND entity_id=?",
                                      (sale["id"],)))
 
+    def test_a_discarded_draft_has_no_slip(self):
+        from app.core.errors import ValidationFailed
+        from app.printing import service as ps
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, self.pan, units=1)
+        self.s.discard(self.ctx, sid) if hasattr(self.s, "discard") else self.s.void(self.ctx, sid, "مسودة")
+        self.assertEqual(self.s.get(self.ctx, sid)["status"], "voided")
+        with self.assertRaises(ValidationFailed):
+            ps.print_receipt(self.db, self.ctx, sid)
+
 
 from tests.test_owner_plan_priority_1_2 import PlanCase          # noqa: E402
 

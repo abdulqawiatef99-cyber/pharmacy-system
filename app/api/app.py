@@ -3377,7 +3377,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales.service import return_window_days
         ctx = ctx_of(req)
         sale = Sales(db).get(ctx, req.path_params["id"])
-        if sale["status"] not in ("completed", "voided"):     # a voided invoice prints its void slip (owner 04/12)
+        if sale["status"] not in ("completed", "voided") or not sale.get("completed_at"):   # never a discarded draft
+            # a voided invoice prints its void slip (owner 04/12)
             raise ValidationFailed("الإيصال متاح للفواتير المكتملة أو الملغاة فقط")
         voided = sale["status"] == "voided"
         cfg = rs.get(db, ctx.org_id)

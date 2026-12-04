@@ -72,7 +72,8 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
     """open_drawer is the automatic checkout pulse only (checkout_devices); a reprint never opens the drawer."""
     ctx.require("sales.read")
     sale = Sales(db).get(ctx, sale_id)
-    if sale["status"] not in ("completed", "voided"):     # a voided invoice prints its void slip (owner 04/12)
+    if sale["status"] not in ("completed", "voided") or not sale.get("completed_at"):   # a discarded draft has none
+        # a voided invoice prints its void slip (owner 04/12); a draft that was never completed has nothing to print
         raise ValidationFailed("الإيصال متاح للفواتير المكتملة أو الملغاة فقط")
     if sale["status"] == "voided":
         open_drawer = False                                 # a void slip never opens the drawer
