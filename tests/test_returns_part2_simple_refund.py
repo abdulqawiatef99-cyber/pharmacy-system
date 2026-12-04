@@ -1,0 +1,309 @@
+"""Part 2 of simple returns (owner 04/12/2026, projects-hub #35 point 2 and 3): the money goes back the way the
+sale was paid, with no list; the list appears only when the sale was paid more than one way, and only with the
+ways that really have room; a wrong choice is never shown, not even disabled; and one confirmation screen shows
+the items going back to stock and where the money goes before anything is saved. Synthetic data only."""
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from starlette.testclient import TestClient
+
+from app import config
+from app.api.app import create_app
+from app.core.errors import Conflict
+from app.purchasing.service import Purchasing
+from tests.helpers import OWNER_PW
+from tests.test_cashier_v2 import V2
+
+H = {"X-Requested-With": "pharm"}
+JS = (Path(__file__).resolve().parents[1] / "app" / "web" / "app.js").read_text(encoding="utf-8")
+
+
+class PlanCase(V2):
+    def plan(self, sid):
+        return self.s.get(self.ctx, sid)["refund_plan"]
+
+
+class TestThePlanFollowsThePayment(PlanCase):
+    """The screen is told how the money goes back, so it never has to guess and never shows a wrong choice."""
+
+    def test_a_cash_sale_goes_back_in_cash_with_no_list(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        p = self.plan(d["id"])
+        self.assertEqual((p["mode"], p["method"], p["options"]), ("single", "cash", []))
+        self.assertEqual(p["label"], "نقدًا من الخزينة")
+
+    def test_a_card_sale_goes_back_to_the_card(self):
+        d = self.draft()
+        self.done(d, [{"method": "card", "amount": 4000, "channel_id": self.visa}])
+        p = self.plan(d["id"])
+        self.assertEqual((p["mode"], p["method"], p["options"]), ("single", "card", []))
+        self.assertIsNone(p["channel_id"])                    # a card machine is not a wallet channel
+
+    def test_a_credit_sale_goes_back_to_the_account(self):
+        cust = self.s.create_customer(self.ctx, name="عميل آجل", credit_limit=100000)
+        sid = self.s.create(self.ctx, cust)
+        d = self.s.add_line(self.ctx, sid, self.pan, units=2)
+        f = self.s.safety_check(self.ctx, sid)
+        self.s.complete(self.ctx, sid, on_credit=d["total"], safety_decisions={i: "ok" for i in range(len(f))})
+        p = self.plan(sid)
+        self.assertEqual((p["mode"], p["method"]), ("single", "credit"))
+        self.assertEqual(p["label"], "على حساب العميل")
+
+    def test_a_walk_in_cash_sale_never_offers_an_account(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        p = self.plan(d["id"])
+        self.assertNotIn("credit", [o["value"] for o in p["options"]] + [p["method"]])
+
+
+class TestTheListOnlyWhenMixed(PlanCase):
+    def test_a_mixed_sale_lists_the_ways_that_have_room_and_nothing_else(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 1000}, {"method": "card", "amount": 3000, "channel_id": self.visa}])
+        p = self.plan(d["id"])
+        self.assertEqual(p["mode"], "mixed")
+        self.assertEqual([o["value"] for o in p["options"]], ["original", "cash", "card"])
+        self.assertEqual(p["selected"], "original")
+        self.assertEqual([o["label"] for o in p["options"]],
+                         ["حسب وسائل الدفع الأصلية", "نقدًا من الخزينة", "على البطاقة"])
+        self.assertFalse([o for o in p["options"] if o.get("disabled")], "a wrong choice is not shown at all")
+
+    def test_a_way_already_paid_back_leaves_the_list(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 2000}, {"method": "card", "amount": 2000, "channel_id": self.visa}])
+        line = d["lines"][0]["id"]
+        self.s.return_items(self.ctx, d["id"], {line: 1}, refund_method="cash", reason="مرتجع تجربة")   # 20.00 back in cash
+        p = self.plan(d["id"])
+        self.assertEqual([o["value"] for o in p["options"]], ["original", "card"])   # no cash left to give back
+        self.assertEqual(p["mode"], "mixed")
+
+    def test_everything_paid_back_leaves_one_plain_sentence(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع كامل")
+        p = self.plan(d["id"])
+        self.assertEqual((p["mode"], p["options"]), ("none", []))
+        self.assertEqual(p["note"], "الفلوس اللي اتدفعت في الفاتورة دي رجعت خلاص")
+
+    def test_an_unsettled_delivery_has_no_choice_yet(self):
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, self.pan, units=2)
+        self.s.set_details(self.ctx, sid, {"kind": "delivery", "delivery": {"address": "شارع تجربة", "phone": "0100",
+                                                                          "fee": 1000}})
+        f = self.s.safety_check(self.ctx, sid)
+        self.s.complete(self.ctx, sid, payments=[{"method": "transfer", "amount": 5000, "channel_id": self.insta}],
+                        safety_decisions={i: "ok" for i in range(len(f))})
+        p = self.plan(sid)
+        self.assertEqual((p["mode"], p["options"]), ("blocked", []))
+        self.assertIn("مااتسلمتش", p["note"])
+
+
+class TestSavingWithoutAChoice(PlanCase):
+    """The screen sends no choice at all when the sale was paid one way; the server works it out."""
+
+    def test_a_cash_sale_saves_as_cash(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto", reason="مرتجع")
+        self.assertEqual(r["refund"], 2000)
+        self.assertEqual([(p["method"], p["amount"]) for p in r["refund_payments"]], [("cash", 2000)])
+
+    def test_a_mixed_sale_saves_by_the_original_tenders(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 1000}, {"method": "card", "amount": 3000, "channel_id": self.visa}])
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 2}, refund_method="auto", reason="مرتجع")
+        self.assertEqual(r["refund"], 4000)
+        self.assertEqual(sum(p["amount"] for p in r["refund_payments"]), 4000)
+        self.assertEqual({p["method"] for p in r["refund_payments"]}, {"cash", "card"})
+        rows = self.db.all("SELECT refund_method, total FROM sale_returns WHERE sale_id=?", (d["id"],))
+        self.assertEqual(sum(x["total"] for x in rows), 4000)
+
+    def test_nothing_left_to_give_back_says_why_and_writes_nothing(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع كامل")
+        before = self.db.one("SELECT count(*) c FROM sale_returns WHERE sale_id=?", (d["id"],))["c"]
+        with self.assertRaises(Conflict) as e:
+            self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto", reason="مرتجع")
+        self.assertEqual(e.exception.code, "refund_no_method")
+        self.assertEqual(self.db.one("SELECT count(*) c FROM sale_returns WHERE sale_id=?", (d["id"],))["c"], before)
+
+
+class TestOneConfirmationScreen(PlanCase):
+    """The screen asks the server what the return would do, shows it, and only then saves: nothing is written
+    by the preview, and the save has to match the figures the person confirmed."""
+
+    def setUp(self):
+        super().setUp()
+        st = replace(config.load(), upload_dir=self.tmp / "up", anthropic_api_key=None, data_dir=self.tmp,
+                     backup_dir=self.tmp / "backups")
+        self.c = TestClient(create_app(self.db, st, Purchasing(self.db, st)))
+        r = self.c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        self.sid, self.line = d["id"], d["lines"][0]["id"]
+
+    def post(self, body, key):
+        return self.c.post(f"/api/sales/{self.sid}/return", json=body,
+                           headers={**H, "Idempotency-Key": key})
+
+    def test_the_preview_shows_the_items_and_the_money_and_writes_nothing(self):
+        stock = self.db.one("SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE ref_id=?",
+                            (self.sid,))["q"]
+        r = self.post({"preview": True, "lines": {self.line: 1}, "refund_method": "auto"}, "p-1")
+        self.assertEqual(r.status_code, 200, r.text)
+        q = r.json()
+        self.assertEqual((q["refund"], q["lines"]), (2000, {self.line: 1}))
+        self.assertEqual([(p["method"], p["amount"]) for p in q["payments"]], [("cash", 2000)])
+        self.assertEqual(self.db.one("SELECT count(*) c FROM sale_returns WHERE sale_id=?", (self.sid,))["c"], 0)
+        self.assertEqual(self.db.one("SELECT returned_total t FROM sales WHERE id=?", (self.sid,))["t"], 0)
+        self.assertEqual(self.db.one("SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE ref_id=?",
+                                     (self.sid,))["q"], stock)
+
+    def test_the_save_has_to_match_what_the_screen_showed(self):
+        q = self.post({"preview": True, "lines": {self.line: 1}, "refund_method": "auto"}, "p-2").json()
+        r = self.post({"lines": {self.line: 1}, "refund_method": "auto", "reason": "العميل غيّر رأيه",
+                       "expected_refund": q["refund"] - 1}, "s-2")
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "refund_changed"), r.text)
+        self.assertEqual(self.db.one("SELECT count(*) c FROM sale_returns WHERE sale_id=?", (self.sid,))["c"], 0)
+
+    def test_the_save_records_exactly_the_confirmed_figures(self):
+        q = self.post({"preview": True, "lines": {self.line: 1}, "refund_method": "auto"}, "p-3").json()
+        r = self.post({"lines": {self.line: 1}, "refund_method": "auto", "reason": "العميل غيّر رأيه",
+                       "expected_refund": q["refund"]}, "s-3")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["refund"], q["refund"])
+        rows = self.db.all("SELECT refund_method, total FROM sale_returns WHERE sale_id=?", (self.sid,))
+        self.assertEqual([(x["refund_method"], x["total"]) for x in rows], [("cash", 2000)])
+
+
+class TestTheFourCasesTheReviewerFound(PlanCase):
+    """Review of part 2, findings 1-4: the cases where the new screen could not finish a return, or said the
+    wrong reason. Each one reproduced on v3 and fixed in v4."""
+
+    def test_a_card_sale_saves_without_a_choice(self):
+        """Finding 1: the plan handed the card machine to the service as if it were a wallet channel."""
+        d = self.draft()
+        self.done(d, [{"method": "card", "amount": 4000, "channel_id": self.visa}])
+        p = self.plan(d["id"])
+        self.assertEqual((p["mode"], p["method"], p["channel_id"]), ("single", "card", None))
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto", reason="مرتجع")
+        self.assertEqual([(x["method"], x["amount"]) for x in r["refund_payments"]], [("card", 2000)])
+
+    def test_a_mixed_sale_with_a_wallet_saves_without_posting_a_channel(self):
+        """Finding 2: the screen posted the wallet while «حسب وسائل الدفع الأصلية» was chosen."""
+        with self.db.transaction():          # a wallet refunds before its transfer is reviewed, as the owner allowed
+            self.db.execute("INSERT INTO org_settings (org_id, key, value)"
+                            " VALUES (?, 'refund_unreviewed_wallet', '1') ON CONFLICT DO NOTHING", (self.ctx.org_id,))
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 1000}, {"method": "transfer", "amount": 3000, "channel_id": self.insta}])
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="original",
+                                channel_id=None, reason="مرتجع")
+        self.assertEqual(sum(x["amount"] for x in r["refund_payments"]), 2000)
+        self.assertTrue({x["method"] for x in r["refund_payments"]} <= {"cash", "transfer"})
+
+    def test_two_wallets_keeps_the_wallet_the_cashier_picked(self):
+        """Finding 4: the pick was overwritten by the plan's empty channel."""
+        with self.db.transaction():
+            self.db.execute("INSERT INTO payment_channels (id, org_id, name, kind, is_active)"
+                            " VALUES ('ch-probe-2', ?, 'محفظة تانية', 'transfer', 1)", (self.ctx.org_id,))
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'refund_unreviewed_wallet', '1')"
+                            " ON CONFLICT DO NOTHING", (self.ctx.org_id,))
+        d = self.draft()
+        self.done(d, [{"method": "transfer", "amount": 2000, "channel_id": self.insta},
+                      {"method": "transfer", "amount": 2000, "channel_id": "ch-probe-2"}])
+        p = self.plan(d["id"])
+        self.assertEqual((p["mode"], p["method"], p["channel_id"]), ("single", "transfer", None))   # two wallets: ask
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto",
+                                channel_id="ch-probe-2", reason="مرتجع")
+        self.assertEqual([(x["method"], x["channel_id"]) for x in r["refund_payments"]],
+                         [("transfer", "ch-probe-2")])
+
+    def test_a_fresh_transfer_says_it_is_not_confirmed(self):
+        """Finding 3: an unconfirmed wallet said «رجعت خلاص» — nothing had gone back at all."""
+        d = self.draft()
+        self.done(d, [{"method": "transfer", "amount": 4000, "channel_id": self.insta}])
+        p = self.plan(d["id"])
+        self.assertEqual(p["mode"], "blocked")
+        self.assertIn("ماتأكدش وصوله", p["note"])
+        with self.assertRaises(Conflict) as e:
+            self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto", reason="مرتجع")
+        self.assertIn("ماتأكدش وصوله", str(e.exception))
+
+    def test_the_screen_posts_a_wallet_only_for_a_wallet_refund(self):
+        """Findings 1 and 2 on the screen itself: the body it builds decides the channel from the method."""
+        at = JS.index('const picked = $("#rMethod")')
+        self.assertIn('refund_method === "transfer" ? ($("#rWallet")?.value || null) : null', JS[at:at + 400])
+
+
+class TestTheReviewerLowItems(PlanCase):
+    def test_the_preview_leaves_no_idempotency_row(self):
+        """Low 1: a preview is not a money action, so it is neither replayed nor recorded."""
+        import json as _json
+        from dataclasses import replace as _replace
+        from starlette.testclient import TestClient
+        from app import config
+        from app.api.app import create_app
+        from app.purchasing.service import Purchasing
+        from tests.helpers import OWNER_PW
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 4000}])
+        st = _replace(config.load(), upload_dir=self.tmp / "up", anthropic_api_key=None, data_dir=self.tmp,
+                      backup_dir=self.tmp / "backups")
+        c = TestClient(create_app(self.db, st, Purchasing(self.db, st)))
+        c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW},
+               headers={"X-Requested-With": "pharm"})
+        before = self.db.one("SELECT count(*) c FROM idempotency_keys")["c"]
+        r = c.post(f"/api/sales/{d['id']}/return",
+                   json={"preview": True, "lines": {d["lines"][0]["id"]: 1}, "refund_method": "auto"},
+                   headers={"X-Requested-With": "pharm", "Idempotency-Key": "preview-1"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.db.one("SELECT count(*) c FROM idempotency_keys")["c"], before)
+
+    def test_the_kept_change_is_confirmed_on_the_same_screen(self):
+        """Low 2: the change handed back in cash is money too, and it is guarded like the refund."""
+        cust = self.s.create_customer(self.ctx, name="عميل باقي", credit_limit=100000)
+        sid = self.s.create(self.ctx, cust)
+        d = self.s.add_line(self.ctx, sid, self.pan, units=2)
+        f = self.s.safety_check(self.ctx, sid)
+        self.s.complete(self.ctx, sid, paid_cash=d["total"], change_to_credit=1000,
+                        safety_decisions={i: "ok" for i in range(len(f))})
+        q = self.s.return_quote(self.ctx, sid, {d["lines"][0]["id"]: 2}, refund_method="auto")
+        self.assertEqual(q["change_back"], 1000)
+        with self.assertRaises(Conflict) as e:
+            self.s.return_items(self.ctx, sid, {d["lines"][0]["id"]: 2}, refund_method="auto",
+                                reason="مرتجع كامل", expected_change_back=0)
+        self.assertEqual(e.exception.code, "refund_changed")
+
+
+class TestTheScreenItself(unittest.TestCase):
+    """The row renders the server's plan: no list for a one-way sale, no disabled option at all, and the one
+    confirmation screen before anything is saved."""
+
+    def test_the_row_renders_the_plan_and_shows_no_disabled_option(self):
+        start = JS.index("function refundRow(s, wallets)")
+        body = JS[start:start + 2000]
+        self.assertIn("s.refund_plan", body)
+        self.assertNotIn("disabled", body)
+        self.assertIn('plan.mode === "single"', body)
+        self.assertIn('id="rWhy"', body)                     # a plain sentence, no choice
+
+    def test_saving_sends_no_choice_when_there_is_no_list(self):
+        at = JS.index('await api(`/api/sales/${id}/return`')
+        self.assertIn('$("#rMethod")?.value || "auto"', JS[at - 500:at + 400])
+        self.assertIn("confirmReturnScreen(s, lines, q)", JS[at - 200:at + 900])
+        self.assertIn("expected_refund: q.refund", JS[at:at + 700])
+
+    def test_a_one_way_wallet_sale_keeps_its_wallet_visible(self):
+        """Finding 4 on the screen: with no list to change, the wallet select is not hidden on load."""
+        at = JS.index("const showWallet = () =>")
+        self.assertIn('$("#rMethod") ? $("#rMethod").value !== "transfer" : false', JS[at:at + 400])
+
+    def test_the_confirmation_screen_names_the_stock_and_the_money(self):
+        start = JS.index("function confirmReturnScreen(s, lines, q)")
+        body = JS[start:start + 1400]
+        for text in ("الأصناف اللي راجعة المخزون", "الفلوس رايحة فين", "تأكيد وحفظ"):
+            self.assertIn(text, body)

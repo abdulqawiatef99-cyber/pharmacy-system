@@ -3961,4 +3961,11 @@ window.I18N_EN = {
 "مفيش نتايج": "No results",
 "ابحث: شاشة، صنف، عميل، فاتورة": "Search: screen, item, customer, invoice",
 "بحث في البرنامج": "Search the program",
+"الفلوس ترجع 0": "The money goes back 0",
+"تأكيد المرتجع": "Confirm the return",
+"الأصناف اللي راجعة المخزون": "Items going back to stock",
+"الفلوس رايحة فين": "Where the money goes",
+"إجمالي المرتجع 0 ج": "Total refund 0 EGP",
+"تأكيد وحفظ": "Confirm and save",
+"+ رجّع له نقدي 0 ج باقي كان سايبه رصيد": "+ 0 EGP cash change handed back",
 };
