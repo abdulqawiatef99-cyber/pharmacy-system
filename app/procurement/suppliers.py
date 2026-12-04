@@ -209,7 +209,11 @@ def statement(db: Database, ctx: Context, sid: str, date_from: str, date_to: str
         run += r["amount"]
         lines.append({"day": r["day"], "kind": r["kind"], "amount": r["amount"], "balance": run, "invoice_no": r["invoice_no"],
                       "ref_id": r["ref_id"], "note": r["note"], "pay_method": r["pay_method"], "pay_ref": r["pay_ref"], "by": r["by_name"]})
-    tot = {k: sum(r["amount"] for r in period if r["kind"] == k) for k in ("opening", "purchase", "return", "payment", "adjustment")}
+    tot = {k: sum(r["amount"] for r in period if r["kind"] == k) for k in ("purchase", "return", "payment")}
+    # everything else is an adjustment on the account: an opening balance ('opening'), a recorded difference
+    # ('adjustment') and an early-payment discount ('discount'). The closing balance already counted all of
+    # them, so the adjustments line has to as well, or the statement does not add up (review 04/12, M-038).
+    adjustments = sum(r["amount"] for r in period if r["kind"] not in tot)
     by_method: dict[str, int] = {}
     for r in period:
         if r["kind"] == "payment":
@@ -217,7 +221,7 @@ def statement(db: Database, ctx: Context, sid: str, date_from: str, date_to: str
             by_method[k] = by_method.get(k, 0) - r["amount"]
     return {"supplier": dict(s), "from": lo, "to": hi, "opening": opening, "closing": run, "lines": lines,
             "purchases": tot["purchase"], "returns": -tot["return"], "payments": -tot["payment"],
-            "adjustments": tot["adjustment"] + tot["opening"], "invoices": sum(1 for r in period if r["kind"] == "purchase"),
+            "adjustments": adjustments, "invoices": sum(1 for r in period if r["kind"] == "purchase"),
             "by_method": [{"method": k, "label": PAY_METHODS.get(k, "غير مسجلة"), "amount": v} for k, v in by_method.items()]}
 
 
