@@ -3485,9 +3485,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 shown = e(qty) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
-        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "تحويل", "credit": "آجل"}
+        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
         pays = sale.get("payments") or []
-        pay = "".join(f"<tr><td>{MET.get(p['method'], '')}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
+        delivery = sale.get("delivery") or {}
+        is_delivery = sale.get("kind") == "delivery"
+
+        def pay_label(p):
+            """The paper's own wording, so a reprint from «فواتير البيع» reads like the till's copy (M-026):
+            a wallet is «محفظة», and a delivery's cash stays «نقدي عند الاستلام» until the courier hands it in.
+            The page used to say «تحويل», and «نقدي» as if the cash had already been paid."""
+            if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
+                return "نقدي عند الاستلام"
+            return MET.get(p["method"], "")
+
+        pay = "".join(f"<tr><td>{pay_label(p)}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
                       for p in pays)
         if not pays:
             pay = "".join(f"<tr><td>{lbl}</td><td>{m(sale[k])}</td></tr>" for k, lbl in
