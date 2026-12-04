@@ -414,14 +414,28 @@ class Purchasing:
         for l in lines:
             if l.get("item_id") and l.get("expiry_date") and l.get("qty") and l["expiry_date"] >= today.isoformat():
                 by_item.setdefault(l["item_id"], []).append(l)       # expired lines: refused by "expired" already
+        # three questions for the whole invoice, not four per item on every cell edit (M-036)
+        ids = list(by_item)
+        items = {}
+        usage = {}
+        shelf = {}
+        for k in range(0, len(ids), p.BATCH):
+            chunk = ids[k:k + p.BATCH]
+            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE org_id=? AND id IN (%s)"
+                                 % ",".join("?" * len(chunk)), (ctx.org_id, *chunk)):
+                items[r["id"]] = r
+        live = [i for i in ids if i in items and not items[i]["is_service"]]
+        if live:
+            usage = p._usage_many(ctx, live, 90)
+            shelf = p._sellable_many(ctx, [i for i in live if usage[i]["daily"] > 0])
         for item_id, group in by_item.items():
-            it = self.db.one("SELECT pack_size, is_service FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+            it = items.get(item_id)
             if not it or it["is_service"]:
                 continue
-            daily = p._usage(ctx, item_id, 90)["daily"]
+            daily = usage[item_id]["daily"]
             if daily <= 0:
                 continue
-            ahead = max(p._sellable(ctx, item_id)[0], 0)       # the shelf sells first, then the lines, earliest expiry first
+            ahead = max(shelf[item_id][0], 0)       # the shelf sells first, then the lines, earliest expiry first
             for l in sorted(group, key=lambda x: (x["expiry_date"], x.get("line_no") or 0)):
                 days = (date.fromisoformat(l["expiry_date"]) - today).days
                 qty = (l["qty"] + (l["bonus_qty"] or 0)) * it["pack_size"]
