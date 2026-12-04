@@ -1977,6 +1977,20 @@ def _has_batch_owner(db: Database) -> bool:
     return any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)"))
 
 
+# The Arabic noun the owner reads for each table a refusal can name; the table name itself is English (M-064d).
+TABLE_AR = {"items": "الأصناف", "customers": "العملاء", "suppliers": "الموردين",
+            "cash_movements": "حركات الخزنة", "purchase_invoices": "فواتير الشراء", "expenses": "المصروفات"}
+# Every refusal here ends with the same next step: the transfer goes into a new, empty database, and support can
+# be asked before anything is done.
+NEXT_STEP = ("اللي تعمله: خد نسخة احتياطية من القاعدة اللي عندك، وابدأ النقل على قاعدة جديدة فاضية "
+             "(زي ليلة الإطلاق)؛ ولو مش واضح، ابعت الرسالة دي للدعم.")
+
+
+def _refused(reason: str) -> str:
+    """A refusal the owner reads: what the database holds, the rule, and what he can do next (M-064d)."""
+    return reason.rstrip(". ") + ". " + NEXT_STEP
+
+
 def refusal(db: Database, ctx: Context, export_sha: str | None) -> str | None:
     """Only into a new database (launch night), or the same export again (resume after a failure).
     export_sha None: the export is not read yet (before the rehearsal reads it), so only the database is checked;
@@ -1984,38 +1998,42 @@ def refusal(db: Database, ctx: Context, export_sha: str | None) -> str | None:
     # An empty draft is what opening the sale screen leaves behind; it holds no sale and does not block.
     if db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND NOT (s.status='draft' AND NOT EXISTS"
               " (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)) LIMIT 1", (ctx.org_id,)):
-        return "قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+        return _refused("قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس."
+                        " مفيش أي شيء اتكتب")
     ours = "(SELECT id FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied')"
     if db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND NOT (coalesce(ref_type,'')='import_run' AND"
               f" ref_id IN {ours}) LIMIT 1", (ctx.org_id, ctx.org_id)):
-        return "قاعدة البيانات فيها حركات مخزون: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+        return _refused("قاعدة البيانات فيها حركات مخزون: النقل من إي ستوك يكون على قاعدة جديدة بس."
+                        " مفيش أي شيء اتكتب")
     for table, what in (("customer_ledger", "حركات في حسابات العملاء"), ("supplier_ledger", "حركات في حسابات الموردين")):
         if db.one(f"SELECT 1 FROM {table} WHERE org_id=? AND coalesce(ref_id,'') NOT IN {ours} LIMIT 1",
                   (ctx.org_id, ctx.org_id)):
-            return f"قاعدة البيانات فيها {what} مش من النقل ده: مفيش أي شيء اتكتب"
+            return _refused(f"قاعدة البيانات فيها {what} مش من النقل ده: مفيش أي شيء اتكتب")
     if db.one("SELECT 1 FROM audit_log WHERE org_id=? AND action='estock.opening_confirm' LIMIT 1", (ctx.org_id,)):
         # the owner confirmed balances in the program (even with no difference, #339 review): the import is closed
-        return "الأرصدة الافتتاحية اتأكدت من البرنامج: النقل من إي ستوك اتقفل. مفيش أي شيء اتكتب"
+        return _refused("الأرصدة الافتتاحية اتأكدت من البرنامج: النقل من إي ستوك اتقفل. مفيش أي شيء اتكتب")
     for table in ("cash_movements", "purchase_invoices", "expenses"):
         mine = (f" AND id NOT IN (SELECT target_id FROM import_rows WHERE target_id IS NOT NULL AND run_id IN {ours})"
                 if table == "purchase_invoices" else "")
         if db.one(f"SELECT 1 FROM {table} WHERE org_id=?{mine} LIMIT 1",
                   (ctx.org_id, ctx.org_id) if mine else (ctx.org_id,)):
-            return f"قاعدة البيانات فيها حركات فلوس ({table}): النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+            return _refused(f"قاعدة البيانات فيها {TABLE_AR[table]} مش من النقل ده: النقل من إي ستوك يكون"
+                            " على قاعدة جديدة بس. مفيش أي شيء اتكتب")
     if _has_money(db) and db.one("SELECT 1 FROM money_movements WHERE org_id=? AND NOT (kind='opening' AND"
                                  " coalesce(ref_id,'') LIKE 'Cash_depots:%') LIMIT 1", (ctx.org_id,)):
-        return "قاعدة البيانات فيها حركات في حسابات الفلوس مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+        return _refused("قاعدة البيانات فيها حركات في حسابات الفلوس مش من النقل ده: النقل من إي ستوك يكون"
+                        " على قاعدة جديدة بس. مفيش أي شيء اتكتب")
     for table in ("items", "customers", "suppliers"):
         if db.one(f"SELECT 1 FROM {table} t WHERE t.org_id=? AND t.id NOT IN (SELECT target_id FROM import_rows"
                   f" WHERE target_id IS NOT NULL AND run_id IN {ours}) LIMIT 1", (ctx.org_id, ctx.org_id)):
-            return (f"قاعدة البيانات فيها بيانات ({table}) مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس."
-                    " مفيش أي شيء اتكتب")
+            return _refused(f"قاعدة البيانات فيها بيانات ({TABLE_AR[table]}) مش من النقل ده: النقل من إي ستوك"
+                            " يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب")
     for r in db.all("SELECT options FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied'",
                     (ctx.org_id,)):
         o = json.loads(r["options"] or "{}")
         if export_sha is not None and o.get("export_sha") and o["export_sha"] != export_sha:
-            return ("قاعدة البيانات فيها نقل من تصدير تاني لإي ستوك؛ نفس التصدير بس ينفع يكمّل. "
-                    "مفيش أي شيء اتكتب")
+            return _refused("قاعدة البيانات فيها نقل من تصدير تاني لإي ستوك؛ نفس التصدير بس ينفع يكمّل."
+                            " مفيش أي شيء اتكتب")
     return None
 
 
