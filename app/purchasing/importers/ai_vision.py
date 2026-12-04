@@ -20,7 +20,7 @@ import json
 import re
 from ...core.errors import DomainError, ValidationFailed
 from ..model import (ExtractedInvoice, ExtractedLine, parse_date, parse_decimal, parse_expiry,
-                     parse_int, parse_percent)
+                     parse_int, parse_percent, parse_qty_bonus)
 
 API_URL = "https://api.anthropic.com/v1/messages"
 AI_CONFIDENCE_CAP = 0.9
