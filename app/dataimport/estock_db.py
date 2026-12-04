@@ -108,6 +108,17 @@ def implausible(col: str, raw: str) -> str | None:
     return None
 
 
+def _inside(folder: Path, rel: str) -> Path:
+    """The file a manifest row names must stay inside its own run folder (review full-2026-12-04 M-128): the
+    manifest is written by the reader but read back as data, so a `file` of `..\\..\\something.csv` or an
+    absolute path must not make the import read anything outside the export."""
+    root = folder.resolve()
+    path = (root / rel.replace("\\", "/")).resolve()
+    if path != root and root not in path.parents:
+        raise ExportError(f"ملف في التصدير خارج مجلد القراية: {rel}")
+    return path
+
+
 class ExportError(ValidationFailed):
     pass
 
@@ -347,7 +358,7 @@ class Export:
                 continue
             self.tables[key] = {"name": r["table"], "schema": r.get("schema", ""),
                                 "rows": int(r["rows"]) if r.get("rows", "").isdigit() else None,
-                                "path": r["_dir"] / r["file"].replace("\\", "/")}
+                                "path": _inside(r["_dir"], r["file"])}
         db = self.database.lower()
         self.missing = [m for m in missing if m.split(".", 1)[0].split(" (", 1)[0] == db]
         if unfinished:
