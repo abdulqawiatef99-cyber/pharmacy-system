@@ -33,13 +33,18 @@ class TestVoidSlipLines(SalesCase):
         from app.printing import service as ps
         sale = self._voided()
         sent = []
-        orig_send, orig_dest = escpos.send, ps._receipt_destination
+        from PIL import Image
+        orig = escpos.send, ps._receipt_destination, ps.receipt_image, escpos.receipt_job
         escpos.send = lambda dest, job: sent.append(job)
         ps._receipt_destination = lambda *a, **k: "file:/dev/null"
+        # the drawing needs the Arabic shaping library, missing on the Windows runner: this test is about the
+        # drawer and the status check, so the picture is a blank one and the job keeps its drawer flag
+        ps.receipt_image = lambda *a, **k: Image.new("1", (8, 8), 1)
+        escpos.receipt_job = lambda img, drawer, timing, copies: escpos.DRAWER_KICK if drawer else b"JOB"
         try:
             self.assertEqual(ps.print_receipt(self.db, self.ctx, sale["id"], open_drawer=True), {"ok": True})
         finally:
-            escpos.send, ps._receipt_destination = orig_send, orig_dest
+            escpos.send, ps._receipt_destination, ps.receipt_image, escpos.receipt_job = orig
         self.assertEqual(len(sent), 1)
         self.assertNotIn(escpos.DRAWER_KICK, sent[0])
         self.assertFalse(self.db.all("SELECT id FROM audit_log WHERE action='cash.drawer_auto' AND entity_id=?",
