@@ -2432,6 +2432,33 @@ ESTOCK_SETTINGS = (       # (E-Stock's setting, what the program has, recommende
 
 
 # ---------------------------------------------------------------- reports
+CSV_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+
+
+# a cell that is nothing but a number: the reports hold these as strings (egp() returns "-45.50"), and a cost
+# or loss column must stay a number Excel can sum, so a plain number is never escaped (M-068 review)
+CSV_NUMBER = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?")
+
+
+def csv_text(value):
+    """Text from E-Stock lands in the owner's Excel. A cell that starts with = + - @ (or a tab / carriage
+    return) is read as a formula there, and docs/SECURITY.md requires the guard for every export, so such a
+    text cell is written as text - unless the whole cell is a plain number, which is a value, not a formula."""
+    if not isinstance(value, str) or not value.startswith(CSV_TRIGGERS):
+        return value
+    return value if CSV_NUMBER.fullmatch(value) else "'" + value
+
+
+class _SafeWriter:
+    """csv.writer with the spreadsheet guard applied to every cell of a row."""
+
+    def __init__(self, f) -> None:
+        self._w = csv.writer(f)
+
+    def writerow(self, row) -> None:
+        self._w.writerow([csv_text(v) for v in row])
+
+
 def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsal: bool = False) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {"data_quality": out_dir / "data-quality.csv", "reconciliation": out_dir / "reconciliation.txt",
@@ -2440,20 +2467,20 @@ def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsa
              "hospital_stock": out_dir / "hospital-stock.csv", "owner": out_dir / "owner-report.txt"}
     order = {"block": 0, "review": 1, "fixed": 2, "info": 3}
     with open(paths["data_quality"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
+        w = _SafeWriter(f)
         w.writerow(["الخطورة", "الجدول", "رقم إي ستوك", "الكود", "الخانة", "قيمة إي ستوك", "اللي اتعمل", "القيمة ج"])
         for d in sorted(plan.dq, key=lambda d: (order[d["severity"]], -abs(Decimal(d["value_egp"] or 0)))):
             w.writerow([{"block": "يوقف النقل", "review": "للمراجعة", "fixed": "اتصلح", "info": "للعلم"}[d["severity"]], d["table"],
                         d["estock_id"], d["code"], d["field"], d["estock_value"], d["action"], d["value_egp"]])
     with open(paths["supplier_contacts"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
+        w = _SafeWriter(f)
         w.writerow(["رقم إي ستوك", "الكود", "المورد", "التليفون", "المندوبين والملاحظات"])
         for d in plan.suppliers:
             w.writerow([d["estock_id"], d["code"], d["name"], d.get("phone") or "", " | ".join(d.get("contacts") or [])])
     write_openings(plan, paths["openings"])
     items_by_id = {it["product_id"]: it for it in plan.items}
     with open(paths["hospital_stock"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)          # the hospital's own stock (store 2): never in the pharmacy's stock or value
+        w = _SafeWriter(f)          # the hospital's own stock (store 2): never in the pharmacy's stock or value
         w.writerow(["المخزن", "رقم إي ستوك", "الكود", "الصنف", "الكمية (علبة)", "الصلاحية", "سعر الشراء", "سعر البيع", "القيمة"])
         for h in plan.hospital:
             it = items_by_id.get(h["product_id"], {})
@@ -2461,7 +2488,7 @@ def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsa
                         h["amount"], h["expiry"] or "", h["buy_price"], h["sell_price"], h["value"]])
     keys = sorted({k for it in plan.items for k in it.get("extras", {})})
     with open(paths["item_extras"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)          # what has no item column in the program yet (manager 22:15): kept, listed
+        w = _SafeWriter(f)          # what has no item column in the program yet (manager 22:15): kept, listed
         w.writerow(["رقم إي ستوك", "الكود", "الصنف", *keys])
         for it in plan.items:
             if it.get("extras"):
