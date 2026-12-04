@@ -1422,14 +1422,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def estock_return(req):
         """A return against an old E-Stock sale (#346): money back only the way it was received, never more."""
         from ..sales import estock_returns as er
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
             raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         key = req.headers.get("idempotency-key", "").strip()
-        return J(er.return_items(db, ctx, req.path_params["id"], lines, reason=str(b.get("reason") or ""), key=key),
+        return J(await run_in_threadpool(er.return_items, db, ctx, req.path_params["id"], lines,
+                                         reason=str(b.get("reason") or ""), key=key),
                  status_code=201)
 
     @handler
@@ -1516,8 +1517,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qp = req.query_params
         flt = dict(status=qp.get("status") or None, month=qp.get("month") or None, date_from=qp.get("from") or None,
                    date_to=qp.get("to") or None)
-        return J({"expenses": fin.listing(db, ctx, **flt), "totals": fin.totals(db, ctx, **flt),
-                  "categories": fin.categories(db, ctx), "manager_limit": fin.manager_limit(db, ctx.org_id)})
+        return J(await off_loop(lambda: {"expenses": fin.listing(db, ctx, **flt), "totals": fin.totals(db, ctx, **flt),
+                                         "categories": fin.categories(db, ctx),
+                                         "manager_limit": fin.manager_limit(db, ctx.org_id)}))
 
     @handler
     async def expenses_add(req):
@@ -2090,24 +2092,24 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def line_add(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(purch.add_line(ctx, req.path_params["id"], b.get("line") or {}, b.get("version"),
-                                picked=b.get("picked") is True))
+        return J(await run_in_threadpool(purch.add_line, ctx, req.path_params["id"], b.get("line") or {}, b.get("version"),
+                                         picked=b.get("picked") is True))
 
     @handler
     async def line_update(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(purch.update_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                   b.get("changes") or {}, b.get("version")))
+        return J(await run_in_threadpool(purch.update_line, ctx, req.path_params["id"], req.path_params["line_id"],
+                                         b.get("changes") or {}, b.get("version")))
 
     @handler
     async def line_delete(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(purch.delete_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                   b.get("version")))
+        return J(await run_in_threadpool(purch.delete_line, ctx, req.path_params["id"], req.path_params["line_id"],
+                                         b.get("version")))
 
     @handler
     async def line_split(req):
@@ -2438,7 +2440,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_daily_pick(req):
-        return J({"items": counting.daily_pick(ctx_of(req), 10)})
+        return J({"items": await off_loop(counting.daily_pick, ctx_of(req), 10)})
 
     @handler
     async def counts_create(req):
@@ -2462,21 +2464,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_entry(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         try:
             qty = whole_number(b.get("qty"))          # a counted 2.5 is refused, never posted as 2
         except (TypeError, ValueError):
             raise ValidationFailed("الكمية غير صحيحة")
-        return J(counting.record(ctx, req.path_params["id"], item_id=str(b.get("item_id", "")),
-                                 qty=qty, batch_id=b.get("batch_id"),
-                                 location=str(b.get("location") or ""), mode=b.get("mode", "set"),
-                                 recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
-                                 confirm_repeat=b.get("confirm_repeat") is True))
+        return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
+                                         item_id=str(b.get("item_id", "")),
+                                         qty=qty, batch_id=b.get("batch_id"),
+                                         location=str(b.get("location") or ""), mode=b.get("mode", "set"),
+                                         recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
+                                         confirm_repeat=b.get("confirm_repeat") is True))
 
     @handler
     async def counts_variances(req):
-        report = counting.variances(ctx_of(req), req.path_params["id"])
+        report = await off_loop(counting.variances, ctx_of(req), req.path_params["id"])
         # The count screen echoes these IDs from the report it is displaying. Carry the
         # stock revision in the first reference so existing tabs submit their own preview.
         if report["uncounted_with_stock"]:
@@ -2487,7 +2490,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_approve(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         reasons = b.get("reasons") if isinstance(b.get("reasons"), dict) else None
         zero = b.get("zero_uncounted", False)
@@ -2501,10 +2504,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ids = [item_id, *ids[1:]]
                 if confirmation is None:
                     confirmation = revision
-        return J(counting.approve(ctx, req.path_params["id"], zero_uncounted=zero,
-                                  reason=b.get("reason"), reasons=reasons,
-                                  shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
-                                  uncounted_item_ids=ids, uncounted_confirmation=confirmation))
+        return J(await run_in_threadpool(counting.approve, ctx, req.path_params["id"], zero_uncounted=zero,
+                                         reason=b.get("reason"), reasons=reasons,
+                                         shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
+                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation))
 
     @handler
     async def counts_cancel(req):
@@ -2670,10 +2673,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_create(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
-        return J(sales.get(ctx, sales.create(ctx, b.get("customer_id"))), status_code=201)
+        sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id"))
+        return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
     async def sales_list(req):
@@ -2690,17 +2694,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_add_line(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).add_line(ctx, req.path_params["id"], str(b.get("item_id", "")),
-                                    packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
-                                    discount_bp=_int(b.get("discount_bp"), "discount"),
-                                    client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+        return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
+                                         packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
+                                         discount_bp=_int(b.get("discount_bp"), "discount"),
+                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
 
     @handler
     async def sales_remove_line(req):
-        ctx = ctx_of(req)
-        return J(Sales(db).remove_line(ctx, req.path_params["id"], req.path_params["line_id"]))
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).remove_line, ctx, req.path_params["id"], req.path_params["line_id"]))
 
     @handler
     async def sales_drafts(req):
@@ -2708,32 +2712,34 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_details(req):
-        ctx = ctx_of(req)
-        return J(Sales(db).set_details(ctx, req.path_params["id"], await body(req)))
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).set_details, ctx, req.path_params["id"], await body(req)))
 
     @handler
     async def sales_discard(req):
-        Sales(db).discard(ctx_of(req), req.path_params["id"])
+        await run_in_threadpool(Sales(db).discard, await run_in_threadpool(ctx_of, req), req.path_params["id"])
         return J({"ok": True})
 
     @handler
     async def sales_update_line(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).update_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                       qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
-                                       discount_amount=b.get("discount_amount")))
+        return J(await run_in_threadpool(Sales(db).update_line, ctx, req.path_params["id"], req.path_params["line_id"],
+                                         qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
+                                         discount_amount=b.get("discount_amount")))
 
     @handler
     async def sales_invoice_discount(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).set_invoice_discount(ctx, req.path_params["id"], amount=b.get("amount"), bp=b.get("bp")))
+        return J(await run_in_threadpool(Sales(db).set_invoice_discount, ctx, req.path_params["id"],
+                                         amount=b.get("amount"), bp=b.get("bp")))
 
     @handler
     async def sales_delivery(req):
-        ctx = ctx_of(req)
-        return J(Sales(db).delivery_status(ctx, req.path_params["id"], str((await body(req)).get("status", ""))))
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
+                                         str((await body(req)).get("status", ""))))
 
     @handler
     async def deliveries_open(req):
@@ -2830,7 +2836,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_return(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
@@ -2838,44 +2844,44 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
-            return J(Sales(db).return_quote(ctx, req.path_params["id"], lines,
-                                            refund_method=str(b.get("refund_method", "")),
-                                            channel_id=b.get("channel_id")))
-        return J(Sales(db).return_items(ctx, req.path_params["id"], lines,
-                                        refund_method=str(b.get("refund_method", "")),
-                                        reason=b.get("reason", ""), channel_id=b.get("channel_id"),
-                                        expected_refund=(_int(b["expected_refund"], "expected_refund")
-                                                         if b.get("expected_refund") is not None else None),
-                                        expected_change_back=(_int(b["expected_change_back"], "expected_change_back")
-                                                              if b.get("expected_change_back") is not None else None),
-                                        expected_payments=(b["expected_payments"]
-                                                           if isinstance(b.get("expected_payments"), list) else None)))
+            return J(await run_in_threadpool(Sales(db).return_quote, ctx, req.path_params["id"], lines,
+                                             refund_method=str(b.get("refund_method", "")),
+                                             channel_id=b.get("channel_id")))
+        return J(await run_in_threadpool(Sales(db).return_items, ctx, req.path_params["id"], lines,
+                                         refund_method=str(b.get("refund_method", "")),
+                                         reason=b.get("reason", ""), channel_id=b.get("channel_id"),
+                                         expected_refund=(_int(b["expected_refund"], "expected_refund")
+                                                          if b.get("expected_refund") is not None else None),
+                                         expected_change_back=(_int(b["expected_change_back"], "expected_change_back")
+                                                               if b.get("expected_change_back") is not None else None),
+                                         expected_payments=(b["expected_payments"]
+                                                            if isinstance(b.get("expected_payments"), list) else None)))
 
     @handler
     async def sales_exchange(req):
         """Part 3 item 6a: a return and its replacement sale in one operation."""
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
             raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
-            return J(Sales(db).return_value(ctx, req.path_params["id"], lines,
-                                            new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
-                                            refund_method=str(b.get("refund_method", "")),
-                                            channel_id=b.get("refund_channel_id"), quote=True))
+            return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
+                                             new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
+                                             refund_method=str(b.get("refund_method", "")),
+                                             channel_id=b.get("refund_channel_id"), quote=True))
         decisions = {int(k): str(v) for k, v in (b.get("safety_decisions") or {}).items()}
-        done = Sales(db).exchange(ctx, req.path_params["id"], lines, str(b.get("new_sale_id", "")),
-                                  refund_method=str(b.get("refund_method", "")), pay_method=str(b.get("pay_method", "cash")),
-                                  reason=b.get("reason", ""), channel_id=b.get("channel_id") or None,
-                                  refund_channel_id=b.get("refund_channel_id") or None,
-                                  version=b.get("version"),
-                                  request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
-                                  safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
-                                  expected_refund_due=b.get("expected_refund_due"),
-                                  expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
-                                                      if b.get("expected_new_total") is not None else None))
+        done = await run_in_threadpool(Sales(db).exchange, ctx, req.path_params["id"], lines, str(b.get("new_sale_id", "")),
+                                       refund_method=str(b.get("refund_method", "")), pay_method=str(b.get("pay_method", "cash")),
+                                       reason=b.get("reason", ""), channel_id=b.get("channel_id") or None,
+                                       refund_channel_id=b.get("refund_channel_id") or None,
+                                       version=b.get("version"),
+                                       request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
+                                       safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
+                                       expected_refund_due=b.get("expected_refund_due"),
+                                       expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
+                                                           if b.get("expected_new_total") is not None else None))
         if not done.get("replayed"):        # the receipt, and the drawer only when cash really moves
             sale = done["sale"]
             sale = {**sale, "paid_cash": abs(done["cash_delta"])}
@@ -2893,9 +2899,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_void(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).void(ctx, req.path_params["id"], str(b.get("reason", ""))))
+        return J(await run_in_threadpool(Sales(db).void, ctx, req.path_params["id"], str(b.get("reason", ""))))
 
     @handler
     async def sales_summary(req):
@@ -2952,22 +2958,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_open(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        sid = CashDrawer(db).open(ctx, _int(b.get("opening_cash"), "opening_cash"))
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"))
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
-            s = db.one("SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
-                       (sid, ctx.org_id))
+            s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
+                               (sid, ctx.org_id))
             return J({**dict(s), "blind": True}, status_code=201)
-        return J(CashDrawer(db).summary(ctx, sid), status_code=201)
+        return J(await off_loop(CashDrawer(db).summary, ctx, sid), status_code=201)
 
     @handler
     async def cash_current(req):
-        return J(CashDrawer(db).summary(ctx_of(req)))
+        return J(await off_loop(CashDrawer(db).summary, ctx_of(req)))
 
     @handler
     async def cash_move(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         # Recheck permissions even when the response was cached before revocation.
         ctx.require("cash.manage")
         ctx.require("sales.read")
@@ -2989,7 +2995,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return resp.status_code, resp.body.decode("utf-8")
 
         # All awaits are above: the transaction below never spans an async yield.
-        status, payload, replayed = idempotency.run(
+        status, payload, replayed = await run_in_threadpool(
+            idempotency.run,
             db, ctx, key=key, method=req.method, path=req.url.path,
             request_hash=rhash, ttl_days=IDEMPOTENCY_TTL_DAYS, action=perform,
             replay_only=getattr(req.state, "approval_replay_only", False))
@@ -3001,7 +3008,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_close(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
@@ -3013,11 +3020,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):
                 raise ValidationFailed("عدد الفئات غير صحيح")
-            return J(CashDrawer(db).close(ctx, note=b.get("note"), denominations=b["denominations"], shift_id=shift,
-                                            **more))
+            return J(await run_in_threadpool(CashDrawer(db).close, ctx, note=b.get("note"), denominations=b["denominations"],
+                                             shift_id=shift, **more))
         if b.get("counted_cash") in (None, ""):
             raise ValidationFailed("اكتب المبلغ المعدود في الخزينة")
-        return J(CashDrawer(db).close(ctx, _int(b.get("counted_cash"), "counted_cash"), b.get("note"), shift_id=shift, **more))
+        return J(await run_in_threadpool(CashDrawer(db).close, ctx, _int(b.get("counted_cash"), "counted_cash"),
+                                         b.get("note"), shift_id=shift, **more))
 
     # ------------------------------------------------------------- money accounts (F105) and reconciliation (F108)
     @handler
@@ -3138,8 +3146,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         value = req.query_params.get("register")
         register_id = _int(value, "الخزينة") if value else None
-        return J({"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
-                  "drawer_totals": money.drawer_totals(db, ctx)})
+        return J(await off_loop(lambda: {"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
+                                         "drawer_totals": money.drawer_totals(db, ctx)}))
 
     @handler
     async def customer_usual(req):
@@ -3180,11 +3188,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shift_owner_summary(req):
         from ..reports.owner_summary import shift_summary
-        return J(shift_summary(db, ctx_of(req), req.path_params["id"]))
+        return J(await off_loop(shift_summary, db, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def cash_report(req):
-        return J(CashDrawer(db).report(ctx_of(req), req.path_params["id"]))
+        return J(await off_loop(CashDrawer(db).report, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def cash_float_target(req):
