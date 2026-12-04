@@ -1939,21 +1939,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             r["pack_question"] = (pack_question(r.get("dosage_form"), r.get("name_en"), r.get("name_ar"))
                                   if r.get("pack_size") == 1 else None)
         rows = res["items"]
+        # 0055 (owner 04/12/2026): on an invoice of the Hikma hospital's store, its stock is what counts
+        store = "pharmacy"
+        if query.get("sale"):
+            srow = db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (query["sale"], ctx.org_id))
+            if srow and "stock_owner" in srow.keys() and srow["stock_owner"] == "hospital":
+                store = "hospital"
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]
             from ..sales.service import local_today as _today_local     # M-009: the sale's own filter
             qty = {r["item_id"]: r["q"] for r in db.all(
                 f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
-                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
+                f" AND coalesce(b.owner,'pharmacy')=? AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
                 f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
-                (ctx.org_id, ctx.branch_id, _today_local().isoformat(), *ids))}
+                (ctx.org_id, ctx.branch_id, store, _today_local().isoformat(), *ids))}
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
                 f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date>=?"
-                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
-                (ctx.org_id, ctx.branch_id, _today_local().isoformat(), *ids))}
+                f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
+                (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
                 r["stock_qty"] = qty.get(r["id"], 0)     # base units
                 r["nearest_expiry"] = soon.get(r["id"])
@@ -3161,6 +3167,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or ""))
 
     @handler
+    async def hospital_store_settings_api(req):
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(await run_in_threadpool(hs.set_enabled, db, ctx, b.get("enabled")))
+        ctx.require("inventory.read")
+        return J({"enabled": hs.enabled(db, ctx.org_id)})
+
+    @handler
+    async def hospital_store_stock_api(req):
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await off_loop(hs.stock, db, ctx))
+
+    @handler
+    async def hospital_store_opening_api(req):
+        """Typed by hand for a few items: {lines:[{item_id, units, expiry_date, batch_no?, unit_cost, pack_price?}],
+        ref} — the screen makes `ref` once per save, so a retried request is refused, never posted twice."""
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(hs.post_opening, db, ctx, b.get("lines"), b.get("ref"),
+                                         str(b.get("note") or "")))
+
+    @handler
+    async def hospital_store_import_api(req):
+        """E-Stock's hospital-stock.csv as text: {text, confirm}. Without confirm: what would move and what not."""
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(hs.load_estock_csv, db, ctx, b.get("text"), b.get("confirm") is True))
+
+    @handler
     async def hikma_settings_api(req):
         from ..reports import hikma_claim as hk
         ctx = ctx_of(req)
@@ -4021,6 +4061,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/hospital-store/stock", hospital_store_stock_api),
+        Route("/api/hospital-store/opening", hospital_store_opening_api, methods=["POST"]),
+        Route("/api/hospital-store/import", hospital_store_import_api, methods=["POST"]),
         Route("/api/cash/shifts/{id}", cash_report),
         Route("/api/cash/shifts/{id}/owner-summary", shift_owner_summary),
         Route("/api/cash/shifts/{id}/hunt", cash_hunt),

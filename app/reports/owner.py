@@ -367,7 +367,8 @@ def unsold_items(db: Database, ctx: Context, date_from: str, date_to: str) -> di
             " FROM stock_balances sb JOIN items i ON i.id=sb.item_id AND i.org_id=sb.org_id"
             " LEFT JOIN batches bt ON bt.id=nullif(sb.batch_key,'') LEFT JOIN categories c ON c.id=i.category_id"
             " LEFT JOIN item_costs ic ON ic.item_id=i.id AND ic.org_id=i.org_id AND ic.branch_id=sb.branch_id"
-            f" WHERE sb.org_id=? AND sb.branch_id=? AND i.status='active' AND i.is_service=0{probe}"
+            f" WHERE sb.org_id=? AND sb.branch_id=? AND i.status='active' AND i.is_service=0"
+            f" AND coalesce(bt.owner,'pharmacy')='pharmacy'{probe}"
             " GROUP BY i.id HAVING sum(sb.qty) > 0", (o, b, *probe_params)):
         d = dict(r)
         if d["item_id"] in sold or (d.pop("hidden") and not see_hidden):

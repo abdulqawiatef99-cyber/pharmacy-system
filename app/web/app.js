@@ -586,6 +586,7 @@ const routes = [
   [/^#\/profit$/, viewProfit],
   [/^#\/day-review$/, viewDayReview],
   [/^#\/hikma-claim$/, viewHikmaClaim],
+  [/^#\/hospital-store$/, viewHospitalStore],
   [/^#\/dispensing-notes$/, viewDispensingNotes],
   [/^#\/item-health$/, viewItemHealth],
   [/^#\/pack-review$/, viewPackReview],
@@ -2945,6 +2946,7 @@ async function viewItem(id) {
   <div class="totals">
     <div>الرصيد<b>${c.stock_qty != null ? esc(packs(c.stock_qty, c)) || "0" : "—"}</b>
       ${low ? `<span class="badge b-warn">⚠ تحت حد الطلب (${esc(packs(c.min_stock, c))})</span>` : c.min_stock ? `<span class="muted">حد الطلب ${esc(packs(c.min_stock, c))}</span>` : `<span class="muted">لا يوجد حد طلب</span>`}</div>
+    ${c.hospital_qty ? `<div>مخزن مستشفى الحكمة<b>${esc(packs(c.hospital_qty, c)) || "0"}</b><span class="muted">مش من رصيد الصيدلية</span></div>` : ""}
     <div>سعر الجمهور<b>${money(c.public_price)} ج</b>${c.pack_size > 1 && c.public_price ? `<span class="muted">${esc(unitName(c))}: ${money(Math.round(c.public_price / c.pack_size))} ج</span>` : ""}</div>
     ${c.avg_cost_pack != null ? `<div>متوسط التكلفة<b>${money(c.avg_cost_pack)} ج</b><span class="badge ${c.margin_pct >= 0 ? "b-ok" : "b-err"}">ربح ${c.margin_pct}%</span></div>` : ""}
     <div>المكان<b>${esc(c.location || "—")}</b></div>
@@ -5286,6 +5288,89 @@ async function viewDeadstock() {
 }
 
 // ------------------------------------------------------------------ Hikma claim (U3-3)
+// owner 04/12/2026: the Hikma hospital's own store — on/off (owner), what it holds, and its opening stock
+async function viewHospitalStore() {
+  const P = ME.permissions;
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>مخزن مستشفى الحكمة</h1><a href="#/hikma-claim">مطالبة الحكمة ←</a></div>
+    <p class="muted">رصيد المستشفى مش من رصيد الصيدلية ولا قيمتها. بيتباع بس على فاتورة «مخزن البيع: مخزن مستشفى الحكمة» لعميل فرع شبين أو ميت خلف.</p>
+    <div id="hsOn" class="row"></div>
+    ${P.includes("inventory.adjust") ? `<details id="hsLoad"><summary>إدخال الرصيد من ملف نقل إي ستوك (hospital-stock.csv)</summary>
+      <div class="row mt"><input type="file" id="hsFile" accept=".csv"><button class="btn" id="hsPrev" disabled>اعرض اللي هيتنقل</button><button class="btn" id="hsDo" disabled>دخّل الرصيد</button></div>
+      <div id="hsPrevOut"></div></details>
+      <details id="hsHand"><summary>إدخال يدوي لأصناف قليلة</summary>
+      <div class="row mt"><input id="hsQ" placeholder="دوّر على الصنف" autocomplete="off"><div id="hsQR" class="cands"></div></div>
+      <div id="hsForm"></div></details>` : ""}
+    <h2>الرصيد دلوقتي</h2><div id="hsOut" class="muted">…</div></section>`;
+  const drawOn = async () => {
+    const st = await api("/api/settings/hospital-store");
+    $("#hsOn").innerHTML = `<b>${st.enabled ? "✓ مفتوح: البيع منه متاح" : "⚠ مقفول"}</b>${P.includes("settings.manage") ? ` <button class="btn small ${st.enabled ? "secondary" : ""}" id="hsTog">${st.enabled ? "اقفله" : "افتحه"}</button>` : ""}`;
+    $("#hsTog")?.addEventListener("click", async () => {
+      try { await api("/api/settings/hospital-store", { method: "PUT", body: { enabled: !st.enabled } }); toast("اتحفظ"); drawOn(); }
+      catch (er) { toast(er.message, true); }
+    });
+  };
+  const drawStock = async () => {
+    const r = await api("/api/hospital-store/stock");
+    $("#hsOut").className = "";
+    $("#hsOut").innerHTML = r.rows.length ? `<p>${r.lots} تشغيلة · ${r.units} وحدة${r.value != null ? ` · القيمة بالتكلفة ${money(r.value)} ج` : ""}</p>
+      <table><thead><tr><th>الصنف</th><th>الكود</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>سعر العلبة</th>${r.value != null ? "<th>القيمة</th>" : ""}</tr></thead><tbody>
+      ${r.rows.map((x) => `<tr class="${x.expired ? "has-err" : ""}"><td>${esc(x.name || "")}</td><td>${esc(x.code || "")}</td><td>${esc(x.batch_no || "")}</td><td>${esc(x.expiry_date || "—")}${x.expired ? " ⚠ منتهي" : ""}</td>
+        <td class="num">${esc(packs(x.qty, x)) || x.qty}</td><td class="num">${x.pack_price != null ? money(x.pack_price) : "—"}</td>${r.value != null ? `<td class="num">${x.value != null ? money(x.value) : "—"}</td>` : ""}</tr>`).join("")}</tbody></table>`
+      : `<p class="muted">مفيش رصيد في مخزن المستشفى</p>`;
+  };
+  let text = null;
+  $("#hsFile")?.addEventListener("change", async (e) => {
+    const f = e.target.files[0]; text = f ? await f.text() : null;
+    $("#hsPrev").disabled = !text; $("#hsDo").disabled = true; $("#hsPrevOut").innerHTML = "";
+  });
+  $("#hsPrev")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/hospital-store/import", { method: "POST", body: { text } });
+      $("#hsPrevOut").innerHTML = `${r.already_loaded ? `<p class="t-err">⚠ الملف ده اتدخل قبل كده</p>` : ""}
+        <p>هيتنقل ${r.lines_count} سطر (${r.units} وحدة، ${esc(r.boxes)} علبة). مش هيتنقل ${r.skipped.length} سطر.</p>
+        ${r.skipped.length ? `<table><thead><tr><th>السطر</th><th>الكود</th><th>الصنف</th><th>الكمية</th><th>السبب</th></tr></thead><tbody>${r.skipped.map((x) => `<tr><td>${x.row}</td><td>${esc(x.code || "")}</td><td>${esc(x.name || "")}</td><td>${esc(x.amount || "")}</td><td>${esc(x.reason)}</td></tr>`).join("")}</tbody></table>` : ""}`;
+      $("#hsDo").disabled = r.already_loaded || !r.lines_count;
+    } catch (er) { toast(er.message, true); }
+  });
+  $("#hsDo")?.addEventListener("click", async () => {
+    $("#hsDo").disabled = true;
+    try { const r = await api("/api/hospital-store/import", { method: "POST", body: { text, confirm: true } }); toast(`✓ اتدخل ${r.lines} سطر (${r.units} وحدة)`); drawStock(); }
+    catch (er) { toast(er.message, true); }
+  });
+  $("#hsQ")?.addEventListener("input", async (e) => {
+    const v = e.target.value.trim(); if (v.length < 2) { $("#hsQR").innerHTML = ""; return; }
+    const its = await api(`/api/items?q=${encodeURIComponent(v)}`);
+    $("#hsQR").innerHTML = its.slice(0, 8).map((it) => `<button class="btn small secondary" data-it="${esc(it.id)}" data-pack="${it.pack_size}">${esc(it.name_en || it.name_ar || "")}</button>`).join("");
+    $("#hsQR").querySelectorAll("[data-it]").forEach((b) => b.addEventListener("click", () => {
+      $("#hsQR").innerHTML = "";
+      const ref = `manual-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;   // once per save: a retry is refused
+      $("#hsForm").innerHTML = `<form class="row" id="hsF"><b>${esc(b.textContent)}</b>
+        <label class="f">الكمية (علبة) <input name="boxes" type="number" min="0" step="1" value="0"></label>
+        <label class="f">+ وحدات <input name="units" type="number" min="0" step="1" value="0"></label>
+        <label class="f">الصلاحية <input name="exp" type="date" required></label>
+        <label class="f">التشغيلة <input name="no"></label>
+        <label class="f">سعر شراء العلبة (ج) <input name="cost" type="number" min="0" step="0.01" required></label>
+        <label class="f">سعر بيع العلبة (ج) <input name="price" type="number" min="0" step="0.01"></label>
+        <button class="btn">سجّل</button></form>`;
+      $("#hsF").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const f = ev.target, pack = Number(b.dataset.pack) || 1;
+        const units = (Number(f.boxes.value) || 0) * pack + (Number(f.units.value) || 0);
+        const cost = toPiasters(f.cost.value);
+        if (!units || cost == null) { toast("اكتب الكمية وسعر الشراء", true); return; }
+        f.querySelector("button").disabled = true;
+        try {
+          await api("/api/hospital-store/opening", { method: "POST", body: { ref, lines: [{ item_id: b.dataset.it, units, expiry_date: f.exp.value,
+            batch_no: f.no.value, pack_cost: cost, pack_price: f.price.value ? toPiasters(f.price.value) : null }] } });
+          toast("✓ اتسجل في مخزن المستشفى"); $("#hsForm").innerHTML = ""; drawStock();
+        } catch (er) { toast(er.message, true); f.querySelector("button").disabled = false; }
+      });
+    }));
+  });
+  await drawOn();
+  await drawStock();
+}
+
 async function viewHikmaClaim() {
   const t = new Date(), first = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-01`;
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
@@ -5293,6 +5378,7 @@ async function viewHikmaClaim() {
       <label class="f">من <input type="date" id="hkF" value="${first}"></label><label class="f">إلى <input type="date" id="hkT" value="${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}"></label>
       <button class="btn" id="hkGo">اعرض</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
+    <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
     <details id="hkSet"><summary>عميل كل فرع والدفعة المقدمة</summary><div id="hkSetBox" class="muted">…</div></details>
     <div id="hkOut"></div></section>`;
   let R = null;
@@ -6775,6 +6861,12 @@ function renderSide() {
       <div class="seg2" role="radiogroup" aria-label="نوع الفاتورة">
         <button class="${s.kind !== "delivery" ? "on" : ""}" data-kind="store">${s.kind !== "delivery" ? "✓ " : ""}في الصيدلية</button>
         <button class="${s.kind === "delivery" ? "on" : ""}" data-kind="delivery">${s.kind === "delivery" ? "✓ " : ""}توصيل للمنزل</button></div>
+      ${s.hospital_store_on || s.stock_owner === "hospital" ? `<label class="f mt">مخزن البيع <select id="posStore" ${s.lines.length ? "disabled" : ""} title="${s.lines.length ? "امسح الأصناف الأول عشان تغيّر المخزن" : ""}">
+        <option value="pharmacy" ${s.stock_owner !== "hospital" ? "selected" : ""}>الصيدلية</option>
+        <option value="hospital:shibin" ${s.stock_owner === "hospital" && s.hikma_branch === "shibin" ? "selected" : ""}>مخزن مستشفى الحكمة – شبين</option>
+        <option value="hospital:mitkhalaf" ${s.stock_owner === "hospital" && s.hikma_branch === "mitkhalaf" ? "selected" : ""}>مخزن مستشفى الحكمة – ميت خلف</option>
+        ${s.stock_owner === "hospital" && !s.hikma_branch ? `<option value="hospital:" selected>مخزن مستشفى الحكمة (اختار الفرع)</option>` : ""}</select></label>
+        ${s.stock_owner === "hospital" ? `<p class="badge b-warn">البيع من مخزن المستشفى، على حساب المستشفى</p>` : ""}` : ""}
       <label class="f mt">العميل ${s.kind === "delivery" ? "" : "(اختياري)"}
         <input id="posCust" placeholder="الاسم أو الموبايل أو الكود" value="${s.customer ? esc(s.customer.name) : ""}" autocomplete="off"></label>
       <div id="posCustRes" class="cands"></div>
@@ -6866,6 +6958,14 @@ function renderSide() {
       POS.kindBusy = false; renderSide(); refreshTabLabel();
     }
   }));
+  // owner 04/12/2026: the store this invoice sells from (before its first item)
+  $("#posStore")?.addEventListener("change", async (e) => {
+    const [owner, branch] = e.target.value.split(":");
+    e.target.disabled = true;
+    try { SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { stock_owner: owner, ...(branch ? { hikma_branch: branch } : {}) } }); toast(owner === "hospital" ? "✓ الفاتورة دي من مخزن المستشفى" : "✓ الفاتورة دي من مخزن الصيدلية"); }
+    catch (er) { toast(er.message, true); }
+    renderSide();
+  });
   document.querySelectorAll("[data-dl]").forEach((inp) => inp.addEventListener("change", async () => {
     const k = inp.dataset.dl, v = k === "fee" ? toPiasters(inp.value) || 0 : inp.value;
     POS.saving = (async () => {        // complete() waits for it: F9 typed in the address field (11/01)
@@ -9134,7 +9234,7 @@ async function viewOwnerReports() {
 
 async function viewReports() {
   const can = (p) => ME.permissions.includes(p);
-  app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</span></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</span></div>
     ${can("sales.totals") ? rangeBar("rRange") : `<p class="muted">تقارير المبيعات للمدير والمالك.</p>`}
     <p class="muted noprint">تقارير أخرى: ${can("audit.read") ? `<a href="#/stock-check">مطابقة الأرصدة</a> · ` : ""}<a href="#/customers">العملاء</a> · <a href="#/sales">فواتير البيع</a> · <a href="#/expenses">المصروفات</a> · <a href="#/suppliers">مطالبات الموردين</a> · <a href="#/transfers">مراجعة التحويلات</a> · <a href="#/supplier-returns">مرتجعات للموردين</a> · <a href="#/counts">الجرد</a> · <a href="#/deadstock">الرواكد</a> · <a href="#/shortages">النواقص</a></p></section>
   <div id="rSales"></div>${can("sales.totals") ? `<section class="panel mt" id="rWarn"><div class="row between"><h2>تحذيرات الأصناف المؤكدة وقت البيع</h2>${reportTools("warn")}</div>${rangeBar("warnRange", "week")}<div id="warnBox"></div></section>` : ""}${can("costs.read") ? `<section class="panel mt" id="rLoss"><div class="row between"><h2>خسائر المخزون (منتهي، تالف، مفقود، تسويات الجرد) والمرتجع للموردين</h2>${reportTools("loss")}</div>${rangeBar("lossRange")}<div id="lossBox"></div></section>` : ""}<div id="rStock"></div>`;
