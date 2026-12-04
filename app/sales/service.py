@@ -2113,8 +2113,12 @@ class Sales:
                 return self.get(ctx, sid)
             if s["status"] != "completed":
                 raise Conflict("الفاتورة ملغاة بالفعل")
+            # owner 04/12 (hub #35): a delivery order the customer cancelled before it was delivered («out»: the goods
+            # are back in the pharmacy, no money came in) is cancelled on any day; every other sale same day only
+            courier_out = s["kind"] == "delivery" and (self.db.one(
+                "SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sid, ctx.org_id)) or {"status": None})["status"] == "out"
             lo, hi = local_day_bounds(local_today())
-            if not lo <= s["completed_at"] < hi:
+            if not courier_out and not lo <= s["completed_at"] < hi:
                 raise Forbidden("إلغاء الفاتورة مسموح في نفس اليوم فقط؛ استخدم المرتجع", code="void_too_late")
             # any return, not only one that refunded money: a line sold for nothing (100% discount) returns
             # with a refund of 0, and voiding after it would put the same units on the shelf a second time
