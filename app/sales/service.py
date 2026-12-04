@@ -896,6 +896,9 @@ class Sales:
         s["delivery"] = dict(d) if d else None
         from .attachments import listing as att_listing, transfer_state
         s["attachments"] = att_listing(self.db, ctx, sid)
+        # Codex P1 on #597: what came in by transfer, which is all that can go back
+        s["transfer_received"] = transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"] \
+            if s["paid_transfer"] else 0
         s["verified_wallet_offset"] = sum(
             p["verified"] for p in transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["offsets"].values()
         ) if s["paid_transfer"] else 0
@@ -2153,7 +2156,14 @@ class Sales:
             self.db.execute("UPDATE sales SET status='voided', voided_by=?, voided_at=?, void_reason=?,"
                             " void_shift_id=?, void_register_recorded=?, version=version+1 WHERE id=?",
                             (ctx.user_id, _now(), reason, acting_shift, int(acting_shift is not None), sid))
-            audit.record(self.db, ctx, "sale.void", "sale", sid, after={"reason": reason})
+            after = {"reason": reason}
+            if courier_out:          # review A S1: a courier cancel is findable later, with what must go back by hand
+                from .attachments import transfer_state
+                after.update(courier_cancel=True, delivery_status="out", sale_day=s["completed_at"][:10],
+                             give_back_card=s["paid_card"] or 0,
+                             give_back_transfer=transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"]
+                             if s["paid_transfer"] else 0)
+            audit.record(self.db, ctx, "sale.void", "sale", sid, after=after)
             notify.emit(self.db, ctx, "void", "error", f"إلغاء فاتورة {s['sale_no']} — {egp(s['total'])} ج",
                         f"السبب: {reason.strip()}" + registers.alert_suffix(self.db, ctx, s["branch_id"]), "sale", sid)
         # Codex P1: the kept change paid back with the void, shown to the cashier on its own

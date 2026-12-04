@@ -5069,7 +5069,7 @@ async function viewSale(id) {
       ${s.status === "completed" && can("sales.return") && !courierPending ? `<td>${returnable(l) ? `<input type="number" min="0" max="${returnable(l)}" step="1" value="" placeholder="0" inputmode="numeric" data-ret="${l.id}" class="narrow">
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
-    ${courierPending ? `<p class="mt courier-wait">${courierOut ? "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه والأصناف رجعت الصيدلية، استخدم «العميل لغى الأوردر» تحت." : "الأوردر اتسلّم والمبلغ لسه مع المندوب: سجّل «وصل المبلغ إلى الخزينة» من التوصيلات الأول، وبعدها المرتجع."}</p>` : ""}
+    ${courierPending ? `<p class="mt courier-wait">${courierOut ? (can("sales.void") ? "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه والأصناف رجعت الصيدلية، استخدم «العميل لغى الأوردر» تحت." : "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه، إلغاء الأوردر محتاج صلاحية إلغاء الفواتير، اطلبه من المالك.") : "الأوردر اتسلّم والمبلغ لسه مع المندوب: سجّل «وصل المبلغ إلى الخزينة» من التوصيلات الأول، وبعدها المرتجع."}</p>` : ""}
     ${s.status === "completed" && can("sales.return") && !courierPending ? `<div class="row mt"><label class="f">طريقة الاسترداد<select id="rMethod">
       ${refundOptions(s, true).map((o) => `<option value="${o.value}" ${o.selected ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>
       ${wallets.length ? `<label id="rWalletChoice" class="f" hidden>المحفظة الأصلية<select id="rWallet">
@@ -5081,7 +5081,7 @@ async function viewSale(id) {
       <p>اللي هيحصل لما تأكد:</p><ul>
         <li>الأصناف ترجع المخزون: ${s.lines.filter((l) => !l.item.is_service).map((l) => `${bidi(upperEn(l.item.name))} (${esc(fq(l.qty_base, l))})`).join("، ") || "—"}</li>
         <li>الخزينة: مفيش فلوس هتطلع منها${s.delivery?.cash_due ? `، والمندوب مش هيسلّم ${money(s.delivery.cash_due)} ج` : ""}.</li>
-        ${(s.paid_card || 0) + (s.paid_transfer || 0) ? `<li>اللي العميل دفعه بطاقة أو تحويل (${money((s.paid_card || 0) + (s.paid_transfer || 0))} ج) يرجعله بنفس الطريقة.</li>` : ""}
+        ${(s.paid_card || 0) + (s.transfer_received || 0) ? `<li>رجّع للعميل بإيدك اللي دفعه بطاقة أو تحويل ووصل فعلًا (${money((s.paid_card || 0) + (s.transfer_received || 0))} ج) بنفس الطريقة.</li>` : ""}
         ${s.on_credit ? `<li>يتشال من حساب العميل ${money(s.on_credit)} ج.</li>` : ""}
         <li>الأوردر يتشال من التوصيلات المفتوحة، والفاتورة تبقى «ملغاة» بالسبب.</li></ul>
       <div class="row"><label class="f grow">السبب<input id="coReason" lang="ar" value="العميل لغى الأوردر قبل ما يتسلّم"></label>
@@ -7179,11 +7179,11 @@ function bindPosExtras() {
     $("#posSum").innerHTML = `<section class="panel"><h2>التوصيلات المفتوحة: فلوس مع المندوب</h2><table id="dlvCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th>المبلغ معه</th><th>الحالة</th><th></th></tr></thead><tbody>
       ${cashRows.map((d) => `<tr>${who(d)}<td class="num">${money(d.cash_due)}</td><td><span class="badge ${ST[d.status][0]}">${ST[d.status][1]}</span></td>
         <td>${d.status === "out" ? `<button class="btn small secondary" data-dst="delivered" data-id="${esc(d.sale_id)}">تم التسليم</button>
-          <a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}
+          ${can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}` : ""}
           <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
       ${noCash.length ? `<h2 class="mt">في الطريق، مدفوعة من غير نقدي (مفيش فلوس مع المندوب)</h2><table id="dlvNoCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th></th></tr></thead><tbody>
       ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
-        ${d.status === "out" ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
+        ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
     document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
       try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); $("#posDeliv").click(); }
       catch (er) { toast(er.message, true); }
