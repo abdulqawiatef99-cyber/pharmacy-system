@@ -3396,8 +3396,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales.service import return_window_days
         ctx = ctx_of(req)
         sale = Sales(db).get(ctx, req.path_params["id"])
-        if sale["status"] != "completed":
-            raise ValidationFailed("الإيصال متاح للفواتير المكتملة فقط")
+        if sale["status"] not in ("completed", "voided") or not sale.get("completed_at"):   # never a discarded draft
+            # a voided invoice prints its void slip (owner 04/12)
+            raise ValidationFailed("الإيصال متاح للفواتير المكتملة أو الملغاة فقط")
+        voided = sale["status"] == "voided"
         cfg = rs.get(db, ctx.org_id)
         if req.query_params.get("w") in ("58", "80"):
             cfg["paper"] = int(req.query_params["w"])
@@ -3498,14 +3500,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in (("phone", "موبايل"), ("address1", "العنوان")) if cu.get(k)]
         if sale.get("kind") == "delivery":
             info.append('<b class="cu">توصيل: ' + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
+        void_box = ""
+        if voided:
+            vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
+            vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
+            void_box = ("<div class='void'><h2>إيصال إلغاء — الفاتورة دي ملغاة</h2>"
+                        + (f"<p>السبب: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
+                        + (f"<p>اتلغت: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>ألغاها: {e(vby['full_name'])}</p>" if vby else "")
+                        + "<p>الأصناف دي رجعت المخزون</p></div><hr>")
         policy = ""
-        if cfg["show_return_policy"]:
+        if cfg["show_return_policy"] and not voided:
             # one text for both receipts (B1): Arabic number agreement, 0 days, the ✱ note
             policy = f"<p class='s'>{e(_esc.policy_text(return_window_days(db, ctx.org_id), restricted))}</p>"
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>إيصال {sale['sale_no']}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{'إيصال إلغاء' if voided else 'إيصال'} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
-<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>
+<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>{void_box}
 <table>{''.join(rows)}</table><hr><table>{count}
 <tr><td>الإجمالي</td><td>{m(view['subtotal'])}</td></tr>
 {f"<tr><td>الخصم</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
