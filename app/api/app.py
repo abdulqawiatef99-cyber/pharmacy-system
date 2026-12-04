@@ -185,18 +185,30 @@ class RateLimiter:
         if self.record(key):
             raise DomainError(self.message, code="rate_limited")
 
+    MAX_KEYS = 4096
+
     def record(self, key: Hashable) -> bool:
         with self.lock:
-            if key not in self.hits and len(self.hits) >= 4096:
-                del self.hits[next(iter(self.hits))]
             now = time.monotonic()
-            q = self.hits[key]
+            q = self.hits.get(key)
+            if q is None:
+                if len(self.hits) >= self.MAX_KEYS:
+                    self._drop_expired(now)
+                    if len(self.hits) >= self.MAX_KEYS:
+                        # every slot holds a live counter: refuse the new key instead of forgetting an old one,
+                        # which would hand a flooder a way to reset the counter it is aiming at (M-121)
+                        return True
+                q = self.hits[key] = deque()
             while q and now - q[0] > self.window:
                 q.popleft()
             if len(q) >= self.limit:
                 return True
             q.append(now)
             return False
+
+    def _drop_expired(self, now: float) -> None:
+        for k in [k for k, v in self.hits.items() if not v or now - v[-1] > self.window]:
+            del self.hits[k]
 
 
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
