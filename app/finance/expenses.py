@@ -229,11 +229,14 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
                " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?",
                (ctx.org_id, ctx.branch_id, lo, hi))
     cost, unknown = Decimal(0), 0
-    for a in db.all("SELECT a.unit_cost, a.qty_base - a.returned_qty q FROM sale_allocations a JOIN sale_lines l"
+    # one row per distinct unit cost (M-054): the sum of cost * qty is the same, added per cost instead of per allocation
+    # row (561,616 rows took 2.1 s in Python); a row without a cost still counts once, as before
+    for a in db.all("SELECT a.unit_cost, sum(a.qty_base - a.returned_qty) q, count(*) n FROM sale_allocations a JOIN sale_lines l"
                     " ON l.id=a.sale_line_id JOIN sales x ON x.id=l.sale_id WHERE x.org_id=? AND x.branch_id=?"
-                    " AND x.status='completed' AND x.completed_at>=? AND x.completed_at<?", (ctx.org_id, ctx.branch_id, lo, hi)):
+                    " AND x.status='completed' AND x.completed_at>=? AND x.completed_at<? GROUP BY a.unit_cost",
+                    (ctx.org_id, ctx.branch_id, lo, hi)):
         if a["unit_cost"] is None:
-            unknown += 1
+            unknown += a["n"]
         else:
             cost += Decimal(a["unit_cost"]) * a["q"] * 100
     cost_p = int(cost.to_integral_value(ROUND_HALF_UP))
