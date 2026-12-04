@@ -114,7 +114,15 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
 IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
-AUTO_ONCE_PATHS = ("/api/supplier-returns",)
+AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),)     # the account count under /api/money/accounts/{id}/count
+
+
+def auto_once(path: str) -> bool:
+    """A money POST that is protected from a double submit even when the client sends no key (#M-058): two
+    identical requests (a double click, a retrying non-browser client) must not move the money twice."""
+    return path in AUTO_ONCE_PATHS or any(path.startswith(a) and path.endswith(b)
+                                          for a, b in AUTO_ONCE_SUFFIXES)
 
 CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
@@ -394,7 +402,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return await fn(req)
         key = req.headers.get("idempotency-key", "").strip()
         # no key from the client on a money form: one made from the request itself (review a-money item 9)
-        auto = not key and req.method == "POST" and req.url.path in AUTO_ONCE_PATHS
+        auto = not key and req.method == "POST" and auto_once(req.url.path)
         if ((req.method != "POST" and not getattr(req.state, "reserved_approval", False))
                 or (not key and not auto) or len(key) > idempotency.MAX_CLIENT_KEY
                 or req.url.path.startswith("/api/auth/")):
