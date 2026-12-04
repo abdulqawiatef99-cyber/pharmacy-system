@@ -226,6 +226,12 @@ class AutoBackup:
                 p = Path(d)
                 if not p.is_absolute():
                     raise ValidationFailed("اكتب المسار كاملًا، مثلًا E:\\نسخ الصيدلية")
+                if d.startswith(("\\\\", "//")):
+                    # an SMB path writes every hourly backup, unencrypted and holding the password and PIN
+                    # hashes, to another machine with its own permissions (review full-2026-12-04 M-070). A
+                    # drive letter the owner mapped himself (Z:) is still allowed.
+                    raise ValidationFailed("مسار شبكة (\\\\server\\share) مرفوض للنسخ الاحتياطي؛ استخدم قرصًا "
+                                           "متصلًا بالجهاز (زي Z:) أو فلاشة، وبعدين اضبطه من هنا")
                 if p.resolve() == self.backup_dir.resolve():
                     raise ValidationFailed("هذا هو مجلد النسخ نفسه على الجهاز؛ اختر ذاكرة فلاش أو قرصًا آخر")
             new["offsite_dir"] = d
