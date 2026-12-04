@@ -1,6 +1,7 @@
 // English screen text: Arabic phrase -> English. Generated from the Arabic in app.js/index.html;
 // anything missing simply stays Arabic. Loaded only when a person chooses English.
 window.I18N_EN = {
+"لا": "No",
 "أصناف فاتورة البيع": "Sale invoice items",
 "أصناف فاتورة الشراء": "Purchase invoice items",
 "المظهر واللغة": "Appearance and language",
