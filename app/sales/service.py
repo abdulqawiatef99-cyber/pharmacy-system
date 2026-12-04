@@ -643,9 +643,6 @@ class Sales:
         ctx.require("sales.create")
         if client_ref and (',' in client_ref or len(client_ref) > 64):
             raise ValidationFailed("client_ref غير صحيح")
-        if client_ref and self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=?"
-                                      " AND instr(',' || client_ref || ',', ?) > 0", (sid, ctx.org_id, f",{client_ref},")):
-            return self.get(ctx, sid)
         if packs < 0 or units < 0 or packs + units == 0:
             raise ValidationFailed("الكمية غير صحيحة")
         if discount_bp:
@@ -654,6 +651,12 @@ class Sales:
             if discount_bp > ctx.discount_limit_bp:
                 raise discount_denied(ctx, discount_bp)
         with self.db.transaction():
+            # M-001 v2: the repeat check runs inside the write transaction (it holds the write lock), so two
+            # requests with the same client_ref arriving together can never both add the line
+            if client_ref and self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=?"
+                                          " AND instr(',' || client_ref || ',', ?) > 0",
+                                          (sid, ctx.org_id, f",{client_ref},")):
+                return self.get(ctx, sid)
             s = self._draft(ctx, sid)
             losses = self._discount_losses(ctx, sid)
             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=? AND status='active'",
