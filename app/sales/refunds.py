@@ -176,10 +176,11 @@ def _transfer_unconfirmed(db, ctx, sale):
     return state["verified"] < (sale["paid_transfer"] or 0)
 
 
-def _nothing_left(db, ctx, sale, method=None):
+def _nothing_left(db, ctx, sale, method=None, rules=None):
     """No room to give anything back. Two different reasons, two different sentences: a wallet nobody confirmed
     is not the same as money that already went back (review of part 2, finding 3)."""
-    if sale["paid_transfer"] and method in (None, "transfer") and _transfer_unconfirmed(db, ctx, sale):
+    unreviewed_ok = bool(rules and rules.get("refund_unreviewed_wallet"))   # the owner allowed it (Codex on #601)
+    if sale["paid_transfer"] and method in (None, "transfer") and not unreviewed_ok and _transfer_unconfirmed(db, ctx, sale):
         return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
                 "note": "التحويل لسه ماتأكدش وصوله — راجع صورة التحويل أو خلّي المالك أو المدير يأكدها، وبعدها المرتجع"}
     return {"mode": "none", "method": method, "channel_id": None, "options": [], "label": "",
@@ -194,9 +195,9 @@ def _items_left(db, ctx, sale):
         " AND l.org_id=? AND a.qty_base > a.returned_qty LIMIT 1", (sale["id"], ctx.org_id)))
 
 
-def _stock_only(db, ctx, sale, method):
+def _stock_only(db, ctx, sale, method, rules=None):
     """No money left, items left: the return still goes through for the stock, at zero value, the plain way."""
-    blocked = _nothing_left(db, ctx, sale, method)
+    blocked = _nothing_left(db, ctx, sale, method, rules)
     if blocked["mode"] == "blocked" or not _items_left(db, ctx, sale):
         return blocked
     return {"mode": "single", "method": method, "channel_id": None, "options": [],
@@ -233,7 +234,7 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
     if len(ways) == 1:
         method = ways[0]
         if room[method] <= 0:
-            return _stock_only(db, ctx, sale, method)
+            return _stock_only(db, ctx, sale, method, rules)
         channel = None
         if method == "transfer":              # only a wallet refund takes a channel; a card machine is not one
             open_channels = [c for (mm, c), cap in caps.items() if mm == "transfer" and cap > 0]
@@ -248,7 +249,7 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
     options = [{"value": "original", "label": "حسب وسائل الدفع الأصلية"}]
     options += [{"value": m, "label": REFUND_WAYS[m]} for m in ways if room[m] > 0]
     if len(options) == 1:          # no way left to give anything back: no choice worth showing
-        return _stock_only(db, ctx, sale, ways[0])
+        return _stock_only(db, ctx, sale, ways[0], rules)
     return {"mode": "mixed", "method": None, "channel_id": None, "options": options, "selected": "original",
             "label": "حسب وسائل الدفع الأصلية", "note": ""}
 

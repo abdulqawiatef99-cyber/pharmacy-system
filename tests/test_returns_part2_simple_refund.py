@@ -415,3 +415,31 @@ class TestCodexOn599(PlanCase):
                                 expected_refund=q["refund"], expected_change_back=q["change_back"],
                                 expected_payments=q["payments"])
         self.assertEqual(r["refund"], q["refund"])
+
+    def test_a_gift_goes_back_after_an_allowed_unreviewed_wallet_refund(self):
+        """Codex on #601: the owner allows refunds before the transfer is reviewed; the paid item went back to
+        the wallet; the gift line still goes back to stock at zero (no money from an unconfirmed transfer)."""
+        from app.inventory import service as inv
+        with self.db.transaction():
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'refund_unreviewed_wallet', '1')"
+                            " ON CONFLICT DO NOTHING", (self.ctx.org_id,))
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, self.pan, units=2)
+        d = self.s.add_line(self.ctx, sid, self.gift, units=1, discount_bp=10000)
+        paid = next(l for l in d["lines"] if l["discount_bp"] != 10000)
+        gift = next(l for l in d["lines"] if l["discount_bp"] == 10000)
+        self.done(d, [{"method": "transfer", "amount": d["total"], "channel_id": self.insta}])
+        self.s.return_items(self.ctx, sid, {paid["id"]: 2}, refund_method="auto", reason="مرتجع المدفوع")
+        p = self.plan(sid)
+        self.assertEqual(p["mode"], "single")
+        self.assertIn("الأصناف بس ترجع المخزون", p["note"])
+        before = inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"]
+        r = self.s.return_items(self.ctx, sid, {gift["id"]: 1}, refund_method="auto", reason="الهدية رجعت")
+        self.assertEqual(r["refund"], 0)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"], before + 1)
+
+    def test_without_the_setting_an_unconfirmed_wallet_still_blocks(self):
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, self.gift, units=1, discount_bp=5000)
+        self.done(d, [{"method": "transfer", "amount": d["total"], "channel_id": self.insta}])
+        self.assertEqual(self.plan(sid)["mode"], "blocked")
