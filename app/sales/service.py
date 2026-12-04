@@ -1684,7 +1684,8 @@ class Sales:
         if status not in ("delivered", "settled"):
             raise ValidationFailed("الحالة غير صحيحة")
         with self.db.transaction():
-            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id FROM sale_deliveries d"
+            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by"
+                            " FROM sale_deliveries d"
                             " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?", (sid, ctx.org_id))
             if not d or d["sale_status"] != "completed":
                 raise NotFound("فاتورة التوصيل غير موجودة")
@@ -1708,7 +1709,18 @@ class Sales:
             else:
                 self.db.execute("UPDATE sale_deliveries SET status='delivered', delivered_at=? WHERE sale_id=?",
                                 (_now(), sid))
-            audit.record(self.db, ctx, f"delivery.{status}", "sale", sid, after={"cash": d["cash_due"]})
+            # review full-2026-12-04 M-028, re-cut to keep the rule review #324 M3 set (any sales.create holder may
+            # settle another cashier's delivery): the settlement is no longer silent. The audit row names who
+            # settled and whose sale it was, and the owner is told when the two are not the same person, so the
+            # cash the courier handed can be accounted for after the fact.
+            by_another = bool(d["created_by"] and d["created_by"] != ctx.user_id)
+            audit.record(self.db, ctx, f"delivery.{status}", "sale", sid,
+                         after={"cash": d["cash_due"], "settled_by": ctx.user_id,
+                                "sale_created_by": d["created_by"], "settled_by_another": by_another})
+            if status == "settled" and by_another:
+                notify.emit(self.db, ctx, "delivery", "warning",
+                            f"تسليم فلوس توصيل فاتورة {d['sale_no']} — {egp(d['cash_due'])} ج",
+                            "سلّمها موظف غير اللي باع الفاتورة؛ راجع الخزينة قبل ما تقفل الشيفت.", "sale", sid)
         # committed: a cashier who may settle but not open another cashier's invoice still gets a success,
         # else the 403 released the retry key and the retry answered delivery_state (#324 M3)
         try:
