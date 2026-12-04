@@ -1434,7 +1434,7 @@ class Sales:
             if not cid:
                 raise ValidationFailed("فرع المستشفى ده مالوش عميل في البرنامج. اختاره من إعدادات مطالبة الحكمة",
                                        code="no_customer")
-            self.db.execute("UPDATE sales SET customer_id=? WHERE id=?", (cid, s["id"]))
+            self.db.execute("UPDATE sales SET customer_id=? WHERE id=? AND org_id=?", (cid, s["id"], ctx.org_id))
         self.db.execute("UPDATE sales SET stock_owner=? WHERE id=? AND org_id=?", (owner, s["id"], ctx.org_id))
         audit.record(self.db, ctx, "sale.store", "sale", s["id"], before={"stock_owner": store_of(s)},
                      after={"stock_owner": owner, "hikma_branch": branch if owner == "hospital" else None})

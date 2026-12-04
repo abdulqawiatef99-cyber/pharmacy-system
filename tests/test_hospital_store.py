@@ -125,6 +125,16 @@ class TestOpeningStock(Base):
         self.load(units=2, cost="10", price=3000)                  # the same cost and price: one lot, 4 units
         self.assertEqual(hs.stock(self.db, self.ctx)["value"], 4 * 1000)
 
+    def test_pack_fix_refused_while_the_hospital_holds_the_item(self):
+        # Codex on #620: a pack fix would re-cost the hospital lot at the pharmacy's average
+        from app.catalog import repack
+        self.load(units=4, cost="10")
+        with self.assertRaises(Conflict) as e:
+            repack.correct_pack(self.db, self.ctx, self.pan, 4, "تجربة")
+        self.assertEqual(e.exception.code, "pack_hospital_stock")
+        self.assertEqual(Decimal(hs.lot_cost(self.db, self.ctx.org_id,
+                                             self.db.one("SELECT id FROM batches WHERE owner='hospital'")["id"])), Decimal(10))
+
     def test_box_cost_split_exactly(self):
         hs.post_opening(self.db, self.ctx, [{"item_id": self.pan, "units": 4, "expiry_date": EXP, "pack_cost": 2501}],
                         hs.new_ref())
