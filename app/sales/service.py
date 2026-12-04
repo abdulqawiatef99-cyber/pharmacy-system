@@ -690,6 +690,8 @@ class Sales:
             sellable, expired, recalled = (10 ** 9, 0, 0) if item["is_service"] else self._held(ctx, s["branch_id"], item_id, store_of(s))
             if already + qty > sellable:
                 raise self._short(sellable, expired, recalled, dict(item))
+            if store_of(s) == "hospital" and not item["is_service"]:      # its lots must have a cost (review F3)
+                self._plan(ctx, s, {"item_id": item_id, "qty_base": already + qty}, dict(item))
             # the same item again (scanned twice, quick button tapped twice) goes on its line, so whole
             # packs are priced as packs and not as loose units on separate lines
             # only into a line with the same discount (final review P2-3): units scanned without a discount never
@@ -770,6 +772,11 @@ class Sales:
                 continue
             if used is not None:
                 used[(line["item_id"], b["batch_key"])] = used.get((line["item_id"], b["batch_key"]), 0) + take
+            if store_of(s) == "hospital":
+                from ..inventory.hospital_store import lot_cost
+                if lot_cost(self.db, ctx.org_id, b["batch_key"] or None) is None:     # review F3/F4 on #620
+                    raise Conflict("تشغيلة مخزن المستشفى دي مالهاش تكلفة متسجلة، فمينفعش تتباع. سجّل رصيدها بتكلفتها الأول",
+                                   code="hospital_lot_no_cost")
             pack_price = self._pack_price(b, item)
             plan.append({"batch_id": b["batch_key"] or None, "batch_no": b["batch_no"],
                          "expiry_date": b["expiry_date"], "qty": take,

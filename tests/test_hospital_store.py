@@ -57,9 +57,13 @@ class TestClosedUntilOpened(Base):
             self.s.set_details(self.ctx, sid, {"stock_owner": "hospital", "hikma_branch": "shibin"})
         self.assertEqual(e.exception.code, "hospital_store_off")
 
-    def test_only_settings_manage_opens_it(self):
+    def test_only_the_owner_opens_it(self):
         with self.assertRaises(Forbidden):
             hs.set_enabled(self.db, replace(self.ctx, permissions=self.ctx.permissions - {"settings.manage"}), True)
+        from app.core import accounts
+        accounts.add_user(self.db, self.ctx, username="mgr1", full_name="m", password="Manager-Pass-2026", role_code="manager")
+        with self.assertRaises(Forbidden):          # a manager with settings.manage is still not the owner
+            hs.set_enabled(self.db, self.login("mgr1", "Manager-Pass-2026"), True)
         with self.assertRaises(ValidationFailed):
             hs.set_enabled(self.db, self.ctx, "yes")
         self.on()
@@ -257,6 +261,35 @@ class TestSellingFromIt(Base):
             self.s.update_line(self.ctx, sid, d["lines"][0]["id"], discount_amount=400)
         self.assertEqual(e.exception.code, "below_cost")
         self.assertIn("3.00", str(e.exception))                    # 15.00 − 12.00: the lot's own cost
+
+    def test_hospital_lot_without_cost_is_never_sold(self):
+        # review F3/F4: a hospital lot that came in with no cost (not through this loader) is refused, never sold at
+        # the pharmacy's average and never left without the under-cost guard
+        with self.db.transaction():
+            b = inv.get_or_create_batch(self.db, self.ctx, self.exp_item, "NC", EXP)
+            self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (b,))
+            inv.post_movement(self.db, self.ctx, item_id=self.exp_item, qty_delta=3, batch_id=b, movement_type="opening")
+        sid = self.s.create(self.ctx)
+        self.s.set_details(self.ctx, sid, {"stock_owner": "hospital", "hikma_branch": "shibin"})
+        with self.assertRaises(Conflict) as e:
+            self.s.add_line(self.ctx, sid, self.exp_item, units=1)
+        self.assertIn(e.exception.code, ("hospital_lot_no_cost", "insufficient_stock"))
+        self.assertEqual(self.db.one("SELECT count(*) c FROM sale_lines WHERE sale_id=?", (sid,))["c"], 0)
+
+    def test_alternatives_and_quick_buttons_ignore_hospital_stock(self):
+        # review F2: an item held only in the hospital's store is not «in stock» for the pharmacy's screens
+        from app.catalog import alternatives
+        only_h = self.exp_item
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET quick_pin=1 WHERE id IN (?,?)", (only_h, self.pan))
+            b = inv.get_or_create_batch(self.db, self.ctx, only_h, "H9", EXP)
+            self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (b,))
+            inv.post_movement(self.db, self.ctx, item_id=only_h, qty_delta=7, batch_id=b, movement_type="opening",
+                              unit_cost=Decimal("1"))
+        q = {r["id"]: r["stock_qty"] for r in alternatives.quick_items(self.db, self.ctx)["items"]}
+        self.assertEqual((q[only_h], q[self.pan]), (4, 13))          # pharmacy units only: not the 7 and 6 of the hospital
+        ranked = {r["id"]: r for r in alternatives.rank(self.db, self.ctx, [{"id": only_h}, {"id": self.pan}])}
+        self.assertEqual(ranked[only_h].get("stock_qty", 0), 0)
 
     def test_audit_of_the_store_choice(self):
         sid, _ = self.hospital_sale(units=1)

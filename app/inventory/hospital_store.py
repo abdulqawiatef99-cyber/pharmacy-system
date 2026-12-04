@@ -47,6 +47,9 @@ def enabled(db: Database, org_id: str) -> bool:
 
 def set_enabled(db: Database, ctx: Context, on: bool) -> dict:
     ctx.require("settings.manage")
+    if not ctx.is_owner:                 # a store that moves money: the owner opens and closes it, nobody else
+        from ..core.errors import Forbidden
+        raise Forbidden("فتح وقفل مخزن المستشفى للمالك بس")
     if not isinstance(on, bool):
         raise ValidationFailed("اختار تشغيل أو إيقاف")
     if on and not _has_owner(db):
@@ -126,16 +129,6 @@ def lot_cost(db: Database, org_id: str, batch_id: str | None) -> str | None:
 
 
 # ------------------------------------------------------------------ opening stock
-def _piastres(text, what: str, n: int) -> int:
-    try:
-        d = Decimal(str(text).strip().replace(",", ""))
-    except (InvalidOperation, AttributeError):
-        raise ValidationFailed(f"سطر {n}: {what} مش رقم")
-    if d < 0 or not d.is_finite():
-        raise ValidationFailed(f"سطر {n}: {what} مش صحيح")
-    return int((d * 100).quantize(Decimal("1"), ROUND_HALF_UP))
-
-
 def _check(db: Database, ctx: Context, lines: list, ref: str) -> list[dict]:
     """Every line valid, or nothing posts: (item, units, expiry, batch_no, unit_cost, pack price)."""
     if not isinstance(lines, list) or not lines:
