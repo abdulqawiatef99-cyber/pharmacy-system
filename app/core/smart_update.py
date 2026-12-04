@@ -407,7 +407,13 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
         for prefix, info in members:
             name = _safe_member(info.filename.removeprefix(prefix))
             with z.open(info) as src:
-                files[name] = hashlib.file_digest(src, "sha256").hexdigest()
+                # read in chunks instead of hashlib.file_digest, which only exists from Python 3.12 while the
+                # preflight accepts 3.11: there every prepare died with AttributeError and the update button
+                # answered 500 instead of an Arabic reason (review 04/12, M-060)
+                h = hashlib.sha256()
+                while chunk := src.read(1 << 20):
+                    h.update(chunk)
+                files[name] = h.hexdigest()
         return files
 
 
