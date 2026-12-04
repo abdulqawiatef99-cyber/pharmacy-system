@@ -309,7 +309,7 @@ class TestRunnerInBrowser(APICase):
         real = s.create(self.ctx, customer_id=cust)
         d = s.add_line(self.ctx, real, it, units=3)
         s.complete(self.ctx, real, on_credit=d["total"])
-        out = self.run_plan([{"hash": f"#/sales/{real}", "wait": "#rMethod"},
+        out = self.run_plan([{"hash": f"#/sales/{real}", "wait": "#rHow"},
                              {"slow": {"glob": "**/api/sales/*", "method": "GET", "except": real, "ms": 1500}},
                              {"fn": "flows", "args": [{"ui": True}]}])
         self.assertFalse(self.db.all("SELECT id FROM sale_returns WHERE sale_id=?", (real,)), "a real invoice got a return")

@@ -380,6 +380,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Idempotency-Key (client retry after a network drop / double click)."""
         if req.url.path == "/api/settings/registers/bind":
             return await fn(req)  # binding returns a fresh HttpOnly cookie instead of a cacheable result
+        if req.method == "POST" and req.url.path.endswith("/return"):
+            # the confirmation screen's preview writes nothing, so it is neither replayed nor recorded
+            try:
+                if isinstance(json.loads(await _read_body(req)), dict) and \
+                        json.loads(await _read_body(req)).get("preview") is True:
+                    return await fn(req)
+            except (ValueError, UnicodeError):
+                pass
         # This database-only route commits its action and replay record together.
         if req.method == "POST" and (req.url.path in ("/api/cash/movements", "/api/estock/move") or
                 (req.url.path.startswith("/api/customers/") and req.url.path.endswith("/payments"))):
@@ -2826,9 +2834,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not isinstance(raw, dict) or not raw:
             raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
+        if b.get("preview"):
+            # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
+            return J(Sales(db).return_quote(ctx, req.path_params["id"], lines,
+                                            refund_method=str(b.get("refund_method", "")),
+                                            channel_id=b.get("channel_id")))
         return J(Sales(db).return_items(ctx, req.path_params["id"], lines,
                                         refund_method=str(b.get("refund_method", "")),
-                                        reason=b.get("reason", ""), channel_id=b.get("channel_id")))
+                                        reason=b.get("reason", ""), channel_id=b.get("channel_id"),
+                                        expected_refund=(_int(b["expected_refund"], "expected_refund")
+                                                         if b.get("expected_refund") is not None else None),
+                                        expected_change_back=(_int(b["expected_change_back"], "expected_change_back")
+                                                              if b.get("expected_change_back") is not None else None),
+                                        expected_payments=(b["expected_payments"]
+                                                           if isinstance(b.get("expected_payments"), list) else None)))
 
     @handler
     async def sales_exchange(req):

@@ -472,6 +472,14 @@ def cost_piasters(cost: Decimal) -> int:
     return int(cost.to_integral_value(ROUND_HALF_UP))
 
 
+
+def _parts_key(parts) -> list:
+    """The confirmed money parts of a return, compared by way, wallet and amount (order-free)."""
+    try:
+        return sorted((str(p.get("method")), p.get("channel_id") or "", int(p.get("amount") or 0)) for p in parts or [])
+    except (AttributeError, TypeError, ValueError):
+        raise ValidationFailed("أجزاء المرتجع غير صحيحة") from None
+
 class Sales:
     def __init__(self, db: Database, today: date | None = None):
         self.db = db
@@ -917,6 +925,11 @@ class Sales:
         for payment in s["payments"]:
             if payment["method"] != "transfer":
                 payment.pop("channel_id")
+        if s["status"] == "completed":
+            # part 2 of simple returns (owner 04/12/2026): the screen is told how the money goes back, so it
+            # shows no list when the sale was paid one way and no wrong choice at all
+            from . import refunds as _refunds
+            s["refund_plan"] = _refunds.plan(self.db, ctx, s, rules=_refunds.rule_settings(self.db, ctx.org_id))
         if s["customer_id"]:
             from .customers import CODE_SQL
             c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, {CODE_SQL} estock_code"
@@ -1607,12 +1620,33 @@ class Sales:
             " AND d.status IN ('out','delivered') ORDER BY s.completed_at", (ctx.org_id, ctx.branch_id))]
 
     # ------------------------------------------------------------ returns / void
+    def refund_method_for(self, ctx: Context, sid: str, channel_id: str | None = None
+                          ) -> tuple[str | None, str | None]:
+        """The way the money goes back on this invoice, worked out here instead of on the screen (part 2 of
+        simple returns): one way paid -> that way; mixed -> the original tenders; nothing -> the plain reason."""
+        from . import refunds
+        s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
+        if not s:
+            raise NotFound("الفاتورة غير موجودة")
+        p = refunds.plan(self.db, ctx, s, rules=refunds.rule_settings(self.db, ctx.org_id))
+        method, channel = refunds.method_for(p)
+        if method is None:
+            raise Conflict(p["note"] or "مفيش طريقة ترجع بيها الفلوس", code="refund_no_method")
+        # a wallet the cashier picked is never thrown away (review of part 2, finding 4); and a channel only
+        # means anything for a wallet refund (finding 1)
+        return method, ((channel or channel_id) if method == "transfer" else None)
+
     def return_items(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
                      reason: str, give_back_change: bool = True, channel_id: str | None = None,
-                     _exchange: bool = False, _preview: bool = False, _exchange_sale_id: str | None = None) -> dict:
+                     _exchange: bool = False, _preview: bool = False, _exchange_sale_id: str | None = None,
+                     expected_refund: int | None = None, expected_change_back: int | None = None,
+                     expected_payments: list | None = None) -> dict:
         """lines: {sale_line_id: base_units_returned}. Stock goes back to the
         same batches it left from (latest-taken first)."""
         ctx.require("sales.return")
+        if refund_method in ("", "auto"):
+            # the one confirmation screen sends no choice when the sale was paid one way (part 2)
+            refund_method, channel_id = self.refund_method_for(ctx, sid, channel_id)
         if refund_method not in ("cash", "card", "credit", "transfer", "original"):
             raise ValidationFailed("طريقة الاسترداد غير صحيحة")
         if channel_id is not None and (refund_method != "transfer" or not isinstance(channel_id, str)):
@@ -1716,6 +1750,11 @@ class Sales:
                 left = max(0, s["total"] + s["rounding"] - (s["delivery_fee"] or 0) - paid_back)
                 new = left if emptied else min(refund, left)
                 rounding_back, refund = new - refund, new
+            if expected_refund is not None and refund != expected_refund:
+                # what the confirmation screen showed is what gets saved: anything else is read again (part 2)
+                raise Conflict(f"المبلغ اتغير بعد شاشة التأكيد ({egp(expected_refund)} ج بقي {egp(refund)} ج)؛"
+                               f" راجع الأرقام تاني", code="refund_changed",
+                               details={"expected": expected_refund, "refund": refund})
             from ..finance import money
             from . import refunds
 
@@ -1859,6 +1898,16 @@ class Sales:
                                                  (refund_method == "original" and s["paid_cash"])):
                 change_back = self._give_back_kept_change(
                     ctx, s, f"مرتجع فاتورة {s['sale_no']}: الباقي اللي اتساب رصيد رجع نقدي", kind="return")
+            if expected_change_back is not None and change_back != expected_change_back:
+                # the kept change handed back in cash is money too: it is confirmed on the same screen (part 2)
+                raise Conflict(f"الباقي النقدي اتغير بعد شاشة التأكيد ({egp(expected_change_back)} ج بقي"
+                               f" {egp(change_back)} ج)؛ راجع الأرقام تاني", code="refund_changed",
+                               details={"expected_change_back": expected_change_back, "change_back": change_back})
+            if expected_payments is not None and _parts_key(payments) != _parts_key(expected_payments):
+                # where the money goes is what the cashier confirmed, not only how much (Codex on #601): another
+                # return on the same invoice in between can move the same total to another way
+                raise Conflict("طريقة رجوع الفلوس اتغيرت بعد شاشة التأكيد؛ راجع الأرقام تاني", code="refund_changed",
+                               details={"expected_payments": expected_payments, "refund_payments": payments})
             wallet_parts = electronic.get(rid, [])
             audit.record(self.db, ctx, "sale.return", "sale", sid,
                          after={"return_id": rid, "refund": refund, "method": refund_method, "lines": lines,
@@ -1929,6 +1978,26 @@ class Sales:
         return out
 
     # ------------------------------------------------------------ part 3 item 6a: return + replacement in one go
+    def return_quote(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
+                     channel_id: str | None = None) -> dict:
+        """What the one confirmation screen shows before saving (owner 04/12/2026, part 2 of simple returns):
+        the items going back to stock and where the money goes, worked out by running the whole return and
+        rolling it back, so nothing is written and the figures are the real ones."""
+        if self.db.conn.in_transaction:
+            raise RuntimeError("return_quote runs only at the top level")
+
+        class _Undo(Exception):
+            pass
+        try:
+            with self.db.transaction():
+                r = self.return_items(ctx, sid, lines, refund_method=refund_method, reason="معاينة المرتجع",
+                                      channel_id=channel_id, _preview=True)
+                raise _Undo(r)
+        except _Undo as u:
+            done = u.args[0]
+            return {"lines": lines, "refund": done["refund"], "payments": done["refund_payments"],
+                    "change_back": done.get("change_back", 0)}
+
     def return_value(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
                      new_sid: str | None = None, channel_id: str | None = None, quote: bool = False
                      ) -> int | tuple[int, int] | dict:

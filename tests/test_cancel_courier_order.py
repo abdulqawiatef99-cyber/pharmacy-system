@@ -67,7 +67,7 @@ class TestCancelCourierOrder(V2):
         self.assertIn('id="coGo"', js)
         self.assertIn("العميل لغى الأوردر", js)
         # the refund list is not shown for an order the courier still has
-        self.assertIn('can("sales.return") && !courierPending ? `<div class="row mt"><label class="f">طريقة الاسترداد', js)
+        self.assertIn('can("sales.return") && !courierPending ? refundRow(s, wallets)', js)
 
     def test_card_and_cash_order_audit_says_what_goes_back(self):
         sid = self.delivery_sale([{"method": "cash", "amount": 2000}, {"method": "card", "amount": 3000, "channel_id": self.visa}])
