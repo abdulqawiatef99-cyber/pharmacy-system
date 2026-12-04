@@ -1939,16 +1939,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = res["items"]
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]
+            from ..sales.service import local_today as _today_local     # M-009: the sale's own filter
             qty = {r["item_id"]: r["q"] for r in db.all(
-                f"SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? AND branch_id=?"
-                f" AND item_id IN ({','.join('?' * len(ids))}) GROUP BY item_id",
-                (ctx.org_id, ctx.branch_id, *ids))}
-            from ..sales.service import local_today as _today_local
+                f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                f" WHERE sb.org_id=? AND sb.branch_id=?"
+                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
+                f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
+                (ctx.org_id, ctx.branch_id, _today_local().isoformat(), *ids))}
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
                 f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date>=?"
-                f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
+                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), *ids))}
             for r in rows:
                 r["stock_qty"] = qty.get(r["id"], 0)     # base units
@@ -1996,7 +1998,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         item = catalog.get_item(db, ctx, req.path_params["id"])
         if ctx.can("inventory.read"):
-            item["stock"] = inventory.stock_for_item(db, ctx, item["id"])
+            item["stock"] = inventory.stock_for_item(db, ctx, item["id"], sellable_only=True)
         return J(item)
 
     @handler

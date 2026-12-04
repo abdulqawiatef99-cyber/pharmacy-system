@@ -183,7 +183,7 @@ def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
             " coalesce(b.public_price, i.public_price) price FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
             " JOIN items i ON i.id=sb.item_id WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
-            f" AND {cond} AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT ?",
+            f" AND {cond} AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT ?",
             (ctx.org_id, ctx.branch_id, *args, int(ctx.can("items.hidden")), EXPIRY_ROWS + 1))
         truncated = truncated or len(rows) > EXPIRY_ROWS
         for r in rows[:EXPIRY_ROWS]:
@@ -206,7 +206,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
                         " FROM stock_balances sb JOIN items i ON i.id=sb.item_id LEFT JOIN categories c ON c.id=i.category_id"
                         " LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                         " LEFT JOIN item_costs ic ON ic.item_id=i.id AND ic.org_id=sb.org_id AND ic.branch_id=sb.branch_id"
-                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0", (ctx.org_id, ctx.branch_id)):
+                        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND coalesce(b.owner,'pharmacy')='pharmacy'",
+                        (ctx.org_id, ctx.branch_id)):
             g = cats.setdefault(r["category"], [Decimal(0), {}])
             g[0] += r["qty"] * Decimal(r["avg_cost"] or 0) * 100
             # an item's balances over several batches are one quantity, as a sale prices them (line_gross):
@@ -246,9 +247,9 @@ def home(db: Database, ctx: Context) -> dict:
     if ctx.can("inventory.read"):
         soon = (today + timedelta(days=30)).isoformat()
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                   " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=?", (ctx.org_id, ctx.branch_id, soon))["c"]
+                   " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, soon))["c"]
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<?", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
+                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
         if expired:
             out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports"})
         if n - expired > 0:
