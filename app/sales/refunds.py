@@ -223,6 +223,9 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
                               ("transfer", sale["paid_transfer"] or 0),
                               ("credit", (sale["on_credit"] or 0) if sale["customer_id"] else 0)) if paid]
     if not ways:
+        if _items_left(db, ctx, sale):     # a free invoice: its items still go back to stock at zero (Codex on #601)
+            return {"mode": "single", "method": "cash", "channel_id": None, "options": [],
+                    "label": REFUND_WAYS["cash"], "note": "مفيش فلوس هترجع: الأصناف بس ترجع المخزون"}
         return {"mode": "none", "method": None, "channel_id": None, "options": [], "label": "",
                 "note": "الفاتورة دي مافيهاش فلوس اتدفعت، فمفيش فلوس ترجع"}
     caps = dict(original_capacity(db, ctx, sale, rounding_left, rules=rules))
@@ -234,7 +237,12 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
         channel = None
         if method == "transfer":              # only a wallet refund takes a channel; a card machine is not one
             open_channels = [c for (mm, c), cap in caps.items() if mm == "transfer" and cap > 0]
-            channel = open_channels[0] if len(open_channels) == 1 else None
+            if len(open_channels) > 1:        # two wallets: keep the split over both, or one the cashier picks
+                return {"mode": "mixed", "method": None, "channel_id": None, "selected": "original",
+                        "options": [{"value": "original", "label": "حسب وسائل الدفع الأصلية"},
+                                    {"value": "transfer", "label": REFUND_WAYS["transfer"]}],
+                        "label": "حسب وسائل الدفع الأصلية", "note": ""}   # Codex on #601
+            channel = open_channels[0] if open_channels else None
         return {"mode": "single", "method": method, "channel_id": channel, "options": [],
                 "label": REFUND_WAYS[method], "note": ""}
     options = [{"value": "original", "label": "حسب وسائل الدفع الأصلية"}]

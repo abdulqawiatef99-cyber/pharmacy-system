@@ -216,8 +216,9 @@ class TestTheFourCasesTheReviewerFound(PlanCase):
         self.done(d, [{"method": "transfer", "amount": 2000, "channel_id": self.insta},
                       {"method": "transfer", "amount": 2000, "channel_id": "ch-probe-2"}])
         p = self.plan(d["id"])
-        self.assertEqual((p["mode"], p["method"], p["channel_id"]), ("single", "transfer", None))   # two wallets: ask
-        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto",
+        # two wallets (Codex on #601): split over both by default, or the one wallet the cashier picks
+        self.assertEqual((p["mode"], [o["value"] for o in p["options"]]), ("mixed", ["original", "transfer"]))
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="transfer",
                                 channel_id="ch-probe-2", reason="مرتجع")
         self.assertEqual([(x["method"], x["channel_id"]) for x in r["refund_payments"]],
                          [("transfer", "ch-probe-2")])
@@ -359,3 +360,32 @@ class TestCodexOn599(PlanCase):
         r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto",
                                 channel_id=None, reason="مرتجع تاني", _preview=True)
         self.assertEqual([(x["method"], x["channel_id"]) for x in r["refund_payments"]], [("transfer", "ch-probe-3")])
+
+    def test_one_unit_worth_both_wallets_splits_over_both(self):
+        """Codex on #601: 40.00 paid 20 + 20 from two wallets; one unit worth 40 goes back over both."""
+        with self.db.transaction():
+            self.db.execute("INSERT INTO payment_channels (id, org_id, name, kind, is_active)"
+                            " VALUES ('ch-probe-4', ?, 'محفظة رابعة', 'transfer', 1)", (self.ctx.org_id,))
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'refund_unreviewed_wallet', '1')"
+                            " ON CONFLICT DO NOTHING", (self.ctx.org_id,))
+        d = self.draft(units=1)
+        self.done(d, [{"method": "transfer", "amount": d["total"] // 2, "channel_id": self.insta},
+                      {"method": "transfer", "amount": d["total"] - d["total"] // 2, "channel_id": "ch-probe-4"}])
+        r = self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="auto", reason="مرتجع")
+        self.assertEqual(r["refund"], d["total"])
+        self.assertEqual({x["channel_id"] for x in r["refund_payments"]}, {self.insta, "ch-probe-4"})
+
+    def test_a_free_invoice_still_takes_its_items_back(self):
+        from app.inventory import service as inv
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, self.gift, units=1, discount_bp=10000)
+        f = self.s.safety_check(self.ctx, sid)
+        self.s.complete(self.ctx, sid, payments=[], safety_decisions={i: "ok" for i in range(len(f))})
+        p = self.plan(sid)
+        self.assertEqual(p["mode"], "single")
+        self.assertIn("الأصناف بس ترجع المخزون", p["note"])
+        before = inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"]
+        r = self.s.return_items(self.ctx, sid, {d["lines"][0]["id"]: 1}, refund_method="auto", reason="هدية رجعت")
+        self.assertEqual(r["refund"], 0)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"], before + 1)
+        self.assertEqual(self.plan(sid)["mode"], "none")
