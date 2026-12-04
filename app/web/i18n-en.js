@@ -5,6 +5,8 @@ window.I18N_EN = {
 "أصناف فاتورة البيع": "Sale invoice items",
 "أصناف فاتورة الشراء": "Purchase invoice items",
 "المظهر واللغة": "Appearance and language",
+"قايمة المنتهي مقطوعة: أول ٥٠٠ فقط": "Expired list cut: first 500 only",
+"قايمة قريب الانتهاء مقطوعة: أول ٥٠٠ فقط": "Near-expiry list cut: first 500 only",
 "صنف أو باركود": "Item or barcode",
 "كثافة الصفوف": "Row density",
 "مريح": "Comfortable",
