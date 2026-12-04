@@ -295,7 +295,7 @@ def add_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> str:
 
 
 def add_alias(db: Database, ctx: Context, item_id: str, raw: str, *, supplier_id: str | None = None,
-              source: str = "manual") -> None:
+              source: str = "manual", remap_needs_catalogue_right: bool = False) -> None:
     norm = normalize_text(raw)
     if not norm:
         return
@@ -304,6 +304,10 @@ def add_alias(db: Database, ctx: Context, item_id: str, raw: str, *, supplier_id
                           " AND alias_norm=?", (ctx.org_id, supplier_id or "", norm))
         if existing:
             if existing["item_id"] != item_id:
+                # re-pointing a spelling that already means another item sends every later invoice line to
+                # this item, so the purchase screen alone must not be enough for it (review full-2026-12-04, M-041)
+                if remap_needs_catalogue_right:
+                    ctx.require("items.write")
                 # a human re-mapped this spelling: newest confirmation wins, audited
                 db.execute("UPDATE item_aliases SET item_id=?, source=?, created_by=? WHERE org_id=?"
                            " AND supplier_key=? AND alias_norm=?",

@@ -648,7 +648,8 @@ def remember_name(db: Database, ctx: Context, supplier_id: str, item_id: str, na
     if not name or len(name) > 200:
         raise ValidationFailed("اكتب اسم الصنف عند المورد")
     with db.transaction():
-        cat.add_alias(db, ctx, item_id, name, supplier_id=supplier_id, source="manual")
+        cat.add_alias(db, ctx, item_id, name, supplier_id=supplier_id, source="manual",
+                      remap_needs_catalogue_right=True)
         # the newest remembered name is the one used: bump it when the same spelling is saved again
         from ..catalog.normalize import normalize_text
         db.execute("UPDATE item_aliases SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), alias_raw=?, source='manual'"
