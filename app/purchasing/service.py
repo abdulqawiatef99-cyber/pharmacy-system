@@ -187,6 +187,11 @@ class Purchasing:
                 raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
                                code="duplicate_invoice", details={"invoice_id": dup["id"]})
         inv_id = new_id()
+        # matching every line against the catalog is the slow part of an import (seconds on a big catalog):
+        # it only reads, so it runs before the write lock is taken and a sale is not made to wait for it (M-021)
+        matched = None if self.db.conn.in_transaction else [
+            matching.match_line(self.db, ctx.org_id, raw_name=l.raw_name, raw_code=l.raw_code,
+                                raw_barcode=l.raw_barcode, supplier_id=supplier_id) for l in ex.lines]
         with self.db.transaction():
             if file_id:
                 # asked again under the write lock: two uploads of one file both passed the check in
@@ -227,7 +232,7 @@ class Purchasing:
                     "expiry_precision": l.expiry_precision,
                     "field_sources": _db_keys(l.sources), "field_confidence": _db_keys(l.confidence),
                 }
-                self._apply_match(ctx, row, supplier_id)
+                self._apply_match(ctx, row, supplier_id, matched[n - 1] if matched else None)
                 validation.derive_line(row)
                 self._insert_line(row)
             self._refresh_totals(ctx, inv_id)
@@ -240,10 +245,20 @@ class Purchasing:
         if not self.db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id)):
             raise NotFound("المورد غير موجود")
 
-    def _apply_match(self, ctx: Context, row: dict, supplier_id: str | None) -> None:
-        r = matching.match_line(self.db, ctx.org_id, raw_name=row["raw_name"],
-                                raw_code=row.get("raw_code"), raw_barcode=row.get("raw_barcode"),
-                                supplier_id=supplier_id)
+    def _apply_match(self, ctx: Context, row: dict, supplier_id: str | None, r=None) -> None:
+        if r is not None:
+            # the item went away, or a barcode / supplier code / alias link was added, moved or removed while the
+            # match was computed: ask again under the lock (M-021). A fuzzy or unmatched result must still have no exact link.
+            link = matching.direct_link(self.db, ctx.org_id, raw_name=row["raw_name"], raw_code=row.get("raw_code"),
+                                        raw_barcode=row.get("raw_barcode"), supplier_id=supplier_id)
+            exact = r.method in ("barcode", "supplier_code", "alias")
+            if (link != (r.method, r.item_id) if exact else link is not None) or (r.item_id and not self.db.one(
+                    "SELECT 1 FROM items WHERE id=? AND org_id=? AND status='active'", (r.item_id, ctx.org_id))):
+                r = None
+        if r is None:
+            r = matching.match_line(self.db, ctx.org_id, raw_name=row["raw_name"],
+                                    raw_code=row.get("raw_code"), raw_barcode=row.get("raw_barcode"),
+                                    supplier_id=supplier_id)
         row["item_id"] = r.item_id if r.status in ("auto", "suggested") else None
         row["match_method"], row["match_score"] = r.method, r.score
         row["match_status"] = r.status
