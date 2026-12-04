@@ -119,6 +119,25 @@ def candidate_ready(process, boot_id: str, timeout: float = 60) -> bool:
     return False
 
 
+def notify(h: Path, text: str) -> None:
+    """M-020: the launcher runs with pythonw (no console), so a start that cannot finish used to end with nothing on
+    the screen. Say it in a message box (windowless Windows run) or on stderr (console run); never raise."""
+    full = f"{text}\n\nالتفاصيل في: {h / 'logs'}"
+    try:
+        if os.name == "nt" and sys.stdout is None:          # pythonw: no console to print to
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, full, "برنامج الصيدلية", 0x10)     # MB_ICONERROR
+        elif sys.stderr is not None:
+            print(full, file=sys.stderr)
+    except Exception:
+        pass
+
+
+MSG_UPDATE = "البرنامج لم يفتح: تعذّر إكمال التحديث السابق. ستُعاد المحاولة تلقائياً في المرة القادمة. بياناتك سليمة."
+MSG_ROLLBACK = "البرنامج لم يفتح: تعذّر الرجوع إلى النسخة السابقة بعد فشل التحديث. ستُعاد المحاولة في المرة القادمة. بياناتك سليمة."
+MSG_SERVER = "البرنامج توقف ولم يفتح (رمز الخطأ {code}). قد يكون برنامج آخر يستخدم نفس المنفذ. أعد تشغيل الكمبيوتر أو اتصل بالدعم."
+
+
 def _log_update(h: Path, text: str) -> None:
     with open(h / "logs" / "update.log", "a", encoding="utf-8") as log:
         log.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
@@ -259,6 +278,7 @@ def _main(h: Path) -> int:
         # Smart update (docs/SMART_UPDATE.md): finish or undo a swap left by a power cut, then run a prepared
         # apply once if the program asked for it, then swap the checked copy in. Nothing here migrates.
         if not settle(code_home, h, env, flags):
+            notify(h, MSG_UPDATE)
             return 1                         # never start a program over an unsettled swap (Codex P1, #386)
         state = releases.read_state(code_home)
         selected_id = (state.get("active") or {}).get("id")
@@ -268,6 +288,7 @@ def _main(h: Path) -> int:
             if not state.get("pending"):
                 raise
             if not recover(code_home, h, selected_id):
+                notify(h, MSG_ROLLBACK)
                 return 1
             continue
         run_pending_restore(program, h, env, flags)
@@ -287,6 +308,7 @@ def _main(h: Path) -> int:
                             p.kill()
                             p.wait(timeout=10)
                     if not recover(code_home, h, selected_id):
+                        notify(h, MSG_ROLLBACK)
                         return 1
                     log.write("Candidate startup failed; previous complete code (and database) selected.\n")
                     continue
@@ -297,6 +319,8 @@ def _main(h: Path) -> int:
                 first = False
             code = p.wait()
         if code != RESTART:
+            if code != 0:
+                notify(h, MSG_SERVER.format(code=code))
             return code
 
 

@@ -154,3 +154,14 @@ tender amounts. A setting change also applies to the return side of exchanges.
   account, as in ADR-018. Original-tender refunds still credit only the original credit part.
 - The recorded acting shift is shared by every tender row. Migration 0052 preserves the
   register attribution and index from 0050 and ships through the signed in-app update.
+
+## ADR-020 The Hikma hospital's own store (owner 04/12/2026)
+- The hospital's stock is batches owned by the hospital (0039). It is never the pharmacy's stock, value or average
+  cost: `inventory._item_qty` weighs the average by the pharmacy's own lots, and a receipt into a hospital lot never
+  moves the average (the lot keeps its own cost on its opening movement).
+- An invoice takes its stock from one store (`sales.stock_owner`, 0055), chosen before its first line. The hospital's
+  store needs the feature open (`org_settings.hospital_store`, off by default) and a Hikma branch: that branch's
+  customer becomes the invoice's customer, and completion refuses any other customer (the claim is per customer).
+- A sale from a hospital lot records the lot's own cost, so the claim's «half the margin» is the real one.
+- Opening stock: E-Stock's `hospital-stock.csv` (preview, then load) or typed by hand; each load has a reference that
+  posts once, and the count and units posted must equal what was read or nothing stays. Lots are numbered «HK-…».

@@ -30,6 +30,19 @@ from . import cash, registers
 
 NEAR_EXPIRY_DAYS = 30
 KEEP_CHANGE_MAX = 5000            # «خليها رصيد للعميل»: 50 EGP at most, real change only
+# 0055 (owner 04/12/2026): the store an invoice takes its stock from. 'hospital' = the Hikma hospital's own store
+# (batches.owner='hospital', 0039), sold on the hospital's invoices only; chosen per invoice before its first line.
+STORES = ("pharmacy", "hospital")
+
+
+def store_of(sale) -> str:
+    """The invoice's store: 'pharmacy' unless it was set to the hospital's (a database before 0055 has none)."""
+    try:
+        return sale["stock_owner"] or "pharmacy"
+    except (KeyError, IndexError):
+        return "pharmacy"
+
+
 DEFAULT_RETURN_DAYS = 14         # owner 21/11 10:17: «مدة المرتجع 14 يوم»; Settings can change it
 
 
@@ -579,16 +592,19 @@ class Sales:
         self._may_view(ctx, dict(s))
         return dict(s)
 
-    def _stock_rows(self, ctx: Context, branch_id: str, item_id: str) -> list[dict]:
+    def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
         """Batches with stock, FEFO, each marked `expired` and `recalled` (a recall the pharmacy confirmed
         for this batch: status 'confirmed'; 'pending' and 'not_ours' do not hold the stock, and 'handled'
         holds only units of the lot that came in after it was handled: the same recalled lot received again
         by any way, a purchase, a return or a count, #324 S1). Compared at the ledger's millisecond precision,
         a receipt in the same millisecond as the decision counts as after it (the safe side). A batch owned
-        by the hospital (0039: E-Stock's store 2, owner 19/11) is never the pharmacy's to sell: left out."""
+        by the hospital (0039: E-Stock's store 2, owner 19/11) is never the pharmacy's to sell: left out. `owner`
+        'hospital' (0055, owner 04/12/2026): an invoice of the Hikma hospital's store takes its lots only."""
+        if owner not in STORES:
+            raise ValidationFailed("المخزن غير معروف")
         if not hasattr(self, "_owner_sql"):      # 0039 present? (a database before it has no batch owner)
             columns = {r["name"] for r in self.db.all("PRAGMA table_info(batches)")}
-            self._owner_sql = " AND coalesce(b.owner,'pharmacy')='pharmacy'" if "owner" in columns else ""
+            self._owner_sql = " AND coalesce(b.owner,'pharmacy')=?" if "owner" in columns else ""
             self._batch_order = ", b.created_at, b.price_variant, sb.batch_key" if "price_variant" in columns else ""
         recalled_lot = (
             " AND m.batch_id IN (SELECT rb.id FROM batches rb WHERE rb.org_id=sb.org_id AND rb.item_id=sb.item_id"
@@ -605,17 +621,20 @@ class Sales:
             "              AND sm.qty_delta>0 AND sm.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', m.decided_at))))) recalled"
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + self._owner_sql +
-            " ORDER BY b.expiry_date IS NULL, b.expiry_date" + self._batch_order, (ctx.org_id, branch_id, item_id))
+            " ORDER BY b.expiry_date IS NULL, b.expiry_date" + self._batch_order,
+            (ctx.org_id, branch_id, item_id, *((owner,) if self._owner_sql else ())))
+        if owner != "pharmacy" and not self._owner_sql:
+            return []                            # no hospital lots before 0039
         today = self.today.isoformat()
         return [{**dict(r), "expired": bool(r["expiry_date"] and r["expiry_date"] < today)} for r in rows]
 
-    def _sellable(self, ctx: Context, branch_id: str, item_id: str) -> list[dict]:
+    def _sellable(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
         """Batches with stock, FEFO; expired and recalled ones excluded (counted separately)."""
-        return [r for r in self._stock_rows(ctx, branch_id, item_id) if not r["expired"] and not r["recalled"]]
+        return [r for r in self._stock_rows(ctx, branch_id, item_id, owner) if not r["expired"] and not r["recalled"]]
 
-    def _held(self, ctx: Context, branch_id: str, item_id: str) -> tuple[int, int, int]:
+    def _held(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> tuple[int, int, int]:
         """(sellable, expired, recalled) base units; a batch both expired and recalled counts as expired."""
-        rows = self._stock_rows(ctx, branch_id, item_id)
+        rows = self._stock_rows(ctx, branch_id, item_id, owner)
         expired = sum(r["qty"] for r in rows if r["expired"])
         recalled = sum(r["qty"] for r in rows if r["recalled"] and not r["expired"])
         return sum(r["qty"] for r in rows) - expired - recalled, expired, recalled
@@ -643,9 +662,6 @@ class Sales:
         ctx.require("sales.create")
         if client_ref and (',' in client_ref or len(client_ref) > 64):
             raise ValidationFailed("client_ref غير صحيح")
-        if client_ref and self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=?"
-                                      " AND instr(',' || client_ref || ',', ?) > 0", (sid, ctx.org_id, f",{client_ref},")):
-            return self.get(ctx, sid)
         if packs < 0 or units < 0 or packs + units == 0:
             raise ValidationFailed("الكمية غير صحيحة")
         if discount_bp:
@@ -654,6 +670,12 @@ class Sales:
             if discount_bp > ctx.discount_limit_bp:
                 raise discount_denied(ctx, discount_bp)
         with self.db.transaction():
+            # M-001 v2: the repeat check runs inside the write transaction (it holds the write lock), so two
+            # requests with the same client_ref arriving together can never both add the line
+            if client_ref and self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=?"
+                                          " AND instr(',' || client_ref || ',', ?) > 0",
+                                          (sid, ctx.org_id, f",{client_ref},")):
+                return self.get(ctx, sid)
             s = self._draft(ctx, sid)
             losses = self._discount_losses(ctx, sid)
             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=? AND status='active'",
@@ -665,9 +687,11 @@ class Sales:
             qty = packs * item["pack_size"] + units
             already = self.db.one("SELECT coalesce(sum(qty_base),0) q FROM sale_lines WHERE sale_id=?"
                                   " AND item_id=?", (sid, item_id))["q"]
-            sellable, expired, recalled = (10 ** 9, 0, 0) if item["is_service"] else self._held(ctx, s["branch_id"], item_id)
+            sellable, expired, recalled = (10 ** 9, 0, 0) if item["is_service"] else self._held(ctx, s["branch_id"], item_id, store_of(s))
             if already + qty > sellable:
                 raise self._short(sellable, expired, recalled, dict(item))
+            if store_of(s) == "hospital" and not item["is_service"]:      # its lots must have a cost (review F3)
+                self._plan(ctx, s, {"item_id": item_id, "qty_base": already + qty}, dict(item))
             # the same item again (scanned twice, quick button tapped twice) goes on its line, so whole
             # packs are priced as packs and not as loose units on separate lines
             # only into a line with the same discount (final review P2-3): units scanned without a discount never
@@ -739,7 +763,7 @@ class Sales:
                      "unit_price": unit_price(pp, item["pack_size"]) if pp is not None else None,
                      "pack_price": pp, "pack_size": item["pack_size"], "price_source": "item"}]
         plan = []
-        for b in batches if batches is not None else self._sellable(ctx, s["branch_id"], line["item_id"]):
+        for b in batches if batches is not None else self._sellable(ctx, s["branch_id"], line["item_id"], store_of(s)):
             if need == 0:
                 break
             free = b["qty"] - (used.get((line["item_id"], b["batch_key"]), 0) if used is not None else 0)
@@ -748,6 +772,11 @@ class Sales:
                 continue
             if used is not None:
                 used[(line["item_id"], b["batch_key"])] = used.get((line["item_id"], b["batch_key"]), 0) + take
+            if store_of(s) == "hospital":
+                from ..inventory.hospital_store import lot_cost
+                if lot_cost(self.db, ctx.org_id, b["batch_key"] or None) is None:     # review F3/F4 on #620
+                    raise Conflict("تشغيلة مخزن المستشفى دي مالهاش تكلفة متسجلة، فمينفعش تتباع. سجّل رصيدها بتكلفتها الأول",
+                                   code="hospital_lot_no_cost")
             pack_price = self._pack_price(b, item)
             plan.append({"batch_id": b["batch_key"] or None, "batch_no": b["batch_no"],
                          "expiry_date": b["expiry_date"], "qty": take,
@@ -773,7 +802,7 @@ class Sales:
                 item.update(next_pack_price=public, next_unit_price=unit_price(public, size) if public is not None else None,
                             price_stock=[], available_qty=None)
                 continue
-            batches = self._sellable(ctx, sale["branch_id"], iid)
+            batches = self._sellable(ctx, sale["branch_id"], iid, store_of(sale))
             prices = {}
             for batch in batches:
                 price = self._pack_price(batch, item)
@@ -844,7 +873,7 @@ class Sales:
                          "mark": cat["mark"] if cat else None, "no_return": bool(cat["no_return"]) if cat else False}
             if s["status"] == "draft" and not item["is_service"] and ctx.can("inventory.read"):
                 # U2-12: what the shelf holds now (sellable units), shown plain on the line
-                l["item"]["stock"] = self._held(ctx, s["branch_id"], l["item_id"])[0]
+                l["item"]["stock"] = self._held(ctx, s["branch_id"], l["item_id"], store_of(s))[0]
             if s["status"] == "draft":
                 try:
                     plan = self._plan(ctx, s, l, item, used)
@@ -950,6 +979,16 @@ class Sales:
         if s.get("contract_id"):
             k = self.db.one("SELECT id, name, discount_local_bp, discount_imported_bp FROM contracts WHERE id=?", (s["contract_id"],))
             s["contract"] = dict(k) if k else None
+        # 0055 (owner 04/12/2026): the store this invoice sells from; the hospital's choice is on screen only
+        # while the owner has the feature open, and the Hikma branch the customer is
+        s["stock_owner"] = store_of(s)
+        if s["status"] == "draft" or s["stock_owner"] == "hospital":
+            from ..inventory import hospital_store
+            from ..reports import hikma_claim
+            s["hospital_store_on"] = hospital_store.enabled(self.db, ctx.org_id)
+            s["hikma_branch"] = next((k for k, v in hikma_claim.settings(self.db, ctx.org_id).items()
+                                      if v["customer_id"] and v["customer_id"] == s.get("customer_id")),
+                                     None) if s["hospital_store_on"] and s.get("customer_id") else None
         return s
 
     @staticmethod
@@ -1102,6 +1141,7 @@ class Sales:
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
                 raise Conflict("عُدّلت الفاتورة أثناء الإتمام", code="stale_version")
+            self._hospital_customer_check(ctx, s)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
             if self._reprice_contract(ctx, sid):
@@ -1116,6 +1156,9 @@ class Sales:
                                    details={"balance": bal, "limit": c["credit_limit"] if c else 0})
             total = subtotal = discount = 0
             below_cost, at_cost = [], []
+            hospital = store_of(s) == "hospital"
+            if hospital:
+                from ..inventory.hospital_store import lot_cost as hospital_lot_cost
             for l in preview["lines"]:
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
@@ -1130,7 +1173,8 @@ class Sales:
                     self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, batch_id, qty_base,"
                                     " unit_price, unit_cost, pack_price, pack_size) VALUES (?,?,?,?,?,?,?,?)",
                                     (new_id(), l["id"], a["batch_id"], a["qty"], a["unit_price"],
-                                     cost_row["avg_cost"] if cost_row else None, a["pack_price"], a["pack_size"]))
+                                     (hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
+                                     or (cost_row["avg_cost"] if cost_row else None), a["pack_price"], a["pack_size"]))
                 gross = line_gross((a["qty"], a) for a in plan)
                 disc = discount_of(gross, l["discount_bp"])
                 fixed_part = min(l["discount_amount"], gross - disc)     # stored as applied: line_fixed adds up
@@ -1142,8 +1186,11 @@ class Sales:
                     raise Conflict("تغيّر السعر أثناء الإتمام، راجع الفاتورة", code="price_changed")
                 subtotal += gross
                 discount += disc
-                if disc and cost_row and cost_row["avg_cost"] is not None:
-                    cost = Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100   # avg_cost is EGP per base unit
+                line_cost = (self._hospital_cost(ctx, plan) if hospital else
+                             Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100      # avg_cost is EGP per base unit
+                             if cost_row and cost_row["avg_cost"] is not None else None)
+                if disc and line_cost is not None:
+                    cost = line_cost
                     if Decimal(net) < cost:
                         below_cost.append({"line_no": l["line_no"], "name": l["item"]["name"],
                                            "net": net, "cost": cost_piasters(cost)})
@@ -1366,6 +1413,45 @@ class Sales:
                             (ctx.user_id, _now(), "تبويب أُغلق قبل البيع", sid))
             self.db.execute("UPDATE sale_deliveries SET status='cancelled' WHERE sale_id=?", (sid,))
 
+    def _set_store(self, ctx: Context, s: dict, owner, branch) -> None:
+        """0055 (owner 04/12/2026): the invoice's store, before its first line. The hospital's store needs the
+        feature on and a Hikma branch: its customer becomes the invoice's customer (the claim is per customer)."""
+        from ..inventory import hospital_store
+        from ..reports import hikma_claim
+        if owner not in STORES:
+            raise ValidationFailed("المخزن غير معروف")
+        if owner == store_of(s):
+            if owner == "pharmacy" or not branch:
+                return
+        if self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=? LIMIT 1", (s["id"], ctx.org_id)):
+            raise Conflict("غيّر المخزن قبل ما تضيف أصناف: امسح الأصناف الأول", code="store_has_lines")
+        if owner == "hospital":
+            hospital_store.require_enabled(self.db, ctx)
+            st = hikma_claim.settings(self.db, ctx.org_id)
+            if branch not in st:
+                raise ValidationFailed("اختار فرع المستشفى (شبين أو ميت خلف)")
+            cid = st[branch]["customer_id"]
+            if not cid:
+                raise ValidationFailed("فرع المستشفى ده مالوش عميل في البرنامج. اختاره من إعدادات مطالبة الحكمة",
+                                       code="no_customer")
+            self.db.execute("UPDATE sales SET customer_id=? WHERE id=? AND org_id=?", (cid, s["id"], ctx.org_id))
+        self.db.execute("UPDATE sales SET stock_owner=? WHERE id=? AND org_id=?", (owner, s["id"], ctx.org_id))
+        audit.record(self.db, ctx, "sale.store", "sale", s["id"], before={"stock_owner": store_of(s)},
+                     after={"stock_owner": owner, "hikma_branch": branch if owner == "hospital" else None})
+
+    def _hospital_customer_check(self, ctx: Context, s: dict) -> None:
+        """An invoice of the hospital's store is sold to a Hikma branch only (owner 04/12/2026): the claim takes
+        the hospital's half from those customers' invoices; sold to anyone else, it would never be claimed."""
+        if store_of(s) != "hospital":
+            return
+        from ..inventory import hospital_store
+        from ..reports import hikma_claim
+        hospital_store.require_enabled(self.db, ctx)
+        ids = {v["customer_id"] for v in hikma_claim.settings(self.db, ctx.org_id).values() if v["customer_id"]}
+        if s["customer_id"] not in ids:
+            raise Conflict("فاتورة مخزن المستشفى لازم تكون على عميل مستشفى الحكمة (شبين أو ميت خلف)",
+                           code="hospital_customer")
+
     def set_details(self, ctx: Context, sid: str, data: dict) -> dict:
         """On an open invoice: customer, store/delivery, delivery address/phone/courier/fee."""
         ctx.require("sales.create")
@@ -1379,6 +1465,8 @@ class Sales:
                 self.db.execute("UPDATE sales SET customer_id=? WHERE id=?", (cid, sid))
                 from . import contracts
                 contracts.apply(self.db, sid)
+            if "stock_owner" in data:
+                self._set_store(ctx, s, data["stock_owner"], data.get("hikma_branch"))
             if "kind" in data:
                 if data["kind"] not in ("store", "delivery"):
                     raise ValidationFailed("نوع الفاتورة غير صحيح")
@@ -1438,7 +1526,7 @@ class Sales:
                 others = self.db.one("SELECT coalesce(sum(qty_base),0) q FROM sale_lines WHERE sale_id=? AND"
                                      " item_id=? AND id<>?", (sid, l["item_id"], line_id))["q"]
                 svc = self.db.one("SELECT is_service FROM items WHERE id=?", (l["item_id"],))["is_service"]
-                sellable, expired, recalled = (10 ** 9, 0, 0) if svc else self._held(ctx, s["branch_id"], l["item_id"])
+                sellable, expired, recalled = (10 ** 9, 0, 0) if svc else self._held(ctx, s["branch_id"], l["item_id"], store_of(s))
                 item = self.db.one("SELECT pack_size, base_unit_name, pack_unit_name FROM items WHERE id=?",
                                    (l["item_id"],))
                 if others + qty_base > sellable:
@@ -1483,15 +1571,31 @@ class Sales:
             disc = l["discount"]
             if disc <= 0:
                 continue
-            c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
-                            (ctx.org_id, draft["branch_id"], l["item_id"]))
-            if not c or c["avg_cost"] is None:
-                continue
-            cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
+            if store_of(draft) == "hospital":       # the hospital's lots at their own cost (Codex on #620)
+                cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                if cost is None:
+                    continue
+            else:
+                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
+                                (ctx.org_id, draft["branch_id"], l["item_id"]))
+                if not c or c["avg_cost"] is None:
+                    continue
+                cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
             loss = min(Decimal(disc), cost - l["net"])
             if loss > 0:
                 out[l["id"]] = (loss, l, disc)
         return out
+
+    def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
+        """Exact piasters: the hospital lots' own cost of these allocations; None when any has no cost (unknown)."""
+        from ..inventory.hospital_store import lot_cost
+        total = Decimal(0)
+        for a in allocations:
+            c = lot_cost(self.db, ctx.org_id, a.get("batch_id"))
+            if c is None:
+                return None
+            total += Decimal(c) * a["qty"] * 100
+        return total if allocations else None
 
     def _check_below_cost(self, ctx: Context, sid: str, before: dict | None) -> None:
         """Refused when a change makes any line's discount go further under cost than it was (U2-33): typed, not

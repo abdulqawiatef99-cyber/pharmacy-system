@@ -52,9 +52,28 @@ def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str 
 
 
 def _item_qty(db: Database, org_id: str, branch_id: str, item_id: str) -> int:
-    r = db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=?"
-               " AND item_id=?", (org_id, branch_id, item_id))
+    """The pharmacy's own units of the item (the weight of its average cost): the Hikma hospital's lots (0039)
+    are not the pharmacy's stock and never weigh on its cost (owner 04/12/2026)."""
+    if not _owner_column(db):          # a database before 0039 (an upgrade in progress): all its lots are the pharmacy's
+        r = db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=?"
+                   " AND item_id=?", (org_id, branch_id, item_id))
+        return int(r["q"])
+    r = db.one("SELECT coalesce(sum(sb.qty),0) q FROM stock_balances sb LEFT JOIN batches b"
+               " ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.branch_id=?"
+               " AND sb.item_id=?" + PHARMACY_OWNED, (org_id, branch_id, item_id))
     return int(r["q"])
+
+
+def _owner_column(db: Database) -> bool:
+    """0039 applied? Asked of the schema each time: a database is migrated while the program runs."""
+    return any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)"))
+
+
+def _hospital_lot(db: Database, org_id: str, batch_id: str | None) -> bool:
+    if not batch_id:
+        return False
+    r = db.one("SELECT * FROM batches WHERE id=? AND org_id=?", (batch_id, org_id))
+    return bool(r and "owner" in r.keys() and r["owner"] == "hospital")
 
 
 def batch_qty(db: Database, org_id: str, branch_id: str, item_id: str, batch_id: str | None) -> int:
@@ -105,7 +124,8 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
                " DO UPDATE SET qty = qty + excluded.qty",
                (ctx.org_id, branch_id, item_id, batch_id or "", qty_delta))
 
-    if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal"):
+    if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal") \
+            and not _hospital_lot(db, ctx.org_id, batch_id):     # the hospital's cost is its lot's own (0039)
         _update_avg_cost(db, ctx.org_id, branch_id, item_id, item_qty_before, qty_delta, unit_cost)
     return mid
 
