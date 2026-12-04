@@ -1179,8 +1179,11 @@ class Sales:
                     raise Conflict("تغيّر السعر أثناء الإتمام، راجع الفاتورة", code="price_changed")
                 subtotal += gross
                 discount += disc
-                if disc and cost_row and cost_row["avg_cost"] is not None:
-                    cost = Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100   # avg_cost is EGP per base unit
+                line_cost = (self._hospital_cost(ctx, plan) if hospital else
+                             Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100      # avg_cost is EGP per base unit
+                             if cost_row and cost_row["avg_cost"] is not None else None)
+                if disc and line_cost is not None:
+                    cost = line_cost
                     if Decimal(net) < cost:
                         below_cost.append({"line_no": l["line_no"], "name": l["item"]["name"],
                                            "net": net, "cost": cost_piasters(cost)})
@@ -1561,15 +1564,31 @@ class Sales:
             disc = l["discount"]
             if disc <= 0:
                 continue
-            c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
-                            (ctx.org_id, draft["branch_id"], l["item_id"]))
-            if not c or c["avg_cost"] is None:
-                continue
-            cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
+            if store_of(draft) == "hospital":       # the hospital's lots at their own cost (Codex on #620)
+                cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                if cost is None:
+                    continue
+            else:
+                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
+                                (ctx.org_id, draft["branch_id"], l["item_id"]))
+                if not c or c["avg_cost"] is None:
+                    continue
+                cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
             loss = min(Decimal(disc), cost - l["net"])
             if loss > 0:
                 out[l["id"]] = (loss, l, disc)
         return out
+
+    def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
+        """Exact piasters: the hospital lots' own cost of these allocations; None when any has no cost (unknown)."""
+        from ..inventory.hospital_store import lot_cost
+        total = Decimal(0)
+        for a in allocations:
+            c = lot_cost(self.db, ctx.org_id, a.get("batch_id"))
+            if c is None:
+                return None
+            total += Decimal(c) * a["qty"] * 100
+        return total if allocations else None
 
     def _check_below_cost(self, ctx: Context, sid: str, before: dict | None) -> None:
         """Refused when a change makes any line's discount go further under cost than it was (U2-33): typed, not

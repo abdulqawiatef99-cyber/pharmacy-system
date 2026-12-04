@@ -110,6 +110,17 @@ class TestOpeningStock(Base):
             hs.post_opening(self.db, self.ctx, [good], "x")
         self.assertEqual(hs.item_qty(self.db, self.ctx, self.pan), 0)
 
+    def test_same_lot_other_cost_or_price_refused(self):
+        self.load(units=2, cost="10", price=3000)
+        with self.assertRaises(Conflict) as e:
+            self.load(units=2, cost="20", price=3000)
+        self.assertEqual(e.exception.code, "lot_cost_differs")
+        with self.assertRaises(Conflict) as e:
+            self.load(units=2, cost="10", price=3500)
+        self.assertEqual(e.exception.code, "lot_price_differs")
+        self.load(units=2, cost="10", price=3000)                  # the same cost and price: one lot, 4 units
+        self.assertEqual(hs.stock(self.db, self.ctx)["value"], 4 * 1000)
+
     def test_box_cost_split_exactly(self):
         hs.post_opening(self.db, self.ctx, [{"item_id": self.pan, "units": 4, "expiry_date": EXP, "pack_cost": 2501}],
                         hs.new_ref())
@@ -235,6 +246,17 @@ class TestSellingFromIt(Base):
         hs.set_enabled(self.db, self.ctx, False)
         with self.assertRaises(Conflict):
             self.s.complete(self.ctx, sid, on_credit=d["total"], safety_decisions=self.ack_all(sid))
+
+    def test_discount_checked_against_the_hospital_lots_cost(self):
+        # hospital lot cost 12.00 a strip, sold at 15.00; the pharmacy's average is 15.23: a 2.00 discount is fine
+        sid, d = self.hospital_sale(units=1)
+        d = self.s.update_line(self.ctx, sid, d["lines"][0]["id"], discount_amount=200)
+        self.assertEqual(d["total"], 1300)
+        # below the hospital lot's own cost: refused, as for the pharmacy's stock
+        with self.assertRaises(ValidationFailed) as e:
+            self.s.update_line(self.ctx, sid, d["lines"][0]["id"], discount_amount=400)
+        self.assertEqual(e.exception.code, "below_cost")
+        self.assertIn("3.00", str(e.exception))                    # 15.00 − 12.00: the lot's own cost
 
     def test_audit_of_the_store_choice(self):
         sid, _ = self.hospital_sale(units=1)

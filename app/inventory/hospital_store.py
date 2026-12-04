@@ -207,6 +207,13 @@ def post_opening(db: Database, ctx: Context, lines: list, ref: str, note: str = 
                 if taken:            # an «HK-» lot of the pharmacy's own: never turned into the hospital's
                     raise Conflict(f"التشغيلة {x['batch_no']} بتاعة الصيدلية", code="pharmacy_lot")
                 db.execute("UPDATE batches SET owner='hospital' WHERE id=? AND org_id=?", (bid, ctx.org_id))
+            # one lot, one cost and one price (Codex on #620): the same lot again at another cost or price is refused,
+            # never folded in silently (its cost is what a sale and the claim take)
+            had = lot_cost(db, ctx.org_id, bid) if b["owner"] == "hospital" else None
+            if had is not None and Decimal(had) != x["unit_cost"]:
+                raise Conflict(f"التشغيلة {x['batch_no']} متسجلة بتكلفة تانية. اكتب رقم تشغيلة مختلف", code="lot_cost_differs")
+            if x["pack_price"] is not None and b["public_price"] is not None and b["public_price"] != x["pack_price"]:
+                raise Conflict(f"التشغيلة {x['batch_no']} متسجلة بسعر بيع تاني. اكتب رقم تشغيلة مختلف", code="lot_price_differs")
             if x["pack_price"] is not None and b["public_price"] is None:
                 db.execute("UPDATE batches SET public_price=? WHERE id=? AND org_id=?", (x["pack_price"], bid, ctx.org_id))
             inventory.post_movement(db, ctx, item_id=x["item_id"], qty_delta=x["units"], movement_type="opening",
