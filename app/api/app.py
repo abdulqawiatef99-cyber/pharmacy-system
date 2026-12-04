@@ -1817,7 +1817,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if action == "active":
             return J(people.set_active(db, ctx, uid, bool(b.get("active"))))
         if action == "password":
-            people.reset_password(db, ctx, uid, str(b.get("password", "")))
+            people.reset_password(db, ctx, uid, str(b.get("password", "")),
+                                  keep_token=(req.state.session_token if uid == ctx.user_id else None))
             return J({"ok": True})
         if action == "pin":
             people.set_pin(db, ctx, uid, str(b.get("pin", "")))

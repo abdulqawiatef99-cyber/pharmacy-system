@@ -304,7 +304,8 @@ def set_active(db: Database, ctx: Context, user_id: str, active: bool) -> dict:
     return access_matrix(db, ctx, user_id)
 
 
-def reset_password(db: Database, ctx: Context, user_id: str, password: str) -> None:
+def reset_password(db: Database, ctx: Context, user_id: str, password: str,
+                   *, keep_token: str | None = None) -> None:
     ctx.require("users.manage")
     m = _member(db, ctx, user_id)
     if m["role_code"] == "owner" and user_id != ctx.user_id:
@@ -316,8 +317,15 @@ def reset_password(db: Database, ctx: Context, user_id: str, password: str) -> N
         db.execute("UPDATE users SET password_hash=?, password_changed_at=?, failed_logins=0,"
                    " locked_until=NULL WHERE id=?",
                    (security.hash_password(password), accounts.iso(accounts.utcnow()), user_id))
-        db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
-                   (accounts.iso(accounts.utcnow()), user_id))
+        # every other session out; the device that just changed its own password stays signed in (review
+        # full-2026-12-04 M-066: it used to be thrown out too, and the next click read «انتهت الجلسة»)
+        if keep_token:
+            db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL"
+                       " AND token_hash<>?", (accounts.iso(accounts.utcnow()), user_id,
+                                              security.token_hash(keep_token)))
+        else:
+            db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                       (accounts.iso(accounts.utcnow()), user_id))
         audit.record(db, ctx, "user.password_reset", "user", user_id)
 
 

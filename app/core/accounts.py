@@ -223,7 +223,7 @@ def logout(db: Database, token: str) -> None:
                          org_id=row["org_id"], user_id=row["user_id"])
 
 
-def change_password(db: Database, ctx: Context, old: str, new: str) -> None:
+def change_password(db: Database, ctx: Context, old: str, new: str, *, keep_token: str | None = None) -> None:
     user = db.one("SELECT * FROM users WHERE id=?", (ctx.user_id,))
     if not security.verify_password(old, user["password_hash"]):
         raise ValidationFailed("كلمة المرور الحالية غير صحيحة")
@@ -233,9 +233,13 @@ def change_password(db: Database, ctx: Context, old: str, new: str) -> None:
     with db.transaction():
         db.execute("UPDATE users SET password_hash=?, password_changed_at=? WHERE id=?",
                    (security.hash_password(new), iso(utcnow()), ctx.user_id))
-        # revoke every other session of this user
-        db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
-                   (iso(utcnow()), ctx.user_id))
+        # revoke every other session of this user; the one that changed its own password stays (#M-066)
+        if keep_token:
+            db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL"
+                       " AND token_hash<>?", (iso(utcnow()), ctx.user_id, security.token_hash(keep_token)))
+        else:
+            db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                       (iso(utcnow()), ctx.user_id))
         audit.record(db, ctx, "user.password_change", "user", ctx.user_id)
 
 
