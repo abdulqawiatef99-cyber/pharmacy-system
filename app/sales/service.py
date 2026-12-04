@@ -896,6 +896,9 @@ class Sales:
         s["delivery"] = dict(d) if d else None
         from .attachments import listing as att_listing, transfer_state
         s["attachments"] = att_listing(self.db, ctx, sid)
+        # Codex P1 on #597: what came in by transfer, which is all that can go back
+        s["transfer_received"] = transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"] \
+            if s["paid_transfer"] else 0
         s["verified_wallet_offset"] = sum(
             p["verified"] for p in transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["offsets"].values()
         ) if s["paid_transfer"] else 0
@@ -2113,8 +2116,12 @@ class Sales:
                 return self.get(ctx, sid)
             if s["status"] != "completed":
                 raise Conflict("الفاتورة ملغاة بالفعل")
+            # owner 04/12 (hub #35): a delivery order the customer cancelled before it was delivered («out»: the goods
+            # are back in the pharmacy, no money came in) is cancelled on any day; every other sale same day only
+            courier_out = s["kind"] == "delivery" and (self.db.one(
+                "SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sid, ctx.org_id)) or {"status": None})["status"] == "out"
             lo, hi = local_day_bounds(local_today())
-            if not lo <= s["completed_at"] < hi:
+            if not courier_out and not lo <= s["completed_at"] < hi:
                 raise Forbidden("إلغاء الفاتورة مسموح في نفس اليوم فقط؛ استخدم المرتجع", code="void_too_late")
             # any return, not only one that refunded money: a line sold for nothing (100% discount) returns
             # with a refund of 0, and voiding after it would put the same units on the shelf a second time
@@ -2149,7 +2156,14 @@ class Sales:
             self.db.execute("UPDATE sales SET status='voided', voided_by=?, voided_at=?, void_reason=?,"
                             " void_shift_id=?, void_register_recorded=?, version=version+1 WHERE id=?",
                             (ctx.user_id, _now(), reason, acting_shift, int(acting_shift is not None), sid))
-            audit.record(self.db, ctx, "sale.void", "sale", sid, after={"reason": reason})
+            after = {"reason": reason}
+            if courier_out:          # review A S1: a courier cancel is findable later, with what must go back by hand
+                from .attachments import transfer_state
+                after.update(courier_cancel=True, delivery_status="out", sale_day=s["completed_at"][:10],
+                             give_back_card=s["paid_card"] or 0,
+                             give_back_transfer=transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"]
+                             if s["paid_transfer"] else 0)
+            audit.record(self.db, ctx, "sale.void", "sale", sid, after=after)
             notify.emit(self.db, ctx, "void", "error", f"إلغاء فاتورة {s['sale_no']} — {egp(s['total'])} ج",
                         f"السبب: {reason.strip()}" + registers.alert_suffix(self.db, ctx, s["branch_id"]), "sale", sid)
         # Codex P1: the kept change paid back with the void, shown to the cashier on its own
