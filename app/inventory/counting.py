@@ -257,6 +257,16 @@ class Counting:
             params.append(batch_key)
         return self.db.one(q + " LIMIT 1", tuple(params)) is not None
 
+    @staticmethod
+    def _problem(r: dict, code: str, message: str | None = None) -> None:
+        """Set a line's problem code. A code that brings no message of its own drops the message of the code it
+        replaced, so the screen never shows another problem's words under this code (M-046)."""
+        r["problem"] = code
+        if message is None:
+            r.pop("problem_message", None)
+        else:
+            r["problem_message"] = message
+
     def variances(self, ctx: Context, sid: str) -> dict:
         ctx.require("inventory.adjust")
         with self.db.read_snapshot():
@@ -318,21 +328,21 @@ class Counting:
                     " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
                     " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
                     " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
-                r["problem"] = "surplus_requires_batch"
-                r["problem_message"] = (f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
-                                        " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
+                self._problem(r, "surplus_requires_batch",
+                              f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
+                              " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
             if expected_now < 0:
-                r["problem"] = "negative_after_sales"
+                self._problem(r, "negative_after_sales")
             if r["last_seq"] > r["seq"] and self._moved_between(ctx, s["branch_id"], item_id, bk or None,
                                                                  r["seq"], r["last_seq"]):
                 # counted in two places with a sale or receipt in between: which place it touched is unknown,
                 # so "counted + moves after the first count" may deduct it twice (#324 S13)
-                r["problem"] = "moved_between_counts"
-                r["problem_message"] = (f"«{r['label']}»: اتباع أو اتحرك بين عدّه في مكانين؛ أعد عدّه قبل الاعتماد")
+                self._problem(r, "moved_between_counts",
+                              f"«{r['label']}»: اتباع أو اتحرك بين عدّه في مكانين؛ أعد عدّه قبل الاعتماد")
             if self._adjusted_after(ctx, sid, s["branch_id"], item_id, bk or None, r["seq"]):
-                r["problem"] = "adjusted_since_count"
-                r["problem_message"] = (f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
-                                        " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
+                self._problem(r, "adjusted_since_count",
+                              f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
+                              " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
             r.pop("last_seq")
             if (item_id, bk) in hospital:       # M-011: shown as counted, but approval leaves it alone
                 r.pop("problem", None)

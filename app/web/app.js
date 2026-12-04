@@ -3924,9 +3924,20 @@ function reasonOpts(map, selected, up) {
 function countSkipped(l) {
   return !!(l && l.skipped);
 }
+// The problem label of one counted line. A code the screen does not know used to read «رصيد سالب», which is a
+// different problem and hid the server's own message (review 04/12, M-046).
+function countProblemLabel(problem, message) {
+  const known = {
+    negative_after_sales: "رصيد سالب",
+    mixed_levels: "جرد بالتشغيلة وبدونها معًا",
+    adjusted_since_count: "اتعدّل بعد العدّ: أعد عدّه",
+    moved_between_counts: "اتباع بين عدّتين: أعد عدّه",
+  };
+  return known[problem] || message || "مشكلة في السطر";
+}
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
-  if (l.problem) return `<span class="badge b-err">${l.problem === "mixed_levels" ? "جرد بالتشغيلة وبدونها معًا" : l.problem === "adjusted_since_count" ? "اتعدّل بعد العدّ: أعد عدّه" : l.problem === "moved_between_counts" ? "اتباع بين عدّتين: أعد عدّه" : "رصيد سالب"}</span>`;
+  if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
 }
