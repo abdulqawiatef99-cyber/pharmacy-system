@@ -169,6 +169,10 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif printable:
+            # a receipt or a shift report carries the customer's name, phone and items: it is never left in the
+            # browser's cache or its back/forward history on a shared counter PC
+            resp.headers["Cache-Control"] = "no-store"
         elif request.url.path.startswith("/static/"):
             # Revalidate with the ETag on every load: no heuristic caching of an old app.js after an update (#85).
             resp.headers.setdefault("Cache-Control", "no-cache")

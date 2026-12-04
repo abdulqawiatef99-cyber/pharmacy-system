@@ -277,7 +277,11 @@ def cmd_verify(a, s):
         for w in info.get("warnings") or []:
             print("WARNING:", w)
     else:
-        problems = backup.integrity_problems(_db(s))
+        db = _db(s)
+        problems = backup.integrity_problems(db)
+        anchor = backup.audit_anchor_mismatch(db, s.backup_path)
+        if anchor:
+            problems = problems + [backup.audit_anchor_message(anchor)]
     for p in problems:
         print("PROBLEM:", p)
     print("OK" if not problems else f"{len(problems)} problem(s)")

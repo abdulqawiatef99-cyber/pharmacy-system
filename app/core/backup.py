@@ -490,7 +490,85 @@ def not_carried(manifest: dict, data_dir: Path) -> list[str]:
     return lines
 
 
-def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> Path:
+BACKUP_FILE = re.compile(r"^pharmacy-backup-\d{8}-\d{6}(-\d+)?(-auto)?\.zip$")
+ANCHOR_READ = 20          # newest backups opened at most to find a manifest with an anchor
+
+
+def newest_manifest_file(dest_dir: Path) -> Path | None:
+    """The newest backup file by the time it was written, not by its name: two backups in the same second are
+    named `...-auto.zip` and `...-1-auto.zip`, and sorting the names as text puts the `-1-` one first, so the
+    comparison would read an older anchor (review of the anchor patch)."""
+    try:
+        files = [p for p in dest_dir.glob("pharmacy-backup-*.zip") if p.is_file() and BACKUP_FILE.match(p.name)]
+        stamped = [(p.stat().st_mtime, p.name, p) for p in files]
+    except OSError:
+        return None
+    return max(stamped)[2] if stamped else None
+
+
+def newest_manifest(dest_dir: Path) -> dict | None:
+    """The manifest of the newest complete backup in `dest_dir`, or None. Never raises: a folder that is gone,
+    a half file, an old format are all just "no previous backup to compare with". Candidates are tried newest
+    first by the time they were written, so a torn or half-written newest file falls back to the one before."""
+    try:
+        files = [p for p in dest_dir.glob("pharmacy-backup-*.zip") if p.is_file() and BACKUP_FILE.match(p.name)]
+        files = [p for _t, _n, p in sorted(((p.stat().st_mtime, p.name, p) for p in files), reverse=True)]
+    except OSError:
+        return None
+    for p in files[:ANCHOR_READ]:
+        try:
+            with zipfile.ZipFile(p) as z:
+                if "manifest.json" in z.namelist():
+                    m = json.loads(z.read("manifest.json"))
+                    if isinstance(m, dict):
+                        return m
+        except (OSError, ValueError, EOFError, zipfile.BadZipFile):
+            continue
+    return None
+
+
+def audit_anchor_mismatch(db: Database, dest_dir: Path) -> dict | None:
+    """The row the newest backup recorded that the live audit chain no longer holds (seq / expected / found).
+    verify_chain() only checks the rows still there: deleting the newest rows leaves a chain that is still
+    valid from GENESIS, which is the one hole it cannot see (#229). The backup's manifest is the anchor outside
+    the database. Limit, stated in docs/SECURITY.md: someone who also rewrites the backups is not caught."""
+    newest = newest_manifest_file(dest_dir)
+    marker = Path(str(getattr(db, "path", ""))).parent / AUDIT_RESTORE_MARKER
+    if newest is not None and marker.is_file():
+        try:
+            if marker.stat().st_mtime >= newest.stat().st_mtime:
+                # a restore put an older database in place on purpose (the owner rolling back): the anchor
+                # belongs to a chain that was longer, and comparing against it would tell him his audit trail
+                # lost rows on the day he restored a backup to be safe. The next backup writes the new head.
+                return None
+        except OSError:
+            pass
+    anchor = (newest_manifest(dest_dir) or {}).get("audit_head")
+    if not isinstance(anchor, dict):
+        return None
+    try:
+        seq, want = int(anchor.get("seq")), str(anchor.get("hash") or "")
+    except (TypeError, ValueError):
+        return None
+    if seq < 1 or len(want) != 64:
+        return None
+    row = db.one("SELECT row_hash FROM audit_log WHERE seq=?", (seq,))
+    if row is not None and row["row_hash"] == want:
+        return None
+    return {"seq": seq, "expected": want, "found": (row["row_hash"] if row else None)}
+
+
+def audit_anchor_message(m: dict) -> str:
+    """The owner's line for audit_anchor_mismatch(), in the words he reads on a notification."""
+    seq = m.get("seq")
+    if m.get("found") is None:
+        return (f"سجل العمليات فقد سطورًا كانت موجودة في آخر نسخة احتياطية (تسلسل {seq}). البرنامج لا يمسح سطور"
+                " السجل، فالتغيير جاء من خارج البرنامج. راجع من فتح قاعدة البيانات.")
+    return (f"سطر في سجل العمليات اتغير بعد آخر نسخة احتياطية (تسلسل {seq}). راجع من فتح قاعدة البيانات.")
+
+
+def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "",
+           audit_anchor_missing: dict | None = None) -> Path:
     """tag 'auto' marks scheduled backups: only those are ever deleted by retention."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -504,17 +582,24 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "") -> 
         snapshot(db, snap)
         check = Database(snap)
         try:
+            from . import audit
             problems = file_problems(check)
             warnings = logical_problems(check) if not problems else []
             counts = _counts(check)
+            head = audit.head(check)
         finally:
             check.close()
         if problems:
             raise RuntimeError("the live database failed verification; backup NOT written: " + "; ".join(problems))
         manifest = {"created_at": datetime.now().isoformat(timespec="seconds"), "counts": counts,
-                    "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2}
+                    "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2,
+                    "audit_head": head}
         if warnings:
             manifest["warnings"] = warnings
+        if audit_anchor_missing:
+            # the previous backup held a row this chain no longer has: keep that fact inside the new backup,
+            # so pruning the old file does not erase the evidence with it (#229)
+            manifest["audit_anchor_missing"] = audit_anchor_missing
         if str(db.path) != ":memory:":
             manifest["device_settings"] = device_settings(Path(db.path).parent)
         arch = _estock_archive_of(db.path)
@@ -621,6 +706,7 @@ def _raw_copy(db_path: Path, dest_dir: Path) -> Path:
 
 
 RESTORE_JOURNAL = "restore-in-progress.json"     # next to the database while a restore moves files
+AUDIT_RESTORE_MARKER = "audit-restore-marker.json"   # written when a restore lands: an older head is on purpose
 OLD_SIDE = ".before-restore"
 JOURNAL_READ_TRIES = 10
 
@@ -685,6 +771,11 @@ def _restore_done(db_path: Path, journal: dict) -> None:
             (folder / name).unlink(missing_ok=True)
         except OSError:
             pass
+    try:      # the restored chain is shorter than the anchor outside it: say so, so the next backup re-anchors
+        (folder / AUDIT_RESTORE_MARKER).write_text(json.dumps({"restored_at": datetime.now().isoformat(timespec="seconds")}),
+                                                   encoding="utf-8")
+    except OSError:
+        pass
 
 
 def finish_interrupted_restore(db_path: Path) -> str | None:
