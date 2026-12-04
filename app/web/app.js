@@ -613,6 +613,7 @@ const routes = [
 ];
 
 async function route() {
+  if (TAB_BLOCKED) return;                     // a blocked tab on a pharmacy PC (owner 04/12): no screen behind it
   navigation++;
   const hash = routeHash(), current = onThisScreen();
   if (!ME && hash !== "#/setup") {
@@ -4118,12 +4119,14 @@ async function viewSystem() {
     <section class="panel"><h1>أجهزة البطاقات وطرق التحويل</h1><div id="chBox"></div></section>
     <section class="panel"><h1>البرنامج</h1>
       ${isOwnerMe() ? `<p><a class="btn secondary" href="#/estock-move">نقل من إي ستوك</a></p>` : ""}
+      <div id="awBox"></div>
       <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
   renderBackup(await api("/api/backup"));
   renderChannels((await api("/api/payment-channels")).channels);
   renderReceiptCfg(await api("/api/settings/receipt"));
   renderDeviceRestore();
   renderLan(await api("/api/system/network"));
+  renderAppWindow(await api("/api/system/app-window"));
   const st = await api("/api/system/update");
   $("#sysBox").innerHTML = `
     <div class="totals"><div>الإصدار<b>${esc(st.version)}</b></div><div>النسخة المثبتة<b>${st.installed ? esc(st.installed.slice(0, 7)) : "غير معروفة"}</b></div>
@@ -4187,6 +4190,17 @@ function bindSmartUpdate() {
   $("#updClose")?.addEventListener("click", (e) => schedule("after_close", e.target));
   $("#updCancel")?.addEventListener("click", async () => {
     try { await api("/api/system/update", { method: "POST", body: { action: "cancel" } }); viewSystem(); } catch (e) { toast(e.message, true); }
+  });
+}
+// owner 04/12/2026: on the pharmacy PCs the program opens in its own window only (a tab shows «افتحه في شباكه»)
+function renderAppWindow(w) {
+  $("#awBox").innerHTML = `<p>${w.only ? "✓ على أجهزة الصيدلية البرنامج بيفتح في شباكه بس، مش في تاب في المتصفح. الموبايل مش متأثر."
+    : "على أجهزة الصيدلية البرنامج ممكن يتفتح في تاب في المتصفح كمان."}</p>
+    <button class="btn secondary small" id="awGo">${w.only ? "اسمح بالتاب" : "في شباكه بس"}</button>`;
+  $("#awGo").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { renderAppWindow(await api("/api/system/app-window", { method: "PUT", body: { only: !w.only } })); }
+    catch (err) { e.target.disabled = false; toast(err.message, true); }
   });
 }
 function renderLan(n) {
@@ -9588,5 +9602,40 @@ document.addEventListener("input", (e) => {
   try { el.setSelectionRange(a, b); } catch { /* not a text field */ }
 });
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-route();
+// owner 04/12/2026: on the pharmacy PCs the program opens in its own window only, never in a browser tab
+// («امنعه ع الكومبيوتر»). The window is the browser's --app mode (display-mode: standalone); a phone on the
+// pharmacy Wi-Fi reaches another address and is never blocked. The owner can turn it off (البرنامج والنسخ).
+var TAB_BLOCKED = false;   // var: route() can read it whenever it runs
+const IS_THIS_PC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+const IN_A_TAB = typeof matchMedia === "function" && matchMedia("(display-mode: browser)").matches;
+function tabBlocked() {
+  TAB_BLOCKED = true;
+  app.innerHTML = `<section class="panel app-window-only"><h1>البرنامج بيفتح في شباكه بس</h1>
+    <p>على أجهزة الصيدلية البرنامج مايتفتحش في تاب في المتصفح. افتحه في شباكه:</p>
+    <div class="row mt"><button class="btn big" id="awOpen">افتح البرنامج</button></div>
+    <p class="muted small mt" id="awWhy">أو من أيقونة «منصة الصيدلية» على سطح المكتب.</p></section>`;
+  $("#awOpen").addEventListener("click", async (ev) => {
+    ev.currentTarget.disabled = true;
+    let ok = false;
+    try {
+      const r = await fetch("/api/system/open-window", { method: "POST", credentials: "same-origin",
+        headers: { "X-Requested-With": "pharm" } });
+      ok = r.ok;
+    } catch { /* the program is restarting */ }
+    if (ok) { $("#awWhy").textContent = "اتفتح الشباك. تقدر تقفل التاب ده."; setTimeout(() => window.close(), 1500); return; }
+    // never a dead end: when the window cannot start here, this tab works as before
+    $("#awWhy").textContent = "الشباك مافتحش على الجهاز ده، فالبرنامج هيكمّل هنا.";
+    setTimeout(() => { TAB_BLOCKED = false; if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {}); route(); }, 1200);
+  });
+}
+async function start() {
+  if (IS_THIS_PC && IN_A_TAB) {
+    let only = false;
+    try { only = (await (await fetch("/api/health", { credentials: "same-origin" })).json()).app_window_only === true; }
+    catch { /* no answer: never block on a guess */ }
+    if (only) { tabBlocked(); return; }
+  }
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  route();
+}
+start();
