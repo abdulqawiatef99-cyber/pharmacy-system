@@ -389,3 +389,29 @@ class TestCodexOn599(PlanCase):
         self.assertEqual(r["refund"], 0)
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"], before + 1)
         self.assertEqual(self.plan(sid)["mode"], "none")
+
+    def test_the_save_refuses_when_the_money_moved_to_another_way(self):
+        """Codex on #601: two units, 20 cash + 20 card; the preview of one unit shows 20 on the card; another
+        return of one unit lands in between; the first save must not pay 20 cash instead of the card."""
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 2000}, {"method": "card", "amount": 2000, "channel_id": self.visa}])
+        line = d["lines"][0]["id"]
+        q = self.s.return_quote(self.ctx, d["id"], {line: 1}, refund_method="auto")
+        self.s.return_items(self.ctx, d["id"], {line: 1}, refund_method="auto", reason="مرتجع من جهاز تاني")
+        before = self.db.one("SELECT count(*) c FROM sale_returns WHERE sale_id=?", (d["id"],))["c"]
+        with self.assertRaises(Conflict) as e:
+            self.s.return_items(self.ctx, d["id"], {line: 1}, refund_method="auto", reason="مرتجع",
+                                expected_refund=q["refund"], expected_change_back=q["change_back"],
+                                expected_payments=q["payments"])
+        self.assertEqual(e.exception.code, "refund_changed")
+        self.assertEqual(self.db.one("SELECT count(*) c FROM sale_returns WHERE sale_id=?", (d["id"],))["c"], before)
+
+    def test_the_save_goes_through_when_nothing_moved(self):
+        d = self.draft()
+        self.done(d, [{"method": "cash", "amount": 2000}, {"method": "card", "amount": 2000, "channel_id": self.visa}])
+        line = d["lines"][0]["id"]
+        q = self.s.return_quote(self.ctx, d["id"], {line: 1}, refund_method="auto")
+        r = self.s.return_items(self.ctx, d["id"], {line: 1}, refund_method="auto", reason="مرتجع",
+                                expected_refund=q["refund"], expected_change_back=q["change_back"],
+                                expected_payments=q["payments"])
+        self.assertEqual(r["refund"], q["refund"])

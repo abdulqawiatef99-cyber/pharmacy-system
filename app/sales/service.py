@@ -472,6 +472,14 @@ def cost_piasters(cost: Decimal) -> int:
     return int(cost.to_integral_value(ROUND_HALF_UP))
 
 
+
+def _parts_key(parts) -> list:
+    """The confirmed money parts of a return, compared by way, wallet and amount (order-free)."""
+    try:
+        return sorted((str(p.get("method")), p.get("channel_id") or "", int(p.get("amount") or 0)) for p in parts or [])
+    except (AttributeError, TypeError, ValueError):
+        raise ValidationFailed("أجزاء المرتجع غير صحيحة") from None
+
 class Sales:
     def __init__(self, db: Database, today: date | None = None):
         self.db = db
@@ -1631,7 +1639,8 @@ class Sales:
     def return_items(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
                      reason: str, give_back_change: bool = True, channel_id: str | None = None,
                      _exchange: bool = False, _preview: bool = False, _exchange_sale_id: str | None = None,
-                     expected_refund: int | None = None, expected_change_back: int | None = None) -> dict:
+                     expected_refund: int | None = None, expected_change_back: int | None = None,
+                     expected_payments: list | None = None) -> dict:
         """lines: {sale_line_id: base_units_returned}. Stock goes back to the
         same batches it left from (latest-taken first)."""
         ctx.require("sales.return")
@@ -1894,6 +1903,11 @@ class Sales:
                 raise Conflict(f"الباقي النقدي اتغير بعد شاشة التأكيد ({egp(expected_change_back)} ج بقي"
                                f" {egp(change_back)} ج)؛ راجع الأرقام تاني", code="refund_changed",
                                details={"expected_change_back": expected_change_back, "change_back": change_back})
+            if expected_payments is not None and _parts_key(payments) != _parts_key(expected_payments):
+                # where the money goes is what the cashier confirmed, not only how much (Codex on #601): another
+                # return on the same invoice in between can move the same total to another way
+                raise Conflict("طريقة رجوع الفلوس اتغيرت بعد شاشة التأكيد؛ راجع الأرقام تاني", code="refund_changed",
+                               details={"expected_payments": expected_payments, "refund_payments": payments})
             wallet_parts = electronic.get(rid, [])
             audit.record(self.db, ctx, "sale.return", "sale", sid,
                          after={"return_id": rid, "refund": refund, "method": refund_method, "lines": lines,

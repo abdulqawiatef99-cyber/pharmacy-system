@@ -2845,7 +2845,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                         expected_refund=(_int(b["expected_refund"], "expected_refund")
                                                          if b.get("expected_refund") is not None else None),
                                         expected_change_back=(_int(b["expected_change_back"], "expected_change_back")
-                                                              if b.get("expected_change_back") is not None else None)))
+                                                              if b.get("expected_change_back") is not None else None),
+                                        expected_payments=(b["expected_payments"]
+                                                           if isinstance(b.get("expected_payments"), list) else None)))
 
     @handler
     async def sales_exchange(req):
