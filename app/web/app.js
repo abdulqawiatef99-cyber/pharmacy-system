@@ -4929,6 +4929,11 @@ function confirmReturnScreen(s, lines, q) {
     d.showModal();
   });
 }
+// what the cashier confirmed, without the preview's temporary return ids: the same body on a retry keeps the same
+// Idempotency-Key, so a save whose answer was lost is replayed, never posted twice (Codex P1 on #601)
+function moneyParts4Save(parts) {
+  return (parts || []).map((p) => ({ method: p.method, channel_id: p.channel_id || null, amount: p.amount }));
+}
 function refundParts(parts) {
   return parts.map((p) => `${REFUND_METHOD_LABELS[p.method]}${p.channel ? ` · ${p.channel}` : ""} ${money(p.amount)} ج`).join("، ");
 }
@@ -5152,7 +5157,7 @@ async function viewSale(id) {
       const channel_id = wayIsWallet ? ($("#rWallet")?.value || null) : null;
       const q = await api(`/api/sales/${id}/return`, { method: "POST", body: { preview: true, lines, refund_method, channel_id } });
       if (!(await confirmReturnScreen(s, lines, q))) { btn.disabled = false; return; }
-      const r = await api(`/api/sales/${id}/return`, { method: "POST", body: { lines, refund_method, channel_id, reason: $("#rReason").value, expected_refund: q.refund, expected_change_back: q.change_back || 0, expected_payments: q.payments || [] } });
+      const r = await api(`/api/sales/${id}/return`, { method: "POST", body: { lines, refund_method, channel_id, reason: $("#rReason").value, expected_refund: q.refund, expected_change_back: q.change_back || 0, expected_payments: moneyParts4Save(q.payments) } });
       toast(`تم تسجيل المرتجع: ${r.refund_payments?.length > 1 ? refundParts(r.refund_payments) : money(r.refund) + " ج"}${r.change_back ? ` + رجّع له نقدي ${money(r.change_back)} ج باقي كان سايبه رصيد (المجموع ${money(r.refund + r.change_back)} ج)` : ""} — اطبع إيصاله من "المرتجعات" أسفل`); viewSale(id);
     } catch (e) { btn.disabled = false; toast(e.message, true); }
   });

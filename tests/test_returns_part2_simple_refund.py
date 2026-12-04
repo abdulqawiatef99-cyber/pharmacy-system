@@ -443,3 +443,12 @@ class TestCodexOn599(PlanCase):
         d = self.s.add_line(self.ctx, sid, self.gift, units=1, discount_bp=5000)
         self.done(d, [{"method": "transfer", "amount": d["total"], "channel_id": self.insta}])
         self.assertEqual(self.plan(sid)["mode"], "blocked")
+
+
+class TestTheSaveBodyIsStable(unittest.TestCase):
+    def test_the_save_sends_only_way_wallet_and_amount(self):
+        """Codex P1 on #601: the preview's parts carry fresh return ids; sending them made every retry a new body,
+        so a lost answer got a new Idempotency-Key and could pay twice. Only method, wallet and amount go."""
+        self.assertIn("expected_payments: moneyParts4Save(q.payments)", JS)
+        at = JS.index("function moneyParts4Save(parts)")
+        self.assertIn("({ method: p.method, channel_id: p.channel_id || null, amount: p.amount })", JS[at:at + 300])
