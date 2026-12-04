@@ -138,15 +138,30 @@ csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))
 FINISHED = ("PASS", "PARTIAL")                      # RESULT of a read that ran to its end
 
 
+# A driver's message is not ours to predict: a SQL client can print the connection string, password included,
+# and the screen sits at the counter while the log line goes to support. Only the value disappears (M-065).
+# A quoted value is swallowed whole (.NET quotes one that holds ; or ") and an unquoted one runs to the next
+# semicolon or quote, spaces included: the value with a space inside is emitted unquoted (review of M-065 v4).
+MASK_SECRETS = re.compile(r"(?i)\b(password|pwd)\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^;'\"]*)")
+
+
+def mask_secrets(text: str | None) -> str:
+    """The reader's own words with any password value in them replaced by ***: the sentence stays useful, the
+    secret does not travel. summary.txt keeps the raw line - it is the reader's own file, not ours to rewrite."""
+    return MASK_SECRETS.sub(r"\1=***", text or "")
+
+
 def read_summary(run: Path) -> dict:
-    """What estock-db-read.ps1 says about one run (summary.txt): its result, whether it was a retry of
-    another run or a partial read (-Only), and the tables it could not read ("db.schema.table", lower
-    case; a table whose counts alone failed is still exported and is not listed)."""
-    out = {"name": run.name, "result": None, "retry_of": None, "only": False, "failed": []}
+    """What estock-db-read.ps1 says about one run (summary.txt): its result, the reader's own reason for a
+    failed read, whether it was a retry of another run or a partial read (-Only), and the tables it could not
+    read ("db.schema.table", lower case; a table whose counts alone failed is still exported and is not
+    listed)."""
+    out = {"name": run.name, "result": None, "retry_of": None, "only": False, "failed": [], "reason": ""}
     f = run / "summary.txt"
     if not f.is_file():
         return out
     in_list = False
+    in_reason = False
     for line in f.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         if line.startswith("retry of run "):
             out["retry_of"] = line[len("retry of run "):].split(":", 1)[0].strip()
@@ -155,7 +170,16 @@ def read_summary(run: Path) -> dict:
         if line.startswith("RESULT: "):
             out["result"] = line[8:].split(" ", 1)[0]
             in_list = line.startswith("RESULT: PARTIAL")
+            in_reason = out["result"] == "FAIL"
+            if in_reason:                     # the reader's own words for a failed read (M-065)
+                out["reason"] = line[8:][4:].lstrip(" -\u2013\u2014:")
             continue
+        if in_reason:                         # a PowerShell message that wrapped over several lines
+            if not line.strip():
+                in_reason = False
+            else:
+                out["reason"] = (out["reason"] + " " + line.strip()).strip()
+                continue
         if not in_list:
             continue
         if not line.startswith("   "):
@@ -168,6 +192,7 @@ def read_summary(run: Path) -> dict:
         if e.endswith(" (stats)"):
             continue
         out["failed"].append(e.lower())           # "db.schema.table", or "db (why)" for a whole database
+    out["reason"] = mask_secrets(out["reason"])   # masked where it is read, so every consumer gets masked text
     return out
 
 

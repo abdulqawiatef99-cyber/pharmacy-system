@@ -4029,7 +4029,22 @@ async function viewEstockMove() {
       const actions = { idle: "ابدأ تجربة النقل", failed: "جرّب تاني", interrupted: "كمّل التجربة", done: "اعمل تجربة جديدة" };
       const working = ["finding", "reading", "rehearsing"].includes(next.phase);
       const message = next.supported ? labels[next.phase] : "تجربة نقل إي ستوك متاحة على ويندوز ١٠ و١١.";
-      if (lastMessage !== message) status.textContent = lastMessage = message;
+      // review M-065: the reader's own words are a second line, never inside the Arabic sentence
+      const detail = next.phase === "failed" && next.reader_detail ? next.reader_detail : "";
+      if (lastMessage !== message + detail) {
+        status.textContent = message;
+        if (detail) {
+          const line = document.createElement("span");
+          line.className = "muted";
+          line.textContent = "تفاصيل من القارئ: ";
+          const words = document.createElement("bdi");     // the English run keeps its own direction
+          words.dir = "ltr";
+          words.textContent = detail;
+          line.append(words);
+          status.append(line);
+        }
+        lastMessage = message + detail;
+      }
       bar.hidden = !working;
       // review f10: several databases looked like E-Stock; the owner picks one and the read starts again with it
       const choices = next.phase === "failed" && next.supported ? (next.databases || []) : [];

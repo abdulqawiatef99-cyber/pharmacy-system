@@ -17,6 +17,7 @@ window.I18N_EN = {
 "اختر السبب": "Choose the reason",
 "اختر سبب العجز (لكل الأصناف أو لكل صنف)": "Choose the shortage reason (for all items or per item)",
 "تفاصيل الفاتورة": "Invoice details",
+"تفاصيل من القارئ:": "Reader detail:",
 "قواعد رد المدفوعات": "Refund rules",
 "حسب الأولوية": "By priority",
 "ترتيب رد وسائل الدفع": "Refund tender order",
