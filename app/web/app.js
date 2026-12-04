@@ -1571,11 +1571,11 @@ async function viewPurchases() {
     const th = (k, t) => `<th class="clickable" data-sk="${k}" title="رتّب">${t}${PU_SORT.k === k ? (PU_SORT.desc ? " ▼" : " ▲") : ""}</th>`;
     $("#puBox").innerHTML = `<div class="tablewrap"><table class="list">
       <thead><tr>${th("serial_no", "مسلسل")}${th("supplier_name", "المورد")}${th("invoice_no", "رقم فاتورة المورد")}${th("invoice_date", "تاريخ فاتورة المورد")}${th("created_at", "تاريخ الإدخال على السيستم")}<th>الأصناف</th>
-        ${th("total", "الإجمالي")}<th>الحالة</th><th>المصدر</th></tr></thead>
+        ${can("costs.read") ? th("total", "الإجمالي") : ""}<th>الحالة</th><th>المصدر</th></tr></thead>
       <tbody>${shown.map((i) => `<tr><td class="num">${esc(i.serial_no ?? "")}</td>
         <td><a href="#/purchases/${esc(i.id)}">${esc(i.supplier_name || "— غير محدد —")}</a></td>
         <td>${esc(i.invoice_no || "")}</td><td>${esc(i.invoice_date || "")}</td><td>${esc(cairoWhen(i.created_at))}</td><td>${i.lines}</td>
-        <td>${money(amt(i))}</td>
+        ${can("costs.read") ? `<td>${money(amt(i))}</td>` : ""}
         <td><span class="badge ${STATUS[i.status][1]}">${STATUS[i.status][0]}</span></td>
         <td>${esc(i.source_type)}</td></tr>`).join("") ||
         `<tr><td colspan="9" class="muted">لا توجد فواتير بعد</td></tr>`}</tbody>
@@ -1583,7 +1583,9 @@ async function viewPurchases() {
       // QA-29: with no text search the line counts every invoice of the period (server), never only the rows shown
       const all = totals && !purchaseQuery(), n = all ? totals.approved_count : ok.length;
       const sum = all ? totals.approved_total : ok.reduce((a, i) => a + (amt(i) || 0), 0);
-      return (n ? `<p><b>المعتمد: ${n} فاتورة — ${money(sum)} ج</b></p>` : "")
+      // review full-2026-12-04 M-039 follow-up: a user without costs.read sees neither the money column nor the
+      // approved-money line, instead of an empty column and «المعتمد: …» with no figure
+      return (can("costs.read") && n ? `<p><b>المعتمد: ${n} فاتورة — ${money(sum)} ج</b></p>` : "")
         + (capped ? `<p class="t-warn">⚠ معروض أول ${rows.length} فاتورة من ${totals.count}${all ? "، والإجمالي فوق محسوب على كل الفواتير" : "، والبحث بيدوّر في المعروض بس: ضيّق المدة"}.</p>` : "");
     })()}`;
     $("#puBox").querySelectorAll("[data-sk]").forEach((h) => h.addEventListener("click", () => {
@@ -1591,7 +1593,7 @@ async function viewPurchases() {
     }));
     // U4: E-Stock's purchases of the same period under ours; only with all / approved shown, no text search, and a
     // full (uncapped) program list is added up
-    if (asked && !purchaseQuery() && (!asked.st || asked.st === "approved")) {
+    if (asked && can("costs.read") && !purchaseQuery() && (!asked.st || asked.st === "approved")) {
       estockPurchasesBelow($("#puBox"), asked.f, asked.t, asked.sup, totals ? totals.approved_total : ok.reduce((a, i) => a + (amt(i) || 0), 0)).catch(() => {});
     } else { ES_PSEQ++; document.querySelector("#esPur")?.remove(); }
   };
