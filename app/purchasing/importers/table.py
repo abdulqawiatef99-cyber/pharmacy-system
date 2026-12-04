@@ -48,6 +48,7 @@ _PUBLIC_TOTAL_HEADERS = {normalize_text(s) for s in (
     "اجمالي جمهور", "اجمالي الجمهور", "اجمالي سعر الجمهور",
     "الاجمالي جمهور", "الاجمالي الجمهور", "الاجمالي سعر الجمهور",
 )}
+_TOTAL_WORD_SET = {normalize_text(w) for w in _TOTAL_WORDS}
 _COUNT_FOOTERS = ("عدد الاصناف", "عدد البنود", "item count")
 _ITEM_VALUES = ("qty", "bonus_qty", "public_price", "unit_net_price", "line_total")
 _EMPTY_ITEM_VALUES = {"", "-", "—", "–"}
@@ -159,7 +160,16 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
         no_name = not label or label in ("none", "nan")
         if _starts_with_label(label, _COUNT_FOOTERS):
             continue
-        if _starts_with_label(label, _TOTAL_WORDS) or (
+        # a footer word at the start of a name is not proof of a footer: «Total Care cream» is a product, and
+        # dropping it also took its line total as the declared total, so the real footer was ignored (M-037).
+        # A real line carries a quantity and some money (a price or a line total); a footer word that starts a
+        # name is the footer only when the row is not a real line. A name that IS a total word is the footer
+        # even when it carries numbers (a merged cell puts the total under the quantity and the price too).
+        def _filled(field: str) -> bool:
+            return str(vals.get(field) or "").strip() not in _EMPTY_ITEM_VALUES
+
+        real_line = _filled("qty") and any(_filled(f) for f in ("unit_net_price", "public_price", "line_total"))
+        if (label in _TOTAL_WORD_SET or (_starts_with_label(label, _TOTAL_WORDS) and not real_line)) or (
             no_name and any(_starts_with_label(text, _TOTAL_WORDS) for text in texts)
         ):
             if inv.declared_total is None:
