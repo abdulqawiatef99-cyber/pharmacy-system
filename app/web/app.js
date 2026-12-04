@@ -9619,7 +9619,7 @@ function tabBlocked() {
     let ok = false;
     try {
       const r = await fetch("/api/system/open-window", { method: "POST", credentials: "same-origin",
-        headers: { "X-Requested-With": "pharm" } });
+        headers: { "X-Requested-With": "pharm", "Content-Type": "application/json" }, body: "{}" });
       ok = r.ok;
     } catch { /* the program is restarting */ }
     if (ok) { $("#awWhy").textContent = "اتفتح الشباك. تقدر تقفل التاب ده."; setTimeout(() => window.close(), 1500); return; }

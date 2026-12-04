@@ -3728,8 +3728,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import app_window
         if client_ip(req) not in ("127.0.0.1", "::1", "testclient"):
             return J({"ok": False, "reason": "not_local"}, status_code=403)
-        if req.headers.get("x-requested-with") != "pharm":
+        try:
+            _auth_screen(req, screen_only=True)          # the program's own screen only, as the keyboard switch
+        except Unauthorized:
             return J({"ok": False, "reason": "not_this_screen"}, status_code=403)
+        if os.environ.get("PHARM_LAUNCHER") != "1":    # a test or developer server never starts a window
+            return J({"ok": False, "reason": "not_installed"}, status_code=503)
         port = req.url.port or 80
         out = await run_in_threadpool(app_window.open_window, s.data_dir, f"http://127.0.0.1:{port}/")
         return J(out, status_code=200 if out["ok"] else 503)

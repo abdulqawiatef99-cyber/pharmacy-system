@@ -72,14 +72,24 @@ class TestTheRoutes(V2):
         with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": ""}):
             self.assertIs(self.c.get("/api/health").json()["app_window_only"], False)
 
-    def test_open_window_needs_the_programs_header(self):
+    def test_open_window_needs_the_programs_screen(self):
         self.assertEqual(self.c.post("/api/system/open-window").status_code, 403)
+        self.assertEqual(self.c.post("/api/system/open-window", content=b"{}",
+                                     headers={"Content-Type": "application/json"}).status_code, 403)
 
     def test_open_window_from_this_pc(self):
-        with mock.patch.object(app_window, "open_window", return_value={"ok": True}) as ow:
-            r = self.c.post("/api/system/open-window", headers=H)
-        self.assertEqual(r.status_code, 200)
+        with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": "1"}), \
+                mock.patch.object(app_window, "open_window", return_value={"ok": True}) as ow:
+            r = self.c.post("/api/system/open-window", json={}, headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
         self.assertTrue(ow.called)
+
+    def test_a_test_server_never_starts_a_window(self):
+        with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": ""}), \
+                mock.patch.object(app_window, "open_window") as ow:
+            r = self.c.post("/api/system/open-window", json={}, headers=H)
+        self.assertEqual(r.status_code, 503)
+        self.assertFalse(ow.called)
 
     def test_the_setting_is_the_owners(self):
         self.assertEqual(self.c.get("/api/system/app-window", headers=H).status_code, 401)
