@@ -1020,7 +1020,9 @@ def export_catalog(db: Database, ctx: Context) -> bytes:
     for r in db.all("SELECT item_id, barcode FROM item_barcodes WHERE org_id=? ORDER BY item_id, rowid", (ctx.org_id,)):
         bcs.setdefault(r["item_id"], []).append(r["barcode"])
     stock = {r["item_id"]: r["q"] for r in db.all(
-        "SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? GROUP BY item_id", (ctx.org_id,))} if stock_ok else {}
+        "SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+        " AND b.org_id=sb.org_id WHERE sb.org_id=? AND coalesce(b.owner,'pharmacy')='pharmacy' GROUP BY sb.item_id",
+        (ctx.org_id,))} if stock_ok else {}
     for it in db.all("SELECT * FROM items WHERE org_id=? AND (hidden=0 OR ?) ORDER BY coalesce(name_en,name_ar)",
                      (ctx.org_id, int(hidden_ok))):
         ws.append(text_row(ws, [it["id"], it["code"], it["name_en"], it["name_ar"], it["active_ingredient"],

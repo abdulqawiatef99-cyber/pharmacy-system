@@ -142,6 +142,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     if ctx.can("inventory.read") and branch:
         out["batches"] = [dict(r) for r in db.all(
             "SELECT sb.qty, nullif(sb.batch_key,'') batch_id, b.batch_no, b.expiry_date, b.public_price,"
+            " coalesce(b.owner,'pharmacy') owner,"
             " (SELECT s.name FROM stock_movements m JOIN purchase_invoices p ON p.id=m.ref_id"
             "  JOIN suppliers s ON s.id=p.supplier_id WHERE m.org_id=sb.org_id AND m.branch_id=sb.branch_id"
             "  AND m.item_id=sb.item_id AND m.batch_id=b.id AND m.movement_type='purchase'"   # the item's moves only (#113)
@@ -156,6 +157,9 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)",
             (ctx.org_id, branch, item_id, local_today().isoformat()))["q"]
+        # owner 04/12/2026: the Hikma hospital's store shown on its own line, never added to the pharmacy's
+        from ..inventory import hospital_store
+        out["hospital_qty"] = hospital_store.item_qty(db, ctx, item_id)
     months = _months_back(today or date.today(), 12)
     sold = {r["ym"]: r["q"] for r in db.all(
         "SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"

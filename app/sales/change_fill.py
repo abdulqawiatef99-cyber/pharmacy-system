@@ -46,6 +46,7 @@ def suggestions(db: Database, ctx: Context, change: int, sale_id: str | None = N
             " AND coalesce(cat.mark,'')<>'fridge'" + hidden +
             " AND EXISTS (SELECT 1 FROM stock_balances sb LEFT JOIN batches bt ON bt.id=nullif(sb.batch_key,'')"
             "   WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id AND sb.qty>0"
+            "   AND coalesce(bt.owner,'pharmacy')='pharmacy'"
             "   AND coalesce(bt.public_price, i.public_price) BETWEEN ? AND ?)",
             (b, o, b, MIN_PRICE, top))
         sold = {r["item_id"]: r["q"] for r in db.all(
