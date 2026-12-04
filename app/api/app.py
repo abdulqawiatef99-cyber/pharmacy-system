@@ -3799,11 +3799,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def health(req):
-        from ..version import __version__
-        last = db.one("SELECT max(version) v FROM schema_migrations")["v"]
         from ..core import app_window
-        return J({"ok": True, "version": __version__, "schema": last, "boot_id": os.environ.get("PHARM_BOOT_ID"),
-                  "web": _web_build(), "app_window_only": app_window.only(s.data_dir)})
+        # review full-2026-12-04 M-123: a phone or any other machine on the LAN reads this without a login, so
+        # it is told the program is up and nothing about which build it runs. The launcher, the local scripts
+        # and a signed-in screen still get the detail (the reload after an update reads the web build).
+        local = client_ip(req) in ("127.0.0.1", "::1", "testclient")
+        try:
+            ctx_of(req)
+            signed_in = True
+        except Unauthorized:
+            signed_in = False
+        out = {"ok": True, "app_window_only": app_window.only(s.data_dir)}
+        if local or signed_in:
+            from ..version import __version__
+            out.update(version=__version__, schema=db.one("SELECT max(version) v FROM schema_migrations")["v"],
+                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build())
+        return J(out)
 
     async def open_app_window(req):
         """POST, from a browser tab on this PC only: open the program in its own window (owner 04/12/2026). No
