@@ -278,8 +278,12 @@ class Counting:
             r["seq"] = min(r["seq"], e["ledger_seq"])
             r["last_seq"] = max(r["last_seq"], e["ledger_seq"])
         # an item counted both by batch and at item level is ambiguous
+        # M-011: a hospital-owned lot is not ours to count or write off; its line is reported and skipped
+        hospital = {k for k in rows if k[1] and (self.db.one(
+            "SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=?",
+            (k[1], ctx.org_id)) or {"o": "pharmacy"})["o"] != "pharmacy"}
         items_level = {k[0] for k in rows if k[1] == ""}
-        items_batch = {k[0] for k in rows if k[1] != ""}
+        items_batch = {k[0] for k in rows if k[1] != "" and k not in hospital}
         out = []
         for (item_id, bk), r in rows.items():
             if item_id in items_level and item_id in items_batch:
@@ -330,6 +334,11 @@ class Counting:
                 r["problem_message"] = (f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
                                         " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
             r.pop("last_seq")
+            if (item_id, bk) in hospital:       # M-011: shown as counted, but approval leaves it alone
+                r.pop("problem", None)
+                r.pop("problem_message", None)
+                r["skipped"] = "hospital_batch"
+                r["skipped_message"] = f"«{r['label']}»: تشغيلة ملك المستشفى؛ اتسابت كما هي ولم تدخل في الاعتماد"
             out.append(r)
         counted_items = {r["item_id"] for r in out}
         uncounted, reviewed_stock = [], []
@@ -402,7 +411,11 @@ class Counting:
                 raise Conflict("رصيد الأصناف اللي لم تُجرد اتغيّر أو التقرير قديم؛ اعرض الفروق تاني قبل التصفير",
                                code="uncounted_changed")
             posted = 0
+            skipped_hospital = [{"item_id": r["item_id"], "batch_key": r["batch_key"], "label": r["label"],
+                                 "message": r["skipped_message"]} for r in v["lines"] if r.get("skipped")]
             for r in v["lines"]:
+                if r.get("skipped"):
+                    continue
                 diff = r["difference"]
                 if diff == 0:
                     continue
@@ -419,7 +432,11 @@ class Counting:
                     posted += 1
             report = {"summary": v["summary"], "adjustment_lines": posted,
                       "zero_uncounted": zero_uncounted, "reason": reason, "shortage_reason": shortage_reason,
-                      "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None}
+                      "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None,
+                      "skipped_hospital_lines": skipped_hospital}
+            if skipped_hospital:
+                report["skipped_hospital_message"] = "تم تخطي تشغيلات ملك المستشفى (لم يتغير رصيدها): " + \
+                    "، ".join(x["label"] for x in skipped_hospital)
             self.db.execute("UPDATE count_sessions SET status='approved', approved_by=?, approved_at=?,"
                             " report=? WHERE id=?",
                             (ctx.user_id, _now(), json.dumps(report, ensure_ascii=False), sid))
