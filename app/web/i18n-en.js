@@ -3398,6 +3398,7 @@ window.I18N_EN = {
 "معروض أول": "Showing the first",
 "فقط": "only.",
 "تتوقف النسخ الاحتياطية حتى يُحل اختلاف أرصدة التشغيلات، حتى لا تُحفظ بيانات بها مشكلة. والنسخ القديمة السليمة موجودة": "Backups stop until the batch balance difference is solved, so no data with a problem is saved. The older good backups are kept.",
+"تستمر النسخ الاحتياطية، ويُسجَّل الاختلاف كملاحظة مع كل نسخة حتى يُحل. والنسخ القديمة السليمة موجودة": "Backups keep running; the difference is recorded as a warning with each backup until it is solved. The older good backups are kept.",
 "النسخ الاحتياطية تعمل كالمعتاد، لأن هذا الاختلاف ليس في أرصدة التشغيلات": "Backups run as usual, because this difference is not in batch balances.",
 "ماذا أفعل عند ظهور اختلاف": "What to do when a difference appears",
 "لا تعدّل أي رصيد يدويًا ولا تحذف البرنامج. سجل الحركات هو الأصل، وهو محفوظ": "Do not change any stock by hand and do not delete the program. The movement log is the source, and it is kept.",
