@@ -106,10 +106,16 @@ def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, 
     with _lock:
         # reads too (review d-security 2): a grant only for the refusal the server itself answered
         origin = _challenges.get(_digest(challenge_token))
-        if (origin is None or origin.until <= now
-                or (origin.subject, origin.action, origin.permission) != (subject, action, perm)
-                or (origin.intent is None) != action.startswith("GET ")):
+        if origin is None:
             raise ValidationFailed("اطلب الموافقة من العملية نفسها", code="approval_intent_required")
+        if origin.until <= now:
+            # the manager typed the PIN after the cashier waited too long (review full-2026-12-04 M-067): say so
+            raise ValidationFailed("انتهت مهلة طلب الموافقة (٥ دقائق)؛ افتح العملية وأعد الطلب",
+                                   code="approval_challenge_expired")
+        if ((origin.subject, origin.action, origin.permission) != (subject, action, perm)
+                or (origin.intent is None) != action.startswith("GET ")):
+            raise ValidationFailed("الموافقة المطلوبة لعملية تانية؛ افتح العملية اللي محتاجة الموافقة وأعد الطلب",
+                                   code="approval_challenge_mismatch")
         intent = origin.intent
         key = _digest(previous) if previous else None
         old = _grants.get(key)
