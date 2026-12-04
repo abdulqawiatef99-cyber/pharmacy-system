@@ -4885,6 +4885,49 @@ function refundOptions(s, includeWallet = false, exchange = false) {
 }
 
 const REFUND_METHOD_LABELS = { cash: "نقدي", card: "بطاقة", credit: "على الحساب", transfer: "المحفظة الأصلية" };
+// Part 2 of simple returns (owner 04/12/2026): the money goes back the way it was paid, with no list; the list
+// appears only when the sale was paid more than one way, and only with the ways that really have room. A wrong
+// choice is never shown, not even disabled: when nothing can go back, one plain sentence says why instead.
+function refundRow(s, wallets) {
+  const plan = s.refund_plan;
+  if (!plan) return "";                                   // a server from before this change: no row, no guessing
+  if (plan.mode === "none" || plan.mode === "blocked") return `<p class="muted mt" id="rWhy">${esc(plan.note)}</p>`;
+  const how = plan.mode === "single" ? `<p class="mt" id="rHow">الفلوس ترجع ${esc(plan.label)}</p>`
+    : `<label class="f">طريقة الاسترداد<select id="rMethod">${(plan.options || []).map((o) =>
+        `<option value="${esc(o.value)}" ${o.value === (plan.selected || "original") ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
+  const needsWallet = plan.mode === "mixed" || (plan.method === "transfer" && !plan.channel_id);
+  const wallet = needsWallet && wallets.length ? `<label id="rWalletChoice" class="f" ${plan.mode === "mixed" ? "hidden" : ""}>المحفظة الأصلية<select id="rWallet">
+        ${wallets.map(([id, name]) => `<option value="${esc(id || "")}">${esc(name || "تحويل من غير قناة مسجلة")}</option>`).join("")}
+      </select><small class="muted">الرد في حدود التحويل المؤكد وصوله</small></label>` : "";
+  return `${plan.mode === "single" ? how : ""}<div class="row mt" id="rRow">${plan.mode === "mixed" ? how : ""}${wallet}
+      <label class="f grow">سبب المرتجع<input id="rReason" lang="ar" placeholder="مثال: العميل غيّر رأيه"></label>
+      <button class="btn" id="rGo">تسجيل المرتجع</button></div>`;
+}
+
+// The one confirmation screen before saving (owner 04/12/2026): the items going back to stock and where the
+// money goes, from the server's own figures (a preview that writes nothing). Confirm -> save, back -> nothing.
+function confirmReturnScreen(s, lines, q) {
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    const byId = new Map((s.lines || []).map((l) => [l.id, l]));
+    const items = Object.entries(lines).map(([lid, qty]) => {
+      const l = byId.get(lid);
+      const qtyText = l ? fmtStock(qty, { pack_size: l.item.pack_size, base_unit_name: l.item.base_unit }) : `${qty}`;
+      return `<tr><td>${bidi(upperEn(l?.item?.name || ""))}</td><td class="num">${esc(qtyText)}</td></tr>`;
+    }).join("");
+    const where = (q.payments || []).length ? refundParts(q.payments) : `${money(q.refund)} ج`;
+    d.innerHTML = `<form method="dialog"><h2>تأكيد المرتجع</h2>
+      <h3>الأصناف اللي راجعة المخزون</h3><table><tbody>${items}</tbody></table>
+      <h3 class="mt">الفلوس رايحة فين</h3><p id="rcWhere">${esc(where)}</p>
+      <p><b>إجمالي المرتجع ${money(q.refund)} ج</b></p>
+      ${q.change_back ? `<p id="rcChange">+ رجّع له نقدي ${money(q.change_back)} ج باقي كان سايبه رصيد</p>` : ""}
+      <div class="row mt"><button class="btn big" value="ok">تأكيد وحفظ</button>
+        <button class="btn secondary" value="back">رجوع</button></div></form>`;
+    document.body.append(d);
+    d.addEventListener("close", () => { const ok = d.returnValue === "ok"; d.remove(); resolve(ok); }, { once: true });
+    d.showModal();
+  });
+}
 function refundParts(parts) {
   return parts.map((p) => `${REFUND_METHOD_LABELS[p.method]}${p.channel ? ` · ${p.channel}` : ""} ${money(p.amount)} ج`).join("، ");
 }
@@ -5070,13 +5113,7 @@ async function viewSale(id) {
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
     ${courierPending ? `<p class="mt courier-wait">${courierOut ? (can("sales.void") ? "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه والأصناف رجعت الصيدلية، استخدم «العميل لغى الأوردر» تحت." : "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه، إلغاء الأوردر محتاج صلاحية إلغاء الفواتير، اطلبه من المالك.") : "الأوردر اتسلّم والمبلغ لسه مع المندوب: سجّل «وصل المبلغ إلى الخزينة» من التوصيلات الأول، وبعدها المرتجع."}</p>` : ""}
-    ${s.status === "completed" && can("sales.return") && !courierPending ? `<div class="row mt"><label class="f">طريقة الاسترداد<select id="rMethod">
-      ${refundOptions(s, true).map((o) => `<option value="${o.value}" ${o.selected ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>
-      ${wallets.length ? `<label id="rWalletChoice" class="f" hidden>المحفظة الأصلية<select id="rWallet">
-        ${wallets.map(([id, name]) => `<option value="${esc(id || "")}">${esc(name || "تحويل من غير قناة مسجلة")}</option>`).join("")}
-      </select><small class="muted">الرد في حدود التحويل المؤكد وصوله</small></label>` : ""}
-      <label class="f grow">سبب المرتجع<input id="rReason" lang="ar" placeholder="مثال: العميل غيّر رأيه"></label>
-      <button class="btn" id="rGo">تسجيل المرتجع</button></div>` : ""}
+    ${s.status === "completed" && can("sales.return") && !courierPending ? refundRow(s, wallets) : ""}
     ${courierOut && s.status === "completed" && can("sales.void") && !s.returned_total && !(s.returns || []).length ? `<div class="panel mt" id="coBox"><h2>العميل لغى الأوردر</h2>
       <p>اللي هيحصل لما تأكد:</p><ul>
         <li>الأصناف ترجع المخزون: ${s.lines.filter((l) => !l.item.is_service).map((l) => `${bidi(upperEn(l.item.name))} (${esc(fq(l.qty_base, l))})`).join("، ") || "—"}</li>
@@ -5094,7 +5131,8 @@ async function viewSale(id) {
   app.querySelectorAll("[data-ret]").forEach((i) => i.addEventListener("focus", () => i.select()));
   const showWallet = () => {
     const choice = $("#rWalletChoice");
-    if (choice) choice.hidden = $("#rMethod").value !== "transfer";
+    // a one-way wallet sale has no list to change: its wallet stays visible (review of part 2, finding 4)
+    if (choice) choice.hidden = $("#rMethod") ? $("#rMethod").value !== "transfer" : false;
   };
   $("#rMethod")?.addEventListener("change", showWallet);
   showWallet();
@@ -5106,9 +5144,12 @@ async function viewSale(id) {
     if (!Object.keys(lines).length) { toast("اكتب كمية المرتجع", true); return; }
     btn.disabled = true;
     try {
-      const refund_method = $("#rMethod").value;
-      const channel_id = refund_method === "transfer" ? $("#rWallet")?.value || null : null;
-      const r = await api(`/api/sales/${id}/return`, { method: "POST", body: { lines, refund_method, channel_id, reason: $("#rReason").value } });
+      const picked = $("#rMethod")?.value || "auto";             // no list when the sale was paid one way
+      const refund_method = picked === "auto" ? (s.refund_plan?.method || "auto") : picked;
+      const channel_id = refund_method === "transfer" ? ($("#rWallet")?.value || null) : null;
+      const q = await api(`/api/sales/${id}/return`, { method: "POST", body: { preview: true, lines, refund_method, channel_id } });
+      if (!(await confirmReturnScreen(s, lines, q))) { btn.disabled = false; return; }
+      const r = await api(`/api/sales/${id}/return`, { method: "POST", body: { lines, refund_method, channel_id, reason: $("#rReason").value, expected_refund: q.refund, expected_change_back: q.change_back || 0 } });
       toast(`تم تسجيل المرتجع: ${r.refund_payments?.length > 1 ? refundParts(r.refund_payments) : money(r.refund) + " ج"}${r.change_back ? ` + رجّع له نقدي ${money(r.change_back)} ج باقي كان سايبه رصيد (المجموع ${money(r.refund + r.change_back)} ج)` : ""} — اطبع إيصاله من "المرتجعات" أسفل`); viewSale(id);
     } catch (e) { btn.disabled = false; toast(e.message, true); }
   });

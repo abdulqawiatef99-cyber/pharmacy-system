@@ -163,3 +163,75 @@ def exchange_due(parts, replacement_total):
     return [{"method": p["method"], "channel_id": p["channel_id"], "channel": p["channel"],
              "amount": p["amount"] - offset}
             for p, offset in exchange_parts(parts, replacement_total) if p["amount"] > offset]
+
+
+# ------------------------------------------------------------------ part 2 of simple returns (owner 04/12/2026)
+REFUND_WAYS = {"cash": "نقدًا من الخزينة", "card": "على البطاقة", "transfer": "للمحفظة الأصلية",
+               "credit": "على حساب العميل"}
+
+
+def _transfer_unconfirmed(db, ctx, sale):
+    """Money paid by wallet that nobody has confirmed arrived yet: it can fund no refund."""
+    state = transfer_state(db, ctx.org_id, sale["id"], sale["paid_transfer"])
+    return state["verified"] < (sale["paid_transfer"] or 0)
+
+
+def _nothing_left(db, ctx, sale, method=None):
+    """No room to give anything back. Two different reasons, two different sentences: a wallet nobody confirmed
+    is not the same as money that already went back (review of part 2, finding 3)."""
+    if sale["paid_transfer"] and method in (None, "transfer") and _transfer_unconfirmed(db, ctx, sale):
+        return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
+                "note": "التحويل لسه ماتأكدش وصوله — راجع صورة التحويل أو خلّي المالك أو المدير يأكدها، وبعدها المرتجع"}
+    return {"mode": "none", "method": method, "channel_id": None, "options": [], "label": "",
+            "note": "الفلوس اللي اتدفعت في الفاتورة دي رجعت خلاص"}
+
+
+def plan(db, ctx, sale, *, rules, rounding_left=None):
+    """How the money goes back on this invoice, as the return screen shows it (owner 04/12/2026, part 2 of
+    simple returns: «الفلوس ترجع بنفس طريقة الدفع من غير قايمة، والقايمة تظهر بس لو الدفع مختلط، والاختيار
+    الغلط مايظهرش خالص»).
+
+    one way paid   -> that way, no list at all («single»)
+    more than one  -> a list of the ways that really have room, the original tenders first («mixed»)
+    nothing can go back, or the delivery is not settled -> one plain sentence, no choice («none» / «blocked»)
+    """
+    if rounding_left is None:                 # the return itself reserves the pending rounding on the cash part
+        rounding_left = max(0, sale["rounding"] or 0)
+    if sale["kind"] == "delivery":
+        d = db.one("SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sale["id"], ctx.org_id))
+        if not d or d["status"] != "settled":
+            return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
+                    "note": "فاتورة توصيل لسه مااتسلمتش — سجّل تسليم مبلغ التوصيل الأول، وبعدها المرتجع"}
+    ways = [m for m, paid in (("cash", sale["paid_cash"] or 0), ("card", sale["paid_card"] or 0),
+                              ("transfer", sale["paid_transfer"] or 0),
+                              ("credit", (sale["on_credit"] or 0) if sale["customer_id"] else 0)) if paid]
+    if not ways:
+        return {"mode": "none", "method": None, "channel_id": None, "options": [], "label": "",
+                "note": "الفاتورة دي مافيهاش فلوس اتدفعت، فمفيش فلوس ترجع"}
+    caps = dict(original_capacity(db, ctx, sale, rounding_left, rules=rules))
+    room = {m: sum(cap for (mm, _), cap in caps.items() if mm == m) for m in ways}
+    if len(ways) == 1:
+        method = ways[0]
+        if room[method] <= 0:
+            return _nothing_left(db, ctx, sale, method)
+        channel = None
+        if method == "transfer":              # only a wallet refund takes a channel; a card machine is not one
+            open_channels = [c for (mm, c), cap in caps.items() if mm == "transfer" and cap > 0]
+            channel = open_channels[0] if len(open_channels) == 1 else None
+        return {"mode": "single", "method": method, "channel_id": channel, "options": [],
+                "label": REFUND_WAYS[method], "note": ""}
+    options = [{"value": "original", "label": "حسب وسائل الدفع الأصلية"}]
+    options += [{"value": m, "label": REFUND_WAYS[m]} for m in ways if room[m] > 0]
+    if len(options) == 1:          # no way left to give anything back: no choice worth showing
+        return _nothing_left(db, ctx, sale)
+    return {"mode": "mixed", "method": None, "channel_id": None, "options": options, "selected": "original",
+            "label": "حسب وسائل الدفع الأصلية", "note": ""}
+
+
+def method_for(plan_value):
+    """The refund_method the server records for a plan: the single way, or the original tenders for a mixed one."""
+    if plan_value["mode"] == "single":
+        return plan_value["method"], plan_value["channel_id"]
+    if plan_value["mode"] == "mixed":
+        return "original", None
+    return None, None

@@ -1,6 +1,7 @@
 """#114 on the invoice screen's return form: the refund method defaults to how the sale was paid (a credit
-sale goes back to the customer's account, not cash from the drawer), and a double click on «تسجيل المرتجع»
-records one return, not two. The quantity field starts empty and typing replaces (owner 18/11: 3 became 30)."""
+sale goes back to the customer's account, not cash from the drawer). Part 2 of simple returns (owner 04/12/2026):
+a sale paid one way shows no list at all, and nothing is saved until the one confirmation screen is accepted.
+The quantity field starts empty and typing replaces (owner 18/11: 3 became 30)."""
 import json
 import re
 import shutil
@@ -85,15 +86,21 @@ const { chromium } = require('playwright');
   const [base, user, pw, sid] = process.argv.slice(1);
   const b = await chromium.launch();
   const p = await b.newPage();
-  let posts = 0;
-  p.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/return')) posts++; });
+  let previews = 0, saves = 0;
+  p.on('request', (r) => {
+    if (r.method() !== 'POST' || !r.url().endsWith('/return')) return;
+    let body = {};
+    try { body = r.postDataJSON() || {}; } catch (e) { body = {}; }
+    if (body.preview) previews++; else saves++;
+  });
   await p.goto(base + '/');
   await p.waitForSelector('#loginForm');
   await p.evaluate(async ([u, w]) => fetch('/api/auth/login', { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ username: u, password: w }) }), [user, pw]);
   await p.goto(base + '/#/sales/' + sid);
-  await p.waitForSelector('#rMethod');
-  const out = { method: await p.locator('#rMethod').inputValue() };
+  await p.waitForSelector('#rGo');
+  // part 2 (owner 04/12): a sale paid one way has no list at all, only a sentence saying where the money goes
+  const out = { lists: await p.locator('#rMethod').count(), how: await p.locator('#rHow').innerText() };
   // owner 18/11: typing must replace, never append to a 0 (typing 3 gave 30)
   out.startValue = await p.locator('[data-ret]').first().inputValue();
   await p.locator('[data-ret]').first().click();
@@ -105,9 +112,14 @@ const { chromium } = require('playwright');
   await p.keyboard.type('1');
   out.retyped = await p.locator('[data-ret]').first().inputValue();
   await p.locator('#rReason').fill('العميل غيّر رأيه');
-  await p.locator('#rGo').dblclick();
+  await p.locator('#rGo').click();
+  await p.locator('dialog[open]').waitFor();                         // the one confirmation screen
+  out.confirm = await p.locator('dialog[open]').innerText();
+  out.beforeSave = saves;
+  await p.locator('dialog[open] button[value="ok"]').click();
   await p.waitForTimeout(1500);
-  out.posts = posts;
+  out.previews = previews;
+  out.saves = saves;
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -116,7 +128,7 @@ const { chromium } = require('playwright');
 
 @needs_browser
 class TestReturnFormInBrowser(APICase):
-    def test_credit_sale_defaults_to_account_and_double_click_posts_once(self):
+    def test_credit_sale_shows_no_list_and_saves_only_after_the_confirmation(self):
         import uvicorn
         it = cat.create_item(self.db, self.ctx, {"name_en": "Test Strip", "pack_size": 3, "public_price": 3000})
         with self.db.transaction():
@@ -148,9 +160,13 @@ class TestReturnFormInBrowser(APICase):
             t.join(10)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         out = json.loads(r.stdout.strip().splitlines()[-1])
-        self.assertEqual(out["method"], "credit")
+        self.assertEqual(out["lists"], 0)                       # one way paid: no list to choose from
+        self.assertEqual(out["how"], "الفلوس ترجع على حساب العميل")
         self.assertEqual((out["startValue"], out["typed"], out["retyped"]), ("", "1", "1"))
-        self.assertEqual(out["posts"], 1)
+        self.assertIn("الأصناف اللي راجعة المخزون", out["confirm"])
+        self.assertIn("الفلوس رايحة فين", out["confirm"])
+        self.assertEqual(out["beforeSave"], 0)                  # nothing is written before the confirmation
+        self.assertEqual((out["previews"], out["saves"]), (1, 1))
         rets = self.db.all("SELECT refund_method, total FROM sale_returns WHERE sale_id=?", (sid,))
         self.assertEqual([(x["refund_method"], x["total"]) for x in rets], [("credit", 1000)])
         self.assertEqual(s.balance(self.ctx, cust), 2000)

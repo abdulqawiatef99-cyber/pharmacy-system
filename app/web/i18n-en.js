@@ -3975,4 +3975,11 @@ window.I18N_EN = {
 "يتشال من حساب العميل 0 ج.": "0 EGP comes off the customer's account.",
 "تم إلغاء الأوردر: الأصناف رجعت المخزون": "Order cancelled: the items are back in stock",
 "العميل لغى الأوردر قبل ما يتسلّم": "The customer cancelled the order before delivery",
+"الفلوس ترجع 0": "The money goes back 0",
+"تأكيد المرتجع": "Confirm the return",
+"الأصناف اللي راجعة المخزون": "Items going back to stock",
+"الفلوس رايحة فين": "Where the money goes",
+"إجمالي المرتجع 0 ج": "Total refund 0 EGP",
+"تأكيد وحفظ": "Confirm and save",
+"+ رجّع له نقدي 0 ج باقي كان سايبه رصيد": "+ 0 EGP cash change handed back",
 };
