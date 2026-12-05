@@ -1021,6 +1021,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({"ok": True})
 
     @handler
+    async def my_password(req):
+        # d-security 3: anyone signed in changes their own password here (the users screen needs users.manage).
+        # Same guard as the own PIN: current password re-asked, 5 tries in 5 minutes; this device stays signed in
+        ctx = ctx_of(req)
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        accounts.change_password(db, ctx, str(b.get("current_password", "")), str(b.get("password", "")),
+                                 keep_token=req.state.session_token)
+        return J({"ok": True})
+
+    @handler
     async def my_prefs(req):
         ctx = ctx_of(req)
         return J(people.set_prefs(db, ctx, await body(req)))
@@ -3948,6 +3959,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/auth/quick-users", quick_users),
         Route("/api/auth/pin", pin_login, methods=["POST"]),
         Route("/api/me/pin", my_pin, methods=["POST"]),
+        Route("/api/me/password", my_password, methods=["POST"]),
         Route("/api/me/prefs", my_prefs, methods=["PUT"]),
         Route("/api/approvers", approvers_list),
         Route("/api/approvals/check", approval_check, methods=["POST"]),

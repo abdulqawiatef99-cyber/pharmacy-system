@@ -9701,7 +9701,14 @@ function viewMe() {
     <form id="pinSet" class="row">
       <label class="f">كلمة المرور الحالية <input name="password" type="password" autocomplete="current-password" required></label>
       <label class="f">الرقم السري الجديد <input name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" required></label>
-      <button class="btn">احفظ</button></form></section>`;
+      <button class="btn">احفظ</button></form></section>
+  <section class="panel narrowpanel"><h1>كلمة المرور</h1>
+    <p class="muted">لتغيير كلمة المرور اكتب الحالية ثم الجديدة. باقي الأجهزة المفتوحة بحسابك تخرج، وهذا الجهاز يفضل داخل.</p>
+    <form id="pwSet" class="row">
+      <label class="f">كلمة المرور الحالية <input name="current" type="password" autocomplete="current-password" required></label>
+      <label class="f">كلمة المرور الجديدة <input name="password" type="password" autocomplete="new-password" required></label>
+      <label class="f">أعد كتابة الجديدة <input name="again" type="password" autocomplete="new-password" required></label>
+      <button class="btn">غيّر كلمة المرور</button></form></section>`;
   const save = async (ch) => { try { await savePrefs(ch); viewMe(); } catch (err) { toast(err.message, true); viewMe(); } };
   document.querySelectorAll("input[type=radio][name]").forEach((r) => r.addEventListener("change", () => save({ [r.name]: r.value })));
   document.querySelectorAll("[data-acc]").forEach((b) => b.addEventListener("click", () => save({ accent: b.dataset.acc === "#0F5E54" ? null : b.dataset.acc })));
@@ -9716,6 +9723,15 @@ function viewMe() {
     try {
       await api("/api/me/pin", { method: "POST", body: { password: e.target.password.value, pin: e.target.pin.value } });
       ME = await api("/api/me"); toast("تم حفظ الرقم السري"); viewMe();
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#pwSet").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.password.value !== f.again.value) { toast("كلمتا المرور الجديدتان غير متطابقتين", true); return; }
+    try {
+      await api("/api/me/password", { method: "POST", body: { current_password: f.current.value, password: f.password.value } });
+      toast("تم تغيير كلمة المرور"); viewMe();
     } catch (err) { toast(err.message, true); }
   });
 }
