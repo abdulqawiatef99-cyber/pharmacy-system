@@ -36,3 +36,12 @@ class TestRestoredMoneySettingsAreChecked(APICase):
         self.assertEqual(self.stored("line_order"), "entry")
         self.assertEqual(self.stored("manager_expense_limit"), "50000")
         self.assertIn("10000", self.stored("float_target"))
+
+    def test_a_fractional_or_negative_fraction_float_is_refused_and_the_old_one_kept(self):
+        # Codex P1 on #630: a fraction of a piastre was cut off (30000.9 -> 30000, -0.5 -> 0) instead of refused
+        self.apply({"float_target": '{"10000": 20000}'})
+        before = self.stored("float_target")
+        for bad in ('{"10000": 30000.9}', '{"coins": -0.5}', '{"10000": true}'):
+            changed = self.apply({"float_target": bad})
+            self.assertEqual(self.stored("float_target"), before, bad)
+            self.assertEqual({list(d)[0] for d in changed.get("cash_dropped", [])}, {"float_target"}, bad)

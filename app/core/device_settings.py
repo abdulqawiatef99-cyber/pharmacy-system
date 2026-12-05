@@ -389,7 +389,8 @@ def _clean_cash(key: str, val):
     (value, None) when it is usable and (None, reason) when it has to be dropped."""
     import json as _json
     if key == "float_target":
-        from ..sales.shift_tools import DEFAULT_TARGET, KEYS as FLOAT_KEYS, MAX_TOTAL
+        from ..sales.shift_tools import KEYS as FLOAT_KEYS, MAX_TOTAL
+        from .numbers import whole_number
         try:
             v = _json.loads(val) if isinstance(val, str) else val
         except ValueError:
@@ -399,9 +400,11 @@ def _clean_cash(key: str, val):
         clean = {}
         for k in FLOAT_KEYS:
             try:
-                amount = int(v.get(k, 0) or 0)
+                # Codex P1 on #630: the same whole_number check as the screen, so 30000.9 or -0.5 is refused,
+                # never cut to 30000 or 0
+                amount = whole_number(v.get(k, 0) or 0)
             except (TypeError, ValueError):
-                return None, "عهدة الخزينة فيها مبلغ مش رقم"
+                return None, "عهدة الخزينة فيها مبلغ مش رقم صحيح بالقرش"
             step = 25 if k == "coins" else int(k)
             if amount < 0 or amount % step:
                 return None, "عهدة الخزينة فيها مبلغ مش من مضاعفات الفئة"
