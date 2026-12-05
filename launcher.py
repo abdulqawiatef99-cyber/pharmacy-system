@@ -135,6 +135,7 @@ def notify(h: Path, text: str) -> None:
 
 MSG_UPDATE = "البرنامج لم يفتح: تعذّر إكمال التحديث السابق. ستُعاد المحاولة تلقائياً في المرة القادمة. بياناتك سليمة."
 MSG_ROLLBACK = "البرنامج لم يفتح: تعذّر الرجوع إلى النسخة السابقة بعد فشل التحديث. ستُعاد المحاولة في المرة القادمة. بياناتك سليمة."
+MSG_DAMAGED = "البرنامج لم يفتح: ملفات النسخة المثبتة تالفة أو محذوفة (ربما بسبب برنامج الحماية). بياناتك سليمة. اتصل بالدعم أو أعد تثبيت البرنامج."
 MSG_SERVER = "البرنامج توقف ولم يفتح (رمز الخطأ {code}). قد يكون برنامج آخر يستخدم نفس المنفذ. أعد تشغيل الكمبيوتر أو اتصل بالدعم."
 
 
@@ -286,7 +287,11 @@ def _main(h: Path) -> int:
             program = _selected_program(code_home)
         except releases.ReleaseError:
             if not state.get("pending"):
-                raise
+                # a confirmed release failed verification (#267): say so instead of ending with no window.
+                # No rollback and no other build is chosen here; that fallback is the owner's decision.
+                _log_update(h, f"Selected release {selected_id} failed verification; program not started. Nothing was changed.")
+                notify(h, MSG_DAMAGED)
+                return 1
             if not recover(code_home, h, selected_id):
                 notify(h, MSG_ROLLBACK)
                 return 1
