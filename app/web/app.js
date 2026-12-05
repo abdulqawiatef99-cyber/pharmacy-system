@@ -192,6 +192,7 @@ async function setLanguage(lang) {
   }
   I18N.on = true; h.lang = "en"; h.dir = "ltr";
   trNode(document.body); document.title = trString(document.title) ?? document.title;
+  staffUi(true);                      // the strips are counted sentences: they re-render in this language
   if (!I18N.obs) {
     I18N.obs = new MutationObserver((muts) => {
       if (!I18N.on) return;
@@ -428,7 +429,9 @@ function onThisScreen() {
   return () => id === navigation && hash === routeHash();
 }
 
-async function api(path, { method = "GET", body, form, settleAfterNavigation = false, _approvals = 0, _key = null, _asked = [] } = {}) {
+// quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
+// a person without inventory.read must not be asked for the owner's PIN every ten minutes)
+async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, _approvals = 0, _key = null, _asked = [] } = {}) {
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
   let sig = null;
@@ -470,8 +473,8 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   // one approval per distinct permission the action needs (a late restricted return of someone else's
   // invoice needs four), each added to the same token; a permission asked twice means it was not granted
   const perm = data?.error?.details?.permission;
-  if (!r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS && !_asked.includes(perm)
-      && data.error.details?.challenge) {
+  if (!quiet403 && !r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS
+      && !_asked.includes(perm) && data.error.details?.challenge) {
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
@@ -506,14 +509,85 @@ function printInFrame(url) {
   document.body.appendChild(f);
 }
 
-// ------------------------------------------------------------------ dhikr ticker and work hours (U3-7)
-// The ticker is a passive strip at the very bottom (pointer-events: none, never over a button, hidden in print);
-// the work-hours reminder is one toast WARN_MIN minutes before the end of the person's hours. Neither stops work.
-let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null;
+// ------------------------------------------------------------------ dhikr ticker, expiry strip and work hours (U3-7)
+// The ticker and the near-expiry strip are passive strips at the very bottom (never over a button, hidden in print);
+// the layout reserves their height (--dhikr-h, --alertbar-h) so nothing is ever drawn behind them, and the
+// work-hours reminder is one toast WARN_MIN minutes before the end of the person's hours. Neither stops work.
+let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false;
 function staffUiStop() {                 // on sign-out and before every reload of the settings (review P1)
   STAFF_TIMERS.forEach(clearInterval); STAFF_TIMERS = [];
   document.getElementById("dhikrBar")?.remove();
-  document.body.style.paddingBottom = "";
+  const strip = document.getElementById("alertBar");
+  if (strip) strip.hidden = true;
+  document.body.style.removeProperty("--dhikr-h");
+  document.body.style.setProperty("--alertbar-h", "0px");
+}
+// Arabic counts: 1 «شهر», 2 «شهرين», 3 to 10 «شهور», 11 and above «شهر» (the same words the expiry list uses)
+const monthsWord = (n) => (n === 1 ? "شهر" : n === 2 ? "شهرين" : n <= 10 ? "شهور" : "شهر");
+// «6 شهور», «شهرين» (no digit in front: the word already means two), «1 شهر»
+const monthsPhrase = (n) => (n === 2 ? monthsWord(n) : `${n} ${monthsWord(n)}`);
+// the lots themselves: 1 «تشغيلة», 2 «تشغيلتين», 3 to 10 «N تشغيلات», 11 and above «N تشغيلة»
+const lotsWord = (n) => (n === 1 ? "تشغيلة" : n === 2 ? "تشغيلتين" : n <= 10 ? `${n} تشغيلات` : `${n} تشغيلة`);
+// days left or gone: 1 «يوم», 2 «يومين», 3 to 10 «N أيام», 11 and above «N يوم»
+const daysWord = (n) => (n === 1 ? "يوم" : n === 2 ? "يومين" : n <= 10 ? `${n} أيام` : `${n} يوم`);
+// The shared translator swaps whole texts and multi-word phrases and never touches digits, so a counted sentence
+// has to be written in English here, with real plurals: otherwise an English screen shows half Arabic, scrambled
+// under dir=ltr. The strip and the report heading know their own numbers, so they say their own sentence.
+const isEn = () => typeof I18N !== "undefined" && I18N.on;
+const en = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// the expiry report's heading and its export title, in the screen's own language
+const expiryHeading = (months, count) => (isEn() ? `Expiry within ${en(months, "month", "months")} (${count})`
+  : `الصلاحية خلال ${monthsPhrase(months)} (${count})`);
+const expiryTitle = (months) => (isEn() ? `Expiry report (${en(months, "month", "months")})`
+  : `تقرير الصلاحية (${monthsPhrase(months)})`);
+function alertBarTextEn(a, short = false) {
+  const one = a.nearest?.[0], name = one ? (one.name_en || one.name_ar || "") : "";
+  const left = one ? Math.abs(one.days_left) : 0, gone = !!one && one.days_left < 0;
+  const months = en(a.months, "month", "months"), days = en(left, "day", "days");
+  const expired = `${en(a.expired, "lot", "lots")} ${a.expired === 1 ? "has" : "have"} expired`;
+  const tail = one ? (gone ? `${days} ago` : `in ${days}`) : "";
+  if (short) {                                    // under 700px: the same counts, shortest words, no item name
+    const within = a.near ? `${en(a.near, "lot", "lots")} within ${months}` : "";
+    const head = a.expired ? (within ? `✕ ${expired} · ${within}` : `✕ ${expired}`) : `⚠ ${within}`;
+    return tail ? `${head} — ${tail}` : head;
+  }
+  const near = a.near ? `${en(a.near, "lot", "lots")} ${a.near === 1 ? "ends" : "end"} within ${months}` : "";
+  const head = a.expired ? (near ? `✕ ${expired} · ${near}` : `✕ ${expired}`) : `⚠ ${near}`;
+  return one ? `${head} — nearest ${name} ${gone ? `ended ${days} ago` : `ends in ${days}`}` : head;
+}
+// one calm line: the count first, then the lot to pull off the shelf first (owner: no movement, nothing over a button)
+function alertBarText(a, short = false) {
+  if (isEn()) return alertBarTextEn(a, short);    // an English screen gets its own sentence, not a translation
+  const one = a.nearest?.[0], name = one ? (one.name_ar || one.name_en || "") : "";
+  const left = one ? Math.abs(one.days_left) : 0, gone = !!one && one.days_left < 0;
+  const window = monthsPhrase(a.months);          // the number he chose, said correctly for every count
+  const days = gone ? `قبل ${daysWord(left)}` : `بعد ${daysWord(left)}`;
+  // nothing near: no «0 تشغيلات» segment in either form (a zero carries no information and costs the phone its line)
+  if (short) {                                    // under 700px: the shortest words that stay true, no item name
+    const near = a.near ? `${lotsWord(a.near)} خلال ${window}` : "";
+    const head = a.expired ? (near ? `✕ ${lotsWord(a.expired)} منتهية · ${near}` : `✕ ${lotsWord(a.expired)} منتهية`)
+                           : `⚠ ${near}`;
+    return one ? `${head} — ${days}` : head;
+  }
+  const tail = one ? ` — أقربها ${name} ${gone ? `انتهت ${days}` : days}` : "";   // the lot to pull first, always
+  if (a.expired) {
+    const head = a.near ? `✕ ${lotsWord(a.expired)} منتهية الصلاحية · ${lotsWord(a.near)} تنتهي خلال ${window}`
+                        : `✕ ${lotsWord(a.expired)} منتهية الصلاحية`;
+    return head + tail;
+  }
+  return `⚠ ${lotsWord(a.near)} تنتهي خلال ${window}` + tail;
+}
+function renderAlertBar(a) {
+  const bar = $("#alertBar");
+  if (!bar) return;
+  const show = !!(a && a.on && (a.expired || a.near));
+  bar.hidden = !show;
+  document.body.style.setProperty("--alertbar-h", "0px");
+  if (!show) return;                    // zero lots: no bar at all, and its height goes back to the layout
+  bar.classList.toggle("err", !!a.expired);
+  bar.innerHTML = `<span class="wide">${esc(alertBarText(a))}</span><span class="narrow">${esc(alertBarText(a, true))}</span>`;
+  bar.title = alertBarText(a);
+  document.body.style.setProperty("--alertbar-h", `${bar.offsetHeight}px`);
 }
 // minutes left until a shift end «HH:MM» seen from `now` (the end after midnight when it is still ahead)
 function shiftEndLeft(now, endHHMM) {
@@ -527,6 +601,8 @@ async function staffUi(force = false) {
   if (!uid || (!force && STAFF_UI?.uid === uid && STAFF_TIMERS.length) || STAFF_LOADING === uid) return;
   STAFF_LOADING = uid;
   let cfg;
+  // the strip is read next to the settings, not after them: a slow stock count never delays the screen
+  const strip = api("/api/alerts/expiry", { settleAfterNavigation: true, quiet403: true }).catch(() => null);
   // a failed reload keeps the running strip, reminder and refresh (Codex P2 on #421): nothing is stopped before
   try { cfg = { uid, ...(await api("/api/settings/staff-ui", { settleAfterNavigation: true })) }; } catch { STAFF_LOADING = null; return; }
   STAFF_LOADING = null;
@@ -544,8 +620,9 @@ async function staffUi(force = false) {
     const show = () => { bar.textContent = cfg.dhikr[i++ % cfg.dhikr.length]; };
     show(); STAFF_TIMERS.push(setInterval(show, 20000));
     document.body.append(bar);
-    document.body.style.paddingBottom = "1.6em";
+    document.body.style.setProperty("--dhikr-h", "1.6em");
   }
+  renderAlertBar(await strip);           // above the dhikr bar (CSS: bottom: var(--dhikr-h))
   const h = cfg.hours;
   if (h?.end) {
     const tick = () => {
@@ -1261,6 +1338,11 @@ window.addEventListener("hashchange", route);
 window.addEventListener("hashchange", () => { const m = $("#navMore"); if (m) m.open = false; });
 document.addEventListener("click", (e) => { const m = $("#navMore"); if (m?.open && !m.contains(e.target)) m.open = false; });
 $("#fbBtn")?.addEventListener("click", (e) => { e.preventDefault(); openFeedback(); });
+// the near-expiry strip is a link to the expiry list; already on the reports screen it just goes down to the list
+$("#alertBar")?.addEventListener("click", (e) => {
+  if (location.hash === "#/reports") { e.preventDefault(); $("#rExpBox")?.scrollIntoView({ block: "center" }); return; }
+  WANT_EXPIRY = true;
+});
 $("#logout").addEventListener("click", async () => {
   if (PREFS.logout_confirm !== "off") {
     const warn = [];
@@ -9575,7 +9657,7 @@ async function viewReports() {
     const cutNotes = (s.expiry_cut || []).map((c) => cutText[c]).filter(Boolean);
     $("#rStock").innerHTML = `${s.value_by_category ? `<section class="panel mt" id="rValBox"><div class="row between"><h2>قيمة المخزون</h2>${reportTools("value")}</div><div class="totals"><div>بالتكلفة<b>${money(s.value_cost)}</b></div><div>بسعر الجمهور<b>${money(s.value_retail)}</b></div></div>
       <table class="mt"><thead><tr><th>القسم</th><th>أصناف</th><th>بالتكلفة</th><th>بسعر الجمهور</th></tr></thead><tbody>${s.value_by_category.map((c) => `<tr><td>${esc(c.category)}</td><td>${c.items}</td><td class="num">${money(c.cost)}</td><td class="num">${money(c.retail)}</td></tr>`).join("")}</tbody></table></section>` : ""}
-    <section class="panel mt" id="rExpBox"><div class="row between"><h2>الصلاحية خلال 6 شهور (${s.expiring.length})</h2>${reportTools("expiry")}</div>
+    <section class="panel mt" id="rExpBox"><div class="row between"><h2>${expiryHeading(s.expiry_months, s.expiring.length)}</h2>${reportTools("expiry")}</div>
       <table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>القيمة (جمهور)</th></tr></thead><tbody>
       ${s.expiring.map((e) => `<tr class="clickable" data-go="${esc(e.item_id)}"><td>${itemHtml(e)}</td><td>${esc(e.batch_no || "—")}</td>
         <td><span class="badge ${e.days_left < 0 ? "b-err" : e.days_left <= 30 ? "b-warn" : "b-info"}">${e.days_left < 0 ? "✕ انتهت" : e.days_left <= 30 ? "⚠" : "ℹ"} ${esc(e.expiry_date.slice(0, 7))} (${e.days_left} يوم)</span></td>
@@ -9583,8 +9665,10 @@ async function viewReports() {
       ${cutNotes.map((t) => `<p class="badge b-warn">${t}</p>`).join("")}
       <p class="muted">ابدأ ببيع الأقرب، أو أرجعه للمورد قبل انتهائه إذا كان يقبل المرتجع.</p></section>`;
     document.querySelectorAll("#rStock [data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
+    // the bottom strip opens this screen: go straight to the expiry list it was counting
+    if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "center" }); }
     const today = isoDay(new Date());
-    wireTools("expiry", () => ({ title: "تقرير الصلاحية (6 شهور)", subtitle: `إلى ${today}`, el: $("#rExpBox"), sheets: [
+    wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${today}`, el: $("#rExpBox"), sheets: [
       { name: "الصلاحية", columns: [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
         rows: s.expiring.map((e) => [e.name_en || e.name_ar, e.batch_no || "", e.expiry_date, e.days_left, e.qty, fmtStock(e.qty, it(e)), e.value]) },
       // the sheet holds the first 500 of a cut list: the file itself says so (M-044)
@@ -9814,19 +9898,24 @@ async function viewUsers() {
   // U3-7: the dhikr strip (on for all, off for some) and each employee's hours (a reminder before the end)
   if (ME.permissions.includes("users.manage")) api("/api/settings/staff-ui?all=1").then((su) => {
     const box = $("#suPanel"); if (!box) return;
-    box.innerHTML = `<h2>الذِكر ومواعيد الشغل</h2>
+    box.innerHTML = `<h2>الشريطين ومواعيد الشغل</h2>
       <label class="f"><input type="checkbox" id="suOn" ${su.dhikr_on ? "checked" : ""}> شريط ذِكر صغير تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
+      <label class="f"><input type="checkbox" id="suAlerts" ${su.alerts_on ? "checked" : ""}> شريط تحذيرات الصلاحية تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
+      <label class="f">ينبّه قبل كام شهر <input class="narrow" type="number" id="suMonths" min="1" max="24" step="1" value="${su.expiry_months}"> شهر</label>
       <table><thead><tr><th>الموظف</th><th>الذِكر</th><th>من</th><th>لحد</th></tr></thead><tbody>${users.filter((u) => u.role !== "owner").map((u) => `<tr data-u="${esc(u.id)}"><td>${esc(u.full_name)}</td>
         <td><input type="checkbox" data-dk ${su.dhikr_off_users.includes(u.id) ? "" : "checked"}></td>
         <td><input type="time" data-st value="${esc(su.hours[u.id]?.start || "")}"></td><td><input type="time" data-en value="${esc(su.hours[u.id]?.end || "")}"></td></tr>`).join("")}</tbody></table>
       <p class="muted">قبل آخر الميعاد بربع ساعة البرنامج بيفكّر الموظف يقفل الشيفت ويسجل انصرافه. تذكير بس.</p><button class="btn" id="suSave">حفظ</button>`;
     $("#suSave").addEventListener("click", async () => {
       const rows = [...box.querySelectorAll("tr[data-u]")], hours = {};
+      const months = Number($("#suMonths").value);
+      if (!Number.isInteger(months) || months < 1 || months > 24) { toast("عدد الشهور من 1 إلى 24", true); return; }
       let half = false;
       rows.forEach((tr) => { const st = tr.querySelector("[data-st]").value, en = tr.querySelector("[data-en]").value; half ||= !!st !== !!en; hours[tr.dataset.u] = st && en ? { start: st, end: en } : null; });
       if (half) { toast("اكتب الميعادين (من ولحد) أو سيبهم فاضيين", true); return; }
       try {
-        await api("/api/settings/staff-ui", { method: "PUT", body: { dhikr_on: $("#suOn").checked, hours,
+        await api("/api/settings/staff-ui", { method: "PUT", body: { dhikr_on: $("#suOn").checked,
+          alerts_on: $("#suAlerts").checked, expiry_months: months, hours,
           dhikr_off_users: rows.filter((tr) => !tr.querySelector("[data-dk]").checked).map((tr) => tr.dataset.u) } });
         STAFF_UI = null; staffUiStop(); staffUi(); toast("اتحفظ");
       } catch (er) { toast(er.message, true); }
@@ -9839,7 +9928,7 @@ async function viewUsers() {
       <td>${u.active ? `<span class="badge b-ok">✓ مفعّل</span>` : `<span class="badge b-err">✕ موقوف</span>`}</td>
       <td>${u.has_pin ? "✓" : `<span class="badge b-warn">⚠ لا يوجد</span>`}</td>
       <td>${u.role === "owner" ? "كل الصلاحيات" : u.changes ? `${u.changes} تعديل` : "على الافتراضي"}</td></tr>`).join("")}</tbody></table></section>
-  ${ME.permissions.includes("users.manage") ? `<section class="panel" id="suPanel"><h2>الذِكر ومواعيد الشغل</h2><p class="muted">بيتحمل…</p></section>` : ""}
+  ${ME.permissions.includes("users.manage") ? `<section class="panel" id="suPanel"><h2>الشريطين ومواعيد الشغل</h2><p class="muted">بيتحمل…</p></section>` : ""}
   <section class="panel"><h2>مستخدم جديد</h2>
     <form id="uNew" class="row">
       <label class="f">الاسم <input name="full_name" required></label>

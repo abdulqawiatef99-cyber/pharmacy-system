@@ -86,7 +86,7 @@ input.ai { border-color: var(--ai); }
 .totals div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .totals b { display: block; font-size: 1.125rem; direction: ltr; text-align: right; }
 .list a { color: var(--brand); }
-#toast { position: fixed; bottom: 16px; inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
+#toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
 #toast.error { background: var(--err); color: #fff; }
 #toast.warn { background: var(--warn-bg); color: var(--ink); border: 2px solid var(--warn); white-space: pre-line; }
@@ -95,6 +95,21 @@ input.ai { border-color: var(--ai); }
 .stale-bar[hidden] { display: none; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
 .stock-alert[hidden] { display: none; }
+/* the near-expiry strip: one thin line above the dhikr bar on every screen. Its height is reserved by the layout
+   (--alertbar-h, set from the rendered bar), so it never sits over a button or the payment panel. */
+.alertbar {
+  position: fixed; inset-inline: 0; bottom: var(--dhikr-h, 0px); z-index: 3;
+  display: block; block-size: 1.8em; line-height: 1.8em; font-size: .8em; padding: 0 16px;
+  text-align: center; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--warn-bg); color: var(--warn); border-block-start: 1px solid var(--warn);
+}
+.alertbar[hidden] { display: none; }
+.alertbar.err { background: var(--err-bg); color: var(--err); border-block-start-color: var(--err); }
+.alertbar .narrow { display: none; }
+.alertbar:hover, .alertbar:focus-visible { text-decoration: underline; }
+@media (max-width: 700px) { .alertbar .wide { display: none; } .alertbar .narrow { display: inline; } }
+/* the two bottom strips are reserved on the page itself, so the last row of any screen stays above them */
+body { padding-bottom: calc(var(--dhikr-h, 0px) + var(--alertbar-h, 0px)); }
 .login { max-width: 380px; margin: 10vh auto; }
 .login input { width: 100%; }
 .cands { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
@@ -498,11 +513,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
 /* The action footer is outside the scrolling details and the line tables. */
 .invoice-workspace {
   --invoice-sticky-top: calc(var(--invoice-header, 0px) + 8px);
-  --invoice-bottom: 12px;
+  --invoice-bottom: calc(max(12px, var(--dhikr-h, 0px)) + var(--alertbar-h, 0px));
   --invoice-space: calc(100dvh - var(--invoice-header, 0px) - var(--invoice-alerts, 0px) - 16px - var(--invoice-bottom));
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 12px; align-items: start;
 }
-body:has(#dhikrBar) .invoice-workspace { --invoice-bottom: max(12px, 1.6em); }
 .invoice-main { min-width: 0; }
 .invoice-side {
   position: sticky; inset-block-start: var(--invoice-sticky-top); z-index: 2;

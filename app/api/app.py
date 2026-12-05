@@ -1667,6 +1667,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(rep_svc.stock_report, db, ctx_of(req)))
 
     @handler
+    async def expiry_alert(req):
+        """The bottom strip on every screen: the near-expiry count with the owner's months (read only)."""
+        from ..core import staff_ui
+        from ..reports import service as rep_svc
+        ctx = ctx_of(req)
+        ctx.require("inventory.read")     # exactly the permission the expiry list it opens needs (sweep 5/12)
+        v = await off_loop(staff_ui.get, db, ctx.org_id)
+        if not v["alerts_on"]:
+            return J({"on": False, "months": v["expiry_months"], "expired": 0, "near": 0, "nearest": []})
+        return J(await off_loop(rep_svc.expiry_strip, db, ctx, v["expiry_months"]))
+
+    @handler
     async def feedback_view(req):
         from ..core import feedback as fb
         ctx = ctx_of(req)
@@ -4001,6 +4013,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/profit", profit_report),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
+        Route("/api/alerts/expiry", expiry_alert),
         Route("/api/home", home_view),
         Route("/api/feedback", feedback_view, methods=["GET", "POST"]),
         Route("/api/attendance", attendance_me, methods=["GET", "POST"]),
