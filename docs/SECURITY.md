@@ -22,7 +22,7 @@
 | Spreadsheet bombs | an uploaded xlsx is refused if it unpacks past 256 MB or holds more than 5 million cells (a tiny file can declare a huge sheet) (#140) | `test_sec_misc_hardening.TestSpreadsheetBomb` |
 | No personal data in the server log | the access log keeps the path, never the query string (customer search by phone or name) (#140) | `test_sec_misc_hardening.TestAccessLog` |
 | Spreadsheet formula injection | every exported workbook (screen reports, items export, order suggestions, dead stock, import templates) passes through `core/xlsx_safe.as_text`: a string starting with `=` `+` `-` `@`, tab or CR is stored as text, never as a formula (#139) | `test_sec_xlsx_formulas.py` |
-| Host allowlist (DNS rebinding) | every request whose `Host` is not `127.0.0.1`/`localhost`/`[::1]`, the address the connection arrived on (LAN mode), or a name in `PHARM_ALLOWED_HOSTS` gets 403 `bad_host`; a Host port must be the listening port (#136) | `test_sec_host_header.py` |
+| Host allowlist (DNS rebinding + the shop's own network) | every request whose `Host` is not `127.0.0.1`/`localhost`/`[::1]` from a loopback connection, the address the connection arrived on when that address is private (10/8, 172.16/12, 192.168/16, 100.64/10, IPv6 ULA, IPv6 link-local), or a name in `PHARM_ALLOWED_HOSTS`, gets 403 `bad_host`; a connection that arrived on a VPN or public adapter is refused, and so is a loopback `Host` name sent from the network; a Host port must be the listening port (#136, #140 item 4) | `test_sec_host_header.py` |
 | Headers | strict CSP (no inline script/style), nosniff, frame-ancestors none, no-store on API | API test |
 | Errors | internal exceptions logged, generic message to client; malformed import fields and item ids answer 422, not 500 (#140) | handler, `TestBadFields` |
 | Self-granting features | entitlements settable only by platform operator | `test_tenant_cannot_grant_itself` |
@@ -76,7 +76,13 @@ them delete rows and drop the audit triggers, so the anchor never covered them.
 
 ## Known gaps (must close before multi-pharmacy / internet exposure)
 1. **No HTTPS yet on the LAN.** Fine on `127.0.0.1`; phones on Wi-Fi need TLS (reverse proxy
-   with a certificate) before use, also required for camera access.
+   with a certificate) before use, also required for camera access. A reverse proxy on the same PC
+   forwards to the program from `127.0.0.1` while carrying the phone's `Host` name, which the Host
+   check refuses (#140 item 4). Either way out works alone: a `Host` rewrite to the PC's own address, or
+   that name in `PHARM_ALLOWED_HOSTS`, which is checked before the loopback and adapter rules, so a proxy
+   arriving on `127.0.0.1` with `Host: pharmacy.lan` is served once `pharmacy.lan` is allowlisted, with no
+   rewrite. A trusted-proxy branch in `app/api/hostcheck.py` (read `X-Forwarded-Host` only from the proxy's
+   own address) is the third way.
 2. **Database file is not encrypted at rest.** Protect the PC (Windows account password, BitLocker).
    Customer/patient data (future sales phase) will raise this: evaluate SQLCipher or OS encryption.
 3. **Backups are local files.** Need an off-machine copy (encrypted) + a scheduled restore test.
@@ -108,8 +114,11 @@ choice can be made later without repeating the analysis.
   Meanwhile `BACKUP.md` should say plainly that a backup equals full access.
 
 ### LAN exposure (phones on the pharmacy Wi-Fi, #140 item 4)
-- **Now:** LAN mode binds `0.0.0.0` (every adapter, including Radmin VPN) over plain HTTP; the Host check
-  (#136, PR #154) accepts only the address the request arrived on.
+- **Now:** LAN mode binds `0.0.0.0` (every adapter, including Radmin VPN) over plain HTTP. The Host check
+  (#136, PR #154) serves only the address the request arrived on, and only when that address is a private
+  shop-network range (#140 item 4): a connection that arrived on the Radmin VPN adapter (26.x) or on a
+  public address is refused, and a loopback `Host` name sent from the network is refused. The register and
+  LAN screens list only the addresses the check serves, so the phone URL they print is one that answers.
 - **Design:** bind only to the shop LAN address the owner picks on the LAN screen (re-checked at every start,
   fallback to 127.0.0.1 if it is gone), plus a Windows Firewall rule for the Private profile only, added by
   the installer. Phones then need HTTPS: a local certificate authority created on the PC and installed on each
@@ -118,6 +127,13 @@ choice can be made later without repeating the analysis.
   address on the router avoids it); the firewall rule needs admin once at install; certificate setup on each
   phone is a manual step. Until then: keep LAN mode off, or on only on a Wi-Fi with a password customers do
   not have.
+- **Known limit:** a shop Wi-Fi that is not on a private range, or one whose DHCP handed out `169.254.x`
+  link-local addresses, is refused for phones. The way out is `PHARM_ALLOWED_HOSTS` with that address
+  (comma separated, then a restart): it is checked before the adapter test, so an address the owner names
+  is served from any adapter. The refusal message on screen names `PHARM_ALLOWED_HOSTS` for that reason.
+  The hardening covers the Radmin adapter (26.x) and public addresses only: an overlay VPN that hands out
+  private-range addresses (Tailscale's `100.64/10`, ZeroTier's `10.x`) still classifies as the shop's LAN,
+  so it is served and printed. Keep such a VPN off the pharmacy PC.
 
 ### نسيان كلمة سر المالك (#151)
 مفيش أي طريقة من الشبكة ولا كلمة سر افتراضية. الاسترجاع من جهاز الصيدلية نفسه بس (اللي قدامه الجهاز وفولدر البيانات):

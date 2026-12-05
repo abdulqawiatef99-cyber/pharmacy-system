@@ -58,6 +58,7 @@ from ..sales import registers
 from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
 from ..printing import service as printing
+from .hostcheck import address_kind
 import html as _html
 
 log = logging.getLogger("pharm.api")
@@ -88,6 +89,26 @@ def _web_build() -> str:
     st = (WEB_DIR / "index.html").stat()
     parts.append(_content_hash(WEB_DIR / "index.html", st.st_mtime_ns, st.st_size))
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _lan_addresses() -> list[str]:
+    """The PC's own addresses on the shop's network, for the phone URL on the register screen.
+    Only the ranges the Host check serves (#140 item 4): a VPN adapter (Radmin, 26.x) or a public address
+    is never a phone URL, and printing one would hand the owner a URL the same build refuses."""
+    import socket
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
+            ips.add(sk.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if address_kind(ip) == "lan")
 
 
 def _index_html() -> str:
@@ -1645,22 +1666,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J({"items": fb.listing(db, ctx)})
             return J(fb.add(db, ctx, str(b.get("kind", "")), str(b.get("text", "")), b.get("screen")), status_code=201)
         return J({"items": fb.listing(db, ctx)})
-
-    def _lan_addresses() -> list[str]:
-        import socket
-        ips = set()
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
-                sk.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
-                ips.add(sk.getsockname()[0])
-        except OSError:
-            pass
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ips.add(info[4][0])
-        except OSError:
-            pass
-        return sorted(ip for ip in ips if not ip.startswith("127.") and not ip.startswith("169.254."))
 
     @handler
     async def register_settings(req):
