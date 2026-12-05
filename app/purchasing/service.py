@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from fractions import Fraction
 from datetime import date
 from decimal import Decimal
@@ -27,7 +28,7 @@ from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
-from . import entry_settings, sanity, validation
+from . import ai_usage, entry_settings, sanity, validation
 from .importers import ai_vision, files
 from .model import ExtractedInvoice, parse_expiry, pct_to_bp, to_piasters
 
@@ -166,12 +167,22 @@ class Purchasing:
                            details={"invoice_id": dup["id"]})
 
         extracted = files.extract_structured(kind, data)
+        usage_row = None
         if extracted is None:   # image or scanned PDF
             accounts.check_usage(self.db, ctx, "ai_extraction")
+            t0 = time.monotonic()
             extracted = self._ai_extract(data, mime)      # a failed read is not counted
+            # owner 05/12 + reviewer: a paid read is written the moment it succeeds,
+            # before anything else that could fail (quota write, file store, draft)
+            usage_row = ai_usage.record(self.db, ctx, invoice_id=None, kind=kind,
+                                        usage=extracted.usage,
+                                        duration_ms=round((time.monotonic() - t0) * 1000))
             accounts.consume_usage(self.db, ctx, "ai_extraction")
         file_id, _ = self._store_file(ctx, data, filename, mime)
-        return self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
+        inv_id = self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
+        if usage_row is not None:
+            ai_usage.link_invoice(self.db, usage_row, inv_id)
+        return inv_id
 
     def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
                      exclude_id: str | None = None) -> str | None:
