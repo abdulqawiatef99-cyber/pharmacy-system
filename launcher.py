@@ -183,6 +183,15 @@ def recover(code_home: Path, h: Path, selected_id, attempts: int = 3) -> bool:
 
 
 RESTORE_FAILED = "restore_failed.json"
+RESTORE_REFUSED_PREFIX = "RESTORE REFUSED:"      # the prefix app/core/backup.restore_reason_ar strips
+MSG_RESTORE_NOT_RUN = "تعذّر تشغيل الاسترجاع (ربما برنامج الحماية أو ملف ناقص). لم يتغيّر شيء في بياناتك."
+MSG_RESTORE_FILES = "الاسترجاع اترفض ومفيش شيء اتغير في بياناتك، لكن تعذّر نقل ملف الاسترجاع (المجلد للقراءة فقط أو مقفول). الملف باقٍ مكانه. التفاصيل في logs/restore.log."
+MSG_RESTORE_REFUSED_NO_MARKER = "الاسترجاع اترفض ومفيش شيء اتغير في بياناتك. الملف اتحفظ باسم restore-FAILED في مجلد backups، لكن تعذّر حفظ السبب لعرضه في الشاشة. السبب في logs/restore.log."
+MSG_RESTORE_APPLIED_NOT_ARCHIVED = ("تم الاسترجاع وبياناتك اتبدلت بالنسخة المسترجعة، لكن تعذّر حفظ ملف الاسترجاع في مجلد backups، "
+                                    "فاتحفظ باسم جديد في مجلد data ومش هيتكرر الاسترجاع. الملف:\n\n{path}")
+MSG_RESTORE_APPLIED_FILE_STUCK = ("تم الاسترجاع وبياناتك اتبدلت بالنسخة المسترجعة، لكن ملف الاسترجاع لسه مكانه وتعذّر نقله. "
+                                  "لو سبته هيتكرر الاسترجاع في المرة الجاية فوق شغلك. احذف الملف ده بإيدك، "
+                                  "وتقدر تحذفه والبرنامج شغال لأنه بيتقرأ وقت التشغيل بس:\n\n{path}")
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"      # same name as app/core/backup.RESTORE_ACCEPTED
 
 
@@ -212,6 +221,14 @@ def run_pending_restore(program: Path, h: Path, env: dict, flags: int) -> bool |
         return None
     (h / "logs").mkdir(parents=True, exist_ok=True)
     (h / "backups").mkdir(parents=True, exist_ok=True)
+
+    def log_line(text: str) -> None:
+        try:
+            with open(h / "logs" / "restore.log", "a", encoding="utf-8") as log:
+                log.write(text if text.endswith("\n") else text + "\n")
+        except OSError:
+            pass                                # a log that cannot be written must not stop the start
+
     marker = h / "data" / RESTORE_ACCEPTED
     args = [sys.executable, str(program / "manage.py"), "restore", str(pending), "--yes",
             "--pre-dir", str(h / "backups" / "pre-restore")]
@@ -220,23 +237,64 @@ def run_pending_restore(program: Path, h: Path, env: dict, flags: int) -> bool |
     try:
         r = subprocess.run(args, cwd=h, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            creationflags=flags)
+    except OSError as exc:                      # the restore could not even start: still a failed restore (#265)
+        # the owner reads this line on the first-run screen: Arabic only; the English detail goes to restore.log
+        r = subprocess.CompletedProcess(args, 1, stdout=(f"(detail: {exc})\n"
+                                                        f"{RESTORE_REFUSED_PREFIX} {MSG_RESTORE_NOT_RUN}").encode("utf-8"))
     finally:
-        marker.unlink(missing_ok=True)          # one confirmation covers one file, never a later one
+        try:
+            marker.unlink(missing_ok=True)      # one confirmation covers one file, never a later one
+        except OSError as exc:                  # a locked data\\ must not end the start with no message (#265)
+            # the confirmation is bound to this file's sha256: if it stays, the same file is accepted again
+            # at the next start without asking the owner. So the detail goes to the log.
+            log_line(f"The owner's confirmation file {RESTORE_ACCEPTED} could not be removed: {exc}")
     out = (r.stdout or b"").decode("utf-8", "replace")
-    with open(h / "logs" / "restore.log", "a", encoding="utf-8") as log:
-        log.write(out)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     marker = h / "data" / RESTORE_FAILED
+
+    def clear_failure_marker() -> None:
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    log_line(out)
     if r.returncode == 0:
-        pending.replace(h / "backups" / f"restored-{stamp}.zip")
-        marker.unlink(missing_ok=True)
+        # The restore ran and the data WAS replaced. The pending file must not survive: the next start would
+        # restore the same backup again over whatever was entered since.
+        try:
+            pending.replace(h / "backups" / f"restored-{stamp}.zip")
+        except OSError as exc:
+            log_line(f"Restore applied, but its file could not be archived in backups ({stamp}): {exc}")
+            # restore-applied-*.zip is the backup that WAS applied, kept (nothing is deleted) under a name the
+            # launcher never reads: it only ever reads the exact name pending_restore.zip, so this copy is inert.
+            applied = pending.with_name(f"restore-applied-{stamp}.zip")
+            try:
+                pending.replace(applied)
+                notify(h, MSG_RESTORE_APPLIED_NOT_ARCHIVED.format(path=applied))
+            except OSError as exc2:
+                log_line(f"Restore applied, and pending_restore.zip could not be renamed either: {exc2}")
+                notify(h, MSG_RESTORE_APPLIED_FILE_STUCK.format(path=pending))
+        clear_failure_marker()
         return True
     kept = h / "backups" / f"restore-FAILED-{stamp}.zip"
-    pending.replace(kept)
+    moved = True
+    try:
+        pending.replace(kept)
+    except OSError as exc:
+        moved = False
+        log_line(f"Refused restore: its file could not be renamed ({stamp}): {exc}")
     lines = [x.strip() for x in out.splitlines() if x.strip()]
     reason = next((x for x in reversed(lines) if "REFUSED" in x or "Error" in x), lines[-1] if lines else "")
-    marker.write_text(json.dumps({"at": stamp, "file": kept.name, "code": r.returncode, "reason": reason[:500]},
-                                 ensure_ascii=False), encoding="utf-8")
+    try:
+        marker.write_text(json.dumps({"at": stamp, "file": (kept if moved else pending).name, "code": r.returncode,
+                                      "reason": reason[:500]}, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        log_line(f"Refused restore: the first-run marker could not be written ({stamp}): {exc}")
+        notify(h, MSG_RESTORE_REFUSED_NO_MARKER if moved else MSG_RESTORE_FILES)
+        return False
+    if not moved:
+        notify(h, MSG_RESTORE_FILES)
     return False
 
 
