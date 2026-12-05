@@ -656,17 +656,27 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
 
 
 # ------------------------------------------------------------------ what the split costs (night 05/12, P2)
+def _half_up(v: Fraction) -> int:
+    """Piasters, rounded half up once. Money is carried exact and rounded only where it is shown or added up, so a
+    fraction of a piaster a box never becomes a piaster a box across a whole order (Codex P1 on #625)."""
+    return int(v + Fraction(1, 2))
+
+
 def _unit_price(rec: dict) -> dict | None:
     """The price of one box as delivered: the net price with the bonus spread over the free boxes, and the real
-    discount the split ranks on. Both from the same purchase, so money and ranking cannot point two ways."""
+    discount the split ranks on. Both from the same purchase, so money and ranking cannot point two ways.
+
+    `exact` is that box price as an exact fraction and is the one multiplied by a quantity; `eff` is the same
+    figure in whole piastres, for the screen only."""
     from ..dataimport import estock_history as eh      # the archive stores a fractional quantity as text
     net, qty, bonus = rec.get("unit_net_price"), eh._dec(rec.get("qty")), eh._dec(rec.get("bonus")) or 0
     bp = rec.get("discount_bp")
     if net is None or qty is None or qty <= 0 or bonus < 0:
         return None
     den = qty + bonus
-    eff = int(Fraction(int(net)) * Fraction(qty) / Fraction(den) + Fraction(1, 2))   # half up, in piastres
-    return {"net": int(net), "eff": eff, "bp": int(bp) if bp is not None else None}
+    exact = Fraction(int(net)) * Fraction(qty) / Fraction(den)   # piastres per delivered box, exact
+    return {"net": int(net), "eff": _half_up(exact), "exact": exact,
+            "bp": int(bp) if bp is not None else None}
 
 
 def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None) -> dict:
@@ -733,7 +743,8 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
             iid, packs = ln["item_id"], ln["packs"]
             known = prices.get(iid, {})
             mine = known.get(g["supplier_id"]) if g["supplier_id"] else None
-            cost = mine["eff"] * packs if mine else None
+            # the exact box price times the packs, rounded once: 300 boxes of 66.66... cost 20000, not 20100
+            cost = _half_up(mine["exact"] * packs) if mine else None
             if cost is None:
                 gunknown += 1
             else:
@@ -743,10 +754,14 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
                 # the money decides: the cheapest box delivered among the suppliers we can still buy from. The
                 # discount stays beside it only to say why; the split ranks by discount, the money by price.
                 best = min((v for k, v in known.items() if v["active"] and k != g["supplier_id"]),
-                           key=lambda v: v["eff"], default=None)
-                if best is not None and best["eff"] < mine["eff"]:
-                    cheaper = {"eff_unit": best["eff"], "date": best["date"], "bp": best["bp"],
-                               "supplier": best.get("supplier"), "diff": (mine["eff"] - best["eff"]) * packs}
+                           key=lambda v: v["exact"], default=None)
+                if best is not None and best["exact"] < mine["exact"]:
+                    # the saving is exact too, rounded once at the line (Codex P1 on #625). Under half a piaster on
+                    # this whole order there is nothing to save, and a note saying 0 is not worth the screen space.
+                    diff = _half_up((mine["exact"] - best["exact"]) * packs)
+                    if diff:
+                        cheaper = {"eff_unit": best["eff"], "date": best["date"], "bp": best["bp"],
+                                   "supplier": best.get("supplier"), "diff": diff}
             glines.append({"item_id": iid, "label": items[iid]["label"], "packs": packs,
                            "net_unit": mine["net"] if mine else None, "eff_unit": mine["eff"] if mine else None,
                            "date": mine["date"] if mine else None, "bp": mine["bp"] if mine else None,

@@ -3,6 +3,7 @@ cheaper supplier would have saved. Owner's spec for the purchases tool (docs/spe
 والأسعار، والخصومات، والبونص... وتكلفة الشراء الفعلية»، and «تعرض أسباب التوصية بكل مورد».
 Read-only, synthetic data, costs.read only; nothing is ordered and no price changes."""
 from datetime import date, timedelta
+from fractions import Fraction
 
 from app.catalog import service as cat
 from app.core import accounts
@@ -195,3 +196,49 @@ class TestTheBonusAndTheSplit(CostCase):
         self.assertEqual(pp._unit_price({"qty": "2.5", "bonus": 0, "unit_net_price": 4000})["eff"], 4000)
         self.assertEqual(pp._unit_price({"qty": "2.5", "bonus": "0.5", "unit_net_price": 4000})["eff"], 3333)
         self.assertIsNone(pp._unit_price({"qty": "غير رقم", "bonus": 0, "unit_net_price": 4000}))
+
+
+class TestMoneyIsRoundedOnceAtTheLine(CostCase):
+    """Codex P1 on #625: the delivered box price was rounded to the piaster before it was multiplied by the packs,
+    so a fraction of a piaster a box became a whole piaster a box across an order (300 boxes of 66.66... cost
+    20100 instead of 20000). Money is carried exact and rounded once, at the line."""
+
+    def line(self, groups):
+        return self.cost(groups).json()["groups"][0]["items"][0]
+
+    def test_300_boxes_are_not_rounded_per_box(self):
+        # one box at 2.00 with two free: 66.666... piasters a delivered box
+        self.buy(self.item, self.a, net=200, qty=1, bonus=2)
+        line = self.line([self.group(self.a, (self.item, 300))])
+        self.assertEqual(line["eff_unit"], 67)                      # the screen still shows whole piastres, half up
+        self.assertEqual(line["cost"], 20000)                       # not 300 x 67 = 20100
+        self.assertEqual(self.cost([self.group(self.a, (self.item, 300))]).json()["total"], 20000)
+
+    def test_the_saving_missed_is_rounded_once_too(self):
+        self.buy(self.item, self.a, net=4000, qty=1, bonus=2)       # 40.00 a box, 1 + 2 free: 1333.33... delivered
+        self.buy(self.item, self.b, net=1332, qty=10, bonus=0)      # 13.32 a box, the cheaper one
+        line = self.line([self.group(self.a, (self.item, 300))])
+        self.assertEqual(line["eff_unit"], 1333)                    # shown half up
+        self.assertEqual(line["cheaper"]["eff_unit"], 1332)
+        self.assertEqual(line["cheaper"]["diff"], 400)              # 300 x 1.3333..., not 300 x (1333 - 1332) = 300
+
+    def test_every_quantity_and_price_fraction_rounds_once(self):
+        # cost = round_half_up(net x qty / (qty + bonus) x packs), computed here from the purchase numbers alone
+        cases = ((200, 1, 2), (4000, 5, 1), (1234, 7, 3), (999, 3, 0), (10000, 2, 1), (250, 4, 0))
+        for n, (net, qty, bonus) in enumerate(cases):
+            sup = cat.create_supplier(self.db, self.ctx, name=f"مورد {n}")
+            item = cat.create_item(self.db, self.ctx, {"name_en": f"صنف {n}", "public_price": 10000})
+            self.buy(item, sup, net=net, qty=qty, bonus=bonus)
+            exact = Fraction(net) * Fraction(qty) / Fraction(qty + bonus)
+            for packs in (1, 3, 7, 30, 300):
+                with self.subTest(net=net, qty=qty, bonus=bonus, packs=packs):
+                    body = self.cost([self.group(sup, (item, packs))]).json()
+                    self.assertEqual(body["total"], int(exact * packs + Fraction(1, 2)))
+
+    def test_a_saving_under_half_a_piaster_is_not_a_note(self):
+        self.buy(self.item, self.a, net=733, qty=10, bonus=1)       # 666.36... a delivered box
+        self.buy(self.item, self.b, net=666, qty=10, bonus=0)       # 666.00 a box, cheaper by a third of a piaster
+        line = self.line([self.group(self.a, (self.item, 1))])
+        self.assertEqual(line["eff_unit"], 666)
+        self.assertIsNone(line["cheaper"])                          # nothing to save in whole piastres on 1 box
+        self.assertEqual(self.line([self.group(self.a, (self.item, 300))])["cheaper"]["diff"], 109)   # 300 x 0.3636...
