@@ -3,6 +3,7 @@
 window.I18N_EN = {
 "لا": "No",
 "مشكلة في السطر": "Problem in this line",
+"حساب العميل بيظهر لمسؤول العملاء بس": "The customer account shows only to whoever manages customers",
 "أصناف فاتورة البيع": "Sale invoice items",
 "أصناف فاتورة الشراء": "Purchase invoice items",
 "المظهر واللغة": "Appearance and language",
