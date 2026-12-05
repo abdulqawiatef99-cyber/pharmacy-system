@@ -1496,6 +1496,7 @@ function bindPurchaseEntrySettings() {
 }
 
 async function viewPurchases() {
+  const can = (p) => ME.permissions.includes(p);
   const canSetPriceDefault = ME.permissions.includes("settings.manage");
   const [list, suppliers, priceSetting, entrySetting] = await Promise.all([api("/api/purchases"), api("/api/suppliers"),
     canSetPriceDefault ? api("/api/settings/purchase-price") : null,
