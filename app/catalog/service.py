@@ -83,6 +83,27 @@ def find_supplier_by_name(db: Database, org_id: str, raw: str | None) -> str | N
 
 
 # -------------------------------------------------------------------- items
+PRICE_MAX = 100_000_000          # piasters: 1,000,000 EGP is the highest public price of one item
+PRICE_CEILING_MESSAGE = "سعر الجمهور أكبر من 1,000,000 جنيه ومش مقبول. راجع السعر (ممكن يكون فيه صفر زيادة)"
+ZERO_PRICE_WARNING = "السعر صفر: الصنف هيتباع بسعر صفر لحد ما تحدد له سعر"
+
+
+NEGATIVE_PRICE_REFUSED = "سعر الجمهور لا يكون بالسالب. صحّح السعر"
+
+
+def check_public_price(price) -> None:
+    """Every writer of a public price goes through here: the item card, the new item, and a purchase invoice's
+    approval (which writes items.public_price). An impossible price is refused, never stored: above the ceiling or
+    negative. Zero is accepted exactly as before (owner 14:35: items with no price, samples); the card and the
+    new-item screen warn with ZERO_PRICE_WARNING."""
+    if price is None:
+        return
+    if price > PRICE_MAX:
+        raise ValidationFailed(PRICE_CEILING_MESSAGE, code="public_price_over_ceiling")
+    if price < 0:
+        raise ValidationFailed(NEGATIVE_PRICE_REFUSED, code="public_price_negative")
+
+
 def _clean_item(data: dict) -> dict:
     out = {k: data.get(k) for k in ITEM_FIELDS if k in data}
     for k in ("code", "name_en", "name_ar", "active_ingredient", "strength", "manufacturer",
@@ -110,6 +131,7 @@ def _clean_item(data: dict) -> dict:
         raise ValidationFailed("عدد الوحدات في العبوة يجب أن يكون 1 أو أكثر")
     if out.get("public_price") is not None and out["public_price"] < 0:
         raise ValidationFailed("السعر لا يكون بالسالب")
+    check_public_price(out.get("public_price"))
     return out
 
 
