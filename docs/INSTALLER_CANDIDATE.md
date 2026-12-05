@@ -1,6 +1,8 @@
+> **تاريخي (فحص 05/12/2026):** ده مرشّح ليلة 20/11. #340 اتقفل من غير دمج، ومفيش مثبّت جديد بيتبني (`OWNER_RULES.md`: «مفيش مثبّت جديد أبدًا»)؛ كل حاجة بتنزل بحزمة التحديث الموقّعة (`docs/INSTALL.md`). الجداول تحت صورة 20/11 وماتتحدّثش.
+
 # Installer candidate for launch night (Friday 20/11/2026)
 
-The cashier PC runs develop `099ae31`, which is schema **0036**. The in-app update refuses migrations, so everything below reaches the PC through **one installer** built from the candidate. Synthetic data only, everywhere in this file.
+The cashier PC runs develop `099ae31`, which is schema **0036**. The in-app update refused migrations, so everything below reaches the PC through **one installer** built from the candidate. Synthetic data only, everywhere in this file.
 
 ## 1. What the candidate is
 
