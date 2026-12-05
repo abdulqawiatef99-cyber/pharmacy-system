@@ -1,8 +1,9 @@
 """Unified search (owner: «مهم جدا جدا جدا», review h6): one box in the top bar finds items, customers,
-suppliers and sale / purchase invoices by number in one request. Read only. Each group is there only when
-the person may see it himself (ctx.can, never an approver's right) and the pharmacy has the tool; every
-query filters by org_id and returns at most LIMIT rows. Screens are matched in the browser from its own
-permission-gated menu."""
+suppliers, sale / purchase invoices by number and returns to suppliers (by number, or by an item that went
+back on one) in one request. Read only. Each group is there only when the person may see it himself
+(ctx.can, never an approver's right) and, where the pharmacy's tool gates the screen, the pharmacy has it;
+every query filters by org_id and returns at most LIMIT rows. Screens are matched in the browser from its
+own permission-gated menu."""
 from __future__ import annotations
 
 from ..catalog.normalize import spelling_key, spelling_sql
@@ -13,6 +14,12 @@ from ..db import Database
 
 LIMIT = 5
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _number(num: str) -> int | None:
+    """The query as one of our own numbers (sale, purchase, return), or None when it is not one. ASCII digits
+    only: "²" is a digit to str.isdigit but not to int(), and it used to reach int() as a 500."""
+    return int(num) if num.isascii() and num.isdigit() and len(num) <= 12 else None
 
 
 def _has_feature(db: Database, ctx, feature: str) -> bool:
@@ -51,16 +58,39 @@ def search(db: Database, ctx, q: str) -> dict:
             f"SELECT s.id, s.name, s.phone FROM suppliers s WHERE s.org_id=?"
             f" AND (instr(s.name, ?) > 0 OR coalesce(s.phone,'') = ? OR ({cond})) ORDER BY s.name LIMIT ?",
             (ctx.org_id, q, q, *words, LIMIT))]
-    if sales_on and ctx.can("sales.read") and num.isdigit() and len(num) <= 12:
+    number = _number(num)
+    if sales_on and ctx.can("sales.read") and number is not None:
         from ..sales.service import Sales
         # the sales screen's own lookup by number: someone without sales.totals sees only his invoices
         g["sales"] = [{k: r[k] for k in ("id", "sale_no", "status", "total", "customer", "completed_at")}
-                      for r in Sales(db).list_sales(ctx, sale_no=int(num))[:LIMIT]]
+                      for r in Sales(db).list_sales(ctx, sale_no=number)[:LIMIT]]
     if _has_feature(db, ctx, "purchasing") and ctx.can("purchases.read"):
-        serial = int(num) if num.isdigit() and len(num) <= 12 else None
         g["purchases"] = [dict(r) for r in db.all(
             "SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, s.name supplier_name"
             " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id AND s.org_id=pi.org_id"
             " WHERE pi.org_id=? AND (pi.invoice_no=? OR pi.invoice_no=? OR pi.serial_no=?)"
-            " ORDER BY pi.created_at DESC LIMIT ?", (ctx.org_id, q, num, serial, LIMIT))]
+            " ORDER BY pi.created_at DESC LIMIT ?", (ctx.org_id, q, num, number, LIMIT))]
+    if ctx.can("purchases.read"):
+        # Idea 43: the returns to suppliers are found too, by their number or by an item that went back on one.
+        # The item ids are the ones this same query just found, so one query finds the item and the returns that
+        # took it (the group is absent without items.read: no item names to match, the number still works).
+        # No permission on the purchasing tool: its screen and route are not behind one either, so the box shows
+        # exactly the returns the person can open. No value on the row: a return's money is for who may see
+        # costs, and a search box is not the place to hand it to anyone else.
+        conds, params = [], []
+        if number is not None:
+            conds.append("r.return_no=?")
+            params.append(number)
+        ids = [i["id"] for i in g.get("items", [])]
+        if ids:
+            conds.append("EXISTS (SELECT 1 FROM supplier_return_lines l WHERE l.return_id=r.id"
+                         f" AND l.item_id IN ({','.join('?' * len(ids))}))")
+            params.extend(ids)
+        if conds:
+            g["supplier_returns"] = [dict(r) for r in db.all(
+                "SELECT r.id, r.return_no, r.created_at, s.name supplier,"
+                " (SELECT count(*) FROM supplier_return_lines l2 WHERE l2.return_id=r.id) lines"
+                " FROM supplier_returns r LEFT JOIN suppliers s ON s.id=r.supplier_id AND s.org_id=r.org_id"
+                f" WHERE r.org_id=? AND ({' OR '.join(conds)}) ORDER BY r.created_at DESC LIMIT ?",
+                (ctx.org_id, *params, LIMIT))]
     return out
