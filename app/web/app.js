@@ -1038,10 +1038,11 @@ function applyNav() {
 }
 // ------------------------------------------------------------------ h6 unified search (top bar) — START
 // Screens are matched here from the screens this person may open (and not hidden in the menu); items, customers,
-// suppliers and invoices by number come from /api/search in one request, each group only when the server lets
-// him see it. Debounced; the newest answer wins. ↑ ↓ move, Enter opens the chosen result, Esc closes.
+// suppliers, invoices by number and returns to suppliers come from /api/search in one request, each group only
+// when the server lets him see it. Debounced; the newest answer wins. ↑ ↓ move, Enter opens the chosen result,
+// Esc closes.
 const GS_GROUPS = [["screens", "شاشات"], ["items", "أصناف"], ["customers", "عملاء"], ["suppliers", "موردين"],
-  ["sales", "فواتير بيع"], ["purchases", "فواتير شراء"]];
+  ["sales", "فواتير بيع"], ["purchases", "فواتير شراء"], ["supplier_returns", "مرتجعات للموردين"]];
 const GS = { seq: 0, timer: 0, data: {}, at: 0, uid: null };
 const gsNorm = (v) => String(v ?? "").toLowerCase().replace(/[ً-ْـ]/g, "")
   .replace(/[أإآٱ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ").trim();
@@ -1063,6 +1064,8 @@ function gsRows(g, rows) {
     sales: () => ({ href: `#/sales/${r.id}`, label: `فاتورة ${r.sale_no}`, sub: [r.customer, money(r.total), st(r.status)].filter(Boolean).join(" · ") }),
     purchases: () => ({ href: `#/purchases/${r.id}`, label: `فاتورة ${r.invoice_no || r.serial_no || ""}`,
       sub: [r.supplier_name, r.invoice_date, st(r.status)].filter(Boolean).join(" · ") }),
+    supplier_returns: () => ({ href: `#/supplier-returns/${r.id}`, label: `مرتجع ${r.return_no}`,
+      sub: [r.supplier, (r.created_at || "").slice(0, 10), r.lines ? `${r.lines} صنف` : ""].filter(Boolean).join(" · ") }),
   })[g]?.()).filter(Boolean);
 }
 function gsDraw(q, loading) {
