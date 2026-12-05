@@ -26,18 +26,32 @@ def unusual_issues(db, inv, lines, items, settings):
     for item_id, group in by_item.items():
         item = items[item_id]
         qty = sum(l["qty"] + (l["bonus_qty"] or 0) for l in group)
+        recent = None
         if qty >= settings["qty_min"]:
-            recent = db.all(
-                "SELECT SUM(l.qty + l.bonus_qty) qty FROM purchase_invoice_lines l"
-                " JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
-                " WHERE l.org_id=? AND l.item_id=? AND p.branch_id=? AND p.status='approved'"
-                " GROUP BY p.id ORDER BY p.approved_at DESC, p.id DESC LIMIT 10", (org, item_id, branch))
+            recent = _recent_purchases(db, org, branch, item_id)
             multiplier = settings["qty_multiple"]
             usual_total = sum(r["qty"] or 0 for r in recent)
             if usual_total > 0 and qty * len(recent) > usual_total * multiplier:
                 found.append(issue("unusual_qty", group[0], "qty", qty=qty,
                                    max_qty=max(settings["qty_min"] - 1, usual_total * multiplier // len(recent)),
                                    item_id=item_id))
+        if qty > validation.QTY_NO_HISTORY_MAX and not any(f.code == "unusual_qty" and f.details.get("item_id") == item_id
+                                                           for f in found):
+            # an item never bought here has nothing to compare with: a typo of extra zeros passed silently
+            if recent is None:
+                recent = _recent_purchases(db, org, branch, item_id)
+            if not recent:
+                found.append(validation.Issue("error", "unusual_qty", validation.MESSAGES["unusual_qty_no_history"],
+                                              group[0]["id"], "qty",
+                                              {"qty": qty, "max_qty": validation.QTY_NO_HISTORY_MAX,
+                                               "no_history": True, "item_id": item_id}))
+        if qty > validation.QTY_HARD_MAX:
+            # the ceiling is the item's total on this invoice, bonus included: three lines of 90,000 are the same
+            # 270,000 boxes as one line of 270,000, and 2 boxes with a 500,000 bonus are 500,002 (review v2).
+            # Imported or older drafts reach this too: the typed line is refused earlier.
+            found.append(validation.Issue("error", "qty_too_large", validation.MESSAGES["qty_too_large"],
+                                          group[0]["id"], "qty",
+                                          {"qty": qty, "max_qty": validation.QTY_HARD_MAX, "item_id": item_id}))
         last = db.one(
             "SELECT m.id, m.unit_cost FROM stock_movements m JOIN purchase_invoices p"
             " ON p.id=m.ref_id AND p.org_id=m.org_id AND p.status='approved'"
@@ -62,6 +76,15 @@ def unusual_issues(db, inv, lines, items, settings):
                                        cost=str(cost), received=received))
     validation.apply_acknowledgements(inv, found)
     return found
+
+
+def _recent_purchases(db, org, branch, item_id):
+    """Quantity of the item on each of its last 10 approved purchase invoices in the receiving branch."""
+    return db.all(
+        "SELECT SUM(l.qty + l.bonus_qty) qty FROM purchase_invoice_lines l"
+        " JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
+        " WHERE l.org_id=? AND l.item_id=? AND p.branch_id=? AND p.status='approved'"
+        " GROUP BY p.id ORDER BY p.approved_at DESC, p.id DESC LIMIT 10", (org, item_id, branch))
 
 
 def _far(value, reference, percentage):

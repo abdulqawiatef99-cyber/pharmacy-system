@@ -294,6 +294,14 @@ class DataImport:
             else:
                 action, target, more = self._plan_stock(ctx, d, options)
             issues += more
+            if kind == "items" and d.get("public_price") is not None:
+                price = to_piasters(Decimal(d["public_price"]))
+                if price < 0 or price > catalog.PRICE_MAX:
+                    # an impossible price (negative or above the ceiling) is refused; zero is accepted as before. One such row must not kill the file (H1):
+                    # the row is refused by its number and its value, and the rows that pass import normally.
+                    issues.append({"code": "public_price_impossible", "value": d["public_price"],
+                                   "max": catalog.PRICE_MAX // 100})
+                    action = "error"
             # duplicates inside the file itself
             if kind == "items" and d.get("_dedupe_base"):
                 maker = d["_dedupe"][len(d["_dedupe_base"]):]
