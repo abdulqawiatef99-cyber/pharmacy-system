@@ -54,8 +54,9 @@ class TestAIUsageRecording(DBTestCase):
         self.assertEqual(row["model"], "claude-sonnet-5-5")
         self.assertEqual(row["kind"], "image")
         self.assertEqual((row["input_tokens"], row["output_tokens"]), (5400, 2300))
-        # 5400 * 2$/M + 2300 * 10$/M = 0.0108 + 0.023 = 0.0338$
-        self.assertAlmostEqual(row["cost_usd"], 0.0338, places=5)
+        # 5400 * 2 + 2300 * 10 = 33,800 micro-dollars = 0.0338$, stored as a whole number
+        self.assertEqual(row["cost_micros"], 33_800)
+        self.assertIsInstance(row["cost_micros"], int)
         self.assertIsNotNone(row["duration_ms"])
 
     def test_structured_file_is_free_and_unlogged(self):
@@ -100,7 +101,7 @@ class TestAIUsageRecording(DBTestCase):
         row = self.db.one("SELECT * FROM ai_usage_log WHERE org_id=?", (self.ctx.org_id,))
         self.assertEqual(row["model"], "claude-future-9")
         self.assertEqual(row["input_tokens"], 5400)
-        self.assertIsNone(row["cost_usd"])
+        self.assertIsNone(row["cost_micros"])
 
     def test_summary_aggregates_month_and_total(self):
         p = self._p(FIXTURE)
@@ -115,11 +116,58 @@ class TestAIUsageRecording(DBTestCase):
         rep = ai_usage.summary(self.db, self.ctx.org_id)
         self.assertEqual(rep["month"]["n"], 3)
         self.assertEqual(rep["total"]["n"], 3)
-        # 0.0338 + (600*2 + 200*10)/1e6 = 0.0338 + 0.0032 = 0.0370, the unpriced read adds nothing
-        self.assertAlmostEqual(rep["month"]["cost_usd"], 0.0370, places=5)
+        # 33,800 + (600*2 + 200*10) = 33,800 + 3,200 = 37,000 micro-dollars, the unpriced read adds nothing
+        self.assertEqual(rep["month"]["cost_micros"], 37_000)
         self.assertEqual(rep["month"]["unpriced"], 1)
         self.assertEqual(rep["total"]["unpriced"], 1)
         self.assertEqual(len(rep["recent"]), 3)
+        self.assertEqual(rep["total"]["cost_micros"], 37_000)
+
+    def test_many_small_costs_sum_exactly_as_integers(self):
+        """Reviewer (PR 626): the cost was a REAL dollar amount rounded to 5 digits, so a run
+        of many small reads drifted. 1,000 Haiku reads of 1,234 in / 567 out (406.9
+        micro-dollars each) used to sum to 0.4100000000000056 = 410,000 micro-dollars —
+        3,100 more than the exact 406,900. As integers the sum is exact."""
+        usage = {"model": "claude-haiku-5-5", "input_tokens": 1234, "output_tokens": 567}
+        for _ in range(1000):
+            ai_usage.record(self.db, self.ctx, invoice_id=None, kind="image", usage=usage,
+                            duration_ms=5)
+        row = self.db.one("SELECT count(*) n, sum(cost_micros) s, sum(cost_micros IS NULL) u"
+                          " FROM ai_usage_log WHERE org_id=?", (self.ctx.org_id,))
+        self.assertEqual(row["n"], 1000)
+        self.assertEqual(row["u"], 0)
+        self.assertIsInstance(row["s"], int)
+        self.assertEqual(row["s"], 407_000)      # 1234*0.10 + 567*0.50 = 406.9 -> 407 each
+        rep = ai_usage.summary(self.db, self.ctx.org_id)
+        self.assertEqual(rep["total"]["cost_micros"], 407_000)
+        self.assertEqual(rep["month"]["cost_micros"], 407_000)
+
+    def test_link_never_crosses_pharmacies(self):
+        """Reviewer (PR 626): link_invoice matched the row by its id only. Two pharmacies in
+        the same file both hold invoice AI-77, so an unbound link pointed one pharmacy's cost
+        row at the other's invoice and nothing on screen looked wrong."""
+        inv_a = self._p(FIXTURE).import_file(self.ctx, JPEG, "a.jpg")
+        row_a = self.db.one("SELECT * FROM ai_usage_log WHERE org_id=?", (self.ctx.org_id,))
+        self.assertEqual(row_a["invoice_id"], inv_a)
+
+        org_b, ctx_b = self.second_tenant()
+        accounts.set_entitlement(self.db, org_b["org_id"], "ai_extraction")
+        sup_b = cat.create_supplier(self.db, ctx_b, name="ابن سينا فارما",
+                                    supplier_type="distributor")
+        inv_b = self._p(FIXTURE).import_file(ctx_b, JPEG, "b.jpg", supplier_id=sup_b)
+        self.assertEqual(self.db.one("SELECT invoice_no FROM purchase_invoices WHERE id=?",
+                                     (inv_b,))["invoice_no"], "AI-77")
+
+        ai_usage.link_invoice(self.db, org_b["org_id"], row_a["id"], inv_b)   # A's row, B's invoice
+        self.assertEqual(self.db.one("SELECT invoice_id FROM ai_usage_log WHERE id=?",
+                                     (row_a["id"],))["invoice_id"], inv_a)
+
+        # the honest call still links: B's own row to B's own invoice
+        row_b = self.db.one("SELECT * FROM ai_usage_log WHERE org_id=?", (org_b["org_id"],))
+        self.assertEqual(row_b["invoice_id"], inv_b)
+        ai_usage.link_invoice(self.db, org_b["org_id"], row_b["id"], inv_b)
+        self.assertEqual(self.db.one("SELECT invoice_id FROM ai_usage_log WHERE id=?",
+                                     (row_b["id"],))["invoice_id"], inv_b)
 
 
 class TestAIKeyOnDevice(unittest.TestCase):
@@ -150,7 +198,8 @@ class TestAIKeyOnDevice(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             s = config.load()
         self.assertEqual(s.anthropic_api_key, "sk-ant-from-file")
-        self.assertEqual(s.ai_key_path, self.tmp / "secrets" / "anthropic.key")
+        # resolve() on both sides: on Windows the temp folder comes back short (RUNNER~1)
+        self.assertEqual(s.ai_key_path, (self.tmp / "secrets" / "anthropic.key").resolve())
 
     def test_env_var_overrides_key_file(self):
         config.save_ai_key(self.tmp / "secrets" / "anthropic.key", "sk-ant-from-file")
@@ -158,6 +207,18 @@ class TestAIKeyOnDevice(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             s = config.load()
         self.assertEqual(s.anthropic_api_key, "sk-ant-from-env")
+
+
+class TestCostDisplay(unittest.TestCase):
+    """The table keeps exact micro-dollars; the owner reads dollars (manage.py ai-usage)."""
+
+    def test_micro_dollars_are_shown_as_dollars(self):
+        from manage import _usd
+        self.assertEqual(_usd(33_800), "0.0338$")          # one sonnet invoice
+        self.assertEqual(_usd(407_000), "0.407$")           # 1,000 haiku reads
+        self.assertEqual(_usd(2), "0.000002$")              # one input token: still visible
+        self.assertEqual(_usd(0), "0.0$")
+        self.assertEqual(_usd(None), "غير معروفة")          # unpriced model, not free
 
 
 if __name__ == "__main__":

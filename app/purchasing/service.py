@@ -181,7 +181,7 @@ class Purchasing:
         file_id, _ = self._store_file(ctx, data, filename, mime)
         inv_id = self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
         if usage_row is not None:
-            ai_usage.link_invoice(self.db, usage_row, inv_id)
+            ai_usage.link_invoice(self.db, ctx.org_id, usage_row, inv_id)
         return inv_id
 
     def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,

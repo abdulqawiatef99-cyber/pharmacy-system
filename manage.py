@@ -856,8 +856,14 @@ def cmd_set_ai_key(a, s):
     print("ليس في الكود ولا في قاعدة البيانات ولا في النسخ الاحتياطي. لا ترسله لأحد.")
 
 
-def _usd(v) -> str:
-    return "غير معروفة" if v is None else f"{v:.4f}$"
+def _usd(micros) -> str:
+    """Micro-dollars, the exact integer in the table, as dollars for the owner — never a
+    float, so what is shown is what was summed."""
+    if micros is None:
+        return "غير معروفة"
+    whole, frac = divmod(abs(int(micros)), 1_000_000)
+    frac6 = f"{frac:06d}".rstrip("0") or "0"
+    return f"{'-' if micros < 0 else ''}{whole}.{frac6}$"
 
 
 def _unpriced(n) -> str:
@@ -874,13 +880,13 @@ def cmd_ai_usage(a, s):
             rep = ai_usage.summary(db, o["id"])
             m, t = rep["month"], rep["total"]
             print(f"{o['name']} — شهر {rep['period']}: {m['n']} قراءة"
-                  f" بتكلفة تقديرية {_usd(m['cost_usd'])}{_unpriced(m['unpriced'])}"
-                  f" | الإجمالي: {t['n']} قراءة، {_usd(t['cost_usd'])}{_unpriced(t['unpriced'])}")
+                  f" بتكلفة تقديرية {_usd(m['cost_micros'])}{_unpriced(m['unpriced'])}"
+                  f" | الإجمالي: {t['n']} قراءة، {_usd(t['cost_micros'])}{_unpriced(t['unpriced'])}")
             if a.list:
                 for r in rep["recent"]:
                     print(f"  {r['created_at'][:16]}  {r['model'] or '?'}  {r['kind'] or '?'}"
                           f"  مدخل {r['input_tokens'] or 0} / مخرج {r['output_tokens'] or 0} توكن"
-                          f"  {_usd(r['cost_usd'])}")
+                          f"  {_usd(r['cost_micros'])}")
     finally:
         db.close()
 
