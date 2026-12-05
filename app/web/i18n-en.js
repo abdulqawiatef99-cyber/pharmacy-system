@@ -204,6 +204,7 @@ window.I18N_EN = {
 "فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر": "A list on the server differs from this PC's copy; the server's list is the one shown",
 "الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)": "The list was cleared on another PC; the empty list on the server is the one shown",
 "مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الاعتماد محتاج آخر نسخة": "Cannot save the list to the server right now; approving needs the latest copy",
+"مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الطلبية اللي على الشاشة دي لسه على الجهاز زي ما هي": "Cannot save the list to the server right now; the list on this screen is still on this device as it is",
 "القرار معتمد": "Decision approved",
 "— 0 صنف، 0 علبة، بواسطة 0 في 00": "— 0 items, 0 boxes, by 0 at 00",
 "الطلبية اتغيرت بعد الاعتماد": "The order changed after approval",
