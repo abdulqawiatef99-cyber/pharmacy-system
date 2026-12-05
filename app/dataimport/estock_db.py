@@ -734,6 +734,13 @@ def _plan_items(ex: Export, p: Plan, packs: dict[str, int]) -> None:
             p.issue("Products", pid, code, "sell_price", r.get("sell_price") or "(فاضي)",
                     "سعر الجمهور اتساب فاضي (يتحدد من شاشة الصنف أو أول فاتورة شراء)", kind="info" if price == 0 else "fixed")
             it["public_price"] = None
+            if price is not None and price < 0:
+                it["impossible_price"] = str(price)
+        elif piasters(price) > catalog.PRICE_MAX:
+            p.issue("Products", pid, code, "sell_price", r.get("sell_price"),
+                    "سعر الجمهور أكبر من 1,000,000 جنيه: اتساب فاضي والصنف ورصيده اتنقلوا", kind="fixed")
+            it["public_price"] = None
+            it["impossible_price"] = str(price)
         else:
             it["public_price"] = piasters(price)
             if exact_piasters(price) is None:
@@ -2118,11 +2125,15 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
     items_sha = H("items", ex.sha("Products", "Companys"), packs_sha)
 
     def do_items(run_id):
-        rows = []
+        rows, refused = [], []
         for it in plan.items:
             f = {k: it[k] for k in ("code", "name_en", "name_ar", "active_ingredient", "manufacturer", "is_drug",
                                      "pack_size", "public_price", "pack_unit_name", "base_unit_name")
                  if it.get(k) is not None}
+            if it.get("impossible_price") is not None:
+                # nothing is skipped in a migration: the item and its stock transfer, the price is stored empty,
+                # and the impossible value is recorded for the reconciliation report
+                refused.append({"code": it["code"], "value": it["impossible_price"]})
             if it["inactive"]:
                 f["status"] = "inactive"
             try:
@@ -2134,7 +2145,8 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
             for bc in it["barcodes"]:
                 catalog.add_barcode(db, ctx, iid, bc)
             rows.append(({"product_id": it["product_id"], "code": it["code"], "extras": it.get("extras", {})}, iid))
-        return rows, {"items": len(rows), "barcodes": sum(len(i["barcodes"]) for i in plan.items)}
+        return rows, {"items": len(rows), "barcodes": sum(len(i["barcodes"]) for i in plan.items),
+                      "refused_price": refused}
     runs["items"], r = _step(db, ctx, "items", "items", items_sha, esha, label, do_items)
     resumed += ["items"] if r else []
     matching.invalidate(ctx.org_id)
@@ -2377,6 +2389,14 @@ def reconcile(db: Database, ctx: Context, plan: Plan, runs: dict, ex: Export, ar
     if inventory.verify_balances(db, ctx.org_id):
         mm.append({"what": "stock", "code": "", "name": "", "detail": "أرصدة المخزن مش مطابقة لدفتر الحركات", "value": Decimal(0)})
     n_items = db.one("SELECT count(*) n FROM items WHERE org_id=?", (ctx.org_id,))["n"]
+    refused_price = []
+    if runs.get("items"):
+        row = db.one("SELECT report FROM import_runs WHERE id=?", (runs["items"],))
+        refused_price = json.loads((dict(row).get("report") if row else None) or "{}").get("refused_price") or []
+    for bad in refused_price:      # the item itself transferred with its stock; only its price is left empty
+        mm.append({"what": "items", "code": str(bad.get("code") or ""), "name": "",
+                   "detail": f"سعر مستحيل في إي ستوك: {bad.get('value')}. الصنف والرصيد اتنقلوا والسعر اتساب فاضي",
+                   "value": Decimal(0)})
     if n_items != len(plan.items) or len(item_map) != len(plan.items):
         mm.append({"what": "items", "code": "", "name": "", "detail": f"الأصناف {n_items}، إي ستوك {len(plan.items)}", "value": Decimal(0)})
     # active counts too (launch day 21/11: a wrong deleted/active reading made almost every item inactive while

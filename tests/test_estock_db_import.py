@@ -648,6 +648,54 @@ class TestCodexReview339(Base):
         res = self.run_import(tables=t, round_piastres=False)
         self.assertIn("vendor_current_money", {d["field"] for d in res["plan"].blocking})
 
+    def test_p1_impossible_price_never_drops_an_item_or_its_stock(self):
+        self._impossible_prices(hospital_batches=False)
+
+    def test_p1_impossible_price_never_drops_the_hospital_batches_either(self):
+        self._impossible_prices(hospital_batches=True)
+
+    def _impossible_prices(self, hospital_batches):
+        # migration rule (owner 14:35): nothing is skipped. An impossible price (negative, above the ceiling) is
+        # stored empty and named in the reconciliation report with the item code and the value; zero is the
+        # E-Stock path's existing behaviour (empty price, item and stock transferred). Counts and balances match.
+        t = base_tables()
+        t["Products"] += [product(9, "109", "Testhuge Tab", sell_price="2000000.0000"),
+                          product(10, "110", "Testneg Tab", sell_price="-7.0000"),
+                          product(11, "111", "Testzero Tab", sell_price="0.0000"),
+                          product(12, "112", "Testfine Tab", sell_price="12.0000")]
+        t["Product_Amount"] += [
+            stock_row(20, 9, 1, "6", "10.0000", "2027-01-01T00:00:00"),
+            stock_row(21, 9, 2, "3", "10.0000", "2027-01-01T00:00:00"),
+            stock_row(22, 10, 1, "7", "10.0000", "2027-01-01T00:00:00"),
+            stock_row(23, 10, 2, "2", "10.0000", "2027-01-01T00:00:00"),
+            stock_row(24, 11, 1, "8", "10.0000", "2027-01-01T00:00:00"),
+            stock_row(25, 11, 2, "1", "10.0000", "2027-01-01T00:00:00"),
+            stock_row(26, 12, 1, "9", "10.0000", "2027-01-01T00:00:00")]
+        with mock.patch.object(estock_db, "HOSPITAL_BATCHES", hospital_batches):
+            res = self.run_import(tables=t)
+        self.assertEqual(self.db.one("SELECT count(*) n FROM items")["n"], len(t["Products"]))   # none skipped
+        for code, own, hosp in (("109", 6, 3), ("110", 7, 2), ("111", 8, 1), ("112", 9, 0)):
+            self.assertEqual(self.units(code), own, code)
+            held = self.db.one(
+                "SELECT coalesce(sum(m.qty_delta),0) q FROM stock_movements m JOIN batches b ON b.id=m.batch_id"
+                " WHERE m.item_id=? AND b.owner='hospital'", (self.item(code)["id"],))["q"]
+            if hospital_batches:
+                self.assertEqual(held, hosp, code)
+        if not hospital_batches:     # the hospital store is listed in full in its report: no row lost
+            text = Path(res["reports"]["hospital_stock"]).read_text(encoding="utf-8-sig")
+            for name in ("Testhuge Tab", "Testneg Tab", "Testzero Tab"):
+                self.assertIn(name, text)
+        self.assertIsNone(self.item("109")["public_price"])
+        self.assertIsNone(self.item("110")["public_price"])
+        self.assertIn(self.item("111")["public_price"], (None, 0))
+        self.assertEqual(self.item("112")["public_price"], 1200)
+        by_code = {str(m.get("code")): m for m in res["reconciliation"]["mismatches"]}
+        self.assertIn("200000", str(by_code["109"]["detail"]))
+        self.assertIn("-7", str(by_code["110"]["detail"]))
+        self.assertFalse([m for m in res["reconciliation"]["mismatches"]
+                          if m["what"] == "items" and not m.get("code")], "item count must match E-Stock")
+        self.assertFalse([m for m in res["reconciliation"]["mismatches"] if m["what"] == "stock"])
+
     def test_p1_sub_piastre_price_is_listed_not_silent(self):
         t = base_tables()
         t["Products"][0]["sell_price"] = "30.0050"
