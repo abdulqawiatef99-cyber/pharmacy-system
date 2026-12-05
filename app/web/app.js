@@ -7479,6 +7479,7 @@ ${warn.join("\n")}`, "warn", 15000);
 }
 
 function bindPosExtras() {
+  const can = (p) => ME.permissions.includes(p);
   $("#posShift").addEventListener("click", (e) => { e.preventDefault(); location.hash = "#/shift"; });
   $("#posKick")?.addEventListener("click", (e) => { e.preventDefault(); drawerDialog(); });
   // reprint the last sale of THIS tab (this till); never opens the drawer; one request at a time
