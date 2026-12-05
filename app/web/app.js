@@ -5749,11 +5749,25 @@ const PR_RAW = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices"
 // the same list written by two screens must compare equal: keys in a fixed order, values field by field
 const prCanon = (o) => Object.keys(o).sort().map((k) => `${k}:${Object.keys(o[k] || {}).sort().map((f) => `${f}=${o[k][f]}`).join(",")}`).join(";");
 let prPush = null, prSaved = null, prSend = null, prDirty = false;
+let prBase = null;                                         // the rev of the server copy this screen started from
+let prStale = null, prStaleCb = null;                      // the refusal shown on the screen while its copy is out of date
 const prPut = (v) => {
   prDirty = false;
-  const p = api("/api/procurement/draft", { method: "PUT", body: { lines: v } })
-    .then((r) => { if (prSaved) prSaved(r); return r; })   // the save answers with the decision state: no reload needed
-    .catch((e) => { prDirty = true; throw e; });           // not saved: the decision must not run on the server's older copy
+  // the save carries the rev this screen read, so the server can refuse a copy that is already out of date instead
+  // of overwriting the other PC's work without a word (owner, 05/12); no rev yet means nothing to compare against
+  const p = api("/api/procurement/draft", { method: "PUT", body: { lines: v, ...(prBase == null ? {} : { based_on: prBase }) } })
+    .then((r) => {                                       // the save answers with the decision state: no reload needed
+      if (r && r.rev != null) prBase = r.rev;
+      if (prStale) { prStale = null; if (prStaleCb) prStaleCb(); }
+      if (prSaved) prSaved(r); return r;
+    })
+    .catch((e) => { prDirty = true;                      // not saved: the decision must not run on the server's older copy
+      if (e && e.code === "stale_draft") {               // the other PC saved in between: say so, keep the copy, and
+        prStale = e.message;                             // leave the way out on the screen until the person takes it
+        if (prStaleCb) prStaleCb();
+      }
+      toast(e.message, true);
+      throw e; });
   prSend = p;
   p.catch(() => {}).then(() => { if (prSend === p) prSend = null; });
   return p;
@@ -5861,16 +5875,32 @@ async function viewProcurement() {
     box.innerHTML = a ? `<b>القرار معتمد</b> — ${a.lines.length} صنف، ${a.total_packs} علبة، بواسطة ${esc(a.by_name || "—")} في ${esc(stamp(a.at))}${a.changed_since_approval ? ` <span class="badge b-warn">الطلبية اتغيرت بعد الاعتماد</span>` : ""}`
       : "الطلبية لسه ما اتعتمدتش. الاعتماد بيسجل مين وافق وإمتى، وأي تعديل بعده بيبان — تقدر ترجع في القرار.";
   };
+  // the way out of a refused save: the person presses it, and only then does the screen take the server's newer list.
+  // Nothing is reloaded on its own, and the local copy stays untouched until the press.
+  const takeServer = async () => {
+    const d = await api("/api/procurement/draft").catch(() => null);
+    if (!d) { toast("مش قادر أجيب نسخة السيرفر دلوقتي", true); return; }
+    if (prPush) { clearTimeout(prPush); prPush = null; }   // a save still waiting would carry the old copy up again
+    PR_RAW.set(d.lines && typeof d.lines === "object" ? d.lines : {});
+    st.approved = d.approved || null;
+    prBase = d.rev ?? null; prDirty = false; prStale = null;
+    toast("المعروض دلوقتي نسخة السيرفر، والتعديلات اللي كانت على الشاشة دي اتشالت");
+    draw();
+  };
+  prStaleCb = () => { if ($("#prOrder")) drawOrder(); };
   const drawOrder = () => {
     const g = groups(), ks = Object.keys(g);
     $("#prOrder").className = ks.length ? "" : "muted";
-    $("#prOrder").innerHTML = ks.length ? ks.map((sid) => `<div class="prGroup" data-sid="${esc(sid)}"><h3>${esc(supName(sid))} — ${g[sid].length} صنف</h3>
+    $("#prOrder").innerHTML = (prStale ? `<div class="row" id="prStale"><span class="badge b-warn">${esc(prStale)}</span>
+      <button type="button" class="btn small" id="prTakeServer">اعرض نسخة السيرفر</button></div>` : "")
+      + (ks.length ? ks.map((sid) => `<div class="prGroup" data-sid="${esc(sid)}"><h3>${esc(supName(sid))} — ${g[sid].length} صنف</h3>
       <ul>${g[sid].map((l) => `<li>${esc(l.label)} × <b>${l.packs}</b> علبة
         ${sid ? `<label class="f">اسمه عند المورد <input class="prName" data-id="${esc(l.item_id)}" value="${esc(l.supplier_name || "")}" placeholder="${esc(l.label)}"></label>` : ""}
         <button type="button" class="chip tgl prDel" data-id="${esc(l.item_id)}">شيل</button></li>`).join("")}</ul>
       <div class="row">${sid ? `<button type="button" class="btn small secondary prMsgBtn">نص الرسالة (للنسخ)</button>
         <button type="button" class="btn small prSent">اتبعتت: تابعها</button>` : `<span class="muted">اختار مورد للأصناف دي من الجدول.</span>`}</div></div>`).join("")
-      : "لسه مفيش أصناف في الطلبية.";
+      : "لسه مفيش أصناف في الطلبية.");
+    $("#prTakeServer")?.addEventListener("click", () => { takeServer(); });
     drawDecision();
   };
   const drawPrices = () => {
@@ -5957,15 +5987,19 @@ async function viewProcurement() {
       else if (draft.lines && Object.keys(draft.lines).length) {
         if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
           toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
-        PR_RAW.set(draft.lines); st.order = draft.lines;
+        PR_RAW.set(draft.lines); st.order = draft.lines; prBase = draft.rev ?? null;
       }
       else if (draft.updated_at) {
         // updated_at with no lines means it was saved and emptied: the empty list is the decision, so an older
         // copy on this PC is dropped instead of being sent back
         if (Object.keys(local).length) toast("الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)", true);
-        PR_RAW.set({}); st.order = {};
+        PR_RAW.set({}); st.order = {}; prBase = draft.rev ?? null;
       }
-      else if (Object.keys(local).length) api("/api/procurement/draft", { method: "PUT", body: { lines: local } }).catch(() => {});
+      else if (Object.keys(local).length) {     // the server never held a list for this branch: this one goes up
+        prBase = draft.rev ?? null;
+        api("/api/procurement/draft", { method: "PUT", body: { lines: local } })
+          .then((r) => { if (r && r.rev != null) prBase = r.rev; }).catch(() => {});
+      }
     }
     st.all = out.all_suppliers;
     st.sups = Object.fromEntries(out.all_suppliers.map((s) => [s.id, s.name]));
