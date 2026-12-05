@@ -5935,7 +5935,9 @@ async function viewProcurement() {
       : "مفيش طلبيات مفتوحة. بعد ما تبعت طلبية لمورد اضغط «اتبعتت: تابعها».";
   };
   const load = async () => {
-    await PR_ORDER.flush();                    // a save still waiting must reach the server before its copy is read back
+    // a save still waiting must reach the server before its copy is read back. When it does not get through, the copy
+    // on this screen is the only one holding those edits, so the merge below keeps it instead of replacing it
+    const saved = await PR_ORDER.flush();
     const [out] = await Promise.all([api(`/api/procurement/plan?${params()}`),
       ME.permissions.includes("suppliers.read") ? api("/api/suppliers").then(supMetaSet).catch(() => {}) : null]);  // recency for the pickers
     st.rows = out.rows;
@@ -5946,7 +5948,13 @@ async function viewProcurement() {
     if (draft) {
       st.approved = draft.approved || null;
       const local = PR_RAW.get();
-      if (draft.lines && Object.keys(draft.lines).length) {
+      if (!saved) {
+        // the save did not reach the server: the edits on this screen are the only copy of them, so the server's older
+        // list does not replace them (Codex P2 on #625). The next save still sends them up.
+        st.order = local;
+        toast("مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الطلبية اللي على الشاشة دي لسه على الجهاز زي ما هي", true);
+      }
+      else if (draft.lines && Object.keys(draft.lines).length) {
         if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
           toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
         PR_RAW.set(draft.lines); st.order = draft.lines;

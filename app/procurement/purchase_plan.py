@@ -204,10 +204,24 @@ def set_line(db: Database, ctx: Context, order_id: str, item_id: str, *, status:
         ln["status"], ln["at"] = status, (at if status in ("arrived", "partial") else None)
         if status in ("sent", "na"):
             ln.pop("receipts", None)               # a reset line carries no deliveries any more
+            ln.pop("receipt_keys", None)           # ...and no keys standing for them, so a new delivery counts again
+            ln.pop("last_key", None)
         _save(db, ctx.org_id, orders, at)
         audit.record(db, ctx, "purchase_order.line", "purchase_order", order_id, before=before,
                      after={"item_id": item_id, "status": status, "got": ln["got"]})
     return _shape(o)
+
+
+def _receipt_keys(ln: dict) -> list:
+    """The keys of the deliveries already recorded on this line. A line written before the keys were kept as a list
+    carries only its last one (Codex P2 on #625: keeping just the last key let a late retry of an older delivery
+    through and recorded it twice: 3 + 3 of 10 came out 9)."""
+    keys = ln.get("receipt_keys")
+    keys = list(keys) if isinstance(keys, list) else []
+    last = ln.get("last_key")
+    if last is not None and last not in keys:
+        keys.append(last)
+    return keys
 
 
 def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, packs, key=None, now=None) -> dict:
@@ -223,7 +237,7 @@ def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, pack
         ln = next((x for x in (o or {}).get("lines", []) if x.get("item_id") == item_id), None)
         if not ln:
             raise NotFound("الطلبية أو الصنف غير موجود")
-        if key and ln.get("last_key") == key:
+        if key and key in _receipt_keys(ln):
             return _shape(o)                       # the same submit twice is one delivery, not two
         if ln.get("status") == "na":
             raise ValidationFailed("السطر ده متعلم «مش موجود عنده»؛ رجّعه «اتبعتت» الأول")
@@ -234,7 +248,8 @@ def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, pack
         receipts.append({"at": at, "packs": n, "by": ctx.user_id})
         ln["receipts"] = receipts
         if key:
-            ln["last_key"] = key
+            ln["receipt_keys"] = _receipt_keys(ln) + [key]
+            ln["last_key"] = key                   # kept as well: a build without the list still sees the last key
         ln["got"] = got + n
         ln["status"] = "arrived" if ln["got"] >= want else "partial"
         ln["at"] = at
