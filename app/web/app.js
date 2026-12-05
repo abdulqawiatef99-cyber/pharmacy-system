@@ -6255,8 +6255,13 @@ POS_COMPACT.addEventListener("change", () => {
     syncQuick();
   }
 });
-const POS = { method: "cash", channel: null, split: false, parts: [], rcpt: {}, saving: null,
-              adding: new Map(), completing: false };
+const POS = { rcpt: {}, saving: null, adding: new Map(), completing: false };
+// The payment of an open invoice (method, wallet/card channel, split and its parts) is kept WITH that invoice, by its id,
+// so moving to another invoice and back finds it as it was left (owner at the machine: a credit invoice came back
+// as cash). POS.method & co. read and write the open invoice's own entry; a new invoice starts as cash.
+const POS_PAY = new Map();
+const posPay = () => { const k = SALE?.id || ""; if (!POS_PAY.has(k)) POS_PAY.set(k, { method: "cash", channel: null, split: false, parts: [] }); return POS_PAY.get(k); };
+for (const f of ["method", "channel", "split", "parts"]) Object.defineProperty(POS, f, { get: () => posPay()[f], set: (v) => { posPay()[f] = v; }, enumerable: true });
 // #81: no receipt unless the cashier asks (F4) or the owner's amount rule picks one. An explicit choice wins
 // over the rule for that sale only (POS.rcpt is keyed by sale id, so the next sale starts fresh).
 // A delivery sale always prints one receipt on completion.
@@ -6289,7 +6294,7 @@ function linePrice(l) {
 }
 async function openDraft(id) {
   SALE = id ? await api(`/api/sales/${id}`) : await api("/api/sales", { method: "POST", body: {} });
-  POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; POS.details = false;
+  POS.details = false;                           // the payment is not reset: it stays with the invoice (POS_PAY)
 }
 
 async function viewPos(afterCheckout = false, doneId = null) {
