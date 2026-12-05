@@ -5748,15 +5748,29 @@ const prStore = (k) => ({
 const PR_RAW = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices");
 // the same list written by two screens must compare equal: keys in a fixed order, values field by field
 const prCanon = (o) => Object.keys(o).sort().map((k) => `${k}:${Object.keys(o[k] || {}).sort().map((f) => `${f}=${o[k][f]}`).join(",")}`).join(";");
-let prPush = null, prSaved = null;
+let prPush = null, prSaved = null, prSend = null, prDirty = false;
+const prPut = (v) => {
+  prDirty = false;
+  const p = api("/api/procurement/draft", { method: "PUT", body: { lines: v } })
+    .then((r) => { if (prSaved) prSaved(r); return r; })   // the save answers with the decision state: no reload needed
+    .catch((e) => { prDirty = true; throw e; });           // not saved: the decision must not run on the server's older copy
+  prSend = p;
+  p.catch(() => {}).then(() => { if (prSend === p) prSend = null; });
+  return p;
+};
 const PR_ORDER = {
   get: () => PR_RAW.get(),
-  set(v) { PR_RAW.set(v); clearTimeout(prPush); prPush = setTimeout(async () => {
-    try {
-      const r = await api("/api/procurement/draft", { method: "PUT", body: { lines: v } });
-      if (prSaved) prSaved(r);                 // the save answers with the decision state: no reload needed
-    } catch { /* offline: the browser copy stays and is pushed up when the server answers again */ }
+  set(v) { PR_RAW.set(v); prDirty = true; clearTimeout(prPush); prPush = setTimeout(() => {
+    prPush = null;
+    prPut(v).catch(() => {});                  // offline: the browser copy stays and is pushed up when the server answers again
   }, 500); },
+  // a decision must freeze what is on the screen, so a save still waiting (or one that failed) is sent and finished first
+  async flush() {
+    if (prPush) { clearTimeout(prPush); prPush = null; }
+    if (prDirty) prPut(PR_RAW.get()).catch(() => {});
+    if (prSend) { try { await prSend; } catch { return false; } }
+    return !prDirty;
+  },
 };
 
 async function viewProcurement() {
@@ -5921,6 +5935,7 @@ async function viewProcurement() {
       : "مفيش طلبيات مفتوحة. بعد ما تبعت طلبية لمورد اضغط «اتبعتت: تابعها».";
   };
   const load = async () => {
+    await PR_ORDER.flush();                    // a save still waiting must reach the server before its copy is read back
     const [out] = await Promise.all([api(`/api/procurement/plan?${params()}`),
       ME.permissions.includes("suppliers.read") ? api("/api/suppliers").then(supMetaSet).catch(() => {}) : null]);  // recency for the pickers
     st.rows = out.rows;
@@ -6068,6 +6083,8 @@ async function viewProcurement() {
     if (!confirm("اعتماد الطلبية يسجل مين وافق وإمتى على الأصناف والكميات دي. البرنامج ما بيبعتهاش ولا بيشتري أي صنف. تكمل؟")) return;
     b.disabled = true;
     try {
+      // the decision is on what is on the screen: a list still waiting in the 500 ms save has to land first
+      if (!(await PR_ORDER.flush())) { toast("مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الاعتماد محتاج آخر نسخة", true); return; }
       const r = await api("/api/procurement/draft/approve", { method: "POST" });
       st.approved = r.approved || null;
       toast(r.already_approved ? "الطلبية دي معتمدة من قبل؛ ما اتسجلتش تاني" : "اتعتمدت");
