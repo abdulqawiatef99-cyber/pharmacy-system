@@ -1,0 +1,1314 @@
+From b46f9568c255bb58d8749a0b66ae270d81c00d1f Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Sat, 5 Dec 2026 13:49:39 +0200
+Subject: [PATCH] =?UTF-8?q?=D8=AD=D8=AF=D9=88=D8=AF=20=D9=83=D9=85=D9=8A?=
+ =?UTF-8?q?=D8=A9=20=D9=88=D8=B3=D8=B9=D8=B1:=20=D9=85=D9=86=D8=B9=20?=
+ =?UTF-8?q?=D8=A7=D9=84=D8=A3=D8=B1=D9=82=D8=A7=D9=85=20=D8=BA=D9=8A=D8=B1?=
+ =?UTF-8?q?=20=D8=A7=D9=84=D9=85=D8=B9=D9=82=D9=88=D9=84=D8=A9=20=D9=81?=
+ =?UTF-8?q?=D9=8A=20=D9=81=D8=A7=D8=AA=D9=88=D8=B1=D8=A9=20=D8=A7=D9=84?=
+ =?UTF-8?q?=D8=B4=D8=B1=D8=A7=D8=A1=20=D9=88=D8=A7=D9=84=D8=AC=D8=B1=D8=AF?=
+ =?UTF-8?q?=20=D9=88=D8=B3=D8=B9=D8=B1=20=D8=A7=D9=84=D8=B5=D9=86=D9=81?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- فاتورة الشراء: صنف بلا تاريخ شراء معتمد وفوق 10,000 علبة يطلب سببًا مكتوبًا، وفوق
+  100,000 علبة يُرفض. السبب يُسجل في acknowledged_issues وفي audit_log. الأصناف التي
+  لها تاريخ شراء كما هي. السقف إجمالي الصنف في الفاتورة كلها مع البونص، والأسطر غير
+  المربوطة بصنف لا تُجمع مع بعضها.
+- الجرد: كمية أكبر من 10,000 تطلب سببًا، وأكبر من 100,000 تُرفض، وفرق ضخم عن كمية
+  النظام يطلب تأكيدًا. الإجمالي عبر الأماكن هو المرجع: العدّ في مكان تانٍ يقول له
+  الإجمالي والمكان المطلوب تصحيحه، وإعادة عدّ مكان واحد ينزّل الإجمالي تحت السقف
+  مقبولة، والاعتماد يعيد فحص السقف. الجرد الأعمى لا يُظهر كمية النظام.
+- سعر الصنف: يُرفض فوق 1,000,000 جنيه، والسالب، والصفر (قاعدة المالك 14:01)، على
+  بطاقة الصنف وعلى كل من يكتب items.public_price ومنهم اعتماد فاتورة الشراء. رسالة
+  الصفر والسالب خاصة بهما، لا رسالة المدى العامة.
+- استيراد الأصناف: سعر مستحيل في سطر أصبح خطأ سطر بالقيمة ورقم السطر، لا فشلًا للملف
+  كله (H1).
+- تحذير السعر بعد «تم الحفظ»، والسطر المرفوض يُعاد رسمه من المخزَّن، وأي مشكلة تُقبل
+  بسبب مكتوب تُرسل إشعارًا للمالك والمديرين بنفس آلية إشعار "صلاحية أقل من 3 شهور".
+
+بدون migration وبدون تغيير في البيانات المخزنة. لا تغيير في أي تقريب.
+---
+ app/api/app.py                               |  15 +-
+ app/catalog/service.py                       |  21 ++
+ app/dataimport/estock_db.py                  |  28 +-
+ app/dataimport/service.py                    |   8 +
+ app/inventory/counting.py                    |  95 ++++-
+ app/purchasing/sanity.py                     |  33 +-
+ app/purchasing/service.py                    |  35 ++
+ app/purchasing/validation.py                 |  14 +
+ app/web/app.js                               |  24 +-
+ app/web/i18n-en.js                           |   1 +
+ tests/test_estock_db_import.py               |  12 +
+ tests/test_u5_quantity_and_price_ceilings.py | 236 ++++++++++++
+ tests/test_u5b_ceilings_v2.py                | 366 +++++++++++++++++++
+ 13 files changed, 869 insertions(+), 19 deletions(-)
+ create mode 100644 tests/test_u5_quantity_and_price_ceilings.py
+ create mode 100644 tests/test_u5b_ceilings_v2.py
+
+diff --git a/app/api/app.py b/app/api/app.py
+index 268c2213..48e608f1 100644
+--- a/app/api/app.py
++++ b/app/api/app.py
+@@ -2036,7 +2036,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None
+                     item_card.set_category(db, ctx, [iid], str(b["category_id"]))
+             else:
+                 iid = make()          # review P2: no outer transaction, so the search index is patched, not dropped
+-            return J(catalog.get_item(db, ctx, iid), status_code=201)
++            created = catalog.get_item(db, ctx, iid)
++            if created.get("public_price") == 0:
++                created = {**created, "warning": catalog.ZERO_PRICE_WARNING}
++            return J(created, status_code=201)
+ 
+         return await run_in_threadpool(create)
+ 
+@@ -2051,7 +2054,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None
+     @handler
+     async def item_update(req):
+         ctx = await run_in_threadpool(ctx_of, req)
+-        return J(await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], await body(req)))
++        changes = await body(req)
++        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
++        if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
++            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
++        return J(saved)
+ 
+     @handler
+     async def suppliers_list(req):
+@@ -2520,7 +2527,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None
+                                          qty=qty, batch_id=b.get("batch_id"),
+                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
+                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
+-                                         confirm_repeat=b.get("confirm_repeat") is True))
++                                         confirm_repeat=b.get("confirm_repeat") is True,
++                                         reason=str(b.get("reason") or "")[:300] or None,
++                                         confirm_big_difference=b.get("confirm_big_difference") is True))
+ 
+     @handler
+     async def counts_variances(req):
+diff --git a/app/catalog/service.py b/app/catalog/service.py
+index 7f4e4149..d2910a5e 100644
+--- a/app/catalog/service.py
++++ b/app/catalog/service.py
+@@ -83,6 +83,26 @@ def find_supplier_by_name(db: Database, org_id: str, raw: str | None) -> str | N
+ 
+ 
+ # -------------------------------------------------------------------- items
++PRICE_MAX = 100_000_000          # piasters: 1,000,000 EGP is the highest public price of one item
++PRICE_CEILING_MESSAGE = "سعر الجمهور أكبر من 1,000,000 جنيه ومش مقبول. راجع السعر (ممكن يكون فيه صفر زيادة)"
++ZERO_PRICE_WARNING = "السعر صفر: الصنف هيتباع بسعر صفر لحد ما تحدد له سعر"
++
++
++ZERO_PRICE_REFUSED = "سعر الجمهور لازم يكون أكبر من صفر: صفر أو سالب مش مقبول. حدد سعر للصنف"
++
++
++def check_public_price(price) -> None:
++    """Every writer of a public price goes through here: the item card, the new item, and a purchase invoice's
++    approval (which writes items.public_price). Owner 14:01: an impossible price is refused, never stored — above
++    the ceiling, negative, or zero."""
++    if price is None:
++        return
++    if price > PRICE_MAX:
++        raise ValidationFailed(PRICE_CEILING_MESSAGE, code="public_price_over_ceiling")
++    if price <= 0:
++        raise ValidationFailed(ZERO_PRICE_REFUSED, code="public_price_not_positive")
++
++
+ def _clean_item(data: dict) -> dict:
+     out = {k: data.get(k) for k in ITEM_FIELDS if k in data}
+     for k in ("code", "name_en", "name_ar", "active_ingredient", "strength", "manufacturer",
+@@ -110,6 +130,7 @@ def _clean_item(data: dict) -> dict:
+         raise ValidationFailed("عدد الوحدات في العبوة يجب أن يكون 1 أو أكثر")
+     if out.get("public_price") is not None and out["public_price"] < 0:
+         raise ValidationFailed("السعر لا يكون بالسالب")
++    check_public_price(out.get("public_price"))
+     return out
+ 
+ 
+diff --git a/app/dataimport/estock_db.py b/app/dataimport/estock_db.py
+index e2bb3a9b..1d7a7ee5 100644
+--- a/app/dataimport/estock_db.py
++++ b/app/dataimport/estock_db.py
+@@ -2118,11 +2118,17 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
+     items_sha = H("items", ex.sha("Products", "Companys"), packs_sha)
+ 
+     def do_items(run_id):
+-        rows = []
++        rows, refused = [], []
+         for it in plan.items:
+             f = {k: it[k] for k in ("code", "name_en", "name_ar", "active_ingredient", "manufacturer", "is_drug",
+                                      "pack_size", "public_price", "pack_unit_name", "base_unit_name")
+                  if it.get(k) is not None}
++            price = f.get("public_price")
++            if price is not None and (price <= 0 or price > catalog.PRICE_MAX):
++                # the H1 shape: one impossible legacy price must not abort the whole import. The row is refused
++                # by code and value, and the products that pass are created.
++                refused.append({"code": it["code"], "value": price})
++                continue
+             if it["inactive"]:
+                 f["status"] = "inactive"
+             try:
+@@ -2134,7 +2140,8 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
+             for bc in it["barcodes"]:
+                 catalog.add_barcode(db, ctx, iid, bc)
+             rows.append(({"product_id": it["product_id"], "code": it["code"], "extras": it.get("extras", {})}, iid))
+-        return rows, {"items": len(rows), "barcodes": sum(len(i["barcodes"]) for i in plan.items)}
++        return rows, {"items": len(rows), "barcodes": sum(len(i["barcodes"]) for i in plan.items),
++                      "refused_price": refused}
+     runs["items"], r = _step(db, ctx, "items", "items", items_sha, esha, label, do_items)
+     resumed += ["items"] if r else []
+     matching.invalidate(ctx.org_id)
+@@ -2218,7 +2225,9 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
+     def do_stock(run_id):
+         rows, units = [], 0
+         for s in plan.stock:
+-            iid = item_map[s["product_id"]]
++            iid = item_map.get(s["product_id"])
++            if iid is None:                  # its product was refused for an impossible price
++                continue
+             bid = inventory.get_or_create_batch(db, ctx, iid, s.get("batch_no"), s["expiry"], "day" if s["expiry"] else None)
+             if bid and s.get("batch_price") is not None:     # the legal price printed on this batch
+                 db.execute("UPDATE batches SET public_price=? WHERE id=? AND org_id=? AND public_price IS NULL",
+@@ -2245,7 +2254,9 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
+         def do_hospital(run_id):
+             rows, units = [], 0
+             for h in hosp:
+-                iid = item_map[h["product_id"]]
++                iid = item_map.get(h["product_id"])
++                if iid is None:
++                    continue
+                 bid = inventory.get_or_create_batch(db, ctx, iid, h["batch_no"], h["expiry"],
+                                                     "day" if h["expiry"] else None, owner="hospital")
+                 db.execute("UPDATE batches SET owner='hospital' WHERE id=? AND org_id=?", (bid, ctx.org_id))
+@@ -2377,7 +2388,14 @@ def reconcile(db: Database, ctx: Context, plan: Plan, runs: dict, ex: Export, ar
+     if inventory.verify_balances(db, ctx.org_id):
+         mm.append({"what": "stock", "code": "", "name": "", "detail": "أرصدة المخزن مش مطابقة لدفتر الحركات", "value": Decimal(0)})
+     n_items = db.one("SELECT count(*) n FROM items WHERE org_id=?", (ctx.org_id,))["n"]
+-    if n_items != len(plan.items) or len(item_map) != len(plan.items):
++    refused_price = []
++    if runs.get("items"):
++        row = db.one("SELECT report FROM import_runs WHERE id=?", (runs["items"],))
++        refused_price = json.loads((dict(row).get("report") if row else None) or "{}").get("refused_price") or []
++    for bad in refused_price:      # named with its value: not a silent gap in the count
++        mm.append({"what": "items", "code": str(bad.get("code") or ""), "name": "",
++                   "detail": f"صنف متساب لسعر مستحيل: {bad.get('value')}", "value": Decimal(0)})
++    if n_items != len(item_map):
+         mm.append({"what": "items", "code": "", "name": "", "detail": f"الأصناف {n_items}، إي ستوك {len(plan.items)}", "value": Decimal(0)})
+     # active counts too (launch day 21/11: a wrong deleted/active reading made almost every item inactive while
+     # the total still matched)
+diff --git a/app/dataimport/service.py b/app/dataimport/service.py
+index 3c86bafe..2b77f602 100644
+--- a/app/dataimport/service.py
++++ b/app/dataimport/service.py
+@@ -294,6 +294,14 @@ class DataImport:
+             else:
+                 action, target, more = self._plan_stock(ctx, d, options)
+             issues += more
++            if kind == "items" and d.get("public_price") is not None:
++                price = to_piasters(Decimal(d["public_price"]))
++                if price <= 0 or price > catalog.PRICE_MAX:
++                    # owner 14:01: an impossible price is refused. One such row must not kill the file (H1):
++                    # the row is refused by its number and its value, and the rows that pass import normally.
++                    issues.append({"code": "public_price_impossible", "value": d["public_price"],
++                                   "max": catalog.PRICE_MAX // 100})
++                    action = "error"
+             # duplicates inside the file itself
+             if kind == "items" and d.get("_dedupe_base"):
+                 maker = d["_dedupe"][len(d["_dedupe_base"]):]
+diff --git a/app/inventory/counting.py b/app/inventory/counting.py
+index 5107b6e5..54756cf0 100644
+--- a/app/inventory/counting.py
++++ b/app/inventory/counting.py
+@@ -29,6 +29,9 @@ from . import service as inventory
+ 
+ 
+ REPEAT_SECONDS = 2
++COUNT_REASON_ABOVE = 10000       # base units: a counted quantity above this needs a written reason
++COUNT_HARD_MAX = 100000          # base units: above this the entry is refused, with or without a reason
++COUNT_BIG_DIFFERENCE = 10000     # base units: a counted figure this far from the system's needs a confirmation
+ # the pharmacy's own lots (a hospital-owned lot is not ours: #520/#547); with "LEFT JOIN batches b"
+ PHARMACY_OWNED = inventory.PHARMACY_OWNED
+ 
+@@ -51,6 +54,10 @@ def _now() -> str:
+     return iso(utcnow())
+ 
+ 
++def _too_big(qty: int) -> str:
++    return f"الكمية {qty:,} أكتر من 100,000 وحدة ومش مقبولة في الجرد. راجع الرقم (ممكن يكون فيه صفر زيادة)"
++
++
+ class Counting:
+     def __init__(self, db: Database):
+         self.db = db
+@@ -162,12 +169,15 @@ class Counting:
+ 
+     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
+                location: str = "", mode: str = "set", recount: bool = False,
+-               device: str | None = None, confirm_repeat: bool = False) -> dict:
++               device: str | None = None, confirm_repeat: bool = False, reason: str | None = None,
++               confirm_big_difference: bool = False) -> dict:
+         ctx.require("inventory.count")
+         if mode not in ("set", "add"):
+             raise ValidationFailed("وضع غير صحيح")
+         if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:        # true is not 1 unit
+             raise ValidationFailed("الكمية يجب أن تكون عددًا صحيحًا موجبًا")
++        if qty > COUNT_HARD_MAX:
++            raise ValidationFailed(_too_big(qty), code="count_qty_over_ceiling")
+         with self.db.transaction():
+             s = self._session(ctx, sid, open_only=True)
+             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+@@ -201,6 +211,42 @@ class Counting:
+                 elif live["counted_by"] != ctx.user_id and not recount:
+                     raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="already_counted",
+                                    details={"qty": live["qty"], "counted_at": live["counted_at"]})
++            if new_qty > COUNT_HARD_MAX:         # "add" on top of an earlier entry
++                raise ValidationFailed(_too_big(new_qty), code="count_qty_over_ceiling")
++            reason = (reason or "").strip()
++            # M1: an item counted in two places is one figure for the ceiling. Checking only this entry let two
++            # 8,000s in two locations pass with no reason and left approval as the only place that noticed.
++            elsewhere_qty = self.db.one(
++                "SELECT coalesce(sum(qty),0) q FROM count_entries WHERE session_id=? AND item_id=?"
++                " AND batch_key=? AND superseded_by IS NULL AND id<>?",
++                (sid, item_id, key, live["id"] if live else ""))["q"]
++            item_total = elsewhere_qty + new_qty
++            where = loc or "بدون مكان"
++            if item_total > COUNT_HARD_MAX:
++                raise ValidationFailed(
++                    f"إجمالي الصنف في الجرد {item_total:,} وحدة (المكان «{where}» لوحده {new_qty:,})،"
++                    " وأكبر من 100,000 ومش مقبول. صحّح رقم المكان اللي فيه الزيادة",
++                    code="count_qty_over_ceiling", details={"qty": item_total, "location": where})
++            if item_total > COUNT_REASON_ABOVE and len(reason) < 5:
++                if elsewhere_qty:
++                    raise Conflict(
++                        f"إجمالي الصنف في الجرد بقى {item_total:,} وحدة: «{where}» فيه {new_qty:,}،"
++                        f" وفيه {elsewhere_qty:,} في مكان تاني. اكتب سبب الكمية دي، أو صحّح رقم المكان",
++                        code="count_reason_required", details={"qty": item_total, "location": where,
++                                                               "elsewhere_qty": elsewhere_qty})
++                raise Conflict(f"الكمية {new_qty:,} وحدة كبيرة (أكتر من {COUNT_REASON_ABOVE:,}). اكتب سبب واضح للكمية دي",
++                               code="count_reason_required", details={"qty": new_qty, "location": where})
++            system = (inventory.batch_qty(self.db, ctx.org_id, s["branch_id"], item_id, batch_id) if batch_id
++                      else inventory._item_qty(self.db, ctx.org_id, s["branch_id"], item_id))
++            difference = abs(new_qty - system)
++            if difference > COUNT_BIG_DIFFERENCE and confirm_big_difference is not True:
++                if s["blind"]:
++                    # a blind count never learns the system figure, not even inside the question (review v2)
++                    raise Conflict("الفرق كبير جدًا بين اللي عدّيته والرصيد المسجل. متأكد من الرقم؟",
++                                   code="count_big_difference", details={"qty": new_qty})
++                raise Conflict(f"الفرق كبير جدًا: الجرد {new_qty:,} والنظام {system:,} (فرق {difference:,} وحدة)."
++                               " متأكد من الرقم؟", code="count_big_difference",
++                               details={"qty": new_qty, "system_qty": system, "difference": difference})
+             eid = new_id()
+             seq = self.db.one("SELECT coalesce(max(rowid),0) s FROM stock_movements")["s"]
+             if live:
+@@ -210,6 +256,14 @@ class Counting:
+                             " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                             (eid, sid, ctx.org_id, item_id, key, loc, new_qty, ctx.user_id, device,
+                              _now(), seq))
++            if item_total > COUNT_REASON_ABOVE:      # the figure that needed the reason: the item's total
++                audit.record(self.db, ctx, "count.large_entry", "count_session", sid,
++                             after={"entry_id": eid, "item_id": item_id, "batch_id": batch_id, "qty": new_qty,
++                                    "system_qty": system, "reason": reason})
++            if difference > COUNT_BIG_DIFFERENCE:
++                audit.record(self.db, ctx, "count.large_difference", "count_session", sid,
++                             after={"entry_id": eid, "item_id": item_id, "batch_id": batch_id, "qty": new_qty,
++                                    "system_qty": system, "difference": difference, "reason": reason or None})
+         out = {"entry_id": eid, "qty": new_qty}
+         if not s["blind"]:
+             out["system_qty"] = inventory.stock_for_item(self.db, ctx, item_id)["total_qty"] \
+@@ -267,6 +321,20 @@ class Counting:
+         else:
+             r["problem_message"] = message
+ 
++    def _large_entry_reasons(self, org_id: str, sid: str) -> dict[str, str]:
++        """The written reason of each counted entry above the threshold, as the recording step logged it. The entry
++        row has no reason column (this patch adds no migration), so its audit row is the record."""
++        out: dict[str, str] = {}
++        for row in self.db.all("SELECT after_json FROM audit_log WHERE org_id=? AND action='count.large_entry'"
++                               " AND entity_id=?", (org_id, sid)):
++            try:
++                after = json.loads(row["after_json"] or "{}")
++            except ValueError:
++                continue
++            if after.get("entry_id") and (after.get("reason") or "").strip():
++                out[after["entry_id"]] = after["reason"]
++        return out
++
+     def variances(self, ctx: Context, sid: str) -> dict:
+         ctx.require("inventory.adjust")
+         with self.db.read_snapshot():
+@@ -285,6 +353,8 @@ class Counting:
+                                     "counted": 0, "seq": e["ledger_seq"], "last_seq": e["ledger_seq"],
+                                     "level": "batch" if e["batch_key"] else "item"})
+             r["counted"] += e["qty"]
++            r.setdefault("_entries", []).append(e["id"])
++            r.setdefault("_places", []).append((e["location"] or "بدون مكان", e["qty"]))
+             r["seq"] = min(r["seq"], e["ledger_seq"])
+             r["last_seq"] = max(r["last_seq"], e["ledger_seq"])
+         # an item counted both by batch and at item level is ambiguous
+@@ -292,6 +362,7 @@ class Counting:
+         hospital = {k for k in rows if k[1] and (self.db.one(
+             "SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=?",
+             (k[1], ctx.org_id)) or {"o": "pharmacy"})["o"] != "pharmacy"}
++        large_reasons = self._large_entry_reasons(ctx.org_id, sid)
+         items_level = {k[0] for k in rows if k[1] == ""}
+         items_batch = {k[0] for k in rows if k[1] != "" and k not in hospital}
+         out = []
+@@ -343,6 +414,20 @@ class Counting:
+                 self._problem(r, "adjusted_since_count",
+                               f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
+                               " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
++            # review v2: approval re-checks the ceilings the recording step applies, so a count stored before
++            # this patch (or by an older client) cannot be approved unchecked
++            places = "، ".join(f"«{p}» {q:,}" for p, q in r.get("_places") or [])
++            where = f" ({places})" if len(r.get("_places") or []) > 1 else ""
++            if r["counted"] > COUNT_HARD_MAX:
++                self._problem(r, "count_qty_over_ceiling",
++                              f"«{r['label']}»: الإجمالي المجرود {r['counted']:,} وحدة{where} أكبر من 100,000"
++                              " ومش مقبول. صحّح رقم المكان اللي فيه الزيادة قبل الاعتماد")
++            elif r["counted"] > COUNT_REASON_ABOVE and not any(large_reasons.get(x) for x in r.get("_entries") or []):
++                self._problem(r, "count_reason_required",
++                              f"«{r['label']}»: الإجمالي المجرود {r['counted']:,} وحدة{where} كبير ومفيش سبب"
++                              " مكتوب له. اعد عدّ المكان اللي فيه الرقم الغلط واكتب السبب قبل الاعتماد")
++            r.pop("_entries", None)
++            r.pop("_places", None)
+             r.pop("last_seq")
+             if (item_id, bk) in hospital:       # M-011: shown as counted, but approval leaves it alone
+                 r.pop("problem", None)
+@@ -452,6 +537,14 @@ class Counting:
+                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units + u["system_qty"], loss_value + value
+                     if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"]) is None:
+                         loss_nocost += 1
++            large = [r for r in v["lines"] if not r.get("skipped") and r["counted"] > COUNT_REASON_ABOVE]
++            if large:
++                # owner 14:01: a large quantity that passes with a written reason tells the owner and the managers,
++                # the same way a short-expiry purchase acceptance does
++                notify.emit(self.db, ctx, "count_large_accepted", "warning",
++                            "جرد: كمية كبيرة اتقبلت بكتابة سبب",
++                            "، ".join(f"{r['label']}: {r['counted']:,} وحدة" for r in large)[:500],
++                            "count_session", sid)
+             report = {"summary": v["summary"], "adjustment_lines": posted,
+                       "zero_uncounted": zero_uncounted, "reason": reason, "shortage_reason": shortage_reason,
+                       "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None,
+diff --git a/app/purchasing/sanity.py b/app/purchasing/sanity.py
+index 2a274cd7..397fb537 100644
+--- a/app/purchasing/sanity.py
++++ b/app/purchasing/sanity.py
+@@ -26,18 +26,32 @@ def unusual_issues(db, inv, lines, items, settings):
+     for item_id, group in by_item.items():
+         item = items[item_id]
+         qty = sum(l["qty"] + (l["bonus_qty"] or 0) for l in group)
++        recent = None
+         if qty >= settings["qty_min"]:
+-            recent = db.all(
+-                "SELECT SUM(l.qty + l.bonus_qty) qty FROM purchase_invoice_lines l"
+-                " JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
+-                " WHERE l.org_id=? AND l.item_id=? AND p.branch_id=? AND p.status='approved'"
+-                " GROUP BY p.id ORDER BY p.approved_at DESC, p.id DESC LIMIT 10", (org, item_id, branch))
++            recent = _recent_purchases(db, org, branch, item_id)
+             multiplier = settings["qty_multiple"]
+             usual_total = sum(r["qty"] or 0 for r in recent)
+             if usual_total > 0 and qty * len(recent) > usual_total * multiplier:
+                 found.append(issue("unusual_qty", group[0], "qty", qty=qty,
+                                    max_qty=max(settings["qty_min"] - 1, usual_total * multiplier // len(recent)),
+                                    item_id=item_id))
++        if qty > validation.QTY_NO_HISTORY_MAX and not any(f.code == "unusual_qty" and f.details.get("item_id") == item_id
++                                                           for f in found):
++            # an item never bought here has nothing to compare with: a typo of extra zeros passed silently
++            if recent is None:
++                recent = _recent_purchases(db, org, branch, item_id)
++            if not recent:
++                found.append(validation.Issue("error", "unusual_qty", validation.MESSAGES["unusual_qty_no_history"],
++                                              group[0]["id"], "qty",
++                                              {"qty": qty, "max_qty": validation.QTY_NO_HISTORY_MAX,
++                                               "no_history": True, "item_id": item_id}))
++        if qty > validation.QTY_HARD_MAX:
++            # the ceiling is the item's total on this invoice, bonus included: three lines of 90,000 are the same
++            # 270,000 boxes as one line of 270,000, and 2 boxes with a 500,000 bonus are 500,002 (review v2).
++            # Imported or older drafts reach this too: the typed line is refused earlier.
++            found.append(validation.Issue("error", "qty_too_large", validation.MESSAGES["qty_too_large"],
++                                          group[0]["id"], "qty",
++                                          {"qty": qty, "max_qty": validation.QTY_HARD_MAX, "item_id": item_id}))
+         last = db.one(
+             "SELECT m.id, m.unit_cost FROM stock_movements m JOIN purchase_invoices p"
+             " ON p.id=m.ref_id AND p.org_id=m.org_id AND p.status='approved'"
+@@ -64,5 +78,14 @@ def unusual_issues(db, inv, lines, items, settings):
+     return found
+ 
+ 
++def _recent_purchases(db, org, branch, item_id):
++    """Quantity of the item on each of its last 10 approved purchase invoices in the receiving branch."""
++    return db.all(
++        "SELECT SUM(l.qty + l.bonus_qty) qty FROM purchase_invoice_lines l"
++        " JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
++        " WHERE l.org_id=? AND l.item_id=? AND p.branch_id=? AND p.status='approved'"
++        " GROUP BY p.id ORDER BY p.approved_at DESC, p.id DESC LIMIT 10", (org, item_id, branch))
++
++
+ def _far(value, reference, percentage):
+     return reference is not None and reference > 0 and abs(value - reference) * 100 > reference * percentage
+diff --git a/app/purchasing/service.py b/app/purchasing/service.py
+index bbc97a41..8dace979 100644
+--- a/app/purchasing/service.py
++++ b/app/purchasing/service.py
+@@ -767,10 +767,17 @@ class Purchasing:
+                 elif k in validation.NUMERIC_FIELDS:
+                     if v is not None:
+                         _, minimum, maximum = validation.NUMERIC_FIELDS[k]
++                        if k == "public_price" and isinstance(v, (int, float)) and not isinstance(v, bool) \
++                                and v <= 0:
++                            # before the generic "1 to 9007199254740991" wording: zero and a negative each say
++                            # what is wrong (review S1)
++                            raise ValidationFailed(catalog.ZERO_PRICE_REFUSED, code="public_price_not_positive")
+                         try:
+                             v = whole_number(v)      # 2.5 boxes or 12.5 piasters is refused, never cut
+                         except (TypeError, ValueError):
+                             raise ValidationFailed(validation.numeric_message(k))
++                        if k == "public_price":
++                            catalog.check_public_price(v)      # the same ceiling the item card holds
+                         if not minimum <= v <= maximum:
+                             raise ValidationFailed(validation.numeric_message(k))
+                     if k in ("bonus_qty", "distributor_margin") and v is None:
+@@ -820,6 +827,17 @@ class Purchasing:
+                 item = catalog.item_row(self.db, ctx, merged["item_id"])
+                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
+                     raise ValidationFailed("الكمية مع البونص أكبر من الحد المسموح للصنف")
++            if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
++                # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
++                # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
++                # three different unmatched names are not one item (review M2).
++                others = self.db.one(
++                    "SELECT coalesce(sum(qty + coalesce(bonus_qty,0)),0) s FROM purchase_invoice_lines"
++                    " WHERE invoice_id=? AND org_id=? AND id<>? AND item_id=?",
++                    (inv_id, ctx.org_id, line_id, merged["item_id"]))["s"] if merged["item_id"] else 0
++                total_boxes = others + (merged["qty"] or 0) + (merged["bonus_qty"] or 0)
++                if total_boxes > validation.QTY_HARD_MAX:
++                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling")
+             for k in ("unit_net_price", "discount_bp", "line_total"):
+                 upd[k] = merged[k]
+             upd["field_sources"] = json.dumps(merged["field_sources"])
+@@ -1060,6 +1078,10 @@ class Purchasing:
+                 # owner 03/12/2026: whoever may approve the invoice accepts it with a reason, and the owner and
+                 # managers are told every time (same transaction: no acceptance without its notification)
+                 self._notify_very_short_expiry(ctx, inv, lines, line_id, now.details, reason.strip())
++            else:
++                # owner 14:01: anything illogical that gets through with a written reason tells the owner and the
++                # managers, the same way and in the same transaction as the short-expiry acceptance
++                self._notify_issue_accepted(ctx, inv, lines, line_id, code, reason.strip())
+         return self.get(ctx, inv_id)
+ 
+     def _notify_very_short_expiry(self, ctx: Context, inv, lines: list[dict], line_id: str | None,
+@@ -1075,6 +1097,16 @@ class Purchasing:
+         notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
+                     "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])
+ 
++    def _notify_issue_accepted(self, ctx: Context, inv, lines: list[dict], line_id: str | None, code: str,
++                               reason: str) -> None:
++        line = next((l for l in lines if l["id"] == line_id), None) or {}
++        item = self.db.one("SELECT name_en, name_ar FROM items WHERE id=? AND org_id=?",
++                           (line.get("item_id") or "", ctx.org_id)) if line.get("item_id") else None
++        name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "الفاتورة"
++        body = f"{name} — {validation.MESSAGES.get(code, code)}. السبب: {reason}"
++        notify.emit(self.db, ctx, "purchase_issue_accepted", "warning",
++                    "فاتورة شراء: مشكلة اتقبلت بكتابة سبب", body, "purchase_invoice", inv["id"])
++
+     # ------------------------------------------------------------ approve
+     def _price_review(self, ctx: Context, lines: list[dict]) -> dict:
+         # Purchase approval already applies the last stated public price for an item.
+@@ -1195,6 +1227,9 @@ class Purchasing:
+             lines = [dict(r) for r in self.db.all(
+                 "SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=? ORDER BY line_no",
+                 (inv_id, ctx.org_id))]
++            priced = [l for l in lines if l["public_price"] is not None]
++            for l in priced:      # approval writes items.public_price below: the item card's rule holds here too
++                catalog.check_public_price(l["public_price"])
+             blocking = validation.blocking(self.issues(ctx, inv, lines))
+             if blocking:
+                 raise Conflict(blocking[0].message, code="has_blocking_issues",
+diff --git a/app/purchasing/validation.py b/app/purchasing/validation.py
+index 5f28b4d8..bb040f9e 100644
+--- a/app/purchasing/validation.py
++++ b/app/purchasing/validation.py
+@@ -27,6 +27,8 @@ ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch"
+                   "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
+ UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
+ ACKNOWLEDGEABLE |= UNUSUAL
++QTY_NO_HISTORY_MAX = 10000        # boxes of an item with no approved purchase: above this a written reason is needed
++QTY_HARD_MAX = 100000             # boxes of one item across the whole invoice, bonus included: above this refused
+ NUMERIC_FIELDS = {
+     "qty": ("الكمية", 1, MAX_SAFE),
+     "bonus_qty": ("البونص", 0, MAX_SAFE),
+@@ -74,6 +76,10 @@ MESSAGES = {
+     "negative_amount": "قيمة بالسالب (سعر أو ضريبة أو إجمالي) — صحّحها، ومرتجع المورد يُسجَّل من شاشة المرتجعات",
+     "positive_cost": "تكلفة السطر المدفوع لازم تكون أكبر من صفر؛ سجّل الكمية المجانية في البونص",
+     "unusual_qty": "إجمالي الكمية لهذا الصنف أعلى من المعتاد. راجع الكمية واكتب سبب قبولها",
++    "unusual_qty_no_history": "الصنف ده مفيش له شراء سابق معتمد والكمية أكبر من 10,000 علبة."
++                              " راجع الكمية (ممكن يكون فيها صفر زيادة) واكتب سبب قبولها",
++    "qty_too_large": "إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة (مع البونص) ومش مقبول."
++                     " صحّح الكميات قبل الاعتماد",
+     "unusual_public_price": "فيه فرق سعر كبير عن سعر الجمهور. راجع السعر واكتب سبب قبوله",
+     "unusual_last_cost": "تكلفة الشراء مختلفة بشكل ملحوظ عن آخر تكلفة في الفرع. راجع السعر واكتب السبب",
+ }
+@@ -209,6 +215,14 @@ def allocated_unit_cost(amount: int, gross: int, total: int, units: int, all_uni
+     return (share / 100 / units).quantize(Decimal("0.000001"), ROUND_HALF_UP)
+ 
+ 
++def qty_ceiling_message(qty: int | None = None) -> str:
++    if qty is None:
++        return ("إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة ومش مقبول."
++                " راجع الكميات (ممكن يكون فيها صفر زيادة)")
++    return (f"إجمالي كمية الصنف في الفاتورة {qty:,} علبة، أكبر من 100,000 ومش مقبول."
++            " راجع الكميات (ممكن يكون فيها صفر زيادة)")
++
++
+ def numeric_message(field: str) -> str:
+     label, minimum, maximum = NUMERIC_FIELDS[field]
+     if field == "discount_bp":
+diff --git a/app/web/app.js b/app/web/app.js
+index df74da37..225a30ce 100644
+--- a/app/web/app.js
++++ b/app/web/app.js
+@@ -2618,7 +2618,10 @@ async function savePurchase(path, body, method, keepPicker) {
+     if (!current()) return;
+     toast(e.message, true);
+     PG_FOCUS = null;                       // a failed save keeps no pending move (review P2)
++    // review v2: a refused quantity stayed in the box while the stored value was the old one, and the panel then
++    // said there was nothing to fix. Redraw from the stored invoice: the screen shows what is really saved.
+     if (e.code === "stale_version") await viewInvoice(CUR.invoice.id);
++    else renderInvoice(false);
+   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
+ }
+ 
+@@ -3134,6 +3137,8 @@ async function showNewItemCard(query, onCreated, scanned = null) {
+       dismiss();
+       onCreated?.(created);
+       toast("✓ اتضاف الصنف");
++      // review v2: a warning toasted before the confirmation is gone the moment it appears
++      if (created?.warning) toast(created.warning, "warn", 8000);
+     } catch (err) { if (d.open) { error.textContent = err.message; error.hidden = false; } }
+     finally { busy = false; }
+   });
+@@ -3387,9 +3392,10 @@ function renderItemEdit(root, id, it, categories, modal = null) {
+     if (id && (data.strength || "") === (it.strength || it.strength_norm || "")) delete data.strength;     // untouched: don't rewrite
+     if (id && (data.dosage_form || "") === (it.dosage_form || "")) delete data.dosage_form;
+     perform(async () => {
+-      let iid = id, saved = it;
++      let iid = id, saved = it, warn = "";
+       if (id && (!modal || Object.keys(data).length)) {
+         saved = await api(`/api/items/${id}`, { method: "PATCH", body: data });
++        if (saved?.warning) warn = saved.warning;
+         if (modal) {
+           Object.assign(original, data);
+           const { barcodes, ...fields } = saved;
+@@ -3397,11 +3403,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
+           saved = it;
+         }
+       } else if (!id) {
+-        try { iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes] } })).id; }
++        try { const made = await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes] } }); iid = made.id; if (made.warning) warn = made.warning; }
+         catch (err) {
+           if (err.code !== "possible_duplicate") throw err;
+           if (!confirmSimilarItem(err)) return;
+-          iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes], force: true } })).id;
++          const made = await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes], force: true } }); iid = made.id; if (made.warning) warn = made.warning;
+         }
+       }
+       const cat = form.category_id.value || null;
+@@ -3423,6 +3429,9 @@ function renderItemEdit(root, id, it, categories, modal = null) {
+         }
+       }
+       toast("تم الحفظ");
++      // review v2: the saved confirmation used to replace the zero-price warning in the same instant; the warning
++      // is shown last and stays long enough to read, so a person who saves a zero price has actually been told
++      if (warn) toast(warn, "warn", 8000);
+       if (modal) {
+         Object.assign(it, saved, { category_id: category });
+         await modal.onSave(it);
+@@ -3566,6 +3575,7 @@ const ISSUE_AR = {
+   item_has_history: "الصنف له حركات سابقة", no_batch_or_expiry: "بدون تشغيلة/صلاحية (سيُسجَّل بدونها)",
+   cost_missing: "بدون تكلفة", matched_by_name_only: "طوبق بالاسم فقط — أكّد",
+   price_below_cost: "سعر البيع أقل من التكلفة", party_has_history: "له حركات سابقة — قد يتكرر الرصيد الافتتاحي",
++  public_price_impossible: "سعر مستحيل في الملف: لازم يكون أكبر من صفر وأقل من 1,000,000 جنيه — صحّحه في الملف",
+   same_name_exists: "عميل بنفس الاسم موجود", duplicate_in_file: "مكرر في الملف", invalid_phone: "رقم هاتف غير صحيح",
+   invalid_balance: "رصيد غير صحيح", invalid_credit_limit: "حد ائتمان غير صحيح",
+   unknown_is_imported: "محلي/مستورد غير مفهوم", unknown_is_drug: "دواء/غير دواء غير مفهوم",
+@@ -3830,14 +3840,15 @@ async function viewCountSession(id) {
+     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
+   };
+   let saving = false;
+-  const save = async (recount, confirmRepeat = false) => {
++  const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
+     const qty = typedWhole($("#cntQty").value);
+     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
+     if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
+     saving = true;
+     try {
+       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
+-        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat } });
++        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
++        reason, confirm_big_difference: confirmBig } });
+       // the running total after an «إضافة», not only the number typed
+       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}`);
+       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
+@@ -3845,6 +3856,9 @@ async function viewCountSession(id) {
+       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
+       // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
+       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
++      // a counted figure above 10,000 needs a written reason, and one far from the system's needs a confirmation
++      if (err.code === "count_reason_required") { saving = false; const why = prompt(err.message); if (why && why.trim()) return await save(recount, confirmRepeat, why.trim(), confirmBig); toast(err.message, true); return; }
++      if (err.code === "count_big_difference") { saving = false; if (confirm(err.message)) return await save(recount, confirmRepeat, reason, true); toast(err.message, true); return; }
+       toast(err.message, true);
+     } finally { saving = false; }
+   };
+diff --git a/app/web/i18n-en.js b/app/web/i18n-en.js
+index eb30938b..acc45bb6 100644
+--- a/app/web/i18n-en.js
++++ b/app/web/i18n-en.js
+@@ -1497,6 +1497,7 @@ window.I18N_EN = {
+ "سطر زائد أو سطر ناقص؟ راجع قبل الاعتماد": "An extra or missing line? Review before approving",
+ "سطر زيادة أو ناقص سطر؟ راجع قبل الاعتماد": "An extra or missing line? Review before approving",
+ "سعر البيع أقل من التكلفة": "Selling price below cost",
++"سعر مستحيل في الملف: لازم يكون أكبر من صفر وأقل من 1,000,000 جنيه — صحّحه في الملف": "Impossible price in the file: it must be above zero and below 1,000,000 EGP - fix it in the file",
+ "سعر الجمهور": "Public price",
+ "سعر الجمهور للعبوة": "Public price per pack",
+ "سعر الشراء": "Purchase price",
+diff --git a/tests/test_estock_db_import.py b/tests/test_estock_db_import.py
+index da6132df..d1e249d6 100644
+--- a/tests/test_estock_db_import.py
++++ b/tests/test_estock_db_import.py
+@@ -648,6 +648,18 @@ class TestCodexReview339(Base):
+         res = self.run_import(tables=t, round_piastres=False)
+         self.assertIn("vendor_current_money", {d["field"] for d in res["plan"].blocking})
+ 
++    def test_p1_impossible_price_refuses_the_row_not_the_import(self):
++        # H1 shape on the E-Stock path: a legacy sell_price above the ceiling must not abort the import
++        t = base_tables()
++        t["Products"].append(product(9, "109", "Testhuge Tab", sell_price="2000000.0000"))
++        res = self.run_import(tables=t)
++        names = [r["name_en"] for r in self.db.all("SELECT name_en FROM items")]
++        self.assertNotIn("Testhuge Tab", names)
++        self.assertIn("Testofen Syrup", names)          # the rest of the file imported
++        bad = [m for m in res["reconciliation"]["mismatches"] if str(m.get("code")) == "109"]
++        self.assertTrue(bad, res["reconciliation"]["mismatches"])
++        self.assertIn("200000000", str(bad[0]["detail"]))
++
+     def test_p1_sub_piastre_price_is_listed_not_silent(self):
+         t = base_tables()
+         t["Products"][0]["sell_price"] = "30.0050"
+diff --git a/tests/test_u5_quantity_and_price_ceilings.py b/tests/test_u5_quantity_and_price_ceilings.py
+new file mode 100644
+index 00000000..6f93eeaf
+--- /dev/null
++++ b/tests/test_u5_quantity_and_price_ceilings.py
+@@ -0,0 +1,236 @@
++"""A mistyped extra zero must not reach stock or the supplier's account silently (sweep 05/12/2026, 30,000 items).
++
++Purchase invoice: an item with no approved purchase history needs a written reason above 10,000 boxes and is
++refused above 100,000. Stocktake: the same shape for a counted quantity (base units), plus a confirmation when the
++counted figure is enormously far from the system's. Item card: a public price above 1,000,000 EGP, a negative one or
++zero is refused (owner 14:01). Synthetic data only."""
++import json
++from datetime import date, timedelta
++from decimal import Decimal
++
++from app.catalog import service as cat
++from app.core.errors import Conflict, ValidationFailed
++from app.inventory import service as inv
++from app.inventory.counting import Counting
++from app.purchasing import validation
++from app.purchasing.service import Purchasing
++from tests.test_api import APICase, H
++from tests.test_counting import CountCase
++
++EXPIRY = (date.today() + timedelta(days=700)).isoformat()
++
++
++class TestPurchaseQuantity(APICase):
++    def setUp(self):
++        super().setUp()
++        self.http_login()
++        self.purch = Purchasing(self.db, self.s)
++        self.company = cat.create_supplier(self.db, self.ctx, name="Synthetic Company", supplier_type="company")
++        self.inv = self.purch.create_manual(self.ctx, supplier_id=self.company)
++        self.purch.update_header(self.ctx, self.inv, {"invoice_no": "SYN-Q1"}, None)
++
++    def line(self, **changes):
++        return {"item_id": self.pan, "qty": 2, "public_price": 4000, "discount_bp": 2500,
++                "expiry_date": EXPIRY, **changes}
++
++    def codes(self, state):
++        return {i["code"] for i in state["issues"]}
++
++    def test_no_history_above_10000_boxes_needs_a_recorded_reason(self):
++        at_limit = self.purch.add_line(self.ctx, self.inv, self.line(qty=10000), None)
++        self.assertNotIn("unusual_qty", self.codes(at_limit))
++        state = self.purch.update_line(self.ctx, self.inv, at_limit["lines"][0]["id"], {"qty": 10001}, None)
++        self.assertIn("unusual_qty", self.codes(state))
++        self.assertFalse(state["can_approve"])
++        refused = self.c.post(f"/api/purchases/{self.inv}/approve", json={"version": state["invoice"]["version"]},
++                              headers=H)
++        self.assertEqual(refused.status_code, 409, refused.text)
++        line_id = state["lines"][0]["id"]
++        state = self.purch.acknowledge(self.ctx, self.inv, "unusual_qty", "شحنة كبيرة متفق عليها مع المورد",
++                                       line_id, None)
++        self.assertTrue(state["can_approve"])
++        stored = json.loads(self.db.one("SELECT acknowledged_issues a FROM purchase_invoices WHERE id=?",
++                                        (self.inv,))["a"])
++        self.assertEqual([(a["code"], a["reason"]) for a in stored],
++                         [("unusual_qty", "شحنة كبيرة متفق عليها مع المورد")])
++        self.assertTrue(self.db.one("SELECT 1 FROM audit_log WHERE action='purchase.issue_ack' AND entity_id=?",
++                                    (self.inv,)))
++
++    def test_changing_the_quantity_after_the_reason_needs_a_new_one(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(qty=10001), None)
++        line_id = state["lines"][0]["id"]
++        self.purch.acknowledge(self.ctx, self.inv, "unusual_qty", "شحنة كبيرة متفق عليها", line_id, None)
++        state = self.purch.update_line(self.ctx, self.inv, line_id, {"qty": 20000}, None)
++        self.assertFalse(state["can_approve"])
++
++    def test_above_100000_boxes_is_refused_in_plain_arabic_and_nothing_is_saved(self):
++        before = self.c.get(f"/api/purchases/{self.inv}").json()
++        result = self.c.post(f"/api/purchases/{self.inv}/lines", json={"line": self.line(qty=100001)}, headers=H)
++        self.assertEqual(result.status_code, 422, result.text)
++        self.assertIn("100,000", result.json()["error"]["message"])
++        self.assertEqual(self.c.get(f"/api/purchases/{self.inv}").json(), before)
++        state = self.purch.add_line(self.ctx, self.inv, self.line(qty=100000), None)
++        with self.assertRaises(ValidationFailed):
++            self.purch.update_line(self.ctx, self.inv, state["lines"][0]["id"], {"qty": 1000000000}, None)
++        self.assertEqual(self.purch.get(self.ctx, self.inv)["lines"][0]["qty"], 100000)
++
++    def test_an_older_or_imported_line_above_the_ceiling_cannot_be_approved(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(qty=2), None)
++        with self.db.transaction():
++            self.db.execute("UPDATE purchase_invoice_lines SET qty=100001 WHERE invoice_id=?", (self.inv,))
++        state = self.purch.get(self.ctx, self.inv)
++        self.assertIn("qty_too_large", self.codes(state))
++        self.assertFalse(state["can_approve"])
++        self.assertNotIn("qty_too_large", validation.ACKNOWLEDGEABLE)      # a reason cannot lift the ceiling
++
++    def test_item_with_history_behaves_as_before(self):
++        opening = self.purch.add_line(self.ctx, self.inv, self.line(qty=20000), None)
++        self.assertIn("unusual_qty", self.codes(opening))               # no history yet: above 10,000
++        self.purch.acknowledge(self.ctx, self.inv, "unusual_qty", "شحنة كبيرة متفق عليها", opening["lines"][0]["id"],
++                               None)
++        self.purch.approve(self.ctx, self.inv, self.purch.get(self.ctx, self.inv)["invoice"]["version"])
++        nxt = self.purch.create_manual(self.ctx, supplier_id=self.company)
++        # history exists: the old rule decides (the recent total is 20,000; 5 times that is allowed)
++        ok = self.purch.add_line(self.ctx, nxt, self.line(qty=10001), None)
++        self.assertNotIn("unusual_qty", self.codes(ok))
++        big = self.purch.update_line(self.ctx, nxt, ok["lines"][0]["id"], {"qty": 100000}, None)
++        self.assertNotIn("unusual_qty", self.codes(big))                 # 100,000 = exactly 5 times 20,000
++        self.assertNotIn("qty_too_large", self.codes(big))
++
++    def test_small_history_still_flags_by_the_old_rule(self):
++        opening = self.purch.add_line(self.ctx, self.inv, self.line(qty=2), None)
++        self.purch.approve(self.ctx, self.inv, opening["invoice"]["version"])
++        nxt = self.purch.create_manual(self.ctx, supplier_id=self.company)
++        state = self.purch.add_line(self.ctx, nxt, self.line(qty=30), None)
++        issue = next(i for i in state["issues"] if i["code"] == "unusual_qty")
++        self.assertNotIn("no_history", issue["details"])
++
++
++class TestCountQuantity(CountCase):
++    def setUp(self):
++        super().setUp()
++        self.sid = self.cnt.create(self.ctx, title="جرد")
++
++    def entries(self):
++        return self.db.one("SELECT count(*) n FROM count_entries WHERE session_id=?", (self.sid,))["n"]
++
++    def stock_up(self, item, qty):
++        with self.db.transaction():
++            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, movement_type="opening",
++                              unit_cost=Decimal("2"))
++
++    def test_above_100000_is_refused_and_nothing_is_recorded(self):
++        for q in (100001, 10_000_000_000):
++            with self.assertRaises(ValidationFailed) as e:
++                self.cnt.record(self.actx, self.sid, item_id=self.b, qty=q, reason="عدد كبير فعلاً")
++            self.assertIn("100,000", str(e.exception))
++        self.assertEqual(self.entries(), 0)
++
++    def test_above_10000_needs_a_recorded_reason(self):
++        self.stock_up(self.b, 10000)
++        with self.assertRaises(Conflict) as e:
++            self.cnt.record(self.actx, self.sid, item_id=self.b, qty=10001)
++        self.assertEqual(e.exception.code, "count_reason_required")
++        self.assertEqual(self.entries(), 0)
++        with self.assertRaises(Conflict):
++            self.cnt.record(self.actx, self.sid, item_id=self.b, qty=10001, reason="abc")
++        r = self.cnt.record(self.actx, self.sid, item_id=self.b, qty=10001, reason="جردنا المخزن كله مرتين")
++        self.assertEqual(r["qty"], 10001)
++        logged = [dict(x) for x in self.db.all("SELECT * FROM audit_log WHERE action='count.large_entry'")]
++        self.assertEqual(len(logged), 1)
++        self.assertIn("جردنا المخزن كله مرتين", json.dumps(logged[0], ensure_ascii=False))
++
++    def test_exactly_10000_close_to_the_system_needs_nothing(self):
++        self.stock_up(self.b, 10000)
++        self.assertEqual(self.cnt.record(self.actx, self.sid, item_id=self.b, qty=10000)["qty"], 10000)
++
++    def test_enormous_difference_needs_a_confirmation(self):
++        self.stock_up(self.b, 50000)
++        with self.assertRaises(Conflict) as e:
++            self.cnt.record(self.actx, self.sid, item_id=self.b, qty=20)
++        self.assertEqual(e.exception.code, "count_big_difference")
++        self.assertNotIn("system_qty", e.exception.details)      # blind: the system figure is not revealed (v2)
++        self.assertEqual(self.entries(), 0)
++        r = self.cnt.record(self.actx, self.sid, item_id=self.b, qty=20, confirm_big_difference=True)
++        self.assertEqual(r["qty"], 20)
++        self.assertEqual(len(self.db.all("SELECT 1 FROM audit_log WHERE action='count.large_difference'")), 1)
++
++    def test_reason_and_confirmation_are_both_needed_when_both_apply(self):
++        with self.assertRaises(Conflict) as e:                         # system 5, counted 20,000
++            self.cnt.record(self.actx, self.sid, item_id=self.b, qty=20000, reason="جردنا المخزن كله مرتين")
++        self.assertEqual(e.exception.code, "count_big_difference")
++        self.cnt.record(self.actx, self.sid, item_id=self.b, qty=20000, reason="جردنا المخزن كله مرتين",
++                        confirm_big_difference=True)
++        self.assertEqual(self.entries(), 1)
++
++    def test_normal_counts_are_unchanged(self):
++        self.assertEqual(self.cnt.record(self.actx, self.sid, item_id=self.a, qty=17)["qty"], 17)
++        self.assertEqual(self.cnt.record(self.actx, self.sid, item_id=self.c, qty=0)["qty"], 0)
++        self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action LIKE 'count.large%'")["n"], 0)
++
++    def test_the_api_passes_reason_and_confirmation(self):
++        from dataclasses import replace
++        from starlette.testclient import TestClient
++        from app.api.app import create_app
++        from app import config
++        from tests.helpers import OWNER_PW
++        c = TestClient(create_app(self.db, replace(config.load(), upload_dir=self.tmp / "up", data_dir=self.tmp,
++                                                   backup_dir=self.tmp / "b", anthropic_api_key=None)))
++        self.assertEqual(c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW},
++                                headers=H).status_code, 200)
++        path = f"/api/counts/{self.sid}/entries"
++        r = c.post(path, json={"item_id": self.b, "qty": 20000}, headers=H)
++        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "count_reason_required"))
++        r = c.post(path, json={"item_id": self.b, "qty": 20000, "reason": "جردنا المخزن كله مرتين"}, headers=H)
++        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "count_big_difference"))
++        r = c.post(path, json={"item_id": self.b, "qty": 20000, "reason": "جردنا المخزن كله مرتين",
++                               "confirm_big_difference": True}, headers=H)
++        self.assertEqual(r.status_code, 200, r.text)
++        r = c.post(path, json={"item_id": self.b, "qty": 100001, "recount": True}, headers=H)
++        self.assertEqual(r.status_code, 422, r.text)
++
++
++class TestItemPrice(APICase):
++    def setUp(self):
++        super().setUp()
++        self.http_login()
++
++    def test_above_one_million_egp_is_refused(self):
++        item = cat.create_item(self.db, self.ctx, {"name_en": "Price Test A 10mg Tab", "public_price": 100_000_000})
++        with self.assertRaises(ValidationFailed) as e:
++            cat.update_item(self.db, self.ctx, item, {"public_price": 100_000_001})
++        self.assertIn("1,000,000", str(e.exception))
++        self.assertEqual(cat.get_item(self.db, self.ctx, item)["public_price"], 100_000_000)
++        with self.assertRaises(ValidationFailed):
++            cat.create_item(self.db, self.ctx, {"name_en": "Price Test B 10mg Tab", "public_price": 1_000_000_000_000})
++        r = self.c.patch(f"/api/items/{item}", json={"public_price": 1_000_000_000_000}, headers=H)
++        self.assertEqual(r.status_code, 422, r.text)
++
++    def test_negative_is_still_refused_with_its_own_message(self):
++        item = cat.create_item(self.db, self.ctx, {"name_en": "Price Test C 10mg Tab", "public_price": 500})
++        with self.assertRaises(ValidationFailed) as e:
++            cat.update_item(self.db, self.ctx, item, {"public_price": -1})
++        self.assertIn("بالسالب", str(e.exception))
++
++    def test_zero_is_refused(self):
++        # owner 14:01: an impossible price is refused, not warned. Zero is impossible like a negative one.
++        item = cat.create_item(self.db, self.ctx, {"name_en": "Price Test D 10mg Tab", "public_price": 500})
++        r = self.c.patch(f"/api/items/{item}", json={"public_price": 0}, headers=H)
++        self.assertEqual(r.status_code, 422, r.text)
++        self.assertIn("صفر", r.json()["error"]["message"])
++        self.assertEqual(cat.get_item(self.db, self.ctx, item)["public_price"], 500)
++        with self.assertRaises(ValidationFailed):
++            cat.create_item(self.db, self.ctx, {"name_en": "Zyloran 75mg Cap", "public_price": 0})
++
++    def test_a_normal_price_has_no_warning(self):
++        item = cat.create_item(self.db, self.ctx, {"name_en": "Price Test F 10mg Tab", "public_price": 500})
++        r = self.c.patch(f"/api/items/{item}", json={"public_price": 600}, headers=H)
++        self.assertEqual(r.status_code, 200)
++        self.assertNotIn("warning", r.json())
++        r = self.c.patch(f"/api/items/{item}", json={"location": "A1"}, headers=H)       # price untouched
++        self.assertNotIn("warning", r.json())
++
++
++if __name__ == "__main__":
++    import unittest
++    unittest.main()
+diff --git a/tests/test_u5b_ceilings_v2.py b/tests/test_u5b_ceilings_v2.py
+new file mode 100644
+index 00000000..94983ab9
+--- /dev/null
++++ b/tests/test_u5b_ceilings_v2.py
+@@ -0,0 +1,366 @@
++"""Review of the ceiling patch (05/12/2026): the hole moved, so the ceiling follows it.
++
++1. The purchase ceiling is the item's total on the invoice, bonus included, not one line's quantity.
++2. A purchase invoice's approval writes items.public_price, so the item card's price ceiling holds there too.
++3. A stocktake's approval re-checks the same ceilings and the written reason, and a blind count never learns the
++   system quantity.
++4. A zero-price warning is not replaced by the saved confirmation.
++5. A refused line is redrawn from the stored invoice instead of keeping the value that was refused.
++
++Synthetic data only.
++"""
++import json
++from datetime import date, timedelta
++from decimal import Decimal
++from pathlib import Path
++
++from app.catalog import service as cat
++from app.core import audit
++from app.core.errors import Conflict, ValidationFailed
++from app.db import new_id
++from app.inventory import service as inv
++from app.purchasing.service import Purchasing
++from app.dataimport.service import DataImport
++from tests.helpers import DBTestCase
++from tests.test_api import APICase, H
++from tests.test_dataimport import sheet
++from tests.test_counting import CountCase
++
++EXPIRY = (date.today() + timedelta(days=700)).isoformat()
++JS = (Path(__file__).resolve().parents[1] / "app" / "web" / "app.js").read_text(encoding="utf-8")
++
++
++class TestInvoiceItemTotalCeiling(APICase):
++    def setUp(self):
++        super().setUp()
++        self.http_login()
++        self.purch = Purchasing(self.db, self.s)
++        self.company = cat.create_supplier(self.db, self.ctx, name="Synthetic Company", supplier_type="company")
++        self.inv = self.purch.create_manual(self.ctx, supplier_id=self.company)
++
++    def line(self, **changes):
++        return {"item_id": self.pan, "qty": 2, "public_price": 4000, "discount_bp": 2500,
++                "expiry_date": EXPIRY, **changes}
++
++    def test_a_bonus_above_the_ceiling_is_refused(self):
++        # 2 boxes with a bonus of 500,000 is 500,002 boxes of one item, not "2"
++        with self.assertRaises(ValidationFailed) as e:
++            self.purch.add_line(self.ctx, self.inv, self.line(bonus_qty=500_000), None)
++        self.assertIn("100,000", str(e.exception))
++        state = self.purch.get(self.ctx, self.inv)
++        self.assertEqual(state["lines"], [])
++        self.assertFalse(state["can_approve"])
++
++    def test_a_second_line_is_counted_against_the_first(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(qty=90_000), None)
++        first = state["lines"][0]["id"]
++        with self.assertRaises(ValidationFailed) as e:          # 90,000 + 90,000 = 180,000 boxes of one item
++            self.purch.add_line(self.ctx, self.inv, self.line(qty=90_000), None)
++        self.assertIn("180,000", str(e.exception))
++        self.assertEqual(len(self.purch.get(self.ctx, self.inv)["lines"]), 1)
++        self.purch.add_line(self.ctx, self.inv, self.line(qty=5_000), None)      # 95,000: still under
++        self.purch.add_line(self.ctx, self.inv, self.line(qty=5_000), None)      # 100,000: exactly the ceiling
++        with self.assertRaises(ValidationFailed) as e:          # one box more is 100,001
++            self.purch.add_line(self.ctx, self.inv, self.line(qty=1), None)
++        self.assertIn("100,001", str(e.exception))
++        # raising the first line is refused by the same total
++        with self.assertRaises(ValidationFailed):
++            self.purch.update_line(self.ctx, self.inv, first, {"qty": 100_000}, None)
++
++    def test_an_invoice_already_holding_270000_cannot_be_approved(self):
++        self.purch.add_line(self.ctx, self.inv, self.line(qty=2), None)
++        with self.db.transaction():
++            self.db.execute("UPDATE purchase_invoice_lines SET qty=90000 WHERE invoice_id=?", (self.inv,))
++            self.db.execute("INSERT INTO purchase_invoice_lines (id, invoice_id, org_id, line_no, raw_name, qty,"
++                            " bonus_qty, public_price, discount_bp, field_sources, field_confidence,"
++                            " match_status, item_id, expiry_date) SELECT ?, invoice_id, org_id, 2, raw_name,"
++                            " 180000, 0, public_price, discount_bp, field_sources, field_confidence,"
++                            " match_status, item_id, expiry_date"
++                            " FROM purchase_invoice_lines WHERE invoice_id=?", (new_id(), self.inv))
++        state = self.purch.get(self.ctx, self.inv)
++        self.assertIn("qty_too_large", {i["code"] for i in state["issues"]})
++        self.assertFalse(state["can_approve"])
++
++
++class TestPurchasePriceCeiling(APICase):
++    def setUp(self):
++        super().setUp()
++        self.http_login()
++        self.purch = Purchasing(self.db, self.s)
++        self.company = cat.create_supplier(self.db, self.ctx, name="Synthetic Company", supplier_type="company")
++        self.inv = self.purch.create_manual(self.ctx, supplier_id=self.company)
++
++    def line(self, **changes):
++        return {"item_id": self.pan, "qty": 2, "public_price": 4000, "discount_bp": 2500,
++                "expiry_date": EXPIRY, **changes}
++
++    def test_a_line_price_above_the_ceiling_is_refused_when_typed(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(), None)
++        with self.assertRaises(ValidationFailed) as e:
++            self.purch.update_line(self.ctx, self.inv, state["lines"][0]["id"],
++                                   {"public_price": 600_000_000}, None)
++        self.assertIn("1,000,000", str(e.exception))
++        self.assertEqual(self.purch.get(self.ctx, self.inv)["lines"][0]["public_price"], 4000)
++
++    def test_an_imported_line_above_the_ceiling_cannot_be_approved(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(), None)
++        before = cat.get_item(self.db, self.ctx, self.pan)["public_price"]
++        # an imported or older draft carries it: approval is the moment it would become the item's price
++        with self.db.transaction():
++            self.db.execute("UPDATE purchase_invoice_lines SET public_price=600000000 WHERE invoice_id=?",
++                            (self.inv,))
++        version = self.purch.get(self.ctx, self.inv)["invoice"]["version"]
++        with self.assertRaises(ValidationFailed) as e:
++            self.purch.approve(self.ctx, self.inv, version)
++        self.assertIn("1,000,000", str(e.exception))
++        self.assertEqual(cat.get_item(self.db, self.ctx, self.pan)["public_price"], before)
++        self.assertFalse(self.db.one("SELECT 1 FROM stock_movements WHERE ref_id=?", (self.inv,)))
++
++    def test_a_zero_line_price_cannot_be_approved(self):
++        # zero is refused on every path that writes items.public_price, the invoice's approval included
++        self.purch.add_line(self.ctx, self.inv, self.line(), None)
++        with self.db.transaction():
++            self.db.execute("UPDATE purchase_invoice_lines SET public_price=0 WHERE invoice_id=?", (self.inv,))
++        before = cat.get_item(self.db, self.ctx, self.pan)["public_price"]
++        with self.assertRaises((Conflict, ValidationFailed)) as e:   # the invoice's own check refuses it first
++            self.purch.approve(self.ctx, self.inv, self.purch.get(self.ctx, self.inv)["invoice"]["version"])
++        self.assertIn("صفر", str(e.exception))
++        self.assertEqual(cat.get_item(self.db, self.ctx, self.pan)["public_price"], before)
++
++    def test_zero_and_negative_line_prices_say_what_is_wrong(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(), None)
++        line = state["lines"][0]["id"]
++        for bad in (0, -5):
++            with self.assertRaises(ValidationFailed) as e:
++                self.purch.update_line(self.ctx, self.inv, line, {"public_price": bad}, None)
++            message = str(e.exception)
++            self.assertIn("أكبر من صفر", message, bad)
++            self.assertNotIn("9007199254740991", message, bad)     # not the generic range wording
++        self.assertEqual(self.purch.get(self.ctx, self.inv)["lines"][0]["public_price"], 4000)
++
++    def test_a_normal_price_still_reaches_the_item(self):
++        state = self.purch.add_line(self.ctx, self.inv, self.line(public_price=5000), None)
++        self.purch.approve(self.ctx, self.inv, state["invoice"]["version"])
++        self.assertEqual(cat.get_item(self.db, self.ctx, self.pan)["public_price"], 5000)
++
++
++class TestCountApprovalRecheck(CountCase):
++    def stored_entry(self, sid, qty, at="2026-12-05T09:00:00Z"):
++        eid = new_id()
++        with self.db.transaction():
++            self.db.execute("INSERT INTO count_entries (id, session_id, org_id, item_id, batch_key, location,"
++                            " qty, counted_by, device, counted_at, ledger_seq) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
++                            (eid, sid, self.ctx.org_id, self.b, "", "", qty, self.ctx.user_id, None, at, 0))
++        return eid
++
++    def test_a_stored_entry_above_the_ceiling_cannot_be_approved(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.stored_entry(sid, 5_000_000)          # stored before the patch: no recording step checked it
++        with self.assertRaises(Conflict) as e:
++            self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})
++        self.assertEqual(e.exception.code, "count_problems")
++        line = e.exception.details["lines"][0]
++        self.assertEqual(line["problem"], "count_qty_over_ceiling")
++        self.assertIn("100,000", line["problem_message"])
++        self.assertFalse(self.db.one("SELECT 1 FROM stock_movements WHERE ref_id=?", (sid,)))
++
++    def test_a_stored_entry_above_10000_without_a_reason_cannot_be_approved(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        eid = self.stored_entry(sid, 20_000)
++        with self.assertRaises(Conflict) as e:
++            self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})
++        self.assertEqual(e.exception.details["lines"][0]["problem"], "count_reason_required")
++        # the recording step's own reason is the record: with it the same entry approves
++        with self.db.transaction():
++            audit.record(self.db, self.ctx, "count.large_entry", "count_session", sid,
++                         after={"entry_id": eid, "item_id": self.b, "batch_id": None, "qty": 20_000,
++                                "system_qty": 5, "reason": "جردنا المخزن كله مرتين"})
++        report = self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})
++        self.assertEqual(report["adjustment_lines"], 1)
++
++    def test_a_count_recorded_now_still_approves(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=20_000, reason="جردنا المخزن كله مرتين",
++                        confirm_big_difference=True)
++        self.assertEqual(self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})["adjustment_lines"], 1)
++
++    def test_a_large_count_accepted_with_a_reason_notifies_the_owner(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=20_000, reason="جردنا المخزن كله مرتين",
++                        confirm_big_difference=True)
++        self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})
++        note = self.db.one("SELECT kind, severity, entity_id, body FROM notifications"
++                           " WHERE kind='count_large_accepted'")
++        self.assertIsNotNone(note)
++        self.assertEqual((note["severity"], note["entity_id"]), ("warning", sid))
++        self.assertIn("20,000", note["body"])
++
++
++class TestCountAcrossLocations(CountCase):
++    """M1 (money review 05/12): an item counted in two places is one figure for the ceiling, and the person is told
++    which place to fix — not left with approval as the only place that notices."""
++
++    def test_the_second_location_is_told_the_item_total_and_the_place(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=8_000, location="A1")
++        with self.assertRaises(Conflict) as e:
++            self.cnt.record(self.actx, sid, item_id=self.b, qty=8_000, location="B2")
++        self.assertEqual(e.exception.code, "count_reason_required")
++        self.assertIn("16,000", str(e.exception))
++        self.assertIn("B2", str(e.exception))
++        self.assertEqual(e.exception.details["elsewhere_qty"], 8_000)
++
++    def test_a_reason_at_the_second_location_lets_the_count_through(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=8_000, location="A1")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=8_000, location="B2",
++                        reason="جردنا المخزن كله مرتين", confirm_big_difference=True)
++        self.assertEqual(self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})["adjustment_lines"], 1)
++
++    def test_recounting_one_location_under_the_ceiling_is_accepted(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=8_000, location="A1")
++        with self.assertRaises(Conflict):
++            self.cnt.record(self.actx, sid, item_id=self.b, qty=8_000, location="B2")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=1_000, location="B2", recount=True)   # 9,000 total
++        self.assertEqual(self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})["adjustment_lines"], 1)
++
++    def test_a_place_that_pushes_the_item_over_100000_is_refused_with_the_total(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        self.cnt.record(self.actx, sid, item_id=self.b, qty=60_000, location="A1",
++                        reason="جردنا المخزن كله مرتين", confirm_big_difference=True)
++        with self.assertRaises(ValidationFailed) as e:
++            self.cnt.record(self.actx, sid, item_id=self.b, qty=60_000, location="B2",
++                            reason="جردنا المخزن كله مرتين")
++        self.assertIn("120,000", str(e.exception))
++        self.assertIn("B2", str(e.exception))
++
++    def test_the_approve_message_names_both_places(self):
++        sid = self.cnt.create(self.ctx, title="جرد")
++        for loc in ("A1", "B2"):
++            with self.db.transaction():
++                self.db.execute("INSERT INTO count_entries (id, session_id, org_id, item_id, batch_key, location,"
++                                " qty, counted_by, device, counted_at, ledger_seq) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
++                                (new_id(), sid, self.ctx.org_id, self.b, "", loc, 8_000, self.ctx.user_id,
++                                 None, "2026-12-05T09:00:00Z", 0))
++        with self.assertRaises(Conflict) as e:
++            self.cnt.approve(self.ctx, sid, reasons={f"{self.b}|": "found"})
++        message = e.exception.details["lines"][0]["problem_message"]
++        self.assertIn("16,000", message)
++        self.assertIn("A1", message)
++        self.assertIn("B2", message)
++
++
++class TestBlindCountHidesSystemQuantity(CountCase):
++    def test_a_blind_count_never_learns_the_system_quantity(self):
++        sid = self.cnt.create(self.ctx, title="جرد")            # blind by default
++        with self.db.transaction():
++            inv.post_movement(self.db, self.ctx, item_id=self.b, qty_delta=50_000, movement_type="opening",
++                              unit_cost=Decimal("2"))
++        with self.assertRaises(Conflict) as e:
++            self.cnt.record(self.actx, sid, item_id=self.b, qty=20)
++        self.assertEqual(e.exception.code, "count_big_difference")
++        self.assertNotIn("50,005", str(e.exception))
++        self.assertNotIn("system_qty", e.exception.details)
++        self.assertNotIn("difference", e.exception.details)
++
++    def test_a_visible_count_still_shows_it(self):
++        sid = self.cnt.create(self.ctx, title="جرد صنف", scope="items", item_ids=[self.b], blind=False)
++        with self.db.transaction():
++            inv.post_movement(self.db, self.ctx, item_id=self.b, qty_delta=50_000, movement_type="opening",
++                              unit_cost=Decimal("2"))
++        with self.assertRaises(Conflict) as e:
++            self.cnt.record(self.actx, sid, item_id=self.b, qty=20)
++        self.assertEqual(e.exception.details["system_qty"], 50_005)
++
++
++class TestAnAcceptedIssueTellsTheOwner(APICase):
++    """Owner 14:01: anything illogical that passes with a written reason notifies the owner and the managers, the
++    same way the short-expiry acceptance does (app/purchasing/service.py _notify_very_short_expiry)."""
++
++    def setUp(self):
++        super().setUp()
++        self.http_login()
++        self.purch = Purchasing(self.db, self.s)
++        self.company = cat.create_supplier(self.db, self.ctx, name="Synthetic Company", supplier_type="company")
++        self.inv = self.purch.create_manual(self.ctx, supplier_id=self.company)
++
++    def notes(self):
++        return [dict(r) for r in self.db.all(
++            "SELECT kind, severity, title, body, entity_type, entity_id FROM notifications ORDER BY rowid")]
++
++    def test_a_quantity_accepted_with_a_reason_notifies(self):
++        line = {"item_id": self.pan, "qty": 10001, "public_price": 4000, "discount_bp": 2500, "expiry_date": EXPIRY}
++        state = self.purch.add_line(self.ctx, self.inv, line, None)
++        self.purch.acknowledge(self.ctx, self.inv, "unusual_qty", "شحنة كبيرة متفق عليها مع المورد",
++                               state["lines"][0]["id"], None)
++        notes = self.notes()
++        self.assertEqual([n["kind"] for n in notes], ["purchase_issue_accepted"])
++        self.assertEqual(notes[0]["severity"], "warning")
++        self.assertEqual((notes[0]["entity_type"], notes[0]["entity_id"]), ("purchase_invoice", self.inv))
++        self.assertIn("شحنة كبيرة متفق عليها مع المورد", notes[0]["body"])
++
++    def test_the_short_expiry_acceptance_still_notifies_through_the_same_table(self):
++        soon = (date.today() + timedelta(days=30)).isoformat()
++        line = {"item_id": self.pan, "qty": 2, "public_price": 4000, "discount_bp": 2500, "expiry_date": soon}
++        state = self.purch.add_line(self.ctx, self.inv, line, None)
++        self.assertIn("very_short_expiry", {i["code"] for i in state["issues"]})
++        self.purch.acknowledge(self.ctx, self.inv, "very_short_expiry", "المورد مش هيستبدلها",
++                               state["lines"][0]["id"], None)
++        self.assertEqual([n["kind"] for n in self.notes()], ["very_short_expiry_accepted"])
++
++
++class TestAShortageOfNothing(APICase):
++    pass
++
++
++class TestOneImpossiblePriceDoesNotKillTheFile(DBTestCase):
++    """H1 (money review 05/12): a legacy price list with one zero killed the whole file, atomically, and the error
++    named no row. Analyze must refuse the row by number and value, and apply must import the rest."""
++
++    ROWS = [
++        ["كود الصنف", "اسم الصنف", "الاسم العربي", "باركود", "سعر الجمهور", "عدد الوحدات", "الشركة"],
++        [201, "Zero Price 10mg Tab", None, None, 0, 2, None],
++        [202, "Fine Price 20mg Tab", None, None, 25, 2, None],
++        [203, "Huge Price 30mg Tab", None, None, 2_000_000, 2, None],
++    ]
++
++    def setUp(self):
++        super().setUp()
++        self.di = DataImport(self.db)
++
++    def test_analyze_names_the_bad_rows_and_apply_imports_the_good_one(self):
++        run = self.di.analyze(self.ctx, sheet(self.ROWS), "legacy_prices.xlsx")
++        rows = {r["data"]["code"]: r for r in self.di.get(self.ctx, run)["rows"]}
++        for code, value in (("201", 0), ("203", 2_000_000)):
++            self.assertEqual(rows[code]["action"], "error", code)
++            issue = next(i for i in rows[code]["issues"] if i["code"] == "public_price_impossible")
++            self.assertEqual(Decimal(str(issue["value"])), Decimal(value))
++        self.assertEqual(rows["202"]["action"], "create")
++        self.assertEqual(self.db.one("SELECT count(*) FROM items")[0], 0)      # analyze writes no item
++        done = self.di.apply(self.ctx, run)["applied"]
++        self.assertEqual((done["created"], done["errors"]), (1, 2), done)
++        names = [r["name_en"] for r in self.db.all("SELECT name_en FROM items")]
++        self.assertEqual(names, ["Fine Price 20mg Tab"])
++
++
++class TestScreenAfterRefusal(APICase):
++    def test_the_zero_price_warning_is_not_replaced_by_the_saved_toast(self):
++        # the warning used to be toasted first, and "تم الحفظ" replaced it in the same instant
++        self.assertNotIn("if (saved?.warning) toast(", JS)
++        self.assertNotIn("if (made.warning) toast(", JS)
++        self.assertLess(JS.index('toast("تم الحفظ");'),
++                        JS.index('if (warn) toast(warn, "warn", 8000);'))
++        self.assertLess(JS.index('toast("✓ اتضاف الصنف");'),
++                        JS.index('if (created?.warning) toast(created.warning, "warn", 8000);'))
++
++    def test_a_refused_line_is_redrawn_from_the_stored_invoice(self):
++        start = JS.index("async function savePurchase")
++        body = JS[start:JS.index("\nasync function viewInvoice", start)]
++        self.assertIn("renderInvoice(false)", body)      # the refused value does not stay on screen
++        self.assertIn("toast(e.message, true)", body)
++
++
++if __name__ == "__main__":
++    import unittest
++    unittest.main()
+-- 
+2.34.1
+
