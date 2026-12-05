@@ -361,6 +361,13 @@ def _apply(db: Database, org_id: str, snap: dict, groups: list[str]) -> dict:
                 val, dropped = _clean_receipt(val)
                 if dropped:
                     changed["receipt_dropped"] = dropped
+            elif key in _CASH_KEYS:
+                # review full-2026-12-04 M-130: the money settings of an old copy are validated here, with the
+                # same rules the screens use, instead of being copied as they come
+                val, why = _clean_cash(key, val)
+                if why:
+                    changed.setdefault("cash_dropped", []).append({key: why})
+                    continue
             elif key == "receipt_logo" and not _logo_ok(val):
                 changed["receipt_logo_dropped"] = True
                 continue
@@ -372,6 +379,64 @@ def _apply(db: Database, org_id: str, snap: dict, groups: list[str]) -> dict:
             changed[key] = ("لوجو" if key == "receipt_logo" else
                             {"before": _jload(before["value"]) if before else None, "after": _jload(val)})
     return changed
+
+
+_CASH_KEYS = ("float_target", "manager_expense_limit", "line_order", "return_window_days", "invoice_rounding")
+
+
+def _clean_cash(key: str, val):
+    """One money setting from a restored copy, checked with the rules the screen enforces. Returns
+    (value, None) when it is usable and (None, reason) when it has to be dropped."""
+    import json as _json
+    if key == "float_target":
+        from ..sales.shift_tools import KEYS as FLOAT_KEYS, MAX_TOTAL
+        from .numbers import whole_number
+        try:
+            v = _json.loads(val) if isinstance(val, str) else val
+        except ValueError:
+            return None, "عهدة الخزينة مش JSON صحيح"
+        if not isinstance(v, dict) or set(v) - set(FLOAT_KEYS):
+            return None, "عهدة الخزينة فيها فئات غير معروفة"
+        clean = {}
+        for k in FLOAT_KEYS:
+            try:
+                # Codex P1 on #630: the same whole_number check as the screen, so 30000.9 or -0.5 is refused,
+                # never cut to 30000 or 0
+                amount = whole_number(v.get(k, 0) or 0)
+            except (TypeError, ValueError):
+                return None, "عهدة الخزينة فيها مبلغ مش رقم صحيح بالقرش"
+            step = 25 if k == "coins" else int(k)
+            if amount < 0 or amount % step:
+                return None, "عهدة الخزينة فيها مبلغ مش من مضاعفات الفئة"
+            clean[k] = amount
+        if sum(clean.values()) > MAX_TOTAL:
+            return None, "عهدة الخزينة أكبر من الحد"
+        return _json.dumps(clean), None
+    if key == "manager_expense_limit":
+        try:
+            v = int(str(val).strip())
+        except (TypeError, ValueError):
+            return None, "حد مصروفات المدير مش رقم"
+        if v < 0:
+            return None, "حد مصروفات المدير بالسالب"
+        return str(v), None
+    if key == "line_order":
+        from ..sales.service import LINE_ORDERS
+        return (val, None) if val in LINE_ORDERS else (None, "ترتيب الأصناف غير معروف")
+    if key == "return_window_days":
+        try:
+            v = int(str(val).strip())
+        except (TypeError, ValueError):
+            return None, "مدة المرتجع مش رقم"
+        return (str(v), None) if 0 <= v <= 365 else (None, "مدة المرتجع خارج 0 إلى 365 يومًا")
+    if key == "invoice_rounding":
+        from ..sales.rounding import STEPS
+        try:
+            v = int(str(val).strip())
+        except (TypeError, ValueError):
+            return None, "التقريب مش رقم"
+        return (str(v), None) if v in STEPS else (None, "التقريب مش من الخطوات المسموحة")
+    return val, None
 
 
 def _groups(chosen) -> list[str]:
