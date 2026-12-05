@@ -4367,7 +4367,7 @@ async function renderReceiptCfg(c) {
       <label class="f">مكان الطابعة <input name="label_target" list="prnList" dir="ltr" value="${esc(c.label_target || "")}" placeholder="win:Xprinter XP-365B  أو  tcp:192.168.1.50:9100"></label>
       <label class="chk lbDrv"><input type="checkbox" name="label_flip" ${c.label_flip ? "checked" : ""}> اقلب الملصق (إذا طُبع مقلوبًا)</label>
       <label class="f">لغة بيانات الملصق <select name="label_text_lang"><option value="en" ${(c.label_text_lang || "en") === "en" ? "selected" : ""}>إنجليزي</option><option value="ar" ${c.label_text_lang === "ar" ? "selected" : ""}>عربي</option></select></label>
-      <label class="f">اسم الصيدلية بالإنجليزي (للملصق) <input name="label_pharmacy_en" dir="ltr" maxlength="40" value="${esc(c.label_pharmacy_en || "")}" placeholder="Abdul Qawi Pharmacy"></label>
+      <label class="f">اسم الصيدلية بالإنجليزي (للملصق) <input name="label_pharmacy_en" dir="ltr" maxlength="40" value="${esc(c.label_pharmacy_en || "")}" placeholder="Pharmacy name"></label>
       <label class="f lbDrv">عدد الملصقات في صفحة ويندوز (إذا كانت الصفحة تضم ملصقين فوق بعضهما فاختر 2) <select name="label_rows">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${(c.label_rows || 1) === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <p class="muted lbDrv">يطبع البرنامج عن طريق تعريف الطابعة في ويندوز، تمامًا مثل إي ستوك: يُؤخذ مقاس الملصق والمسافة بين الملصقات والاتجاه من «تفضيلات الطباعة» للطابعة في ويندوز (وهي نفسها التي يطبع بها إي ستوك). ولا يُستخدم المقاس أعلاه إلا عند الطباعة من المتصفح.</p>
       <label class="f lbRaw">دقة الطابعة <select name="label_dpi"><option value="203" ${c.label_dpi === 203 ? "selected" : ""}>203 (الأشهر)</option><option value="300" ${c.label_dpi === 300 ? "selected" : ""}>300</option></select></label>
@@ -5749,11 +5749,25 @@ const PR_RAW = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices"
 // the same list written by two screens must compare equal: keys in a fixed order, values field by field
 const prCanon = (o) => Object.keys(o).sort().map((k) => `${k}:${Object.keys(o[k] || {}).sort().map((f) => `${f}=${o[k][f]}`).join(",")}`).join(";");
 let prPush = null, prSaved = null, prSend = null, prDirty = false;
+let prBase = null;                                         // the rev of the server copy this screen started from
+let prStale = null, prStaleCb = null;                      // the refusal shown on the screen while its copy is out of date
 const prPut = (v) => {
   prDirty = false;
-  const p = api("/api/procurement/draft", { method: "PUT", body: { lines: v } })
-    .then((r) => { if (prSaved) prSaved(r); return r; })   // the save answers with the decision state: no reload needed
-    .catch((e) => { prDirty = true; throw e; });           // not saved: the decision must not run on the server's older copy
+  // the save carries the rev this screen read, so the server can refuse a copy that is already out of date instead
+  // of overwriting the other PC's work without a word (owner, 05/12); no rev yet means nothing to compare against
+  const p = api("/api/procurement/draft", { method: "PUT", body: { lines: v, ...(prBase == null ? {} : { based_on: prBase }) } })
+    .then((r) => {                                       // the save answers with the decision state: no reload needed
+      if (r && r.rev != null) prBase = r.rev;
+      if (prStale) { prStale = null; if (prStaleCb) prStaleCb(); }
+      if (prSaved) prSaved(r); return r;
+    })
+    .catch((e) => { prDirty = true;                      // not saved: the decision must not run on the server's older copy
+      if (e && e.code === "stale_draft") {               // the other PC saved in between: say so, keep the copy, and
+        prStale = e.message;                             // leave the way out on the screen until the person takes it
+        if (prStaleCb) prStaleCb();
+      }
+      toast(e.message, true);
+      throw e; });
   prSend = p;
   p.catch(() => {}).then(() => { if (prSend === p) prSend = null; });
   return p;
@@ -5861,16 +5875,32 @@ async function viewProcurement() {
     box.innerHTML = a ? `<b>القرار معتمد</b> — ${a.lines.length} صنف، ${a.total_packs} علبة، بواسطة ${esc(a.by_name || "—")} في ${esc(stamp(a.at))}${a.changed_since_approval ? ` <span class="badge b-warn">الطلبية اتغيرت بعد الاعتماد</span>` : ""}`
       : "الطلبية لسه ما اتعتمدتش. الاعتماد بيسجل مين وافق وإمتى، وأي تعديل بعده بيبان — تقدر ترجع في القرار.";
   };
+  // the way out of a refused save: the person presses it, and only then does the screen take the server's newer list.
+  // Nothing is reloaded on its own, and the local copy stays untouched until the press.
+  const takeServer = async () => {
+    const d = await api("/api/procurement/draft").catch(() => null);
+    if (!d) { toast("مش قادر أجيب نسخة السيرفر دلوقتي", true); return; }
+    if (prPush) { clearTimeout(prPush); prPush = null; }   // a save still waiting would carry the old copy up again
+    PR_RAW.set(d.lines && typeof d.lines === "object" ? d.lines : {});
+    st.approved = d.approved || null;
+    prBase = d.rev ?? null; prDirty = false; prStale = null;
+    toast("المعروض دلوقتي نسخة السيرفر، والتعديلات اللي كانت على الشاشة دي اتشالت");
+    draw();
+  };
+  prStaleCb = () => { if ($("#prOrder")) drawOrder(); };
   const drawOrder = () => {
     const g = groups(), ks = Object.keys(g);
     $("#prOrder").className = ks.length ? "" : "muted";
-    $("#prOrder").innerHTML = ks.length ? ks.map((sid) => `<div class="prGroup" data-sid="${esc(sid)}"><h3>${esc(supName(sid))} — ${g[sid].length} صنف</h3>
+    $("#prOrder").innerHTML = (prStale ? `<div class="row" id="prStale"><span class="badge b-warn">${esc(prStale)}</span>
+      <button type="button" class="btn small" id="prTakeServer">اعرض نسخة السيرفر</button></div>` : "")
+      + (ks.length ? ks.map((sid) => `<div class="prGroup" data-sid="${esc(sid)}"><h3>${esc(supName(sid))} — ${g[sid].length} صنف</h3>
       <ul>${g[sid].map((l) => `<li>${esc(l.label)} × <b>${l.packs}</b> علبة
         ${sid ? `<label class="f">اسمه عند المورد <input class="prName" data-id="${esc(l.item_id)}" value="${esc(l.supplier_name || "")}" placeholder="${esc(l.label)}"></label>` : ""}
         <button type="button" class="chip tgl prDel" data-id="${esc(l.item_id)}">شيل</button></li>`).join("")}</ul>
       <div class="row">${sid ? `<button type="button" class="btn small secondary prMsgBtn">نص الرسالة (للنسخ)</button>
         <button type="button" class="btn small prSent">اتبعتت: تابعها</button>` : `<span class="muted">اختار مورد للأصناف دي من الجدول.</span>`}</div></div>`).join("")
-      : "لسه مفيش أصناف في الطلبية.";
+      : "لسه مفيش أصناف في الطلبية.");
+    $("#prTakeServer")?.addEventListener("click", () => { takeServer(); });
     drawDecision();
   };
   const drawPrices = () => {
@@ -5935,7 +5965,9 @@ async function viewProcurement() {
       : "مفيش طلبيات مفتوحة. بعد ما تبعت طلبية لمورد اضغط «اتبعتت: تابعها».";
   };
   const load = async () => {
-    await PR_ORDER.flush();                    // a save still waiting must reach the server before its copy is read back
+    // a save still waiting must reach the server before its copy is read back. When it does not get through, the copy
+    // on this screen is the only one holding those edits, so the merge below keeps it instead of replacing it
+    const saved = await PR_ORDER.flush();
     const [out] = await Promise.all([api(`/api/procurement/plan?${params()}`),
       ME.permissions.includes("suppliers.read") ? api("/api/suppliers").then(supMetaSet).catch(() => {}) : null]);  // recency for the pickers
     st.rows = out.rows;
@@ -5946,18 +5978,28 @@ async function viewProcurement() {
     if (draft) {
       st.approved = draft.approved || null;
       const local = PR_RAW.get();
-      if (draft.lines && Object.keys(draft.lines).length) {
+      if (!saved) {
+        // the save did not reach the server: the edits on this screen are the only copy of them, so the server's older
+        // list does not replace them (Codex P2 on #625). The next save still sends them up.
+        st.order = local;
+        toast("مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الطلبية اللي على الشاشة دي لسه على الجهاز زي ما هي", true);
+      }
+      else if (draft.lines && Object.keys(draft.lines).length) {
         if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
           toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
-        PR_RAW.set(draft.lines); st.order = draft.lines;
+        PR_RAW.set(draft.lines); st.order = draft.lines; prBase = draft.rev ?? null;
       }
       else if (draft.updated_at) {
         // updated_at with no lines means it was saved and emptied: the empty list is the decision, so an older
         // copy on this PC is dropped instead of being sent back
         if (Object.keys(local).length) toast("الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)", true);
-        PR_RAW.set({}); st.order = {};
+        PR_RAW.set({}); st.order = {}; prBase = draft.rev ?? null;
       }
-      else if (Object.keys(local).length) api("/api/procurement/draft", { method: "PUT", body: { lines: local } }).catch(() => {});
+      else if (Object.keys(local).length) {     // the server never held a list for this branch: this one goes up
+        prBase = draft.rev ?? null;
+        api("/api/procurement/draft", { method: "PUT", body: { lines: local } })
+          .then((r) => { if (r && r.rev != null) prBase = r.rev; }).catch(() => {});
+      }
     }
     st.all = out.all_suppliers;
     st.sups = Object.fromEntries(out.all_suppliers.map((s) => [s.id, s.name]));
