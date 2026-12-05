@@ -2052,7 +2052,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     item_card.set_category(db, ctx, [iid], str(b["category_id"]))
             else:
                 iid = make()          # review P2: no outer transaction, so the search index is patched, not dropped
-            return J(catalog.get_item(db, ctx, iid), status_code=201)
+            created = catalog.get_item(db, ctx, iid)
+            if created.get("public_price") == 0:
+                created = {**created, "warning": catalog.ZERO_PRICE_WARNING}
+            return J(created, status_code=201)
 
         return await run_in_threadpool(create)
 
@@ -2067,7 +2070,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        return J(await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], await body(req)))
+        changes = await body(req)
+        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
+        if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
+            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
+        return J(saved)
 
     @handler
     async def suppliers_list(req):
@@ -2536,7 +2543,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          qty=qty, batch_id=b.get("batch_id"),
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
-                                         confirm_repeat=b.get("confirm_repeat") is True))
+                                         confirm_repeat=b.get("confirm_repeat") is True,
+                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
     async def counts_variances(req):

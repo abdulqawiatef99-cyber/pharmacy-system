@@ -1922,7 +1922,7 @@ function quickAddHtml() {
       <label class="f">سعر الصيدلي<input id="qaNet" autocomplete="off" type="number" min="0.01" step="0.01" class="narrow"></label>`,
     bonus: `<label class="f" id="qaBonusField" ${warehouse ? "hidden" : ""}>بونص<input id="qaBonus" ${warehouse ? "disabled" : ""} autocomplete="off" type="number" min="0" step="1" value="0" class="narrow"></label>`,
     batch: `<label class="f">التشغيلة<input id="qaBatch" autocomplete="off" class="narrow"></label>`,
-    public_price: `<label class="f">سعر الجمهور<input id="qaPrice" autocomplete="off" type="number" min="0.01" step="0.01" class="narrow" aria-describedby="qaPriceWarning">
+    public_price: `<label class="f">سعر الجمهور<input id="qaPrice" autocomplete="off" type="number" min="0" step="0.01" class="narrow" aria-describedby="qaPriceWarning">
       <small class="badge b-warn" id="qaPriceWarning" role="status" hidden></small></label>`,
     tax_margin: `<label class="f" title="الرقم اللي في ورقة الموزع زي «4+4» (اكتب 4)">هامش الموزع للعلبة<input id="qaMargin" autocomplete="off" type="number" min="0" step="0.01" class="narrow"></label>
       <label class="f">ضريبة السطر<input id="qaTax" autocomplete="off" type="number" min="0" step="0.01" class="narrow"></label>
@@ -2642,7 +2642,10 @@ async function savePurchase(path, body, method, keepPicker) {
     if (!current()) return;
     toast(e.message, true);
     PG_FOCUS = null;                       // a failed save keeps no pending move (review P2)
+    // review v2: a refused quantity stayed in the box while the stored value was the old one, and the panel then
+    // said there was nothing to fix. Redraw from the stored invoice: the screen shows what is really saved.
     if (e.code === "stale_version") await viewInvoice(CUR.invoice.id);
+    else renderInvoice(false);
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
 }
 
@@ -3117,7 +3120,7 @@ async function showNewItemCard(query, onCreated, scanned = null) {
       <label class="f">اسم العبوة<input name="pack_unit_name" autocomplete="off" value="علبة"></label>
       <label class="f">عدد الوحدات الصغيرة في العبوة<input name="pack_size" type="number" min="1" step="1" value="1" required></label>
       <label class="f">اسم الوحدة الصغيرة<input name="base_unit_name" autocomplete="off" placeholder="شريط / أمبول / قرص"></label>
-      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0.01" ${canPrice ? "" : "disabled"}>
+      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0" ${canPrice ? "" : "disabled"}>
         ${canPrice ? "" : `<span class="muted">السعر للمالك والمدير؛ سعر الفاتورة بيتسجل مع الاعتماد</span>`}</label>
       <label class="f">القسم<select name="category_id"><option value="">— بدون قسم —</option>${cats.filter((c) => c.is_active && (canNoReturn || !c.no_return))
         .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
@@ -3158,6 +3161,8 @@ async function showNewItemCard(query, onCreated, scanned = null) {
       dismiss();
       onCreated?.(created);
       toast("✓ اتضاف الصنف");
+      // review v2: a warning toasted before the confirmation is gone the moment it appears
+      if (created?.warning) toast(created.warning, "warn", 8000);
     } catch (err) { if (d.open) { error.textContent = err.message; error.hidden = false; } }
     finally { busy = false; }
   });
@@ -3411,9 +3416,10 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     if (id && (data.strength || "") === (it.strength || it.strength_norm || "")) delete data.strength;     // untouched: don't rewrite
     if (id && (data.dosage_form || "") === (it.dosage_form || "")) delete data.dosage_form;
     perform(async () => {
-      let iid = id, saved = it;
+      let iid = id, saved = it, warn = "";
       if (id && (!modal || Object.keys(data).length)) {
         saved = await api(`/api/items/${id}`, { method: "PATCH", body: data });
+        if (saved?.warning) warn = saved.warning;
         if (modal) {
           Object.assign(original, data);
           const { barcodes, ...fields } = saved;
@@ -3421,11 +3427,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
           saved = it;
         }
       } else if (!id) {
-        try { iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes] } })).id; }
+        try { const made = await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes] } }); iid = made.id; if (made.warning) warn = made.warning; }
         catch (err) {
           if (err.code !== "possible_duplicate") throw err;
           if (!confirmSimilarItem(err)) return;
-          iid = (await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes], force: true } })).id;
+          const made = await api("/api/items", { method: "POST", body: { item: data, barcodes: [...newCodes], force: true } }); iid = made.id; if (made.warning) warn = made.warning;
         }
       }
       const cat = form.category_id.value || null;
@@ -3447,6 +3453,9 @@ function renderItemEdit(root, id, it, categories, modal = null) {
         }
       }
       toast("تم الحفظ");
+      // review v2: the saved confirmation used to replace the zero-price warning in the same instant; the warning
+      // is shown last and stays long enough to read, so a person who saves a zero price has actually been told
+      if (warn) toast(warn, "warn", 8000);
       if (modal) {
         Object.assign(it, saved, { category_id: category });
         await modal.onSave(it);
@@ -3590,6 +3599,7 @@ const ISSUE_AR = {
   item_has_history: "الصنف له حركات سابقة", no_batch_or_expiry: "بدون تشغيلة/صلاحية (سيُسجَّل بدونها)",
   cost_missing: "بدون تكلفة", matched_by_name_only: "طوبق بالاسم فقط — أكّد",
   price_below_cost: "سعر البيع أقل من التكلفة", party_has_history: "له حركات سابقة — قد يتكرر الرصيد الافتتاحي",
+  public_price_impossible: "سعر مستحيل في الملف: لازم يكون صفر أو أكتر وأقل من 1,000,000 جنيه — صحّحه في الملف",
   same_name_exists: "عميل بنفس الاسم موجود", duplicate_in_file: "مكرر في الملف", invalid_phone: "رقم هاتف غير صحيح",
   invalid_balance: "رصيد غير صحيح", invalid_credit_limit: "حد ائتمان غير صحيح",
   unknown_is_imported: "محلي/مستورد غير مفهوم", unknown_is_drug: "دواء/غير دواء غير مفهوم",
@@ -3854,14 +3864,15 @@ async function viewCountSession(id) {
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
   };
   let saving = false;
-  const save = async (recount, confirmRepeat = false) => {
+  const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
     const qty = typedWhole($("#cntQty").value);
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
     if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
     saving = true;
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
-        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat } });
+        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
+        reason, confirm_big_difference: confirmBig } });
       // the running total after an «إضافة», not only the number typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}`);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
@@ -3869,6 +3880,9 @@ async function viewCountSession(id) {
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
       // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
+      // a counted figure above 10,000 needs a written reason, and one far from the system's needs a confirmation
+      if (err.code === "count_reason_required") { saving = false; const why = prompt(err.message); if (why && why.trim()) return await save(recount, confirmRepeat, why.trim(), confirmBig); toast(err.message, true); return; }
+      if (err.code === "count_big_difference") { saving = false; if (confirm(err.message)) return await save(recount, confirmRepeat, reason, true); toast(err.message, true); return; }
       toast(err.message, true);
     } finally { saving = false; }
   };
