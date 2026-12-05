@@ -21,13 +21,27 @@ const fmtStock = (q, it) => {
   if (p <= 1) return `${q} ${unitName(it)}`;
   return [packs ? `${packs} ${packName(it)}` : "", rest ? `${rest} ${unitName(it)}` : ""].filter(Boolean).join(" + ");
 };
+// Arabic-Indic (٠-٩) and Persian (۰-۹) digits as ASCII, and the one place a number box is allowed to see them:
+// a type=number input drops a «١» keystroke and stays EMPTY, so a cashier typing ١٠٠٠٠ opened the shift on 0.
+const AR_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/;
+const ASCII_OF = (d) => String(d.codePointAt(0) >= 0x06F0 ? d.codePointAt(0) - 0x06F0 : d.codePointAt(0) - 0x0660);
+const digits = (v) => String(v ?? "").replace(/[\u0660-\u0669\u06F0-\u06F9]/g, ASCII_OF);
+// typing, a phone keyboard and a paste all arrive here; a paste carries its text on dataTransfer (e.data is null)
+if (typeof document !== "undefined") document.addEventListener("beforeinput", (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement) || t.type !== "number") return;
+  const text = e.data ?? (e.inputType === "insertFromPaste" ? e.dataTransfer?.getData("text") ?? "" : "");
+  if (!text || !AR_DIGIT.test(text)) return;
+  e.preventDefault();
+  document.execCommand("insertText", false, digits(text));
+}, true);
 // UX-27 (owner 26/11): one line carries boxes and strips, "1 علبة + 1 شريط" typed in one go -> base units.
 // Each part is a whole number (Arabic digits too, empty = 0); null when a part is not, or nothing is asked.
 // + / − on a line: a box when the line is whole boxes, else one strip
 const qtyStep = (q, ps) => (ps > 1 && q % ps === 0 ? ps : 1);
 function mixedQty(packs, units, ps) {
   const whole = (v) => {
-    const t = String(v ?? "").trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+    const t = digits(v).trim();
     return t === "" ? 0 : /^\d{1,6}$/.test(t) ? Number(t) : null;
   };
   const p = whole(packs), u = whole(units);
@@ -35,21 +49,21 @@ function mixedQty(packs, units, ps) {
   const q = p * Math.max(1, ps || 1) + u;
   return q > 0 && Number.isSafeInteger(q) ? q : null;
 }
-const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(v) * 100));
+const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(digits(v)) * 100));
 // exact piasters from the typed text, never rounded: "475.5" -> 47550, "-20" -> -2000; "475.005" or "1e3" -> null
 // (Codex P1 on #394: a fraction of a piaster is refused, not rounded)
 function exactPiasters(v) {
-  const m = /^\s*(-?)(\d+)(?:[.,](\d{1,2}))?\s*$/.exec(String(v ?? ""));
+  const m = /^\s*(-?)(\d+)(?:[.,](\d{1,2}))?\s*$/.exec(digits(v));
   if (!m) return null;
   const n = Number(m[2]) * 100 + Number((m[3] || "").padEnd(2, "0"));
   return Number.isSafeInteger(n) ? (m[1] ? -n : n) : null;
 }
 // a typed whole number; "2.5" goes to the server as typed and is refused there, never cut to 2 by parseInt
-const typedWhole = (v) => { const t = String(v ?? "").trim(); if (t === "") return null; const n = Number(t); return Number.isInteger(n) ? n : t; };
+const typedWhole = (v) => { const t = digits(v).trim(); if (t === "") return null; const n = Number(t); return Number.isInteger(n) ? n : t; };
 const pct = (bp) => (bp == null ? "" : (bp / 100).toString());
 // pharmacists type expiry as 629 / 0629 / 6-29 / 6.29 / 6 29: "629" -> "6-29" (month-year)
 const normExpiry = (v) => {
-  const t = String(v || "").trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/\s+/g, "-");
+  const t = digits(v).trim().replace(/\s+/g, "-");
   const m = t.match(/^(\d{1,2})(\d{2}|\d{4})$/);              // 628, 1128, 112028 (U2-2)
   return m && t.length >= 3 ? `${m[1]}-${m[2]}` : t;
 };
@@ -243,7 +257,7 @@ const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-warn search-hint">⚠ لوحة المفاتيح كانت على اللغة الأخرى — جارٍ البحث عن: <bdi>${esc(h.query)}</bdi></p>`
   : `<p class="badge b-info search-hint">ℹ لا يوجد اسم مطابق تمامًا — هذه أقرب الأصناف</p>`);
 
-const toBp = (v) => (v === "" || v == null ? null : Math.round(parseFloat(v) * 100));
+const toBp = (v) => (v === "" || v == null ? null : Math.round(parseFloat(digits(v)) * 100));
 // the server's discount_of: integer basis points, half up, never through a float percentage (#348)
 const discountOf = (gross, bp) => (bp ? Math.floor((gross * bp + 5000) / 10000) : 0);
 
@@ -6815,7 +6829,7 @@ function setDiscMode(m) {
 }
 // a typed number as the screen reads it: Arabic digits, the Arabic decimal mark ٫ and «ز» (the "." key on the Arabic
 // keyboard) become a plain number; a trailing % or ج is the field's own sign (review of UX-27 PR2)
-const discText = (v) => String(v ?? "").trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+const discText = (v) => digits(v).trim()
   .replace(/[٫ز]/g, ".").replace(/\s*(%|ج|جنيه)\s*$/, "");
 // what the other field shows while one is typed: the percent an EGP amount is of `gross`, or the EGP a percent
 // takes (the server's half-up discount_of). "" when the typed text is not a valid discount or there is no price.
