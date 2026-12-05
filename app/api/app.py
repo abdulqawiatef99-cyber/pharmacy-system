@@ -900,10 +900,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
             raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
-        if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
-            (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
-                json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
-                encoding="utf-8")
+        # The upload itself is the owner's go-ahead for THIS file, so the sha-bound marker is written for every
+        # accepted upload, warned or clean. A clean backup is still restored without a question (nothing is asked);
+        # the marker is what lets the launcher run this file again if an earlier copy of the same bytes was
+        # refused and could not be moved away (it never runs a handled file twice on its own).
+        (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
+            json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
+            encoding="utf-8")
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
