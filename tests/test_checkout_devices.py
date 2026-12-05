@@ -39,12 +39,13 @@ class TestSettingsAndJob(DBTestCase):
         self.assertEqual(rs.save(self.db, self.ctx, {"auto_receipt_min": 0})["auto_receipt_min"], 0)
 
     def test_time_format(self):
+        # the day reads day/month/year (owner 05/12); the clock keeps its 12/24-hour setting
         f = lambda h, m, t="12": rs.fmt_when(datetime(2026, 10, 30, h, m), t)  # noqa: E731
-        self.assertEqual(f(22, 6), "2026-10-30 10:06 م")
-        self.assertEqual(f(0, 5), "2026-10-30 12:05 ص")
-        self.assertEqual(f(12, 0), "2026-10-30 12:00 م")
-        self.assertEqual(f(11, 59), "2026-10-30 11:59 ص")
-        self.assertEqual(f(22, 6, "24"), "2026-10-30 22:06")
+        self.assertEqual(f(22, 6), "30/10/2026 10:06 م")
+        self.assertEqual(f(0, 5), "30/10/2026 12:05 ص")
+        self.assertEqual(f(12, 0), "30/10/2026 12:00 م")
+        self.assertEqual(f(11, 59), "30/10/2026 11:59 ص")
+        self.assertEqual(f(22, 6, "24"), "30/10/2026 22:06")
 
     def test_drawer_timing_and_copies(self):
         img = Image.new("L", (16, 8), 255)

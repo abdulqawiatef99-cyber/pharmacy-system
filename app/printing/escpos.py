@@ -30,6 +30,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, features
 
+from .settings import fmt_month
+
 DOTS_80MM = 576          # 72 mm printable at 203 dpi (typical 80 mm printer)
 DOTS_58MM = 384          # 48 mm printable (58 mm printer)
 ESC, GS = b"\x1b", b"\x1d"
@@ -635,9 +637,9 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
             boxes, loose, _, _ = qty_parts(line)
             pieces += boxes + loose
         if cfg.get("show_expiry"):
-            dates = sorted({a["expiry_date"][:7] for a in line.get("allocations") or () if a.get("expiry_date")})
-            if dates:
-                out.append(("detail", f"الصلاحية: {' / '.join(dates)}", ""))
+            dates = sorted({a["expiry_date"] for a in line.get("allocations") or () if a.get("expiry_date")})
+            if dates:      # the month the way a person reads it (owner 05/12)
+                out.append(("detail", f"الصلاحية: {' / '.join(fmt_month(d) for d in dates)}", ""))
         bp = line.get("discount_bp") or 0
         if line_discount > 0 and cfg.get("template") != "compact":
             percent = f" {amount(bp).rstrip('0').rstrip('.')}%" if bp else ""

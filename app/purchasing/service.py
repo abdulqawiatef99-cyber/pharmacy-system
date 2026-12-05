@@ -30,7 +30,7 @@ from ..db import Database, new_id
 from ..inventory import service as inventory
 from . import ai_usage, entry_settings, sanity, validation
 from .importers import ai_vision, files
-from .model import ExtractedInvoice, parse_expiry, pct_to_bp, to_piasters
+from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
                         "unit_net_price", "tax_amount", "tax_included", "line_total", "batch_no", "expiry_date",
@@ -687,10 +687,16 @@ class Purchasing:
                 if k == "pay_ref":
                     v = (str(v or "").strip()[:60]) or None
                 if k == "invoice_date" and v:
-                    try:
-                        d = date.fromisoformat(v)
-                    except (TypeError, ValueError):
-                        raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                    # owner 05/12: the date is typed day/month/year, so it is read the same way as every other date
+                    # in the program (parse_date): 26/11/2026 is 26 November, 03/12/2026 is 3 December, and
+                    # 11/26/2026 is refused rather than guessed. ISO is still accepted, so nothing else changes.
+                    iso = parse_date(v)
+                    if not iso:            # the ISO shapes fromisoformat knows are still accepted, exactly as before
+                        try:
+                            iso = date.fromisoformat(str(v)).isoformat()
+                        except (TypeError, ValueError):
+                            raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                    d = date.fromisoformat(iso)
                     from ..sales.service import local_today
                     if d > local_today():          # U2-0: a supplier invoice is never dated after today
                         raise ValidationFailed("تاريخ فاتورة المورد بعد النهارده: مستحيل، راجع التاريخ",

@@ -1449,13 +1449,13 @@ async function viewLogin() {
 }
 
 // ------------------------------------------------------------------ purchases list
-// update 1 (owner): a time the program recorded, in Cairo time, as "YYYY-MM-DD hh:mm" (12/24 h as the setting)
+// update 1 (owner): a time the program recorded, in Cairo time, as "DD/MM/YYYY hh:mm" (12/24 h as the setting)
 const cairoWhen = (iso) => {
   if (!iso) return "";
   const d = new Date(iso);
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
   const t = d.toLocaleTimeString(LOC(), { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hour12: H12() });
-  return `${day} ${t}`;
+  return `${dmy(day)} ${t}`;
 };
 let PU_SORT = { k: null, desc: true };               // the purchase list's column sort (this tab only)
 const STATUS = { draft: ["مسودة", "b-warn"], approved: ["معتمدة", "b-ok"], cancelled: ["ملغاة", "b-err"] };
@@ -1547,7 +1547,7 @@ async function viewPurchases() {
       <label class="f">المورد<select name="supplier_id" required><option value="">— اختر —</option>
         ${suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select></label>
       <label class="f">رقم فاتورة المورد<input name="invoice_no" autocomplete="off" required></label>
-      <label class="f">تاريخ فاتورة المورد<input name="invoice_date" type="date" value="${localDay()}"></label>
+      <label class="f">تاريخ فاتورة المورد${dmyField('name="invoice_date"', localDay())}</label>
       <button class="btn" type="submit">ابدأ الفاتورة</button>
     </form>
     <p class="muted">${suppliers.length ? "المورد غير موجود في القائمة؟" : "لا يوجد موردون مسجلون بعد."} اكتب اسمه:
@@ -1556,7 +1556,7 @@ async function viewPurchases() {
   ${entrySetting ? purchaseEntrySettingsHtml(entrySetting) : ""}
   <section class="panel" id="puRep">
     <div class="row between"><h2>الفواتير</h2>${reportTools("pur")}</div>
-    <div class="row noprint">${rangeBar("puRange")}
+    <div class="row noprint">${rangeBar("puRange", "month", true)}
       <label class="f">بحث <input id="puQ" autocomplete="off" placeholder="مورد، رقم، مسلسل أو تاريخ"></label>
       <label class="f">المورد <select id="puSup"><option value="">الكل</option>${suppliers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
       <label class="f">الحالة <select id="puSt"><option value="">الكل</option>${Object.entries(STATUS).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
@@ -1587,7 +1587,7 @@ async function viewPurchases() {
   const purchaseQuery = () => ($("#puQ")?.value || "").trim().toLowerCase();
   const visiblePurchases = () => {
     const q = purchaseQuery();
-    return puSorted(rows.filter((i) => !q || [i.serial_no, i.supplier_name, i.invoice_no, i.invoice_date, cairoWhen(i.created_at)]
+    return puSorted(rows.filter((i) => !q || [i.serial_no, i.supplier_name, i.invoice_no, i.invoice_date, dmy(i.invoice_date), cairoWhen(i.created_at)]
       .some((v) => String(v ?? "").toLowerCase().includes(q))));
   };
   const drawList = () => {
@@ -1599,7 +1599,7 @@ async function viewPurchases() {
         ${can("costs.read") ? th("total", "الإجمالي") : ""}<th>الحالة</th><th>المصدر</th></tr></thead>
       <tbody>${shown.map((i) => `<tr><td class="num">${esc(i.serial_no ?? "")}</td>
         <td><a href="#/purchases/${esc(i.id)}">${esc(i.supplier_name || "— غير محدد —")}</a></td>
-        <td>${esc(i.invoice_no || "")}</td><td>${esc(i.invoice_date || "")}</td><td>${esc(cairoWhen(i.created_at))}</td><td>${i.lines}</td>
+        <td>${esc(i.invoice_no || "")}</td><td>${esc(dmy(i.invoice_date))}</td><td>${esc(cairoWhen(i.created_at))}</td><td>${i.lines}</td>
         ${can("costs.read") ? `<td>${money(amt(i))}</td>` : ""}
         <td><span class="badge ${STATUS[i.status][1]}">${STATUS[i.status][0]}</span></td>
         <td>${esc(i.source_type)}</td></tr>`).join("") ||
@@ -1636,8 +1636,8 @@ async function viewPurchases() {
   ["#puSup", "#puSt"].forEach((id) => $(id).addEventListener("change", () => loadList(...getRange()).catch((e) => toast(e.message, true))));
   $("#puOrd").addEventListener("change", () => { PU_SORT = { k: null, desc: true }; loadList(...getRange()).catch((e) => toast(e.message, true)); });   // request 36: the server's order, not an older column click
   wireTools("pur", () => ({ title: "فواتير الشراء", subtitle: sub + ($("#puSup").value ? ` — ${$("#puSup").selectedOptions[0].text}` : ""), el: $("#puRep"), sheets: [
-    { name: "فواتير الشراء", columns: [N("مسلسل"), Tx("المورد"), Tx("رقم فاتورة المورد"), Dt("تاريخ فاتورة المورد"), Tx("تاريخ الإدخال على السيستم"), N("الأصناف"), M("الإجمالي"), Tx("الحالة")],
-      rows: visiblePurchases().map((i) => [i.serial_no ?? "", i.supplier_name || "", i.invoice_no || "", i.invoice_date || "", cairoWhen(i.created_at), i.lines, amt(i), STATUS[i.status][0]]) }] }));
+    { name: "فواتير الشراء", columns: [N("مسلسل"), Tx("المورد"), Tx("رقم فاتورة المورد"), Dt("تاريخ فاتورة المورد"), Mo("تاريخ الإدخال على السيستم"), N("الأصناف"), M("الإجمالي"), Tx("الحالة")],
+      rows: visiblePurchases().map((i) => [i.serial_no ?? "", i.supplier_name || "", i.invoice_no || "", i.invoice_date || "", i.created_at, i.lines, amt(i), STATUS[i.status][0]]) }] }));
   $("#puQ").addEventListener("input", drawList);
   $("#addSup").addEventListener("click", async () => {
     const name = $("#newSup").value.trim(); if (!name) return;
@@ -1651,7 +1651,7 @@ async function viewPurchases() {
     go.disabled = true;                                 // QA-29: a double click sent two creates
     try {
       const d = await api("/api/purchases", { method: "POST", body: { supplier_id: f.get("supplier_id"),
-        invoice_no: f.get("invoice_no"), invoice_date: f.get("invoice_date") || null } });
+        invoice_no: f.get("invoice_no"), invoice_date: dmySent($('[name="invoice_date"]', e.target)) } });
       location.hash = `#/purchases/${d.invoice.id}`;
     } catch (err) {
       toast(err.message, true);
@@ -1740,6 +1740,18 @@ function sizeInvoiceLayout() {
   fit();
 }
 
+let INV_DMY = null;   // the invoice date he typed that is not a date yet, so a re-render cannot quietly put the old one back
+function restoreTypedDate(invId) {
+  if (!INV_DMY || INV_DMY.id !== invId) return;
+  const el = $('[data-h="invoice_date"]');
+  if (!el) return;
+  el.value = INV_DMY.value;
+  el.dataset.iso = INV_DMY.iso || "";
+  el.setAttribute("aria-invalid", "true");
+  const err = el.closest(".dmyf")?.querySelector(".dmyerr");
+  if (err) { err.textContent = INV_DMY.msg; err.hidden = false; }
+}
+
 function keepInvoiceScroll(selector) {
   const pane = $(selector), top = pane?.scrollTop ?? 0, left = pane?.scrollLeft ?? 0;
   return () => $(selector)?.scrollTo(left, top);
@@ -1779,9 +1791,7 @@ function renderInvoice(keepPicker = true) {
         <option value="">— اختر —</option></select></label>
       <label class="f">نوع المورد <span class="seg2 small" id="supType"></span></label>
       <label class="f">رقم فاتورة المورد <input data-h="invoice_no" autocomplete="off" value="${esc(inv.invoice_no || "")}" ${draft ? "" : "disabled"}></label>
-      <label class="f">تاريخ فاتورة المورد <input data-h="invoice_date" autocomplete="off" dir="ltr"
-        placeholder="YYYY-MM-DD" value="${esc(inv.invoice_date || "")}" ${draft ? "" : "disabled"}></label>
-      ${draft ? '<input type="date" id="puDatePicker" hidden><button class="btn small secondary" type="button" id="puDateOpen">التقويم</button>' : ""}
+      <label class="f">تاريخ فاتورة المورد ${dmyField('data-h="invoice_date"', inv.invoice_date, { disabled: !draft })}</label>
       <label class="f">تاريخ الإدخال على السيستم <input id="pinEntered" value="${esc(cairoWhen(inv.created_at))}" readonly disabled></label>
       ${inv.approved_at ? `<label class="f">تاريخ الاعتماد <input id="pinApproved" value="${esc(cairoWhen(inv.approved_at))}" readonly disabled></label>` : ""}
       <label class="f">إجمالي فاتورة المورد (من الورقة) (ج) <input data-h="declared_total" aria-describedby="puDeclaredHint" autocomplete="off" type="number" step="0.01" min="0" value="${money(inv.declared_total)}" ${draft ? "" : "disabled"}>
@@ -1849,17 +1859,7 @@ function renderInvoice(keepPicker = true) {
   restoreSummary();
   fillSuppliers(inv.supplier_id, draft);
   fillPaySources(inv);
-  const invoiceDate = $('[data-h="invoice_date"]'), calendar = $("#puDatePicker");
-  if (calendar) {
-    $("#puDateOpen").addEventListener("click", () => {
-      calendar.value = invoiceDate.value;
-      calendar.showPicker();
-    });
-    calendar.addEventListener("change", () => {
-      invoiceDate.value = calendar.value;
-      invoiceDate.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-  }
+  restoreTypedDate(inv.id);
   if (keep) $("#qaSlot").replaceWith(picker);
   else if (draft) bindQuickAdd();
   updatePurchaseBonus(inv.supplier_type);
@@ -2179,13 +2179,36 @@ function bindQuickAdd() {
 // Buffer a keyboard-wedge burst before it can edit the focused control.
 // The pharmacy scanner's F12 prefix is definitive. Unprefixed scanners send a fast burst followed by Enter.
 const PURCHASE_SCAN_GAP = 55;
+// what the scanner branch itself calls a barcode: 8+ digits, or the GS1 / AI shapes it already understands
+const isScanBurst = (text) => /^\p{Nd}{8,}$/u.test(text) ||
+  /^(?:\](?:d2|Q3|C1)|\(01\)|01\d{14}|https?:\/\/[^/]+\/.*01\/\d{8,14})/i.test(text);
 let purchaseKeys, purchaseKeyTimer;
+// A date or a clock takes one digit at a time. One buffered character is a keypress and goes in exactly the way a
+// typed key does; a burst is a barcode, which does not belong in a date, so it is dropped and the field is left as it
+// was (owner 05/12). The buffer itself still runs on every field, so a scan is never skipped.
+const ONE_KEY_FIELDS = "input.dmyin, input.tmmin";
 function flushPurchaseKeys() {
   clearTimeout(purchaseKeyTimer);
   const keys = purchaseKeys;
   purchaseKeys = null;
-  if (keys && !keys.prefixed && keys.text && keys.target === document.activeElement &&
-      keys.target.matches("input, textarea, [contenteditable=true]")) {
+  if (!keys || !keys.text || keys.target !== document.activeElement) return;
+  const el = keys.target;
+  if (el.matches?.(ONE_KEY_FIELDS)) {
+    if (isScanBurst(keys.text)) return;                 // a scan into a date: nothing goes in, nothing changes
+    const kind = el.classList.contains("dmyin") ? "dmy" : "tm";
+    const startOver = typingOver(kind, el.value, el.selectionStart, el.selectionEnd);
+    const base = startOver ? "" : el.value;
+    const at = startOver ? 0 : (el.selectionStart ?? base.length), end = startOver ? 0 : (el.selectionEnd ?? at);
+    const before = base.slice(0, at) + keys.text + base.slice(end);
+    const next = kind === "tm" ? tmTyping(before) : dmyTyping(before);
+    if (el.value !== next) el.value = next;             // only a real edit touches the field, so it still counts as changed
+    if (startOver) el.dataset.iso = "";
+    const pos = caretAfter(before, at + keys.text.length, next);
+    try { el.setSelectionRange(pos, pos); } catch { /* not a focusable field */ }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
+  }
+  if (!keys.prefixed && el.matches("input, textarea, [contenteditable=true]")) {
     // Use the browser's edit so selection, input events and undo also work for numeric inputs.
     document.execCommand("insertText", false, keys.text);
   }
@@ -2210,9 +2233,7 @@ document.addEventListener("keydown", (e) => {
     flushPurchaseKeys();
     return;
   }
-  if (e.key === "Enter" && purchaseKeys &&
-      (purchaseKeys.prefixed || /^\p{Nd}{8,}$/u.test(purchaseKeys.text) ||
-        /^(?:\](?:d2|Q3|C1)|\(01\)|01\d{14}|https?:\/\/[^/]+\/.*01\/\d{8,14})/i.test(purchaseKeys.text))) {
+  if (e.key === "Enter" && purchaseKeys && (purchaseKeys.prefixed || isScanBurst(purchaseKeys.text))) {
     const barcode = purchaseKeys.text;
     purchaseKeys = null;
     clearTimeout(purchaseKeyTimer);
@@ -2673,7 +2694,8 @@ app.addEventListener("change", async (e) => {
   } else if (t.dataset.h) {
     const f = t.dataset.h;
     const v = ["declared_total", "extra_discount"].includes(f) ? purchaseDecimal(t.value)
-      : f === "pay_amount" ? (t.value.trim() === "" ? null : exactPiasters(t.value) ?? t.value) : (t.value || null);
+      : f === "invoice_date" ? dmySent(t)                       // its own ISO, or the text so the server answers him
+        : f === "pay_amount" ? (t.value.trim() === "" ? null : exactPiasters(t.value) ?? t.value) : (t.value || null);
     await save(base, { changes: { [f]: v } });
   } else if (t.dataset.pick && t.value) {
     await save(`${base}/lines/${t.dataset.pick}`, { changes: { item_id: t.value } });
@@ -4674,6 +4696,219 @@ const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString(LOC(), { hour: "2-
 const hourLabel = (h) => (H12() ? `${h % 12 || 12}${h < 12 ? "ص" : "م"}` : String(h));
 const dayOf = (iso) => (iso ? isoDay(new Date(iso)) : "");   // local day of a UTC timestamp
 
+// --------------------------------------------------------------- day/month/year: what the person reads and types
+// Owner 05/12: what is stored stays ISO (the database, the API, every comparison and every ORDER BY); what he reads
+// and types is day/month/year, whatever Windows' regional settings say. The field below replaces <input type="date">,
+// whose order comes from the browser's own locale and cannot be set from the page: measured on 05/12, typing
+// 03122026 into a lang="en-GB" date input stored 2026-03-12 — 3 December became 12 March with nothing on screen
+// saying so. Nothing here parses a date: the field has three fixed parts and hands over its own ISO, and the
+// day-first reading of typed text lives in one place, on the server (parse_date / parse_expiry).
+const MONTHS_AR = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
+const WEEK_AR = ["سبت", "أحد", "اثن", "ثلا", "أرب", "خمي", "جمع"];        // the pharmacy's week starts on Saturday
+const DMY_BAD = "تاريخ غير صحيح — اكتبه يوم/شهر/سنة، مثال 26/11/2026";
+// ISO -> what he reads: "2026-12-03" -> "03/12/2026", "2026-12" -> "12/2026". Display only, never compared.
+const dmy = (iso) => {
+  const s = String(iso ?? "");
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  const mo = /^(\d{4})-(\d{2})$/.exec(s);
+  return mo ? `${mo[2]}/${mo[1]}` : s;
+};
+const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
+const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
+const dmyRange = (f, t) => (!f && !t ? "" : f === t ? `يوم ${dmy(f)}` : `من ${dmy(f)} إلى ${dmy(t)}`);
+const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
+// the field's own three parts as ISO: no dialect and no guessing, and a day that does not exist in that month
+// (31/02) gives "" so nothing wrong is ever sent
+const isoOf = (el) => {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})$/.exec(String(el?.value || "").trim());
+  if (!m) return "";
+  const d = +m[1], mo = +m[2], y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+  if (mo < 1 || mo > 12 || d < 1 || d > dmyDays(y, mo)) return "";
+  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+};
+// what a date field sends: its own ISO when it holds a real date, else the text he typed — the server's own message
+// answers him, and nothing about the field ever blocks a save
+const dmySent = (el) => isoOf(el) || String(el?.value || "").trim() || null;
+const setDmy = (el, iso) => {
+  if (!el) return;
+  if (el.classList.contains("dmyin")) { el.value = dmy(iso); el.dataset.iso = iso || ""; }
+  else el.value = iso || "";
+};
+const isoDmy = (el) => (el?.classList.contains("dmyin") ? isoOf(el) : el?.value || "");
+// typing needs no slashes: 26112026 becomes 26/11/2026 as he types; Arabic-Indic digits are digits (#646)
+const dmyTyping = (raw) => {
+  const pasted = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(String(raw ?? ""));   // a date copied out of a sheet or an email
+  if (pasted) return `${pasted[3]}/${pasted[2]}/${pasted[1]}`;
+  const s = digits(raw);
+  if (s.includes("/")) {                       // he typed a separator himself: keep his own parts, cut to length
+    const p = s.split("/").map((x) => x.replace(/\D/g, ""));
+    const out = ["", "", ""];
+    let carry = "";
+    for (let i = 0; i < p.length && i < 3; i++) {
+      const t = carry + p[i];
+      out[i] = t.slice(0, i === 2 ? 4 : 2);
+      carry = t.slice(out[i].length);          // 26/112 is 26/11 + a 2 that belongs to the year, not a digit to drop
+    }
+    if (carry && p.length < 3) out[p.length] = carry.slice(0, 4);
+    const used = Math.min(3, Math.max(1, p.length + (carry && p.length < 3 ? 1 : 0)));
+    return out.slice(0, used).join("/");
+  }
+  const d = s.replace(/\D/g, "").slice(0, 8);
+  if (d.length <= 2) return d;
+  return d.length <= 4 ? `${d.slice(0, 2)}/${d.slice(2)}` : `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}`;
+};
+// a field that comes up holding the stored value starts again on the first digit he types, like the native one did:
+// at the counter nobody selects the old date first
+const typingOver = (kind, value, selStart, selEnd) => {
+  const full = kind === "tm" ? 4 : 8;
+  return digits(value).replace(/\D/g, "").length >= full && selStart === selEnd;
+};
+// where the caret goes after the field rewrote itself: count the digits before it in the same alphabet he typed in
+// (Arabic-Indic digits are not \d, so counting with \d sent the caret back to the first digit — #646's helper does it)
+const caretAfter = (before, caret, out) => {
+  const n = digits(before.slice(0, caret)).replace(/\D/g, "").length;
+  let seen = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (/[0-9]/.test(out[i])) { seen++; if (seen === n) return i + 1; }
+  }
+  return out.length;
+};
+const dmyPad = (v) => {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(String(v || "").trim());
+  // a two-digit year is widened to the four digits it will be stored as, so the field shows what he is saving
+  return m ? `${m[1].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[3].length === 2 ? 2000 + +m[3] : m[3]}` : v;
+};
+// the field itself: three fixed parts in the order he reads them, its own calendar button, and one line under it
+// that says what is wrong without ever taking the save away from him
+// the same for the clock: 24-hour, typed as digits (1130 -> 11:30), Arabic-Indic digits included. What it sends is
+// "HH:MM", unchanged, and the field never decides anything else.
+const TM_BAD = "وقت غير صحيح — اكتبه بنظام 24 ساعة، مثال 23:59";
+const tmTyping = (raw) => {
+  const d = digits(raw).replace(/\D/g, "").slice(0, 4);
+  return d.length <= 2 ? d : `${d.slice(0, 2)}:${d.slice(2)}`;
+};
+const tmOf = (el) => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(el?.value || "").trim());
+  if (!m) return "";
+  const h = +m[1], mi = +m[2];
+  return h <= 23 && mi <= 59 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : "";
+};
+function tmSettle(el) {
+  const iso = tmOf(el), bad = Boolean(el.value.trim()) && !iso;
+  el.setAttribute("aria-invalid", bad ? "true" : "false");
+  const err = el.closest(".dmyf")?.querySelector(".dmyerr");
+  if (err) { err.textContent = bad ? TM_BAD : ""; err.hidden = !bad; }
+}
+const timeField = (attrs, value) => `<span class="dmyf"><input class="tmmin" ${attrs} inputmode="numeric" autocomplete="off"
+  dir="ltr" maxlength="5" placeholder="ساعة:دقيقة" value="${esc(value || "")}"><small class="dmyerr" role="alert" hidden></small></span>`;
+const dmyField = (attrs, iso, opts = {}) => `<span class="dmyf"><input class="dmyin" ${attrs} inputmode="numeric" autocomplete="off" dir="ltr"
+  maxlength="10" placeholder="يوم/شهر/سنة" value="${esc(dmy(iso))}" data-iso="${esc(iso || "")}"${opts.readonly ? " readonly" : ""}${opts.disabled ? " disabled" : ""}>${opts.calendar === false ? "" : `<button type="button" class="btn small secondary dmycal noprint" aria-label="التقويم" title="التقويم">التقويم</button>`}<small class="dmyerr" role="alert" hidden></small></span>`;
+function dmySettle(el) {
+  const v = dmyPad(el.value.trim());
+  if (v !== el.value) el.value = v;
+  const iso = isoOf(el), bad = Boolean(v) && !iso;
+  el.dataset.iso = iso;
+  el.setAttribute("aria-invalid", bad ? "true" : "false");
+  const err = el.closest(".dmyf")?.querySelector(".dmyerr");
+  if (err) { err.textContent = bad ? DMY_BAD : ""; err.hidden = !bad; }
+}
+let DMY_POP = null;
+function closeDmyPicker() { if (DMY_POP) { DMY_POP.remove(); DMY_POP = null; } }
+// the calendar is a convenience; typing the date is the path that must always work
+function openDmyPicker(input) {
+  closeDmyPicker();
+  const at = isoOf(input) || localDay();
+  let y = +at.slice(0, 4), m = +at.slice(5, 7) - 1;
+  const pop = document.createElement("div");
+  pop.className = "dmypop noprint";
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "التقويم");
+  const draw = () => {
+    const lead = (new Date(y, m, 1).getDay() + 1) % 7, days = dmyDays(y, m + 1), today = localDay();
+    const cells = Array.from({ length: lead }, () => "<span></span>");
+    for (let d = 1; d <= days; d++) {
+      const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      cells.push(`<button type="button" data-d="${iso}" class="${iso === today ? "today" : ""}${iso === at ? " sel" : ""}">${d}</button>`);
+    }
+    pop.innerHTML = `<div class="hd"><button type="button" data-mv="-1" aria-label="الشهر السابق">‹</button>
+      <b>${MONTHS_AR[m]} ${y}</b><button type="button" data-mv="1" aria-label="الشهر التالي">›</button></div>
+      <div class="wd">${WEEK_AR.map((w) => `<span>${w}</span>`).join("")}</div><div class="grid">${cells.join("")}</div>`;
+  };
+  draw();
+  document.body.append(pop);
+  const r = input.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, Math.min(window.innerHeight - pop.offsetHeight - 8, r.bottom + 4))}px`;
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, r.left))}px`;
+  pop.addEventListener("click", (e) => {
+    const mv = e.target.closest("[data-mv]");
+    if (mv) { m += +mv.dataset.mv; if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; } draw(); return; }
+    const d = e.target.closest("[data-d]");
+    if (!d) return;
+    setDmy(input, d.dataset.d);
+    dmySettle(input);
+    closeDmyPicker();
+    input.focus();
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+if (typeof document !== "undefined") {
+  const kindOf = (el) => (el.classList?.contains("dmyin") ? "dmy" : el.classList?.contains("tmmin") ? "tm" : "");
+  // what he typed in the invoice date survives a re-render until it is a real date: the stored value coming back
+  // over his text, and the line saying why the server refused it, is how a wrong date gets entered silently
+  const keepTypedDate = (el, kind) => {
+    if (kind !== "dmy" || el.getAttribute("data-h") !== "invoice_date" || !CUR.invoice) return;
+    const iso = isoOf(el), bad = !iso && Boolean(el.value.trim());
+    if (bad) INV_DMY = { id: CUR.invoice.id, value: el.value, iso, msg: DMY_BAD };
+    else if (INV_DMY && INV_DMY.id === CUR.invoice.id) INV_DMY = null;
+  };
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && DMY_POP) { closeDmyPicker(); return; }
+    const el = e.target, kind = kindOf(el);
+    if (!kind || e.ctrlKey || e.metaKey || e.altKey) return;
+    const ch = e.key;
+    if (!(ch.length === 1 && /[0-9\u0660-\u0669\u06F0-\u06F9]/.test(ch))) return;
+    if (typingOver(kind, el.value, el.selectionStart, el.selectionEnd)) { el.value = ""; el.dataset.iso = ""; }
+  });
+  document.addEventListener("input", (e) => {
+    const el = e.target, kind = kindOf(el);
+    if (!kind) return;
+    const before = el.value, caret = el.selectionStart ?? before.length;
+    const out = kind === "tm" ? tmTyping(before) : dmyTyping(before);
+    if (out !== before) {
+      el.value = out;
+      const pos = caretAfter(before, caret, out);
+      try { el.setSelectionRange(pos, pos); } catch { /* not a focusable field */ }
+    }
+    if (kind === "dmy") el.dataset.iso = /\d{4}$/.test(el.value) ? isoOf(el) : "";   // a two-digit year is not a year yet
+    keepTypedDate(el, kind);
+    const err = el.closest(".dmyf")?.querySelector(".dmyerr");
+    if (err) { err.hidden = true; err.textContent = ""; }
+    el.removeAttribute("aria-invalid");
+  });
+  const settle = (el) => { const kind = kindOf(el); if (kind === "dmy") dmySettle(el); else if (kind === "tm") tmSettle(el); keepTypedDate(el, kind); };
+  // a value the flush wrote itself can leave the browser thinking the field never changed, so the screen's change
+  // handler never runs and the edit is lost on blur. Remember the value it had when he arrived, and if nothing
+  // announced the edit by the time he leaves, announce it here.
+  const TYPED = "input.dmyin, input.tmmin";
+  document.addEventListener("focusin", (e) => { if (e.target.matches?.(TYPED)) e.target.dataset.fv = e.target.value; });
+  document.addEventListener("change", (e) => { if (e.target.matches?.(TYPED)) e.target.dataset.fv = e.target.value; });
+  document.addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (el.matches?.(TYPED) && el.dataset.fv != null && el.value !== el.dataset.fv) {
+      el.dataset.fv = el.value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+  document.addEventListener("change", (e) => settle(e.target));
+  document.addEventListener("focusout", (e) => settle(e.target));
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.(".dmycal");
+    if (b) { openDmyPicker(b.closest(".dmyf").querySelector(".dmyin")); return; }
+    if (DMY_POP && !e.target.closest?.(".dmypop")) closeDmyPicker();
+  });
+}
+
 async function viewSales() {
   if (ME.permissions.includes("sales.totals")) return viewSalesAdvanced();
   return viewSalesSimple();
@@ -4684,13 +4919,14 @@ const INV_TYPES = [["cash", "نقدي"], ["card", "بطاقة"], ["transfer", "�
   ["returned", "عليها مرتجع"], ["discounted", "عليها خصم"], ["voided", "ملغاة"], ["draft", "معلقة (ما زالت مفتوحة)"]];
 async function viewSalesAdvanced() {
   const can = (p) => ME.permissions.includes(p);
-  const now = new Date(), dt = (d, h) => `${isoDay(d)}T${h}`;
+  const now = new Date();
   const sel = new Set(), types = new Set();
   let R = null, item = null, open = null, loadSeq = 0;
   let marks = [""];     // where each listed page starts: "" = the newest invoice, else the last invoice of the page before
   app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك ←</a></div>
     <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "today" ? "on" : ""}">${t}</button>`).join("")}</div>
-      <label class="f">من <input type="datetime-local" id="iF" value="${dt(now, "00:00")}"></label><label class="f">إلى <input type="datetime-local" id="iT" value="${dt(now, "23:59")}"></label></div>
+      <label class="f">من ${dmyField('id="iF"', isoDay(now))}${timeField('id="iFh" aria-label="من الساعة"', "00:00")}</label>
+      <label class="f">إلى ${dmyField('id="iT"', isoDay(now))}${timeField('id="iTh" aria-label="إلى الساعة"', "23:59")}</label></div>
     <div class="row tags mt" role="group" aria-label="نوع الفاتورة">${INV_TYPES.map(([k, t]) => `<button type="button" class="chip tgl" data-it="${k}" aria-pressed="false">${t}</button>`).join("")}</div>
     <p class="muted small">بدون اختيار = كل الفواتير المكتملة. إذا اخترت أكثر من نوع تظهر الفواتير من أي منها. "ملغاة" و"معلقة" كل منهما بمفردها.</p>
     <div class="row"><label class="f grow">رقم الفاتورة أو اسم العميل أو هاتفه <input id="iQ" autocomplete="off" placeholder="مثال: 125 أو منى أو 0101"></label>
@@ -4707,7 +4943,8 @@ async function viewSalesAdvanced() {
     const seq = ++loadSeq, keep = page && R ? R : null;
     if (!keep) marks = [""];
     const current = () => seq === loadSeq && reportBox.isConnected;
-    const f = $("#iF").value, t = $("#iT").value;
+    const f = isoDmy($("#iF")) && `${isoDmy($("#iF"))}T${tmOf($("#iFh")) || "00:00"}`;
+    const t = isoDmy($("#iT")) && `${isoDmy($("#iT"))}T${tmOf($("#iTh")) || "23:59"}`;
     if (!f || !t) return toast("اختر الفترة", true);
     $("#iBox").innerHTML = `<p class="muted">جارٍ التحميل…</p>`; $("#iDetail").innerHTML = ""; sel.clear(); open = null;
     // another page repeats the question that was answered, not the controls as they stand now
@@ -4729,7 +4966,7 @@ async function viewSalesAdvanced() {
     if ($("#iUser").options.length === 1) $("#iUser").insertAdjacentHTML("beforeend", R.sellers.map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join(""));
     draw();
   };
-  const sub = () => `${stamp(R.from)} ← ${stamp(R.to)}`;
+  const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ← ${dayDmy(R.to)} ${hhmm(R.to)}`;
   // a file or a printout of a capped list says so, as the screen does (#324 R22)
   const paged = () => R.truncated || R.page > 0;
   const pageText = () => `الفواتير ${R.offset + 1} إلى ${R.offset + R.rows.length} من ${R.total_rows}`;
@@ -4778,7 +5015,7 @@ async function viewSalesAdvanced() {
         <th data-c="gross">قبل الخصم</th><th data-c="item_disc">خصم الأصناف</th><th data-c="cust_disc">خصم العميل</th><th data-c="total">بعد الخصم</th><th data-c="returns">المرتجع</th><th data-c="net">الصافي</th><th data-c="cash">نقدي</th><th data-c="card">بطاقة</th><th data-c="transfer">تحويل</th><th data-c="credit">آجل</th>${cost ? `<th data-c="profit">الربح</th>` : ""}</tr></thead><tbody>
         ${R.rows.map((r, i) => `<tr class="clickable ${cls(r)}" data-i="${i}"><td class="noprint"><input type="checkbox" data-s="${i}" aria-label="اختر"></td>
           <td><b>${r.sale_no ?? "—"}</b>${r.kind === "delivery" ? ` <span class="badge b-info" title="توصيل">🛵</span>` : ""}${r.contract ? ` <span class="chip" title="تعاقد">🤝 ${esc(r.contract)}</span>` : ""}${r.status === "voided" ? ` <span class="badge b-err">ملغاة</span>` : r.status === "draft" ? ` <span class="badge b-warn">معلقة</span>` : ""}</td>
-          <td>${esc(dayOf(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)}</td><td>${esc(r.customer || "—")}</td><td>${esc(r.seller || "")}</td><td>${r.lines}</td>
+          <td>${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)}</td><td>${esc(r.customer || "—")}</td><td>${esc(r.seller || "")}</td><td>${r.lines}</td>
           <td class="num">${money(r.subtotal)}</td><td class="num">${r.item_discount ? money(r.item_discount) : ""}</td><td class="num">${r.customer_discount ? money(r.customer_discount) : ""}</td>
           <td class="num"><b>${money(r.total)}</b></td><td class="num">${r.returned_total ? money(r.returned_total) : ""}</td><td class="num"><b>${money(r.net)}</b></td>
           <td class="num">${r.paid_cash ? money(r.paid_cash) : ""}</td><td class="num">${r.paid_card ? money(r.paid_card) : ""}</td><td class="num">${r.paid_transfer ? money(r.paid_transfer) : ""}</td><td class="num">${r.on_credit ? money(r.on_credit) : ""}</td>
@@ -4826,7 +5063,7 @@ async function viewSalesAdvanced() {
     open = r;
     $("#iDetail").innerHTML = `<section class="panel" id="iDet"><div class="row between"><h2>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(r.customer || "بدون عميل")}</h2>
       <span class="row noprint">${r.status !== "draft" ? `<a class="btn small secondary" href="#/sales/${esc(r.id)}">افتح الفاتورة</a>` : ""}<button class="btn small secondary" id="iDetClose">✕ إغلاق</button></span></div>
-      <p class="muted">${esc(dayOf(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} · ${esc(r.seller || "")}${r.void_reason ? ` · سبب الإلغاء: ${esc(r.void_reason)}` : ""}</p>
+      <p class="muted">${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} · ${esc(r.seller || "")}${r.void_reason ? ` · سبب الإلغاء: ${esc(r.void_reason)}` : ""}</p>
       <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>المُرتجع منها</th><th>سعر الجمهور</th><th>قبل الخصم</th><th>الخصم</th><th>بعد الخصم</th>${can("items.write") ? `<th class="noprint"></th>` : ""}</tr></thead><tbody>
       ${(r.items || []).map((x) => `<tr><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x))}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td>
         <td>${(x.official_prices || []).map((p) => `${salePriceQty(p, { pack_unit: x.pack_unit_name, base_unit: x.base_unit_name })} × ${money(p.price)}`).join("<br>")}</td>
@@ -4842,9 +5079,9 @@ async function viewSalesAdvanced() {
   };
   const sheets = (all = R.rows, T = R.totals) => {
     const cost = R.show_cost;
-    return [{ name: "الفواتير", columns: [N("رقم"), Tx("الوقت"), Tx("الحالة"), Tx("العميل"), Tx("الموظف"), N("أصناف"), M("قبل الخصم"), M("خصم الأصناف"), M("خصم العميل"), M("بعد الخصم"),
+    return [{ name: "الفواتير", columns: [N("رقم"), Mo("الوقت"), Tx("الحالة"), Tx("العميل"), Tx("الموظف"), N("أصناف"), M("قبل الخصم"), M("خصم الأصناف"), M("خصم العميل"), M("بعد الخصم"),
         M("المرتجع"), M("الصافي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), ...(cost ? [M("الربح")] : [])],
-      rows: all.map((r) => [r.sale_no, `${dayOf(r.completed_at || r.created_at)} ${hhmm(r.completed_at || r.created_at)}`, r.status === "voided" ? "ملغاة" : r.status === "draft" ? "معلقة" : r.returned_total ? "عليها مرتجع" : "مكتملة",
+      rows: all.map((r) => [r.sale_no, r.completed_at || r.created_at, r.status === "voided" ? "ملغاة" : r.status === "draft" ? "معلقة" : r.returned_total ? "عليها مرتجع" : "مكتملة",
         r.customer || "", r.seller || "", r.lines, r.subtotal, r.item_discount, r.customer_discount, r.total, r.returned_total, r.net, r.paid_cash, r.paid_card, r.paid_transfer, r.on_credit, ...(cost ? [r.status === "completed" ? r.profit : null] : [])]),
       total: ["الإجمالي", "", "", "", "", null, T.subtotal, T.item_discount, T.customer_discount, T.total, T.returned_total, T.net, T.paid_cash, T.paid_card, T.paid_transfer, T.on_credit, ...(cost ? [T.profit] : [])] },
     { name: "الأصناف", columns: [N("رقم الفاتورة"), Tx("الصنف"), N("الكمية بالوحدة"), N("المُرتجع منها"), M("قبل الخصم"), Tx("الخصم"), M("بعد الخصم")],
@@ -4854,7 +5091,7 @@ async function viewSalesAdvanced() {
     const rows = mode === "sel" ? [...sel].sort((a, b) => a - b).map((i) => R.rows[i]) : R.rows;
     const box = document.createElement("div");
     if (mode === "full") {
-      box.innerHTML = rows.map((r) => `<section class="inv-print"><h3>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(dayOf(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} — ${esc(r.customer || "بدون عميل")} — ${esc(r.seller || "")}</h3>
+      box.innerHTML = rows.map((r) => `<section class="inv-print"><h3>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} — ${esc(r.customer || "بدون عميل")} — ${esc(r.seller || "")}</h3>
         <table><thead><tr><th>الصنف</th><th>الكمية</th><th>المُرتجع</th><th>بعد الخصم</th></tr></thead><tbody>${(r.items || []).map((x) => `<tr><td>${bidi(upperEn(x.name_en || x.name_ar))}</td><td>${esc(fmtStock(x.qty, x))}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td><td class="num">${money(x.net)}</td></tr>`).join("")}</tbody>
         <tfoot><tr><td colspan="3">الإجمالي${r.returned_total ? ` · مرتجع ${money(r.returned_total)} · الصافي ${money(r.net)}` : ""}</td><td class="num"><b>${money(r.total)}</b></td></tr></tfoot></table></section>`).join("");
     } else {
@@ -4867,9 +5104,10 @@ async function viewSalesAdvanced() {
   document.querySelectorAll("[data-ip]").forEach((b) => b.addEventListener("click", () => {
     const [, a, z] = periodPresets()[b.dataset.ip];
     document.querySelectorAll("[data-ip]").forEach((x) => x.classList.toggle("on", x === b));
-    $("#iF").value = dt(a, "00:00"); $("#iT").value = dt(z, "23:59"); load();
+    setDmy($("#iF"), isoDay(a)); setDmy($("#iT"), isoDay(z));
+    $("#iFh").value = "00:00"; $("#iTh").value = "23:59"; tmSettle($("#iFh")); tmSettle($("#iTh")); load();
   }));
-  ["#iF", "#iT"].forEach((k) => $(k).addEventListener("change", () => document.querySelectorAll("[data-ip]").forEach((x) => x.classList.remove("on"))));
+  ["#iF", "#iT", "#iFh", "#iTh"].forEach((k) => $(k).addEventListener("change", () => document.querySelectorAll("[data-ip]").forEach((x) => x.classList.remove("on"))));
   document.querySelectorAll("[data-it]").forEach((b) => b.addEventListener("click", () => {
     const k = b.dataset.it, solo = ["voided", "draft"];
     if (types.has(k)) types.delete(k);
@@ -4899,7 +5137,7 @@ async function viewSalesSimple() {
   const all = ME.permissions.includes("sales.totals");
   app.innerHTML = `
   <section class="panel"><h1>فواتير البيع</h1>
-    ${all ? rangeBar("sRange", "today") : `<div class="row"><label class="f">اليوم<input type="date" id="sDay" value="${localDay()}" disabled></label></div>`}
+    ${all ? rangeBar("sRange", "today", true) : `<div class="row"><label class="f">اليوم${dmyField('id="sDay"', localDay(), { readonly: true, calendar: false })}</label></div>`}
     <div class="row"><label class="f">أو رقم الفاتورة<input id="sNo" inputmode="numeric" placeholder="مثال: 125"></label>
       <button class="btn secondary" id="sGo">عرض</button></div></section>
   <section class="panel" id="sRep"><div class="row between"><h2 id="sTitle"></h2>${reportTools("sales-list")}</div>
@@ -4909,10 +5147,10 @@ async function viewSalesSimple() {
   const load = async (f, t) => {
     const no = $("#sNo").value.trim();
     rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${localDay()}`}`);
-    sub = no ? `فاتورة رقم ${no}` : all ? rangeText(f, t) : `اليوم ${localDay()}`;
+    sub = no ? `فاتورة رقم ${no}` : all ? dmyRange(f, t) : `اليوم ${dmy(localDay())}`;
     $("#sTitle").textContent = sub;
     $("#sBody").innerHTML = rows.map((r) => `<tr class="clickable" data-id="${r.id}"><td><b>${r.sale_no ?? ""}</b></td>
-      <td>${esc(dayOf(r.completed_at))}</td><td>${hhmm(r.completed_at)}</td><td>${esc(r.customer || "—")}</td><td>${r.lines}</td><td><b>${money(r.total)}</b></td>
+      <td>${esc(dayDmy(r.completed_at))}</td><td>${hhmm(r.completed_at)}</td><td>${esc(r.customer || "—")}</td><td>${r.lines}</td><td><b>${money(r.total)}</b></td>
       <td>${money(r.paid_cash)} / ${money(r.paid_card)} / ${money(r.paid_transfer || 0)} / ${money(r.on_credit)}</td><td>${r.returned_total ? money(r.returned_total) : ""}</td>
       <td>${r.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : SALE_ST[r.status]}</td></tr>`).join("")
       || `<tr><td colspan="9" class="muted">لا توجد فواتير</td></tr>`;
@@ -4922,8 +5160,8 @@ async function viewSalesSimple() {
     $("#sBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/sales/${tr.dataset.id}`; }));
   };
   wireTools("sales-list", () => ({ title: "فواتير البيع", subtitle: sub, el: $("#sRep"), sheets: [
-    { name: "الفواتير", columns: [N("رقم"), Tx("الوقت"), Tx("العميل"), N("الأصناف"), M("الإجمالي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), M("مرتجع"), Tx("الحالة")],
-      rows: rows.map((r) => [r.sale_no, `${dayOf(r.completed_at)} ${hhmm(r.completed_at)}`, r.customer || "", r.lines, r.total, r.paid_cash, r.paid_card, r.paid_transfer || 0, r.on_credit, r.returned_total || 0, r.status === "voided" ? "ملغاة" : "مكتملة"]) }] }));
+    { name: "الفواتير", columns: [N("رقم"), Mo("الوقت"), Tx("العميل"), N("الأصناف"), M("الإجمالي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), M("مرتجع"), Tx("الحالة")],
+      rows: rows.map((r) => [r.sale_no, r.completed_at, r.customer || "", r.lines, r.total, r.paid_cash, r.paid_card, r.paid_transfer || 0, r.on_credit, r.returned_total || 0, r.status === "voided" ? "ملغاة" : "مكتملة"]) }] }));
   if (all) {
     const get = wireRange("sRange", (f, t) => { $("#sNo").value = ""; load(f, t).catch((e) => toast(e.message, true)); });
     $("#sGo").addEventListener("click", () => load(...get()).catch((e) => toast(e.message, true)));
@@ -5180,7 +5418,7 @@ async function viewSale(id) {
       <div>العميل<b>${esc(s.customer?.name || "—")}</b></div></div>
     ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
   ${s.returns.length ? `<section class="panel"><h2>المرتجعات</h2><table><thead><tr><th>اليوم</th><th>المبلغ</th><th>رُدّ</th><th>السبب</th><th>سجّله</th><th></th></tr></thead><tbody>
-    ${[...returns.values()].map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${esc(refundParts(r.parts))}</td>
+    ${[...returns.values()].map((r) => `<tr><td>${esc(dayDmy(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${esc(refundParts(r.parts))}</td>
       <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><a class="btn small secondary" href="/return-receipt/${esc(r.id)}" target="_blank">🖨 إيصال المرتجع</a></td></tr>`).join("")}</tbody></table></section>` : ""}
   ${s.paid_transfer || s.attachments.length ? `<section class="panel"><h2>صورة التحويل ${s.paid_transfer > (s.verified_wallet_offset || 0) && !s.attachments.length ? `<span class="badge b-warn">⚠ لا توجد صورة</span>` : ""}</h2>
     <div class="proofs">${s.attachments.map((a) => `<figure>${a.mime_type === "application/pdf" ? `<a href="/api/attachments/${esc(a.id)}" target="_blank">📄 PDF</a>`
@@ -9223,29 +9461,31 @@ function periodPresets() {
   };
 }
 // a "from — to" bar with quick choices; onChange(from, to) runs on every change
-function rangeBar(id, preset = "month") {
+function rangeBar(id, preset = "month", dayFirst = false) {
   const p = periodPresets(), [, a, z] = p[preset];
+  const field = (attr, iso) => (dayFirst ? dmyField(attr, iso) : `<input type="date" ${attr} value="${iso}">`);
   return `<div class="row range noprint" id="${id}"><div class="seg2 small">${Object.entries(p).map(([k, [t]]) => `<button type="button" data-rp="${k}" class="${k === preset ? "on" : ""}">${t}</button>`).join("")}</div>
-    <label class="f">من <input type="date" data-rf value="${isoDay(a)}"></label><label class="f">إلى <input type="date" data-rt value="${isoDay(z)}"></label>
+    <label class="f">من ${field("data-rf", isoDay(a))}</label><label class="f">إلى ${field("data-rt", isoDay(z))}</label>
     <button type="button" class="btn small secondary" data-rgo>اعرض</button></div>`;
 }
 function wireRange(id, onChange) {
   const box = $(`#${id}`), f = box.querySelector("[data-rf]"), t = box.querySelector("[data-rt]");
   // each choice is numbered; the reads it starts carry the number, and an answer for an older choice is dropped (#324 R25)
   const go = () => {
-    if (!(f.value && t.value)) return;
+    const from = isoDmy(f), to = isoDmy(t);
+    if (!(from && to)) return;
     const seq = (RANGE_SEQ[id] = (RANGE_SEQ[id] || 0) + 1);
     RANGE_CALL = { id, seq };
-    try { onChange(f.value, t.value); } finally { RANGE_CALL = null; }
+    try { onChange(from, to); } finally { RANGE_CALL = null; }
   };
   box.querySelectorAll("[data-rp]").forEach((b) => b.addEventListener("click", () => {
     const [, a, z] = periodPresets()[b.dataset.rp];
     box.querySelectorAll("[data-rp]").forEach((x) => x.classList.toggle("on", x === b));
-    f.value = isoDay(a); t.value = isoDay(z); go();
+    setDmy(f, isoDay(a)); setDmy(t, isoDay(z)); go();
   }));
   box.querySelector("[data-rgo]").addEventListener("click", () => { box.querySelectorAll("[data-rp]").forEach((x) => x.classList.remove("on")); go(); });
   go();
-  return () => [f.value, t.value];
+  return () => [isoDmy(f), isoDmy(t)];
 }
 // two buttons for any report: Excel file and print preview (the print dialog also saves PDF)
 function reportTools(key) {
@@ -9292,8 +9532,9 @@ function wireTools(key, spec) {
   document.querySelectorAll(`[data-xl="${key}"]`).forEach((b) => b.addEventListener("click", () => { const s = get(); if (s) exportXlsx(s.title, s.subtitle, s.sheets); }));
   document.querySelectorAll(`[data-pv="${key}"]`).forEach((b) => b.addEventListener("click", () => { const s = get(); if (s) printPreview(s.el, s.title, s.subtitle); }));
 }
-const M = (label) => ({ label, type: "money" }), N = (label) => ({ label, type: "int" }), Tx = (label) => ({ label }), Dt = (label) => ({ label, type: "date" });
-const rangeText = (f, t) => (f === t ? `يوم ${f}` : `من ${f} إلى ${t}`);
+const M = (label) => ({ label, type: "money" }), N = (label) => ({ label, type: "int" }), Tx = (label) => ({ label }), Dt = (label) => ({ label, type: "date" }),
+  Mo = (label) => ({ label, type: "moment" });   // a recorded moment: the export writes it, the row sends the stored value
+const rangeText = (f, t) => (f === t ? `يوم ${dmyDay(f)}` : `من ${dmyDay(f)} إلى ${dmyDay(t)}`);   // a report header reads day-first, like the screen
 
 // ------------------------------------------------------------------ owner reports (من تاريخ لتاريخ)
 const Pc = (label) => ({ label, type: "num" });

@@ -87,9 +87,12 @@ class BothDates(DBTestCase):
         self.assertIn("approved_at", row)
 
     def test_screen_shows_both_in_cairo_time_searchable_and_sortable(self):
-        for text in ('<label class="f">تاريخ فاتورة المورد <input data-h="invoice_date"',
+        for text in ('<label class="f">تاريخ فاتورة المورد ${dmyField(\'data-h="invoice_date"\'',
                      '<label class="f">تاريخ الإدخال على السيستم <input id="pinEntered" value="${esc(cairoWhen(inv.created_at))}" readonly disabled>',
                      "تاريخ الاعتماد", 'th("created_at", "تاريخ الإدخال على السيستم")', 'th("invoice_date", "تاريخ فاتورة المورد")',
+                     # what dmyField actually renders into the input the counter types in (the field, not just the call)
+                     'class="dmyin" ${attrs} inputmode="numeric"', 'maxlength="10"', 'value="${esc(dmy(iso))}"',
+                     'aria-label="التقويم"',
                      'id="puQ"', 'timeZone: "Africa/Cairo"'):
             self.assertIn(text, JS)
 
@@ -103,8 +106,9 @@ import subprocess as _sp  # noqa: E402
 class CairoTime(unittest.TestCase):
     def test_utc_to_cairo(self):
         fn = re.search(r"\nconst cairoWhen = \(iso\) => \{.*?\n\};\n", JS, re.S).group(0)
-        run = "const LOC = () => 'en-GB', H12 = () => false;" + fn + \
+        dmy_fn = re.search(r"\nconst dmy = \(iso\) => \{.*?\n\};\n", JS, re.S).group(0)     # the day is day/month/year now
+        run = "const LOC = () => 'en-GB', H12 = () => false;" + dmy_fn + fn + \
             "console.log(JSON.stringify([cairoWhen('2026-11-21T16:05:00.000Z'), cairoWhen(null)]))"
         r = _sp.run([_sh.which("node"), "-e", run], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(_json.loads(r.stdout), ["2026-11-21 18:05", ""])     # Cairo is UTC+2 in November
+        self.assertEqual(_json.loads(r.stdout), ["21/11/2026 18:05", ""])     # Cairo is UTC+2 in November; day/month/year
