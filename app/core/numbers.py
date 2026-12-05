@@ -1,5 +1,19 @@
 """Integer input validation without implicit truncation or boolean coercion."""
 
+# Arabic-Indic (٠١٢٣٤٥٦٧٨٩) and Persian (۰۱۲۳۴۵۶۷۸۹) digits as ASCII: the owner's rule is that they are accepted in
+# every number field (Idea 55). This is the table the parse point and the browser use. Older Arabic-only copies
+# (the 10-digit string, not this one) still live in core/unified_search.py, purchasing/service.py,
+# dataimport/service.py and recalls/service.py; they are not folded in here.
+ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹"
+DIGIT_TABLE = str.maketrans(ARABIC_DIGITS, "01234567890123456789")
+
+
+def normalize_digits(value) -> str:
+    """The text with its digits as ASCII, everything else exactly as typed. Digits only, so a name, a note, a
+    barcode or a printed document never changes. int() reads those digits by itself, but a Decimal, a float or a
+    \\d pattern does not, so the text is normalised once, here, before anything parses it."""
+    return str(value).translate(DIGIT_TABLE)
+
 
 def whole_number(value) -> int:
     """Preserve int-compatible strings and whole numeric values; reject fractions.
@@ -9,6 +23,8 @@ def whole_number(value) -> int:
     """
     if isinstance(value, bool):
         raise ValueError("Boolean is not an integer input")
+    if isinstance(value, str):
+        value = normalize_digits(value)        # «١٢» is 12, never a refusal (Idea 55)
     try:
         parsed = int(value)
     except OverflowError as exc:

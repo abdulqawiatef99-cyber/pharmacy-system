@@ -112,7 +112,9 @@ class TestCodexReview348d(unittest.TestCase):
             self.skipTest("node is not installed")
         a = js.index("const toBp = ")
         b = js.index("const discountOf = ")
-        code = js[a:js.index("\n", a)] + "\n" + js[b:js.index("\n", b)] + \
+        h, g = js.index("const ASCII_OF = "), js.index("const digits = ")      # toBp reads digits() now
+        helpers = js[h:js.index("\n", h)] + "\n" + js[g:js.index("\n", g)] + "\n"
+        code = helpers + js[a:js.index("\n", a)] + "\n" + js[b:js.index("\n", b)] + \
             "\nconsole.log(JSON.stringify([discountOf(375, toBp('9.2')), discountOf(1000, 1250), discountOf(1, 5000), discountOf(500, 0)]));"
         out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)

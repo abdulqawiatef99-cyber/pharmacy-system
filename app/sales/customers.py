@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
-from ..core.numbers import whole_number
+from ..core.numbers import normalize_digits, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -28,7 +28,7 @@ EG_MOBILE = re.compile(r"(?:\+|00)?20(1[0125]\d{8})")
 def clean_phone(v) -> str | None:
     """Keeps digits and a leading +; Arabic-Indic digits become 0-9. An Egyptian mobile in its international
     form (+20 / 0020 / 20) is saved as the local 01... number, so one buyer is one number (#324 M2-20)."""
-    s = str(v or "").strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    s = normalize_digits(str(v or "").strip())
     s = re.sub(r"[^\d+]", "", s)
     if not s:
         return None
@@ -76,7 +76,7 @@ def search_clause(q: str) -> tuple[str, list, str, list]:
         for w in words:
             params += [f"%{w}%", f"%{w}%"]
     # exact, never LIKE (a typed % or _ is not a wildcard), and ٣٣٥ is 335 (the move writes ASCII digits)
-    code = q.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    code = normalize_digits(q)
     code_sql = "(coalesce(c.notes,'') = ? OR substr(coalesce(c.notes,''), 1, length(?)) = ?)"
     code_params = [ESTOCK_TAG + code, ESTOCK_TAG + code + "؛", ESTOCK_TAG + code + "؛"]
     parts.append(code_sql)
