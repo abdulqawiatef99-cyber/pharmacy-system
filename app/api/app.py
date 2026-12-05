@@ -2674,7 +2674,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             b = await body(req)
-            return J(pp.save_draft(db, ctx, b.get("lines")))
+            return J(pp.save_draft(db, ctx, b.get("lines"), b.get("based_on")))
         return J(pp.get_draft(db, ctx))
 
     @handler

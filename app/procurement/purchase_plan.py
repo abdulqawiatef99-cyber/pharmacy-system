@@ -37,7 +37,7 @@ from heapq import merge
 from math import floor
 
 from ..core import audit
-from ..core.errors import NotFound, ValidationFailed
+from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
@@ -1006,7 +1006,7 @@ def _draft_view(db: Database, ctx: Context) -> dict:
     approved = _latest_approval(db, ctx)
     if approved is not None:
         approved = {**approved, "changed_since_approval": _fingerprint(lines) != approved.get("fingerprint")}
-    return {"lines": lines, "updated_at": br.get("updated_at"), "updated_by": br.get("updated_by"),
+    return {"lines": lines, "rev": int(br.get("rev") or 0), "updated_at": br.get("updated_at"), "updated_by": br.get("updated_by"),
             "updated_by_name": _full_name(db, br.get("updated_by")), "approved": approved,
             "changed_since_approval": bool(approved and approved["changed_since_approval"])}
 
@@ -1017,8 +1017,11 @@ def get_draft(db: Database, ctx: Context) -> dict:
     return _draft_view(db, ctx)
 
 
-def save_draft(db: Database, ctx: Context, lines) -> dict:
-    """Save the picked order for this branch. One list for every PC; the last save wins and is audited."""
+def save_draft(db: Database, ctx: Context, lines, based_on=None) -> dict:
+    """Save the picked order for this branch. One list for every PC. The screen sends the `rev` of the copy it
+    started from, and a save made from an older copy is refused instead of overwriting the newer one, so another
+    PC's work is never lost without a word (owner, 05/12). A save with no `based_on` (an older screen) is taken as
+    before, last save wins."""
     ctx.require("purchases.create")
     clean = _clean_draft_lines(db, ctx, lines)
     at = _now(None)
@@ -1027,8 +1030,17 @@ def save_draft(db: Database, ctx: Context, lines) -> dict:
         if not isinstance(doc, dict):
             doc = {}
         branches = doc.get("branches") if isinstance(doc.get("branches"), dict) else {}
-        before = ((branches.get(ctx.branch_id) or {}).get("lines")) or {}
-        branches[ctx.branch_id] = {"lines": clean, "updated_at": at, "updated_by": ctx.user_id}
+        cur = branches.get(ctx.branch_id) if isinstance(branches.get(ctx.branch_id), dict) else {}
+        try:
+            base = None if based_on is None else int(based_on)
+        except (TypeError, ValueError):
+            raise ValidationFailed("نسخة الطلبية غير صحيحة") from None
+        if base is not None and base != int(cur.get("rev") or 0):
+            raise Conflict("فيه نسخة أحدث من الطلبية على السيرفر (اتحفظت من جهاز تاني)؛ التعديلات اللي على الشاشة دي ما اتحفظتش",
+                           code="stale_draft", details={"rev": int(cur.get("rev") or 0)})
+        before = cur.get("lines") or {}
+        branches[ctx.branch_id] = {"lines": clean, "updated_at": at, "updated_by": ctx.user_id,
+                                   "rev": int(cur.get("rev") or 0) + 1}
         doc["branches"] = branches
         _put_setting(db, ctx.org_id, DRAFT_KEY, doc)
         audit.record(db, ctx, "purchase_draft.save", "purchase_draft", ctx.branch_id,
