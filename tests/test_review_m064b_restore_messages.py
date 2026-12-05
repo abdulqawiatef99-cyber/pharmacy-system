@@ -64,11 +64,14 @@ class TestRestoreMessages(unittest.TestCase):
         self.assertIn("logs/restore.log", ar)
         self.assertIn("(2)", ar)
 
-    def test_an_unknown_cause_says_where_the_detail_is(self):
-        ar = bk.restore_reason_ar("something odd happened", 75)
-        self.assertIn("ابعته للدعم", ar)
+    def test_an_unknown_cause_is_shown_as_recorded_with_the_log_for_the_detail(self):
+        # the owner must see what actually happened (owner, 05/12): «سبب مش معروف» in place of the recorded line
+        # hid the only thing that said anything. The launcher's own prefix goes, the reason and the code stay.
+        ar = bk.restore_reason_ar("RESTORE REFUSED: something odd happened", 75)
+        self.assertIn("something odd happened", ar)
+        self.assertNotIn("RESTORE REFUSED", ar)
+        self.assertIn("logs/restore.log", ar)
         self.assertIn("(75)", ar)
-        self.assertNotIn("something odd", ar)
         self.assertEqual(bk.restore_reason_ar(None, None), "شوف ملف logs/restore.log")
 
     def test_a_list_of_problems_is_arabic_and_without_repeats(self):

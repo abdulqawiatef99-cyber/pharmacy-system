@@ -126,15 +126,26 @@ def problems_ar(problems: list[str]) -> list[str]:
     return out
 
 
+_LAUNCHER_REFUSED = "RESTORE REFUSED:"          # manage.py prints its own refusal line with this prefix
+
+
 def restore_reason_ar(reason: str | None, code: int | str | None = None) -> str:
-    """The launcher's refused-restore reason (its raw English line from the restore run) as one Arabic sentence,
-    with the exit code kept for support."""
+    """The launcher's refused-restore reason as one sentence for the first-run screen, with the exit code kept
+    for support. A cause the program has words for becomes one Arabic sentence. A cause it does not know is kept
+    as the restore run recorded it, without the launcher's own prefix: «سبب مش معروف» in its place hid the only
+    line that said what happened (owner, 05/12), and the detail stays in logs/restore.log."""
     text = f" ({code})" if code not in (None, "") else ""
-    if not (reason or "").strip():
+    raw = (reason or "").strip()
+    if raw.startswith(_LAUNCHER_REFUSED):
+        raw = raw[len(_LAUNCHER_REFUSED):].strip()
+    if not raw:
         return "شوف ملف logs/restore.log" + text
+    ar = problem_ar(raw)
+    if ar == PROBLEM_UNKNOWN_AR:            # not a cause the program has words for: show what the run recorded
+        return raw + "؛ التفاصيل في logs/restore.log" + text
     # the launcher keeps only the last refused line, and that line can join several causes: say where the rest is
-    more = "؛ التفاصيل في logs/restore.log" if ";" in (reason or "") else ""
-    return problem_ar(reason) + more + text
+    more = "؛ التفاصيل في logs/restore.log" if ";" in raw else ""
+    return ar + more + text
 
 
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
