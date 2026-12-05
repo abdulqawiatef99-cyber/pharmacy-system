@@ -4081,4 +4081,29 @@ window.I18N_EN = {
 "· أرخص عند 0 بـ 0 ج0": "· cheaper at 0 by 0 EGP0",
 "(مش داخل في الإجمالي)": "(not counted in the total)",
 "الأسعار بسعر الشراء آخر مرة لكل مورد في آخر سنة، ومش تغيير لسعر ولا طلب.": "Prices are each supplier's latest purchase price in the last year; no price is changed and nothing is ordered.",
+"شهرين": "two months",
+"الشريطين ومواعيد الشغل": "The two strips and work hours",
+"شريط تحذيرات الصلاحية تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)": "Expiry warnings strip under the screen (covers no button and stops no sale)",
+"ينبّه قبل كام شهر": "Warn how many months before",
+"عدد الشهور من 1 إلى 24": "Months must be 1 to 24",
+"0 تشغيلات": "0 lots",
+"0 تشغيلة": "0 lots",
+"تشغيلة": "one lot",
+"تشغيلتين": "two lots",
+"✕ 0 منتهية الصلاحية · 0 تنتهي خلال 0": "✕ 0 have expired · 0 end within 0",
+"⚠ 0 تنتهي خلال 0": "⚠ 0 end within 0",
+"الصلاحية خلال 0 (0)": "Expiry within 0 (0)",
+// The warning strip and the expiry heading build their own English sentence when the screen is English (see
+// alertBarTextEn / expiryHeading in app.js): the shared translator swaps whole texts and phrases and never touches
+// digits, so these counted templates cannot be translated by it. The keys below stay because the i18n coverage test
+// requires an English entry for every Arabic fragment in app.js — do not delete them, the test goes red.
+"0 خلال 0": "0 within 0",
+"✕ 0 منتهية": "✕ 0 expired",
+"✕ 0 منتهية · 0": "✕ 0 expired · 0",
+"يومين": "two days",
+"قبل 0": "0 ago",
+"بعد 0": "in 0",
+"✕ 0 منتهية الصلاحية": "✕ 0 have expired",
+"انتهت 0": "ended 0",
+"أقربها 0 0": "- nearest 0 0",
 };
