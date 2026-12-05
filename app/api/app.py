@@ -1700,7 +1700,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import retention
         ctx = ctx_of(req)
         ctx.require("settings.manage")
-        return J(await run_in_threadpool(retention.sizes, db, Path(db.path), s.upload_dir, s.backup_path))
+        # ?fresh=1 recomputes instead of reusing M-062's 30-second cache. A device visit compares the row
+        # counts before and after an install (docs/visit/visit_runner.js, B5/B13): served from the cache the
+        # second read returns the first one's numbers, so the visit says "nothing changed" and the audit
+        # delta is +0 while the flows did add sales and audit rows.
+        max_age = 0 if req.query_params.get("fresh") in ("1", "true", "yes") else retention.SIZES_MAX_AGE
+        return J(await run_in_threadpool(retention.sizes, db, Path(db.path), s.upload_dir, s.backup_path,
+                                         max_age=max_age))
 
     @handler
     async def system_network(req):
