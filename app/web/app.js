@@ -6956,7 +6956,9 @@ function chanOptions(kind, sel) {
 const usualShown = () => { try { return localStorage.getItem("posUsual") !== "0"; } catch { return true; } };
 async function posUsual() {
   const box = $("#posUsual"), cid = SALE?.customer_id;
-  if (!box || !cid) return;
+  // M-030: this read needs customers.manage. Without it the answer is 403 approval_required, which the screen turns
+  // into an owner-PIN dialog nobody on this till can give, so the request is not made and the panel stays empty
+  if (!box || !cid || !ME.permissions.includes("customers.manage")) return;
   const sale = SALE.id;
   // one request per customer and invoice, even while renderSide runs again before it answers (review of #419)
   if (POS.usual?.cid !== cid || POS.usual?.sale !== sale) {
@@ -8912,7 +8914,10 @@ async function viewCustomer(id) {
     catch (err) { w?.close(); toast(err.message, true); }
   });
   const usualBox = $("#cUsual");            // this customer's own panel (Codex P2 on #419: a late answer for A never fills B)
-  api(`/api/customers/${id}/usual`).then(({ items }) => {       // U3-6 «أدوية العميل»: last 6 months
+  // M-030: the same read needs customers.manage, and without it the 403 would open an owner-PIN dialog nobody on
+  // this page can give. The panel is left out; the rest of the page is unchanged.
+  if (!ME.permissions.includes("customers.manage")) usualBox?.remove();
+  else api(`/api/customers/${id}/usual`).then(({ items }) => {       // U3-6 «أدوية العميل»: last 6 months
     if (!usualBox?.isConnected) return;
     usualBox.innerHTML = `<h2>أدوية العميل <span class="muted small">(آخر 6 شهور)</span></h2>${items.length ? `<table><thead><tr><th>الصنف</th><th>مرات الشراء</th><th>آخر مرة</th><th>الكمية المعتادة</th><th>ميعاد الطلب الشهري</th><th>متوفر؟</th></tr></thead><tbody>
       ${items.map((x) => `<tr><td>${itemHtml(x)}</td><td class="num">${x.times}</td><td>${esc(dayOf(x.last_at))}</td><td>${esc(fmtStock(x.last_qty || 1, x))}</td>
