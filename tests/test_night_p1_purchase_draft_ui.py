@@ -31,8 +31,8 @@ const canonSrc = cut("const prCanon = ", "\n");
 const coreSrc = cut("let prPush = null", "\nasync function viewProcurement()");
 const blockSrc = cut('const draft = await api("/api/procurement/draft")', "st.all = out.all_suppliers;");
 const prCanon = new Function(canonSrc + "\nreturn prCanon;")();
-const makeOrder = new Function("PR_RAW", "api", "prCanon", "toast", coreSrc + "\nreturn PR_ORDER;");
-const runBlock = new Function("api", "PR_RAW", "prCanon", "toast", "st", "saved",
+const makeOrder = new Function("PR_RAW", "api", "prCanon", "toast", coreSrc + "\nPR_ORDER.put = prPut; return PR_ORDER;");
+const runBlock = new Function("api", "PR_RAW", "prCanon", "toast", "st", "saved", "prPut",
   "return (async () => {" + blockSrc + "})();");
 const names = (calls) => calls.map((c) => c.method + " " + c.path);
 
@@ -57,7 +57,7 @@ async function draftScenario(localLines, draft) {
   const api = (p, opts) => (opts && opts.method ? e.api(p, opts)
                                                : Promise.resolve(p === "/api/procurement/draft" ? draft : null));
   const st = {};
-  await runBlock(api, e.PR_RAW, prCanon, e.toast, st, true);   // what load() passes in: the save went through
+  await runBlock(api, e.PR_RAW, prCanon, e.toast, st, true, e.order.put);   // what load() passes in: the save went through
   return { puts: e.calls.filter((c) => c.method === "PUT").length,
            calls: names(e.calls),
            localAfter: e.store.v, stOrder: st.order === undefined ? null : st.order,

@@ -5749,19 +5749,30 @@ const PR_RAW = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices"
 // the same list written by two screens must compare equal: keys in a fixed order, values field by field
 const prCanon = (o) => Object.keys(o).sort().map((k) => `${k}:${Object.keys(o[k] || {}).sort().map((f) => `${f}=${o[k][f]}`).join(",")}`).join(";");
 let prPush = null, prSaved = null, prSend = null, prDirty = false;
+let prGen = 0;                                             // bumped when the person takes the server's list: saves still waiting for the old copy are dropped
 let prBase = null;                                         // the rev of the server copy this screen started from
 let prStale = null, prStaleCb = null;                      // the refusal shown on the screen while its copy is out of date
 const prPut = (v) => {
   prDirty = false;
   // the save carries the rev this screen read, so the server can refuse a copy that is already out of date instead
   // of overwriting the other PC's work without a word (owner, 05/12); no rev yet means nothing to compare against
-  const p = api("/api/procurement/draft", { method: "PUT", body: { lines: v, ...(prBase == null ? {} : { based_on: prBase }) } })
+  // a save made while the one before it is still on its way waits for that answer and takes the rev from it: two
+  // saves sent together would carry the same rev and the second would be refused as a stale copy of this very screen
+  // (Codex P2 on #634). Whether the earlier one worked or not, the next one goes out afterwards, on whatever rev the screen holds then.
+  const earlier = prSend, gen = prGen;
+  // a save still waiting behind another one when the person takes the server's list carries the copy they just
+  // discarded: it must not go out on the fresh rev and overwrite the list they chose (takeServer bumps prGen)
+  const send = () => gen !== prGen ? Promise.resolve({ skipped: true }) : api("/api/procurement/draft", { method: "PUT", body: { lines: v, ...(prBase == null ? {} : { based_on: prBase }) } });
+  const p = (earlier ? earlier.catch(() => {}).then(send) : send())
     .then((r) => {                                       // the save answers with the decision state: no reload needed
+      if (r && r.skipped) return r;
       if (r && r.rev != null) prBase = r.rev;
       if (prStale) { prStale = null; if (prStaleCb) prStaleCb(); }
       if (prSaved) prSaved(r); return r;
     })
-    .catch((e) => { prDirty = true;                      // not saved: the decision must not run on the server's older copy
+    .catch((e) => {
+      if (gen !== prGen) return { skipped: true };       // sent before the person took the server's list: its refusal is about a copy they discarded
+      prDirty = true;                                    // not saved: the decision must not run on the server's older copy
       if (e && e.code === "stale_draft") {               // the other PC saved in between: say so, keep the copy, and
         prStale = e.message;                             // leave the way out on the screen until the person takes it
         if (prStaleCb) prStaleCb();
@@ -5881,6 +5892,7 @@ async function viewProcurement() {
     const d = await api("/api/procurement/draft").catch(() => null);
     if (!d) { toast("مش قادر أجيب نسخة السيرفر دلوقتي", true); return; }
     if (prPush) { clearTimeout(prPush); prPush = null; }   // a save still waiting would carry the old copy up again
+    prGen++;                                               // and so would one queued behind a save still on its way
     PR_RAW.set(d.lines && typeof d.lines === "object" ? d.lines : {});
     st.approved = d.approved || null;
     prBase = d.rev ?? null; prDirty = false; prStale = null;
@@ -5995,10 +6007,15 @@ async function viewProcurement() {
         if (Object.keys(local).length) toast("الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)", true);
         PR_RAW.set({}); st.order = {}; prBase = draft.rev ?? null;
       }
-      else if (Object.keys(local).length) {     // the server never held a list for this branch: this one goes up
+      else {
+        // the server never held a list for this branch (rev 0, no updated_at): rev 0 is the copy this screen starts from,
+        // empty or not, so its first save names it and cannot overwrite what another PC saves in between (Codex P2 on #634)
         prBase = draft.rev ?? null;
-        api("/api/procurement/draft", { method: "PUT", body: { lines: local } })
-          .then((r) => { if (r && r.rev != null) prBase = r.rev; }).catch(() => {});
+        if (Object.keys(local).length) {        // this PC holds a list the server never had: it goes up
+          // the normal save path, so it names rev 0 too: two PCs holding a list on first open cannot overwrite each
+          // other, and the one that loses gets the usual refusal and the way out on the screen
+          prPut(local).catch(() => {});
+        }
       }
     }
     st.all = out.all_suppliers;
