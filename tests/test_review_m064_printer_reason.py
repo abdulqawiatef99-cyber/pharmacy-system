@@ -13,7 +13,8 @@ class TestPrinterReason(unittest.TestCase):
     def test_a_refused_connection_is_one_arabic_sentence(self):
         text = escpos.send_reason(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
         self.assertIn("راجع العنوان والمنفذ في الإعدادات", text)   # something answered on that port
-        self.assertIn("كود 111", text)
+        # the number is the platform's own: 111 on Linux, 10061 on Windows, and support reads what the run gave
+        self.assertIn(f"كود {errno.ECONNREFUSED}", text)
         self.assertNotIn("Connection refused", text)
         self.assertNotIn("[Errno", text)
 
@@ -39,7 +40,8 @@ class TestPrinterReason(unittest.TestCase):
                 self.assertNotIn("Errno", text)
         # a negative code means nothing to support, so it is not shown; a real one is
         self.assertNotIn("كود -2", escpos.send_reason(socket.gaierror(-2, "Name or service not known")))
-        self.assertIn("كود 113", escpos.send_reason(OSError(errno.EHOSTUNREACH, "No route to host")))
+        self.assertIn(f"كود {errno.EHOSTUNREACH}",
+                      escpos.send_reason(OSError(errno.EHOSTUNREACH, "No route to host")))
 
     def test_a_windows_queue_error_reaches_the_screen_as_words(self):
         # win32print raises pywintypes.error, which is neither OSError nor ValueError: it used to reach the
