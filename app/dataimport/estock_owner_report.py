@@ -395,7 +395,7 @@ def write(path: Path, plan, rec: dict, *, rehearsal: bool = False) -> Path:
     for n, e in enumerate(entries, start=1):
         lines += [f"  {n}) {e['what']}", f"     في إي ستوك: {e['estock']}", f"     البرنامج عمل: {e['done']}",
                   f"     المطلوب منك: {e['ask']}"]
-    lines += ["", "٢. المطابقة (قد إيه اتطابق وقد إيه لأ):"] + _margin(plan, rec)
+    lines += ["", "٢. المطابقة (قد إيه اتطابق وقد إيه لا):"] + _margin(plan, rec)
     if moved_money:
         lines.append(f"  الخزينة الرئيسية والمحافظ: {moved_money['accounts']} حساب اتنقل بإجمالي {_money(moved_money['program_total'])} ج"
                      f" — اتطابق {moved_money['accounts'] - moved_money['mismatches']} من {moved_money['accounts']}"

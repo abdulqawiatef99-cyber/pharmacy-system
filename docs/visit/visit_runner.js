@@ -123,7 +123,10 @@
     const [health, upd, storage, items, customers, suppliers, purchases, stock, cash, summ, receipt, backup, salesSet, ui, page] =
       await Promise.all([
         call("GET", "/api/health"), call("GET", "/api/system/update", undefined, { timeout: 15000 }),
-        call("GET", "/api/system/storage"), call("GET", "/api/items?limit=200"), call("GET", "/api/customers/all"),
+        // ?fresh=1: the row counts are compared before and after the install (B5) and the audit delta is
+        // counted here (B13). The endpoint reuses its counts for 30 s (M-062), which would make both read the
+        // same numbers and report "nothing changed" after the flows added rows.
+        call("GET", "/api/system/storage?fresh=1"), call("GET", "/api/items?limit=200"), call("GET", "/api/customers/all"),
         call("GET", "/api/suppliers/all"), call("GET", "/api/purchases"), call("GET", "/api/reports/stock"),
         call("GET", "/api/cash/current"), call("GET", "/api/sales/summary"), call("GET", "/api/settings/receipt"),
         call("GET", "/api/backup"), call("GET", "/api/settings/sales"), call("GET", "/api/settings/ui"), call("GET", "/")]);

@@ -28,13 +28,43 @@
 | Self-granting features | entitlements settable only by platform operator | `test_tenant_cannot_grant_itself` |
 | AI data minimization | only the invoice image is sent; no customer data | design (ai_vision.py) |
 | Secrets | API keys from environment only, never in DB/repo; pre-commit guard blocks data files and key-like strings | config.py, `scripts/check_secrets.py` |
-| Audit tamper evidence | sha256 hash chain; `manage.py verify` detects edited rows and rows deleted in the middle even with raw DB access. **Limit:** the newest rows deleted from the end leave no trace yet (no anchor outside the DB file), #229 | `TestAuditChain` |
+| Audit tamper evidence | sha256 hash chain; `manage.py verify` detects edited rows and rows deleted in the middle even with raw DB access. The newest rows deleted from the end leave no trace in the chain itself, so every backup records the chain head in its manifest as an anchor outside the database (see *Audit anchor* below, #229) | `TestAuditChain`, `test_sec_audit_anchor.py` |
 | No secrets in audit | password/token keys scrubbed at any depth | `test_no_secrets_in_audit` |
 | Replay / double submit | Idempotency-Key on POSTs; domain-level ids for sale lines and payment | `TestApiHardening`, `TestSaleIdempotency` |
 | Cross-tenant sweep | every id route called by another pharmacy with real ids: no 2xx, no data change | `test_isolation_sweep.py` |
 | Import tenant safety | link decisions validated against the importing pharmacy | `test_import_cannot_touch_other_tenant` |
 | Feature switches | a disabled tool answers 403 without affecting others | `test_feature_switch` |
 | Backup integrity | backups verified on write and before restore; restore refuses tampered archives and keeps a pre-restore copy | `test_backup_resilience.py` |
+
+## Audit anchor outside the database (#229)
+
+A hash chain cannot see the newest rows deleted from its end: nothing after them remains to break, so the chain
+still verifies from the first row. Every backup therefore records the last chained row (its sequence number and
+hash) in its manifest, and the next backup and `manage.py verify` compare the live chain against it. A row that
+the last backup held and the live database no longer has, or holds with a different hash, is reported as a
+problem, the owner gets a notification (`audit.anchor_lost`), and the fact is copied into the next backup's
+manifest so that deleting the old backup file does not erase the evidence with it.
+
+The scheduled backup (hourly by default) is the part that reacts: it sends the owner the notification, writes the
+`audit.anchor_lost` audit row, and copies the mismatch into the new backup's manifest. `manage.py verify` only
+prints the same mismatch as a `PROBLEM:` line: it notifies nobody, writes no audit row and copies nothing, so a
+check run by hand leaves no trace in the log.
+
+Two limits, plainly:
+
+1. **A restore hides a deletion made before the next backup.** Restoring an older backup puts a deliberately
+   shorter chain in place, so a restore writes `audit-restore-marker.json` next to the database and an anchor
+   older than that marker is ignored. The cost: if someone deletes the newest audit rows between a restore and
+   the next backup, that same marker silences the comparison, and the next backup re-anchors on the shorter
+   chain. The gap is one backup interval.
+2. **The marker travels with a copied data folder.** It is a file inside the data folder, so a data folder
+   copied from another machine carries the marker along, and anchors older than it stay ignored on the new
+   machine until a new backup is written there.
+
+Neither limit weakens what the anchor is for. It catches the easy case: someone opens the database file, deletes
+or edits the last rows, and closes it. Someone who can also rewrite the backups, or plant a marker, is not
+caught, because the anchor's evidence lives in those files; that person already has the file access that lets
+them delete rows and drop the audit triggers, so the anchor never covered them.
 
 ## Review 2026-10-29 (LAN mode, local-only routes): no new defect
 - First-run setup, first-run restore and PIN quick login accept only the PC itself (`req.client.host`,

@@ -127,7 +127,9 @@ def pc_checks(db: Database, data_dir: Path, *, org_id: str, now: datetime | None
                   "بتتقرا سليم (الفحص الكامل بيتعمل مع كل نسخة احتياطية)" if qc == "ok"
                   else "فيها مشكلة — متقفلش البرنامج وبلّغ المالك فورًا"))
     now = now or datetime.now(timezone.utc)
-    last = db.one("SELECT max(at) a FROM audit_log WHERE org_id=?", (org_id,))["a"]
+    # same answer as max(at): the newest row of this pharmacy, found from the end of the time index (M-053)
+    row = db.one("SELECT at a FROM audit_log INDEXED BY ix_audit_at WHERE org_id=? ORDER BY at DESC LIMIT 1", (org_id,))
+    last = row["a"] if row else None
     behind = False
     if last:
         try:

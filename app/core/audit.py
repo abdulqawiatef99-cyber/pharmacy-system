@@ -60,6 +60,14 @@ def record(db: Database, ctx: Context | None, action: str, entity_type: str | No
         (*fields, prev, _row_hash(prev, fields)))
 
 
+def head(db: Database) -> dict | None:
+    """The newest chained row (seq + row_hash), or None for an empty log. Every backup records it, so a later
+    run can tell that rows the backup held are gone from the end of the chain (docs/SECURITY.md, #229):
+    verify_chain() alone cannot see rows deleted from the end, because nothing after them remains to break."""
+    row = db.one("SELECT seq, row_hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1")
+    return {"seq": int(row["seq"]), "hash": row["row_hash"]} if row else None
+
+
 CHAIN_BLOCK = 2000
 
 

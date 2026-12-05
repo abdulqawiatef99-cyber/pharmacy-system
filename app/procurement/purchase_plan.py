@@ -202,9 +202,46 @@ def set_line(db: Database, ctx: Context, order_id: str, item_id: str, *, status:
         else:
             ln["got"] = int(ln["packs"]) if status == "arrived" else 0
         ln["status"], ln["at"] = status, (at if status in ("arrived", "partial") else None)
+        if status in ("sent", "na"):
+            ln.pop("receipts", None)               # a reset line carries no deliveries any more
         _save(db, ctx.org_id, orders, at)
         audit.record(db, ctx, "purchase_order.line", "purchase_order", order_id, before=before,
                      after={"item_id": item_id, "status": status, "got": ln["got"]})
+    return _shape(o)
+
+
+def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, packs, key=None, now=None) -> dict:
+    """الوارد: one delivery recorded on a line — how many boxes came and when. Two deliveries add up, the line
+    becomes «وصل» when the whole quantity is in, and more than was ordered is refused instead of swallowed.
+    A record only: stock still moves through the approved purchase invoice (night 05/12, P4)."""
+    ctx.require("purchases.create")
+    n = _packs(packs)
+    at = _now(now)
+    with db.transaction():
+        orders = _load(db, ctx.org_id)
+        o = next((x for x in orders if x.get("id") == order_id and x.get("branch_id") == ctx.branch_id), None)
+        ln = next((x for x in (o or {}).get("lines", []) if x.get("item_id") == item_id), None)
+        if not ln:
+            raise NotFound("الطلبية أو الصنف غير موجود")
+        if key and ln.get("last_key") == key:
+            return _shape(o)                       # the same submit twice is one delivery, not two
+        if ln.get("status") == "na":
+            raise ValidationFailed("السطر ده متعلم «مش موجود عنده»؛ رجّعه «اتبعتت» الأول")
+        want, got = int(ln.get("packs") or 0), int(ln.get("got") or 0)
+        if got + n > want:
+            raise ValidationFailed(f"الواصل أكبر من المطلوب: الباقي {want - got} علبة بس")
+        receipts = ln.get("receipts") if isinstance(ln.get("receipts"), list) else []
+        receipts.append({"at": at, "packs": n, "by": ctx.user_id})
+        ln["receipts"] = receipts
+        if key:
+            ln["last_key"] = key
+        ln["got"] = got + n
+        ln["status"] = "arrived" if ln["got"] >= want else "partial"
+        ln["at"] = at
+        _save(db, ctx.org_id, orders, at)
+        audit.record(db, ctx, "purchase_order.receipt", "purchase_order", order_id,
+                     before={"got": got, "status": "sent" if not got else "partial"},
+                     after={"item_id": item_id, "packs": n, "got": ln["got"], "status": ln["status"]})
     return _shape(o)
 
 
@@ -220,7 +257,13 @@ def _status(o: dict) -> str:
 
 
 def _shape(o: dict) -> dict:
-    return {**o, "status": _status(o)}
+    """received = what the deliveries brought so far; missing = what the supplier still owes (a line he did not
+    have is not owed)."""
+    lines = o.get("lines", [])
+    received = sum(int(ln.get("got") or 0) for ln in lines)
+    missing = sum(max(int(ln.get("packs") or 0) - int(ln.get("got") or 0), 0)
+                  for ln in lines if ln.get("status") != "na")
+    return {**o, "status": _status(o), "received": received, "missing": missing}
 
 
 def list_orders(db: Database, ctx: Context) -> list[dict]:
@@ -612,6 +655,128 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm}
 
 
+# ------------------------------------------------------------------ what the split costs (night 05/12, P2)
+def _half_up(v: Fraction) -> int:
+    """Piasters, rounded half up once. Money is carried exact and rounded only where it is shown or added up, so a
+    fraction of a piaster a box never becomes a piaster a box across a whole order (Codex P1 on #625)."""
+    return int(v + Fraction(1, 2))
+
+
+def _unit_price(rec: dict) -> dict | None:
+    """The price of one box as delivered: the net price with the bonus spread over the free boxes, and the real
+    discount the split ranks on. Both from the same purchase, so money and ranking cannot point two ways.
+
+    `exact` is that box price as an exact fraction and is the one multiplied by a quantity; `eff` is the same
+    figure in whole piastres, for the screen only."""
+    from ..dataimport import estock_history as eh      # the archive stores a fractional quantity as text
+    net, qty, bonus = rec.get("unit_net_price"), eh._dec(rec.get("qty")), eh._dec(rec.get("bonus")) or 0
+    bp = rec.get("discount_bp")
+    if net is None or qty is None or qty <= 0 or bonus < 0:
+        return None
+    den = qty + bonus
+    exact = Fraction(int(net)) * Fraction(qty) / Fraction(den)   # piastres per delivered box, exact
+    return {"net": int(net), "eff": _half_up(exact), "exact": exact,
+            "bp": int(bp) if bp is not None else None}
+
+
+def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None) -> dict:
+    """What the picked order costs per supplier, and what taking the cheaper supplier would have saved.
+
+    Read-only: no price is changed and nothing is ordered. The price of a line is the net price per box on that
+    supplier's latest purchase in the last year (bonus already inside real_discount_bp), the same figure the split
+    recommends on. A line whose supplier has no purchase in that year has no known price and is counted, never
+    guessed; the E-Stock archive counts as a purchase. Costs only for whoever may read costs (as on #402)."""
+    ctx.require("purchases.read")
+    ctx.require("costs.read")
+    if not isinstance(groups, list) or len(groups) > 100:
+        raise ValidationFailed("بيانات الطلبية غير صحيحة")
+    day = today or date.today()
+    clean, item_ids = [], set()
+    for g in groups:
+        if not isinstance(g, dict):
+            raise ValidationFailed("بيانات الطلبية غير صحيحة")
+        sid = str(g.get("supplier_id") or "") or None
+        lines = g.get("lines")
+        if not isinstance(lines, list) or len(lines) > MAX_LINES:
+            raise ValidationFailed("بيانات الطلبية غير صحيحة")
+        out = []
+        for ln in lines:
+            if not isinstance(ln, dict):
+                raise ValidationFailed("بيانات الطلبية غير صحيحة")
+            iid = str(ln.get("item_id") or "")
+            if iid in item_ids:
+                raise ValidationFailed("الصنف مكرر في الطلبية")
+            item_ids.add(iid)
+            out.append({"item_id": iid, "packs": _packs(ln.get("packs"))})
+        clean.append({"supplier_id": sid, "lines": out})
+    if not item_ids:
+        return {"groups": [], "total": 0, "unknown": 0, "suppliers": 0,
+                "prices_from": "آخر شراء لكل مورد في آخر سنة"}
+    items = {r["id"]: r for r in db.all(
+        "SELECT id, coalesce(name_en, name_ar) label FROM items WHERE org_id=? AND id IN (%s)"
+        % ",".join("?" * len(item_ids)), (ctx.org_id, *sorted(item_ids)))}
+    if item_ids - set(items):
+        raise NotFound("الصنف غير موجود")
+    sups = {r["id"]: dict(r) for r in db.all(
+        "SELECT id, name, is_active FROM suppliers WHERE org_id=?", (ctx.org_id,))}
+    for g in clean:
+        if g["supplier_id"] and g["supplier_id"] not in sups:
+            raise NotFound("المورد غير موجود")
+    _last, per = _purchases(db, ctx, day, sups, item_ids)
+    prices = {}
+    for iid, histories in per.items():
+        for key, recs in histories.items():
+            rec = recs[0]
+            if key[0] != "program" or not rec.get("supplier_id"):
+                # an unmapped archive supplier cannot receive the order, and a line with no supplier has no price
+                continue
+            p = _unit_price(rec)
+            if p is None:
+                continue
+            prices.setdefault(iid, {})[rec["supplier_id"]] = {
+                **p, "supplier": rec.get("supplier"), "active": bool(rec.get("active")),
+                "date": rec.get("date")}
+    total, unknown, per_group = 0, 0, []
+    for g in clean:
+        gcost, gunknown, glines = 0, 0, []
+        for ln in g["lines"]:
+            iid, packs = ln["item_id"], ln["packs"]
+            known = prices.get(iid, {})
+            mine = known.get(g["supplier_id"]) if g["supplier_id"] else None
+            # the exact box price times the packs, rounded once: 300 boxes of 66.66... cost 20000, not 20100
+            cost = _half_up(mine["exact"] * packs) if mine else None
+            if cost is None:
+                gunknown += 1
+            else:
+                gcost += cost
+            cheaper = None
+            if mine is not None:
+                # the money decides: the cheapest box delivered among the suppliers we can still buy from. The
+                # discount stays beside it only to say why; the split ranks by discount, the money by price.
+                best = min((v for k, v in known.items() if v["active"] and k != g["supplier_id"]),
+                           key=lambda v: v["exact"], default=None)
+                if best is not None and best["exact"] < mine["exact"]:
+                    # the saving is exact too, rounded once at the line (Codex P1 on #625). Under half a piaster on
+                    # this whole order there is nothing to save, and a note saying 0 is not worth the screen space.
+                    diff = _half_up((mine["exact"] - best["exact"]) * packs)
+                    if diff:
+                        cheaper = {"eff_unit": best["eff"], "date": best["date"], "bp": best["bp"],
+                                   "supplier": best.get("supplier"), "diff": diff}
+            glines.append({"item_id": iid, "label": items[iid]["label"], "packs": packs,
+                           "net_unit": mine["net"] if mine else None, "eff_unit": mine["eff"] if mine else None,
+                           "date": mine["date"] if mine else None, "bp": mine["bp"] if mine else None,
+                           "cost": cost, "cheaper": cheaper})
+        sid = g["supplier_id"]
+        per_group.append({"supplier_id": sid, "supplier": (sups.get(sid) or {}).get("name"),
+                          "lines": len(glines), "packs": sum(x["packs"] for x in glines), "cost": gcost,
+                          "unknown": gunknown, "items": glines})
+        total += gcost
+        unknown += gunknown
+    return {"groups": per_group, "total": total, "unknown": unknown,
+            "suppliers": len({g["supplier_id"] for g in clean if g["supplier_id"]}),
+            "prices_from": "آخر شراء لكل مورد في آخر سنة"}
+
+
 # ------------------------------------------------------------------ names, Excel, message
 def supplier_names(db: Database, ctx: Context, supplier_id: str | None, item_ids: list[str]) -> dict[str, str]:
     """The supplier's own name for each item: the one the owner remembered, else the name on that supplier's
@@ -648,7 +813,8 @@ def remember_name(db: Database, ctx: Context, supplier_id: str, item_id: str, na
     if not name or len(name) > 200:
         raise ValidationFailed("اكتب اسم الصنف عند المورد")
     with db.transaction():
-        cat.add_alias(db, ctx, item_id, name, supplier_id=supplier_id, source="manual")
+        cat.add_alias(db, ctx, item_id, name, supplier_id=supplier_id, source="manual",
+                      remap_needs_catalogue_right=True)
         # the newest remembered name is the one used: bump it when the same spelling is saved again
         from ..catalog.normalize import normalize_text
         db.execute("UPDATE item_aliases SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), alias_raw=?, source='manual'"
@@ -732,3 +898,159 @@ def message_draft(db: Database, ctx: Context, supplier_id, lines) -> str:
     body = "\n".join(f"{i}) {n} × {q} علبة" for i, (n, q, _) in enumerate(_lines(db, ctx, supplier_id, lines), 1))
     return (f"السلام عليكم يا {name}،\nطلبية {org['name'] if org else 'الصيدلية'}:\n{body}\n\n"
             "لو فيه صنف ناقص أو له بديل، بلغونا قبل الطباعة من فضلكم، وابعتوا صورة الفاتورة قبل الطباعة.\nشكرًا.")
+
+
+# ------------------------------------------------------------------ the decision (night 05/12, P1)
+# The picked order was kept only in the browser's localStorage on one PC: the second PC never saw it, clearing the
+# browser lost it, and nothing recorded that the owner looked at it and approved it. It now lives in org_settings
+# (no database change, ships through «تحديث» like the order tracking) per pharmacy and branch, and the approval
+# is a frozen copy with who and when, so a later edit is visible instead of silently changing the decision.
+DRAFT_KEY = "purchase_draft"
+APPROVALS_KEY = "purchase_approvals"
+MAX_APPROVALS = 200          # per branch, the way order tracking caps
+
+
+def _setting(db: Database, org_id: str, key: str, default):
+    r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, key))
+    if not r:
+        return default
+    try:
+        v = json.loads(r["value"])
+    except (TypeError, ValueError):
+        return default
+    return v if isinstance(v, type(default)) else default
+
+
+def _put_setting(db: Database, org_id: str, key: str, value) -> None:
+    db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
+               " DO UPDATE SET value=excluded.value", (org_id, key, json.dumps(value, ensure_ascii=False)))
+
+
+def _full_name(db: Database, user_id) -> str | None:
+    if not user_id:
+        return None
+    r = db.one("SELECT full_name FROM users WHERE id=?", (str(user_id),))
+    return r["full_name"] if r else None
+
+
+def _draft_of(db: Database, org_id: str, branch_id: str) -> dict:
+    doc = _setting(db, org_id, DRAFT_KEY, {})
+    branches = doc.get("branches") if isinstance(doc, dict) else None
+    br = (branches or {}).get(branch_id) if isinstance(branches, dict) else None
+    return br if isinstance(br, dict) else {}
+
+
+def _packs_total(lines: dict) -> int:
+    return sum(int((ln or {}).get("packs") or 0) for ln in lines.values() if isinstance(ln, dict))
+
+
+def _fingerprint(lines: dict) -> str:
+    """What was decided: item, packs and supplier of every line. Order of keys never matters."""
+    import hashlib
+    want = sorted((str(k), int((v or {}).get("packs") or 0), (v or {}).get("supplier_id") or "")
+                  for k, v in lines.items() if isinstance(v, dict))
+    return hashlib.sha256(json.dumps(want, ensure_ascii=False).encode()).hexdigest()
+
+
+def _clean_draft_lines(db: Database, ctx: Context, lines) -> dict:
+    """Only items and suppliers of this pharmacy, whole boxes 1..MAX_PACKS, at most MAX_LINES lines."""
+    if not isinstance(lines, dict):
+        raise ValidationFailed("بيانات الطلبية غير صحيحة")
+    if len(lines) > MAX_LINES:
+        raise ValidationFailed("الطلبية كبيرة")
+    clean = {}
+    for key, ln in lines.items():
+        if not isinstance(ln, dict):
+            raise ValidationFailed("بيانات الطلبية غير صحيحة")
+        iid = str(key or "")
+        packs = _packs(ln.get("packs"))
+        it = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=? AND status='active'",
+                    (iid, ctx.org_id))
+        if not it:
+            raise NotFound("الصنف غير موجود")
+        sid = str(ln.get("supplier_id") or "") or None
+        if sid and not db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (sid, ctx.org_id)):
+            raise NotFound("المورد غير موجود")
+        name = str(ln.get("supplier_name") or "").strip()[:120] or None
+        clean[iid] = {"packs": packs, "supplier_id": sid, "label": it["n"], "supplier_name": name}
+    return clean
+
+
+def _latest_approval(db: Database, ctx: Context) -> dict | None:
+    doc = _setting(db, ctx.org_id, APPROVALS_KEY, {})
+    lst = doc.get("list") if isinstance(doc, dict) else None
+    for rec in reversed(lst if isinstance(lst, list) else []):
+        if isinstance(rec, dict) and rec.get("branch_id") == ctx.branch_id:
+            return rec
+    return None
+
+
+def _draft_view(db: Database, ctx: Context) -> dict:
+    br = _draft_of(db, ctx.org_id, ctx.branch_id)
+    lines = br.get("lines") if isinstance(br.get("lines"), dict) else {}
+    approved = _latest_approval(db, ctx)
+    if approved is not None:
+        approved = {**approved, "changed_since_approval": _fingerprint(lines) != approved.get("fingerprint")}
+    return {"lines": lines, "updated_at": br.get("updated_at"), "updated_by": br.get("updated_by"),
+            "updated_by_name": _full_name(db, br.get("updated_by")), "approved": approved,
+            "changed_since_approval": bool(approved and approved["changed_since_approval"])}
+
+
+def get_draft(db: Database, ctx: Context) -> dict:
+    """The order list this branch is working on, and the last decision taken on it."""
+    ctx.require("purchases.read")
+    return _draft_view(db, ctx)
+
+
+def save_draft(db: Database, ctx: Context, lines) -> dict:
+    """Save the picked order for this branch. One list for every PC; the last save wins and is audited."""
+    ctx.require("purchases.create")
+    clean = _clean_draft_lines(db, ctx, lines)
+    at = _now(None)
+    with db.transaction():
+        doc = _setting(db, ctx.org_id, DRAFT_KEY, {})
+        if not isinstance(doc, dict):
+            doc = {}
+        branches = doc.get("branches") if isinstance(doc.get("branches"), dict) else {}
+        before = ((branches.get(ctx.branch_id) or {}).get("lines")) or {}
+        branches[ctx.branch_id] = {"lines": clean, "updated_at": at, "updated_by": ctx.user_id}
+        doc["branches"] = branches
+        _put_setting(db, ctx.org_id, DRAFT_KEY, doc)
+        audit.record(db, ctx, "purchase_draft.save", "purchase_draft", ctx.branch_id,
+                     before={"lines": len(before), "packs": _packs_total(before)},
+                     after={"lines": len(clean), "packs": _packs_total(clean)})
+    return _draft_view(db, ctx)
+
+
+def approve_draft(db: Database, ctx: Context) -> dict:
+    """Freeze the current list as the decision that was taken: who, when, and every line. Approving the same
+    list twice is one decision, not two. Any later change stays possible and shows as «اتغيرت بعد الاعتماد»."""
+    ctx.require("purchases.approve")
+    br = _draft_of(db, ctx.org_id, ctx.branch_id)
+    lines = br.get("lines") if isinstance(br.get("lines"), dict) else {}
+    if not lines:
+        raise ValidationFailed("الطلبية فاضية؛ ضيف أصناف قبل الاعتماد")
+    fp = _fingerprint(lines)
+    with db.transaction():
+        doc = _setting(db, ctx.org_id, APPROVALS_KEY, {})
+        lst = doc.get("list") if isinstance(doc, dict) else None
+        lst = list(lst) if isinstance(lst, list) else []
+        last = _latest_approval(db, ctx)
+        if last is not None and last.get("fingerprint") == fp:
+            return {**_draft_view(db, ctx), "already_approved": True}
+        rec = {"id": new_id(), "branch_id": ctx.branch_id, "at": _now(None), "by": ctx.user_id,
+               "by_name": _full_name(db, ctx.user_id), "fingerprint": fp,
+               "total_packs": _packs_total(lines),
+               "suppliers": len({(v or {}).get("supplier_id") for v in lines.values() if isinstance(v, dict)}),
+               "lines": [{"item_id": k, "label": v.get("label"), "packs": int(v.get("packs") or 0),
+                          "supplier_id": v.get("supplier_id"), "supplier_name": v.get("supplier_name")}
+                         for k, v in sorted(lines.items()) if isinstance(v, dict)]}
+        lst.append(rec)
+        # the cap is per branch: a busy branch must not push another branch's decision out
+        keep = [x for x in lst if x.get("branch_id") == ctx.branch_id][-MAX_APPROVALS:]
+        _put_setting(db, ctx.org_id, APPROVALS_KEY,
+                     {"list": [x for x in lst if x.get("branch_id") != ctx.branch_id] + keep})
+        audit.record(db, ctx, "purchase_draft.approve", "purchase_draft", rec["id"],
+                     after={"lines": len(rec["lines"]), "packs": rec["total_packs"],
+                            "suppliers": rec["suppliers"]})
+    return _draft_view(db, ctx)

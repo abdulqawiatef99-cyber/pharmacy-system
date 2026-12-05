@@ -463,6 +463,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
 
 #estockMove progress { inline-size: min(100%, 28rem); margin-block-end: .75rem; }
 #estockMoveReport { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
+#estockMoveStatus span { display: block; margin-block-start: .25rem; }
 /* UX-28: supplier search box over the hidden <select> (the select keeps the value) */
 .spHide { position: absolute !important; opacity: 0; width: 1px !important; min-width: 0 !important; height: 1px; min-height: 0;
   padding: 0; border: 0; pointer-events: none; }
