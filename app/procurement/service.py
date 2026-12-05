@@ -146,6 +146,42 @@ class Procurement:
                         + NOT_COVER, (self.today.isoformat(), ctx.org_id, ctx.branch_id, item_id))
         return int(r["q"]) - int(r["x"]), int(r["x"])
 
+    BATCH = 400             # ids per IN (...) list, far below SQLite's variable limit
+
+    def _usage_many(self, ctx: Context, item_ids: list[str], window_days: int) -> dict[str, dict]:
+        """_usage for many items in two questions instead of two per item (M-036): the same figures."""
+        start = (self.today - timedelta(days=window_days)).isoformat()
+        sold: dict[str, int] = {}
+        periods: dict[str, list] = {}
+        for i in range(0, len(item_ids), self.BATCH):
+            ids = item_ids[i:i + self.BATCH]
+            ph = ",".join("?" * len(ids))
+            for r in self.db.all(
+                    "SELECT item_id, coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND branch_id=?"
+                    f" AND item_id IN ({ph}) AND movement_type IN ('sale','sale_return') AND created_at >= ?"
+                    " GROUP BY item_id", (ctx.org_id, ctx.branch_id, *ids, start)):
+                sold[r["item_id"]] = -int(r["q"])
+            for r in self.db.all(
+                    "SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
+                    f" branch_id=? AND item_id IN ({ph}) AND period_end >= ? ORDER BY item_id, period_start",
+                    (ctx.org_id, ctx.branch_id, *ids, start)):
+                periods.setdefault(r["item_id"], []).append({k: r[k] for k in ("period_start", "period_end", "qty_base")})
+        return {i: self._usage_of(sold.get(i, 0), periods.get(i, []), window_days) for i in item_ids}
+
+    def _sellable_many(self, ctx: Context, item_ids: list[str]) -> dict[str, tuple[int, int]]:
+        """_sellable for many items in one question: the same (sellable, expired) pair per item."""
+        out: dict[str, tuple[int, int]] = {i: (0, 0) for i in item_ids}
+        for i in range(0, len(item_ids), self.BATCH):
+            ids = item_ids[i:i + self.BATCH]
+            ph = ",".join("?" * len(ids))
+            for r in self.db.all(
+                    "SELECT sb.item_id, coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
+                    " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+                    f" ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id IN ({ph})"
+                    + NOT_COVER + " GROUP BY sb.item_id", (self.today.isoformat(), ctx.org_id, ctx.branch_id, *ids)):
+                out[r["item_id"]] = (int(r["q"]) - int(r["x"]), int(r["x"]))
+        return out
+
     def _on_order(self, ctx: Context, item_id: str) -> int:
         """Draft purchase invoices = goods arriving / being entered."""
         r = self.db.one("SELECT coalesce(sum((l.qty + l.bonus_qty) * i.pack_size),0) q"

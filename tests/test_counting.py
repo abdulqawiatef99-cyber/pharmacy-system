@@ -179,6 +179,14 @@ class TestCountingEdges(CountCase):
                     self.cnt.record(self.actx, sid, **{"item_id": self.b, **kw})
         self.assertEqual(self.db.one("SELECT count(*) n FROM count_entries WHERE session_id=?", (sid,))["n"], 0)
 
+    def test_a_problem_code_without_a_message_drops_the_old_message(self):
+        # M-046: surplus_requires_batch brings a message; negative_after_sales brings none and must not keep it
+        r = {"problem": "surplus_requires_batch", "problem_message": "«صنف»: فيه تشغيلة منتهية"}
+        Counting._problem(r, "negative_after_sales")
+        self.assertEqual(r, {"problem": "negative_after_sales"})
+        Counting._problem(r, "adjusted_since_count", "رسالة")
+        self.assertEqual((r["problem"], r["problem_message"]), ("adjusted_since_count", "رسالة"))
+
     def test_selling_more_after_the_count_than_was_counted_blocks_the_approval(self):
         sid = self.cnt.create(self.ctx, title="x")
         self.cnt.record(self.actx, sid, item_id=self.b, qty=1)               # 1 counted, 5 in the system
@@ -186,6 +194,7 @@ class TestCountingEdges(CountCase):
             inv.post_movement(self.db, self.ctx, item_id=self.b, qty_delta=-3, movement_type="sale")
         v = self.cnt.variances(self.ctx, sid)
         self.assertEqual(v["lines"][0]["problem"], "negative_after_sales")
+        self.assertNotIn("problem_message", v["lines"][0])          # no stale message from another code (M-046)
         with self.assertRaises(Conflict) as e:
             self.cnt.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(e.exception.code, "count_problems")

@@ -226,6 +226,12 @@ class AutoBackup:
                 p = Path(d)
                 if not p.is_absolute():
                     raise ValidationFailed("اكتب المسار كاملًا، مثلًا E:\\نسخ الصيدلية")
+                if d.startswith(("\\\\", "//")):
+                    # an SMB path writes every hourly backup, unencrypted and holding the password and PIN
+                    # hashes, to another machine with its own permissions (review full-2026-12-04 M-070). A
+                    # drive letter the owner mapped himself (Z:) is still allowed.
+                    raise ValidationFailed("مسار شبكة (\\\\server\\share) مرفوض للنسخ الاحتياطي؛ استخدم قرصًا "
+                                           "متصلًا بالجهاز (زي Z:) أو فلاشة، وبعدين اضبطه من هنا")
                 if p.resolve() == self.backup_dir.resolve():
                     raise ValidationFailed("هذا هو مجلد النسخ نفسه على الجهاز؛ اختر ذاكرة فلاش أو قرصًا آخر")
             new["offsite_dir"] = d
@@ -326,7 +332,13 @@ class AutoBackup:
         failed_before = st.get("last_ok") is False
         self._measure_disk(st)
         try:
-            out = backup.create(self.db, self.upload_dir, self.backup_dir, tag="auto")
+            try:
+                anchor = backup.audit_anchor_mismatch(self.db, self.backup_dir)   # before writing the new anchor
+            except Exception:                     # a diagnostic never stops a backup
+                log.exception("audit anchor check failed; the backup continues")
+                anchor = None
+            out = backup.create(self.db, self.upload_dir, self.backup_dir, tag="auto",
+                                audit_anchor_missing=anchor)
             hard, soft = backup.split_problems(backup.quick_check(out))
             if hard:
                 out.unlink(missing_ok=True)
@@ -360,6 +372,13 @@ class AutoBackup:
                                        + "، ".join(names))[:400] for o, names in lost.items()}, hours=24)
             else:
                 st["warn_notified"] = None
+            if anchor:
+                # #229: the newest rows of the audit chain can be deleted without breaking the chain; the last
+                # backup recorded one of them and this database no longer has it, or has a different one
+                log.error("audit chain lost a row the last backup recorded: seq %s", anchor.get("seq"))
+                self._notify_once(st, "anchor_notified", "error", "سجل العمليات اتغيّر خارج البرنامج",
+                                  backup.audit_anchor_message(anchor), hours=6,
+                                  audit_action="audit.anchor_lost", audit_after=anchor)
             if removed:
                 log.info("removed old backups: %s", removed)
             self._offsite(out, cfg, st)

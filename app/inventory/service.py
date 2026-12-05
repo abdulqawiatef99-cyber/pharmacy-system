@@ -26,9 +26,14 @@ def _now() -> str:
 
 
 def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str | None,
-                        expiry_date: str | None, expiry_precision: str | None = None) -> str | None:
+                        expiry_date: str | None, expiry_precision: str | None = None, *,
+                        owner: str = "pharmacy", public_price: int | None = None) -> str | None:
     """Returns a batch id, or None when neither batch number nor expiry is known
-    (untracked stock)."""
+    (untracked stock).
+    owner: whose lot this is. A pharmacy movement never lands in a hospital lot, which the sale screen never
+    sells from, so a unit returned that way used to vanish with no error (review full-2026-12-04, M-045).
+    public_price: the price printed on the batch, when the caller knows it. One lot can carry several price
+    variants (0045); the variant with this price is the one meant, not variant 0."""
     if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
         raise NotFound("الصنف غير موجود")
     batch_no = (batch_no or "").strip().upper()
@@ -39,15 +44,36 @@ def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str 
             date.fromisoformat(expiry_date)
         except ValueError as e:
             raise ValidationFailed("تاريخ صلاحية غير صحيح") from e
-    r = db.one("SELECT id FROM batches WHERE org_id=? AND item_id=? AND batch_no=?"
-               " AND expiry_date IS ?", (ctx.org_id, item_id, batch_no, expiry_date))
-    if r:
-        return r["id"]
+    owns = _owner_column(db)
+    variants = _variant_column(db)         # 0045: absent on a database the upgrade has not reached yet
+    rows = db.all("SELECT id, public_price FROM batches WHERE org_id=? AND item_id=? AND batch_no=?"
+                  " AND expiry_date IS ?" + (" AND coalesce(owner,'pharmacy')=?" if owns else "")
+                  + (" ORDER BY price_variant, rowid" if variants else " ORDER BY rowid"),
+                  (ctx.org_id, item_id, batch_no, expiry_date, *((owner,) if owns else ())))
+    if public_price is None:
+        if rows:
+            return rows[0]["id"]
+    else:
+        for r in rows:
+            if r["public_price"] == public_price:     # the variant printed at this price
+                return r["id"]
+    # a new lot of this number and expiry: the next price variant, because (org, item, number, expiry,
+    # variant) is unique (0045) and an existing lot of another owner already holds the lower variants
+    variant = 0
+    if variants:
+        variant = db.one("SELECT coalesce(max(price_variant),-1)+1 v FROM batches WHERE org_id=? AND item_id=?"
+                         " AND batch_no=? AND expiry_date IS ?",
+                         (ctx.org_id, item_id, batch_no, expiry_date))["v"]
     bid = new_id()
-    db.execute("INSERT INTO batches (id, org_id, item_id, batch_no, expiry_date, expiry_precision)"
-               " VALUES (?,?,?,?,?,?)",
-               (bid, ctx.org_id, item_id, batch_no, expiry_date,
-                expiry_precision if expiry_date else None))
+    cols = ["id", "org_id", "item_id", "batch_no", "expiry_date", "expiry_precision", "public_price"]
+    values = [bid, ctx.org_id, item_id, batch_no, expiry_date, expiry_precision if expiry_date else None, public_price]
+    if variants:
+        cols.append("price_variant")
+        values.append(variant)
+    if owns:
+        cols.append("owner")
+        values.append(owner)
+    db.execute(f"INSERT INTO batches ({', '.join(cols)}) VALUES ({', '.join('?' * len(values))})", tuple(values))
     return bid
 
 
@@ -67,6 +93,13 @@ def _item_qty(db: Database, org_id: str, branch_id: str, item_id: str) -> int:
 def _owner_column(db: Database) -> bool:
     """0039 applied? Asked of the schema each time: a database is migrated while the program runs."""
     return any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)"))
+
+
+def _variant_column(db: Database) -> bool:
+    """0045 applied? Same reason as _owner_column, and one more: the E-Stock import runs on a database that is
+    still at an older schema and only upgrades after it, so get_or_create_batch must work without the column
+    (tests/test_upgrade_0036_to_candidate.py died here with «no such column: price_variant»)."""
+    return any(r["name"] == "price_variant" for r in db.all("PRAGMA table_info(batches)"))
 
 
 def _hospital_lot(db: Database, org_id: str, batch_id: str | None) -> bool:

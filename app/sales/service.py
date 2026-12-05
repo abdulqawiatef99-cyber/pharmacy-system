@@ -1684,7 +1684,8 @@ class Sales:
         if status not in ("delivered", "settled"):
             raise ValidationFailed("الحالة غير صحيحة")
         with self.db.transaction():
-            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id FROM sale_deliveries d"
+            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by"
+                            " FROM sale_deliveries d"
                             " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?", (sid, ctx.org_id))
             if not d or d["sale_status"] != "completed":
                 raise NotFound("فاتورة التوصيل غير موجودة")
@@ -1708,7 +1709,18 @@ class Sales:
             else:
                 self.db.execute("UPDATE sale_deliveries SET status='delivered', delivered_at=? WHERE sale_id=?",
                                 (_now(), sid))
-            audit.record(self.db, ctx, f"delivery.{status}", "sale", sid, after={"cash": d["cash_due"]})
+            # review full-2026-12-04 M-028, re-cut to keep the rule review #324 M3 set (any sales.create holder may
+            # settle another cashier's delivery): the settlement is no longer silent. The audit row names who
+            # settled and whose sale it was, and the owner is told when the two are not the same person, so the
+            # cash the courier handed can be accounted for after the fact.
+            by_another = bool(d["created_by"] and d["created_by"] != ctx.user_id)
+            audit.record(self.db, ctx, f"delivery.{status}", "sale", sid,
+                         after={"cash": d["cash_due"], "settled_by": ctx.user_id,
+                                "sale_created_by": d["created_by"], "settled_by_another": by_another})
+            if status == "settled" and by_another:
+                notify.emit(self.db, ctx, "delivery", "warning",
+                            f"تسليم فلوس توصيل فاتورة {d['sale_no']} — {egp(d['cash_due'])} ج",
+                            "سلّمها موظف غير اللي باع الفاتورة؛ راجع الخزينة قبل ما تقفل الشيفت.", "sale", sid)
         # committed: a cashier who may settle but not open another cashier's invoice still gets a success,
         # else the 403 released the retry key and the retry answered delivery_state (#324 M3)
         try:
@@ -2049,14 +2061,19 @@ class Sales:
         if term.isdigit() and len(term) <= 9:
             ids += [r["id"] for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND status='completed' AND sale_no=?"
                                                  " ORDER BY completed_at DESC LIMIT ?", (*args_base, int(term), limit))]
+        # M-022: both lookups start from the item or the customer (a handful of rows, by index) and only then
+        # read the sales; they used to start from every completed sale of the pharmacy and read every line of each
+        # (two sales completed at the same instant keep a fixed order: newest time, then highest id, so a limit never hides one by chance)
         ids += [r["id"] for r in self.db.all(
-            "SELECT DISTINCT s.id, s.completed_at FROM sales s JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id"
-            " WHERE s.org_id=? AND s.status='completed' AND (i.code=? OR i.id IN (SELECT item_id FROM item_barcodes"
-            " WHERE barcode=?)) ORDER BY s.completed_at DESC LIMIT ?", (ctx.org_id, term, term, limit))]
+            "SELECT s.id FROM sale_lines l JOIN sales s ON s.id=l.sale_id WHERE s.org_id=? AND s.status='completed'"
+            " AND l.item_id IN (SELECT id FROM items WHERE org_id=? AND code=? UNION"
+            " SELECT item_id FROM item_barcodes WHERE org_id=? AND barcode=?)"
+            " GROUP BY s.id ORDER BY s.completed_at DESC, s.id DESC LIMIT ?", (ctx.org_id, ctx.org_id, term, ctx.org_id, term, limit))]
         ids += [r["id"] for r in self.db.all(
-            "SELECT s.id FROM sales s JOIN customers c ON c.id=s.customer_id WHERE s.org_id=? AND s.status='completed'"
-            " AND (c.phone=? OR c.name LIKE ?) ORDER BY s.completed_at DESC LIMIT ?",
-            (ctx.org_id, term, f"%{term}%" if len(term) >= 3 else term, limit))]
+            "SELECT s.id FROM sales s WHERE s.org_id=? AND s.status='completed' AND s.customer_id IN"
+            " (SELECT id FROM customers WHERE org_id=? AND (phone=? OR name LIKE ?))"
+            " ORDER BY s.completed_at DESC, s.id DESC LIMIT ?",
+            (ctx.org_id, ctx.org_id, term, f"%{term}%" if len(term) >= 3 else term, limit))]
         days = return_window_days(self.db, ctx.org_id)
         out, seen = [], set()
         for sid in ids:

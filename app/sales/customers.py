@@ -234,9 +234,12 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
         if c["contract_id"] else None
     out["contract"] = dict(k) if k else None
     out["wa"] = [w for w in (wa_number(c[k]) for k in ("phone", "phone2", "phone3")) if w]
-    out["ledger"] = [dict(r) for r in db.all(
-        "SELECT l.amount, l.kind, l.note, l.created_at, l.ref_id, u.full_name by_name FROM customer_ledger l LEFT JOIN users u"
-        " ON u.id=l.created_by WHERE l.org_id=? AND l.customer_id=? ORDER BY l.created_at DESC LIMIT 100", (ctx.org_id, cid))]
+    if ctx.can("customers.manage"):
+        # a customer's money history is for whoever runs the account, not every screen that may read a sale
+        # (review full-2026-12-04 M-030)
+        out["ledger"] = [dict(r) for r in db.all(
+            "SELECT l.amount, l.kind, l.note, l.created_at, l.ref_id, u.full_name by_name FROM customer_ledger l LEFT JOIN users u"
+            " ON u.id=l.created_by WHERE l.org_id=? AND l.customer_id=? ORDER BY l.created_at DESC LIMIT 100", (ctx.org_id, cid))]
     mine = "" if ctx.can("sales.totals") else " AND s.created_by=?"
     out["sales"] = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.total, s.completed_at, s.status FROM sales s WHERE s.org_id=? AND s.customer_id=?"
@@ -347,7 +350,7 @@ def usual_items(db: Database, ctx: Context, cid: str, months: int = 6, today: da
     """U3-6 «أدوية العميل»: what this customer bought in the last `months` months (completed sales, net of what he
     returned), most often first, with his usual quantity (the last one), the stock now and, for his monthly list,
     the refill date. The sale screen adds one with a click."""
-    ctx.require("sales.read")
+    ctx.require("customers.manage")
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id)):
         raise NotFound("العميل غير موجود")
     today = today or date.today()

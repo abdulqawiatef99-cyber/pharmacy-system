@@ -174,25 +174,30 @@ def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
     today = today or local_today()
     soon = (today + timedelta(days=EXPIRY_HORIZON_DAYS)).isoformat()
     out: dict = {}
-    exp, truncated = [], False
+    exp, truncated, cut = [], False, []
     # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
     # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
-    for cond, args in (("b.expiry_date < ?", (today.isoformat(),)),
-                       ("b.expiry_date >= ? AND b.expiry_date <= ?", (today.isoformat(), soon))):
+    # one flag per list: with one flag for both, the screen could not say which list was cut (M-044)
+    for list_name, cond, args in (("expired", "b.expiry_date < ?", (today.isoformat(),)),
+                                  ("near_expiry", "b.expiry_date >= ? AND b.expiry_date <= ?",
+                                   (today.isoformat(), soon))):
         rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
             " coalesce(b.public_price, i.public_price) price FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
             " JOIN items i ON i.id=sb.item_id WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
             f" AND {cond} AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT ?",
             (ctx.org_id, ctx.branch_id, *args, int(ctx.can("items.hidden")), EXPIRY_ROWS + 1))
-        truncated = truncated or len(rows) > EXPIRY_ROWS
+        if len(rows) > EXPIRY_ROWS:
+            truncated = True
+            cut.append(list_name)
         for r in rows[:EXPIRY_ROWS]:
             d = dict(r)
             d["days_left"] = (date.fromisoformat(d["expiry_date"]) - today).days
             d["value"] = retail_value(d["qty"], d["price"] or 0, d["pack_size"])
             exp.append(d)
     out["expiring"] = exp
-    out["expiring_truncated"] = truncated
+    out["expiring_truncated"] = truncated          # kept for the screens that only ask "was it cut"
+    out["expiry_cut"] = cut                        # which list was cut: "expired" and/or "near_expiry"
     out["expiry_horizon_days"] = EXPIRY_HORIZON_DAYS
     if ctx.can("costs.read"):
         # cost summed in Decimal from the stored decimal cost (not SQLite REAL) and rounded once per category

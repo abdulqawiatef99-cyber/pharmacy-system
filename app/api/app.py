@@ -114,7 +114,15 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
 IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
-AUTO_ONCE_PATHS = ("/api/supplier-returns",)
+AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),)     # the account count under /api/money/accounts/{id}/count
+
+
+def auto_once(path: str) -> bool:
+    """A money POST that is protected from a double submit even when the client sends no key (#M-058): two
+    identical requests (a double click, a retrying non-browser client) must not move the money twice."""
+    return path in AUTO_ONCE_PATHS or any(path.startswith(a) and path.endswith(b)
+                                          for a, b in AUTO_ONCE_SUFFIXES)
 
 CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
@@ -161,6 +169,10 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif printable:
+            # a receipt or a shift report carries the customer's name, phone and items: it is never left in the
+            # browser's cache or its back/forward history on a shared counter PC
+            resp.headers["Cache-Control"] = "no-store"
         elif request.url.path.startswith("/static/"):
             # Revalidate with the ETag on every load: no heuristic caching of an old app.js after an update (#85).
             resp.headers.setdefault("Cache-Control", "no-cache")
@@ -177,18 +189,30 @@ class RateLimiter:
         if self.record(key):
             raise DomainError(self.message, code="rate_limited")
 
+    MAX_KEYS = 4096
+
     def record(self, key: Hashable) -> bool:
         with self.lock:
-            if key not in self.hits and len(self.hits) >= 4096:
-                del self.hits[next(iter(self.hits))]
             now = time.monotonic()
-            q = self.hits[key]
+            q = self.hits.get(key)
+            if q is None:
+                if len(self.hits) >= self.MAX_KEYS:
+                    self._drop_expired(now)
+                    if len(self.hits) >= self.MAX_KEYS:
+                        # every slot holds a live counter: refuse the new key instead of forgetting an old one,
+                        # which would hand a flooder a way to reset the counter it is aiming at (M-121)
+                        return True
+                q = self.hits[key] = deque()
             while q and now - q[0] > self.window:
                 q.popleft()
             if len(q) >= self.limit:
                 return True
             q.append(now)
             return False
+
+    def _drop_expired(self, now: float) -> None:
+        for k in [k for k, v in self.hits.items() if not v or now - v[-1] > self.window]:
+            del self.hits[k]
 
 
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
@@ -394,7 +418,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return await fn(req)
         key = req.headers.get("idempotency-key", "").strip()
         # no key from the client on a money form: one made from the request itself (review a-money item 9)
-        auto = not key and req.method == "POST" and req.url.path in AUTO_ONCE_PATHS
+        auto = not key and req.method == "POST" and auto_once(req.url.path)
         if ((req.method != "POST" and not getattr(req.state, "reserved_approval", False))
                 or (not key and not auto) or len(key) > idempotency.MAX_CLIENT_KEY
                 or req.url.path.startswith("/api/auth/")):
@@ -607,9 +631,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         failed = s.data_dir / "restore_failed.json"       # written by the launcher (review e-backup 2)
         if needed and failed.exists():
             try:
-                out["restore_failed"] = json.loads(failed.read_text(encoding="utf-8"))
+                from ..core import backup as backup_mod
+                payload = json.loads(failed.read_text(encoding="utf-8"))
+                # the launcher keeps the raw English line for the log; the screen reads Arabic (M-064)
+                payload["reason_ar"] = backup_mod.restore_reason_ar(payload.get("reason"), payload.get("code"))
+                out["restore_failed"] = payload
             except (OSError, ValueError):
-                out["restore_failed"] = {"reason": ""}
+                out["restore_failed"] = {"reason": "", "reason_ar": "شوف ملف logs/restore.log"}
         return J(out)
 
     @handler
@@ -850,7 +878,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise Conflict("النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات"
                                " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
-            raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(info["problems"][:3]))
+            raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
         if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
             (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
                 json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
@@ -1241,6 +1269,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         if action == "shortage":
             item_card.set_shortage(db, ctx, iid, bool(b.get("on")))
+        elif action == "shortage-note":
+            from ..procurement import suppliers as sup
+            return J({"note": sup.set_shortage_note(db, ctx, iid, b.get("note"), b.get("qty"))})
         elif action == "category":
             item_card.set_category(db, ctx, [iid], b.get("category_id") or None)
         elif action == "barcode":
@@ -1669,7 +1700,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import retention
         ctx = ctx_of(req)
         ctx.require("settings.manage")
-        return J(await run_in_threadpool(retention.sizes, db, Path(db.path), s.upload_dir, s.backup_path))
+        # ?fresh=1 recomputes instead of reusing M-062's 30-second cache. A device visit compares the row
+        # counts before and after an install (docs/visit/visit_runner.js, B5/B13): served from the cache the
+        # second read returns the first one's numbers, so the visit says "nothing changed" and the audit
+        # delta is +0 while the flows did add sales and audit rows.
+        max_age = 0 if req.query_params.get("fresh") in ("1", "true", "yes") else retention.SIZES_MAX_AGE
+        return J(await run_in_threadpool(retention.sizes, db, Path(db.path), s.upload_dir, s.backup_path,
+                                         max_age=max_age))
 
     @handler
     async def system_network(req):
@@ -1752,7 +1789,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
         own_pin = (perm == approvals.CASH_REFUND and method == "POST"
                    and re.fullmatch(r"/api/sales/[^/]+/(?:return|exchange)", path) is not None)
-        approver_limiter.check(ctx.user_id)
+        approver_limiter.check(("approver", approver.lower()))   # the budget belongs to the PIN being guessed
+        approver_limiter.check(("actor", ctx.user_id))          # and to the session asking, against spam
         ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
                                       req.headers.get("x-approver-pin", "")[:6], allow_self=own_pin)
         ok = approvals.eligible(ctx, perm) and (
@@ -1809,7 +1847,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if action == "active":
             return J(people.set_active(db, ctx, uid, bool(b.get("active"))))
         if action == "password":
-            people.reset_password(db, ctx, uid, str(b.get("password", "")))
+            people.reset_password(db, ctx, uid, str(b.get("password", "")),
+                                  keep_token=(req.state.session_token if uid == ctx.user_id else None))
             return J({"ok": True})
         if action == "pin":
             people.set_pin(db, ctx, uid, str(b.get("pin", "")))
@@ -2585,6 +2624,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
     @handler
+    async def proc_order_cost(req):
+        """What the picked order costs per supplier and what the cheaper supplier would have saved (read-only)."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        return J(await off_loop(pp.order_cost, db, ctx_of(req), b.get("groups")))
+
+    @handler
     async def proc_orders(req):
         from ..procurement import purchase_plan as pp
         ctx = ctx_of(req)
@@ -2601,6 +2647,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              status=str(b.get("status") or ""), got=b.get("got")))
 
     @handler
+    async def proc_order_receipt(req):
+        """الوارد: record one delivery on an order line (how many boxes came). No stock moves here."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        return J(pp.add_receipt(db, ctx_of(req), req.path_params["id"], str(b.get("item_id") or ""),
+                                packs=b.get("packs"), key=b.get("key")))
+
+    @handler
     async def proc_supplier_name(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
@@ -2612,6 +2666,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import purchase_plan as pp
         b = await body(req)
         return J({"text": pp.message_draft(db, ctx_of(req), b.get("supplier_id"), b.get("lines"))})
+
+    @handler
+    async def proc_draft(req):
+        """The order list the branch is working on (one list for every PC) and the decision taken on it."""
+        from ..procurement import purchase_plan as pp
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(pp.save_draft(db, ctx, b.get("lines")))
+        return J(pp.get_draft(db, ctx))
+
+    @handler
+    async def proc_draft_approve(req):
+        from ..procurement import purchase_plan as pp
+        return J(pp.approve_draft(db, ctx_of(req)))
 
     @handler
     async def proc_health(req):
@@ -3485,9 +3554,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 shown = e(qty) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
-        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "تحويل", "credit": "آجل"}
+        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
         pays = sale.get("payments") or []
-        pay = "".join(f"<tr><td>{MET.get(p['method'], '')}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
+        delivery = sale.get("delivery") or {}
+        is_delivery = sale.get("kind") == "delivery"
+
+        def pay_label(p):
+            """The paper's own wording, so a reprint from «فواتير البيع» reads like the till's copy (M-026):
+            a wallet is «محفظة», and a delivery's cash stays «نقدي عند الاستلام» until the courier hands it in.
+            The page used to say «تحويل», and «نقدي» as if the cash had already been paid."""
+            if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
+                return "نقدي عند الاستلام"
+            return MET.get(p["method"], "")
+
+        pay = "".join(f"<tr><td>{pay_label(p)}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
                       for p in pays)
         if not pays:
             pay = "".join(f"<tr><td>{lbl}</td><td>{m(sale[k])}</td></tr>" for k, lbl in
@@ -3766,11 +3846,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def health(req):
-        from ..version import __version__
-        last = db.one("SELECT max(version) v FROM schema_migrations")["v"]
         from ..core import app_window
-        return J({"ok": True, "version": __version__, "schema": last, "boot_id": os.environ.get("PHARM_BOOT_ID"),
-                  "web": _web_build(), "app_window_only": app_window.only(s.data_dir)})
+        # review full-2026-12-04 M-123: a phone or any other machine on the LAN reads this without a login, so
+        # it is told the program is up and nothing about which build it runs. The launcher, the local scripts
+        # and a signed-in screen still get the detail (the reload after an update reads the web build).
+        local = client_ip(req) in ("127.0.0.1", "::1", "testclient")
+        try:
+            ctx_of(req)
+            signed_in = True
+        except Unauthorized:
+            signed_in = False
+        out = {"ok": True, "app_window_only": app_window.only(s.data_dir)}
+        if local or signed_in:
+            from ..version import __version__
+            out.update(version=__version__, schema=db.one("SELECT max(version) v FROM schema_migrations")["v"],
+                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build())
+        return J(out)
 
     async def open_app_window(req):
         """POST, from a browser tab on this PC only: open the program in its own window (owner 04/12/2026). No
@@ -3974,10 +4065,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/safety/sources", safety_source_add, methods=["POST"]),
         Route("/api/procurement/suggestions", proc_suggest),
         Route("/api/procurement/suggestions.xlsx", proc_suggest_xlsx),
+        Route("/api/procurement/orders/{id}/line/receipt", proc_order_receipt, methods=["POST"]),
         Route("/api/procurement/health", proc_health),
         Route("/api/procurement/plan", proc_plan),
         Route("/api/procurement/plan.xlsx", proc_plan_xlsx, methods=["POST"]),
         Route("/api/procurement/orders", proc_orders, methods=["GET", "POST"]),
+        Route("/api/procurement/draft", proc_draft, methods=["GET", "PUT"]),
+        Route("/api/procurement/draft/approve", proc_draft_approve, methods=["POST"]),
         Route("/api/procurement/orders/{id}/line", proc_order_line, methods=["POST"]),
         Route("/api/procurement/supplier-name", proc_supplier_name, methods=["POST"]),
         Route("/api/procurement/message", proc_message, methods=["POST"]),
@@ -3985,6 +4079,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
+        Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
         Route("/api/sales", sales_create, methods=["POST"]),
         Route("/api/sales", sales_list),

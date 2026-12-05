@@ -21,7 +21,7 @@ import hashlib
 import json
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..core import audit
+from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -257,6 +257,16 @@ class Counting:
             params.append(batch_key)
         return self.db.one(q + " LIMIT 1", tuple(params)) is not None
 
+    @staticmethod
+    def _problem(r: dict, code: str, message: str | None = None) -> None:
+        """Set a line's problem code. A code that brings no message of its own drops the message of the code it
+        replaced, so the screen never shows another problem's words under this code (M-046)."""
+        r["problem"] = code
+        if message is None:
+            r.pop("problem_message", None)
+        else:
+            r["problem_message"] = message
+
     def variances(self, ctx: Context, sid: str) -> dict:
         ctx.require("inventory.adjust")
         with self.db.read_snapshot():
@@ -318,21 +328,21 @@ class Counting:
                     " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
                     " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
                     " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
-                r["problem"] = "surplus_requires_batch"
-                r["problem_message"] = (f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
-                                        " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
+                self._problem(r, "surplus_requires_batch",
+                              f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
+                              " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
             if expected_now < 0:
-                r["problem"] = "negative_after_sales"
+                self._problem(r, "negative_after_sales")
             if r["last_seq"] > r["seq"] and self._moved_between(ctx, s["branch_id"], item_id, bk or None,
                                                                  r["seq"], r["last_seq"]):
                 # counted in two places with a sale or receipt in between: which place it touched is unknown,
                 # so "counted + moves after the first count" may deduct it twice (#324 S13)
-                r["problem"] = "moved_between_counts"
-                r["problem_message"] = (f"«{r['label']}»: اتباع أو اتحرك بين عدّه في مكانين؛ أعد عدّه قبل الاعتماد")
+                self._problem(r, "moved_between_counts",
+                              f"«{r['label']}»: اتباع أو اتحرك بين عدّه في مكانين؛ أعد عدّه قبل الاعتماد")
             if self._adjusted_after(ctx, sid, s["branch_id"], item_id, bk or None, r["seq"]):
-                r["problem"] = "adjusted_since_count"
-                r["problem_message"] = (f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
-                                        " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
+                self._problem(r, "adjusted_since_count",
+                              f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
+                              " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
             r.pop("last_seq")
             if (item_id, bk) in hospital:       # M-011: shown as counted, but approval leaves it alone
                 r.pop("problem", None)
@@ -414,6 +424,8 @@ class Counting:
                 raise Conflict("رصيد الأصناف اللي لم تُجرد اتغيّر أو التقرير قديم؛ اعرض الفروق تاني قبل التصفير",
                                code="uncounted_changed")
             posted = 0
+            loss_lines = loss_units = loss_value = 0
+            loss_nocost = 0
             skipped_hospital = [{"item_id": r["item_id"], "batch_key": r["batch_key"], "label": r["label"],
                                  "message": r["skipped_message"]} for r in v["lines"] if r.get("skipped")]
             for r in v["lines"]:
@@ -427,12 +439,19 @@ class Counting:
                     raise ValidationFailed(f"«{r.get('label') or r['item_id']}»: اختر سبب العجز",
                                            code="shortage_reason_required")
                 adjust.check_reason(why, "تسوية جرد" if why == "other" else None, diff > 0)
-                self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
+                value = self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
                 posted += 1
+                if diff < 0:
+                    loss_lines, loss_units, loss_value = loss_lines + 1, loss_units - diff, loss_value + value
+                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], r["item_id"]) is None:
+                        loss_nocost += 1
             if zero_uncounted:
                 for u in v["uncounted_with_stock"]:
-                    self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
+                    value = self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
                     posted += 1
+                    loss_lines, loss_units, loss_value = loss_lines + 1, loss_units + u["system_qty"], loss_value + value
+                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"]) is None:
+                        loss_nocost += 1
             report = {"summary": v["summary"], "adjustment_lines": posted,
                       "zero_uncounted": zero_uncounted, "reason": reason, "shortage_reason": shortage_reason,
                       "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None,
@@ -440,6 +459,27 @@ class Counting:
             if skipped_hospital:
                 report["skipped_hospital_message"] = "تم تخطي تشغيلات ملك المستشفى (لم يتغير رصيدها): " + \
                     "، ".join(x["label"] for x in skipped_hospital)
+            # the approval writes stock off with nobody watching the shelf: the owner hears about it, as he
+            # does for a hand adjustment (review full-2026-12-04, M-051)
+            if loss_lines:
+                # adjust.take returns the loss as a positive number of piasters, as a hand adjustment's notice
+                # shows it: the count notice says the same figure the same way. A figure that leaves out lines
+                # with no recorded cost must say «مش شامل», or it reads as the total; with no costed line at all
+                # there is no figure to print, only that the cost is not recorded (M-051 review).
+                costed = loss_lines - loss_nocost
+                if costed:
+                    # «للسطور اللي ليها تكلفة» only when some line really has no cost: with every line costed
+                    # the clause is true but makes the owner wonder what was left out (M-051 review)
+                    worth = f"{loss_value / 100:,.2f} ج بالتكلفة" + (" للسطور اللي ليها تكلفة" if loss_nocost else "")
+                    if loss_nocost:
+                        worth += f"، ومش شامل {loss_nocost} بدون تكلفة مسجلة"
+                else:
+                    worth = "بدون تكلفة مسجلة"
+                how_many = {1: "سطر", 2: "سطرين"}.get(loss_lines, f"{loss_lines} سطر")
+                notify.emit(self.db, ctx, "stock_loss", "warning",
+                            f"تسوية جرد «{s['title']}»: شطب {how_many} — {loss_units} وحدة ({worth})",
+                            "اعتُمد الجرد، واتسجلت الفروق كتسويات. راجع تقرير الخسائر للتفاصيل.",
+                            "count_session", sid)
             self.db.execute("UPDATE count_sessions SET status='approved', approved_by=?, approved_at=?,"
                             " report=? WHERE id=?",
                             (ctx.user_id, _now(), json.dumps(report, ensure_ascii=False), sid))
@@ -447,16 +487,17 @@ class Counting:
         return report
 
     def _post_adjust(self, ctx: Context, s: dict, item_id: str, batch_id: str | None, diff: int,
-                     sid: str, why: str = "lost") -> None:
+                     sid: str, why: str = "lost") -> int:
+        """Posts one variance line and returns its value in piasters (0 for a surplus or an unknown cost)."""
         from . import adjust
         if diff > 0:
             inventory.post_movement(self.db, ctx, item_id=item_id, qty_delta=diff, batch_id=batch_id,
                                     movement_type="adjustment", ref_type="count_session", ref_id=sid,
                                     branch_id=s["branch_id"], note="تسوية جرد", reason=why,
                                     unit_cost=adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], item_id))
-            return
+            return 0
         try:   # shortage: from the counted batch, or the earliest expiry first
-            adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
+            return adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
                         ref_type="count_session", ref_id=sid, branch_id=s["branch_id"],
                         pharmacy_only=batch_id is None)
         except Conflict as e:

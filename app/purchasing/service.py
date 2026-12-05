@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from fractions import Fraction
 from datetime import date
@@ -47,6 +48,16 @@ def _db_keys(d: dict) -> dict:
     return {_KEY_MAP.get(k, k): v for k, v in d.items()}
 
 
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def norm_invoice_no(no) -> str:
+    """A supplier's invoice number as it is compared: Latin digits, no spaces, upper case. «١٢٣٤٥», «12345»
+    and «12345 » are one invoice: the same paper typed twice was two invoices and the supplier was paid twice
+    (review 04/12, M-071). The stored number keeps what the person typed; only the comparison is normalized."""
+    return re.sub(r"\s+", "", str(no or "").translate(_AR_DIGITS)).upper()
+
+
 # rows of one purchase list answer; the totals always cover every match (list_with_totals)
 LIST_CAP = 5000
 # The purchase list's orders (owner request 36). The supplier's invoice number is compared as a number when it
@@ -62,6 +73,21 @@ LIST_ORDERS = {
     "date": f"{_LIST_DAY}, {_LIST_NO}, pi.created_at",                # oldest first, like a supplier statement
     "number": f"{_LIST_NO}, {_LIST_DAY}, pi.created_at",
 }
+
+# What a purchase price is made of (owner decision F1, 17/11: the price belongs to the owner). Removed from a
+# read answer for a person without costs.read, on an invoice that is no longer a draft (review M-039).
+COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "line_total")
+COST_INVOICE_FIELDS = ("declared_total", "computed_total", "extra_discount", "extra_tax", "avg_discount_bp",
+                       "pay")
+
+
+def _hide_purchase_cost(inv: dict, lines: list[dict]) -> None:
+    for line in lines:
+        for key in COST_LINE_FIELDS:
+            line.pop(key, None)
+    for key in COST_INVOICE_FIELDS:
+        inv.pop(key, None)
+
 
 class Purchasing:
     def __init__(self, db: Database, settings: config_mod.Settings | None = None,
@@ -147,14 +173,29 @@ class Purchasing:
         file_id, _ = self._store_file(ctx, data, filename, mime)
         return self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
 
-    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None) -> str | None:
-        """The live invoice already holding this supplier's number, if any (the check update_header makes)."""
+    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
+                     exclude_id: str | None = None) -> str | None:
+        """The live invoice already holding this supplier's number, if any (the check update_header makes).
+        Compared as one number, not as raw text (M-071)."""
         ctx.require("purchases.create")
+        return self._dup_invoice(ctx, supplier_id, invoice_no, exclude_id)
+
+    def _dup_invoice(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
+                     exclude_id: str | None = None) -> str | None:
+        """duplicate_of without the permission check: the invoice's own issues are built for readers too."""
         if not supplier_id or not invoice_no:
             return None
         r = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
-                        " AND status<>'cancelled'", (ctx.org_id, supplier_id, invoice_no))
-        return r["id"] if r else None
+                        " AND status<>'cancelled' AND id<>?", (ctx.org_id, supplier_id, invoice_no,
+                                                               exclude_id or ""))
+        if r:
+            return r["id"]
+        want = norm_invoice_no(invoice_no)
+        if not want:
+            return None
+        rows = self.db.all("SELECT id, invoice_no FROM purchase_invoices WHERE org_id=? AND supplier_id=?"
+                           " AND status<>'cancelled' AND id<>?", (ctx.org_id, supplier_id, exclude_id or ""))
+        return next((x["id"] for x in rows if norm_invoice_no(x["invoice_no"]) == want), None)
 
     def create_manual(self, ctx: Context, *, supplier_id: str | None = None) -> str:
         ctx.require("purchases.create")
@@ -180,12 +221,10 @@ class Purchasing:
                 if supplier_id:
                     break
         if supplier_id and ex.invoice_no:
-            dup = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=?"
-                              " AND invoice_no=? AND status<>'cancelled'",
-                              (ctx.org_id, supplier_id, ex.invoice_no))
+            dup = self.duplicate_of(ctx, supplier_id, ex.invoice_no)
             if dup:
                 raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
-                               code="duplicate_invoice", details={"invoice_id": dup["id"]})
+                               code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         with self.db.transaction():
             if file_id:
@@ -311,6 +350,7 @@ class Purchasing:
         """Owner request 23: the discount % this item last came at from this invoice's supplier, as a suggestion
         for the screen. Read only: nothing is written and no line takes it unless the user sends it."""
         ctx.require("purchases.edit")
+        ctx.require("costs.read")      # M-039: a discount % off an approved invoice is a purchase price
         inv, _ = self._load(ctx, inv_id)
         if not inv["supplier_id"] or not item_id:
             return None
@@ -344,10 +384,8 @@ class Purchasing:
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
-        dup_no = bool(inv["supplier_id"] and inv["invoice_no"] and self.db.one(
-            "SELECT 1 FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
-            " AND status<>'cancelled' AND id<>?",
-            (ctx.org_id, inv["supplier_id"], inv["invoice_no"], inv["id"])))
+        dup_no = bool(inv["supplier_id"] and inv["invoice_no"]
+                      and self._dup_invoice(ctx, inv["supplier_id"], inv["invoice_no"], exclude_id=inv["id"]))
         dup_content = bool(inv["content_hash"] and self.db.one(
             "SELECT 1 FROM purchase_invoices WHERE org_id=? AND content_hash=? AND status<>'cancelled'"
             " AND id<>? AND coalesce(supplier_id,'')=coalesce(?, '')",
@@ -392,14 +430,28 @@ class Purchasing:
         for l in lines:
             if l.get("item_id") and l.get("expiry_date") and l.get("qty") and l["expiry_date"] >= today.isoformat():
                 by_item.setdefault(l["item_id"], []).append(l)       # expired lines: refused by "expired" already
+        # three questions for the whole invoice, not four per item on every cell edit (M-036)
+        ids = list(by_item)
+        items = {}
+        usage = {}
+        shelf = {}
+        for k in range(0, len(ids), p.BATCH):
+            chunk = ids[k:k + p.BATCH]
+            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE org_id=? AND id IN (%s)"
+                                 % ",".join("?" * len(chunk)), (ctx.org_id, *chunk)):
+                items[r["id"]] = r
+        live = [i for i in ids if i in items and not items[i]["is_service"]]
+        if live:
+            usage = p._usage_many(ctx, live, 90)
+            shelf = p._sellable_many(ctx, [i for i in live if usage[i]["daily"] > 0])
         for item_id, group in by_item.items():
-            it = self.db.one("SELECT pack_size, is_service FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+            it = items.get(item_id)
             if not it or it["is_service"]:
                 continue
-            daily = p._usage(ctx, item_id, 90)["daily"]
+            daily = usage[item_id]["daily"]
             if daily <= 0:
                 continue
-            ahead = max(p._sellable(ctx, item_id)[0], 0)       # the shelf sells first, then the lines, earliest expiry first
+            ahead = max(shelf[item_id][0], 0)       # the shelf sells first, then the lines, earliest expiry first
             for l in sorted(group, key=lambda x: (x["expiry_date"], x.get("line_no") or 0)):
                 days = (date.fromisoformat(l["expiry_date"]) - today).days
                 qty = (l["qty"] + (l["bonus_qty"] or 0)) * it["pack_size"]
@@ -499,6 +551,11 @@ class Purchasing:
         inv["public_total"], whole = validation.public_total(lines)
         inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
             if whole else None
+        if inv["status"] != "draft" and not ctx.can("costs.read"):
+            # owner decision F1 (17/11): the purchase price is the owner's; an approved invoice is a record, so
+            # whoever enters invoices (purchases.edit) still sees a draft's prices, and nobody else sees an
+            # approved one (review full-2026-12-04 M-039)
+            _hide_purchase_cost(inv, lines)
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
@@ -533,8 +590,12 @@ class Purchasing:
         if (order or "newest") not in LIST_ORDERS:
             raise ValidationFailed("ترتيب غير صحيح")
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
+        # owner decision F1 (17/11) / review full-2026-12-04 M-039: the invoice's own money columns are the
+        # owner's too, not only the invoice screen's - the list and its totals used to hand them to every
+        # purchases.read holder, which is the assistant
+        cost = "pi.declared_total, pi.computed_total," if ctx.can("costs.read") else ""
         q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
-             " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
+             f" {cost} pi.created_at, pi.approved_at, s.name supplier_name,"
              " (SELECT count(*) FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id) lines"
              " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id" + where)
         if dated:
@@ -555,7 +616,9 @@ class Purchasing:
             "SELECT count(*) n, sum(pi.status='approved') na,"
             " sum(CASE WHEN pi.status='approved' THEN coalesce(pi.computed_total, pi.declared_total, 0) END) total"
             " FROM purchase_invoices pi" + where, tuple(params))
-        totals = {"count": t["n"], "approved_count": t["na"] or 0, "approved_total": t["total"] or 0}
+        totals = {"count": t["n"], "approved_count": t["na"] or 0}
+        if ctx.can("costs.read"):                 # M-039: the money total of the period, the owner's alone
+            totals["approved_total"] = t["total"] or 0
         return {"rows": rows, "totals": totals, "capped": t["n"] > len(rows)}
 
     # ------------------------------------------------------------ edit
@@ -623,6 +686,13 @@ class Purchasing:
                                                code="invoice_date_future")
                     v = d.isoformat()
                 clean[k] = v
+            if clean.get("invoice_no"):
+                # the unique index only knows the exact text; «12345 » or «١٢٣٤٥» slipped past it (M-071)
+                dup = self.duplicate_of(ctx, clean.get("supplier_id", inv["supplier_id"]), clean["invoice_no"],
+                                        exclude_id=inv_id)
+                if dup:
+                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                                   code="duplicate_invoice", details={"invoice_id": dup})
             if clean:
                 sets = ", ".join(f"{k}=?" for k in clean)
                 try:
