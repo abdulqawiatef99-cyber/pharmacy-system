@@ -5744,7 +5744,7 @@ const prStore = (k) => ({
   set(v) { try { localStorage.setItem(prKey(k), JSON.stringify(v)); } catch { /* private window */ } },
 });
 // the picked list lives on the server (one list for both PCs, and the decision is frozen on it); the browser copy
-// stays as the offline fallback for a dropped connection
+// is only an offline fallback, and it is pushed up only when the server has never held a list for this branch
 const PR_RAW = prStore("purchasePlan"), PR_PRICES = prStore("purchasePlanPrices");
 // the same list written by two screens must compare equal: keys in a fixed order, values field by field
 const prCanon = (o) => Object.keys(o).sort().map((k) => `${k}:${Object.keys(o[k] || {}).sort().map((f) => `${f}=${o[k][f]}`).join(",")}`).join(";");
@@ -5924,7 +5924,9 @@ async function viewProcurement() {
     const [out] = await Promise.all([api(`/api/procurement/plan?${params()}`),
       ME.permissions.includes("suppliers.read") ? api("/api/suppliers").then(supMetaSet).catch(() => {}) : null]);  // recency for the pickers
     st.rows = out.rows;
-    // one list for every PC: the server copy wins; a list still living only in this browser is pushed up once
+    // one list for every PC: the server copy wins. A list saved and then cleared on another PC is a saved empty
+    // list, not a missing one (Codex P2: the other PC's older copy used to push it back up); only a list the server
+    // has never held for this branch is pushed up from this browser.
     const draft = await api("/api/procurement/draft").catch(() => null);
     if (draft) {
       st.approved = draft.approved || null;
@@ -5933,6 +5935,12 @@ async function viewProcurement() {
         if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
           toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
         PR_RAW.set(draft.lines); st.order = draft.lines;
+      }
+      else if (draft.updated_at) {
+        // updated_at with no lines means it was saved and emptied: the empty list is the decision, so an older
+        // copy on this PC is dropped instead of being sent back
+        if (Object.keys(local).length) toast("الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)", true);
+        PR_RAW.set({}); st.order = {};
       }
       else if (Object.keys(local).length) api("/api/procurement/draft", { method: "PUT", body: { lines: local } }).catch(() => {});
     }

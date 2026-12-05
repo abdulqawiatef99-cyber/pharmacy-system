@@ -201,6 +201,7 @@ window.I18N_EN = {
 "أداة المشتريات": "Purchases tool",
 "اعتمد الطلبية (قرار الشراء)": "Approve the order (buying decision)",
 "فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر": "A list on the server differs from this PC's copy; the server's list is the one shown",
+"الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)": "The list was cleared on another PC; the empty list on the server is the one shown",
 "القرار معتمد": "Decision approved",
 "— 0 صنف، 0 علبة، بواسطة 0 في 00": "— 0 items, 0 boxes, by 0 at 00",
 "الطلبية اتغيرت بعد الاعتماد": "The order changed after approval",
