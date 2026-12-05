@@ -976,16 +976,25 @@ function tourPlace() {
   // QA-29: never over the box being typed in or a search box (the sale search, the invoice item search)
   const keep = [document.activeElement, ...document.querySelectorAll("#posQ, #qaQ, #q")]
     .filter((x) => x && x !== document.body && x.matches?.("input, select, textarea") && tourVisible(x)).map((x) => x.getBoundingClientRect());
-  const free = (tp, lf) => keep.every((k) => lf + bw <= k.left || k.right <= lf || tp + bh <= k.top || k.bottom <= tp);
+  // and never over the screen's own Excel / export buttons (owner: a first click on Export landed on the tour): the
+  // places are tried in order and the one covering the fewest of them wins, the anchored one first when they tie
+  const ctl = [...document.querySelectorAll("#app button, #app a[href], #app [data-xl]")]
+    .filter((x) => x !== el && !el.contains(x) && !x.contains(el) && tourVisible(x)
+      && (x.hasAttribute("data-xl") || /Excel|تصدير|استخراج|تنزيل/i.test(x.textContent || "")))
+    .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0 && k.bottom > 0 && k.top < H && k.right > 0 && k.left < W);
+  const hits = (tp, lf, list) => list.filter((k) => !(lf + bw <= k.left || k.right <= lf || tp + bh <= k.top || k.bottom <= tp)).length;
+  const free = (tp, lf) => hits(tp, lf, keep) === 0;
   const tries = [];
   if (t.bottom + gap + bh <= H - 8) tries.push([t.bottom + gap, "up"]);                    // under the control, arrow up
   if (t.top - gap - bh >= 8) tries.push([t.top - gap - bh, "down"]);                        // over it, arrow down
   tries.push([Math.max(8, H - bh - 8), "none"], [8, "none"]);                                // bottom, then top of the window
-  let [top, side] = tries.find(([tp]) => free(tp, left)) || tries[0];
-  if (!free(top, left)) {                                                                    // still covering: the other side
-    const other = left < W / 2 ? Math.max(8, W - bw - 8) : 8;
-    if (free(top, other)) { left = other; side = "none"; }
-  }
+  const other = left < W / 2 ? Math.max(8, W - bw - 8) : 8;
+  const places = [...tries.map(([tp, sd]) => [tp, left, sd]), ...tries.map(([tp]) => [tp, other, "none"])];
+  const mid = Math.max(8, Math.round((H - bh) / 2));                                        // and the middle of the window, either side
+  places.push([mid, left, "none"], [mid, other, "none"]);
+  const ok = places.filter(([tp, lf]) => free(tp, lf));
+  let [top, lf, side] = ok.map((pl) => [hits(pl[0], pl[1], ctl), pl]).sort((x, y) => x[0] - y[0])[0]?.[1] || places[0];
+  left = lf;
   Object.assign(bub.style, { top: `${top}px`, left: `${left}px` });
   bub.dataset.side = side;
   bub.style.setProperty("--ax", `${Math.min(Math.max(16, t.left + t.width / 2 - left), bw - 16)}px`);
