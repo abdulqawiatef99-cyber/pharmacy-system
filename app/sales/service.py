@@ -888,6 +888,13 @@ class Sales:
                     if not ctx.can("costs.read"):
                         a.pop("unit_cost", None)     # the average cost is not the cashier's to see (#324 X13)
             l["allocations"] = plan
+            if (s["status"] == "draft" and ctx.can("costs.read") and not item["is_service"]
+                    and l["item"].get("stock", 0) > item["pack_size"]):
+                # the lots behind the balance, nearest expiry first, when there is more than one pack: costs.read
+                # only (the cashier's screen is unchanged); `sells` marks the lots this line takes from
+                taking = {a.get("batch_id") for a in plan}
+                l["item"]["batches"] = [{"expiry_date": r["expiry_date"], "qty": r["qty"], "sells": (r["batch_key"] or None) in taking}
+                                        for r in self._sellable(ctx, s["branch_id"], l["item_id"], store_of(s))]
             if any(a.get("unit_price") is None for a in plan):
                 l["problem"] = "no_price"
             priced = [a for a in plan if a.get("unit_price") is not None]
@@ -913,6 +920,10 @@ class Sales:
         if s["status"] == "draft":
             add = invoice_discount_shares(s, lines)
             discount += add
+            if ctx.can("costs.read"):     # what the screen shows for the line, so it does no discount math itself
+                for l in lines:
+                    l["line_discount"] = l["discount"] - l["invoice_share"]
+                    l["line_discount_bp"] = equivalent_bp(l["line_discount"], l["gross"])
         from ..printing import settings as ps
         s["line_order"] = line_order(self.db, ctx.org_id)
         s["lines"] = sort_lines(lines, s["line_order"], ps.get(self.db, ctx.org_id).get("names", "en"))
