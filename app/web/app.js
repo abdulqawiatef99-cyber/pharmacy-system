@@ -7607,12 +7607,13 @@ async function viewShift(opts = {}) {
   if (!sh) {
     app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>الشيفت</h1>${deviceLink}</div>${drawer?.register_name ? `<p>${esc(drawer.register_name)}</p>` : ""}${seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات ←</a></p>` : ""}<p class="badge b-warn">⚠ لا يوجد شيفت مفتوح — البيع النقدي متوقف</p>
       <form id="shOpen" class="row mt"><label class="f">النقدية في الخزينة الآن (ج) <input name="v" type="number" step="0.25" min="0" value="${lastFloat != null ? money(lastFloat) : "0"}" class="big"></label>
+      <label class="f">لو المبلغ غير الفكة اللي فضلت: السبب <input name="why" maxlength="200"></label>
       <button class="btn">افتح الشيفت</button></form></section>${hist}`;
     wireHist();
     wireHunt();
     $("#shOpen").addEventListener("submit", async (e) => {
       e.preventDefault();
-      try { await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0 } }); toast("✓ تم فتح الشيفت"); viewShift(); }
+      try { await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0, reason: e.target.why.value.trim() } }); toast("✓ تم فتح الشيفت"); viewShift(); }
       catch (err) { toast(err.message, true); }
     });
     return;
