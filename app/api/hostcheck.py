@@ -6,18 +6,27 @@ only" routes trust. Browsers always send the name the page was loaded from, so r
 the program does not serve closes that path.
 
 Accepted:
-- the loopback names ``127.0.0.1``, ``localhost`` and ``[::1]``;
+- the loopback names ``127.0.0.1``, ``localhost`` and ``[::1]``, and only from a connection that itself
+  arrived on loopback: a phone or a VPN peer sending ``Host: 127.0.0.1`` is refused (#140 item 4);
 - the exact address the connection arrived on (uvicorn's ``scope["server"]``): in LAN mode a phone
   opens ``http://192.168.1.20:8000/`` and sends that address, which an attacker's page cannot;
 - any name listed in ``PHARM_ALLOWED_HOSTS`` (comma separated), for an explicitly configured LAN name.
 When the Host carries a port, it must be the port the program listens on.
+
+LAN mode listens on every adapter (``launcher.py`` binds ``0.0.0.0``), so a VPN adapter (Radmin) or a
+public address is reachable as well. A connection that arrived on an address that is neither loopback
+nor private (RFC 1918 / CGNAT / ULA) is not the shop's own network and is refused (#140 item 4). The
+cashier's browser and the launcher's health check use ``127.0.0.1`` and are never affected.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
-MESSAGE = "عنوان البرنامج غير معروف: افتح البرنامج من أيقونته على الجهاز (127.0.0.1)"
+MESSAGE = ("عنوان البرنامج غير معروف من الشبكة دي: من جهاز فرعي افتح البرنامج بعنوان جهاز الصيدلية اللي على نفس"
+           " الشبكة، ولو الشبكة مش على عنوان محلي ضيف عنوانها في PHARM_ALLOWED_HOSTS وأعد تشغيل البرنامج."
+           " من جهاز الصيدلية نفسه: افتح البرنامج من أيقونته (127.0.0.1)")
 
 
 def split_host(value: str) -> tuple[str, int | None] | None:
@@ -49,6 +58,38 @@ def split_host(value: str) -> tuple[str, int | None] | None:
     return name, None
 
 
+LAN_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",     # RFC 1918 + carrier NAT
+    "fc00::/7", "fe80::/10"))                                             # IPv6 ULA + link-local
+
+
+def normalise_address(value: str) -> str:
+    """An IP literal reduced to its IPv4 form when it is IPv4-mapped: a program listening on an IPv6 wildcard
+    (``::``) reports the arrived-on address as ``::ffff:192.168.1.20`` while the phone sends ``192.168.1.20``,
+    and the two must classify and compare the same. Anything that is not an IP comes back unchanged."""
+    try:
+        ip = ipaddress.ip_address(value.strip("[]"))
+    except ValueError:
+        return value
+    return str(ip.ipv4_mapped or ip) if isinstance(ip, ipaddress.IPv6Address) else str(ip)
+
+
+def address_kind(value: str | None) -> str:
+    """What a ``scope["server"]`` address is: ``loopback``, ``lan`` (a private shop-network range) or ``other``
+    (a VPN or a public adapter). ``name`` when it is not an IP at all (a unix socket, or the test client's
+    ``testserver``): nothing about the network can be judged then, so the caller keeps its older answer."""
+    if not value:
+        return "name"
+    value = normalise_address(value)
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return "name"
+    if ip.is_loopback:
+        return "loopback"
+    return "lan" if any(ip in net for net in LAN_NETS) else "other"
+
+
 class HostAllowlist:
     """Pure ASGI middleware: answers 403 ``bad_host`` before any route runs."""
 
@@ -69,11 +110,22 @@ class HostAllowlist:
             return False
         name, port = parsed
         server = scope.get("server") or (None, None)
-        server_host = str(server[0]).lower() if server[0] else None
+        server_host = normalise_address(str(server[0]).lower()) if server[0] else None
         server_port = server[1] if len(server) > 1 else None
         if port is not None and server_port is not None and port != server_port:
             return False
-        return name in LOOPBACK or name == server_host or name in self.extra
+        if name in self.extra:
+            return True
+        kind = address_kind(server_host)
+        if kind == "other":
+            # The connection arrived on an adapter that is not the shop's own network: a VPN adapter
+            # (Radmin) or a public address. No phone on the pharmacy Wi-Fi arrives this way (#140 item 4).
+            return False
+        if kind == "lan":
+            # From the shop's network: only the address the request actually arrived on. A loopback name
+            # sent from here is a client trying to look like the PC itself (#140 item 4).
+            return normalise_address(name) == server_host
+        return name in LOOPBACK or normalise_address(name) == server_host
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket") and not self.allowed(scope):
