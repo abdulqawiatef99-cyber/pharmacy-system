@@ -842,6 +842,55 @@ def cmd_feature(a, s):
     print("ok")
 
 
+def cmd_set_ai_key(a, s):
+    """Save the Anthropic key on this machine only (owner 05/12: the key is kept on the
+    device, never in the code, the repo, the database or its backups)."""
+    import getpass
+    key = getpass.getpass("الصق مفتاح Anthropic ثم اضغط Enter (ما تلصقه مش هيظهر): ").strip()
+    if not key:
+        sys.exit("لم يُدخل مفتاح؛ لم يتغير شيء.")
+    if not key.startswith("sk-ant-"):
+        print("تنبيه: المفتاح لا يبدأ بـ sk-ant- — تأكد أنه نُسخ كاملًا. سيُحفظ كما أُدخل.")
+    config.save_ai_key(s.ai_key_path, key)
+    print(f"حُفظ المفتاح على هذا الجهاز في: {s.ai_key_path}")
+    print("ليس في الكود ولا في قاعدة البيانات ولا في النسخ الاحتياطي. لا ترسله لأحد.")
+
+
+def _usd(micros) -> str:
+    """Micro-dollars, the exact integer in the table, as dollars for the owner — never a
+    float, so what is shown is what was summed."""
+    if micros is None:
+        return "غير معروفة"
+    whole, frac = divmod(abs(int(micros)), 1_000_000)
+    frac6 = f"{frac:06d}".rstrip("0") or "0"
+    return f"{'-' if micros < 0 else ''}{whole}.{frac6}$"
+
+
+def _unpriced(n) -> str:
+    return f" +{n} قراءة بدون سعر (نموذج غير مسعّر)" if n else ""
+
+
+def cmd_ai_usage(a, s):
+    """What AI invoice reads cost: this month and all-time, optionally per invoice."""
+    from app.purchasing import ai_usage
+    db = _db(s)
+    try:
+        orgs = db.all("SELECT id, name FROM organizations ORDER BY created_at")
+        for o in orgs:
+            rep = ai_usage.summary(db, o["id"])
+            m, t = rep["month"], rep["total"]
+            print(f"{o['name']} — شهر {rep['period']}: {m['n']} قراءة"
+                  f" بتكلفة تقديرية {_usd(m['cost_micros'])}{_unpriced(m['unpriced'])}"
+                  f" | الإجمالي: {t['n']} قراءة، {_usd(t['cost_micros'])}{_unpriced(t['unpriced'])}")
+            if a.list:
+                for r in rep["recent"]:
+                    print(f"  {r['created_at'][:16]}  {r['model'] or '?'}  {r['kind'] or '?'}"
+                          f"  مدخل {r['input_tokens'] or 0} / مخرج {r['output_tokens'] or 0} توكن"
+                          f"  {_usd(r['cost_micros'])}")
+    finally:
+        db.close()
+
+
 def main(argv=None):
     # Windows consoles default to a legacy code page; Arabic output must never crash a command
     for stream in (sys.stdout, sys.stderr):
@@ -933,13 +982,17 @@ def main(argv=None):
     ap.add_argument("--username", required=True)
     rp = sub.add_parser("reset-owner-password", help="forgotten owner password: set a new one on this PC (#151)")
     rp.add_argument("--username", help="needed only when there is more than one owner")
+    sub.add_parser("set-ai-key", help="احفظ مفتاح قراءة الفواتير بالذكاء الاصطناعي على هذا الجهاز (ليس في الكود)")
+    au = sub.add_parser("ai-usage", help="تكلفة قراءة الفواتير بالذكاء الاصطناعي: الشهر والإجمالي")
+    au.add_argument("--list", action="store_true", help="اعرض آخر 20 قراءة، فاتورة فاتورة")
     a = p.parse_args(argv)
     s = config.load()
     {"init": cmd_init, "serve": cmd_serve, "backup": cmd_backup, "verify": cmd_verify,
      "preflight": cmd_preflight,
      "feature": cmd_feature, "restore": cmd_restore, "selftest": cmd_selftest,
      "import-estock": cmd_import_estock, "import-estock-db": cmd_import_estock_db, "update": cmd_update, "fresh-start-check": cmd_fresh_start_check, "export-device-settings": cmd_export_device_settings,
-     "reset-owner-password": cmd_reset_owner_password, "ask-password": cmd_ask_password}[a.cmd](a, s)
+     "reset-owner-password": cmd_reset_owner_password, "ask-password": cmd_ask_password,
+     "set-ai-key": cmd_set_ai_key, "ai-usage": cmd_ai_usage}[a.cmd](a, s)
 
 
 if __name__ == "__main__":

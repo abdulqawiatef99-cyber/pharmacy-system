@@ -15,6 +15,7 @@ ExtractedInvoice with per-field sources/confidences; nothing else changes.
 from __future__ import annotations
 
 import os
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol
 
 from .importers import ai_vision
@@ -85,8 +86,18 @@ def image_tokens(width: int, height: int, long_edge: int = 2576, max_tokens: int
     return t
 
 
-def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float | None:
+def estimate_cost_micros(model: str, input_tokens: int, output_tokens: int) -> int | None:
+    """The read's cost in micro-dollars (1e-6 $) as a whole number — never a float.
+
+    A price in dollars per million tokens is the same number in micro-dollars per token
+    (2.00 $/Mtok = 2 micro-dollars a token), so the cost is one whole-number multiply and the
+    sum of any number of reads stays exact. A REAL dollar amount rounded to 5 digits lost
+    value on every cheap read and drifted in the sum (reviewer on PR 626). Rounded half-up to
+    the nearest micro-dollar per read; the dollar figure the owner sees comes from this
+    integer (manage.py `ai-usage`), it is not stored again."""
     p = PRICES_USD_PER_MTOK.get(model)
     if not p:
         return None
-    return round(input_tokens / 1e6 * p[0] + output_tokens / 1e6 * p[1], 5)
+    micros = (Decimal(input_tokens) * Decimal(str(p[0]))
+              + Decimal(output_tokens) * Decimal(str(p[1])))
+    return int(micros.to_integral_value(rounding=ROUND_HALF_UP))
