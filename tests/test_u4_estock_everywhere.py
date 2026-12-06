@@ -299,8 +299,18 @@ const { chromium } = require('playwright');
   const out = {};
   const range = async (id, f, t) => {
     const d = await p.$$('#' + id + ' input[type=date]');
-    await d[0].fill(f); await d[0].dispatchEvent('change');
-    await d[1].fill(t); await p.click('#' + id + ' [data-rgo]');
+    if (d.length) {                                   // a native range bar
+      await d[0].fill(f); await d[0].dispatchEvent('change');
+      await d[1].fill(t);
+    } else {                                          // day/month/year fields (owner 05/12)
+      const set = async (sel, iso) => p.$eval(sel, (el, v) => {
+        el.value = v.split('-').reverse().join('/');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true })); }, iso);
+      await set('#' + id + ' [data-rf]', f);
+      await set('#' + id + ' [data-rt]', t);
+    }
+    await p.click('#' + id + ' [data-rgo]');
   };
   await p.goto(base + '/#/customers/' + cust);
   await p.waitForSelector('#esItems tbody tr');
@@ -308,11 +318,12 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/reports');
   await p.waitForSelector('#rRange input[type=date]');
   await range('rRange', '2026-10-01', '2026-11-20');
-  await p.waitForFunction(() => document.querySelector('#esRep') && document.querySelector('#rSalesBox h2').textContent.includes('2026-10-01'));
+  // the report header reads day/month/year (owner 05/12); the range it names is the same 1 October
+  await p.waitForFunction(() => document.querySelector('#esRep') && document.querySelector('#rSalesBox h2').textContent.includes('01/10/2026'));
   out.rep = await p.textContent('#esRep');
   out.repRows = await p.$$eval('#esRep tbody tr', (t) => t.map((x) => x.innerText.includes('من إي ستوك')));
   await p.goto(base + '/#/purchases');
-  await p.waitForSelector('#puRange input[type=date]');
+  await p.waitForSelector('#puRange [data-rf]');
   await range('puRange', '2026-09-01', '2026-11-20');
   await p.waitForSelector('#esPur tr[data-go]');
   out.pur = await p.textContent('#esPur');

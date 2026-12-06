@@ -16,8 +16,9 @@ from tests.test_checkout_devices import H, CheckoutCase
 JS = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
 H12_LINES = "\n".join(re.search(rf"\nconst {n} = [^\n]*", JS).group(0) for n in ("LOC", "H12", "hhmm", "hourLabel", "dayOf"))
 
-TWELVE = re.compile(r"\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [صم]")
-TWENTY_FOUR = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?! [صم])")
+# the day reads day/month/year (owner 05/12); these pin the clock half: 12-hour with ص/م, or 24-hour
+TWELVE = re.compile(r"\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [صم]")
+TWENTY_FOUR = re.compile(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}(?! [صم])")
 
 
 class TestScreensFollowTheSetting(unittest.TestCase):

@@ -72,6 +72,24 @@ td.name { min-width: 230px; }
 .issues li { margin: 4px 0; }
 .issues .err::before { content: "⛔ "; } .issues .warn::before { content: "⚠️ "; }
 tr.has-err { background: var(--err-bg); }
+/* day/month/year field (owner 05/12): its own three parts, never the browser's date control */
+.dmyf { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dmyin { width: 9.5em; font-variant-numeric: tabular-nums; letter-spacing: .02em; text-align: center; }
+.dmycal { padding: 0 10px; min-height: 44px; }
+.dmyerr { color: var(--err); font-size: .8125rem; flex-basis: 100%; }
+.dmyin[aria-invalid="true"] { border: 2px solid var(--err); background: var(--err-bg); }
+.dmypop { position: fixed; z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .18); padding: 8px; width: 272px; }
+.dmypop .hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.dmypop .hd button { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 8px;
+  min-height: 36px; width: 36px; font-size: 1.15rem; cursor: pointer; }
+.dmypop .wd, .dmypop .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.dmypop .wd span { text-align: center; font-size: .75rem; color: var(--muted); }
+.dmypop .grid button { border: 0; background: transparent; color: inherit; border-radius: 8px; min-height: 34px;
+  cursor: pointer; font: inherit; }
+.dmypop .grid button:hover { background: var(--brand-soft); }
+.dmypop .grid button.today { outline: 2px solid var(--brand); }
+.dmypop .grid button.sel { background: var(--brand); color: var(--brand-ink); }
 input.low { border: 2px dashed var(--warn); background: var(--warn-bg); }
 input.inferred { font-style: italic; }
 input.ai { border-color: var(--ai); }
