@@ -5,6 +5,7 @@ it is not an account lock (owner decision 02/12: an account is never locked).
 
 Synthetic data only."""
 import json
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -87,6 +88,15 @@ class TestTheAppBuildsItsBudgetsOnDisk(APICase):
     def _restarted(self):
         return create_app(self.db, self.s, Purchasing(self.db, self.s))
 
+    def test_a_damaged_counter_file_does_not_stop_the_program_from_starting(self):
+        folder = self.s.data_dir / "security"
+        folder.mkdir(parents=True, exist_ok=True)
+        for shape in ('{"a": 1}', "[1,2,3]", "null", '[["abc","k"]]', '[[1700000000,{"a":1}]]', "{not json", "[]"):
+            with self.subTest(shape=shape):
+                (folder / "approver.json").write_text(shape, encoding="utf-8")
+                app = create_app(self.db, self.s, Purchasing(self.db, self.s))    # the till opens
+                self.http_login(client=TestClient(app))                           # and the owner signs in
+
     def test_the_approver_pin_budget_survives_a_restart(self):
         cash = self._cash()
         for _ in range(20):
@@ -104,3 +114,43 @@ class TestTheAppBuildsItsBudgetsOnDisk(APICase):
         self.assertTrue(store.exists(), "the failed attempts must be written down, not only held in memory")
         self.assertEqual(len(json.loads(store.read_text(encoding="utf-8"))), 3)
         self.assertEqual(sum(len(v) for v in RateLimiter(5, 60, store=store).hits.values()), 3)
+
+
+class TestADamagedFileNeverStopsTheTill(unittest.TestCase):
+    """The counter file is data on a shop PC: a half-written file, a file someone edited, or a clock that moved
+    must never stop the program from starting. Only the review of this patch caught that _load's row loop sat
+    outside its try, so every shape below crashed create_app - worse than the reset the patch exists to fix."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="pharm-limit-"))
+        self.store = self.folder / "pin.json"
+
+    def _load(self, text):
+        self.store.write_text(text, encoding="utf-8")
+        return RateLimiter(3, 60, store=self.store)
+
+    def test_every_damaged_shape_starts_with_a_fresh_budget(self):
+        for shape in ('{"a": 1}', "[1,2,3]", "null", '[["abc","k"]]', '[[1700000000,{"a":1}]]', "{not json", "[]"):
+            with self.subTest(shape=shape):
+                lim = self._load(shape)                       # must not raise: the till opens
+                self.assertFalse(lim.record(("10.0.0.5", "u1")))   # and the first try is not refused
+
+    def test_a_good_row_beside_a_damaged_one_is_still_counted(self):
+        lim = self._load('[["abc","k"], [%f, ["10.0.0.5","u1"]]]' % time.time())
+        self.assertEqual(sum(len(v) for v in lim.hits.values()), 1)
+
+    def test_a_row_dated_in_the_future_does_not_hold_the_budget(self):
+        # a clock set back, or a row written ahead: the attempt is counted now, not when the clock catches up
+        ahead = time.time() + 3600
+        lim = self._load(json.dumps([[ahead, ["10.0.0.5", "u1"]]] * 3))
+        self.assertTrue(lim.record(("10.0.0.5", "u1")))     # the budget is spent, not extended for an hour
+
+    def test_the_counter_file_is_private(self):
+        lim = RateLimiter(3, 60, store=self.store)
+        lim.record(("10.0.0.5", "u1"))                      # the rows carry a username and an address
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
+
+    def test_the_capacity_rule_applies_to_what_is_loaded(self):
+        rows = [[time.time(), ["k", i]] for i in range(RateLimiter.MAX_KEYS + 5)]
+        lim = self._load(json.dumps(rows))
+        self.assertLessEqual(len(lim.hits), RateLimiter.MAX_KEYS)

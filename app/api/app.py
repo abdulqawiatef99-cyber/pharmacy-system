@@ -255,12 +255,35 @@ class RateLimiter:
             rows = json.loads(self.store.read_text("utf-8"))
         except (OSError, ValueError):
             return                       # unreadable: a fresh budget, never a lockout
+        if not isinstance(rows, list):
+            return                       # not a list of rows: a fresh budget, never a crash on the way in
         now = self._now()
-        for ts, key in rows:
-            q = self.hits[tuple(key) if isinstance(key, list) else key]
+        for row in rows:
+            try:
+                ts, key = row
+                if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+                    continue
+                if isinstance(key, list):
+                    key = tuple(key)
+                hash(key)                # an unhashable key is a damaged row, not a reason to refuse to start
+            except (TypeError, ValueError):
+                continue                 # one bad row must not throw away the good rows beside it
+            if ts > now:
+                ts = now                 # a row dated ahead (a clock set back) must not hold the budget open
             if now - float(ts) <= self.window:
-                q.append(float(ts))
+                self.hits[key].append(float(ts))
         self.hits = defaultdict(deque, {k: v for k, v in self.hits.items() if v})
+        self._trim()                     # MAX_KEYS holds for what is loaded too, not only for what is saved
+
+    def _trim(self) -> None:
+        """A file edited to hold thousands of counters cannot grow the table without bound. The counters closest
+        to expiring go first; the in-memory rule (M-121: at capacity a new key is refused, never an old one
+        dropped) is unchanged for the running program."""
+        if len(self.hits) <= self.MAX_KEYS:
+            return
+        order = sorted(self.hits, key=lambda k: self.hits[k][-1] if self.hits[k] else 0.0)
+        for k in order[:len(self.hits) - self.MAX_KEYS]:
+            del self.hits[k]
 
     def _save(self) -> None:
         """One small file, replaced in one step: a power cut leaves the old one, never half of a new one."""
@@ -268,9 +291,11 @@ class RateLimiter:
             return
         try:
             self.store.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(self.store.parent, 0o700)
             rows = [[ts, list(k) if isinstance(k, tuple) else k] for k, v in self.hits.items() for ts in v]
             side = self.store.with_name(self.store.name + ".tmp")
             side.write_text(json.dumps(rows), "utf-8")
+            os.chmod(side, 0o600)        # the rows carry a username and an address: the owner's eyes only
             os.replace(side, self.store)
         except OSError:
             pass                         # a full disk must not lock a cashier out of the counter: memory still holds
