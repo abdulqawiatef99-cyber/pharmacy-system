@@ -58,20 +58,11 @@ def _report_access(db: Database, ctx: Context, s) -> None:
 
 def record(db: Database, ctx: Context, amount: int, kind: str, ref_id: str | None = None,
            note: str | None = None, branch_id: str | None = None, *,
-           exchange_sale_id: str | None = None, shift_id: str | None = None) -> str | None:
-    """Call inside the business transaction. amount 0 is a no-op.
-
-    shift_id: post on this shift instead of the register's open one (a payment-method change goes on the shift
-    that took the cash, which is the invoice's own shift even when another shift is open now). It must be open."""
+           exchange_sale_id: str | None = None) -> str | None:
+    """Call inside the business transaction. amount 0 is a no-op."""
     if amount == 0:
         return None
-    if shift_id:
-        row = db.one("SELECT status FROM cash_shifts WHERE id=? AND org_id=?", (shift_id, ctx.org_id))
-        if not row or row["status"] != "open":
-            raise Conflict("الشيفت ده مقفول؛ مفيش حركة نقدية عليه", code="shift_closed")
-        shift = shift_id
-    else:
-        shift = require_open_shift(db, ctx, branch_id)
+    shift = require_open_shift(db, ctx, branch_id)
     offset = 0
     if amount < 0 and exchange_sale_id is not None:
         offset = db.one("SELECT coalesce(sum(amount),0) FROM cash_movements"
@@ -102,8 +93,7 @@ def _channels_of(db: Database, where: str, args: tuple, refunds: list[dict]) -> 
     channels = [dict(r) for r in db.all(
         "SELECT p.method, p.channel_id, coalesce(c.name,'') channel, sum(p.amount) amount FROM sale_payments p"
         " JOIN sales x ON x.id=p.sale_id LEFT JOIN payment_channels c ON c.id=p.channel_id AND c.org_id=p.org_id"
-        f" WHERE {where} AND p.org_id=x.org_id AND p.method IN ('card','transfer')"
-        " AND p.superseded_by IS NULL GROUP BY 1,2,3", args)]
+        f" WHERE {where} AND p.org_id=x.org_id AND p.method IN ('card','transfer') GROUP BY 1,2,3", args)]
     by_id = {(r["method"], r.pop("channel_id")): r for r in channels}
     for r in refunds:
         method = r["method"]

@@ -345,8 +345,7 @@ def _apply(db: Database, org_id: str, snap: dict, groups: list[str]) -> dict:
             if old:
                 for k, r in have.items():
                     if k not in old and r["is_active"] and not db.one(
-                            "SELECT 1 FROM sale_payments WHERE org_id=? AND channel_id=? AND superseded_by IS NULL"
-                            " LIMIT 1", (org_id, r["id"])):
+                            "SELECT 1 FROM sale_payments WHERE org_id=? AND channel_id=? LIMIT 1", (org_id, r["id"])):
                         db.execute("UPDATE payment_channels SET is_active=0 WHERE id=? AND org_id=?", (r["id"], org_id))
                         updated.append(r["name"])
             if added or updated:

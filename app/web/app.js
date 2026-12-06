@@ -410,9 +410,7 @@ const ONCE_PATHS = [/^\/api\/customers\/[^/]+\/payments$/, /^\/api\/expenses$/, 
   /^\/api\/supplier-returns$/,
   // U4-2: an order recorded as sent: an unanswered «اتبعتت» pressed again replays, never a second order (Codex P2 on #433)
   /^\/api\/procurement\/orders$/,
-  /^\/api\/items\/[^/]+\/pack-fix$/, /^\/api\/estock\/(pack-review|customer-name-review)\/[^/]+$/,
-  // owner 05/12: changing how an invoice was paid — an unanswered «تأكيد» sent again replays, never a second change
-  /^\/api\/sales\/[^/]+\/payment-change$/];
+  /^\/api\/items\/[^/]+\/pack-fix$/, /^\/api\/estock\/(pack-review|customer-name-review)\/[^/]+$/];
 function onceKey(method, apiPath, bodyText) {
   if (!onceKey.applies(method, apiPath, bodyText)) return null;
   const now = Date.now(), sig = `${method} ${apiPath} ${bodyText}`;
@@ -424,8 +422,7 @@ function onceKey(method, apiPath, bodyText) {
   ONCE_SENT.set(sig, { key, at: now });
   return key;
 }
-onceKey.applies = (method, apiPath, bodyText) => method === "POST" && bodyText !== undefined
-  && ONCE_PATHS.some((re) => re.test(apiPath)) && !/"preview"\s*:\s*true/.test(bodyText || "");
+onceKey.applies = (method, apiPath, bodyText) => method === "POST" && bodyText !== undefined && ONCE_PATHS.some((re) => re.test(apiPath));
 let navigation = 0;
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
@@ -5782,11 +5779,6 @@ async function viewExchange() {
   });
 }
 
-function payParts(payments) {
-  const NAME = { cash: "نقدي", card: "بطاقة", transfer: "تحويل", credit: "آجل" };
-  return (payments || []).map((p) => `${NAME[p.method] || p.method} ${money(p.amount)}`).join(" + ") || "—";
-}
-
 async function viewSale(id) {
   const s = await api(`/api/sales/${id}`);
   const can = (p) => ME?.permissions?.includes(p);
@@ -5854,23 +5846,7 @@ async function viewSale(id) {
     ${!courierOut && s.status === "completed" && can("sales.void") && !s.returned_total && !(s.returns || []).length ? `<div class="row mt"><label class="f grow">إلغاء الفاتورة (في اليوم نفسه فقط) — السبب
       <input id="vReason" lang="ar"></label><button class="btn danger" id="vGo">إلغاء الفاتورة</button>
       <small class="muted void-why">يلغي البيعة كأنها ماحصلتش: الأصناف ترجع والنقدي يطلع من الخزينة. في نفس اليوم بس ولو مفيش مرتجع؛ بعد كده استخدم المرتجع.</small></div>` : ""}
-    ${s.can_change_payment ? `<div class="panel mt" id="pcBox"><h2>تغيير طريقة الدفع</h2>
-      <p class="muted">مسموح لحد قفل شيفت الفاتورة وبعده أبدًا. الإجمالي ثابت: <b>${moneyParts(s.total + (s.rounding || 0))}</b> — بس طريقة الدفع اللي تتغير، بسبب مكتوب، والقديم بيتعكس بقيد جديد.</p>
-      <div class="row">
-        <label class="f">نقدي (ج)<input id="pcCash" type="number" min="0" step="0.01" value="${s.paid_cash ? money(s.paid_cash) : ""}" inputmode="decimal"></label>
-        <label class="f">بطاقة (ج)<input id="pcCard" type="number" min="0" step="0.01" value="" inputmode="decimal">
-          <select id="pcCardCh"><option value="">اختر الجهاز</option></select></label>
-        <label class="f">تحويل (ج)<input id="pcTrans" type="number" min="0" step="0.01" value="" inputmode="decimal">
-          <select id="pcTransCh"><option value="">اختر المحفظة</option></select></label>
-      </div>
-      <label class="f mt">السبب (إجباري)<input id="pcWhy" lang="ar" maxlength="200"></label>
-      <div class="row mt"><button class="btn secondary" id="pcPrev">معاينة</button><button class="btn" id="pcGo">تأكيد التغيير</button>
-        <small class="muted">اللي مش هيتدفع نقدي يتحسب بطاقة أو تحويل. سيب الباقي فاضي.</small></div>
-      <div id="pcOut" class="muted small"></div></div>` : ""}
-  </section>
-  ${(s.payment_changes || []).length ? `<section class="panel"><h2>تعديلات الدفع</h2><div class="tablewrap"><table><thead><tr><th>الوقت</th><th>من</th><th>إلى</th><th>السبب</th><th>الموظف</th><th>اعتمده</th></tr></thead><tbody>
-    ${s.payment_changes.map((c) => `<tr><td>${esc(stamp(c.created_at))}</td><td>${esc(payParts(c.old_payments))}</td><td>${esc(payParts(c.new_payments))}</td>
-      <td>${esc(c.reason)}</td><td>${esc(c.by_name || "")}</td><td>${esc(c.approver_name || "—")}</td></tr>`).join("")}</tbody></table></div></section>` : ""}`;
+  </section>`;
   // owner 18/11: the field started at 0 and typing 3 gave 30; it starts empty and a click selects what is there
   app.querySelectorAll("[data-ret]").forEach((i) => i.addEventListener("focus", () => i.select()));
   const showWallet = () => {
@@ -5930,48 +5906,6 @@ async function viewSale(id) {
     try { await api(`/api/sales/${id}/void`, { method: "POST", body: { reason: $("#vReason").value } }).then((v) => { toast(v.change_back ? `تم إلغاء الفاتورة — رجّع للعميل كمان ${money(v.change_back)} ج نقدي (باقي كان سايبه رصيد)` : "تم إلغاء الفاتورة"); }); viewSale(id); }
     catch (e) { toast(e.message, true); }
   });
-  // changing how an invoice was paid: preview first, a written reason, total stays put (owner 05/12)
-  if ($("#pcBox")) {
-    try {
-      const chs = (await api("/api/payment-channels")).channels || [];
-      const fill = (sel, kind) => { const el = $(sel); for (const c of chs.filter((x) => x.kind === kind)) el.insertAdjacentHTML("beforeend", `<option value="${esc(c.id)}">${esc(c.name)}</option>`); };
-      fill("#pcCardCh", "card"); fill("#pcTransCh", "transfer");
-    } catch (e) { /* no channels: cash-only change still works */ }
-    const paymentsOf = () => {
-      const out = [];
-      const add = (method, value, channel) => { const a = toPiasters(value || "0"); if (a > 0) out.push({ method, amount: a, channel_id: channel || null }); };
-      add("cash", $("#pcCash").value);
-      add("card", $("#pcCard").value, $("#pcCardCh").value);
-      add("transfer", $("#pcTrans").value, $("#pcTransCh").value);
-      return out;
-    };
-    const shiftLine = (p) => {
-      const bits = [];
-      const say = (d, who, up, down) => { if (d) bits.push(`${who} ${d > 0 ? up : down} ${money(Math.abs(d))} ج`); };
-      say(p.drawer_delta, "الدرج", "هيزيد", "هيقل");
-      say(p.courier_delta, "فلوس المندوب", "هتزيد", "هتقل");
-      say(p.card_delta, "البطاقة", "هتزيد", "هتقل");
-      say(p.transfer_delta, "التحويل", "هيزيد", "هيقل");
-      return bits.join(" · ") || "مفيش تغيير في الفلوس";
-    };
-    const post = (body) => api(`/api/sales/${id}/payment-change`, { method: "POST", body: { ...body, version: s.version } });
-    $("#pcPrev").addEventListener("click", async () => {
-      try {
-        const p = await post({ payments: paymentsOf(), preview: true });
-        $("#pcOut").innerHTML = p.no_change ? "الطرق دي هي نفسها: مفيش تغيير" : `${esc(shiftLine(p))} · الإجمالي ثابت ${money(p.total)} ج`;
-      } catch (e) { $("#pcOut").textContent = ""; toast(e.message, true); }
-    });
-    $("#pcGo").addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget;
-      if (btn.disabled || !confirmInline(btn)) return;
-      btn.disabled = true;
-      try {
-        const r = await post({ payments: paymentsOf(), reason: $("#pcWhy").value });
-        toast(r.no_change ? "مفيش تغيير في طريقة الدفع" : "اتغيرت طريقة الدفع");
-        viewSale(id);
-      } catch (e) { btn.disabled = false; toast(e.message, true); }
-    });
-  }
 }
 // two-click confirmation without browser dialogs: 10 s to confirm; the confirmed click disarms at once,
 // so a third quick click is a new first click (never the same action twice)
@@ -8316,11 +8250,9 @@ function bindPosExtras() {
       ${cashRows.map((d) => `<tr>${who(d)}<td class="num">${money(d.cash_due)}</td><td><span class="badge ${ST[d.status][0]}">${ST[d.status][1]}</span></td>
         <td>${d.status === "out" ? `<button class="btn small secondary" data-dst="delivered" data-id="${esc(d.sale_id)}">تم التسليم</button>
           ${can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}` : ""}
-          <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button>
-          ${d.can_change_payment ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">تغيير طريقة الدفع</a>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
+          <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
       ${noCash.length ? `<h2 class="mt">في الطريق، مدفوعة من غير نقدي (مفيش فلوس مع المندوب)</h2><table id="dlvNoCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th></th></tr></thead><tbody>
       ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
-        ${d.can_change_payment ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">تغيير طريقة الدفع</a>` : ""}
         ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
     document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
       try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); $("#posDeliv").click(); }
