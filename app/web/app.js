@@ -8266,7 +8266,7 @@ async function showCheckoutDevices(sale, given) {
 
 function checkoutDeviceNotice(sale, receipt, drawer, message) {
   const warn = [];
-  if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — فُتحت الطباعة من المتصفح، وتقدر تعيد من «اطبع إيصال آخر فاتورة»`);
+  if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — لم تُفتح صفحة طباعة، فاطبع الفاتورة من المتصفح أو أعد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
   if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");

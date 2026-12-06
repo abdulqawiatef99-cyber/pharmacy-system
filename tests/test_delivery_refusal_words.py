@@ -55,4 +55,4 @@ class TestDeliveryRefusalWords(V2):
         self.assertNotIn("لم تُسوَّ", site)
 
     def test_the_ratchet_reads_the_measured_number(self):
-        self.assertEqual(len(_arabic_literals_in_raises(ROOT / "app" / "sales" / "service.py")), 26)
+        self.assertEqual(len(_arabic_literals_in_raises(ROOT / "app" / "sales" / "service.py")), 0)

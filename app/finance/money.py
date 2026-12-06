@@ -297,13 +297,13 @@ def create_account(db: Database, ctx: Context, name: str, kind: str, *, allow_ne
     ctx.require("cash.see_expected")         # the answer shows the balance: refused before anything is written
     name = (name or "").strip()[:60]
     if len(name) < 2:
-        raise ValidationFailed("اكتب اسم الحساب")
+        raise ValidationFailed(msg("money.account_name_required"))
     if kind not in ACCOUNT_KINDS or kind == "treasury":
-        raise ValidationFailed("نوع الحساب غير صحيح")
+        raise ValidationFailed(msg("money.account_kind_invalid"))
     aid = new_id()
     with db.transaction():
         if db.one("SELECT 1 FROM money_accounts WHERE org_id=? AND name=?", (ctx.org_id, name)):
-            raise Conflict("يوجد حساب بالاسم نفسه")
+            raise Conflict(msg("money.account_exists"))
         db.execute("INSERT INTO money_accounts (id, org_id, kind, name, allow_negative, sort, created_by)"
                    " VALUES (?,?,?,?,?, (SELECT coalesce(max(sort),0)+1 FROM money_accounts WHERE org_id=?), ?)",
                    (aid, ctx.org_id, kind, name, int(bool(allow_negative)), ctx.org_id, ctx.user_id))
@@ -398,10 +398,10 @@ def ensure_account(db: Database, ctx: Context, *, kind: str, name: str, code: st
     """
     ctx.require("settings.manage")
     if kind not in ACCOUNT_KINDS:
-        raise ValidationFailed("نوع الحساب غير صحيح")
+        raise ValidationFailed(msg("money.account_kind_invalid"))
     name = (name or "").strip()[:60]
     if len(name) < 2:
-        raise ValidationFailed("اكتب اسم الحساب")
+        raise ValidationFailed(msg("money.account_name_required"))
     code = (code or "").strip()[:40] or None
     source_ref = (source_ref or "").strip()[:60] or None
     with db.transaction():
@@ -429,7 +429,7 @@ def ensure_account(db: Database, ctx: Context, *, kind: str, name: str, code: st
                              before={k: found[k] for k in changes}, after=changes)
             return found["id"]
         if kind == "treasury":                     # unreachable: treasury_id() above always finds or makes it
-            raise Conflict("الخزينة الرئيسية موجودة")
+            raise Conflict(msg("money.treasury_exists"))
         aid = new_id()
         db.execute("INSERT INTO money_accounts (id, org_id, kind, code, source_ref, name, is_active, sort, created_by)"
                    " VALUES (?,?,?,?,?,?,?, (SELECT coalesce(max(sort),0)+1 FROM money_accounts WHERE org_id=?), ?)",
@@ -443,7 +443,7 @@ def ensure_account(db: Database, ctx: Context, *, kind: str, name: str, code: st
 def account_for(db: Database, ctx: Context, key: str) -> str:
     """The id of a standard account by its key, made (and audited) the first time."""
     if key not in STANDARD_ACCOUNTS:
-        raise ValidationFailed("الحساب غير معروف")
+        raise ValidationFailed(msg("money.account_unknown"))
     if key == "treasury":
         return treasury_id(db, ctx)
     r = db.one("SELECT id FROM money_accounts WHERE org_id=? AND code=?", (ctx.org_id, key))
@@ -468,10 +468,10 @@ def post_opening(db: Database, ctx: Context, account: str, amount: int, *, sourc
     program"). Once per account, audited, refused once the account has any movement; inside the caller's
     transaction. The same source, source_ref and amount again returns the first result (replayed)."""
     if not is_owner(ctx):
-        raise Forbidden("الرصيد الافتتاحي للمالك وحده", code="approval_required",
+        raise Forbidden(msg("money.opening_owner_only"), code="approval_required",
                         details={"permission": "users.manage", "label": "الرصيد الافتتاحي للحسابات"})
     if source not in OPENING_SOURCES:
-        raise ValidationFailed("مصدر الرصيد الافتتاحي غير صحيح")
+        raise ValidationFailed(msg("money.opening_source_invalid"))
     amount = _amount(amount, allow_zero=True, signed=True)
     with db.transaction():
         account_id = account_for(db, ctx, account) if account in STANDARD_ACCOUNTS else resolve(db, ctx, account)
@@ -485,10 +485,10 @@ def post_opening(db: Database, ctx: Context, account: str, amount: int, *, sourc
             raise Conflict(msg("money.opening_exists"),
                            code="opening_exists", details={"account_id": account_id, "opening": prev.get("amount")})
         if db.one("SELECT 1 FROM money_movements WHERE org_id=? AND account_id=? LIMIT 1", (ctx.org_id, account_id)):
-            raise Conflict(f"{a['name']} عليه حركات؛ الرصيد الافتتاحي لا يتسجل بعدها، سجّل الفرق بالجرد",
+            raise Conflict(msg("money.account_has_movements", name=a['name']),
                            code="account_has_movements")
         if source == "count" and amount < 0 and not a["allow_negative"]:
-            raise ValidationFailed(f"الرصيد الافتتاحي لـ{a['name']} بالسالب والحساب لا يسمح بالسالب",
+            raise ValidationFailed(msg("money.opening_negative", name=a['name']),
                                    code="account_negative", details={"account_id": account_id, "amount": amount})
         said = _note(note)
         text = OPENING_SOURCES[source] + (f" — {said}" if said else "")
@@ -505,7 +505,7 @@ def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: in
     wrong): the difference is an opening adjustment, apart from count differences, with a required reason.
     Owner only; audited. Kept out of the month's money in / out."""
     if not is_owner(ctx):
-        raise Forbidden("تسوية الرصيد الافتتاحي للمالك وحده", code="approval_required",
+        raise Forbidden(msg("money.opening_adjust_owner_only"), code="approval_required",
                         details={"permission": "users.manage", "label": "تسوية الرصيد الافتتاحي"})
     target = _amount(correct_balance, allow_zero=True, signed=True)
     why = _note(reason, required=True, what="اكتب سبب التسوية")
@@ -551,7 +551,7 @@ def count(db: Database, ctx: Context, account_id: str, counted: int, reason: str
         account_id = treasury_id(db, ctx) if account_id == "treasury" else resolve(db, ctx, account_id)
         a = _account(db, ctx, account_id)
         if counted < 0 and not a["allow_negative"]:
-            raise ValidationFailed("المبلغ المعدود غير صحيح")
+            raise ValidationFailed(msg("money.count_invalid"))
         expected = balance(db, ctx.org_id, account_id)
         diff = counted - expected
         why = _note(reason, required=bool(diff), what="يوجد فرق في الحساب؛ اكتب سببه")

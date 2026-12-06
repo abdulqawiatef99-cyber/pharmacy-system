@@ -22,7 +22,7 @@ def _sniff(data: bytes) -> tuple[str, str]:
             return v
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp", ".webp"
-    raise ValidationFailed("يجب أن يكون الملف صورة (JPG / PNG / WEBP) أو PDF")
+    raise ValidationFailed(msg("attach.file_type"))
 
 
 def _sale(db: Database, ctx: Context, sale_id: str) -> dict:
@@ -111,11 +111,11 @@ def review(db: Database, ctx: Context, att_id: str, ok: bool, note: str | None =
         raise NotFound(msg("attach.not_found"))
     note = (note or "").strip()[:200] or None
     if not ok and not note:
-        raise ValidationFailed("اكتب المشكلة (مثال: المبلغ لم يصل / المبلغ أقل)")
+        raise ValidationFailed(msg("attach.problem_required"))
     sale = db.one("SELECT sale_no, paid_transfer FROM sales WHERE id=? AND org_id=?", (r["sale_id"], ctx.org_id))
     if amount is not None:
         if not ok or isinstance(amount, bool) or not isinstance(amount, int) or not 0 < amount <= (sale["paid_transfer"] or 0):
-            raise ValidationFailed("اكتب المبلغ الذي وصل (أكبر من صفر ولا يزيد عن مبلغ التحويل)")
+            raise ValidationFailed(msg("attach.amount_invalid"))
     with db.transaction():
         db.execute("UPDATE sale_attachments SET review=?, review_note=?, confirmed_amount=?, reviewed_by=?,"
                    " reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
@@ -215,7 +215,7 @@ def transfers(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     rows = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.completed_at, s.paid_transfer, s.total, s.status, u.full_name cashier,"
         " (SELECT group_concat(DISTINCT c.name) FROM sale_payments p JOIN payment_channels c ON c.id=p.channel_id"

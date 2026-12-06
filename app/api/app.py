@@ -596,6 +596,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
 
+    def device_words(req, result):
+        """#D6: the checkout's device feedback rides a 200 body, so the refusal hook never sees it.
+        An English screen must not read the Arabic sentence at the till, so it is translated here."""
+        if not isinstance(result, dict) or not result.get("message"):
+            return result
+        if req.headers.get("x-ui-lang", "")[:2].lower() != "en":
+            return result
+        try:
+            english = translate(result["message"])
+        except Exception:               # a translation must never take down a saved sale's feedback
+            return result
+        return {**result, "message": english} if english else result
+
     async def off_loop(fn, *args, **kwargs):
         """#249: a report reads in a worker thread, on that thread's own connection and inside one
         read snapshot, so a long report never stops the cashier screen or /api/health."""
@@ -2939,7 +2952,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if key in checkout_results:
                 return J({**done, "devices_pending": True})
         elif not done.get("replayed"):
-            done["devices"] = await run_in_threadpool(printing.checkout_devices, db, ctx, done, receipt, given - kept)
+            done["devices"] = device_words(req, await run_in_threadpool(
+                printing.checkout_devices, db, ctx, done, receipt, given - kept))
         return J(done)
 
     # This cache is only for showing device feedback. Posting and replay use the durable sale and request IDs.
@@ -2968,7 +2982,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         key = (ctx.org_id, ctx.user_id, ctx.register_id, req.path_params["id"])
         if key not in checkout_results:
             raise NotFound(msg("api.device_result_missing"))
-        return J({"devices": checkout_results[key]})
+        return J({"devices": device_words(req, checkout_results[key])})
 
     @handler
     async def sales_return(req):
