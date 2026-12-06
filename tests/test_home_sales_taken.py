@@ -25,3 +25,23 @@ class TestTheFirstScreenShowsWhatTheDrawerTook(Rounded):
         self.pay(sid, paid_cash=1900)
         h = reports.home(self.db, self.ctx)["sales"]
         self.assertEqual((h["total"], h["rounding"], h["taken"]), (1900, 0, 1900))
+
+    def test_a_sale_that_rounds_down_reads_the_same_on_both(self):
+        start = self.cd.summary(self.ctx)["expected_cash"]
+        sid, d = self.sale(units=1, disc=40)        # 18.60: cash rounding -0.10
+        self.assertEqual((d["total"], d["cash_rounding"]), (1860, -10))
+        self.pay(sid, paid_cash=1850)
+        h = reports.home(self.db, self.ctx)["sales"]
+        self.assertEqual((h["total"], h["rounding"], h["taken"]), (1860, -10, 1850))
+        self.assertEqual(h["taken"], self.cd.summary(self.ctx)["expected_cash"] - start)
+
+    def test_a_day_whose_roundings_cancel_shows_one_figure(self):
+        start = self.cd.summary(self.ctx)["expected_cash"]
+        up, _ = self.sale()                          # 18.90 -> +0.10, paid 19.00
+        self.pay(up, paid_cash=1900)
+        down, _ = self.sale(units=1, disc=40)        # 18.60 -> -0.10, paid 18.50
+        self.pay(down, paid_cash=1850)
+        h = reports.home(self.db, self.ctx)["sales"]
+        self.assertEqual((h["total"], h["rounding"]), (3750, 0))
+        self.assertEqual(h["taken"], 3750)           # equal to the invoice total: the screen shows one figure
+        self.assertEqual(h["taken"], self.cd.summary(self.ctx)["expected_cash"] - start)
