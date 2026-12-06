@@ -96,7 +96,10 @@ class TestPrinterOffWarningInBrowser(APICase):
         self.assertTrue(out["toast"].startswith("✓ اتحفظ البيع"), out["toast"])     # success first (QA-29)
         self.assertEqual(out["red"], 0)
         self.assertIn("الإيصال لم يُطبع مباشرة", out["toast"])
-        self.assertIn("لا تستجيب", out["toast"])
+        # 0668 (slice two): the toast carries the dictionary sentence, the spooler's own words stay in the log (M-064)
+        from app.core.messages import MESSAGES
+        self.assertIn(MESSAGES["print.receipt_failed"]["ar"], out["toast"])
+        self.assertNotIn("لا تستجيب", out["toast"])
         self.assertIn("أمر فتح الدرج لم يصل للطابعة", out["toast"])
         self.assertNotIn("أُرسل", out["toast"])
         self.assertEqual(out["printFrame"], 0)
