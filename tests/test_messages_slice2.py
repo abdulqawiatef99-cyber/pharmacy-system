@@ -39,6 +39,7 @@ class Printing(DBTestCase):
     def boom(self):
         return mock.patch.object(escpos, "send", side_effect=escpos.PrinterError(BOOM))
 
+    @unittest.skipUnless(escpos.shaping_available(), "raqm not available here (Windows CI): the receipt image fails before the printer is reached")
     def test_the_sale_receipt_says_it_did_not_print_and_logs_why(self):
         with self.boom():
             with self.assertLogs("pharm.print", level="WARNING") as cm:

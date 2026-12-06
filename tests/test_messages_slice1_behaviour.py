@@ -1,4 +1,5 @@
 """Behavioural proof for slice one: each printing path really raises the sentence and logs the reason."""
+import unittest
 from unittest import mock
 
 from app.core.errors import ValidationFailed
@@ -12,6 +13,7 @@ class Printing(APICase):
     def boom(self):
         return mock.patch.object(escpos, "send", side_effect=escpos.PrinterError("WINSPOOL 0x0000007B boom-1234"))
 
+    @unittest.skipUnless(escpos.shaping_available(), "raqm not available here (Windows CI): the receipt image fails before the printer is reached")
     def test_print_test(self):
         with self.boom():
             with self.assertLogs("pharm.print", level="WARNING") as cm:

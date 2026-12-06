@@ -5,6 +5,7 @@ it is not an account lock (owner decision 02/12: an account is never locked).
 
 Synthetic data only."""
 import json
+import os
 import time
 import tempfile
 import unittest
@@ -145,6 +146,7 @@ class TestADamagedFileNeverStopsTheTill(unittest.TestCase):
         lim = self._load(json.dumps([[ahead, ["10.0.0.5", "u1"]]] * 3))
         self.assertTrue(lim.record(("10.0.0.5", "u1")))     # the budget is spent, not extended for an hour
 
+    @unittest.skipIf(os.name == "nt", "POSIX mode bits: Windows has no 0600 (the file sits in the user's own profile)")
     def test_the_counter_file_is_private(self):
         lim = RateLimiter(3, 60, store=self.store)
         lim.record(("10.0.0.5", "u1"))                      # the rows carry a username and an address
