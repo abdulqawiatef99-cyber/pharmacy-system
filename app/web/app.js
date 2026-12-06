@@ -124,6 +124,7 @@ const I18N_FULL_TEXT = [
 ];
 const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*فواتير|${NUM}\\s*فاتورة`, "g"), (m, a, b) => `${a || b} invoices`],
+  [new RegExp(`(?<![\\u0600-\\u06FF])مرتجع ${NUM}(?![\\u0600-\\u06FF])`, "g"), (m, a) => `Return ${a}`],
   [new RegExp(`${NUM}\\s*(?:يوم|أيام)(?![\\u0600-\\u06FF])`, "g"), "$1 days"],
   [new RegExp(`${NUM}\\s*(?:وحدة|وحدات)(?![\\u0600-\\u06FF])`, "g"), "$1 units"],
   [new RegExp(`${NUM}\\s*(?:علبة|علب)(?![\\u0600-\\u06FF])`, "g"), "$1 packs"],
@@ -1139,10 +1140,11 @@ function applyNav() {
 }
 // ------------------------------------------------------------------ h6 unified search (top bar) — START
 // Screens are matched here from the screens this person may open (and not hidden in the menu); items, customers,
-// suppliers and invoices by number come from /api/search in one request, each group only when the server lets
-// him see it. Debounced; the newest answer wins. ↑ ↓ move, Enter opens the chosen result, Esc closes.
+// suppliers, invoices by number and returns to suppliers come from /api/search in one request, each group only
+// when the server lets him see it. Debounced; the newest answer wins. ↑ ↓ move, Enter opens the chosen result,
+// Esc closes.
 const GS_GROUPS = [["screens", "شاشات"], ["items", "أصناف"], ["customers", "عملاء"], ["suppliers", "موردين"],
-  ["sales", "فواتير بيع"], ["purchases", "فواتير شراء"]];
+  ["sales", "فواتير بيع"], ["purchases", "فواتير شراء"], ["supplier_returns", "مرتجعات للموردين"]];
 const GS = { seq: 0, timer: 0, data: {}, at: 0, uid: null };
 const gsNorm = (v) => String(v ?? "").toLowerCase().replace(/[ً-ْـ]/g, "")
   .replace(/[أإآٱ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ").trim();
@@ -1164,6 +1166,8 @@ function gsRows(g, rows) {
     sales: () => ({ href: `#/sales/${r.id}`, label: `فاتورة ${r.sale_no}`, sub: [r.customer, money(r.total), st(r.status)].filter(Boolean).join(" · ") }),
     purchases: () => ({ href: `#/purchases/${r.id}`, label: `فاتورة ${r.invoice_no || r.serial_no || ""}`,
       sub: [r.supplier_name, r.invoice_date, st(r.status)].filter(Boolean).join(" · ") }),
+    supplier_returns: () => ({ href: `#/supplier-returns/${r.id}`, label: `مرتجع ${r.return_no}`,
+      sub: [r.supplier, dayOf(r.created_at), r.item, r.lines ? `${r.lines} صنف` : ""].filter(Boolean).join(" · ") }),
   })[g]?.()).filter(Boolean);
 }
 function gsDraw(q, loading) {
@@ -1176,6 +1180,10 @@ function gsDraw(q, loading) {
   box.innerHTML = groups.map(([g, title, rows]) => `<div class="gs-g" data-g="${g}"><div class="gs-h">${esc(title)}</div>
     ${rows.map((r) => `<a href="${esc(r.href)}" role="option"><b>${esc(r.label)}</b>${r.sub ? ` <span class="muted small">${esc(r.sub)}</span>` : ""}</a>`).join("")}</div>`).join("")
     || `<p class="muted small gs-none">${loading ? "بدوّر…" : "مفيش نتايج"}</p>`;
+  // Codex P3: the item match is capped, so a return found by an item past the cap is missing. Say so instead of
+  // showing a short list that looks complete.
+  if (GS.data?.item_cap_hit) box.insertAdjacentHTML("beforeend",
+    `<p class="muted small gs-none">النتايج مختصرة — اكتب حروف أكتر</p>`);
   GS.at = 0; gsMark();
   box.hidden = false;
 }

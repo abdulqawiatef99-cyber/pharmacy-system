@@ -1852,6 +1852,8 @@ window.I18N_EN = {
 "مراجعة": "Review",
 "مراجعة التحويلات": "Transfers review",
 "مرتجع": "Return",
+"مرتجع 0": "Return 0",
+"النتايج مختصرة — اكتب حروف أكتر": "Results cut short — type more of the name",
 "مرتجع بعد مدة المرتجع": "Return after the return period",
 "مرتجع وإلغاء": "Returns and voids",
 "مرّر المؤشر على أي خانة لمعرفة مصدرها": "Hover any cell to see its source",
