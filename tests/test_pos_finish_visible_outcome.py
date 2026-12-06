@@ -725,6 +725,55 @@ class WaitingPressNeverFollowsATabSwitch(APICase):
         self.assertEqual(out["completes"], 1, out)          # only the first (failed) completion was ever sent
 
 
+SCRIPT_ADD_FAILS = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, code] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // the invoice already has a line; a second barcode is resolving when F9 is pressed twice, and its addition
+  // fails: the till says «لم يتم البيع», and the press that waited must not sell the partial invoice (Codex P1 #674)
+  let completes = 0, release;
+  const scan = new Promise((resolve) => { release = resolve; });
+  p.on('request', (r) => { if (r.url().endsWith('/complete')) completes += 1; });
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
+  await p.route('**/api/items?**', async (r) => { await scan; await r.continue(); });
+  await p.route('**/api/sales/*/lines', (r) => r.fulfill({
+    status: 409, json: { error: { code: 'insufficient_stock', message: 'Synthetic stock changed' } } }));
+  const lookup = p.waitForRequest('**/api/items?**');
+  await p.fill('#posQ', code);
+  await p.press('#posQ', 'Enter');
+  await lookup;
+  await p.keyboard.press('F9');
+  await p.waitForSelector('#posDone[aria-busy]', { timeout: 10000 });
+  await p.keyboard.press('F9');                     // the press that waits
+  release();
+  await p.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('لم يتم البيع'),
+                          null, { timeout: 10000 }).catch(() => {});
+  await p.waitForTimeout(4000);                     // time for a wrong replay to sell the partial invoice
+  console.log(JSON.stringify({ completes }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class WaitingPressDroppedWhenAnAdditionFails(APICase):
+    def test_a_failed_addition_never_lets_the_waiting_press_sell_the_rest(self):
+        from app.sales.service import Sales
+        it = _item_with_stock(self, "Partial Item", "6221043010415")
+        _item_with_stock(self, "Failing Item", "6221043010416")
+        _open_shift(self)
+        sales = Sales(self.db)
+        sid = sales.create(self.ctx)
+        sales.add_line(self.ctx, sid, it, packs=1)
+        out = run_node(self, SCRIPT_ADD_FAILS, "owner", OWNER_PW, "6221043010416")
+        done = self.db.one("SELECT COUNT(*) AS n FROM sales WHERE org_id=? AND status='completed'",
+                           (self.ctx.org_id,))["n"]
+        self.assertEqual(done, 0, out)                      # the partial invoice was not sold
+        self.assertEqual(out["completes"], 0, out)
+
+
 SCRIPT_SPLIT_LABEL = r"""
 const { chromium } = require('playwright');
 (async () => {

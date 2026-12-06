@@ -8168,10 +8168,11 @@ async function complete(findings = null) {
     if (added.includes(false)) {          // the reason the scan gave stays in the sentence (D1)
       const why = String(POS.addFail || "صنف لم يُضف للفاتورة").replace(/[\s.،,]+$/u, "");   // a reason with its own full stop
       POS.addFail = null;
+      POS.again = false;                  // the invoice is not what the cashier pressed on: a fresh press, never a replay (Codex P1 #674)
       toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
       return;
     }
-    if (SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) return;
+    if (SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) { POS.again = false; return; }
     while (await finishSale(findings, sid)) { /* retry with the reason the cashier entered */ }
   } catch (er) { toast(er.message, true); }
   finally {
