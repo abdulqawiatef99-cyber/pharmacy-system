@@ -15,7 +15,14 @@ from GitHub before relying on it.
   recreates the tag on every merge (`gh release delete ... --cleanup-tag`, lines 121-123). `installer-latest`
   still points at `b433c319` (22/11) and is never rebuilt; `installer-review` is the manual review build
   (`windows-installer.yml`, `workflow_dispatch` only). Source: `git tag -l`, the two workflow files.
-- Last migration on this base: `app/migrations/0057_ai_usage_log.sql` (from #626). The next free number is 0058.
+- Patch base: `patches/payment-change-v2` is built for tree `4a6e57d7` = `0af8664b` + the message-dictionary patch
+  (`dictionary-87-combined-b6f9500a`, sha256 `fe908c0ea39d0ac9a7edaf63305ce508b5656a47cb9ec87bb33efc9d0fc5525b`), and it
+  applies after it, not on a bare `0af8664b`. Without the dictionary in, its refusals call `msg()` keys that do not
+  exist: `app/core/messages.py` answers an unknown key with the key itself, so the cashier reads
+  `sale.change_payment_reason` on screen instead of the sentence. Apply the dictionary first, then this patch.
+- Last migration on this base: `app/migrations/0059_sale_payment_change.sql` (payment-method change, owner 05/12).
+  `0058` is claimed by the search-43 patch (`0058_supplier_return_lines_item_index.sql`, not on `develop` yet), so
+  this one took `0059`. The next free number is `0060`.
 - `app/version.py` says `0.4.0`. That string is the code version, not the release number: releases are counted by
   the merge titles on `main` ("Release 18").
 - Merged on `develop` after #629 (`git log --first-parent ff415cba..acdeb3dc`): #632, #633, #628, #630, #626, #634.

@@ -765,7 +765,7 @@ def _card_refund_account(db: Database, ctx: Context, sale_id: str) -> str | None
     the card, or a card sale from before its channel was routed or before 0038): the sale's own card channel,
     else the card method's route, else the only routed card channel."""
     p = db.one("SELECT channel_id FROM sale_payments WHERE org_id=? AND sale_id=? AND method='card'"
-               " ORDER BY rowid LIMIT 1", (ctx.org_id, sale_id))
+               " AND superseded_by IS NULL ORDER BY rowid LIMIT 1", (ctx.org_id, sale_id))
     acc = route_for(db, ctx.org_id, "card", p["channel_id"] if p else None)
     if acc:
         return acc
@@ -820,6 +820,54 @@ def reverse_sale(db: Database, ctx: Context, sale_id: str, amount: int | None = 
     return out
 
 
+def _sale_method_nets(db: Database, org: str, sale_id: str, method: str) -> list[dict]:
+    """What each account still holds of this sale's money for one method: its movements less every reversal already
+    posted on it (an earlier payment change, a rejected transfer proof), per account, in the order the money first
+    landed. A movement an earlier change already took back nets to zero here, so a second change can never reverse
+    the same movement twice (Codex P1 on #661)."""
+    return db.all(
+        "SELECT account_id, sum(amount) net FROM money_movements WHERE org_id=? AND ref_id=?"
+        " AND kind IN ('sale','refund') AND json_extract(meta,'$.method')=?"
+        " AND coalesce(json_extract(meta,'$.exchange_offset'),0)=0"
+        " GROUP BY account_id ORDER BY min(rowid)", (org, sale_id, method))
+
+
+def reverse_sale_payment(db: Database, ctx: Context, sale_id: str, method: str, channel_id: str | None,
+                         amount: int, *, change_id: str, payment_id: str | None = None,
+                         note: str | None = None) -> int:
+    """Take one payment of a sale back off the accounts it really reached: a payment-method change. The account
+    is read from the sale's own movements (meta.method), never from today's routes, so a route changed after the
+    sale reverses on the right account, and the amount is what the sale's money still nets to per account after
+    every earlier change and its reversal (Codex P1 on #661: a sale changed card → cash → card → cash left one
+    account at −40 and the other at +40 because the reversal picked up a movement a change had already reversed).
+    kind 'refund' with ref_type 'sale_payment_change' and the sale as ref_id, so a later void's reverse_sale nets
+    the sale's money per account and never twice. Inside the caller's transaction; recorded even below zero (the
+    money is on its way back). Returns what was posted (the sale's payment less whatever was already off that
+    account, e.g. a part-confirmed transfer)."""
+    if amount <= 0 or method not in METHODS:
+        return 0
+    rows = _sale_method_nets(db, ctx.org_id, sale_id, method)
+    meta = {"change_id": change_id, "payment_id": payment_id, "method": method, "channel_id": channel_id}
+    left, posted = amount, 0
+    for r in rows:
+        take = min(left, r["net"])
+        if take <= 0:
+            continue
+        _post(db, ctx, r["account_id"], -take, "refund", ref_type="sale_payment_change", ref_id=sale_id,
+              note=note, meta=meta, check=False, active=False)
+        left -= take
+        posted += take
+        if left <= 0:
+            break
+    if left and not rows:     # nothing of this method on any account: the rest goes back through its route, if any
+        acc = route_for(db, ctx.org_id, method, channel_id)
+        if acc:
+            _post(db, ctx, acc, -left, "refund", ref_type="sale_payment_change", ref_id=sale_id, note=note,
+                  meta=meta, check=False, active=False)
+            posted += left
+    return posted
+
+
 def carry_sale_payment(db, ctx, method, channel_id, amount, account_id, sale_id, payment_id, note):
     """Keep an exchange offset on the account from which the original refund was posted."""
     if account_id:
@@ -831,7 +879,7 @@ def carry_sale_payment(db, ctx, method, channel_id, amount, account_id, sale_id,
 def _unavailable_wallet_offsets(db, org, sale_id, *, verified_only=False):
     row = db.one("SELECT s.paid_transfer FROM sales s WHERE s.org_id=? AND s.id=? AND s.paid_transfer>0"
                  " AND EXISTS (SELECT 1 FROM sale_payments p WHERE p.sale_id=s.id AND p.org_id=s.org_id"
-                 " AND p.wallet_source_sale IS NOT NULL)", (org, sale_id))
+                 " AND p.superseded_by IS NULL AND p.wallet_source_sale IS NOT NULL)", (org, sale_id))
     if not row:
         return {}
     from ..sales.attachments import transfer_state
@@ -854,7 +902,8 @@ def _tender_account_history(db, org, sale_id, method, *, verified_only=False):
         source_channel = meta.get("channel_id")
         if "channel_id" not in meta:
             channels = db.all("SELECT DISTINCT channel_id FROM sale_payments"
-                              " WHERE org_id=? AND sale_id=? AND method=?", (org, sale_id, method))
+                              " WHERE org_id=? AND sale_id=? AND method=? AND superseded_by IS NULL",
+                              (org, sale_id, method))
             if len(channels) > 1:
                 raise Conflict(msg("money.wallet_account_missing"), code="ambiguous_wallet_account")
             source_channel = channels[0]["channel_id"] if channels else None
@@ -954,8 +1003,8 @@ def legacy_wallet_refund_reserve(db: Database, ctx: Context, sale_id: str) -> tu
                        (ctx.org_id, sale_id))
     cards, wallets = set(), {}
     original_wallets = [p["channel_id"] for p in db.all(
-        "SELECT DISTINCT channel_id FROM sale_payments WHERE org_id=? AND sale_id=? AND method='transfer'",
-        (ctx.org_id, sale_id))]
+        "SELECT DISTINCT channel_id FROM sale_payments WHERE org_id=? AND sale_id=? AND method='transfer'"
+        " AND superseded_by IS NULL", (ctx.org_id, sale_id))]
     for row in movements:
         meta = json.loads(row["meta"] or "{}")
         if row["kind"] == "sale" and meta.get("method") == "card":
@@ -1007,7 +1056,8 @@ def settle_transfer_review(db: Database, ctx: Context, sale_id: str, fresh_recei
         "SELECT account_id, sum(amount) t FROM money_movements WHERE org_id=? AND ref_id=? AND ref_type='transfer_review'"
         " GROUP BY account_id", (ctx.org_id, sale_id))}
     fresh = db.one("SELECT coalesce(sum(amount-exchange_offset),0), count(*) FROM sale_payments"
-                   " WHERE org_id=? AND sale_id=? AND method='transfer'", (ctx.org_id, sale_id))
+                   " WHERE org_id=? AND sale_id=? AND method='transfer' AND superseded_by IS NULL",
+                   (ctx.org_id, sale_id))
     fresh_total = fresh[0] if fresh[1] else s["paid_transfer"]
     short = max(0, min(routed, fresh_total - fresh_received))      # what should be off the accounts
     delta = -short - sum(fixed.values())                                     # < 0: take more off; > 0: give back
@@ -1122,7 +1172,8 @@ def _external_amount(amount, meta):
 def _drawer_kind(r) -> str:
     """What a drawer payout / deposit was for, from the row it belongs to (primary-key lookups only)."""
     if r["kind"] != "payout" and r["kind"] != "deposit":
-        return {"sale": "sale", "customer_payment": "customer_payment", "refund": "refund", "void": "void"}[r["kind"]]
+        return {"sale": "sale", "customer_payment": "customer_payment", "refund": "refund", "void": "void",
+                "payment_change": "payment_change"}[r["kind"]]
     if r["is_expense"]:
         return "expense"
     if r["is_supplier"]:
@@ -1138,7 +1189,8 @@ def _drawer_kind(r) -> str:
 
 
 SUMMARY_EXTRA = {"drawer_payout": "صرف من الخزينة", "drawer_deposit": "إيداع في الخزينة", "void": "إلغاء فاتورة",
-                 "old_program_difference": "فرق عن البرنامج القديم"}
+                 "old_program_difference": "فرق عن البرنامج القديم",
+                 "payment_change": "تغيير طريقة دفع فاتورة"}
 # moves between the pharmacy's own places, opening balances and their corrections (the old program's
 # figure against the real money): shown, but not money in or out of the period
 NOT_A_FLOW = ("transfer", "shift_close", "opening", "opening_adjustment", "old_program_difference")
@@ -1179,11 +1231,14 @@ def summary(db: Database, ctx: Context, date_from: str | None = None, date_to: s
     # the drawer's sales cash by hour (a day can hold thousands of sales), its payouts one by one (few)
     for r in db.all("SELECT m.kind, substr(m.created_at,1,13) h, sum(m.amount - CASE m.kind"
                     " WHEN 'sale' THEN coalesce((SELECT sum(p.exchange_offset) FROM sale_payments p"
+                    " /* every row of the sale on purpose: superseded_by is ignored here, the exchange offset is the"
+                    "    cash the drawer really took, and a payment change must not hide it (review on v2) */"
                     " WHERE p.sale_id=m.ref_id AND p.org_id=m.org_id AND p.method='cash'),0)"
                     " WHEN 'refund' THEN -coalesce((SELECT r.exchange_offset FROM sale_returns r"
                     " WHERE r.id=m.ref_id AND r.org_id=m.org_id AND r.refund_method='cash'),0) ELSE 0 END) amount"
                     " FROM cash_movements m JOIN cash_shifts s ON s.id=m.shift_id WHERE m.org_id=? AND s.branch_id=?"
-                    " AND m.kind IN ('sale','customer_payment','refund','void') AND m.created_at>=? AND m.created_at<?"
+                    " AND m.kind IN ('sale','customer_payment','refund','void','payment_change')"
+                    " AND m.created_at>=? AND m.created_at<?"
                     " GROUP BY 1,2", (ctx.org_id, ctx.branch_id, lo, hi)):
         if r["amount"]:
             at = datetime.strptime(r["h"], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc).astimezone().date()

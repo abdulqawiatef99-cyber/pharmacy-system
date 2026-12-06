@@ -428,7 +428,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Idempotency-Key (client retry after a network drop / double click)."""
         if req.url.path == "/api/settings/registers/bind":
             return await fn(req)  # binding returns a fresh HttpOnly cookie instead of a cacheable result
-        if req.method == "POST" and req.url.path.endswith("/return"):
+        if req.method == "POST" and req.url.path.endswith(("/return", "/payment-change")):
             # the confirmation screen's preview writes nothing, so it is neither replayed nor recorded
             try:
                 if isinstance(json.loads(await _read_body(req)), dict) and \
@@ -3040,6 +3040,26 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(Sales(db).void, ctx, req.path_params["id"], str(b.get("reason", ""))))
 
     @handler
+    async def sales_payment_change(req):
+        """Owner 05/12/2026: change how a completed invoice was paid, until the shift it belongs to is closed.
+        preview:true answers what would change and writes nothing."""
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        raw = b.get("payments")
+        if not isinstance(raw, list) or len(raw) > 6:
+            raise ValidationFailed(msg("sale.payment_method"))
+        payments = []
+        for p in raw:
+            if not isinstance(p, dict):
+                raise ValidationFailed(msg("sale.payment_method"))
+            payments.append({"method": p.get("method"), "amount": _int(p.get("amount"), "amount"),
+                             "channel_id": p.get("channel_id") or None})
+        args = (ctx, req.path_params["id"], payments, str(b.get("reason", "")))
+        if b.get("preview") is True:            # writes nothing, so it is neither replayed nor recorded
+            return J(await run_in_threadpool(Sales(db).change_payment, *args, preview=True, version=b.get("version")))
+        return J(await run_in_threadpool(Sales(db).change_payment, *args, version=b.get("version")))
+
+    @handler
     async def sales_summary(req):
         return J(Sales(db).day_summary(ctx_of(req), req.query_params.get("day")))
 
@@ -4188,6 +4208,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/sales/{id}/exchange", sales_exchange, methods=["POST"]),
         Route("/api/returns/find", returns_find),
         Route("/api/sales/{id}/void", sales_void, methods=["POST"]),
+        Route("/api/sales/{id}/payment-change", sales_payment_change, methods=["POST"]),
         Route("/api/estock/move", estock_move_status),
         Route("/api/estock/move", estock_move_start, methods=["POST"]),
         Route("/api/estock/available", estock_available),
