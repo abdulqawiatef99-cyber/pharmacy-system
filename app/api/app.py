@@ -204,10 +204,15 @@ class SecurityHeaders(BaseHTTPMiddleware):
 
 
 class RateLimiter:
-    def __init__(self, limit: int, window_s: int, message: str = "محاولات كثيرة، انتظر دقيقة"):
+    def __init__(self, limit: int, window_s: int, message: str = "محاولات كثيرة، انتظر دقيقة",
+                 store: Path | None = None):
         self.limit, self.window, self.message = limit, window_s, message
         self.hits: dict[Hashable, deque[float]] = defaultdict(deque)
         self.lock = threading.Lock()
+        # a login or PIN budget that forgets itself when the program restarts is not a budget: with a store the
+        # attempts are kept in a small file under the data folder (track 10, security finding 2)
+        self.store = Path(store) if store is not None else None
+        self._load()
 
     def check(self, key: Hashable) -> None:
         if self.record(key):
@@ -217,7 +222,7 @@ class RateLimiter:
 
     def record(self, key: Hashable) -> bool:
         with self.lock:
-            now = time.monotonic()
+            now = self._now()
             q = self.hits.get(key)
             if q is None:
                 if len(self.hits) >= self.MAX_KEYS:
@@ -232,11 +237,68 @@ class RateLimiter:
             if len(q) >= self.limit:
                 return True
             q.append(now)
+            self._save()
             return False
 
     def _drop_expired(self, now: float) -> None:
         for k in [k for k, v in self.hits.items() if not v or now - v[-1] > self.window]:
             del self.hits[k]
+
+    def _now(self) -> float:
+        # a kept budget counts in wall-clock seconds: time.monotonic() starts again at every restart
+        return time.time() if self.store is not None else time.monotonic()
+
+    def _load(self) -> None:
+        if self.store is None or not self.store.exists():
+            return
+        try:
+            rows = json.loads(self.store.read_text("utf-8"))
+        except (OSError, ValueError):
+            return                       # unreadable: a fresh budget, never a lockout
+        if not isinstance(rows, list):
+            return                       # not a list of rows: a fresh budget, never a crash on the way in
+        now = self._now()
+        for row in rows:
+            try:
+                ts, key = row
+                if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+                    continue
+                if isinstance(key, list):
+                    key = tuple(key)
+                hash(key)                # an unhashable key is a damaged row, not a reason to refuse to start
+            except (TypeError, ValueError):
+                continue                 # one bad row must not throw away the good rows beside it
+            if ts > now:
+                ts = now                 # a row dated ahead (a clock set back) must not hold the budget open
+            if now - float(ts) <= self.window:
+                self.hits[key].append(float(ts))
+        self.hits = defaultdict(deque, {k: v for k, v in self.hits.items() if v})
+        self._trim()                     # MAX_KEYS holds for what is loaded too, not only for what is saved
+
+    def _trim(self) -> None:
+        """A file edited to hold thousands of counters cannot grow the table without bound. The counters closest
+        to expiring go first; the in-memory rule (M-121: at capacity a new key is refused, never an old one
+        dropped) is unchanged for the running program."""
+        if len(self.hits) <= self.MAX_KEYS:
+            return
+        order = sorted(self.hits, key=lambda k: self.hits[k][-1] if self.hits[k] else 0.0)
+        for k in order[:len(self.hits) - self.MAX_KEYS]:
+            del self.hits[k]
+
+    def _save(self) -> None:
+        """One small file, replaced in one step: a power cut leaves the old one, never half of a new one."""
+        if self.store is None:
+            return
+        try:
+            self.store.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(self.store.parent, 0o700)
+            rows = [[ts, list(k) if isinstance(k, tuple) else k] for k, v in self.hits.items() for ts in v]
+            side = self.store.with_name(self.store.name + ".tmp")
+            side.write_text(json.dumps(rows), "utf-8")
+            os.chmod(side, 0o600)        # the rows carry a username and an address: the owner's eyes only
+            os.replace(side, self.store)
+        except OSError:
+            pass                         # a full disk must not lock a cashier out of the counter: memory still holds
 
 
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
@@ -270,10 +332,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     recalls = Recalls(db)
     counting = Counting(db)
     password_workers = CapacityLimiter(2)
-    password_failures = RateLimiter(5, 60)
-    pin_limiter = RateLimiter(10, 60)
+    security_dir = s.data_dir / "security"          # the attempt budgets outlive a restart (track 10, security 2)
+    password_failures = RateLimiter(5, 60, store=security_dir / "password.json")
+    pin_limiter = RateLimiter(10, 60, store=security_dir / "pin.json")
     setup_limiter = RateLimiter(10, 60)
-    approver_limiter = RateLimiter(20, 60)
+    approver_limiter = RateLimiter(20, 60, store=security_dir / "approver.json")
     # the current password typed in an open session (#134): 5 tries in 5 minutes per user, so an open
     # session cannot be used to guess the password at full speed
     reauth_limiter = RateLimiter(5, 300, "محاولات كثيرة لكلمة المرور، انتظر 5 دقائق")
@@ -595,6 +658,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J({"error": {"code": "internal", "message": "حدث خطأ غير متوقع"}},
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
+
+    def device_words(req, result):
+        """#D6: the checkout's device feedback rides a 200 body, so the refusal hook never sees it.
+        An English screen must not read the Arabic sentence at the till, so it is translated here."""
+        if not isinstance(result, dict) or not result.get("message"):
+            return result
+        if req.headers.get("x-ui-lang", "")[:2].lower() != "en":
+            return result
+        try:
+            english = translate(result["message"])
+        except Exception:               # a translation must never take down a saved sale's feedback
+            return result
+        return {**result, "message": english} if english else result
 
     async def off_loop(fn, *args, **kwargs):
         """#249: a report reads in a worker thread, on that thread's own connection and inside one
@@ -1485,7 +1561,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def estock_item_history(req):
         from ..dataimport import estock_history as eh
-        return J({"history": await off_loop(eh.item_history, db, ctx_of(req), req.path_params["id"])})
+        qp = req.query_params   # the period and the kind are the archive's, so they filter before the newest 500
+        return J({"history": await off_loop(eh.item_history, db, ctx_of(req), req.path_params["id"],
+                                            kind=qp.get("kind") or None, date_from=qp.get("from") or None,
+                                            date_to=qp.get("to") or None)})
 
     @handler
     async def estock_statement(req):
@@ -2939,7 +3018,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if key in checkout_results:
                 return J({**done, "devices_pending": True})
         elif not done.get("replayed"):
-            done["devices"] = await run_in_threadpool(printing.checkout_devices, db, ctx, done, receipt, given - kept)
+            done["devices"] = device_words(req, await run_in_threadpool(
+                printing.checkout_devices, db, ctx, done, receipt, given - kept))
         return J(done)
 
     # This cache is only for showing device feedback. Posting and replay use the durable sale and request IDs.
@@ -2968,7 +3048,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         key = (ctx.org_id, ctx.user_id, ctx.register_id, req.path_params["id"])
         if key not in checkout_results:
             raise NotFound(msg("api.device_result_missing"))
-        return J({"devices": checkout_results[key]})
+        return J({"devices": device_words(req, checkout_results[key])})
 
     @handler
     async def sales_return(req):

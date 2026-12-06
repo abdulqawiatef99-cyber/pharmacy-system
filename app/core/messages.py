@@ -435,10 +435,6 @@ MESSAGES.update({
         "ar": "حد الآجل غير صحيح: اكتب مبلغًا بالقرش لا يكون بالسالب",
         "en": "Credit limit is not valid: enter an amount in piastres that is not negative",
     },
-    "customer.phone_taken": {
-        "ar": "رقم الهاتف مسجل لعميل آخر: ابحث عن العميل بالرقم وافتح صفحته",
-        "en": "That phone number belongs to another customer: search for the customer by the number and open his page",
-    },
     "customer.contract_qty_invalid": {
         "ar": "الكمية أو المدة غير صحيحة: اكتب عددًا صحيحًا أكبر من صفر",
         "en": "Quantity or period is not valid: enter a whole number greater than zero",
@@ -853,6 +849,8 @@ def translate(text) -> str | None:
 
     The screen sends its language with each request, so a refusal is served in English to a cashier
     reading English: an exact match first, then the entry whose Arabic matches with its {values} filled.
+    A value that is itself one of this module's texts is translated too, so a sentence does not carry
+    half Arabic into the English screen (the delivery path inside {steps} is the case that found this).
     """
     if not isinstance(text, str):
         return None
@@ -863,7 +861,8 @@ def translate(text) -> str | None:
         for pattern, english in _templates():
             match = pattern.match(text)
             if match:
-                return english.format(**match.groupdict())
+                values = {name: (translate(value) or value) for name, value in match.groupdict().items()}
+                return english.format(**values)
     except Exception:            # a translation must never take down a refusal
         return None
     return None
@@ -947,8 +946,8 @@ MESSAGES.update({
 
 MESSAGES.update({
     "catalog.invalid_data": {
-        "ar": "بيانات الصنف غير صحيحة: {detail}. راجع الاسم والتركيز والعبوة ثم أعد الحفظ",
-        "en": "The item data is not valid: {detail}. Check the name, strength and pack, then save again",
+        "ar": "بيانات الصنف غير صحيحة: راجع الاسم والتركيز والعبوة والسعر ثم أعد الحفظ. التفصيل في سجل البرنامج",
+        "en": "The item data is not valid: check the name, strength, pack and price, then save again. The detail is in the program log",
     },
 })
 
@@ -970,8 +969,359 @@ MESSAGES.update({
         "ar": "صلاحية غير صحيحة: اكتب الصلاحية بالشكل شهر/سنة (مثل 10/27) أو امسحها",
         "en": "The expiry is not valid: type it as month/year (for example 10/27) or clear it",
     },
+    # The delivery that still waits for its cash: the refusal and the return screen's note say the same
+    # condition and the same next step, so both read from here (they differ only in register). Both carry
+    # the screen path as {steps}, and the note's wording is Egyptian throughout.
+    # The path is its own entry so the English sentence carries an English path, not an Arabic one.
+    "path.delivery_cash_steps": {
+        "ar": "شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة",
+        "en": "Sales screen → Open deliveries → Money reached the drawer",
+    },
+    "sale.delivery_not_settled": {
+        "ar": "لم تُسوَّ فاتورة التوصيل بعد: سجّل تسليم مبلغ التوصيل أولًا من: {steps}، ثم أجرِ المرتجع",
+        "en": "The delivery invoice is not settled yet: record the delivery money first from: {steps}, then make the return",
+    },
+    "sale.delivery_not_settled_note": {
+        "ar": "فاتورة التوصيل مااتقفلتش — سجّل تسليم مبلغ التوصيل الأول من: {steps}، وبعدها المرتجع",
+        "en": "A delivery invoice is not closed yet — record the delivery money first from: {steps}, then the return",
+    },
     "register.device_unbound": {
         "ar": "هذا الجهاز غير مربوط بخزينة: يدخل المالك أو المدير على هذا الجهاز بكلمة السر (لا الرقم السري)، ثم يفتح «هذا الجهاز» من شاشة «الشيفت» ويختار الخزينة ويضغط «اربط هذا الجهاز»",
         "en": "This device is not bound to a drawer: the owner or manager signs in on this device with the password (not the PIN), then opens «This device» from the Shift screen, picks the drawer and presses «Bind this device»",
+    },
+})
+
+# Slice one of the second patch: refusals that named the fault and not the next step.
+MESSAGES.update({
+    "sale.refund_method_invalid": {
+        "ar": "طريقة الاسترداد غير صحيحة: اختر نقدًا أو بطاقة أو تحويلًا أو على حساب العميل من شاشة «مرتجع واستبدال»",
+        "en": "The refund method is not valid: choose cash, card, transfer or the customer's account on the Return and exchange screen",
+    },
+    "sale.period_required": {
+        "ar": "اختر الفترة: اكتب تاريخ البداية وتاريخ النهاية ثم اعرض التقرير مرة أخرى",
+        "en": "Choose the period: type the start date and the end date, then show the report again",
+    },
+    "customer.name_required": {
+        "ar": "اسم العميل مطلوب: اكتبه في خانة الاسم من «العملاء والآجل» ثم احفظ",
+        "en": "The customer name is required: type it in the name field on Customers and credit, then save",
+    },
+    "sale.exchange_reason_required": {
+        "ar": "اكتب سبب الاستبدال: اكتبه في خانة السبب (ثلاثة أحرف على الأقل) قبل الحفظ",
+        "en": "Type the exchange reason: write it in the reason field (three letters at least) before saving",
+    },
+    "sale.return_not_found": {
+        "ar": "المرتجع غير موجود: افتح «مرتجع واستبدال» واختر المرتجع من القائمة ثم أعد المحاولة",
+        "en": "The return was not found: open Return and exchange, pick the return from the list, then try again",
+    },
+    "sale.void_reason_required": {
+        "ar": "اكتب سبب الإلغاء: اكتبه في خانة السبب (خمسة أحرف على الأقل) قبل الإلغاء",
+        "en": "Type the void reason: write it in the reason field (five letters at least) before voiding",
+    },
+    "print.qr_too_long": {
+        "ar": "نص رمز QR أطول من {limit} بايت: اختصر الرابط أو اكتب رقم واتساب قصيرًا ثم احفظ. الحرف العربي بايتان، فالرابط العربي يقف عند نحو {half} حرفًا",
+        "en": "The QR text is longer than {limit} bytes: shorten the link or use a short WhatsApp number, then save. An Arabic letter is two bytes, so an Arabic link stops at about {half} characters",
+    },
+})
+
+# Slice two, batch one: the four printing paths that still put a printer's own error text on the screen.
+MESSAGES.update({
+    "print.receipt_failed": {
+        "ar": "الإيصال لم يطبع: الفاتورة محفوظة. راجع الطابعة (التشغيل، الورق، الاتصال) من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»، أو اطبع الفاتورة من المتصفح، ثم أعد المحاولة",
+        "en": "The receipt did not print: the invoice is saved. Check the printer (power, paper, connection) in Program and backup → Receipt printer and drawer, or print the invoice from the browser, then try again",
+    },
+    "print.checkout_devices_failed": {
+        "ar": "تعذر تجهيز الطباعة أو فتح الدرج: الفاتورة محفوظة. راجع «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج» ثم أعد المحاولة",
+        "en": "The printing or the drawer could not be prepared: the invoice is saved. Check the printer and the drawer in Program and backup → Receipt printer and drawer, then try again",
+    },
+    "print.drawer_failed": {
+        "ar": "لم يُفتح الدرج: تأكد أن الطابعة تعمل وورقها سليم، ثم افتح الدرج بمفتاحه وأعد المحاولة، وراجع «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»",
+        "en": "The drawer did not open: make sure the printer is on and the drawer is connected to it in Program and backup → Receipt printer and drawer, then open it with its key and try again",
+    },
+    "print.drawer_browser": {
+        "ar": "الطباعة من المتصفح لا تفتح الدرج: اختر طابعة إيصال مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»",
+        "en": "Printing from the browser cannot open the drawer: choose a direct receipt printer in Program and backup → Receipt printer and drawer",
+    },
+    # Two fields, two sentences: in the F8 dialog «السبب» is a dropdown and the letters go in «التوضيح»,
+    # so a sentence that sends the person to «السبب» for the letters points at a list they cannot type in.
+    "print.drawer_note_required": {
+        "ar": "اختر «أخرى» في خانة «السبب»، واكتب 3 أحرف على الأقل في خانة «التوضيح»، ثم أعد المحاولة",
+        "en": "Choose Other in the Reason field, write at least 3 letters in the Explanation field, then try again",
+    },
+    "print.drawer_reason_required": {
+        "ar": "اكتب سبب فتح الدرج (3 أحرف على الأقل) في خانة «السبب» ثم أعد المحاولة",
+        "en": "Write why the drawer is being opened (at least 3 letters) in the reason field, then try again",
+    },
+    "print.labels_failed": {
+        "ar": "الملصقات لم تُطبع: راجع طابعة الملصقات (التشغيل، الورق، الاتصال) من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات»، أو اطبعها من المتصفح",
+        "en": "The labels did not print: check the label printer (power, paper, connection) in Program and backup → Printed invoice and labels → Label printer, or print them from the browser",
+    },
+    # An empty list is refused earlier by the count sentence, so by the time this one is raised the person
+    # did choose items and every one of them was skipped (hidden, or no longer in the catalogue).
+    "print.items_required": {
+        "ar": "الأصناف التي اخترتها لا يمكن طباعة ملصقاتها: الصنف قد يكون مخفيًا أو محذوفًا. حدّث شاشة «الأصناف» واختر أصنافًا ظاهرة ثم أعد الطباعة",
+        "en": "The items you chose cannot have labels printed: an item may be hidden or deleted. Refresh the Items screen, choose items that are shown, then print again",
+    },
+})
+
+# Batch two: the label settings and the calibration screen. The owner reads these on screen, so each one
+# names the field or the section it is about.
+MESSAGES.update({
+    "print.receipt_not_completed": {
+        "ar": "الإيصال يُطبع للفاتورة المكتملة أو الملغاة فقط: أتمم البيع أو ألغِ الفاتورة من شاشة «البيع» ثم اطبع الإيصال",
+        "en": "A receipt prints only for a completed or voided invoice: complete the sale or cancel the invoice on the Sale screen, then print the receipt",
+    },
+    # Three different screens raise the label count refusal, so it is three sentences: the count field exists
+    # only in the single-item dialog, and the bulk button «اطبع ملصقًا لكل صنف» has no count at all.
+    "print.labels_no_items": {
+        "ar": "لم تختر صنفًا: حدّد الأصناف التي تريد ملصقاتها من شاشة «الأصناف» ثم أعد الطباعة",
+        "en": "No item is chosen: select the items you want labels for on the Items screen, then print again",
+    },
+    "print.label_count_too_many": {
+        "ar": "الأصناف المختارة تحتاج أكثر من {max} ملصقًا: اختر أصنافًا أقل أو قلّل عدد الملصقات ثم أعد الطباعة",
+        "en": "The items you chose need more than {max} labels: choose fewer items or lower the label count, then print again",
+    },
+    "print.label_count_invalid": {
+        "ar": "عدد الملصقات غير صحيح: اكتب عددًا صحيحًا أكبر من صفر في خانة «العدد» ثم أعد الطباعة",
+        "en": "The label count is not valid: write a whole number above zero in the Count field, then print again",
+    },
+    "print.label_type_required": {
+        "ar": "اختر نوع طابعة الملصقات أولًا (تعريف ويندوز أو TSPL أو ZPL) من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات»، ثم أعد التجربة",
+        "en": "Choose the label printer type first (Windows driver, TSPL or ZPL) in Program and backup → Printed invoice and labels → Label printer, then try again",
+    },
+    "print.label_dpi_invalid": {
+        "ar": "دقة الطابعة غير صحيحة: اختر 203 أو 300 من «دقة الطابعة» ثم أعد المحاولة",
+        "en": "The printer resolution is not valid: choose 203 or 300 in Printer resolution, then try again",
+    },
+    "print.label_gap_invalid": {
+        "ar": "المسافة بين الملصقات غير صحيحة: اكتب رقمًا من 0 إلى 10 مم في «المسافة بين الملصقات» ثم أعد المحاولة",
+        "en": "The gap between labels is not valid: write a number from 0 to 10 mm in the label gap field, then try again",
+    },
+    "print.label_printer_required": {
+        "ar": "لم تختر طابعة الملصقات: اخترها من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات» ثم أعد المحاولة",
+        "en": "No label printer is chosen: choose it in Program and backup → Printed invoice and labels → Label printer, then try again",
+    },
+    "print.label_driver_needs_windows": {
+        "ar": "الطباعة عن طريق تعريف ويندوز تحتاج إلى طابعة ويندوز: اختر طابعة تبدأ بـ win: من «طابعة الملصقات»، أو غيّر النوع إلى TSPL أو ZPL",
+        "en": "Printing through the Windows driver needs a Windows printer: choose a printer that starts with win: in Label printer, or change the type to TSPL or ZPL",
+    },
+    "print.label_variant_tspl_only": {
+        "ar": "طرق الإرسال البديلة تعمل مع طابعات TSPL فقط: غيّر نوع الطابعة إلى TSPL من «طابعة الملصقات»، أو ارجع إلى الطريقة الافتراضية",
+        "en": "The alternative send methods work with TSPL printers only: change the printer type to TSPL in Label printer, or go back to the default method",
+    },
+    "print.calibrate_in_windows": {
+        "ar": "المعايرة من البرنامج لا تعمل مع تعريف ويندوز: اعمل المعايرة من «تفضيلات الطباعة» للطابعة في ويندوز أو من زر الطابعة نفسها، ثم أعد المحاولة",
+        "en": "Calibration from the program does not work with the Windows driver: calibrate from the printer's Printing preferences in Windows or from the printer's own button, then try again",
+    },
+    "print.calibrate_tspl_only": {
+        "ar": "المعايرة من البرنامج تعمل مع طابعات TSPL (Xprinter / TSC) فقط: غيّر نوع الطابعة إلى TSPL من «طابعة الملصقات»، أو اعمل المعايرة من الطابعة نفسها",
+        "en": "Calibration from the program works with TSPL printers (Xprinter / TSC) only: change the printer type to TSPL in Label printer, or calibrate from the printer itself",
+    },
+    "print.calibrate_mode_invalid": {
+        "ar": "طريقة المعايرة غير معروفة: اختر «sized» أو «auto» ثم أعد المحاولة",
+        "en": "The calibration method is not known: choose sized or auto, then try again",
+    },
+    "print.calibrate_needs_gap": {
+        "ar": "المعايرة تحتاج مسافة بين الملصقات 1 مم على الأقل: اكتب المسافة في «المسافة بين الملصقات» ثم أعد المحاولة",
+        "en": "Calibration needs a gap of at least 1 mm between labels: write the gap in the label gap field, then try again",
+    },
+})
+
+# Batch three: the items screen and the suppliers screen.
+MESSAGES.update({
+    "catalog.supplier_name_required": {
+        "ar": "اسم المورد مطلوب: اكتبه في خانة «الاسم» بشاشة «الموردون وحساباتهم» ثم احفظ",
+        "en": "The supplier name is required: write it in the name field on the Suppliers screen, then save",
+    },
+    "catalog.supplier_discount_invalid": {
+        "ar": "نسبة الخصم غير صحيحة: اكتب نسبة من 0 إلى 100 في خانة خصم المورد ثم احفظ",
+        "en": "The discount is not valid: write a percentage from 0 to 100 in the supplier discount field, then save",
+    },
+    "catalog.supplier_exists": {
+        "ar": "هذا المورد مسجل بالفعل بنفس الاسم: افتحه من «الموردون وحساباتهم» وعدّل بياناته بدل إضافة مورد جديد",
+        "en": "This supplier is already saved with the same name: open it on the Suppliers screen and edit it instead of adding a new one",
+    },
+    "catalog.supplier_invalid_data": {
+        "ar": "بيانات المورد غير صحيحة: راجع الاسم ونسبة الخصم والهاتف بشاشة «الموردون وحساباتهم» ثم أعد الحفظ",
+        "en": "The supplier data is not valid: check the name, discount and phone on the Suppliers screen, then save again",
+    },
+    "catalog.supplier_not_found": {
+        "ar": "المورد غير موجود: أعد تحميل «الموردون وحساباتهم» واختر المورد من القائمة مرة أخرى",
+        "en": "The supplier is not found: reload the Suppliers screen and pick the supplier from the list again",
+    },
+    "catalog.field_invalid": {
+        "ar": "قيمة غير صحيحة في حقل «{field}»: اكتب رقمًا صحيحًا ثم أعد الحفظ",
+        "en": "The value in the {field} field is not valid: write a whole number, then save again",
+    },
+    "catalog.pack_size_invalid": {
+        "ar": "عدد الوحدات في العبوة غير صحيح: اكتب رقمًا 1 أو أكثر في خانة «عدد الوحدات في العبوة» ثم احفظ",
+        "en": "The number of units in the pack is not valid: write 1 or more in the units-in-pack field, then save",
+    },
+    "catalog.price_negative": {
+        "ar": "السعر لا يكون بالسالب: اكتب سعرًا صفرًا أو أكثر في خانة «السعر» ثم احفظ",
+        "en": "The price cannot be negative: write a price of zero or more in the price field, then save",
+    },
+    "catalog.item_name_required": {
+        "ar": "اسم الصنف مطلوب: اكتب الاسم العربي أو الإنجليزي في شاشة «الأصناف» ثم احفظ",
+        "en": "The item name is required: write the Arabic or the English name on the Items screen, then save",
+    },
+    "catalog.pack_size_locked": {
+        "ar": "لا يمكن تغيير عدد الوحدات في العبوة لصنف له حركات مخزون: صحح الرصيد من شاشة «الجرد» أولًا، أو أنشئ صنفًا جديدًا",
+        "en": "The units in the pack cannot be changed for an item that has stock movements: correct the balance on the Stock count screen first, or add a new item",
+    },
+    "catalog.item_exists": {
+        "ar": "الصنف موجود بالفعل بنفس الاسم والتركيز والشكل والعبوة: افتحه من «الأصناف» وعدّل رصيده أو سعره بدل إضافة صنف جديد",
+        "en": "The item already exists with the same name, strength, form and pack: open it on the Items screen and change its stock or price instead of adding a new one",
+    },
+    "catalog.code_used": {
+        "ar": "الكود مستخدم لصنف آخر: اكتب كودًا مختلفًا، أو امسح الكود واترك الباركود يعرّف الصنف",
+        "en": "The code is already used by another item: write a different code, or clear it and let the barcode identify the item",
+    },
+    "catalog.item_duplicate_on_edit": {
+        "ar": "هذا التعديل يجعل الصنف مكررًا مع صنف آخر: غيّر الاسم أو التركيز أو العبوة، أو عدّل الصنف الآخر من «الأصناف»",
+        "en": "This change makes the item a duplicate of another one: change the name, strength or pack, or edit the other item on the Items screen",
+    },
+})
+
+# Batch four: stock movements, contracts, customers and transfer proofs.
+MESSAGES.update({
+    "inventory.qty_invalid": {
+        "ar": "الكمية غير صحيحة: اكتب عددًا صحيحًا غير صفري في خانة الكمية ثم أعد الحفظ",
+        "en": "The quantity is not valid: write a whole number other than zero in the quantity field, then save again",
+    },
+    "inventory.branch_not_found": {
+        "ar": "الفرع غير موجود: أعد تحميل الصفحة واختر الفرع مرة أخرى، أو اطلب من المالك إضافته",
+        "en": "The branch is not found: reload the page and pick the branch again, or ask the owner to add it",
+    },
+    "inventory.batch_item_mismatch": {
+        "ar": "التشغيلة المختارة لا تخص هذا الصنف: أعد تحميل الشاشة واختر التشغيلة من تشغيلات الصنف",
+        "en": "The chosen batch does not belong to this item: reload the screen and pick the batch from this item's batches",
+    },
+    "inventory.expiry_date_invalid": {
+        "ar": "تاريخ الصلاحية غير صحيح: اكتبه بالشكل سنة-شهر-يوم (مثل 2027-10-31) ثم أعد الحفظ",
+        "en": "The expiry date is not valid: write it as year-month-day (for example 2027-10-31), then save again",
+    },
+    "contract.name_required": {
+        "ar": "اكتب اسم الجهة (شركة، نقابة، نادٍ…) في خانة «الاسم» من «العملاء والآجل ← التعاقدات» ثم احفظ",
+        "en": "Write the name of the party (company, union, club…) in the name field on Customers and credit → Contracts, then save",
+    },
+    "contract.discount_range": {
+        "ar": "الخصم من 0 إلى 50%: اكتب النسبة في خانتي خصم المحلي وخصم المستورد ثم احفظ",
+        "en": "The discount is 0 to 50%: write the percentage in the local discount and the imported discount fields, then save",
+    },
+    "contract.choose": {
+        "ar": "اختر التعاقد من قائمة التعاقدات ثم أعد المحاولة",
+        "en": "Choose the contract from the contracts list, then try again",
+    },
+    "customer.phone_taken": {
+        "ar": "هذا الرقم مسجل بالفعل لعميل آخر: افتح ملف العميل من «العملاء والآجل» وعدّل رقمه، أو اكتب رقمًا آخر",
+        "en": "This number is already saved for another customer: open the customer's file on Customers and credit and change it, or write another number",
+    },
+    "customer.nothing_in_stock": {
+        "ar": "لا يتوفر أي صنف من الطلب الشهري: راجع «النواقص» أو اطلب من الموردين ثم أعد المحاولة",
+        "en": "None of the monthly-order items is in stock: check Shortages or order from the suppliers, then try again",
+    },
+    "attach.file_type": {
+        "ar": "الملف لازم يكون صورة (JPG أو PNG أو WEBP) أو PDF: اختر ملفًا آخر ثم ارفعه مرة أخرى",
+        "en": "The file has to be an image (JPG, PNG or WEBP) or a PDF: choose another file and upload it again",
+    },
+    "attach.problem_required": {
+        "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",
+        "en": "Write the problem (for example: the amount did not arrive, or it is short) in the note field on the Transfers review screen, then save again",
+    },
+    "attach.amount_invalid": {
+        "ar": "اكتب المبلغ الذي وصل فعلًا في خانة «المبلغ الذي وصل»: أكبر من صفر ولا يزيد عن مبلغ التحويل",
+        "en": "Write the amount that actually arrived in the amount-received field: more than zero and not more than the transfer amount",
+    },
+})
+
+# Batch five: the sale screen itself — credit limit, delivery, payments, discounts and returns.
+MESSAGES.update({
+    "sale.credit_limit_negative": {
+        "ar": "حد الآجل لا يكون بالسالب: اكتب صفرًا أو مبلغًا أكبر في خانة «حد الآجل» بشاشة «العملاء والآجل» ثم احفظ",
+        "en": "The credit limit cannot be negative: write zero or more in the credit limit field on Customers and credit, then save",
+    },
+    "sale.delivery_details": {
+        "ar": "فاتورة التوصيل تحتاج عنوانًا أو رقم هاتف: اكتب أحدهما في بيانات التوصيل على «شاشة البيع» ثم أكمل البيع",
+        "en": "A delivery invoice needs an address or a phone number: write one of them in the delivery details on the Sale screen, then complete the sale",
+    },
+    "sale.channel_card_required": {
+        "ar": "اختر الجهاز الذي تم عليه الدفع بالبطاقة من قائمة الدفع ثم أعد المحاولة",
+        "en": "Choose the card device the payment went through from the payment list, then try again",
+    },
+    "sale.channel_wallet_required": {
+        "ar": "اختر المحفظة أو طريقة التحويل التي تم عليها الدفع من قائمة الدفع ثم أعد المحاولة",
+        "en": "Choose the wallet or transfer method the payment went through from the payment list, then try again",
+    },
+    "sale.item_discount_exceeds": {
+        "ar": "الخصم {discount} ج أكبر من قيمة الصنف {gross} ج: قلّل الخصم الأول ثم أعد المحاولة",
+        "en": "The discount {discount} EGP is bigger than the item value {gross} EGP: lower the discount first, then try again",
+    },
+    "sale.invoice_discount_exceeds": {
+        "ar": "خصم الفاتورة {discount} ج أكبر من قيمتها {left} ج: قلّل الخصم الأول ثم أعد المحاولة",
+        "en": "The invoice discount {discount} EGP is bigger than what is left {left} EGP: lower the discount first, then try again",
+    },
+    "sale.credit_part_not_cash": {
+        "ar": "هذا الجزء من الفاتورة كان آجلًا على حساب العميل فلا يُرد {how} (الحد الأقصى {can} ج)؛ أعد الباقي على حساب العميل",
+        "en": "This part of the invoice was credit on the customer's account, so it cannot be refunded {how} (at most {can} EGP); return the rest to the customer's account",
+    },
+    "sale.cash_override_needs_approval": {
+        "ar": "رد مبلغ البطاقة أو التحويل نقدًا يحتاج الرقم السري للمالك أو المدير وسببًا مكتوبًا: اطلب الموافقة من زر الاعتماد ثم أعد المحاولة",
+        "en": "Refunding a card or transfer amount in cash needs the owner's or manager's PIN and a written reason: ask for the approval from the approve button, then try again",
+    },
+    "sale.totals_managers_only": {
+        "ar": "فواتير الأيام السابقة وإجمالي المبيعات للمدير والمالك فقط: ادخل بحساب المدير أو المالك، أو اعرض فواتير اليوم فقط",
+        "en": "Invoices of earlier days and the sales total are for the manager and the owner only: sign in as the manager or the owner, or show today's invoices only",
+    },
+    "sale.date_invalid": {
+        "ar": "التاريخ غير صحيح: اكتبه بالشكل سنة-شهر-يوم (مثل 2026-12-06) ثم اعرض مرة أخرى",
+        "en": "The date is not valid: write it as year-month-day (for example 2026-12-06), then show it again",
+    },
+})
+
+# Batch six, first half: the accounts, the opening balance and the count.
+MESSAGES.update({
+    "money.account_name_required": {
+        "ar": "اكتب اسم الحساب (حرفان على الأقل) في خانة «الاسم» من «الخزينة الرئيسية والحسابات» ثم احفظ",
+        "en": "Write the account name (at least two letters) in the name field on Main treasury and accounts, then save",
+    },
+    "money.account_kind_invalid": {
+        "ar": "نوع الحساب غير صحيح: اختر النوع من القائمة (خزينة أو بنك أو محفظة أو حساب آخر) ثم احفظ",
+        "en": "The account type is not valid: choose the type from the list (treasury, bank, wallet or another account), then save",
+    },
+    "money.account_exists": {
+        "ar": "يوجد حساب بالاسم نفسه: افتحه من «الخزينة الرئيسية والحسابات» وعدّله، أو اكتب اسمًا مختلفًا",
+        "en": "An account with that name exists: open it on Main treasury and accounts and edit it, or write a different name",
+    },
+    "money.treasury_exists": {
+        "ar": "الخزينة الرئيسية موجودة بالفعل: افتحها من «الخزينة الرئيسية والحسابات» وعدّل رصيدها بدل إنشاء واحدة جديدة",
+        "en": "The main treasury already exists: open it on Main treasury and accounts and change its balance instead of adding a new one",
+    },
+    "money.account_unknown": {
+        "ar": "الحساب غير معروف: أعد تحميل «الخزينة الرئيسية والحسابات» واختر الحساب من القائمة مرة أخرى",
+        "en": "The account is not known: reload Main treasury and accounts and pick the account from the list again",
+    },
+    "money.opening_owner_only": {
+        "ar": "الرصيد الافتتاحي للمالك وحده: ادخل بحساب المالك ثم أعد المحاولة",
+        "en": "The opening balance is for the owner only: sign in as the owner, then try again",
+    },
+    "money.opening_source_invalid": {
+        "ar": "مصدر الرصيد الافتتاحي غير صحيح: اختر المصدر من القائمة ثم احفظ",
+        "en": "The opening balance source is not valid: choose the source from the list, then save",
+    },
+    "money.opening_adjust_owner_only": {
+        "ar": "تسوية الرصيد الافتتاحي للمالك وحده: ادخل بحساب المالك ثم أعد المحاولة",
+        "en": "Adjusting the opening balance is for the owner only: sign in as the owner, then try again",
+    },
+    "money.account_has_movements": {
+        "ar": "حساب «{name}» عليه حركات: الرصيد الافتتاحي لا يُسجَّل بعدها، سجّل الفرق بالجرد من «الخزينة الرئيسية والحسابات»",
+        "en": "The account «{name}» already has movements: an opening balance cannot be recorded after them, so record the difference with a count from Main treasury and accounts",
+    },
+    "money.opening_negative": {
+        "ar": "الرصيد الافتتاحي لـ«{name}» بالسالب والحساب لا يسمح بالسالب: اكتب مبلغًا صفرًا أو أكبر، أو اسمح بالسالب في إعداد الحساب",
+        "en": "The opening balance of «{name}» is negative and the account does not allow a negative balance: write zero or more, or allow negative on the account",
+    },
+    "money.count_invalid": {
+        "ar": "المبلغ المعدود غير صحيح: اكتب مبلغًا صفرًا أو أكبر في خانة «المبلغ المعدود» ثم احفظ",
+        "en": "The counted amount is not valid: write zero or more in the counted amount field, then save",
     },
 })

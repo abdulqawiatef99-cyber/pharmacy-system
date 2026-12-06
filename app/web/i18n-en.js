@@ -1,5 +1,9 @@
 // English screen text: Arabic phrase -> English. Generated from the Arabic in app.js/index.html;
 // anything missing simply stays Arabic. Loaded only when a person chooses English.
+// A key may appear more than once in this file (seven do, at the time of writing); when it does, the
+// LATER value wins, because the object literal keeps the last one. Three of the seven disagree with
+// themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
+// answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
 "✓ أُرسل الإيصال للطابعة": "✓ Receipt sent to the printer",
 "✓ أُرسل إيصال المرتجع للطابعة": "✓ Return slip sent to the printer",
@@ -506,6 +510,7 @@ window.I18N_EN = {
 "\\nهل أنت متأكد إنه صنف مختلف؟": "\\nAre you sure it is a different item?",
 "· أعمدة تم تجاهلها:": "· Ignored columns:",
 "· الرصيد الحالي": "· Current balance",
+"· قبل التقريب 0": "· before rounding 0",
 "· قُرئت الصلاحية والتشغيلة من الكود": "· Expiry and batch read from the code",
 "· الصلاحية والتشغيلة اتقروا من الكود": "· Expiry and batch read from the code",
 "· بموافقة": "· approved by",
@@ -1434,6 +1439,7 @@ window.I18N_EN = {
 "الاسم أو الموبايل أو الكود": "Name, mobile or code",
 "مسلسل 0": "Serial 0",
 "0 صنف رصيده صفر مش ظاهر —": "0 items with no stock not shown —",
+"0 وحدة محسوبة بصفر — القيمة ناقصة": "0 units valued at zero — the value is short",
 "مبلغ الخصم غير صحيح": "Invalid discount amount",
 "نسبة الخصم غير صحيحة": "Invalid discount percent",
 "نصيبه من الخصم على الفاتورة": "Its share of the invoice discount",
@@ -3409,7 +3415,7 @@ window.I18N_EN = {
 "أُرسل الإيصال للطابعة": "Receipt sent to the printer",
 "أُرسل أمر فتح الدرج": "Drawer open command sent",
 "⚠ الإيصال لم يُطبع مباشرة": "⚠ The receipt was not printed directly",
-"فُتحت الطباعة من المتصفح، وتقدر تعيد من «اطبع إيصال آخر فاتورة»": "browser printing opened; you can reprint from «Print the last invoice's receipt»",
+"لم تُفتح صفحة طباعة، فاطبع الفاتورة من المتصفح أو أعد من «اطبع إيصال آخر فاتورة»": "no printing page opened, so print the invoice from the browser or reprint from «Print the last invoice's receipt»",
 "⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح": "⚠ The drawer command did not reach the printer — open it by hand (F8) or with the key",
 "⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»": "⚠ Browser printing cannot open the drawer — open it by hand or choose a direct printer in «Program → Receipt printer and drawer»",
 "تغيّر إجمالي الفاتورة، راجع الإجمالي الجديد ثم أتمم البيع": "The invoice total changed; check the new total, then complete the sale",
@@ -3536,7 +3542,6 @@ window.I18N_EN = {
 "اترجع كله": "All returned",
 "اكتب كمية المرتجع، وأضف صنف الاستبدال": "Type the return quantity, and add the replacement item",
 "الصافي بعد الخصم": "Net after discount",
-"الصنف غير موجود": "Item not found",
 "العميل يدفع": "Customer pays",
 "الفرق يتدفع": "Difference paid by",
 "المرتجع يرجع": "Return goes back",

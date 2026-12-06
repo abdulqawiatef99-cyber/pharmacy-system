@@ -183,7 +183,7 @@ def warnings_report(db: Database, ctx: Context, date_from: str, date_to: str) ->
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     rows = [dict(r) for r in db.all(
         "SELECT e.at, e.finding_code, e.message, e.reason, u.full_name by_name, s.id sale_id, s.sale_no, s.status"
         " FROM safety_events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN sales s ON s.id=e.context_id"
@@ -507,9 +507,9 @@ class Sales:
         from . import customers as cu
         ctx.require("customers.manage")
         if not name.strip():
-            raise ValidationFailed("اسم العميل مطلوب")
+            raise ValidationFailed(msg("customer.name_required"))
         if credit_limit < 0:
-            raise ValidationFailed("حد الآجل لا يكون بالسالب")
+            raise ValidationFailed(msg("sale.credit_limit_negative"))
         d = {"name": name.strip(), "phone": cu.clean_phone(phone), "notes": notes or None}
         for k in ("name_alt", "address1", "address2"):
             d[k] = str(more.get(k) or "").strip() or None
@@ -1096,7 +1096,7 @@ class Sales:
         if not delivery:
             cash.require_open_shift(self.db, ctx, preview["branch_id"])
         if delivery and not (preview["delivery"] and (preview["delivery"]["address"] or preview["delivery"]["phone"])):
-            raise ValidationFailed("فاتورة التوصيل تحتاج إلى العنوان أو رقم الهاتف", code="delivery_details")
+            raise ValidationFailed(msg("sale.delivery_details"), code="delivery_details")
         # U2-14 (owner 22/11): card, wallet, transfer and credit are exact; only what is left for cash is rounded
         from .rounding import nearest, step
         cash_due = preview["total"] - paid_card - paid_transfer - on_credit
@@ -1364,8 +1364,9 @@ class Sales:
             if m in ("card", "transfer"):
                 kinds = [c for c in channels.values() if c["kind"] == m]
                 if kinds and (ch not in channels or channels[ch]["kind"] != m):
-                    raise ValidationFailed("اختر " + ("الجهاز" if m == "card" else "المحفظة / طريقة التحويل"),
-                                           code="channel_required", details={"method": m})
+                    raise ValidationFailed(
+                        msg("sale.channel_card_required" if m == "card" else "sale.channel_wallet_required"),
+                        code="channel_required", details={"method": m})
                 if not kinds:
                     ch = None
             else:
@@ -1644,8 +1645,8 @@ class Sales:
             if l["id"] != line_id or not l["discount_amount"]:
                 continue
             if l["discount_amount"] > l["gross"]:     # U2-0: a discount bigger than the line is impossible, not a warning
-                raise ValidationFailed(f"الخصم ({egp(l['discount_amount'])} ج) أكبر من قيمة الصنف ({egp(l['gross'])} ج):"
-                                       " قلّل الخصم الأول",
+                raise ValidationFailed(msg("sale.item_discount_exceeds",
+                                           discount=egp(l['discount_amount']), gross=egp(l['gross'])),
                                        code="discount_exceeds_value")
             fixed = l["discount"] - l["invoice_share"] - discount_of(l["gross"], l["discount_bp"])
             bp = equivalent_bp(fixed, l["gross"])
@@ -1657,8 +1658,9 @@ class Sales:
         if draft.get("invoice_discount_amount"):
             left = draft["subtotal"] - sum(l["discount"] - l["invoice_share"] for l in draft["lines"])
             if draft["invoice_discount_amount"] > left:     # U2-0: more than what is left to pay is impossible
-                raise ValidationFailed(f"خصم الفاتورة ({egp(draft['invoice_discount_amount'])} ج) أكبر من قيمتها"
-                                       f" ({egp(left)} ج): قلّل الخصم الأول", code="discount_exceeds_value")
+                raise ValidationFailed(msg("sale.invoice_discount_exceeds",
+                                           discount=egp(draft['invoice_discount_amount']), left=egp(left)),
+                                       code="discount_exceeds_value")
         if draft.get("invoice_discount_amount") or draft.get("invoice_discount_bp"):
             own = own_discount(draft["lines"])
             bp = equivalent_bp(own, draft["subtotal"])
@@ -1802,7 +1804,7 @@ class Sales:
             # the one confirmation screen sends no choice when the sale was paid one way (part 2)
             refund_method, channel_id = self.refund_method_for(ctx, sid, channel_id)
         if refund_method not in ("cash", "card", "credit", "transfer", "original"):
-            raise ValidationFailed("طريقة الاسترداد غير صحيحة")
+            raise ValidationFailed(msg("sale.refund_method_invalid"))
         if channel_id is not None and (refund_method != "transfer" or not isinstance(channel_id, str)):
             raise ValidationFailed(msg("sale.refund_wallet_original"))
         if not isinstance(reason, str) or len(reason.strip()) < 3:
@@ -1833,8 +1835,7 @@ class Sales:
                                 " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?",
                                 (sid, ctx.org_id))
                 if refunds.delivery_waits_for_cash(d):
-                    raise Conflict("لم تُسوَّ فاتورة التوصيل بعد؛ سجّل تسليم مبلغ التوصيل أولًا من: "
-                                   f"{refunds.DELIVERY_CASH_STEPS}، ثم أجرِ المرتجع",
+                    raise Conflict(msg("sale.delivery_not_settled").format(steps=refunds.DELIVERY_CASH_STEPS),
                                    code="delivery_not_settled")
                 if d["status"] != "settled":
                     self._close_cashless_delivery(ctx, sid, d)
@@ -1973,7 +1974,7 @@ class Sales:
                     if _preview:
                         ctx.require(permission)
                     elif not ctx.approver_id or permission not in ctx.approver_permissions:
-                        raise Forbidden("رد مبلغ البطاقة أو التحويل نقدًا يحتاج الرقم السري للمالك أو المدير وسبب مكتوب",
+                        raise Forbidden(msg("sale.cash_override_needs_approval"),
                                         code="approval_required", details={"permission": permission})
                 if refund > can:
                     how = "نقدًا" if refund_method == "cash" else "على البطاقة"
@@ -1981,8 +1982,7 @@ class Sales:
                         raise Conflict(msg("sale.refund_transfer_unconfirmed").format(how=how, can=egp(can)),
                                        code="cash_refund_exceeds_paid",
                                        details={"max_cash": can, "refund": refund, "transfer_not_received": True})
-                    raise Conflict(f"هذا الجزء من الفاتورة كان آجلًا على حساب العميل فلا يُرد {how} (الحد الأقصى"
-                                   f" {egp(can)} ج)؛ أعد الباقي على حساب العميل",
+                    raise Conflict(msg("sale.credit_part_not_cash", how=how, can=egp(can)),
                                    code="cash_refund_exceeds_paid", details={"max_cash": can, "refund": refund})
             if (refund_method == "credit" and rules["refund_cap_mixed_credit"]
                     and refunds.has_multiple_tenders(self.db, ctx.org_id, s)):
@@ -2211,7 +2211,7 @@ class Sales:
                 "cash", "credit", "card", "transfer", "original"):
             raise ValidationFailed(msg("sale.payment_method"))
         if not isinstance(reason, str) or len(reason.strip()) < 3:
-            raise ValidationFailed("اكتب سبب الاستبدال")
+            raise ValidationFailed(msg("sale.exchange_reason_required"))
         reason = f"استبدال: {reason.strip()}"
         if sid == new_sid:
             raise ValidationFailed(msg("sale.exchange_new_invoice"))
@@ -2314,7 +2314,7 @@ class Sales:
         root = self.db.one("SELECT coalesce(part_of,id) id FROM sale_returns WHERE id=? AND org_id=?",
                            (rid, ctx.org_id))
         if not root:
-            raise NotFound("المرتجع غير موجود")
+            raise NotFound(msg("sale.return_not_found"))
         rid = root["id"]
         r = dict(self.db.one("SELECT r.*, u.full_name by_name FROM sale_returns r LEFT JOIN users u ON u.id=r.created_by"
                              " WHERE r.id=? AND r.org_id=?", (rid, ctx.org_id)))
@@ -2337,7 +2337,7 @@ class Sales:
     def void(self, ctx: Context, sid: str, reason: str) -> dict:
         ctx.require("sales.void")
         if len((reason or "").strip()) < 5:
-            raise ValidationFailed("اكتب سبب الإلغاء")
+            raise ValidationFailed(msg("sale.void_reason_required"))
         with self.db.transaction():
             s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
             if not s:
@@ -2467,21 +2467,21 @@ class Sales:
             params.append(sale_no)
         elif date_from and date_to:
             if mine_only:
-                raise Forbidden("فواتير الأيام السابقة للمدير والمالك فقط", code="forbidden",
+                raise Forbidden(msg("sale.totals_managers_only"), code="forbidden",
                                 details={"permission": "sales.totals"})
             try:
                 d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
             except ValueError:
-                raise ValidationFailed("التاريخ غير صحيح")
+                raise ValidationFailed(msg("sale.date_invalid"))
             if d2 < d1:
-                raise ValidationFailed("تاريخ النهاية قبل البداية")
+                raise ValidationFailed(msg("money.period_invalid"))
             q += " AND s.completed_at>=? AND s.completed_at<?"
             params += [local_day_bounds(d1)[0], local_day_bounds(d2)[1]]
             limit = 5000
         else:
             d = date.fromisoformat(day) if day else local_today()
             if mine_only and d != local_today():
-                raise Forbidden("فواتير الأيام السابقة للمدير والمالك فقط", code="forbidden",
+                raise Forbidden(msg("sale.totals_managers_only"), code="forbidden",
                                 details={"permission": "sales.totals"})
             lo, hi = local_day_bounds(d)
             q += " AND s.completed_at>=? AND s.completed_at<?"
@@ -2493,7 +2493,7 @@ class Sales:
     def day_summary(self, ctx: Context, day: str | None = None) -> dict:
         ctx.require("sales.read")
         if not ctx.can("sales.totals"):
-            raise Forbidden("إجمالي المبيعات للمدير والمالك فقط", code="forbidden",
+            raise Forbidden(msg("sale.totals_managers_only"), code="forbidden",
                             details={"permission": "sales.totals"})
         d = date.fromisoformat(day) if day else local_today()
         lo, hi = local_day_bounds(d)

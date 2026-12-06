@@ -44,7 +44,7 @@ def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str 
         try:
             date.fromisoformat(expiry_date)
         except ValueError as e:
-            raise ValidationFailed("تاريخ صلاحية غير صحيح") from e
+            raise ValidationFailed(msg("inventory.expiry_date_invalid")) from e
     owns = _owner_column(db)
     variants = _variant_column(db)         # 0045: absent on a database the upgrade has not reached yet
     rows = db.all("SELECT id, public_price FROM batches WHERE org_id=? AND item_id=? AND batch_no=?"
@@ -128,14 +128,14 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
     if not branch_id:
         raise ValidationFailed(msg("sale.branch_required"))
     if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:     # true is not 1 unit
-        raise ValidationFailed("الكمية يجب أن تكون عددًا صحيحًا غير صفري")
+        raise ValidationFailed(msg("inventory.qty_invalid"))
     if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
         raise NotFound(msg("inventory.item_not_found"))
     if not db.one("SELECT 1 FROM branches WHERE id=? AND org_id=?", (branch_id, ctx.org_id)):
-        raise NotFound("الفرع غير موجود")
+        raise NotFound(msg("inventory.branch_not_found"))
     if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",
                                (batch_id, ctx.org_id, item_id)):
-        raise NotFound("التشغيلة لا تخص هذا الصنف")
+        raise NotFound(msg("inventory.batch_item_mismatch"))
     if movement_type in ("sale_return", "purchase_reversal", "supplier_return"):
         from ..catalog.repack import guard_reversal          # U3-1: no old-size units back after a pack fix
         guard_reversal(db, ctx.org_id, item_id, movement_type, ref_type, ref_id, batch_id)

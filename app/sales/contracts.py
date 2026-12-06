@@ -37,10 +37,10 @@ def save(db: Database, ctx: Context, data: dict, cid: str | None = None) -> list
             v[k] = data[k]
     v["name"] = str(v.get("name") or "").strip()[:80]
     if len(v["name"]) < 2:
-        raise ValidationFailed("اكتب اسم الجهة (شركة، نقابة، نادٍ…)")
+        raise ValidationFailed(msg("contract.name_required"))
     for k in ("discount_local_bp", "discount_imported_bp"):
         if isinstance(v[k], bool) or not isinstance(v[k], int) or not 0 <= v[k] <= MAX_BP:   # true is not 1 bp
-            raise ValidationFailed("الخصم من 0 إلى 50%")
+            raise ValidationFailed(msg("contract.discount_range"))
     v["note"] = (str(v.get("note") or "").strip()[:200]) or None
     v["is_active"] = int(bool(v["is_active"]))
     cols = ("name", "discount_local_bp", "discount_imported_bp", "note", "is_active")
@@ -67,7 +67,7 @@ def link_customer(db: Database, ctx: Context, customer_id: str, contract_id: str
     if not c:
         raise NotFound(msg("contract.customer_not_found"))
     if contract_id is not None and not isinstance(contract_id, str):
-        raise ValidationFailed("اختر التعاقد")
+        raise ValidationFailed(msg("contract.choose"))
     if contract_id and not db.one("SELECT 1 FROM contracts WHERE id=? AND org_id=?", (contract_id, ctx.org_id)):
         raise NotFound(msg("contract.not_found"))
     with db.transaction():
@@ -191,7 +191,7 @@ def report(db: Database, ctx: Context, contract_id: str, date_from: str, date_to
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     rows = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.completed_at, s.total, s.discount_total, s.returned_total, s.on_credit, c.name customer,"
         " s.ticket_name, s.ticket_ref, s.ticket_no"
@@ -236,7 +236,7 @@ def claim(db: Database, ctx: Context, contract_id: str, date_from: str, date_to:
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     lines: list[dict] = []
     # the program: completed sales of this contract, each line at what the customer kept (outstanding_value)
     sales = {r["id"]: dict(r) for r in db.all(
