@@ -180,7 +180,8 @@ class TestKeepChangeBrowserReceipt(__import__("unittest").TestCase):
         self.assertIn("shown = keepIt ? cashPart : given", js)                 # Codex P2: given less the kept change
         self.assertIn("showCheckoutDevices(done, shown)", js)
         self.assertIn("async function showCheckoutDevices(sale, given)", js)
-        self.assertIn('printInFrame(`/receipt/${sale.id}${given ? `?given=${given}` : ""}`)', js)
+        self.assertIn("offerReceiptPage(sale.id, dv, given)", js)              # the page is offered, never opened unasked
+        self.assertIn('const pageUrl = `/receipt/${saleId}${given ? `?given=${given}` : ""}`', js)
         self.assertIn("keep_change: keepIt,", js)
 
 

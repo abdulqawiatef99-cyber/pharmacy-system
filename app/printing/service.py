@@ -46,6 +46,39 @@ def _receipt_destination(db: Database, ctx: Context, register) -> str:
     return "none" if target == "browser" else target or printer_target(db, ctx.org_id)
 
 
+def browser_on_purpose(db: Database, ctx: Context, register=None) -> bool:
+    """True when this till's receipts go to a browser page BY CHOICE ("browser" in the till's own printer field,
+    or in the program setting when the till has none). The screen may then print the page without asking."""
+    from . import settings as rs
+    register = register if register is not None else registers.current(db, ctx)
+    if not register:
+        return False
+    if register["receipt_printer"]:
+        return register["receipt_printer"] == "browser"
+    return rs.get(db, ctx.org_id).get("receipt_target") == "browser"
+
+
+def no_printer(db: Database, ctx: Context, register=None) -> PrintFailed:
+    """Why this till has no receipt printer, in words the cashier can act on. Never silently turned into a page:
+    the screen asks (open the settings, or print on a page on purpose), except when the owner chose "browser"."""
+    register = register if register is not None else registers.current(db, ctx)
+    if not register:
+        why, text = "no_register", "هذا الجهاز غير مربوط بكاشير، فلا توجد له طابعة إيصال (البرنامج ← الكاشير)"
+    elif browser_on_purpose(db, ctx, register):
+        why, text = "browser", "الإيصال مضبوط على الطباعة من المتصفح (البرنامج ← طابعة الإيصال والدرج)"
+    else:
+        why, text = "not_set", "لم تُختر طابعة الإيصال (البرنامج ← طابعة الإيصال والدرج)"
+    return PrintFailed(text, code="no_printer", details={"reason": why, "browser_on_purpose": why == "browser"})
+
+
+def require_destination(db: Database, ctx: Context) -> str:
+    """The receipt printer of this till, or PrintFailed(no_printer)."""
+    dest = _receipt_destination(db, ctx, registers.current(db, ctx))
+    if dest == "none":
+        raise no_printer(db, ctx)
+    return dest
+
+
 def _drawer_kick_available(db: Database, ctx: Context, register) -> bool:
     rid = register["id"]
     enabled = register["drawer_kick"] != 0 if rid == 1 else bool(register["drawer_kick"])
@@ -87,9 +120,9 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
     when = rs.fmt_when(accounts.parse_iso(sale["completed_at"]).astimezone(), cfg["time_format"])
     if sale["status"] == "voided" and sale.get("voided_at"):
         sale = {**sale, "voided_when": rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"])}
-    dest = target or _receipt_destination(db, ctx, registers.current(db, ctx))
-    if dest == "none":                      # browser printing chosen: not an error to show the cashier
-        raise PrintFailed("لم تُختر طابعة الإيصال (البرنامج ← طابعة الإيصال والدرج)", code="no_printer")
+    dest = target or require_destination(db, ctx)
+    if dest == "none":
+        raise no_printer(db, ctx)
     rendered = False
     try:
         seller = cashier = ""
@@ -222,6 +255,10 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
         dest = _receipt_destination(db, ctx, register)
     if dest == "none":
         out["receipt"] = "browser" if want_receipt else "none"
+        if want_receipt:
+            err = no_printer(db, ctx, register)
+            out["message"], out["receipt_reason"] = err.message, err.details["reason"]
+            out["browser_on_purpose"] = err.details["browser_on_purpose"]
         out["drawer"] = "unsupported" if want_drawer else "none"
         return out
     pulse_with_receipt = want_drawer and want_receipt and not drawer_first
