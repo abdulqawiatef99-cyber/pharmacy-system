@@ -17,6 +17,17 @@ from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import run_node
 from tests.test_api import H, APICase
 
+
+def _on_the_pharmacy_clock(utc_iso: str) -> str:
+    """What the export writes for this moment: Cairo where the machine has a time-zone database, else the
+    machine's own clock, as the rest of the program does (a Windows runner has no database and sits on UTC)."""
+    from datetime import datetime, timezone
+
+    from app.reports import export
+    dt = datetime.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    dt = dt.astimezone(export._CAIRO) if export._CAIRO else dt.astimezone()
+    return dt.strftime("%Y-%m-%d %H:%M")
+
 ROOT = Path(__file__).resolve().parents[1]
 STAFF_PW = "Cashier-Pass-2026"
 
@@ -262,8 +273,9 @@ class TestExcelKeepsRealDates(unittest.TestCase):
                             "rows": [["2026-11-21T04:05:00.000Z"], ["2026-11-21T11:40:00.000Z"]]}]}
         ws = load_workbook(_io.BytesIO(xlsx(spec))).worksheets[0]
         early, late = ws.cell(2, 1).value, ws.cell(3, 1).value
-        self.assertEqual(early, "2026-11-21 06:05")        # Cairo is UTC+2: 04:05Z is 06:05
-        self.assertEqual(late, "2026-11-21 13:40")
+        self.assertEqual(early, _on_the_pharmacy_clock("2026-11-21T04:05:00.000Z"))   # Cairo: 06:05
+        self.assertEqual(late, _on_the_pharmacy_clock("2026-11-21T11:40:00.000Z"))    # Cairo: 13:40
+        self.assertLess(early, late)
         self.assertIsInstance(early, str)                  # text, year first: it sorts as it reads
         self.assertLess(early, late)                       # the same day, in order
         # the column is fixed at 24-hour on purpose, so it keeps sorting inside a day: the 12/24 setting is for
@@ -554,10 +566,10 @@ class TestTheExportKeepsTheSortableClock(APICase):
         self.http_login()
         r = self.c.put("/api/settings/receipt", headers=H, json={"time_format": "12"})
         self.assertEqual(r.status_code, 200, r.text[:300])
-        self.assertEqual(self.cell(), "2026-11-21 18:05")        # never «6:05 م»: the column has to sort
+        self.assertEqual(self.cell(), _on_the_pharmacy_clock("2026-11-21T16:05:00.000Z"))        # never «6:05 م»: the column has to sort
         r = self.c.put("/api/settings/receipt", headers=H, json={"time_format": "24"})
         self.assertEqual(r.status_code, 200, r.text[:300])
-        self.assertEqual(self.cell(), "2026-11-21 18:05")
+        self.assertEqual(self.cell(), _on_the_pharmacy_clock("2026-11-21T16:05:00.000Z"))
 
 
 if __name__ == "__main__":
