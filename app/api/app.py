@@ -59,6 +59,7 @@ from ..procurement import deadstock
 from ..sales import registers
 from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
+from ..printing import documents as print_docs
 from ..printing import service as printing
 from .hostcheck import address_kind
 import html as _html
@@ -152,7 +153,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -3500,9 +3501,31 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def print_receipt(req):
         ctx = ctx_of(req)
-        await body(req)
         # a reprint never opens the drawer (#81): the automatic pulse belongs to the sale's completion only
-        return J(await run_in_threadpool(printing.print_receipt, db, ctx, req.path_params["id"]))
+        # `given` (cash handed over) only shapes the change line on the paper; the sale itself is untouched
+        b = await body(req)
+        given = b.get("given", 0)
+        if isinstance(given, bool) or not isinstance(given, int) or not 0 <= given <= 100_000_000:
+            given = 0
+        return J(await run_in_threadpool(printing.print_receipt, db, ctx, req.path_params["id"], given=given))
+
+    @handler
+    async def print_return_receipt(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_return_receipt, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_report(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_supplier_return(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_supplier_return, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_drawer(req):
@@ -4195,6 +4218,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/receipt", receipt_settings, methods=["GET", "PUT"]),
         Route("/api/settings/receipt/logo", receipt_logo),
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
+        Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
+        Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),
         Route("/api/print/test", print_test, methods=["POST"]),

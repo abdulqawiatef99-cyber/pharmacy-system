@@ -1,0 +1,211 @@
+"""The other receipt-like papers, printed straight to the receipt printer from inside the program:
+the return slip, the shift (closing) report and the supplier-return slip.
+
+Same road as a sale receipt (service.print_receipt): the rows are laid out as one bitmap by escpos.render_receipt
+(Arabic shaping needs it) and sent with the till's own printer. No page, no print dialog. There is no
+silent fallback: with no printer the caller gets PrintFailed(no_printer) and the screen asks what to do.
+The HTML pages (/return-receipt, /shift-report, /supplier-return) stay: the screen prints one of them only
+when the cashier chooses so."""
+from __future__ import annotations
+
+import logging
+
+from ..core import accounts, audit
+from ..core.permissions import Context
+from ..db import Database
+from . import escpos
+from .service import PrintFailed, require_destination
+
+log = logging.getLogger("pharm.print")
+
+Rows = list[escpos.ReceiptRow]
+_amount = escpos._receipt_amount
+
+
+def _width(cfg: dict) -> int:
+    return escpos.DOTS_58MM if cfg.get("paper") == 58 else escpos.DOTS_80MM
+
+
+def _org(db: Database, ctx: Context) -> str:
+    return db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+
+
+def _when(cfg: dict, iso: str | None) -> str:
+    from . import settings as rs
+    return rs.fmt_when(accounts.parse_iso(iso).astimezone(), cfg["time_format"]) if iso else "—"
+
+
+def _name(it: dict, cfg: dict) -> str:
+    if it.get("hide_on_receipt"):
+        return "—"
+    key = "name_ar" if cfg.get("names") == "ar" else "name_en"
+    return escpos.upper_en(it.get(key) or it["name"])
+
+
+# ------------------------------------------------------------------ the rows of each paper
+def return_rows(org: str, x: dict, cfg: dict) -> Rows:
+    """Return slip: what came back, how much, how it was refunded, who and why (as the /return-receipt page)."""
+    r, sale = x["return"], x["sale"]
+    MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
+    exchange = x["exchange"]
+    parts = exchange["refund_due"] if exchange else x["refund_payments"]
+    total_back = exchange["settled"]["refund"] if exchange else r["total"]
+    sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
+    out: Rows = [("title", cfg.get("title") or org, "")]
+    out.extend(("center", ln, "") for ln in cfg.get("lines") or () if ln)
+    if cfg.get("header"):
+        out.append(("center", cfg["header"], ""))
+    out.extend([("rule", "", ""), ("total", "إيصال مرتجع", ""),
+                ("small", f"فاتورة رقم {sale['sale_no']}", ""),
+                ("small", f"بيعت {sold}", _when(cfg, r["created_at"])),
+                ("small", f"سجّله: {r['by_name'] or ''}", "")])
+    if sale.get("customer"):
+        out.append(("small", f"العميل: {sale['customer']['name']}", ""))
+    out.append(("rule", "", ""))
+    for line in x["lines"]:
+        item = line["item"]
+        unit = item["base_unit"] if item.get("base_unit") not in (None, "unit") else "وحدة"
+        out.append(("row", _name(item, cfg), f"{line['returned_now']} {unit}"))
+    out.append(("rule", "", ""))
+    if exchange:
+        out.append(("row", "قيمة الأصناف المرتجعة في الاستبدال", _amount(r["total"])))
+    out.append(("total", "المبلغ المرتجع", _amount(total_back)))
+    for p in parts:
+        out.append(("row", MET.get(p["method"], "") + (f" · {p['channel']}" if p.get("channel") else ""), _amount(p["amount"])))
+    out.extend([("small", f"السبب: {r['reason']}", ""), ("rule", "", ""), ("small", "توقيع العميل: ................", "")])
+    return out
+
+
+def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
+    """Closing report (as the /shift-report page): sales, cash, counted money, difference, drawer, signatures."""
+    from ..sales.cash import DENOMINATIONS
+    t = lambda iso: _when(cfg, iso)  # noqa: E731
+    m = _amount
+    k = r["cash_by_kind"]
+    diff = r["difference"]
+    out: Rows = [("title", org, ""), ("center", f"تقرير إغلاق الشيفت — {r['register_name']}", ""),
+                 ("small", f"من {t(r['opened_at'])} ({r['opened_by_name'] or ''})", ""),
+                 ("small", f"إلى {t(r['closed_at'])} ({r['closed_by_name'] or ''})", "")]
+    if r.get("closed_at"):
+        mins = int((accounts.parse_iso(r["closed_at"]) - accounts.parse_iso(r["opened_at"])).total_seconds() // 60)
+        out.append(("small", f"مدة الشيفت: {mins // 60} ساعة و{mins % 60} دقيقة", ""))
+    out.extend([("rule", "", ""), ("row", "عدد الفواتير", str(r["sales_count"])), ("row", "إجمالي المبيعات", m(r["sales_total"]))])
+    for label, key, count in (("الخصومات", "discount_total", None), ("مرتجعات", "returns_total", "returns_count"),
+                              ("منها مرتجع على البطاقة", "card_refunds", None), ("منها مرتجع للمحفظة", "transfer_refunds", None),
+                              ("منها مرتجع على حساب العميل", "credit_refunds", None)):
+        if r.get(key):
+            out.append(("row", f"{label} ({r[count]})" if count else label, m(r[key])))
+    if r["voided_count"]:
+        out.append(("row", "فواتير ملغاة", str(r["voided_count"])))
+    out.append(("rule", "", ""))
+    for label, v in (("رصيد البداية", r["opening_cash"]), ("مبيعات نقدي", k.get("sale", 0)),
+                     ("تحصيل من العملاء", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
+                     ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)),
+                     ("إيداع", k.get("deposit", 0)), ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))):
+        if v or label == "رصيد البداية":
+            out.append(("row", label, m(v)))
+    out.append(("total", "المتوقع في الخزينة", m(r["expected_cash"])))
+    den = r["counted_detail"] or {}
+    dens = [(d, den[str(d)]) for d in DENOMINATIONS if den.get(str(d))]
+    if dens:
+        out.append(("rule", "", ""))
+        out.extend(("row", f"{d / 100:g} × {n}", m(d * n)) for d, n in dens)
+    out.append(("total", "المعدود", m(r["counted_cash"])))
+    if r["status"] == "closed":
+        out.append(("total", "✓ مطابق" if not diff else ("✕ عجز" if diff < 0 else "⚠ زيادة"), m(abs(diff or 0))))
+    if r["by_channel"]:
+        out.append(("rule", "", ""))
+        for c in r["by_channel"]:
+            out.append(("row", f"{'بطاقة' if c['method'] == 'card' else 'تحويل'} — {c['channel']}", m(c["amount"] - c.get("refunded", 0))))
+            if c.get("refunded"):
+                out.append(("row", "مرتجع على نفس المحفظة", m(c["refunded"])))
+    if r["credit_total"]:
+        out.append(("row", "آجل", m(r["credit_total"])))
+        out.extend(("row", f"آجل فاتورة {c['sale_no']} — {c['customer'] or 'بدون اسم'}", m(c["on_credit"]))
+                   for c in r.get("credit_sales") or [])
+    disc = r.get("discount_by_user") or []
+    if disc:
+        out.append(("rule", "", ""))
+        out.extend(("row", f"خصم {d['name'] or ''} ({d['n']} فاتورة)", m(d["total"])) for d in disc)
+    fl = r.get("float_left")
+    if r["status"] == "closed" and fl is not None:
+        out.extend([("rule", "", ""), ("row", "الفكة اللي فضلت في الخزينة", m(fl))])
+        keep = (r.get("float_split") or {}).get("keep") or {}
+        out.extend(("row", f"{int(d) / 100:g} × {n}", m(int(d) * n)) for d, n in sorted(keep.items(), key=lambda kv: -int(kv[0])))
+        out.append(("row", "اتحوّل للخزينة الرئيسية", m((r["counted_cash"] or 0) - fl)))
+    if r.get("close_note"):
+        out.append(("small", f"ملاحظة: {r['close_note']}", ""))
+    out.extend([("rule", "", ""), ("row", "فتح الدرج مع البيع النقدي", str(r["drawer_auto_count"])),
+                ("row", "فتح الدرج من غير بيع", str(r["drawer_manual_count"]))])
+    for d in r["drawer_manual"]:
+        why = f"{t(d['at'])} {d.get('by') or ''} — {d.get('reason') or ''}" + (f" : {d['note']}" if d.get("note") else "")
+        out.append(("detail", why + (" (فشل)" if d.get("outcome") == "failed" else ""), ""))
+    out.extend([("rule", "", ""), ("small", "توقيع الكاشير: ..................", ""),
+                ("small", "توقيع المستلم: ..................", "")])
+    return out
+
+
+def supplier_return_rows(org: str, r: dict, cfg: dict) -> Rows:
+    """Supplier-return slip, narrow for the roll (the A4 /supplier-return page carries the same facts)."""
+    show = "total" in r
+    out: Rows = [("title", org, ""), ("total", f"إذن مرتجع للمورد رقم {r['return_no']}", ""),
+                 ("small", f"المورد: {r['supplier']}", _when(cfg, r["created_at"])),
+                 ("small", f"سجّله: {r['by_name'] or ''}", "")]
+    if r.get("credit_note_no"):
+        out.append(("small", f"إشعار المورد: {r['credit_note_no']}", ""))
+    out.append(("rule", "", ""))
+    for i, l in enumerate(r["lines"], 1):
+        qty = f"{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}"
+        out.append(("row", escpos.upper_en(l.get("name_en") or l.get("name_ar") or ""), qty))
+        bits = [f"تشغيلة {l['batch_no']}" if l.get("batch_no") else "", f"صلاحية {(l.get('expiry_date') or '')[:7]}" if l.get("expiry_date") else "",
+                l.get("reason_label") or ""]
+        out.append(("detail", " · ".join(b for b in bits if b), ""))
+        if show:
+            value = l["unit_value"] * l["qty_base"] + (l.get("tax_value") or 0)
+            out.append(("detail", f"سعر الوحدة {_amount(l['unit_value'])}", _amount(value)))
+    if show:
+        out.extend([("rule", "", ""), ("total", "الإجمالي", _amount(r["total"]))])
+    if r.get("note"):
+        out.append(("small", f"ملاحظة: {r['note']}", ""))
+    out.extend([("rule", "", ""), ("small", "توقيع الصيدلية: ................", ""),
+                ("small", "توقيع مندوب المورد: ................", "")])
+    return out
+
+
+# ------------------------------------------------------------------ sending
+def _send(db: Database, ctx: Context, rows: Rows, cfg: dict, action: str, entity: str, entity_id: str) -> dict:
+    dest = require_destination(db, ctx)
+    try:
+        img = escpos.render_receipt(rows, _width(cfg), template=cfg.get("template", "detailed"))
+        escpos.send(dest, escpos.receipt_job(img))
+    except escpos.PrinterError as e:
+        with db.transaction():
+            audit.record(db, ctx, action, entity, entity_id, after={"outcome": "not_printed", "error": str(e)[:200]})
+        raise PrintFailed(str(e)) from e
+    with db.transaction():
+        audit.record(db, ctx, action, entity, entity_id, after={"outcome": "sent"})
+    return {"ok": True}
+
+
+def print_return_receipt(db: Database, ctx: Context, return_id: str) -> dict:
+    from . import settings as rs
+    from ..sales.service import Sales
+    x = Sales(db).return_receipt(ctx, return_id)           # checks the permission, the organisation, the id
+    cfg = rs.get(db, ctx.org_id)
+    return _send(db, ctx, return_rows(_org(db, ctx), x, cfg), cfg, "print.return_receipt", "sale_return", x["return"]["id"])
+
+
+def print_shift_report(db: Database, ctx: Context, shift_id: str) -> dict:
+    from . import settings as rs
+    from ..sales.cash import CashDrawer
+    r = CashDrawer(db).report(ctx, shift_id)               # same access rule as the page (own shift, or manager)
+    cfg = rs.get(db, ctx.org_id)
+    return _send(db, ctx, shift_rows(_org(db, ctx), r, cfg), cfg, "print.shift_report", "shift", shift_id)
+
+
+def print_supplier_return(db: Database, ctx: Context, return_id: str) -> dict:
+    from . import settings as rs
+    from ..procurement import returns
+    r = returns.get(db, ctx, return_id)
+    cfg = rs.get(db, ctx.org_id)
+    return _send(db, ctx, supplier_return_rows(_org(db, ctx), r, cfg), cfg, "print.supplier_return", "supplier_return", return_id)

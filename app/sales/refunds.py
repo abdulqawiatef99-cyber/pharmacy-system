@@ -217,6 +217,22 @@ def delivery_waits_for_cash(d) -> bool:
 
 DELIVERY_CASH_STEPS = "شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة"
 
+# a cashless delivery return closes the delivery itself, so the sale has to land in a shift (its card / wallet
+# amount is counted on the shift it belongs to, and on no shift at all when it has none) - review P2
+DELIVERY_SHIFT_NOTE = ("فاتورة التوصيل دي اتباعت من غير شيفت مفتوح — افتح شيفت من شاشة الخزينة الأول عشان "
+                       "مبلغ الكارت أو المحفظة يظهر في تقرير الشيفت، وبعدها أجرِ المرتجع")
+
+
+def delivery_needs_shift(db, ctx, sale, d) -> bool:
+    """A delivery paid in full without cash is closed by its return, and that close joins the sale to the open
+    shift - the one place its card / wallet amount is counted. With no shift open it would join nothing and
+    reach no report ever, so the return waits for one, the way «وصل المبلغ إلى الخزينة» refuses (review P2).
+    A sale that already belongs to a shift (even a closed one) needs no new shift: it is counted there."""
+    if not d or d["status"] == "settled" or sale["shift_id"]:
+        return False
+    from . import cash
+    return cash.open_shift_id(db, ctx, sale["branch_id"]) is None
+
 
 def plan(db, ctx, sale, *, rules, rounding_left=None):
     """How the money goes back on this invoice, as the return screen shows it (owner 04/12/2026, part 2 of
@@ -236,6 +252,9 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
             return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
                     "note": "فاتورة توصيل لسه مااتسلمتش — سجّل تسليم مبلغ التوصيل الأول من: "
                             f"{DELIVERY_CASH_STEPS}، وبعدها المرتجع"}
+        if delivery_needs_shift(db, ctx, sale, d):
+            return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
+                    "note": DELIVERY_SHIFT_NOTE}
     ways = [m for m, paid in (("cash", sale["paid_cash"] or 0), ("card", sale["paid_card"] or 0),
                               ("transfer", sale["paid_transfer"] or 0),
                               ("credit", (sale["on_credit"] or 0) if sale["customer_id"] else 0)) if paid]
