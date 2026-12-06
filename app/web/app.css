@@ -471,8 +471,11 @@ fieldset.lblp legend { padding: 0 6px; font-weight: 700; } fieldset.lblp p { gri
 /* F36 guided tour (#247): a bubble with an arrow, no backdrop; the ring never takes the mouse */
 .tour-ring { position: fixed; z-index: 9998; pointer-events: none; border: 3px solid var(--focus); border-radius: 10px;
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 25%, transparent); transition: all .15s ease; }
-.tour-bub { position: fixed; z-index: 9999; width: min(320px, calc(100vw - 16px)); padding: 12px 14px; direction: rtl; text-align: start;
+/* a click on the bubble's own body reaches what is under it: a cashier pressing «إتمام البيع» under the tour
+   must get the sale, not the bubble (owner, night 06/12) */
+.tour-bub { position: fixed; z-index: 9999; width: min(320px, calc(100vw - 16px)); padding: 12px 14px; direction: rtl; text-align: start; pointer-events: none;
   background: var(--panel); color: var(--ink); border: 2px solid var(--brand); border-radius: var(--radius); box-shadow: 0 8px 28px rgba(0, 0, 0, .25); }
+.tour-bub button, .tour-bub a, .tour-bub input { pointer-events: auto; }
 .tour-bub h3 { margin: 0 0 4px; font-size: 1rem; color: var(--brand); }
 .tour-bub p { margin: 0 0 8px; line-height: 1.6; }
 .tour-bub .tour-n { margin: 0; }
@@ -485,7 +488,13 @@ fieldset.lblp legend { padding: 0 6px; font-weight: 700; } fieldset.lblp p { gri
 .tour-bub[data-side="down"] .tour-arrow { bottom: -9px; border-left: 0; border-top: 0; }
 .tour-bub[data-side="none"] .tour-arrow { display: none; }
 .tourbtn { margin-inline-start: 8px; vertical-align: middle; }
-@media print { .tour-bub, .tour-ring, .tourbtn { display: none !important; } }
+@media print { .tour-bub, .tour-ring, .tourbtn, .sale-done { display: none !important; } }
+/* the sale that just finished, kept on the screen until the cashier moves on: the invoice number, the total, the
+   change and what the printer did (owner, night 06/12: «إتمام البيع» closed with nothing to check) */
+.sale-done { margin: 0 0 10px; border: 2px solid var(--ok); background: var(--ok-bg); }
+.sale-done .sale-done-t { margin: 0 0 4px; font-size: 1.05rem; font-weight: 600; color: var(--ok); }
+.sale-done p { margin: 0 0 6px; }
+.sale-done .row { gap: 8px; flex-wrap: wrap; align-items: center; }
 
 /* money accounts (F105) */
 .err { color: var(--err, #b42318); }
