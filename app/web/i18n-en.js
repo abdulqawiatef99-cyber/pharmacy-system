@@ -2408,6 +2408,7 @@ window.I18N_EN = {
 "اعتماد فواتير الشراء وإضافتها للمخزون": "Approve purchase invoices and add them to stock",
 "إلغاء فاتورة شراء معتمدة": "Cancel an approved purchase invoice",
 "مرتجع جزئي لسطر شراء عليه بونص (بسبب مكتوب)": "Partial return of a purchase line that has a bonus (with a written reason)",
+"مرتجع مورد بالعلبة": "Supplier return by the box",
 "استلام صنف صلاحيته أقل من 3 شهور (بسبب مكتوب)": "Receive an item with less than 3 months to expiry (with a written reason)",
 "عرض المخزون": "View stock",
 "تسويات المخزون": "Stock adjustments",
