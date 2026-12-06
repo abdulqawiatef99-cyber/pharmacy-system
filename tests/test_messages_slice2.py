@@ -3,6 +3,7 @@
 Each one now logs the reason and raises a sentence from the dictionary; none of them puts a
 spooler message on the cashier's screen. The behaviour is what matters here, not the source.
 """
+from contextlib import ExitStack
 import unittest
 from decimal import Decimal
 from unittest import mock
@@ -21,6 +22,16 @@ from tests.helpers import DBTestCase
 BOOM = "WINSPOOL 0x0000007B boom-2460"
 
 
+def _no_raqm_render():
+    """Windows CI has no raqm, so render_receipt refuses before the printer is reached; these tests are about
+    what happens AFTER the printer fails, so a plain image stands in for the receipt there (Linux keeps the real one)."""
+    from contextlib import nullcontext
+    from PIL import Image
+    if escpos.shaping_available():
+        return nullcontext()
+    return mock.patch.object(escpos, "render_receipt", side_effect=lambda *a, **k: Image.new("1", (576, 24), 1))
+
+
 class Printing(DBTestCase):
     def setUp(self):
         super().setUp()
@@ -37,9 +48,11 @@ class Printing(DBTestCase):
         s.complete(self.ctx, self.sid, paid_cash=d["total"], safety_decisions={i: "x" for i in range(len(f))})
 
     def boom(self):
-        return mock.patch.object(escpos, "send", side_effect=escpos.PrinterError(BOOM))
+        stack = ExitStack()
+        stack.enter_context(_no_raqm_render())
+        stack.enter_context(mock.patch.object(escpos, "send", side_effect=escpos.PrinterError(BOOM)))
+        return stack
 
-    @unittest.skipUnless(escpos.shaping_available(), "raqm not available here (Windows CI): the receipt image fails before the printer is reached")
     def test_the_sale_receipt_says_it_did_not_print_and_logs_why(self):
         with self.boom():
             with self.assertLogs("pharm.print", level="WARNING") as cm:

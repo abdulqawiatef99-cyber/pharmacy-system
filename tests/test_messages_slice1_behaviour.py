@@ -1,5 +1,5 @@
 """Behavioural proof for slice one: each printing path really raises the sentence and logs the reason."""
-import unittest
+from contextlib import ExitStack
 from unittest import mock
 
 from app.core.errors import ValidationFailed
@@ -9,11 +9,23 @@ from app.printing import escpos, service as ps, settings as rs
 from tests.test_api import APICase
 
 
+def _no_raqm_render():
+    """Windows CI has no raqm, so render_receipt refuses before the printer is reached; these tests are about
+    what happens AFTER the printer fails, so a plain image stands in for the receipt there (Linux keeps the real one)."""
+    from contextlib import nullcontext
+    from PIL import Image
+    if escpos.shaping_available():
+        return nullcontext()
+    return mock.patch.object(escpos, "render_receipt", side_effect=lambda *a, **k: Image.new("1", (576, 24), 1))
+
+
 class Printing(APICase):
     def boom(self):
-        return mock.patch.object(escpos, "send", side_effect=escpos.PrinterError("WINSPOOL 0x0000007B boom-1234"))
+        stack = ExitStack()
+        stack.enter_context(_no_raqm_render())
+        stack.enter_context(mock.patch.object(escpos, "send", side_effect=escpos.PrinterError("WINSPOOL 0x0000007B boom-1234")))
+        return stack
 
-    @unittest.skipUnless(escpos.shaping_available(), "raqm not available here (Windows CI): the receipt image fails before the printer is reached")
     def test_print_test(self):
         with self.boom():
             with self.assertLogs("pharm.print", level="WARNING") as cm:
