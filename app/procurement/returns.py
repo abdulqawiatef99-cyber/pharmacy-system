@@ -6,7 +6,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
-from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inv
@@ -29,6 +29,12 @@ def suggest_value(db: Database, ctx: Context, item_id: str, batch_id: str | None
 
 def _half_up(v: Decimal) -> int:
     return int(v.to_integral_value(ROUND_HALF_UP))
+
+
+def _pack_size(db: Database, ctx: Context, item_id: str) -> int:
+    """Units in the supplier's box (owner 05/12/2026 7:53 PM: the return is counted in the box that was bought)."""
+    r = db.one("SELECT pack_size FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    return max(1, int((r["pack_size"] if r else None) or 1))
 
 
 def _unit_cost(db: Database, ctx: Context, item_id: str, batch_id: str | None, supplier_id: str | None) -> Decimal | None:
@@ -70,6 +76,30 @@ def _pieces(qty: int, value: int) -> list[tuple[int, int]]:
     return [(qty, base)] if not extra else [(qty - extra, base), (extra, base + 1)]
 
 
+def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id: str | None) -> dict:
+    """What the supplier's own approved invoices still allow to go back of this lot, counted in boxes (owner
+    05/12/2026 7:53 PM: the return is the supplier's box, from their purchase invoice, at the same discount, and
+    never more boxes than were bought from them). `box_value` is the next box at the invoice's net price after
+    its discount (and its share of an invoice-level discount or tax), the same figure create() credits."""
+    ctx.require("purchases.return_by_box")
+    ps = _pack_size(db, ctx, item_id)
+    receipts, lines, traced, _ = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
+    bought = sum(l["paid_units"] + l["bonus_units"] for l in lines.values())
+    returned = sum(l["paid_returned"] + l["bonus_returned"] for l in lines.values())
+    left = sum(r["left"] for r in receipts)
+    box_value = 0
+    for line in sorted(lines.values(), key=lambda l: l["line_no"]):
+        if line["paid_units"] - line["paid_returned"] >= ps:
+            net, tax = line_value(line, ps)
+            box_value = net + tax
+            break
+    return {"pack_size": ps, "bought_units": bought, "returned_units": returned, "left_units": left,
+            "bought_boxes": bought // ps, "returned_boxes": returned // ps, "left_boxes": left // ps,
+            "left_extra_units": left % ps, "box_value": box_value,
+            "supplier_mismatch": bool(traced) and not receipts,
+            "on_hand": inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)}
+
+
 def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note: str | None = None, *,
            explicit_unit_values: bool = False) -> dict:
     ctx.require("purchases.approve")
@@ -83,12 +113,25 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
         if not isinstance(ln, dict):
             raise ValidationFailed("بيانات الصنف المرتجع غير صحيحة")
         item_id, batch_id = str(ln.get("item_id") or ""), (ln.get("batch_id") or None)
-        qty, reason = ln.get("qty_base"), ln.get("reason")
+        qty, reason, packs = ln.get("qty_base"), ln.get("reason"), ln.get("qty_packs")
         if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
             raise NotFound("صنف غير موجود")
         if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",
                                    (batch_id, ctx.org_id, item_id)):
             raise NotFound("التشغيلة لا تخص الصنف")
+        if packs is not None:
+            # owner rule 06/12: the box return moves stock and money, so it stays off for every role but his
+            if not ctx.can("purchases.return_by_box"):
+                raise Forbidden("مرتجع المورد بالعلبة مش متفعّل ليك — سيبها بالوحدة زي شاشة المرتجع العادية، "
+                                "أو اطلب من المالك يفعّلهالك", code="box_return_locked",
+                                details={"permission": "purchases.return_by_box"})
+            # owner 05/12/2026 7:53 PM: the quantity is the supplier's box, not the strip
+            if not isinstance(packs, int) or isinstance(packs, bool) or packs <= 0:
+                raise ValidationFailed("عدد العلب غير صحيح")
+            ps = _pack_size(db, ctx, item_id)
+            if qty is not None and qty != packs * ps:
+                raise ValidationFailed("الكمية بالعلبة والوحدة مش متطابقين")
+            qty = packs * ps
         if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:     # true is not 1 unit
             raise ValidationFailed("الكمية غير صحيحة")
         if reason not in REASONS:
@@ -100,7 +143,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 ctx.require("suppliers.pay")
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValidationFailed("قيمة الوحدة غير صحيحة")
-        clean.append((item_id, batch_id, qty, value, reason))
+        clean.append((item_id, batch_id, qty, value, reason, packs is not None))
     rid = new_id()
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
@@ -113,7 +156,17 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                    " VALUES (?,?,?,?,?,0,?,?)", (rid, ctx.org_id, ctx.branch_id, supplier_id, no,
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
-        for item_id, batch_id, qty, value, reason in clean:
+        for item_id, batch_id, qty, value, reason, by_box in clean:
+            if by_box:
+                # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
+                # than were bought from them — said before the shelf, because it is the rule the screen shows
+                cap = cap_for(db, ctx, supplier_id, item_id, batch_id)
+                if cap["supplier_mismatch"]:
+                    raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
+                                   code="return_supplier_mismatch", details=cap)
+                if qty > cap["left_units"]:
+                    raise Conflict(f"عدد العلب أكبر من اللي اشتريته من المورد ده؛ الفاضل {cap['left_boxes']} علبة"
+                                   f" ({cap['left_units']} وحدة)", code="return_exceeds_bought", details=cap)
             available = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
             if qty > available:
                 lot = "التشغيلة" if batch_id else "الرصيد بدون تشغيلة"

@@ -1338,6 +1338,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J(returns.from_invoice(db, ctx, qp.get("supplier", ""), qp.get("no", ""), qp.get("id") or None))
             if rid == "invoices":       # review h7: pick the invoice from the supplier's list
                 return J(returns.invoices_for(db, ctx, qp.get("supplier", ""), qp.get("item") or None))
+            if rid == "cap":            # owner 05/12: how many of this supplier's boxes are still returnable
+                return J(returns.cap_for(db, ctx, qp.get("supplier", ""), qp.get("item", ""), qp.get("batch") or None))
             if rid:
                 return J(returns.get(db, ctx, rid))
             return J(returns.listing(db, ctx, qp.get("from", ""), qp.get("to", ""), qp.get("supplier") or None))
