@@ -21,6 +21,8 @@ const fmtStock = (q, it) => {
   if (p <= 1) return `${q} ${unitName(it)}`;
   return [packs ? `${packs} ${packName(it)}` : "", rest ? `${rest} ${unitName(it)}` : ""].filter(Boolean).join(" + ");
 };
+// the same reading for a signed quantity: «−77 علبة + 4 شريط» for a shortage, «3 شريط» for a surplus
+const fmtStockSigned = (q, it) => `${q < 0 ? "−" : ""}${fmtStock(Math.abs(q), it) || "0"}`;
 // Arabic-Indic (٠-٩) and Persian (۰-۹) digits as ASCII, and the one place a number box is allowed to see them:
 // a type=number input drops a «١» keystroke and stays EMPTY, so a cashier typing ١٠٠٠٠ opened the shift on 0.
 const AR_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/;
@@ -48,6 +50,21 @@ function mixedQty(packs, units, ps) {
   if (p == null || u == null) return null;
   const q = p * Math.max(1, ps || 1) + u;
   return q > 0 && Number.isSafeInteger(q) ? q : null;
+}
+// stocktake (ADR-021): the counted quantity is the same box + unit pair a sale line asks for (UX-27), and a
+// typed «0» is a real count («مفيش على الرف»), which is why this is not mixedQty: base units out, whole parts only.
+// An EMPTY pair is not a count of zero: it is refused (null), so a stray Enter on the empty form saves nothing
+// instead of writing the whole shelf off as a shortage.
+function countedQty(packs, units, ps) {
+  const whole = (v) => {
+    const t = digits(v ?? "").trim();
+    return t === "" ? 0 : /^\d{1,6}$/.test(t) ? Number(t) : null;
+  };
+  if (String(packs ?? "").trim() === "" && String(units ?? "").trim() === "") return null;
+  const p = whole(packs), u = whole(units);
+  if (p == null || u == null) return null;
+  const q = p * Math.max(1, ps || 1) + u;
+  return Number.isSafeInteger(q) ? q : null;
 }
 const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(digits(v)) * 100));
 // exact piasters from the typed text, never rounded: "475.5" -> 47550, "-20" -> -2000; "475.005" or "1e3" -> null
@@ -4488,7 +4505,7 @@ async function viewCountSession(id) {
   app.innerHTML = `
   <section class="panel">
     <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
-    <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالوحدة الصغرى (شريط/وحدة).</p>
+    <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
@@ -4519,10 +4536,16 @@ async function viewCountSession(id) {
   const chooseItem = (it) => {
     foundMode = false;
     COUNT_ITEM = it;
+    const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;   // ADR-021: same pair as a sale line
     $("#cntPick").innerHTML = "";
     $("#cntItem").innerHTML = `<div class="panel"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
       <div class="muted">${esc(it.strength_norm || "")} ${esc(it.dosage_form || "")} — العبوة ${it.pack_size} ${esc(unitName(it))} — موقع ${esc(it.location || "—")}</div>
-      <div class="row mt"><label class="f">الكمية <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>
+      <div class="row mt">${mix
+        ? `<label class="f">${esc(packName(it))} <input id="cntQtyP" type="number" min="0" step="1" inputmode="numeric"></label>
+           <span class="plus">+</span>
+           <label class="f">${esc(unitName(it))} <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>`
+        : `<label class="f">الكمية (${esc(unitName(it))}) <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>`}
+      <span id="cntMixOut" class="muted small"></span>
       <label class="f">الموقع <input id="cntLoc" value="${esc(it.location || "")}"></label>
       <label class="f"><span>إضافة على السابق</span><input id="cntAdd" type="checkbox"></label>
       <button class="btn" id="cntSave">حفظ</button>
@@ -4530,15 +4553,34 @@ async function viewCountSession(id) {
       <div id="cntFoundBox" class="row mt" hidden><label class="f">رقم التشغيلة <input id="cntBatch" autocomplete="off"></label>
       <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
       <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
-    $("#cntQty").focus();
+    // the base units the two boxes add up to, while they are being typed: 30 + 4 shows 604 on the screen too
+    const showQty = () => {
+      const q = countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps);
+      $("#cntMixOut").textContent = q == null ? "" : `= ${q} وحدة`;
+    };
+    $("#cntQtyP")?.addEventListener("input", showQty);
+    $("#cntQty").addEventListener("input", showQty);
+    ($("#cntQtyP") || $("#cntQty")).focus();
     $("#cntFound")?.addEventListener("click", enterFound);
     $("#cntExp")?.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
     $("#cntSave").addEventListener("click", () => save(false));
+    // Enter on the box count saves when no units were typed, and moves to the units box when some were
+    $("#cntQtyP")?.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (String($("#cntQty").value).trim() === "") save(false); else $("#cntQty").focus();
+    });
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
+  };
+  // ADR-021: the two boxes are what is typed, the base units are what the stocktake stores (the model is unchanged)
+  const typedCount = () => {
+    const ps = Math.max(1, COUNT_ITEM?.pack_size || 1);
+    return ps > 1 && !COUNT_ITEM?.is_service
+      ? countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps) : typedWhole($("#cntQty").value);
   };
   let saving = false;
   const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
-    const qty = typedWhole($("#cntQty").value);
+    const qty = typedCount();
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
     if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
     saving = true;
@@ -4547,8 +4589,8 @@ async function viewCountSession(id) {
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
         reason, confirm_big_difference: confirmBig,
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
-      // the running total after an «إضافة», not only the number typed
-      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
+      // the running total after an «إضافة», not only the number typed, and in boxes + units as it was typed
+      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${fmtStock(r.qty ?? qty, COUNT_ITEM) || (r.qty ?? qty)}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
@@ -4585,6 +4627,8 @@ async function viewCountSession(id) {
       if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
     }
     if ($("#cntQty")) $("#cntQty").value = saved.qty || "";
+    // the box count comes back too, and the base-unit line is drawn again from the two boxes (ADR-021)
+    if ($("#cntQtyP")) { $("#cntQtyP").value = saved.qtyP || ""; $("#cntQtyP").dispatchEvent(new Event("input")); }
     if ($("#cntLoc") && typeof saved.loc === "string") $("#cntLoc").value = saved.loc;
     if ($("#cntAdd")) $("#cntAdd").checked = !!saved.add;
     applyScreenScroll({ win: saved.scroll?.win || 0 });
@@ -4593,7 +4637,7 @@ async function viewCountSession(id) {
   SCREEN_CAPTURE = () => ({
     kind: "counts", hash: `#/counts/${id}`, state: {
       sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
-      qty: $("#cntQty")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
+      qty: $("#cntQty")?.value || "", qtyP: $("#cntQtyP")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
       found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
     },
@@ -4625,8 +4669,8 @@ async function viewCountSession(id) {
         <div>عجز (وحدات)<b>${v.summary.shortage_units}</b></div><div>زيادة (وحدات)<b>${v.summary.excess_units}</b></div>
         <div>أصناف لم تُجرد ولها رصيد<b>${v.summary.uncounted_items}</b></div></div>
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
-        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${l.system_qty}</td>
-          <td>${l.counted}</td><td>${l.moves_after_count}</td><td>${l.difference}</td><td>${esc(l.value ?? "")}</td>
+        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${countQtyCell(l.system_qty, l)}</td>
+          <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
           <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
@@ -4642,6 +4686,9 @@ async function viewCountSession(id) {
         if (short.length && !$("#cntWhy").value) { toast("اختر سبب العجز (لكل الأصناف أو لكل صنف)", true); $("#cntWhy").focus(); return; }
         let reason = null;
         if (zero) { reason = prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
+        // ADR-021: a large adjustment is shown in money and asked about once, before the one press that posts it
+        const big = countLargeAdjustment(v);
+        if (big.large && !confirm(countLargeMessage(big, v.summary))) return;
         if (!confirm("اعتماد الجرد وتسجيل التسويات في المخزون؟")) return;
         try {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
@@ -4687,6 +4734,58 @@ function countLotText(l) {
 function countLotNote(l) {
   const t = countLotText(l);
   return t ? `<div class="muted small"><span>تشغيلة</span> <bdi>${esc(t)}</bdi>${l.is_new ? ` <span class="badge b-ok">جديدة</span>` : ""}</div>` : "";
+}
+// ADR-021: a counted quantity and the difference read in the item's own boxes and units, with the base units under
+// them: «28 علبة + 4» beside the bare base-unit figure, so a person sees the box that is missing.
+function countQtyCell(q, l) {
+  if (q == null) return "";
+  const mix = Math.max(1, l.pack_size || 1) > 1;
+  return `<bdi>${esc(fmtStock(q, l) || "0")}</bdi>${mix ? `<div class="muted small">${q} وحدة</div>` : ""}`;
+}
+function countDiffCell(l) {
+  const d = l.difference || 0;
+  if (!d) return "<bdi>0</bdi>";
+  const units = `${d > 0 ? "+" : "−"}${Math.abs(d)} وحدة`;
+  if (Math.max(1, l.pack_size || 1) <= 1) return `<bdi>${units}</bdi>`;
+  return `<bdi>${esc(fmtStockSigned(d, l))}</bdi><div class="muted small">${units}</div>`;
+}
+// ADR-021 (docs/DECISIONS.md): when a count adjustment is large enough to stop and ask. Two independent tests on
+// every line: its money (100 EGP or more) or its shelf (one full pack, or 20 units for an item with no pack) — either
+// one opens the question, so a whole box off a cheap fast mover is never waved through for being cheap. Plus the whole
+// adjustment at 1,000 EGP. The gate lives in this screen only; the approval path and the server's rules are untouched.
+const COUNT_LARGE_LINE = 10000;        // piasters: one line's difference worth 100.00 EGP
+const COUNT_LARGE_ALL = 100000;        // piasters: the whole adjustment worth 1,000.00 EGP
+const COUNT_LARGE_UNITS = 20;          // base units: one shelf pack, for an item with no pack
+function countLargeLines(v) {
+  return (v.lines || []).filter((l) => {
+    if (countSkipped(l) || !l.difference) return false;
+    if (l.value_piasters != null && Math.abs(l.value_piasters) >= COUNT_LARGE_LINE) return true;
+    const ps = Math.max(1, l.pack_size || 1);
+    return Math.abs(l.difference) >= (ps > 1 ? ps : COUNT_LARGE_UNITS);
+  });
+}
+function countLargeAdjustment(v) {
+  const lines = countLargeLines(v);
+  const s = v.summary || {};
+  const gross = (s.shortage_value_piasters || 0) + (s.excess_value_piasters || 0);
+  return { large: lines.length > 0 || gross >= COUNT_LARGE_ALL, lines };
+}
+// the money of the whole adjustment, summed by the server in piasters; the screen only prints it
+function countLargeMessage(big, s) {
+  const money = (p) => `${p < 0 ? "−" : ""}${(Math.abs(p) / 100).toFixed(2)} ج`;
+  const out = ["الفرق في الجرد كبير:",
+    ...big.lines.slice(0, 3).map((l) => `${l.label}: ${fmtStockSigned(l.difference, l)} (${l.difference > 0 ? "+" : "−"}${Math.abs(l.difference)} وحدة)`) ];
+  if (big.lines.length > 3) out.push("وفي سطور تانية كمان");
+  if (s.adjustment_value_piasters == null) out.push("قيمة التسوية مش ظاهرة: محتاجة صلاحية عرض التكلفة");
+  else if (!s.shortage_value_piasters && !s.excess_value_piasters) out.push(`قيمة التسوية كلها: ${money(0)}`);
+  else {
+    if (s.shortage_value_piasters) out.push(`قيمة العجز: ${money(s.shortage_value_piasters)}`);
+    if (s.excess_value_piasters) out.push(`قيمة الزيادة: ${money(s.excess_value_piasters)}`);
+    if (s.shortage_value_piasters && s.excess_value_piasters) out.push(`الصافي: ${money(s.adjustment_value_piasters)}`);
+  }
+  if (s.uncosted_lines) out.push("وفي سطور بدون تكلفة مسجلة مش داخلة في القيمة");
+  out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
+  return out.join("\n");
 }
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;

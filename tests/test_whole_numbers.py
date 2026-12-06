@@ -60,7 +60,12 @@ class ScreensSendWhatWasTyped(__import__("unittest").TestCase):
     def test_count_and_return_screens_do_not_cut(self):
         from pathlib import Path
         js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('const qty = typedWhole($("#cntQty").value);', js)
+        # ADR-021: the count screen reads a «pack + unit» pair for an item with a pack, so the typed value no longer
+        # arrives through one line. What this test protects is unchanged: nothing is cut, and what a person typed
+        # reaches the server as typed (typedWhole keeps 2.5 as text so the server refuses it, and the pair refuses a
+        # part that is not a whole number). An empty pair is refused too, never read as a counted zero.
+        self.assertIn('typedWhole($("#cntQty").value)', js)
+        self.assertIn('countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps)', js)
         self.assertNotIn('parseInt($("#cntQty").value', js)
         self.assertIn("const v = typedWhole(i.value); if (Number(v) > 0) lines[i.dataset.ret] = v;", js)
         self.assertNotIn("const v = parseInt(i.value, 10); if (v > 0) lines[i.dataset.ret] = v;", js)

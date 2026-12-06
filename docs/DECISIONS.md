@@ -166,6 +166,44 @@ tender amounts. A setting change also applies to the return side of exchanges.
 - Opening stock: E-Stock's `hospital-stock.csv` (preview, then load) or typed by hand; each load has a reference that
   posts once, and the count and units posted must equal what was read or nothing stays. Lots are numbered «HK-…».
 
+## ADR-021 The stocktake reads in boxes and units, and asks before a large adjustment
+- **Context.** The count screen took the counted quantity in base units only. In live use a shelf counted in boxes
+  was typed as that many base units, and one press on «اعتماد التسويات» recorded a large shortage on stock that had
+  not shrunk. The screen showed the program's own balance in base units beside the box, and the recording step's own
+  10,000-unit "big difference" check could not fire at that size.
+- **Decision (counting).** The counted-quantity field is the same «pack + unit» pair a sale line asks for
+  (`countedQty` beside `mixedQty` in `app/web/app.js`) for an item whose `pack_size` is above 1; an item with no pack
+  keeps one unit field. A counted 0 stays a real count («مفيش على الرف»), and an **empty** pair is refused
+  («اكتب كمية صحيحة») instead of being read as 0: an untouched form that saves a zero writes off the whole shelf in
+  one keystroke (review of v1). The stored model is untouched:
+  `count_entries.qty` stays base units, so there is no migration and no change to any stock arithmetic, any
+  permission or the approval path.
+- **Decision (reading).** A differences line carries the item's own `pack_size`, `base_unit_name` and
+  `pack_unit_name`; the screen shows the counted quantity in the item's own boxes and units with the base units
+  underneath, and the difference in the same shape, so a person reads the boxes that are missing and not a bare
+  number.
+- **Decision ("large", and why).** Before approving, the screen stops and asks once when the adjustment is large, and
+  shows the money of the whole adjustment (summed by the server in integer piasters: `shortage_value_piasters`,
+  `excess_value_piasters`, `adjustment_value_piasters`). "Large" is any of, and the first two are independent tests on
+  every line — either one opens the question:
+  - a line whose difference is worth 100.00 EGP or more (`COUNT_LARGE_LINE = 10000` piasters), or
+  - a line whose difference is one full pack or more, or 20 base units for an item with no pack
+    (`COUNT_LARGE_UNITS`), whatever the line is worth, or
+  - the whole adjustment worth 1,000.00 EGP or more (`COUNT_LARGE_ALL = 100000` piasters).
+
+  Why: the harm is money, so money is one measure. 100 EGP is about three boxes of a mid-priced item and well under
+  the money an incident of this kind writes off. But money alone leaves a cheap fast mover open: at a few piasters a
+  strip a whole box is a few pounds, so a shelf can be off by boxes with no question. The counting unit is the box,
+  so a whole box off is its own reason to stop, whatever the item costs. The two rules are deliberately independent
+  rather than one standing in for the other when the money is hidden: a reader without `costs.read` (a manager, by
+  default) gets the same shelf rule, never a weaker one. The 1,000 EGP total catches many medium lines that add up.
+  The cost of the shelf rule is one extra confirmation on a cheap item, which is the right side to err on.
+- **Consequences.** The gate lives in the screen (`countLargeAdjustment` / `countLargeMessage` in `app/web/app.js`),
+  not on the server: the approval path stays as it is, so a direct call to `/api/counts/{id}/approve` is not stopped
+  by it. The screen says the money is not shown instead of guessing it; `costs.read` and every other permission are
+  unchanged.
+- **Revisit when.** The owner sets a different money line, or the gate is wanted as a server refusal.
+
 ## ADR-022 Used items and a public price a new item must have (owner 06/12/2026, 22:23)
 
 The owner: «في الأصناف والمشتريات، الأكواد المستخدمة المفروض تظهر بلون أخضر، والمفروض يكون في تمييز
