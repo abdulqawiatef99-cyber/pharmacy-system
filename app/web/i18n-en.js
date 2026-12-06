@@ -3918,6 +3918,7 @@ window.I18N_EN = {
 "الخزينة المرتبطة": "Linked drawer",
 "الجهاز ده مش مربوط بدرج. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الدرج ويضغط «اربط هذا الجهاز».": "This device is not linked to a drawer. The owner or a manager signs in on this device with the password (not the PIN), opens «This device» from the shift screen, picks the drawer and presses «Link this device».",
 "الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».": "This device is not linked to a drawer. The owner or a manager signs in on this device with the password (not the PIN), opens «This device» from the shift screen, picks the drawer and presses «Link this device».",
+"هذا الجهاز غير مربوط بخزينة: يدخل المالك أو المدير على هذا الجهاز بكلمة السر (لا الرقم السري)، ثم يفتح «هذا الجهاز» من شاشة «الشيفت» ويختار الخزينة ويضغط «اربط هذا الجهاز»": "This device is not bound to a drawer: the owner or manager signs in on this device with the password (not the PIN), then opens «This device» from the Shift screen, picks the drawer and presses «Bind this device»",
 "اسم الدرج": "Drawer name",
 "اسم الخزينة": "Drawer name",
 "طابعة البرنامج": "Default printer",

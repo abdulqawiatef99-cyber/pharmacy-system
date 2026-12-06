@@ -67,7 +67,8 @@ def status(db: Database, ctx: Context) -> dict:
     bound = current(db, ctx)
     rows = db.all(f"SELECT {PUBLIC_COLUMNS} FROM registers WHERE org_id=? AND branch_id=? ORDER BY id",
                   (ctx.org_id, ctx.branch_id)) if manager else []
-    return {"current": dict(bound) if bound else None, "can_manage": manager, "registers": [dict(r) for r in rows]}
+    return {"current": dict(bound) if bound else None, "can_manage": manager, "registers": [dict(r) for r in rows],
+            "unbound": UNBOUND}
 
 
 def _get(db: Database, ctx: Context, rid: int) -> Row:
