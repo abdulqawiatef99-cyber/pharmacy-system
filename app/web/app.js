@@ -7390,7 +7390,7 @@ document.addEventListener("keydown", async (e) => {
   const act = posAction(k);
   // a finish key pressed while the last press is still working is kept (POS.again), not swallowed: the refusal's
   // reload used to eat it and the sale never completed
-  if (POS.completing) { if (act) e.preventDefault(); if (act === "done" && !e.repeat) POS.again = { version: SALE?.version, total: SALE?.total }; return; }
+  if (POS.completing) { if (act) e.preventDefault(); if (act === "done" && !e.repeat) POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   if (act === "search") return go(() => { POS_SEL = -1; posMark(); $("#posQ")?.focus(); $("#posQ")?.select(); });
   if (act === "item_card") {
     const id = e.target.closest?.("#posCart tr")?.querySelector("[data-rm]")?.dataset.rm;
@@ -8149,7 +8149,7 @@ async function complete(findings = null) {
   // A press while the last one is still working is kept, not thrown away. A refusal reloads the invoice and the
   // cashier's second press used to land inside that reload and vanish: the sale then never completed, and the
   // screen looked like a button that stopped working (manager, 06/12).
-  if (POS.completing) { POS.again = { version: SALE?.version, total: SALE?.total }; return; }
+  if (POS.completing) { POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   POS.completing = true;
   POS.again = false;
   const btn = $("#posDone");
@@ -8186,10 +8186,13 @@ async function complete(findings = null) {
     // 06/12). So the invoice is read again here, and a read that fails is never replayed.
     if (POS.again) {
       const waited = POS.again; POS.again = false;
-      if (SALE && $("#posDone")) {
+      // the press belongs to the invoice it was made on: once that invoice is sold (or the screen moved to another
+      // draft) it is dropped, never replayed onto the next invoice — that sold a second draft unasked (Codex P1 #674)
+      if (SALE && $("#posDone") && waited.id != null && SALE.id === waited.id) {
         let now = null;
         try { now = await api(`/api/sales/${SALE.id}`); } catch { now = null; }
         if (!now) toast("راجع الفاتورة واضغط إتمام البيع تاني", true);
+        else if (now.id !== waited.id || now.status !== "draft") { /* already sold or another invoice: nothing to replay */ }
         else if (now.version !== waited.version || now.total !== waited.total) {   // a price move does not bump the version
           SALE = now; renderCart(); renderSide();      // the new total on the screen, so the next press sells it
           toast("الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني", true);

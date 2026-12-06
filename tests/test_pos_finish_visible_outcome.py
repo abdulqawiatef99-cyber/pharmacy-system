@@ -71,6 +71,12 @@ class FinishOutcomeSource(unittest.TestCase):
         self.assertIn("finally {", fin[fin.index("تم البيع، لكن الشاشة لم تتحدث"):])
 
 
+    def test_the_waiting_press_is_bound_to_its_invoice(self):
+        comp = _slice("async function complete(findings = null) {", "async function finishSale(findings, sid) {")
+        self.assertIn("POS.again = { id: SALE?.id,", comp)
+        self.assertIn("SALE.id === waited.id", comp)
+        self.assertIn('now.status !== "draft"', comp)
+
     def test_a_late_printer_answer_never_lands_on_another_sale(self):
         panel = _slice("function saleDoneClose()", "// what the panel says about the receipt")
         self.assertIn("box.dataset.sale = sale.id", panel)          # the panel knows which sale it is
@@ -612,6 +618,51 @@ class UnchangedInvoiceReplay(APICase):
         self.assertTrue(out["sold"], out)                  # nothing moved, so the press that waited is honoured
         self.assertEqual(self.sold(), 2500)
         self.assertIn("تم البيع", out["panel"])
+
+
+SCRIPT_OTHER_DRAFT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // the first completion is slow, so the second press is made while it is still working (the night of 06/12)
+  let completes = 0;
+  await p.route('**/api/sales/*/complete', async (route) => {
+    completes += 1;
+    if (completes === 1) await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  await p.goto(base + '/#/pos');                    // two open invoices, same item, same total, same version
+  await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
+  await p.keyboard.press('F9');
+  await p.waitForSelector('#posDone[aria-busy]', { timeout: 10000 });
+  await p.keyboard.press('F9');                     // the press that waits: it belongs to the first invoice only
+  await p.waitForSelector('#saleDone', { timeout: 15000 }).catch(() => {});
+  await p.waitForTimeout(4000);                     // time for a wrong replay onto the other invoice to happen
+  console.log(JSON.stringify({ completes }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class WaitingPressNeverSellsAnotherDraft(APICase):
+    def test_the_press_that_waited_is_dropped_once_its_invoice_is_sold(self):
+        from app.sales.service import Sales
+        it = _item_with_stock(self, "Other Draft Item", "6221043010413")
+        _open_shift(self)
+        sales = Sales(self.db)
+        for _ in range(2):                                  # the case Codex found (P1 #674)
+            sid = sales.create(self.ctx)
+            sales.add_line(self.ctx, sid, it, packs=1)
+        vers = {r["version"] for r in self.db.all("SELECT version FROM sales WHERE org_id=? AND status='draft'",
+                                                   (self.ctx.org_id,))}
+        self.assertEqual(len(vers), 1)                      # same version: the replay check alone cannot tell them apart
+        out = run_node(self, SCRIPT_OTHER_DRAFT, "owner", OWNER_PW)
+        done = self.db.one("SELECT COUNT(*) AS n FROM sales WHERE org_id=? AND status='completed'",
+                           (self.ctx.org_id,))["n"]
+        self.assertEqual(done, 1, out)                      # one sale sold; the other invoice is untouched
+        self.assertEqual(out["completes"], 1, out)
 
 
 SCRIPT_SPLIT_LABEL = r"""
