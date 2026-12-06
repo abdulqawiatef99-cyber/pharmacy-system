@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from pathlib import Path
 
 from ..db import Database
@@ -60,20 +62,36 @@ def _dir_size(p: Path) -> int:
     return total
 
 
-def sizes(db: Database, db_path: Path, upload_dir: Path, backup_dir: Path) -> dict:
-    """What takes space on the disk, for the program page."""
+_sizes_cache: dict[tuple, tuple[float, dict]] = {}
+_sizes_lock = threading.Lock()
+SIZES_MAX_AGE = 30.0          # seconds: the program page shows sizes, not live counters (M-062)
+
+
+def sizes(db: Database, db_path: Path, upload_dir: Path, backup_dir: Path, *, max_age: float = SIZES_MAX_AGE) -> dict:
+    """What takes space on the disk, for the program page. The row counts and the two folder walks (four counts and
+    two directory trees, seconds on a multi-year database) are reused for `max_age` seconds; 0 recomputes."""
     def f(p: Path) -> int:
         try:
             return p.stat().st_size
         except OSError:
             return 0
     from . import raw_copies
-    first = db.one("SELECT min(completed_at) d FROM sales WHERE status='completed'")["d"]
-    return {"db": f(db_path) + f(db_path.with_name(db_path.name + "-wal")), "uploads": _dir_size(upload_dir),
-            "backups": _dir_size(backup_dir),
-            "rows": {t: db.one(f"SELECT count(*) c FROM {t}")["c"] for t in ("sales", "sale_lines", "purchase_invoices",
-                                                                           "stock_movements", "audit_log", "notifications")},
-            "since": first[:10] if first else None,
+    key = (str(db_path), str(upload_dir), str(backup_dir))
+    now = time.monotonic()
+    with _sizes_lock:
+        hit = _sizes_cache.get(key)
+    if hit is not None and max_age > 0 and now - hit[0] < max_age:
+        heavy = hit[1]
+    else:
+        first = db.one("SELECT min(completed_at) d FROM sales WHERE status='completed'")["d"]
+        heavy = {"uploads": _dir_size(upload_dir), "backups": _dir_size(backup_dir),
+                 "rows": {t: db.one(f"SELECT count(*) c FROM {t}")["c"] for t in ("sales", "sale_lines", "purchase_invoices",
+                                                                                "stock_movements", "audit_log", "notifications")},
+                 "since": first[:10] if first else None}
+        with _sizes_lock:
+            _sizes_cache[key] = (time.monotonic(), heavy)
+    return {"db": f(db_path) + f(db_path.with_name(db_path.name + "-wal")), "uploads": heavy["uploads"],
+            "backups": heavy["backups"], "rows": dict(heavy["rows"]), "since": heavy["since"],
             "raw_copies": raw_copies.listing(backup_dir),        # not backups; never removed by the -auto retention
             "policy": {"notifications_days": NOTIFICATION_DAYS, "sessions_days": SESSION_DAYS,
                        "kept_for_ever": list(KEPT_FOR_EVER), "server_log_max_mb": _log_max_mb()}}

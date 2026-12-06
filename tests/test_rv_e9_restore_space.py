@@ -12,6 +12,7 @@ from unittest import mock
 from starlette.testclient import TestClient
 
 from app import config
+from app.core.messages import msg
 from app.api.app import create_app
 from app.catalog import service as cat
 from app.core import backup
@@ -120,7 +121,7 @@ class TestFirstRunUploadSpace(DBTestCase):
                 r = c.post("/api/setup/restore", files={"file": ("b.zip", b"x" * (1024 * 1024))}, headers=H)
             self.assertEqual(r.status_code, 422, r.text)
             self.assertEqual(r.json()["error"]["code"], "no_space")
-            self.assertIn("مفيش مساحة كفاية", r.json()["error"]["message"])
+            self.assertIn(msg("backup.no_space").split(":")[0], r.json()["error"]["message"])
             self.assertFalse((self.tmp / "data" / "pending_restore.zip").exists())
             timer.assert_not_called()
         finally:

@@ -10,7 +10,7 @@
 AppId={{6EB0CA6E-A00E-4DCD-A029-D479BC641E8B}
 AppName=منصة الصيدلية
 AppVersion={#AppVersion}
-AppPublisher=Abdelkawy Pharmacy
+AppPublisher=منصة الصيدلية
 DefaultDirName={localappdata}\Programs\PharmacyPlatform
 DisableDirPage=yes
 DisableProgramGroupPage=yes

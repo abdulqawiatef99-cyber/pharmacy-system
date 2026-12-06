@@ -142,6 +142,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     if ctx.can("inventory.read") and branch:
         out["batches"] = [dict(r) for r in db.all(
             "SELECT sb.qty, nullif(sb.batch_key,'') batch_id, b.batch_no, b.expiry_date, b.public_price,"
+            " coalesce(b.owner,'pharmacy') owner,"
             " (SELECT s.name FROM stock_movements m JOIN purchase_invoices p ON p.id=m.ref_id"
             "  JOIN suppliers s ON s.id=p.supplier_id WHERE m.org_id=sb.org_id AND m.branch_id=sb.branch_id"
             "  AND m.item_id=sb.item_id AND m.batch_id=b.id AND m.movement_type='purchase'"   # the item's moves only (#113)
@@ -156,6 +157,9 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)",
             (ctx.org_id, branch, item_id, local_today().isoformat()))["q"]
+        # owner 04/12/2026: the Hikma hospital's store shown on its own line, never added to the pharmacy's
+        from ..inventory import hospital_store
+        out["hospital_qty"] = hospital_store.item_qty(db, ctx, item_id)
     months = _months_back(today or date.today(), 12)
     sold = {r["ym"]: r["q"] for r in db.all(
         "SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
@@ -219,9 +223,47 @@ MOVE_LABELS = {"purchase": "شراء", "purchase_reversal": "إلغاء شراء
                "transfer_in": "تحويل وارد", "transfer_out": "تحويل صادر", "damage": "تالف / إعدام"}
 
 
-def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to: str) -> dict:
+def _movement_doc(r: dict, reason_label) -> tuple[str | None, str]:
+    """The document behind one movement: its number (رقم الفاتورة) and the statement that belongs in «البيان».
+
+    A movement with no document of its own says nothing in the number column (the screen writes «—») and
+    explains itself in the statement: the count's title, the reason of a manual adjustment, the supplier of a
+    return. The ledger's own note sometimes only repeats the invoice number (sales post «فاتورة 12»); that
+    copy is dropped so the number is not printed twice."""
+    mt, rt = r["movement_type"], r["ref_type"] or ""
+    note = (r["note"] or "").strip()
+    if mt in ("sale", "sale_return") and r["sale_no"] is not None:
+        doc = str(r["sale_no"])
+        return doc, ("" if note in (f"فاتورة {doc}", f"فاتورة بيع {doc}") else note)
+    if mt in ("purchase", "purchase_reversal") and r["invoice_no"] is not None:
+        doc = str(r["invoice_no"])
+        return doc, (r["supplier"] or ("" if note == f"فاتورة {doc}" else note))
+    if rt == "count_session":
+        return None, (f"جرد: {r['count_title']}" if r.get("count_title") else "تسوية جرد")
+    if rt == "supplier_return":
+        return (str(r["supplier_return_no"]) if r.get("supplier_return_no") is not None else None,
+                " · ".join(x for x in ("مرتجع مورد", r.get("supplier_return_supplier")) if x))
+    if rt in ("import_run", "hospital_opening"):
+        return None, "رصيد افتتاحي"
+    if rt == "pack_fix":
+        return None, " · ".join(x for x in ("تصحيح عبوة", note) if x)
+    if rt == "manual_adjust":
+        return None, " — ".join(x for x in ((reason_label(r["reason"]) if r.get("reason") else "تسوية"), note) if x)
+    if rt == "estock_sale_return":
+        return None, note or "مرتجع على فاتورة إي ستوك قديمة"
+    return None, note
+
+
+def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to: str,
+              move_type: str | None = None) -> dict:
     """Everything that moved this item in a period: balance at the start, each movement with its
-    invoice / count and who did it, and the balance at the end (in base units)."""
+    invoice / count and who did it, and the balance at the end (in base units).
+
+    Reads like E-Stock's item movement (owner request و): one signed quantity, the balance before and after
+    every movement, the invoice number in its own column, and a movement-type filter. The filter runs after
+    every balance is computed, so a filtered row still shows the balance it really left behind; the totals
+    follow what is shown, and the closing balance stays the item's balance at the end of the period."""
+    from ..inventory.adjust import label as reason_label
     from ..sales.service import local_day_bounds
     ctx.require("inventory.read")
     it = db.one("SELECT id, name_en, name_ar, pack_size, base_unit_name FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
@@ -238,26 +280,42 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     branches = "branch_id IN (SELECT id FROM branches WHERE org_id=?)"
     opening = db.one(f"SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND {branches} AND item_id=?"
                      " AND created_at<?", (ctx.org_id, ctx.org_id, item_id, lo))["q"]
+    move_type = (move_type or "").strip() or None
+    if move_type and move_type not in MOVE_LABELS:
+        raise ValidationFailed("نوع الحركة غير معروف")
     rows = db.all(
-        "SELECT m.created_at, m.movement_type, m.qty_delta, m.ref_type, m.ref_id, m.note, b.batch_no, b.expiry_date,"
-        " u.full_name by_name, s.sale_no, p.invoice_no, sp.name supplier FROM stock_movements m"
+        "SELECT m.created_at, m.movement_type, m.qty_delta, m.ref_type, m.ref_id, m.note, m.reason,"
+        " b.batch_no, b.expiry_date, b.expiry_precision, u.full_name by_name, s.sale_no, p.invoice_no,"
+        " sp.name supplier, cs.title count_title, sr.return_no supplier_return_no,"
+        " sp2.name supplier_return_supplier FROM stock_movements m"
         " LEFT JOIN batches b ON b.id=m.batch_id LEFT JOIN users u ON u.id=m.created_by"
         " LEFT JOIN sales s ON s.id=m.ref_id AND m.movement_type IN ('sale','sale_return')"
         " LEFT JOIN purchase_invoices p ON p.id=m.ref_id AND m.movement_type IN ('purchase','purchase_reversal')"
         " LEFT JOIN suppliers sp ON sp.id=p.supplier_id"
+        " LEFT JOIN count_sessions cs ON cs.id=m.ref_id AND m.ref_type='count_session'"
+        " LEFT JOIN supplier_returns sr ON sr.id=m.ref_id AND m.ref_type='supplier_return'"
+        " LEFT JOIN suppliers sp2 ON sp2.id=sr.supplier_id"
         f" WHERE m.org_id=? AND m.{branches} AND m.item_id=? AND m.created_at>=? AND m.created_at<? ORDER BY m.created_at, m.rowid",
         (ctx.org_id, ctx.org_id, item_id, lo, hi))
     bal, out = opening, []
     for r in rows:
-        bal += r["qty_delta"]
         d = dict(r)
+        d["balance_before"] = bal                       # the balance this movement started from
+        bal += r["qty_delta"]
         d["label"], d["balance"] = MOVE_LABELS.get(r["movement_type"], r["movement_type"]), bal
+        d["doc_no"], d["statement"] = _movement_doc(d, reason_label)
         out.append(d)
-    by = {}
+    counts: dict[str, int] = {}
     for r in out:
+        counts[r["movement_type"]] = counts.get(r["movement_type"], 0) + 1
+    shown = [r for r in out if not move_type or r["movement_type"] == move_type]
+    by = {}
+    for r in shown:
         by[r["movement_type"]] = by.get(r["movement_type"], 0) + r["qty_delta"]
     return {"item": dict(it), "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": bal,
-            "rows": out, "totals": [{"type": k, "label": MOVE_LABELS.get(k, k), "qty": v} for k, v in by.items()]}
+            "rows": shown, "filter": move_type,
+            "types": [{"type": k, "label": MOVE_LABELS.get(k, k), "count": n} for k, n in counts.items()],
+            "totals": [{"type": k, "label": MOVE_LABELS.get(k, k), "qty": v} for k, v in by.items()]}
 
 
 def branch_stock(db: Database, ctx: Context, item_id: str) -> dict:

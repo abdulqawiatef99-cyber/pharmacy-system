@@ -14,9 +14,11 @@ import gc
 import heapq
 import re
 from collections import Counter
+from functools import lru_cache
 from itertools import islice
 from operator import itemgetter
 import threading
+import time
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -68,12 +70,22 @@ def _grams(p: ParsedName) -> tuple[frozenset, frozenset]:
     counting the shared ones costs a fraction of comparing the names."""
     words, skel = set(), set()
     for t in p.core_tokens:
-        w = f"^{t}$"
-        words.update(w[i:i + 3] for i in range(len(w) - 2))
+        words.update(_token_grams(t))
     for sk in p.skeleton.split():
-        w = f"#{sk}#"
-        skel.update("~" + w[i:i + 2] for i in range(len(w) - 1))
+        skel.update(_skel_grams(sk))
     return frozenset(words), frozenset(skel)
+
+
+@lru_cache(maxsize=65536)
+def _token_grams(t: str) -> tuple:
+    w = f"^{t}$"
+    return tuple(w[i:i + 3] for i in range(len(w) - 2))
+
+
+@lru_cache(maxsize=65536)
+def _skel_grams(sk: str) -> tuple:
+    w = f"#{sk}#"
+    return tuple("~" + w[i:i + 2] for i in range(len(w) - 1))
 
 
 def _numbers(p: ParsedName) -> frozenset:
@@ -216,7 +228,7 @@ def _version(db: Database, org_id: str) -> str:
     return per[org_id][1]
 
 
-def _index(db: Database, org_id: str) -> _OrgIndex:
+def _index(db: Database, org_id: str, pause_every: int = 0) -> _OrgIndex:
     ver = _version(db, org_id)
     # an index built inside a write may hold rows that are rolled back later: it is kept under a label only
     # this transaction asks for, so no other thread (and no later transaction) ever takes it for the catalog
@@ -229,7 +241,9 @@ def _index(db: Database, org_id: str) -> _OrgIndex:
     rows = db.all("SELECT id, name_en, name_ar, strength_norm, dosage_form FROM items"
                   " WHERE org_id=? AND status='active'", (org_id,))
     items, seen = [], {}
-    for r in rows:
+    for n, r in enumerate(rows, 1):
+        if pause_every and n % pause_every == 0:
+            time.sleep(PAUSE_S)      # the start-up warm-up only: lets the cashier's own searches run between slices
         # parsing a name is the whole cost of a rebuild (0.8 s for 15,000 names), and a rebuild follows every
         # item change: an item whose names and fields are what they were keeps its parsed entry (#304 B4)
         key = (r["name_en"], r["name_ar"], r["strength_norm"], r["dosage_form"])
@@ -253,12 +267,16 @@ def _index(db: Database, org_id: str) -> _OrgIndex:
     return idx
 
 
+PREWARM_PAUSE_EVERY = 50      # items parsed between two pauses of the start-up warm-up
+PAUSE_S = 0.005                # one pause: the warm-up thread gives the processor back for this long
+
+
 def prewarm(db: Database) -> None:
     """Build every pharmacy's index once, in the background at start (update 1: the first fuzzy search after a
     start took ~3 s on 30,000 items, on the cashier's keystroke)."""
     for r in db.all("SELECT id FROM organizations"):
         try:
-            _index(db, r["id"])
+            _index(db, r["id"], PREWARM_PAUSE_EVERY)
         except Exception:                       # a warm-up only: the first search builds it anyway
             pass
 

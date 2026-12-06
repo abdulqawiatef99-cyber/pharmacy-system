@@ -10,6 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from ..core.errors import ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 from . import registers
@@ -23,7 +24,7 @@ def suggestions(db: Database, ctx: Context, change: int, sale_id: str | None = N
     """`sale_id`: the open invoice; units already on it are not offered again."""
     ctx.require("sales.create")
     if isinstance(change, bool) or not isinstance(change, int) or change < 0 or change > 10_000_000:
-        raise ValidationFailed("الباقي غير صحيح")
+        raise ValidationFailed(msg("sale.change_invalid"))
     from .service import Sales, local_today
     o, b = ctx.org_id, ctx.branch_id
     top = min(change, MAX_PRICE)
@@ -46,6 +47,7 @@ def suggestions(db: Database, ctx: Context, change: int, sale_id: str | None = N
             " AND coalesce(cat.mark,'')<>'fridge'" + hidden +
             " AND EXISTS (SELECT 1 FROM stock_balances sb LEFT JOIN batches bt ON bt.id=nullif(sb.batch_key,'')"
             "   WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id AND sb.qty>0"
+            "   AND coalesce(bt.owner,'pharmacy')='pharmacy'"
             "   AND coalesce(bt.public_price, i.public_price) BETWEEN ? AND ?)",
             (b, o, b, MIN_PRICE, top))
         sold = {r["item_id"]: r["q"] for r in db.all(

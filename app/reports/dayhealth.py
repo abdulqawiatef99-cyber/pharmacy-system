@@ -67,6 +67,16 @@ def day_checks(db: Database, ctx: Context, *, backup: dict | None = None, day: d
                     " AND EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)", (org,))["n"]
     out.append(_c("drafts", "warn" if drafts else "ok", "فواتير مفتوحة",
                   f"{drafts} فاتورة فيها أصناف ولسه ما اتقفلتش — اتممها أو احذفها" if drafts else "مفيش فواتير مفتوحة"))
+    # #243: cash still with a delivery courier (out / delivered, not yet settled) of this branch. Warn, never block:
+    # a courier can legitimately still be out at shift change. Blind-count cashiers see it too (count; the amount
+    # only for who may see totals).
+    cour = db.one("SELECT count(*) n, coalesce(sum(d.cash_due),0) t FROM sale_deliveries d JOIN sales s ON s.id=d.sale_id"
+                  " AND s.org_id=d.org_id WHERE d.org_id=? AND s.branch_id=? AND d.status IN ('out','delivered')"
+                  " AND d.cash_due>0", (org, ctx.branch_id))
+    out.append(_c("couriers", "warn" if cour["n"] else "ok", "كاش مع المندوب",
+                  (f"{cour['n']} فاتورة توصيل كاشها لسه مع المندوب" + (f" ({_egp(cour['t'])} ج)" if money_ok else "")
+                   + " — استلمه منه قبل ما تقفل الشيفت")
+                  if cour["n"] else "مفيش كاش مع مندوب توصيل"))
     nproof = db.one("SELECT count(*) n FROM sales s WHERE s.org_id=? AND s.status='completed' AND s.paid_transfer>0"
                     " AND s.completed_at>=? AND s.completed_at<? AND NOT EXISTS (SELECT 1 FROM sale_attachments a"
                     " WHERE a.sale_id=s.id)", (org, lo, hi))["n"]
@@ -127,7 +137,9 @@ def pc_checks(db: Database, data_dir: Path, *, org_id: str, now: datetime | None
                   "بتتقرا سليم (الفحص الكامل بيتعمل مع كل نسخة احتياطية)" if qc == "ok"
                   else "فيها مشكلة — متقفلش البرنامج وبلّغ المالك فورًا"))
     now = now or datetime.now(timezone.utc)
-    last = db.one("SELECT max(at) a FROM audit_log WHERE org_id=?", (org_id,))["a"]
+    # same answer as max(at): the newest row of this pharmacy, found from the end of the time index (M-053)
+    row = db.one("SELECT at a FROM audit_log INDEXED BY ix_audit_at WHERE org_id=? ORDER BY at DESC LIMIT 1", (org_id,))
+    last = row["a"] if row else None
     behind = False
     if last:
         try:

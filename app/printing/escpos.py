@@ -20,6 +20,7 @@ Chosen in Settings → receipt (falls back to PHARM_PRINTER); PHARM_RECEIPT_FONT
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import socket
@@ -28,6 +29,8 @@ import unicodedata
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, features
+
+from .settings import fmt_month
 
 DOTS_80MM = 576          # 72 mm printable at 203 dpi (typical 80 mm printer)
 DOTS_58MM = 384          # 48 mm printable (58 mm printer)
@@ -328,7 +331,7 @@ def receipt_job(img: Image.Image, open_drawer: bool = False, timing: str = "afte
 # ---------------------------------------------------------------- transports
 def send(target: str, data: bytes, timeout: float = 5.0) -> None:
     if not target or target == "none":
-        raise PrinterError("لم تُختر طابعة الإيصال (البرنامج ← طابعة الإيصال والدرج)")
+        raise PrinterError("لم تُختر طابعة الإيصال (البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج)")
     kind, _, rest = target.partition(":")
     try:
         if kind == "tcp":
@@ -345,7 +348,33 @@ def send(target: str, data: bytes, timeout: float = 5.0) -> None:
     except PrinterError:
         raise
     except (OSError, ValueError) as e:
-        raise PrinterError(f"تعذر الوصول للطابعة: {e}") from e
+        raise PrinterError(f"تعذر الوصول للطابعة: {send_reason(e)}") from e
+
+
+def send_reason(e: BaseException) -> str:
+    """Why the printer could not be reached, in the words the cashier reads. The raw Python text («[Errno 111]
+    Connection refused», «invalid literal for int()...») used to be shown after the Arabic prefix, which tells
+    the person at the counter nothing (review full-2026-12-04, M-064). The error number is kept for support."""
+    code = getattr(e, "errno", None)
+    suffix = f" (كود {code})" if isinstance(code, int) and code > 0 else ""
+    if isinstance(e, ConnectionRefusedError) or code == errno.ECONNREFUSED:
+        # something answered and nothing listens on that port: the printer may be on with the wrong address
+        return "مفيش أي خدمة شغالة على العنوان والمنفذ دول، فاتأكد إن الطابعة شغالة وراجع العنوان والمنفذ في الإعدادات" + suffix
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return "الطابعة ماردتش في الوقت المحدد، اتأكد إنها شغالة وعلى نفس الشبكة وراجع العنوان" + suffix
+    if isinstance(e, socket.gaierror):
+        return "عنوان الطابعة مش معروف على الشبكة، راجع العنوان في الإعدادات" + suffix
+    if code in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+        return "الجهاز مش قادر يوصل للعنوان ده: اتأكد إن الواي فاي أو الكابل شغال وإن عنوان الطابعة صح" + suffix
+    if isinstance(e, FileNotFoundError):
+        return "مسار الطابعة مش موجود على الجهاز، راجع إعداد الطابعة" + suffix
+    if isinstance(e, PermissionError):
+        return "البرنامج مش مسموح له يطبع على الطابعة دي" + suffix
+    if isinstance(e, ValueError):
+        return "إعداد الطابعة غير صحيح، راجع إعداد الطابعة (الشكل: tcp:192.168.1.50:9100)"
+    if isinstance(e, OSError):
+        return "الطابعة مش متاحة دلوقتي، اتأكد إنها شغالة ومتصلة" + suffix
+    return "حصل خطأ غير متوقع في الطباعة، جرّب تاني ولو اتكرر ابعته للدعم"
 
 
 def windows_printers() -> list[str]:   # pragma: no cover - needs Windows
@@ -378,18 +407,26 @@ def _send_windows(printer_name: str, data: bytes, wait: float | None = None, clo
     except ImportError as e:
         raise PrinterError("الطباعة على Windows تحتاج إلى تثبيت pywin32 (pip install pywin32)") from e
     wait = SPOOL_WAIT if wait is None else wait
-    h = win32print.OpenPrinter(printer_name)
     try:
-        job = win32print.StartDocPrinter(h, 1, ("pharmacy-print", None, "RAW"))
+        h = win32print.OpenPrinter(printer_name)
         try:
-            win32print.StartPagePrinter(h)
-            win32print.WritePrinter(h, data)
-            win32print.EndPagePrinter(h)
+            job = win32print.StartDocPrinter(h, 1, ("pharmacy-print", None, "RAW"))
+            try:
+                win32print.StartPagePrinter(h)
+                win32print.WritePrinter(h, data)
+                win32print.EndPagePrinter(h)
+            finally:
+                win32print.EndDocPrinter(h)
+            await_job(win32print, h, job, wait, clock, sleep)
         finally:
-            win32print.EndDocPrinter(h)
-        await_job(win32print, h, job, wait, clock, sleep)
-    finally:
-        win32print.ClosePrinter(h)
+            win32print.ClosePrinter(h)
+    except PrinterError:
+        raise
+    except Exception as e:  # noqa: BLE001 — pywintypes.error is neither OSError nor ValueError
+        # a wrong or renamed Windows queue is the normal setup mistake, and its English (1801, 'OpenPrinter',
+        # 'The printer name is invalid.') used to reach the checkout screen as it was (M-064 review)
+        from .driver import win_error_text
+        raise PrinterError(win_error_text(e, "تعذرت الطباعة على طابعة ويندوز، راجع اسم الطابعة في الإعدادات")) from e
 
 
 def await_job(win32print, h, job: int, wait: float, clock=time.monotonic, sleep=time.sleep) -> None:
@@ -600,9 +637,10 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
             boxes, loose, _, _ = qty_parts(line)
             pieces += boxes + loose
         if cfg.get("show_expiry"):
-            dates = sorted({a["expiry_date"][:7] for a in line.get("allocations") or () if a.get("expiry_date")})
-            if dates:
-                out.append(("detail", f"الصلاحية: {' / '.join(dates)}", ""))
+            dates = sorted({a["expiry_date"] for a in line.get("allocations") or () if a.get("expiry_date")})
+            if dates:      # the month the way a person reads it (owner 05/12); two lots in one month are said once
+                months = dict.fromkeys(fmt_month(d) for d in dates)
+                out.append(("detail", f"الصلاحية: {' / '.join(months)}", ""))
         bp = line.get("discount_bp") or 0
         if line_discount > 0 and cfg.get("template") != "compact":
             percent = f" {amount(bp).rstrip('0').rstrip('.')}%" if bp else ""

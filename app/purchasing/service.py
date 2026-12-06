@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
+import time
 from fractions import Fraction
 from datetime import date
 from decimal import Decimal
@@ -26,9 +28,9 @@ from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
-from . import entry_settings, sanity, validation
+from . import ai_usage, entry_settings, sanity, validation
 from .importers import ai_vision, files
-from .model import ExtractedInvoice, parse_expiry, pct_to_bp, to_piasters
+from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
                         "unit_net_price", "tax_amount", "tax_included", "line_total", "batch_no", "expiry_date",
@@ -47,6 +49,16 @@ def _db_keys(d: dict) -> dict:
     return {_KEY_MAP.get(k, k): v for k, v in d.items()}
 
 
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def norm_invoice_no(no) -> str:
+    """A supplier's invoice number as it is compared: Latin digits, no spaces, upper case. «١٢٣٤٥», «12345»
+    and «12345 » are one invoice: the same paper typed twice was two invoices and the supplier was paid twice
+    (review 04/12, M-071). The stored number keeps what the person typed; only the comparison is normalized."""
+    return re.sub(r"\s+", "", str(no or "").translate(_AR_DIGITS)).upper()
+
+
 # rows of one purchase list answer; the totals always cover every match (list_with_totals)
 LIST_CAP = 5000
 # The purchase list's orders (owner request 36). The supplier's invoice number is compared as a number when it
@@ -62,6 +74,21 @@ LIST_ORDERS = {
     "date": f"{_LIST_DAY}, {_LIST_NO}, pi.created_at",                # oldest first, like a supplier statement
     "number": f"{_LIST_NO}, {_LIST_DAY}, pi.created_at",
 }
+
+# What a purchase price is made of (owner decision F1, 17/11: the price belongs to the owner). Removed from a
+# read answer for a person without costs.read, on an invoice that is no longer a draft (review M-039).
+COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "line_total")
+COST_INVOICE_FIELDS = ("declared_total", "computed_total", "extra_discount", "extra_tax", "avg_discount_bp",
+                       "pay")
+
+
+def _hide_purchase_cost(inv: dict, lines: list[dict]) -> None:
+    for line in lines:
+        for key in COST_LINE_FIELDS:
+            line.pop(key, None)
+    for key in COST_INVOICE_FIELDS:
+        inv.pop(key, None)
+
 
 class Purchasing:
     def __init__(self, db: Database, settings: config_mod.Settings | None = None,
@@ -140,21 +167,46 @@ class Purchasing:
                            details={"invoice_id": dup["id"]})
 
         extracted = files.extract_structured(kind, data)
+        usage_row = None
         if extracted is None:   # image or scanned PDF
             accounts.check_usage(self.db, ctx, "ai_extraction")
+            t0 = time.monotonic()
             extracted = self._ai_extract(data, mime)      # a failed read is not counted
+            # owner 05/12 + reviewer: a paid read is written the moment it succeeds,
+            # before anything else that could fail (quota write, file store, draft)
+            usage_row = ai_usage.record(self.db, ctx, invoice_id=None, kind=kind,
+                                        usage=extracted.usage,
+                                        duration_ms=round((time.monotonic() - t0) * 1000))
             accounts.consume_usage(self.db, ctx, "ai_extraction")
         file_id, _ = self._store_file(ctx, data, filename, mime)
-        return self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
+        inv_id = self._create_from_extraction(ctx, extracted, kind, file_id, supplier_id)
+        if usage_row is not None:
+            ai_usage.link_invoice(self.db, ctx.org_id, usage_row, inv_id)
+        return inv_id
 
-    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None) -> str | None:
-        """The live invoice already holding this supplier's number, if any (the check update_header makes)."""
+    def duplicate_of(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
+                     exclude_id: str | None = None) -> str | None:
+        """The live invoice already holding this supplier's number, if any (the check update_header makes).
+        Compared as one number, not as raw text (M-071)."""
         ctx.require("purchases.create")
+        return self._dup_invoice(ctx, supplier_id, invoice_no, exclude_id)
+
+    def _dup_invoice(self, ctx: Context, supplier_id: str | None, invoice_no: str | None,
+                     exclude_id: str | None = None) -> str | None:
+        """duplicate_of without the permission check: the invoice's own issues are built for readers too."""
         if not supplier_id or not invoice_no:
             return None
         r = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
-                        " AND status<>'cancelled'", (ctx.org_id, supplier_id, invoice_no))
-        return r["id"] if r else None
+                        " AND status<>'cancelled' AND id<>?", (ctx.org_id, supplier_id, invoice_no,
+                                                               exclude_id or ""))
+        if r:
+            return r["id"]
+        want = norm_invoice_no(invoice_no)
+        if not want:
+            return None
+        rows = self.db.all("SELECT id, invoice_no FROM purchase_invoices WHERE org_id=? AND supplier_id=?"
+                           " AND status<>'cancelled' AND id<>?", (ctx.org_id, supplier_id, exclude_id or ""))
+        return next((x["id"] for x in rows if norm_invoice_no(x["invoice_no"]) == want), None)
 
     def create_manual(self, ctx: Context, *, supplier_id: str | None = None) -> str:
         ctx.require("purchases.create")
@@ -180,12 +232,10 @@ class Purchasing:
                 if supplier_id:
                     break
         if supplier_id and ex.invoice_no:
-            dup = self.db.one("SELECT id FROM purchase_invoices WHERE org_id=? AND supplier_id=?"
-                              " AND invoice_no=? AND status<>'cancelled'",
-                              (ctx.org_id, supplier_id, ex.invoice_no))
+            dup = self.duplicate_of(ctx, supplier_id, ex.invoice_no)
             if dup:
                 raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
-                               code="duplicate_invoice", details={"invoice_id": dup["id"]})
+                               code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         with self.db.transaction():
             if file_id:
@@ -311,6 +361,7 @@ class Purchasing:
         """Owner request 23: the discount % this item last came at from this invoice's supplier, as a suggestion
         for the screen. Read only: nothing is written and no line takes it unless the user sends it."""
         ctx.require("purchases.edit")
+        ctx.require("costs.read")      # M-039: a discount % off an approved invoice is a purchase price
         inv, _ = self._load(ctx, inv_id)
         if not inv["supplier_id"] or not item_id:
             return None
@@ -344,10 +395,8 @@ class Purchasing:
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
-        dup_no = bool(inv["supplier_id"] and inv["invoice_no"] and self.db.one(
-            "SELECT 1 FROM purchase_invoices WHERE org_id=? AND supplier_id=? AND invoice_no=?"
-            " AND status<>'cancelled' AND id<>?",
-            (ctx.org_id, inv["supplier_id"], inv["invoice_no"], inv["id"])))
+        dup_no = bool(inv["supplier_id"] and inv["invoice_no"]
+                      and self._dup_invoice(ctx, inv["supplier_id"], inv["invoice_no"], exclude_id=inv["id"]))
         dup_content = bool(inv["content_hash"] and self.db.one(
             "SELECT 1 FROM purchase_invoices WHERE org_id=? AND content_hash=? AND status<>'cancelled'"
             " AND id<>? AND coalesce(supplier_id,'')=coalesce(?, '')",
@@ -392,14 +441,28 @@ class Purchasing:
         for l in lines:
             if l.get("item_id") and l.get("expiry_date") and l.get("qty") and l["expiry_date"] >= today.isoformat():
                 by_item.setdefault(l["item_id"], []).append(l)       # expired lines: refused by "expired" already
+        # three questions for the whole invoice, not four per item on every cell edit (M-036)
+        ids = list(by_item)
+        items = {}
+        usage = {}
+        shelf = {}
+        for k in range(0, len(ids), p.BATCH):
+            chunk = ids[k:k + p.BATCH]
+            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE org_id=? AND id IN (%s)"
+                                 % ",".join("?" * len(chunk)), (ctx.org_id, *chunk)):
+                items[r["id"]] = r
+        live = [i for i in ids if i in items and not items[i]["is_service"]]
+        if live:
+            usage = p._usage_many(ctx, live, 90)
+            shelf = p._sellable_many(ctx, [i for i in live if usage[i]["daily"] > 0])
         for item_id, group in by_item.items():
-            it = self.db.one("SELECT pack_size, is_service FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+            it = items.get(item_id)
             if not it or it["is_service"]:
                 continue
-            daily = p._usage(ctx, item_id, 90)["daily"]
+            daily = usage[item_id]["daily"]
             if daily <= 0:
                 continue
-            ahead = max(p._sellable(ctx, item_id)[0], 0)       # the shelf sells first, then the lines, earliest expiry first
+            ahead = max(shelf[item_id][0], 0)       # the shelf sells first, then the lines, earliest expiry first
             for l in sorted(group, key=lambda x: (x["expiry_date"], x.get("line_no") or 0)):
                 days = (date.fromisoformat(l["expiry_date"]) - today).days
                 qty = (l["qty"] + (l["bonus_qty"] or 0)) * it["pack_size"]
@@ -499,6 +562,11 @@ class Purchasing:
         inv["public_total"], whole = validation.public_total(lines)
         inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
             if whole else None
+        if inv["status"] != "draft" and not ctx.can("costs.read"):
+            # owner decision F1 (17/11): the purchase price is the owner's; an approved invoice is a record, so
+            # whoever enters invoices (purchases.edit) still sees a draft's prices, and nobody else sees an
+            # approved one (review full-2026-12-04 M-039)
+            _hide_purchase_cost(inv, lines)
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
@@ -533,8 +601,12 @@ class Purchasing:
         if (order or "newest") not in LIST_ORDERS:
             raise ValidationFailed("ترتيب غير صحيح")
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
+        # owner decision F1 (17/11) / review full-2026-12-04 M-039: the invoice's own money columns are the
+        # owner's too, not only the invoice screen's - the list and its totals used to hand them to every
+        # purchases.read holder, which is the assistant
+        cost = "pi.declared_total, pi.computed_total," if ctx.can("costs.read") else ""
         q = ("SELECT pi.id, pi.serial_no, pi.invoice_no, pi.invoice_date, pi.status, pi.source_type,"
-             " pi.declared_total, pi.computed_total, pi.created_at, pi.approved_at, s.name supplier_name,"
+             f" {cost} pi.created_at, pi.approved_at, s.name supplier_name,"
              " (SELECT count(*) FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id) lines"
              " FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id=pi.supplier_id" + where)
         if dated:
@@ -555,7 +627,9 @@ class Purchasing:
             "SELECT count(*) n, sum(pi.status='approved') na,"
             " sum(CASE WHEN pi.status='approved' THEN coalesce(pi.computed_total, pi.declared_total, 0) END) total"
             " FROM purchase_invoices pi" + where, tuple(params))
-        totals = {"count": t["n"], "approved_count": t["na"] or 0, "approved_total": t["total"] or 0}
+        totals = {"count": t["n"], "approved_count": t["na"] or 0}
+        if ctx.can("costs.read"):                 # M-039: the money total of the period, the owner's alone
+            totals["approved_total"] = t["total"] or 0
         return {"rows": rows, "totals": totals, "capped": t["n"] > len(rows)}
 
     # ------------------------------------------------------------ edit
@@ -613,16 +687,29 @@ class Purchasing:
                 if k == "pay_ref":
                     v = (str(v or "").strip()[:60]) or None
                 if k == "invoice_date" and v:
-                    try:
-                        d = date.fromisoformat(v)
-                    except (TypeError, ValueError):
-                        raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                    # owner 05/12: the date is typed day/month/year, so it is read the same way as every other date
+                    # in the program (parse_date): 26/11/2026 is 26 November, 03/12/2026 is 3 December, and
+                    # 11/26/2026 is refused rather than guessed. ISO is still accepted, so nothing else changes.
+                    iso = parse_date(v)
+                    if not iso:            # the ISO shapes fromisoformat knows are still accepted, exactly as before
+                        try:
+                            iso = date.fromisoformat(str(v)).isoformat()
+                        except (TypeError, ValueError):
+                            raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                    d = date.fromisoformat(iso)
                     from ..sales.service import local_today
                     if d > local_today():          # U2-0: a supplier invoice is never dated after today
                         raise ValidationFailed("تاريخ فاتورة المورد بعد النهارده: مستحيل، راجع التاريخ",
                                                code="invoice_date_future")
                     v = d.isoformat()
                 clean[k] = v
+            if clean.get("invoice_no"):
+                # the unique index only knows the exact text; «12345 » or «١٢٣٤٥» slipped past it (M-071)
+                dup = self.duplicate_of(ctx, clean.get("supplier_id", inv["supplier_id"]), clean["invoice_no"],
+                                        exclude_id=inv_id)
+                if dup:
+                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                                   code="duplicate_invoice", details={"invoice_id": dup})
             if clean:
                 sets = ", ".join(f"{k}=?" for k in clean)
                 try:
@@ -697,10 +784,20 @@ class Purchasing:
                 elif k in validation.NUMERIC_FIELDS:
                     if v is not None:
                         _, minimum, maximum = validation.NUMERIC_FIELDS[k]
+                        if k == "public_price" and isinstance(v, (int, float)) and not isinstance(v, bool) \
+                                and v < 0:
+                            # before the generic range wording: a negative price says what is wrong (review S1)
+                            raise ValidationFailed(catalog.NEGATIVE_PRICE_REFUSED, code="public_price_negative")
                         try:
                             v = whole_number(v)      # 2.5 boxes or 12.5 piasters is refused, never cut
                         except (TypeError, ValueError):
                             raise ValidationFailed(validation.numeric_message(k))
+                        if k == "public_price" and v == 0:
+                            # typed or pasted 0 on the line's public price: say why, in the same words as at approval
+                            # (every other bad value keeps the range wording)
+                            raise ValidationFailed(validation.MESSAGES["zero_public_price"], code="zero_public_price")
+                        if k == "public_price":
+                            catalog.check_public_price(v)      # the same ceiling the item card holds
                         if not minimum <= v <= maximum:
                             raise ValidationFailed(validation.numeric_message(k))
                     if k in ("bonus_qty", "distributor_margin") and v is None:
@@ -750,6 +847,17 @@ class Purchasing:
                 item = catalog.item_row(self.db, ctx, merged["item_id"])
                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
                     raise ValidationFailed("الكمية مع البونص أكبر من الحد المسموح للصنف")
+            if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
+                # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
+                # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
+                # three different unmatched names are not one item (review M2).
+                others = self.db.one(
+                    "SELECT coalesce(sum(qty + coalesce(bonus_qty,0)),0) s FROM purchase_invoice_lines"
+                    " WHERE invoice_id=? AND org_id=? AND id<>? AND item_id=?",
+                    (inv_id, ctx.org_id, line_id, merged["item_id"]))["s"] if merged["item_id"] else 0
+                total_boxes = others + (merged["qty"] or 0) + (merged["bonus_qty"] or 0)
+                if total_boxes > validation.QTY_HARD_MAX:
+                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling")
             for k in ("unit_net_price", "discount_bp", "line_total"):
                 upd[k] = merged[k]
             upd["field_sources"] = json.dumps(merged["field_sources"])
@@ -990,6 +1098,10 @@ class Purchasing:
                 # owner 03/12/2026: whoever may approve the invoice accepts it with a reason, and the owner and
                 # managers are told every time (same transaction: no acceptance without its notification)
                 self._notify_very_short_expiry(ctx, inv, lines, line_id, now.details, reason.strip())
+            else:
+                # owner 14:01: anything illogical that gets through with a written reason tells the owner and the
+                # managers, the same way and in the same transaction as the short-expiry acceptance
+                self._notify_issue_accepted(ctx, inv, lines, line_id, code, reason.strip())
         return self.get(ctx, inv_id)
 
     def _notify_very_short_expiry(self, ctx: Context, inv, lines: list[dict], line_id: str | None,
@@ -1004,6 +1116,16 @@ class Purchasing:
                 f"{'، المورد ' + supplier['name'] if supplier else ''}. السبب: {reason}")
         notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
                     "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])
+
+    def _notify_issue_accepted(self, ctx: Context, inv, lines: list[dict], line_id: str | None, code: str,
+                               reason: str) -> None:
+        line = next((l for l in lines if l["id"] == line_id), None) or {}
+        item = self.db.one("SELECT name_en, name_ar FROM items WHERE id=? AND org_id=?",
+                           (line.get("item_id") or "", ctx.org_id)) if line.get("item_id") else None
+        name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "الفاتورة"
+        body = f"{name} — {validation.MESSAGES.get(code, code)}. السبب: {reason}"
+        notify.emit(self.db, ctx, "purchase_issue_accepted", "warning",
+                    "فاتورة شراء: مشكلة اتقبلت بكتابة سبب", body, "purchase_invoice", inv["id"])
 
     # ------------------------------------------------------------ approve
     def _price_review(self, ctx: Context, lines: list[dict]) -> dict:
@@ -1125,6 +1247,9 @@ class Purchasing:
             lines = [dict(r) for r in self.db.all(
                 "SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=? ORDER BY line_no",
                 (inv_id, ctx.org_id))]
+            priced = [l for l in lines if l["public_price"] is not None]
+            for l in priced:      # approval writes items.public_price below: the item card's rule holds here too
+                catalog.check_public_price(l["public_price"])
             blocking = validation.blocking(self.issues(ctx, inv, lines))
             if blocking:
                 raise Conflict(blocking[0].message, code="has_blocking_issues",

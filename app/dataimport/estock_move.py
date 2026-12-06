@@ -31,10 +31,28 @@ log = logging.getLogger("pharm.estock_move")
 # Free space the rehearsal needs beyond two copies of the program database (export + archive + reports).
 SPACE_MARGIN = 1024 ** 3
 
-ERRORS = {
-    "ESTOCK: AMBIGUOUS": "اتلاقى أكتر من قاعدة بيانات ممكن تكون إي ستوك. حدّد مع الدعم أنهي قاعدة هي الشغالة.",
-    "ESTOCK: NOT FOUND": "مقدرناش نلاقي قاعدة إي ستوك على الجهاز. اتأكد إن خدمة قاعدة البيانات شغالة وإن إي ستوك بيفتح.",
+# The reader's own markers, each one a cause the screen has a sentence for (M-065).
+MARKERS = {"ESTOCK: AMBIGUOUS": "ambiguous", "ESTOCK: NOT FOUND": "not_found"}
+# The causes the owner can act on, matched on the reader's own words; anything else keeps the old message.
+READER_CAUSES = (
+    ("login_failed", ("login failed", "logon failed", "requested by the login", "cannot open database")),
+    ("service_stopped", ("network-related", "instance-specific", "server was not found",
+                         "no process is on the other end", "service has stopped", "could not open any database",
+                         "timed out")),
+    ("permission_denied", ("permission", "access is denied", "unauthorizedaccess", "access to the path")),
+)
+CAUSE_AR = {
+    "not_found": "مقدرناش نلاقي قاعدة إي ستوك على الجهاز. اتأكد إن خدمة قاعدة البيانات شغالة وإن إي ستوك بيفتح.",
+    "ambiguous": "اتلاقى أكتر من قاعدة بيانات ممكن تكون إي ستوك. حدّد مع الدعم أنهي قاعدة هي الشغالة.",
+    "login_failed": "القارئ مش قادر يدخل على قاعدة إي ستوك. اتأكد من حساب القراية على السيرفر وجرّب تاني.",
+    "service_stopped": "خدمة قاعدة بيانات إي ستوك واقفة أو مش موجودة على الجهاز. شغّلها وجرّب تاني.",
+    "permission_denied": "البرنامج مش مسموح له يقرا ملفات إي ستوك. ظبط صلاحيات الفولدر وجرّب تاني.",
+    "unknown": "قراية إي ستوك ما كملتش. جرّب تاني بعد ما تتأكد إن إي ستوك شغال.",
 }
+FAIL_LINE = re.compile(r"RESULT:\s*FAIL\s*[-–—:]?\s*(.*)$", re.I)
+# the English the reader appends to every reason it prints
+READER_TAIL = re.compile(r"\s*\(?\s*nothing (?:in E-Stock )?was (?:read or )?changed\s*\)?\.?", re.I)
+READER_DETAIL_MAX = 300
 
 
 def supported() -> bool:
@@ -42,6 +60,47 @@ def supported() -> bool:
 
 
 CANDIDATE = re.compile(r"ESTOCK: CANDIDATE (-1|\d{1,12}) (-1|\d{1,12}) ([^\x00-\x1f]{1,300})")
+
+
+def reader_detail(reason: str | None) -> str:
+    """The reader's own words as one line: without the English tail it appends to every reason, with a
+    multi-line exception collapsed, and cut at a word with an ellipsis so a long SQL Server sentence cannot
+    fill the screen (M-065)."""
+    text = " ".join(READER_TAIL.sub(" ", estock_db.mask_secrets(reason)).split())
+    if len(text) > READER_DETAIL_MAX:
+        text = text[:READER_DETAIL_MAX - 1].rsplit(" ", 1)[0] + "…"
+    return text
+
+
+def fail_reason(line: str) -> str | None:
+    """The reason on the reader's own RESULT: FAIL line, or None. It used to stay in summary.txt and the log,
+    so the screen showed only a reader code (review full-2026-12-04, M-065)."""
+    m = FAIL_LINE.search(line or "")
+    if not m:
+        return None
+    return reader_detail(m.group(1)) or None
+
+
+def failure_cause(reason: str | None) -> str:
+    low = (reason or "").lower()
+    for cause, words in READER_CAUSES:
+        if any(w in low for w in words):
+            return cause
+    return "unknown"
+
+
+def read_failure(code: int, reason: str | None = None, marker: str | None = None) -> dict:
+    """What went wrong, as data: the cause, the reader's own words kept apart from it, and the reader code.
+    No sentence is built here, so the Arabic is never glued to an English blob (M-065). A known marker wins
+    over the reader's own line, which then only reaches the log."""
+    return {"cause": marker or failure_cause(reason), "detail": "" if marker else reader_detail(reason),
+            "code": code}
+
+
+def failure_sentence(failure: dict) -> str:
+    """The Arabic sentence the owner reads: one fixed sentence per cause, then the reader code for support."""
+    sentence = CAUSE_AR.get(failure["cause"], CAUSE_AR["unknown"])
+    return sentence + " (كود القارئ %s، ولو اتكرر ابعته للدعم)" % failure["code"]
 
 
 def read_export(folder: Path, progress, database: str | None = None) -> None:
@@ -55,6 +114,7 @@ def read_export(folder: Path, progress, database: str | None = None) -> None:
         command += ["-Database", database]
     tables = 0
     error = None
+    reason = None
     candidates = []
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           creationflags=subprocess.CREATE_NO_WINDOW,
@@ -66,23 +126,29 @@ def read_export(folder: Path, progress, database: str | None = None) -> None:
             elif line == "ESTOCK: TABLE":
                 tables += 1
                 progress("reading", tables)
-            elif line in ERRORS:
-                error = ERRORS[line]
+            elif line in MARKERS:
+                error = MARKERS[line]
+            elif (why := fail_reason(line)):
+                reason = why
             elif m := CANDIDATE.fullmatch(line):
                 candidates.append({"name": m[3].strip(), "products": int(m[1]), "sales": int(m[2])})
         code = process.wait()
-    if error == ERRORS["ESTOCK: AMBIGUOUS"] and candidates:
+    if error == "ambiguous" and candidates:
         log.warning("E-Stock reader found %d candidate databases", len(candidates))
         raise estock_db.database_choice(candidates, database)
     # A partial read can still produce the owner's report of missing tables.
     expected = {0: "PASS", 4: "PARTIAL"}.get(code)
-    result = estock_db.read_summary(folder)["result"]
+    summary = estock_db.read_summary(folder)
+    result = summary["result"]
     if not expected or result != expected or not (folder / "tables" / "manifest.csv").is_file():
-        # The reader's own reason stays in its summary.txt on this PC; the log names where to look.
-        log.warning("E-Stock reader failed: exit code %s, summary result %s, summary file %s",
-                    code, result, folder / "summary.txt")
-        raise ValidationFailed((error or "قراية إي ستوك ما كملتش. جرّب تاني بعد ما تتأكد إن إي ستوك شغال.")
-                               + " (كود القارئ %s، ولو اتكرر ابعته للدعم)" % code)
+        # the reader writes its reason into summary.txt: in -Guided mode its Say lines never reach the console,
+        # so that is where it is read from; a run that printed it on the console is still covered
+        reason = summary["reason"] or reason
+        failure = read_failure(code, reason, error)
+        log.warning("E-Stock reader failed: exit code %s, cause %s, reason %r, summary result %s, summary file %s",
+                    code, failure["cause"], reader_detail(reason), result, folder / "summary.txt")
+        raise ValidationFailed(failure_sentence(failure),
+                               details={"cause": failure["cause"], "reader_detail": failure["detail"]})
 
 
 def export_fingerprint(folder: Path) -> str:
@@ -184,6 +250,10 @@ class EstockMove:
             state["report"] = self._completed_report(home, state)
             if state["report"] is None:
                 state["phase"] = "interrupted"
+        if state["phase"] == "failed" and state.get("reader_cause"):
+            # the reader's own words, from the file it writes them to, so they are never copied into the state
+            state["reader_detail"] = reader_detail(
+                estock_db.read_summary(home / state["id"] / "export")["reason"])
         return {**{k: v for k, v in state.items() if k not in {"fingerprint", "report_size"}}, "supported": supported()}
 
     def start(self, ctx: Context, *, replace_id: str | None = None, database: str | None = None) -> None:
@@ -311,7 +381,11 @@ class EstockMove:
             checkpoint("failed", fingerprint=None,
                        message="قراية الجداول المطلوبة ما كملتش. اتأكد إن إي ستوك شغال واضغط «جرّب تاني».")
         except DomainError as exc:
-            checkpoint("failed", fingerprint=None, message=exc.message)
+            # the cause only: a SQL driver can put the connection string (a password) in its message, so the
+            # reader's raw words are never copied into the state file; the screen reads them from summary.txt
+            details = exc.details or {}
+            checkpoint("failed", fingerprint=None, message=exc.message,
+                       reader_cause=details.get("cause") if details.get("reader_detail") else None)
         except Exception as exc:
             # Exceptions from SQL, disk or the importer can include source data and paths: the screen and
             # the log get the error type, the phase and the code lines only, never the exception text.

@@ -1,6 +1,7 @@
 """Reports and the home screen. Everything is filtered by what the person may see."""
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -165,35 +166,83 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
     return top
 
 
-EXPIRY_HORIZON_DAYS = 180     # near-expiry stock is pushed 6 months ahead (review b-stock 5)
 EXPIRY_ROWS = 500
 
 
-def stock_report(db: Database, ctx: Context, today: date | None = None) -> dict:
+def expiry_cutoff(today: date, months: int) -> date:
+    """The last day the near-expiry strip and the expiry list warn about: `months` calendar months from today,
+    clamped to the end of that month (31 January + 1 month is 28/29 February, not March)."""
+    y, m = divmod(today.month - 1 + months, 12)
+    y, m = today.year + y, m + 1
+    return date(y, m, min(today.day, monthrange(y, m)[1]))
+
+
+def expiry_strip(db: Database, ctx: Context, months: int, today: date | None = None) -> dict:
+    """The one-line strip at the bottom of every screen: how many lots in stock are already expired and how many
+    end before the owner's months, plus the three nearest by expiry. Same filters as the expiry list below, so
+    the number on the strip and the list it opens always agree. One person's screen, one branch."""
+    today = today or local_today()
+    out: dict = {"on": True, "months": months, "expired": 0, "near": 0,
+                 "cutoff": expiry_cutoff(today, months).isoformat(), "nearest": []}
+    if not ctx.can("inventory.read"):        # no stock, no strip (the list it opens needs the same permission)
+        return {**out, "on": False}
+    cutoff = out["cutoff"]
+    hidden = int(ctx.can("items.hidden"))
+    n = db.one(
+        "SELECT count(*) n, coalesce(sum(CASE WHEN b.expiry_date < ? THEN 1 ELSE 0 END), 0) expired"
+        " FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key JOIN items i ON i.id=sb.item_id"
+        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
+        " AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?)",
+        (today.isoformat(), ctx.org_id, ctx.branch_id, cutoff, hidden))
+    out["expired"], out["near"] = int(n["expired"]), int(n["n"]) - int(n["expired"])
+    # the nearest three by expiry, expired first: the name the person can go and pull off the shelf
+    rows = db.all(
+        "SELECT i.name_ar, i.name_en, min(b.expiry_date) expiry_date FROM stock_balances sb"
+        " JOIN batches b ON b.id=sb.batch_key JOIN items i ON i.id=sb.item_id"
+        " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=?"
+        " AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?)"
+        " GROUP BY i.id ORDER BY expiry_date LIMIT 3",          # one line per item, at its earliest lot (min())
+        (ctx.org_id, ctx.branch_id, cutoff, hidden))
+    out["nearest"] = [{"name_ar": r["name_ar"], "name_en": r["name_en"], "expiry_date": r["expiry_date"],
+                       "days_left": (date.fromisoformat(r["expiry_date"]) - today).days} for r in rows]
+    return out
+
+
+def stock_report(db: Database, ctx: Context, today: date | None = None, months: int | None = None) -> dict:
     ctx.require("inventory.read")
     today = today or local_today()
-    soon = (today + timedelta(days=EXPIRY_HORIZON_DAYS)).isoformat()
+    if months is None:                        # the same number the strip warns with, so the two always agree
+        from ..core import staff_ui
+        months = staff_ui.get(db, ctx.org_id)["expiry_months"]
+    cutoff = expiry_cutoff(today, months)
+    soon = cutoff.isoformat()
     out: dict = {}
-    exp, truncated = [], False
+    exp, truncated, cut = [], False, []
     # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
     # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
-    for cond, args in (("b.expiry_date < ?", (today.isoformat(),)),
-                       ("b.expiry_date >= ? AND b.expiry_date <= ?", (today.isoformat(), soon))):
+    # one flag per list: with one flag for both, the screen could not say which list was cut (M-044)
+    for list_name, cond, args in (("expired", "b.expiry_date < ?", (today.isoformat(),)),
+                                  ("near_expiry", "b.expiry_date >= ? AND b.expiry_date <= ?",
+                                   (today.isoformat(), soon))):
         rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
             " coalesce(b.public_price, i.public_price) price FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
             " JOIN items i ON i.id=sb.item_id WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
             f" AND {cond} AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?) ORDER BY b.expiry_date LIMIT ?",
             (ctx.org_id, ctx.branch_id, *args, int(ctx.can("items.hidden")), EXPIRY_ROWS + 1))
-        truncated = truncated or len(rows) > EXPIRY_ROWS
+        if len(rows) > EXPIRY_ROWS:
+            truncated = True
+            cut.append(list_name)
         for r in rows[:EXPIRY_ROWS]:
             d = dict(r)
             d["days_left"] = (date.fromisoformat(d["expiry_date"]) - today).days
             d["value"] = retail_value(d["qty"], d["price"] or 0, d["pack_size"])
             exp.append(d)
     out["expiring"] = exp
-    out["expiring_truncated"] = truncated
-    out["expiry_horizon_days"] = EXPIRY_HORIZON_DAYS
+    out["expiring_truncated"] = truncated          # kept for the screens that only ask "was it cut"
+    out["expiry_cut"] = cut                        # which list was cut: "expired" and/or "near_expiry"
+    out["expiry_months"] = months
+    out["expiry_horizon_days"] = (cutoff - today).days
     if ctx.can("costs.read"):
         # cost summed in Decimal from the stored decimal cost (not SQLite REAL) and rounded once per category
         # by the sale's cost rule; retail priced per balance row by the sale's own pricing rule (exact integers)

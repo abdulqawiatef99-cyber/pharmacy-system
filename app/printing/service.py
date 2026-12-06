@@ -12,6 +12,7 @@ from PIL import Image
 
 from ..core import accounts, audit
 from ..core.errors import Conflict, DomainError, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 from ..sales import registers
@@ -182,7 +183,8 @@ def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | Non
         image = receipt_image(org, sample, when, cfg, logo_png=logo_png, seller="بائع تجريبي",
                               cashier="أمين صندوق تجريبي", given=6000, return_days=return_window_days(db, ctx.org_id))
     except escpos.PrinterError as exc:
-        raise ValidationFailed(str(exc)) from exc
+        log.warning("receipt sample: %s", exc)
+        raise ValidationFailed(msg("print.failed")) from exc
     buf = io.BytesIO()
     image.point(lambda p: 255 if p > escpos.THRESHOLD else 0, mode="1").save(buf, "PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -240,7 +242,8 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
                     out["drawer"] = "sent" if (e.details or {}).get("drawer_opened") else "failed"
     except Exception as e:  # noqa: BLE001 — the sale is saved; report the device problem, never fail the sale
         log.exception("checkout devices failed for sale %s", sale.get("id"))
-        out["message"] = str(e)
+        # a printing failure must reach the screen as words, never as a raw exception text (M-064)
+        out["message"] = str(e) if isinstance(e, escpos.PrinterError) else "تعذر تجهيز الطباعة أو الدرج، راجع إعداد الطابعة"
         out["receipt"] = "failed" if want_receipt else "none"
         out["drawer"] = "failed" if want_drawer and out["drawer"] == "none" else out["drawer"]
     if want_drawer and out["drawer"] == "failed":
@@ -270,12 +273,12 @@ def open_drawer(db: Database, ctx: Context, reason: str, target: str | None = No
         register = registers.require_current(db, ctx)
         shift = cash.require_open_shift(db, ctx)
         if not _drawer_kick_available(db, ctx, register):
-            raise Conflict("فتح الدرج متوقف على الجهاز ده", code="drawer_kick_disabled")
+            raise Conflict(msg("print.drawer_kick_disabled"), code="drawer_kick_disabled")
         dest = target or _receipt_destination(db, ctx, register)
     error = None
     try:
         if dest == "none":
-            raise escpos.PrinterError("الطباعة من المتصفح لا تستطيع فتح الدرج — اختر طابعة إيصال مباشرة من «البرنامج ← طابعة الإيصال والدرج»")
+            raise escpos.PrinterError("الطباعة من المتصفح لا تستطيع فتح الدرج — اختر طابعة إيصال مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»")
         escpos.send(dest, escpos.INIT + escpos.DRAWER_KICK)
     except escpos.PrinterError as e:
         error = str(e)
@@ -337,7 +340,7 @@ def label_size(cfg: dict, size: str | None = None) -> tuple[float, float]:
     try:
         return lb.parse_size(size or cfg["label_size"])
     except escpos.PrinterError as e:
-        raise ValidationFailed(str(e)) from e
+        raise ValidationFailed(msg("print.label_size_invalid")) from e
 
 
 def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple[bytes, list[str], dict]:
@@ -387,7 +390,7 @@ def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple
     try:
         img, dropped = lb.render_label(sample, w, h, cfg["label_dpi"], cfg["label_fields"])
     except escpos.PrinterError as e:
-        raise ValidationFailed(str(e), code="label_too_small") from e
+        raise ValidationFailed(msg("print.label_too_small"), code="label_too_small") from e
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue(), dropped, {"size": f"{round(w, 1):g}x{round(h, 1):g}", "source": source}
@@ -480,7 +483,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
     ctx.require("items.read")
     cfg = label_config(db, ctx)
     if cfg["label_lang"] in ("browser", "a4"):
-        raise ValidationFailed("طابعة الملصقات مضبوطة على الطباعة من المتصفح", code="labels_in_browser")
+        raise ValidationFailed(msg("print.labels_in_browser"), code="labels_in_browser")
     w, h = label_size(cfg, size)
     total = sum(n for _, n in wanted)
     if not wanted or total > lb.MAX_LABELS or any(not isinstance(n, int) or n < 1 for _, n in wanted):
@@ -527,7 +530,7 @@ def _label_cfg(db: Database, ctx: Context, data: dict) -> dict:
     cfg = label_config(db, ctx)
     if "label_lang" in data:
         if data["label_lang"] not in lb.LANGS:
-            raise ValidationFailed("نوع طابعة الملصقات غير صحيح")
+            raise ValidationFailed(msg("print.label_printer_invalid"))
         cfg["label_lang"] = data["label_lang"]
     if cfg["label_lang"] not in lb.DIRECT:
         raise ValidationFailed("اختر نوع طابعة الملصقات (تعريف ويندوز أو TSPL أو ZPL) لتجربة الطباعة المباشرة",

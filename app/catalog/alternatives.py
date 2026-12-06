@@ -50,7 +50,8 @@ def rank(db: Database, ctx: Context, rows: list[dict], today: date | None = None
                         f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x,"
                         f" min(CASE WHEN sb.qty>0 AND b.expiry_date>=? THEN b.expiry_date END) e"
                         f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
-                        f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id IN ({marks}) GROUP BY sb.item_id",
+                        f" WHERE sb.org_id=? AND sb.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'"
+                        f" AND sb.item_id IN ({marks}) GROUP BY sb.item_id",
                         (day, day, ctx.org_id, ctx.branch_id, *ids)):
             gone[s["item_id"]] = s["x"] or 0
             stock[s["item_id"]], expiry[s["item_id"]] = (s["q"] or 0) - gone[s["item_id"]], s["e"]
@@ -299,8 +300,9 @@ def quick_items(db: Database, ctx: Context, today: date | None = None) -> dict:
     if rows and ctx.branch_id and ctx.can("inventory.read"):
         ids = [r["id"] for r in rows]
         q = {r["item_id"]: r["q"] for r in db.all(
-            f"SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? AND branch_id=? AND item_id IN ({','.join('?' * len(ids))})"
-            " GROUP BY item_id", (ctx.org_id, ctx.branch_id, *ids))}
+            f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+            f" AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'"
+            f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id", (ctx.org_id, ctx.branch_id, *ids))}
         for r in rows:
             r["stock_qty"] = q.get(r["id"], 0)
     # U2-34: the services (blood pressure, injection...) as their own quick group, never pushed out by best sellers

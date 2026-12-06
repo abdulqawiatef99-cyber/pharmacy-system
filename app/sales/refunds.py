@@ -204,6 +204,20 @@ def _stock_only(db, ctx, sale, method, rules=None):
             "label": REFUND_WAYS[method], "note": "مفيش فلوس هترجع: الأصناف بس ترجع المخزون"}
 
 
+def delivery_waits_for_cash(d) -> bool:
+    """A delivery invoice holds a return back only while the courier still carries cash for it (owner
+    05/12/2026). One paid in full without cash - card, wallet or the customer's account, cash_due 0 - has
+    nothing to hand in: the return goes through at once and closes the delivery itself."""
+    if not d:
+        return True
+    if d["status"] == "settled":
+        return False
+    return d["status"] not in ("out", "delivered") or (d["cash_due"] or 0) > 0
+
+
+DELIVERY_CASH_STEPS = "شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة"
+
+
 def plan(db, ctx, sale, *, rules, rounding_left=None):
     """How the money goes back on this invoice, as the return screen shows it (owner 04/12/2026, part 2 of
     simple returns: «الفلوس ترجع بنفس طريقة الدفع من غير قايمة، والقايمة تظهر بس لو الدفع مختلط، والاختيار
@@ -216,10 +230,12 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
     if rounding_left is None:                 # the return itself reserves the pending rounding on the cash part
         rounding_left = max(0, sale["rounding"] or 0)
     if sale["kind"] == "delivery":
-        d = db.one("SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sale["id"], ctx.org_id))
-        if not d or d["status"] != "settled":
+        d = db.one("SELECT status, cash_due FROM sale_deliveries WHERE sale_id=? AND org_id=?",
+                   (sale["id"], ctx.org_id))
+        if delivery_waits_for_cash(d):
             return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
-                    "note": "فاتورة توصيل لسه مااتسلمتش — سجّل تسليم مبلغ التوصيل الأول، وبعدها المرتجع"}
+                    "note": "فاتورة توصيل لسه مااتسلمتش — سجّل تسليم مبلغ التوصيل الأول من: "
+                            f"{DELIVERY_CASH_STEPS}، وبعدها المرتجع"}
     ways = [m for m, paid in (("cash", sale["paid_cash"] or 0), ("card", sale["paid_card"] or 0),
                               ("transfer", sale["paid_transfer"] or 0),
                               ("credit", (sale["on_credit"] or 0) if sale["customer_id"] else 0)) if paid]

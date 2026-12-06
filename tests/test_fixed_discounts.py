@@ -211,8 +211,10 @@ class TestTypedDiscount(unittest.TestCase):
     def test_percent_or_egp(self):
         pre = _re.search(r"\nfunction exactPiasters\(.*?\n\}\n", _JS, _re.S).group(0)
         fn = _re.search(r"\nfunction discAsk\(.*?\n\}\n", _JS, _re.S).group(0)
+        helpers = "".join(_re.search(rf"\nconst {n} = .*?;\n", _JS, _re.S).group(0)
+                          for n in ("AR_DIGIT", "ASCII_OF", "digits"))       # exactPiasters reads them now
         run = ("const toast = () => {}; const toBp = (v) => (v === '' || v == null ? null : Math.round(parseFloat(v) * 100));"
-               + pre + fn + "console.log(JSON.stringify(['5', '5%', '3ج', '3.5 ج', '2 egp', '', 'x'].map(discAsk)))")
+               + helpers + pre + fn + "console.log(JSON.stringify(['5', '5%', '3ج', '3.5 ج', '2 egp', '', 'x'].map(discAsk)))")
         r = _sp.run([_shutil.which("node"), "-e", run], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(_json.loads(r.stdout), [{"discount_bp": 500}, {"discount_bp": 500}, {"discount_amount": 300},

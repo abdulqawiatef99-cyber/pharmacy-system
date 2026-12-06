@@ -6,7 +6,8 @@ from datetime import date, timedelta
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
-from ..core.numbers import whole_number
+from ..core.messages import msg
+from ..core.numbers import normalize_digits, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -28,12 +29,12 @@ EG_MOBILE = re.compile(r"(?:\+|00)?20(1[0125]\d{8})")
 def clean_phone(v) -> str | None:
     """Keeps digits and a leading +; Arabic-Indic digits become 0-9. An Egyptian mobile in its international
     form (+20 / 0020 / 20) is saved as the local 01... number, so one buyer is one number (#324 M2-20)."""
-    s = str(v or "").strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    s = normalize_digits(str(v or "").strip())
     s = re.sub(r"[^\d+]", "", s)
     if not s:
         return None
     if not re.fullmatch(r"\+?\d{3,15}", s):
-        raise ValidationFailed(f"رقم الهاتف غير صحيح: {v}")
+        raise ValidationFailed(msg("customer.phone_invalid").format(phone=v))
     m = EG_MOBILE.fullmatch(s)
     return "0" + m.group(1) if m else s
 
@@ -76,7 +77,7 @@ def search_clause(q: str) -> tuple[str, list, str, list]:
         for w in words:
             params += [f"%{w}%", f"%{w}%"]
     # exact, never LIKE (a typed % or _ is not a wildcard), and ٣٣٥ is 335 (the move writes ASCII digits)
-    code = q.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    code = normalize_digits(q)
     code_sql = "(coalesce(c.notes,'') = ? OR substr(coalesce(c.notes,''), 1, length(?)) = ?)"
     code_params = [ESTOCK_TAG + code, ESTOCK_TAG + code + "؛", ESTOCK_TAG + code + "؛"]
     parts.append(code_sql)
@@ -145,7 +146,7 @@ def check_phones(db: Database, org_id: str, phones: list[str], exclude: str | No
         if r:
             raise Conflict(f"رقم {ph} مسجل للعميل {r['name']}")
     if len(set(phones)) != len(phones):
-        raise ValidationFailed("نفس الرقم مكتوب مرتين")
+        raise ValidationFailed(msg("customer.phone_duplicate"))
 
 
 def _bal_sql() -> str:
@@ -155,7 +156,7 @@ def _bal_sql() -> str:
 
 def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, today: date | None = None,
             sort: str | None = None) -> list[dict]:
-    """only: debt / refill. Every customer is listed (owner 21/11: none hidden for E-Stock's flags). sort: code (the
+    """only: debt (they owe us) / credit (we owe them, biggest first; zero is in neither) / refill. Every customer is listed (owner 21/11: none hidden for E-Stock's flags). sort: code (the
     E-Stock code, default) / name / balance; a search puts the exact code first, then names starting with it."""
     ctx.require("sales.read")
     today = today or date.today()
@@ -176,13 +177,16 @@ def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, to
     sql = f"SELECT * FROM ({sql}) WHERE 1=1"
     if only == "debt":
         sql += " AND balance > 0"
+    elif only == "credit":                     # #291: the pharmacy owes them (negative ledger balance)
+        sql += " AND balance < 0"
     elif only == "refill":
         sql += " AND next_refill IS NOT NULL AND next_refill <= ?"
         params.append((today + timedelta(days=5)).isoformat())
-    order = {"name": "name", "balance": "balance DESC, name",
-             "code": "estock_code IS NULL, estock_code, name"}.get(sort or ("balance" if only == "debt" else "code"))
+    # «بالرصيد»: the biggest amount first; for the customers we owe (negative) that is the most negative first
+    order = {"name": "name", "balance": "balance, name" if only == "credit" else "balance DESC, name",
+             "code": "estock_code IS NULL, estock_code, name"}.get(sort or ("balance" if only in ("debt", "credit") else "code"))
     if order is None:
-        raise ValidationFailed("ترتيب غير معروف")
+        raise ValidationFailed(msg("customer.sort_unknown"))
     sql += f" ORDER BY rank, {order} LIMIT 300"
     return [dict(r) for r in db.all(sql, tuple(params))]
 
@@ -191,7 +195,7 @@ def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
     ctx.require("customers.manage")
     c = db.one("SELECT * FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id))
     if not c:
-        raise NotFound("العميل غير موجود")
+        raise NotFound(msg("sale.customer_not_found"))
     ch = {}
     for k in TEXT_FIELDS:
         if k in data:
@@ -203,9 +207,9 @@ def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
         try:                                   # as on create: true is not 1 piaster, and no number SQLite cannot hold
             v = whole_number(data["credit_limit"])
         except (TypeError, ValueError):
-            raise ValidationFailed("حد الآجل غير صحيح")
+            raise ValidationFailed(msg("customer.credit_limit_invalid"))
         if v < 0:
-            raise ValidationFailed("حد الآجل غير صحيح")
+            raise ValidationFailed(msg("customer.credit_limit_invalid"))
         ch["credit_limit"] = v
     if "whatsapp_ok" in data:
         ch["whatsapp_ok"] = int(bool(data["whatsapp_ok"]))
@@ -218,7 +222,7 @@ def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
                            (*ch.values(), cid, ctx.org_id))
             except Exception as e:
                 if "UNIQUE" in str(e):
-                    raise Conflict("رقم الهاتف مسجل لعميل آخر") from e
+                    raise Conflict(msg("customer.phone_taken")) from e
                 raise
             audit.record(db, ctx, "customer.update", "customer", cid, before={k: c[k] for k in ch}, after=ch)
     return profile(db, ctx, cid)
@@ -228,15 +232,18 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
     ctx.require("sales.read")
     c = db.one(f"SELECT c.*, {_bal_sql()} balance FROM customers c WHERE c.id=? AND c.org_id=?", (cid, ctx.org_id))
     if not c:
-        raise NotFound("العميل غير موجود")
+        raise NotFound(msg("sale.customer_not_found"))
     out = dict(c)
     k = db.one("SELECT id, name, discount_local_bp, discount_imported_bp, is_active FROM contracts WHERE id=?", (c["contract_id"],)) \
         if c["contract_id"] else None
     out["contract"] = dict(k) if k else None
     out["wa"] = [w for w in (wa_number(c[k]) for k in ("phone", "phone2", "phone3")) if w]
-    out["ledger"] = [dict(r) for r in db.all(
-        "SELECT l.amount, l.kind, l.note, l.created_at, l.ref_id, u.full_name by_name FROM customer_ledger l LEFT JOIN users u"
-        " ON u.id=l.created_by WHERE l.org_id=? AND l.customer_id=? ORDER BY l.created_at DESC LIMIT 100", (ctx.org_id, cid))]
+    if ctx.can("customers.manage"):
+        # a customer's money history is for whoever runs the account, not every screen that may read a sale
+        # (review full-2026-12-04 M-030)
+        out["ledger"] = [dict(r) for r in db.all(
+            "SELECT l.amount, l.kind, l.note, l.created_at, l.ref_id, u.full_name by_name FROM customer_ledger l LEFT JOIN users u"
+            " ON u.id=l.created_by WHERE l.org_id=? AND l.customer_id=? ORDER BY l.created_at DESC LIMIT 100", (ctx.org_id, cid))]
     mine = "" if ctx.can("sales.totals") else " AND s.created_by=?"
     out["sales"] = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.total, s.completed_at, s.status FROM sales s WHERE s.org_id=? AND s.customer_id=?"
@@ -266,10 +273,10 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
 def save_refill(db: Database, ctx: Context, cid: str, item_id: str, qty_base: int, every_days: int = 30) -> dict:
     ctx.require("customers.manage")
     if not isinstance(qty_base, int) or qty_base <= 0 or not isinstance(every_days, int) or not 7 <= every_days <= 180:
-        raise ValidationFailed("الكمية أو المدة غير صحيحة")
+        raise ValidationFailed(msg("customer.contract_qty_invalid"))
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id)) or \
             not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
-        raise NotFound("العميل أو الصنف غير موجود")
+        raise NotFound(msg("customer.customer_or_item_missing"))
     with db.transaction():
         db.execute("INSERT INTO customer_refills (id, org_id, customer_id, item_id, qty_base, every_days) VALUES (?,?,?,?,?,?)"
                    " ON CONFLICT(customer_id, item_id) DO UPDATE SET qty_base=excluded.qty_base, every_days=excluded.every_days",
@@ -325,9 +332,9 @@ def whatsapp_reminder(db: Database, ctx: Context, cid: str, today: date | None =
     ctx.require("customers.manage")
     p = profile(db, ctx, cid, today)
     if not p["whatsapp_ok"]:
-        raise Conflict("العميل لا يوافق على رسائل واتساب")
+        raise Conflict(msg("customer.whatsapp_opt_out"))
     if not p["wa"]:
-        raise ValidationFailed("لا يوجد رقم هاتف صالح لواتساب")
+        raise ValidationFailed(msg("customer.whatsapp_no_phone"))
     from ..printing import settings as ps
     org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))
     pharmacy = ps.get(db, ctx.org_id).get("title") or (org["name"] if org else "الصيدلية")
@@ -347,9 +354,9 @@ def usual_items(db: Database, ctx: Context, cid: str, months: int = 6, today: da
     """U3-6 «أدوية العميل»: what this customer bought in the last `months` months (completed sales, net of what he
     returned), most often first, with his usual quantity (the last one), the stock now and, for his monthly list,
     the refill date. The sale screen adds one with a click."""
-    ctx.require("sales.read")
+    ctx.require("customers.manage")
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id)):
-        raise NotFound("العميل غير موجود")
+        raise NotFound(msg("sale.customer_not_found"))
     today = today or date.today()
     since = (today - timedelta(days=31 * months)).isoformat()
     rows = db.all(

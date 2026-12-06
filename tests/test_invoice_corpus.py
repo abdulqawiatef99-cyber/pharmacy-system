@@ -193,12 +193,12 @@ class TestEvalHarness(CorpusCase):
 
 class TestProviders(CorpusCase):
     def test_token_and_cost_estimates_follow_docs(self):
-        from app.purchasing.extractors import estimate_cost_usd, image_tokens
+        from app.purchasing.extractors import estimate_cost_micros, image_tokens
         self.assertEqual(image_tokens(1000, 1000), 1296)                  # example from vision docs
         self.assertLessEqual(image_tokens(3000, 4000), 4784)               # capped at high-res limit
-        c = estimate_cost_usd("claude-sonnet-5-5", 5500, 2500)
-        self.assertAlmostEqual(c, 5500 / 1e6 * 2 + 2500 / 1e6 * 10)
-        self.assertIsNone(estimate_cost_usd("unknown-model", 1, 1))
+        # micro-dollars: tokens x dollars per million tokens, a whole number ($0.036 here)
+        self.assertEqual(estimate_cost_micros("claude-sonnet-5-5", 5500, 2500), 36_000)
+        self.assertIsNone(estimate_cost_micros("unknown-model", 1, 1))
 
     def test_disabled_provider_is_explicit(self):
         import os

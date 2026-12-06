@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ import release_bootstrap as releases
 from . import update_sign
 from .updater import UpdateError
 
+log = logging.getLogger("pharm.update")
 FORMAT = 1
 MANIFEST, SIGNATURE = "manifest.json", "manifest.sig"
 STARTUP_PROOF = ".startup-proof.json"
@@ -361,27 +363,108 @@ def _candidate_env(isolated: Path, deps: Path | None, db: Path | None = None) ->
     return env
 
 
-def _run_candidate(candidate: Path, args: list[str], env: dict, timeout: int, run=subprocess.run) -> str:
+# a row count that dropped, or a table that is gone after the migration: «items: 120 -> None rows»
+_ROW_COUNT = re.compile(r"^(?P<table>\w+): (?P<before>\d+) -> (?P<after>\d+|None) rows$")
+# the candidate check's own English lines, in the words the owner reads (M-064)
+_PROBLEM_AR = (
+    ("foreign key violations", "قاعدة البيانات بعد التحديث فيها روابط مكسورة بين الجداول"),
+    ("sqlite integrity_check", "قاعدة البيانات بعد التحديث فيها تلف (فحص السلامة فشل)"),
+    ("audit chain broken", "سجل المراجعة مكسور بعد التحديث"),
+    ("stock balance differences", "فيه فرق في أرصدة المخزون بعد التحديث"),
+    ("health ", "النسخة الجديدة فتحت لكن فحص الصحة فشل"),     # the check writes «health 500»
+)
+
+
+def problem_ar(text: str) -> str:
+    low = (text or "").lower()
+    for needle, ar in _PROBLEM_AR:
+        if needle in low:
+            return ar
+    if re.search(r"[\u0600-\u06ff]", text or ""):
+        return text.strip()
+    return "سبب فني في النسخة الجديدة، التفاصيل في update-log.jsonl"
+
+
+def candidate_problems_ar(problems: list[str]) -> list[str]:
+    """The candidate check's problems in the words the owner reads: its own English lines («items: 120 -> 118
+    rows», «foreign key violations») used to be pasted after the Arabic prefix (M-064)."""
+    out = []
+    for p in problems:
+        m = _ROW_COUNT.match((p or "").strip())
+        if m and m["after"] == "None":        # the table itself is gone: the worst case in the whole check
+            out.append(f"جدول {m['table']}: الجدول اختفى بعد التحديث")
+            continue
+        if m:
+            out.append(f"جدول {m['table']}: عدد السجلات اتغيّر من {m['before']} لـ {m['after']}")
+            continue
+        out.append(problem_ar(p))
+    return out
+
+
+def _candidate_report(out: str) -> dict | None:
+    """The report `manage.py update --candidate-check` prints, including the run that fails (it exits 1)."""
+    for line in reversed((out or "").splitlines()):
+        if line.startswith("CANDIDATE-CHECK "):
+            try:
+                return json.loads(line[len("CANDIDATE-CHECK "):])
+            except ValueError:
+                return None
+    return None
+
+
+def _log_candidate_failure(home: Path | None, what: str, *, detail: str = "",
+                           problems: list[str] | None = None) -> None:
+    """The candidate's own English is what support reads, not the owner: it goes to update-log.jsonl in the code
+    home, and the next start of the program copies that file into the audit log (import_log). The screen only
+    gets an Arabic sentence that names it (M-064). prepare runs in a subprocess of `manage.py update`, whose
+    output the API keeps as a 500-character tail, so the file is where the whole detail survives."""
+    if home is None:
+        return                          # called outside a data folder: there is no update log to write to
+    try:
+        releases.log_event(home, step="candidate_check_failed", ok=False, what=what,
+                           detail=detail[-2000:], problems=list(problems or []))
+    except OSError:                     # a full or read-only disk must not replace the reason with its own error
+        log.error("could not write the update log for a failed candidate check (%s)", what)
+
+
+def _problems_message(problems: list[str]) -> str:
+    return ("فحص قاعدة البيانات بعد التحديث فشل، ولسه مفيش شيء اتغير: "
+            + "؛ ".join(candidate_problems_ar(problems))[:500])
+
+
+def _run_candidate(candidate: Path, args: list[str], env: dict, timeout: int, run=subprocess.run,
+                   home: Path | None = None) -> str:
     proc = run([sys.executable, str(candidate / "manage.py"), *args], cwd=str(candidate), env=env,
                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if proc.returncode:
-        tail = ((proc.stdout or "") + (proc.stderr or ""))[-600:]
-        raise UpdateError(f"النسخة الجديدة فشلت في الفحص ({' '.join(args[:2])}); لم يتغير شيء\n{tail}")
+        out = (proc.stdout or "") + (proc.stderr or "")
+        what = " ".join(args[:2])
+        # only the copy check prints a report, and it prints one even when it fails (manage.py exits 1 then)
+        report = _candidate_report(out) if "--candidate-check" in args else None
+        if report is not None and not report.get("ok"):
+            problems = report.get("problems", [])
+            _log_candidate_failure(home, what, problems=problems)
+            raise UpdateError(_problems_message(problems))
+        _log_candidate_failure(home, what, detail=out[-600:])
+        raise UpdateError(f"النسخة الجديدة فشلت في الفحص ({what})، ولسه مفيش شيء اتغير."
+                          " التفاصيل في update-log.jsonl")
     return proc.stdout or ""
 
 
-def check_copy(candidate: Path, db_copy: Path, deps: Path | None, run=subprocess.run) -> dict:
+def check_copy(candidate: Path, db_copy: Path, deps: Path | None, run=subprocess.run,
+               home: Path | None = None) -> dict:
     """The candidate code migrates a COPY and checks it (integrity, foreign keys, stock, audit chain, row
     counts, app start + /api/health). Returns its JSON report."""
     with tempfile.TemporaryDirectory(prefix="pharm-update-check-") as tmp:
         out = _run_candidate(candidate, ["update", "--candidate-check", str(db_copy)],
-                             _candidate_env(Path(tmp), deps, db_copy), 1800, run)
+                             _candidate_env(Path(tmp), deps, db_copy), 1800, run, home)
     for line in reversed(out.splitlines()):
         if line.startswith("CANDIDATE-CHECK "):
             report = json.loads(line[len("CANDIDATE-CHECK "):])
             if not report.get("ok"):
-                raise UpdateError("فحص قاعدة البيانات بعد التحديث فشل؛ لم يتغير شيء: "
-                                  + "؛ ".join(report.get("problems", []))[:500])
+                problems = report.get("problems", [])
+                _log_candidate_failure(home, "update --candidate-check", problems=problems)
+                raise UpdateError(_problems_message(problems))
             return report
     raise UpdateError("النسخة الجديدة لم ترجع نتيجة الفحص؛ لم يتغير شيء")
 
@@ -407,7 +490,13 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
         for prefix, info in members:
             name = _safe_member(info.filename.removeprefix(prefix))
             with z.open(info) as src:
-                files[name] = hashlib.file_digest(src, "sha256").hexdigest()
+                # read in chunks instead of hashlib.file_digest, which only exists from Python 3.12 while the
+                # preflight accepts 3.11: there every prepare died with AttributeError and the update button
+                # answered 500 instead of an Arabic reason (review 04/12, M-060)
+                h = hashlib.sha256()
+                while chunk := src.read(1 << 20):
+                    h.update(chunk)
+                files[name] = h.hexdigest()
         return files
 
 
@@ -539,8 +628,8 @@ def prepare(settings, source, *, legacy: Path, run=subprocess.run) -> dict:
     _verify_signed_files(home, legacy, m)
     with tempfile.TemporaryDirectory(prefix="pharm-release-check-") as tmp:
         env = _candidate_env(Path(tmp), deps)
-        _run_candidate(candidate, ["selftest", "--quick"], env, 300, run)
-        _run_candidate(candidate, ["update", "--self-check"], env, 120, run)
+        _run_candidate(candidate, ["selftest", "--quick"], env, 300, run, home)
+        _run_candidate(candidate, ["update", "--self-check"], env, 120, run, home)
     report = {"migrated": []}
     if settings.db_path.exists():                       # rehearsal on an online snapshot (read only)
         with tempfile.TemporaryDirectory(prefix="pharm-rehearsal-", dir=_scratch(settings)) as tmp:
@@ -550,7 +639,7 @@ def prepare(settings, source, *, legacy: Path, run=subprocess.run) -> dict:
                 db.backup_to(snap)
             finally:
                 db.close()
-            report = check_copy(candidate, snap, deps, run)
+            report = check_copy(candidate, snap, deps, run, home)
     needs_db = bool(report.get("migrated"))
     prepared = {"release": staged["id"], "sha": m["sha"], "commit_time": m["commit_time"], "version": m["version"],
                 "channel": m["channel"], "deps": m["deps"]["id"] if deps else None, "needs_db": needs_db,
@@ -941,7 +1030,7 @@ def apply_prepared(settings, legacy: Path, release_id: str, backup_dir: Path, ru
             raise UpdateError("قاعدة البيانات لسه مفتوحة من برنامج تاني؛ لم يتغير شيء")
         live_sha = releases.file_sha256(settings.db_path)
         deps = deps_dir(home, p["deps"]) if p.get("deps") else None
-        report = check_copy(candidate, copy, deps, run)
+        report = check_copy(candidate, copy, deps, run, home)
         for side in (Path(str(copy) + "-wal"), Path(str(copy) + "-shm")):
             if side.exists() and side.stat().st_size:
                 raise UpdateError("النسخة المجهزة لم تُقفل سليمة؛ لم يتغير شيء")

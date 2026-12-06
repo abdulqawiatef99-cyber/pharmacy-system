@@ -139,16 +139,21 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             inv.post_movement(db, ctx, item_id=item_id, qty_delta=qty_delta, batch_id=batch_id, movement_type="adjustment",
                               unit_cost=cost, ref_type="manual_adjust", note=note or label(reason), reason=reason)
             value = int((cost * qty_delta * 100).to_integral_value(ROUND_HALF_UP)) if cost is not None else 0
+            known_cost = cost
         else:
             if -qty_delta > current:
                 raise Conflict("الكمية أكبر من الرصيد المسجل", code="insufficient_stock")
+            # an item with no recorded cost still loses stock: the value is 0, and that is exactly why the
+            # write-off must reach the owner instead of passing silently (review full-2026-12-04, M-050)
+            known_cost = avg_cost(db, ctx.org_id, ctx.branch_id, item_id)
             value = -take(db, ctx, item_id, -qty_delta, batch_id=batch_id, reason=reason, note=note,
                           ref_type="manual_adjust", ref_id=None,
                           pharmacy_only=True)      # independent review 03/12 item 4: never a hospital-owned lot
         audit.record(db, ctx, "stock.adjust", "item", item_id, before={"qty": current},
                      after={"qty": current + qty_delta, "reason": reason, "note": note, "batch": batch_id, "value": value})
-        if value < 0:
-            notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({-value / 100:,.2f} ج بالتكلفة)",
+        if value < 0 or (qty_delta < 0 and known_cost is None):
+            worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
+            notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({worth})",
                         note, "item", item_id)
     return {"item_id": item_id, "before": current, "after": current + qty_delta, "value": value}
 

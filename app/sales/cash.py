@@ -12,6 +12,7 @@ from ..core import audit, notify
 import json
 
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -38,7 +39,7 @@ def require_open_shift(db: Database, ctx: Context, branch_id: str | None = None)
     register = registers.require_current(db, ctx, branch_id)
     sid = _register_shift(db, ctx, register["id"])
     if not sid:
-        raise Conflict("الخزينة دي مفيش فيها شيفت مفتوح — افتح شيفت قبل أي عملية نقدية", code="no_open_shift")
+        raise Conflict(msg("cash.no_open_shift"), code="no_open_shift")
     return sid
 
 
@@ -53,7 +54,7 @@ def _report_access(db: Database, ctx: Context, s) -> None:
         return
     register = registers.current(db, ctx, s["branch_id"])
     if not register or register["id"] != s["register_id"]:
-        raise Forbidden("الشيفت ده يخص خزينة تانية", code="other_register_shift")
+        raise Forbidden(msg("cash.other_register_shift"), code="other_register_shift")
 
 
 def record(db: Database, ctx: Context, amount: int, kind: str, ref_id: str | None = None,
@@ -212,15 +213,15 @@ DENOMINATIONS = [20000, 10000, 5000, 2000, 1000, 500, 100, 50, 25]
 def count_total(detail: dict) -> tuple[int, dict]:
     """{"20000": 3, "100": 7, ...} -> (total piasters, cleaned detail)."""
     if not isinstance(detail, dict):
-        raise ValidationFailed("عدد الفئات غير صحيح")
+        raise ValidationFailed(msg("cash.denoms_invalid"))
     clean = {}
     for k, v in detail.items():
         try:
             d, n = int(k), whole_number(v or 0)      # 2.5 notes is refused, never counted as 2
         except (TypeError, ValueError):
-            raise ValidationFailed("عدد الفئات غير صحيح")
+            raise ValidationFailed(msg("cash.denoms_invalid"))
         if d not in DENOMINATIONS or n < 0 or n > 100000:
-            raise ValidationFailed("عدد الفئات غير صحيح")
+            raise ValidationFailed(msg("cash.denoms_invalid"))
         if n:
             clean[str(d)] = n
     return sum(int(k) * n for k, n in clean.items()), clean
@@ -245,12 +246,12 @@ class CashDrawer:
     def open(self, ctx: Context, opening_cash: int, reason: str | None = None) -> str:
         ctx.require("sales.create")
         if not isinstance(opening_cash, int) or isinstance(opening_cash, bool) or opening_cash < 0:
-            raise ValidationFailed("رصيد بداية الشيفت غير صحيح")
+            raise ValidationFailed(msg("cash.opening_invalid"))
         reason = (reason or "").strip()[:200] or None
         with self.db.transaction():
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
-                raise Conflict("يوجد شيفت مفتوح بالفعل", code="shift_already_open")
+                raise Conflict(msg("cash.shift_already_open"), code="shift_already_open")
             # review a-money 1: the opening balance is the float the last shift of this drawer left. Another figure
             # used to open silently, and the shortage or surplus vanished into the new "expected"; now it needs a
             # written reason and the owner or a manager (or his PIN on this screen)
@@ -261,7 +262,7 @@ class CashDrawer:
                                               else (last["counted_cash"] or 0))
             if left is not None and opening_cash != left:
                 if not reason or len(reason) < 3:
-                    raise ValidationFailed(f"الفكة اللي فضلت في الدرج {left / 100:,.2f} ج؛ لو المبلغ غيرها اكتب السبب",
+                    raise ValidationFailed(msg("cash.opening_reason_required").format(left=f"{left / 100:,.2f}"),
                                            code="opening_reason_required", details={"float_left": left})
                 ctx.require("cash.manage")
             sid = new_id()
@@ -279,10 +280,10 @@ class CashDrawer:
             registers.require_current(self.db, ctx)
             shift_id = open_shift_id(self.db, ctx)
         if not shift_id:
-            raise NotFound("لا يوجد شيفت مفتوح")
+            raise NotFound(msg("cash.no_open_shift"))
         s = _shift_row(self.db, ctx, shift_id)
         if not s:
-            raise NotFound("الشيفت غير موجود")
+            raise NotFound(msg("cash.shift_not_found"))
         _report_access(self.db, ctx, s)
         by_kind = {r["kind"]: r["t"] for r in self.db.all(
             "SELECT kind, sum(amount) t FROM cash_movements WHERE shift_id=? GROUP BY kind", (shift_id,))}
@@ -315,7 +316,7 @@ class CashDrawer:
         """Payout (مصروف من الخزينة) or deposit by an authorized user, with a reason."""
         ctx.require("cash.manage")
         if kind not in ("payout", "deposit") or type(amount) is not int or amount <= 0:
-            raise ValidationFailed("بيانات الحركة غير صحيحة")
+            raise ValidationFailed(msg("cash.movement_invalid"))
         if len((note or "").strip()) < 3:
             raise ValidationFailed("اكتب سبب الحركة")
         with self.db.transaction():
@@ -329,10 +330,10 @@ class CashDrawer:
         shift = _shift_row(self.db, ctx, shift_id)
         if shift and shift["branch_id"] == ctx.branch_id:
             if shift["register_id"] != register["id"] and not registers.can_manage(ctx):
-                raise Forbidden("إغلاق شيفت خزينة تانية للمالك أو المدير", code="other_register_shift")
+                raise Forbidden(msg("cash.close_other_register"), code="other_register_shift")
             if shift["status"] == "open":
                 return shift
-        raise Conflict("الشيفت ده اتقفل أو اتغيّر. حدّث الشاشة وعدّ الخزينة من جديد", code="shift_changed")
+        raise Conflict(msg("cash.shift_changed"), code="shift_changed")
 
     def close(self, ctx: Context, counted_cash: int | None = None, note: str | None = None,
               denominations: dict | None = None, shift_id: str | None = None, *, float_left: int | None = None,
@@ -348,7 +349,7 @@ class CashDrawer:
         if denominations is not None:
             counted_cash, detail = count_total(denominations)
         if not isinstance(counted_cash, int) or counted_cash < 0:
-            raise ValidationFailed("المبلغ المعدود غير صحيح")
+            raise ValidationFailed(msg("cash.counted_invalid"))
         from ..finance import money
         from . import shift_tools
         with self.db.transaction():
@@ -359,9 +360,9 @@ class CashDrawer:
             else:
                 left = min(shift["opening_cash"], counted_cash) if float_left is None else float_left
             if not isinstance(left, int) or isinstance(left, bool) or left < 0:
-                raise ValidationFailed("الفكة اللي هتفضل في الخزينة غير صحيحة")
+                raise ValidationFailed(msg("cash.float_invalid"))
             if left > counted_cash:
-                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large",
+                raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large",
                                        details={"counted": counted_cash, "float_left": left})
             split = None
             if detail and float_left is None and left:
@@ -370,8 +371,7 @@ class CashDrawer:
             if detail:
                 split = shift_tools.split_for(detail, shift_tools.get_target(self.db, ctx.org_id), left)
                 if split.get("exact") is False:
-                    raise ValidationFailed("الفئات المعدودة ما تكوّنش الفكة اللي هتفضل في الخزينة. اختار مبلغ من الفئات دي،"
-                                           " أو بدّل الفئات وعدّها تاني قبل التقفيل",
+                    raise ValidationFailed(msg("cash.denoms_float_mismatch"),
                                            code="float_split_impossible", details={"float_left": left})
             receiver = self._receiver(ctx, counted_cash - left, handover)
             expected = self._expected(sid)
@@ -409,12 +409,12 @@ class CashDrawer:
             handover = not ctx.can("cash.manage")      # a float given by a cashier means the cash is handed over
         if not handover:
             if not ctx.can("cash.manage"):
-                raise ValidationFailed("سلّم النقدية لمدير أو للمالك", code="handover_required")
+                raise ValidationFailed(msg("cash.handover_required"), code="handover_required")
             return ctx.user_id
         if not handover_pin_on(self.db, ctx.org_id):
             return ctx.approver_id or ctx.user_id
         if not ctx.approver_id or ctx.approver_id == ctx.user_id or "cash.manage" not in ctx.approver_permissions:
-            raise Forbidden("اللي هيستلم النقدية يكتب الرقم السري بتاعه", code="approval_required",
+            raise Forbidden(msg("cash.handover_pin"), code="approval_required",
                             details={"permission": "cash.manage", "label": "استلام نقدية الشيفت"})
         return ctx.approver_id
 
@@ -429,7 +429,7 @@ class CashDrawer:
         s = self.db.one("SELECT id, status, expected_cash, counted_cash, difference, closed_by, float_left FROM cash_shifts"
                         " WHERE id=? AND org_id=?", (shift_id, ctx.org_id))
         if not s or s["status"] != "closed" or s["closed_by"] != ctx.user_id:
-            raise NotFound("الشيفت غير موجود")
+            raise NotFound(msg("cash.shift_not_found"))
         return {k: s[k] for k in ("id", "status", "expected_cash", "counted_cash", "difference", "float_left")}
 
     def report(self, ctx: Context, shift_id: str) -> dict:
@@ -438,11 +438,11 @@ class CashDrawer:
         ctx.require("sales.read")
         s = _shift_row(self.db, ctx, shift_id)
         if not s:
-            raise NotFound("الشيفت غير موجود")
+            raise NotFound(msg("cash.shift_not_found"))
         _report_access(self.db, ctx, s)
         own_closed = s["status"] == "closed" and s["closed_by"] == ctx.user_id
         if not (ctx.can("cash.see_expected") or own_closed):
-            raise Forbidden("تقرير الشيفت للمدير والمالك", code="forbidden")
+            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
         full = {**dict(s)}
         k = {r["kind"]: r["t"] for r in self.db.all(
             "SELECT kind, sum(amount) t FROM cash_movements WHERE shift_id=? GROUP BY kind", (shift_id,))}

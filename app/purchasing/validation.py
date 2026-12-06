@@ -27,10 +27,15 @@ ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch"
                   "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
 UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
 ACKNOWLEDGEABLE |= UNUSUAL
+QTY_NO_HISTORY_MAX = 10000        # boxes of an item with no approved purchase: above this a written reason is needed
+QTY_HARD_MAX = 100000             # boxes of one item across the whole invoice, bonus included: above this refused
 NUMERIC_FIELDS = {
     "qty": ("الكمية", 1, MAX_SAFE),
     "bonus_qty": ("البونص", 0, MAX_SAFE),
-    "public_price": ("سعر الجمهور", 1, MAX_SAFE),
+    # public_price: the range check accepts zero (owner 14:35: a zero price stays accepted on the item card);
+    # negative and the ceiling are refused. A zero public price on a purchase LINE is still refused, by the
+    # zero-price rule in impossible_line (owner 15:39: approval would write the zero into the item card).
+    "public_price": ("سعر الجمهور", 0, MAX_SAFE),
     "unit_net_price": ("سعر الصيدلي", 1, MAX_SAFE),
     "discount_bp": ("الخصم", 0, 10000),
     "distributor_margin": ("هامش الموزع", 0, MAX_SAFE),
@@ -73,7 +78,12 @@ MESSAGES = {
     "tax_above_total": "الضريبة المشمولة أكبر من إجمالي السطر",
     "negative_amount": "قيمة بالسالب (سعر أو ضريبة أو إجمالي) — صحّحها، ومرتجع المورد يُسجَّل من شاشة المرتجعات",
     "positive_cost": "تكلفة السطر المدفوع لازم تكون أكبر من صفر؛ سجّل الكمية المجانية في البونص",
+    "zero_public_price": "سعر الجمهور على السطر صفر. لو الفاتورة اتعمدت، الصفر ده هيتكتب في كارت الصنف. اكتب سعر الجمهور الصحيح قبل الاعتماد",
     "unusual_qty": "إجمالي الكمية لهذا الصنف أعلى من المعتاد. راجع الكمية واكتب سبب قبولها",
+    "unusual_qty_no_history": "الصنف ده مفيش له شراء سابق معتمد والكمية أكبر من 10,000 علبة."
+                              " راجع الكمية (ممكن يكون فيها صفر زيادة) واكتب سبب قبولها",
+    "qty_too_large": "إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة (مع البونص) ومش مقبول."
+                     " صحّح الكميات قبل الاعتماد",
     "unusual_public_price": "فيه فرق سعر كبير عن سعر الجمهور. راجع السعر واكتب سبب قبوله",
     "unusual_last_cost": "تكلفة الشراء مختلفة بشكل ملحوظ عن آخر تكلفة في الفرع. راجع السعر واكتب السبب",
 }
@@ -209,6 +219,14 @@ def allocated_unit_cost(amount: int, gross: int, total: int, units: int, all_uni
     return (share / 100 / units).quantize(Decimal("0.000001"), ROUND_HALF_UP)
 
 
+def qty_ceiling_message(qty: int | None = None) -> str:
+    if qty is None:
+        return ("إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة ومش مقبول."
+                " راجع الكميات (ممكن يكون فيها صفر زيادة)")
+    return (f"إجمالي كمية الصنف في الفاتورة {qty:,} علبة، أكبر من 100,000 ومش مقبول."
+            " راجع الكميات (ممكن يكون فيها صفر زيادة)")
+
+
 def numeric_message(field: str) -> str:
     label, minimum, maximum = NUMERIC_FIELDS[field]
     if field == "discount_bp":
@@ -232,8 +250,11 @@ def impossible_line(line: dict, today: date, *, tax_only: bool = False, draft: b
     has_line_tax_cost = net == 0 and (line.get("tax_amount") or 0) > 0 and paid == line["tax_amount"]
     if public == 0 or (not tax_only and (paid == 0 or
             (net == 0 and sources.get("unit_net_price") != "inferred" and not has_line_tax_cost))):
-        yield "positive_cost", "unit_net_price", {"qty", "public_price", "unit_net_price", "discount_bp",
-                                                "tax_amount", "tax_included", "line_total", "distributor_margin"}
+        # same condition as before; only the wording differs: a zero PUBLIC price is refused because approval would
+        # write it into the item card, not because of the line cost
+        yield ("zero_public_price" if public == 0 else "positive_cost"), "unit_net_price", {
+            "qty", "public_price", "unit_net_price", "discount_bp", "tax_amount", "tax_included", "line_total",
+            "distributor_margin"}
 
 
 def line_total_mismatch(line: dict) -> dict | None:
