@@ -615,6 +615,7 @@ window.I18N_EN = {
 "إيه المشكلة؟": "What is the problem?",
 "ابحث عن الصنف": "Search for the item",
 "ابدأ": "Start",
+"إذا كان المبلغ غير الفكة المتبقية: السبب": "If the amount differs from the float left: the reason",
 "كمّل ← نقل البيانات من إي ستوك": "Continue → move data from E-Stock",
 "برنامج تاني أو ملفات إكسيل": "Another program or Excel files",
 "الخطوة التالية: نقل بياناتك من إي ستوك": "Next step: move your data from E-Stock",

@@ -3095,7 +3095,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_open(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"))
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"),
+                                      str(b.get("reason") or "")[:200])
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
                                (sid, ctx.org_id))

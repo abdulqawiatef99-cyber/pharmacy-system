@@ -371,6 +371,10 @@ MESSAGES.update({
         "ar": "رصيد بداية الشيفت غير صحيح: اكتب مبلغًا بالقرش لا يكون بالسالب",
         "en": "The opening balance is not valid: enter an amount in piastres that is not negative",
     },
+    "cash.opening_reason_required": {
+        "ar": "الفكة المتبقية في الخزينة {left} ج: إذا كان رصيد البداية مختلفًا فاكتب السبب",
+        "en": "The float left in the drawer is {left} EGP: if the opening balance is different, write the reason",
+    },
     "cash.shift_already_open": {
         "ar": "يوجد شيفت مفتوح بالفعل على هذه الخزينة: أغلقه من شاشة «الشيفت» قبل فتح شيفت جديد",
         "en": "A shift is already open on this drawer: close it from the Shift screen before opening a new one",
