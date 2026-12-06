@@ -33,7 +33,8 @@ const { chromium } = require('playwright');
     await pick.click();
     await p.waitForFunction(() => document.querySelector('#posCust').value === 'عميل وهمي ثان' && !document.querySelector('#posCustRes [data-cust]'));
     await p.keyboard.press('F9');
-    await p.waitForSelector('#posDone[disabled]', { timeout: 5000 }).catch(() => {});
+    // the button is disabled the moment the press starts (it shows it is working), so wait for the sale itself
+    await p.waitForSelector('#saleDone', { timeout: 10000 }).catch(() => {});
   }
   console.log(JSON.stringify(first));
   await b.close();
