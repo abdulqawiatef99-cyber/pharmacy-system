@@ -81,6 +81,20 @@ def save_category(db: Database, ctx: Context, data: dict, cat_id: str | None = N
     return dict(db.one("SELECT * FROM categories WHERE id=?", (cat_id,)))
 
 
+def require_category_for_new(db: Database, ctx: Context, cat_id: str) -> dict:
+    """The section a new item goes into, checked before the item itself is built: an unknown or closed section
+    refuses the whole item (404), and a no-return one is the owner's right (403). Both are the section's answer
+    and come before any rule about the item's own fields, so a person who may not put an item in that section
+    is told that — not that the price is missing (0059 v6, the pharmacist case)."""
+    ctx.require("items.write")
+    target = db.one("SELECT * FROM categories WHERE id=? AND org_id=? AND is_active=1", (cat_id, ctx.org_id))
+    if not target:
+        raise NotFound("القسم غير موجود")
+    if target["no_return"]:
+        ctx.require("items.no_return")
+    return dict(target)
+
+
 def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None) -> int:
     """Put items in a section. Moving an item into or out of a no-return section changes
     what can be returned, so that needs the owner's permission."""

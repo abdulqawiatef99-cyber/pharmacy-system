@@ -108,6 +108,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد أصناف غير متاحة أو بدون سعر: افتح السطر وحدّد الكمية أو السعر ثم أتمم البيع",
         "en": "Some items are unavailable or have no price: open the line, set the quantity or the price, then complete the sale",
     },
+    "sale.lines_no_price": {
+        "ar": "الفاتورة فيها صنف بدون سعر جمهور: اطلب من المالك أو المدير أن يكتب سعره في بطاقة الصنف (أو في سطر فاتورة الشراء)، ثم أتمم البيع. الصنف الذي يُباع مجانًا يُكتب سعره صفرًا",
+        "en": "The invoice has an item with no public price: ask the owner or a manager to set its price on the item card (or on the purchase invoice line), then complete the sale. An item given away free is saved with a price of zero",
+    },
     "sale.price_changed": {
         "ar": "تغيّر السعر أثناء الإتمام: راجع الفاتورة ثم أتمم البيع",
         "en": "A price changed while completing: check the invoice, then complete the sale",
@@ -1175,6 +1179,18 @@ MESSAGES.update({
     "catalog.code_used": {
         "ar": "الكود مستخدم لصنف آخر: اكتب كودًا مختلفًا، أو امسح الكود واترك الباركود يعرّف الصنف",
         "en": "The code is already used by another item: write a different code, or clear it and let the barcode identify the item",
+    },
+    "catalog.price_required": {
+        "ar": "لا يُحفظ الصنف بدون سعر جمهور: اكتب سعر الجمهور للعبوة، أو اختر «الصنف بدون سعر» إن لم يكن له سعر (عينة أو هدية)، أو اختر له «خدمة»",
+        "en": "An item is not saved without a public price: write the pack's public price, or choose 'Item has no price' if it has none (a sample or a gift), or choose 'Service' for it",
+    },
+    "catalog.price_permission_required": {
+        "ar": "لا يُحفظ الصنف بدون سعر جمهور: محتاج صلاحية تعديل السعر لكتابته، أو اجعله خدمة إن كان بلا سعر",
+        "en": "An item is not saved without a public price: you need the price-editing permission to write it, or make it a service if it has no price",
+    },
+    "catalog.no_price_with_price": {
+        "ar": "«الصنف بدون سعر» لا يُجمع مع سعر: امسح السعر أو أزل العلامة، ثم احفظ",
+        "en": "'Item has no price' cannot be combined with a price: clear the price or remove the tick, then save",
     },
     "catalog.item_duplicate_on_edit": {
         "ar": "هذا التعديل يجعل الصنف مكررًا مع صنف آخر: غيّر الاسم أو التركيز أو العبوة، أو عدّل الصنف الآخر من «الأصناف»",

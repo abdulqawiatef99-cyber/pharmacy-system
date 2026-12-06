@@ -29,7 +29,10 @@ global.PACK_REVIEW_TITLE = "";
 const pending = [];
 global.api = (path) => new Promise((resolve) => pending.push({ q: new URL("http://x" + path).searchParams.get("q"), resolve }));
 global.loadCats = async () => [];
-for (const f of ["colTools", "wireCols", "applyCols", "toast", "printLabels", "markChip", "unitName", "fmtStock"]) global[f] = () => "";
+// the row's own formatting helpers live outside viewItems; the harness stubs them like esc/money/itemHtml.
+// codeCell (0059, the used-code colour) is one of them: stubbed here, so this test keeps measuring the search
+// order it was written for, not the code column.
+for (const f of ["colTools", "wireCols", "applyCols", "toast", "printLabels", "markChip", "unitName", "fmtStock", "codeCell"]) global[f] = () => "";
 global.canW = () => false;
 global.esc = (s) => String(s ?? "");
 global.money = (x) => String(x);

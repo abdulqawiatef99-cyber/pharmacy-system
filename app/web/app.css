@@ -175,6 +175,11 @@ input.narrow { width: 80px; }
 .b-brand { background: var(--brand); color: var(--brand-ink); }
 .b-plain { background: var(--bg); color: var(--ink); border-color: var(--line); }
 .ok { color: var(--ok); font-weight: 600; }
+/* 0059 (owner 06/12/2026): a used item's code in green — it has a balance, a sale or a purchase. The colour comes
+   from --ok, so it stays readable in the dark and high-contrast themes; an unused code stays muted, and the title
+   on the cell says what green means (colour is never the only sign). */
+.icode { font-variant-numeric: tabular-nums; color: var(--muted); }
+.icode.used { color: var(--ok); font-weight: 700; }
 .bell { position: relative; font-size: 1.125rem; }
 .bell .badge { position: absolute; top: -4px; inset-inline-end: -6px; font-size: 0.6875rem; padding: 0 6px; background: var(--err); color: #fff; }
 .who a { color: inherit; }

@@ -259,6 +259,12 @@ const itemText = (it) => upperEn((PREFS.names === "ar" ? it.name_ar || it.name_e
 const bidi = (t) => `<bdi>${esc(t)}</bdi>`;
 const itemHtml = (it) => (PREFS.names === "both" && it.name_en && it.name_ar
   ? `${bidi(upperEn(it.name_en))}<span class="iname-ar">${bidi(it.name_ar)}</span>` : bidi(itemText(it)));
+// 0059 (owner 06/12/2026 22:23): «الأكواد المستخدمة المفروض تظهر بلون أخضر». An item is used when it has a
+// balance, a sale or a purchase — the server marks it once, at its first stock movement (items.ever_used), so
+// the search answers it without reading anything else. Unused codes stay muted, so the green means something.
+const usedTitle = "مستخدم: له رصيد أو حركة بيع أو شراء";
+const codeHtml = (it) => `<bdi dir="ltr" class="icode${it.ever_used ? " used" : ""}"${it.ever_used ? ` title="${usedTitle}"` : ""}>${esc(it.code || "")}</bdi>`;
+const codeCell = (it) => (it.code ? codeHtml(it) : "");
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
 async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false) {
   const sale = stock && location.hash === "#/pos" ? SALE?.id : null;
@@ -2295,7 +2301,7 @@ function bindQuickAdd() {
   });
   price.addEventListener("input", warnPrice);
   let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
-  const resultLabel = (r) => `${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
+  const resultLabel = (r) => `${r.code ? codeHtml(r) + " " : ""}${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
     const request = ++seq;
@@ -3249,6 +3255,7 @@ async function viewItems() {
       <label class="f">القسم <select id="qCat"><option value="">كل الأقسام</option><option value="none">بدون قسم</option>
         ${cats.filter((c) => c.is_active).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.items})</option>`).join("")}</select></label></div>
     <p class="muted small">للبحث بالقسم اكتب # وبعدها اسم القسم، مثال: <bdi data-raw>#تلاجة</bdi> أو <bdi data-raw>#برطمان</bdi></p>
+    <p class="muted small">الأكواد الخضراء: أصناف مستخدمة (لها رصيد أو حركة بيع أو شراء). الأكواد الرمادية: أصناف لم تُستخدم بعد.</p>
   </section>
   <section class="panel"><div id="itemsHint"></div>
     ${canW() ? `<div class="row bulk" id="bulk" hidden><b id="bulkN"></b> <select id="bulkCat"><option value="">— اختر قسمًا —</option>
@@ -3277,7 +3284,7 @@ async function viewItems() {
       <td>${esc(it.category || "—")} ${markChip(it.mark)}${it.no_return ? ` <span class="chip mk-nr">لا يُقبل إرجاعه</span>` : ""}</td>
       <td>${it.pack_size} ${esc(unitName(it))}</td><td>${money(it.public_price)}</td>
       <td><b>${esc(fmtStock(it.stock_qty, it)) || "0"}</b>${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
-      <td>${esc(it.code || "")}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد نتائج</td></tr>`;
+      <td>${codeCell(it)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد نتائج</td></tr>`;
     applyCols($("#itTable"), "items");
     $("#itemsBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", (e) => {
       if (e.target.matches("input[type=checkbox]")) return;
@@ -3518,13 +3525,22 @@ async function showNewItemCard(query, onCreated, scanned = null) {
       <label class="f">اسم العبوة<input name="pack_unit_name" autocomplete="off" value="علبة"></label>
       <label class="f">عدد الوحدات الصغيرة في العبوة<input name="pack_size" type="number" min="1" step="1" value="1" required></label>
       <label class="f">اسم الوحدة الصغيرة<input name="base_unit_name" autocomplete="off" placeholder="شريط / أمبول / قرص"></label>
-      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0" ${canPrice ? "" : "disabled"}>
-        ${canPrice ? "" : `<span class="muted">السعر للمالك والمدير؛ سعر الفاتورة بيتسجل مع الاعتماد</span>`}</label>
+      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0" ${canPrice ? "required" : "disabled"}>
+        ${canPrice ? `<span class="muted">مطلوب: اكتبه، أو اختر «بدون سعر» لو سعره بييجي من سطر الفاتورة</span>` : `<span class="muted">السعر للمالك والمدير: محتاج صلاحية تعديل السعر عشان تحفظ صنف جديد</span>`}</label>
+      ${canPrice ? `<label class="chk"><input type="checkbox" name="no_price"> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو سعره من سطر الفاتورة عند الاعتماد)</label>` : ""}
       <label class="f">القسم<select name="category_id"><option value="">— بدون قسم —</option>${cats.filter((c) => c.is_active && (canNoReturn || !c.no_return))
         .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
     </div>
     <div class="row mt"><button class="btn" type="submit">احفظ وحطه في الفاتورة</button></div></form>`;
   const form = $("form", d), error = $("[role=alert]", d);
+  const syncNoPrice = () => {
+    const box = form.elements.public_price, off = form.elements.no_price?.checked;
+    if (!box || !canPrice) return;
+    box.disabled = !!off; box.required = !off;
+    if (off) box.value = "";
+  };
+  form.elements.no_price?.addEventListener("change", syncNoPrice);
+  syncNoPrice();
   let busy = false;
   const lifecycle = new AbortController();
   const dismiss = () => {
@@ -3545,8 +3561,10 @@ async function showNewItemCard(query, onCreated, scanned = null) {
     const item = Object.fromEntries(Object.entries({ name_en: txt("name_en") && upperEn(txt("name_en")), name_ar: txt("name_ar"),
       pack_size: typedWhole(f.pack_size.value) ?? f.pack_size.value, pack_unit_name: txt("pack_unit_name"),
       base_unit_name: txt("base_unit_name") }).filter(([, v]) => v !== null && v !== ""));
-    if (canPrice && f.public_price.value.trim() !== "") item.public_price = exactPiasters(f.public_price.value) ?? f.public_price.value;
-    const body = { item, barcodes: txt("barcode") ? [txt("barcode")] : [], ...(f.category_id.value ? { category_id: f.category_id.value } : {}) };
+    if (canPrice && !f.public_price.disabled && f.public_price.value.trim() !== "") item.public_price = exactPiasters(f.public_price.value) ?? f.public_price.value;
+    if (f.no_price?.checked) item.no_price = true;
+    const body = { item, barcodes: txt("barcode") ? [txt("barcode")] : [],
+      ...(f.category_id.value ? { category_id: f.category_id.value } : {}) };
     busy = true; error.hidden = true;
     try {
       let created;
@@ -3698,7 +3716,14 @@ async function viewItemEdit(id) {
 function renderItemEdit(root, id, it, categories, modal = null) {
   const cats = categories.filter((c) => c.is_active || c.id === it.category_id);
   const $ = (s) => root.querySelector(s);
-  const canPrice = ME.permissions.includes("items.price") || !id;
+  // 0059 v6: the price is asked of whoever may give it. `|| !id` used to light up the box on a new item for
+  // everyone, and the new required-price rule then turned into «a pharmacist cannot save an item at all» (the
+  // server refuses their price with items.price). Someone who may not price gets the disabled box and the hint;
+  // their item is saved with no price and shows in «فحص بيانات الأصناف» for the owner.
+  const canPrice = ME.permissions.includes("items.price");
+  // one default for the small unit on every screen (main agent 06/12/2026 22:39: the item card said «شريط», the
+  // card inside the invoice saved «وحدة», and the item then read «تُباع بـ وحدة»). Both now show the program's
+  // own default, «وحدة», and the person writes «شريط / أمبول / قرص» when the pack has one.
   const unitVal = (v, def) => (v === "unit" ? "" : v === "pack" ? "" : v) || def;
   root.innerHTML = `<form class="panel" id="itemForm">${modal
     ? '<h3>تعديل الصنف</h3>'
@@ -3714,10 +3739,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       <label class="f">الشكل <select name="dosage_form"><option value="">—</option>${(it.dosage_form && !FORMS.some((x) => x[0] === it.dosage_form) ? [[it.dosage_form, it.dosage_form], ...FORMS] : FORMS).map(([c, t]) => `<option value="${esc(c)}" ${c === it.dosage_form ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
       <label class="f">الكود الداخلي <input name="code" lang="en" dir="ltr" value="${esc(it.code || "")}"></label>
       <label class="f">القسم <select name="category_id"><option value="">— بدون قسم —</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === it.category_id ? "selected" : ""}>${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
-      <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" type="number" step="0.01" min="0" value="${it.public_price != null ? money(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
-        ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط</span>`}</label>
+      <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" id="priceIn" type="number" step="0.01" min="0" value="${it.public_price != null ? money(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
+        ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط${id ? "" : " — محتاج صلاحية تعديل السعر عشان تحفظ صنف جديد"}</span>`}</label>
+      <label class="chk" id="noPriceRow" ${id || !canPrice ? "hidden" : ""}><input type="checkbox" name="no_price" id="noPriceIn" ${it.no_price ? "checked" : ""}> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو يُسعَّر بعدين)</label>
       <label class="f">اسم العبوة <input name="pack_unit_name" value="${esc(unitVal(it.pack_unit_name, "علبة"))}"></label>
-      <label class="f">اسم الوحدة الصغيرة <input name="base_unit_name" value="${esc(unitVal(it.base_unit_name, modal ? "وحدة" : "شريط"))}" placeholder="شريط / أمبول / قرص"></label>
+      <label class="f">اسم الوحدة الصغيرة <input name="base_unit_name" value="${esc(unitVal(it.base_unit_name, "وحدة"))}" placeholder="شريط / أمبول / قرص"></label>
       <label class="f">عدد الوحدات في العبوة <input name="pack_size" type="number" min="1" step="1" value="${it.pack_size}" ${id && it.stock_qty ? "disabled" : ""}>
         ${id && it.stock_qty ? `<span class="muted">مقفلة لأن للصنف رصيدًا</span>` : ""}
         ${!modal && id && !it.is_service && canFixPack() && (it.pack_size > 1 || packAsk(it)) ? `<button type="button" class="btn small secondary" id="packFixBtn">${packAsk(it) ? PACK_QUESTIONS[packAsk(it)][0] : "تصحيح عدد الوحدات (الرصيد يتحوّل معاه)"}</button>` : ""}</label>
@@ -3741,6 +3767,22 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       ${id ? `<button type="button" class="btn small secondary" data-rm="${esc(b.code)}">إزالة</button>` : ""}</li>`).join("")}</ul>
     <div class="row"><input id="bcNew" lang="en" dir="ltr" placeholder="امسح هنا" autocomplete="off"><button type="button" class="btn small secondary" id="bcAdd">أضف</button></div>
     <div class="row mt"><button class="btn">احفظ</button></div></form>`;
+  // 0059 (owner 06/12/2026 22:23): «إزاي كارت الصنف يتحفظ من غير إضافة سعر الجمهور؟» — a new item needs a price.
+  // The one way out is a choice, not an empty box: the «الصنف بدون سعر» tick (sample, gift, priced later), or a
+  // service. Someone who may not set prices at all cannot give one: the tick is theirs already, and the item is
+  // saved without a price and shows in «فحص بيانات الأصناف» for the owner.
+  const priceIn = $("#priceIn"), noPriceIn = $("#noPriceIn");
+  if (priceIn && noPriceIn) {
+    const syncNoPrice = () => {
+      if (id) return;        // creation only: on an existing item the tick is not shown, and the price box is the
+                             // way to price it (review of 0059: a ticked item could never be priced again)
+      const off = noPriceIn.checked;
+      if (canPrice) { priceIn.disabled = off; priceIn.required = !off; }
+      if (off) priceIn.value = "";
+    };
+    noPriceIn.addEventListener("change", syncNoPrice);
+    syncNoPrice();
+  }
   const newCodes = new Set(), removedCodes = new Set();
   const perform = modal ? modal.run : async (action) => {
     try { await action(); } catch (err) { toast(err.message, true); }
@@ -3795,7 +3837,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       pack_unit_name: v("pack_unit_name") || "علبة", base_unit_name: v("base_unit_name") || "وحدة",
       min_stock: v("min_packs") ? +v("min_packs") * pack : 0, max_stock: v("max_packs") ? +v("max_packs") * pack : null,
       rx_required: f.rx_required.checked, misuse_risk: f.misuse_risk.checked, sale_note: v("sale_note") || null,
-      is_service: f.is_service.checked, hide_on_receipt: f.hide_on_receipt.checked, ...(f.hidden ? { hidden: f.hidden.checked } : {}) };
+      is_service: f.is_service.checked, hide_on_receipt: f.hide_on_receipt.checked,
+      // 0059: the tick is a creation choice only. Sending it on an edit refused the price that is the repair
+      // path, and the server clears the mark by itself when a price is given (catalog.update_item).
+      ...(!id && f.no_price ? { no_price: f.no_price.checked } : {}),
+      ...(f.hidden ? { hidden: f.hidden.checked } : {}) };
     if (data.is_service && !id && ["شريط", "وحدة"].includes(data.base_unit_name)) { data.base_unit_name = "مرة"; data.pack_unit_name = "خدمة"; }
     if (v("pack_size") !== undefined) data.pack_size = pack;
     if (v("public_price") !== undefined) data.public_price = toPiasters(v("public_price"));
