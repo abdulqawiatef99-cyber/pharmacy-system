@@ -76,23 +76,52 @@ def _pieces(qty: int, value: int) -> list[tuple[int, int]]:
     return [(qty, base)] if not extra else [(qty - extra, base), (extra, base + 1)]
 
 
+def _plan(receipts: list[dict], lines: dict[str, dict], qty: int) -> list[tuple[str, int, int]]:
+    """Which receipt units a return of `qty` takes, oldest receipt first: (line id, paid units, bonus units).
+    create() values a return from this plan and cap_for prices a box from it, so the figure the screen shows
+    before saving is the figure the return deducts."""
+    plan: list[tuple[str, int, int]] = []
+    remaining = qty
+    for receipt in receipts:
+        take = min(remaining, receipt["left"])
+        if not take:
+            continue
+        line = lines[receipt["line_id"]]
+        paid_left = line["paid_units"] - line["paid_returned"]
+        bonus_left = line["bonus_units"] - line["bonus_returned"]
+        if line["bonus_units"] and take != paid_left + bonus_left:
+            raise Conflict(f"«{line['name']}»: السطر عليه بونص؛ رجّع كل المتبقي ({paid_left + bonus_left} وحدة)"
+                           " أو اعمل المرتجع الجزئي من الفاتورة بالصلاحية والسبب", code="bonus_line_whole")
+        paid = min(take, paid_left)
+        plan.append((line["id"], paid, take - paid))
+        remaining -= take
+    return plan
+
+
 def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id: str | None) -> dict:
     """What the supplier's own approved invoices still allow to go back of this lot, counted in boxes (owner
     05/12/2026 7:53 PM: the return is the supplier's box, from their purchase invoice, at the same discount, and
     never more boxes than were bought from them). `box_value` is the next box at the invoice's net price after
-    its discount (and its share of an invoice-level discount or tax), the same figure create() credits."""
+    its discount (and its share of an invoice-level discount or tax), the same figure create() credits: it is
+    read off the same receipt-order plan the return draws from, so a lot that came in on two lines at two prices
+    shows the price of the box that actually goes back, not the first line's (review 06/12)."""
     ctx.require("purchases.return_by_box")
     ps = _pack_size(db, ctx, item_id)
-    receipts, lines, traced, _ = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
+    receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
     bought = sum(l["paid_units"] + l["bonus_units"] for l in lines.values())
     returned = sum(l["paid_returned"] + l["bonus_returned"] for l in lines.values())
     left = sum(r["left"] for r in receipts)
     box_value = 0
-    for line in sorted(lines.values(), key=lambda l: l["line_no"]):
-        if line["paid_units"] - line["paid_returned"] >= ps:
-            net, tax = line_value(line, ps)
-            box_value = net + tax
-            break
+    if left >= ps:                      # less than a box left: there is no box to price
+        try:
+            plan = _plan(receipts, lines, ps)
+        except Conflict:                # a bonus line that has to go back whole: no single box to price
+            plan = []
+        credited = 0
+        for line_id, paid, _ in plan:
+            if paid:
+                credited += sum(line_value(lines[line_id], paid))
+        box_value = min(credit_remaining, credited) if plan else 0
     return {"pack_size": ps, "bought_units": bought, "returned_units": returned, "left_units": left,
             "bought_boxes": bought // ps, "returned_boxes": returned // ps, "left_boxes": left // ps,
             "left_extra_units": left % ps, "box_value": box_value,
@@ -245,22 +274,8 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
         raise Conflict(f"الكمية أكبر من المتبقي في فواتير المورد لهذه التشغيلة؛ المتاح {available} وحدة",
                        code="return_exceeds")
 
-    plan = []
-    remaining = qty
-    for receipt in receipts:
-        take = min(remaining, receipt["left"])
-        if not take:
-            continue
-        line = lines[receipt["line_id"]]
-        paid_left = line["paid_units"] - line["paid_returned"]
-        bonus_left = line["bonus_units"] - line["bonus_returned"]
-        if line["bonus_units"] and take != paid_left + bonus_left:
-            raise Conflict(f"«{line['name']}»: السطر عليه بونص؛ رجّع كل المتبقي ({paid_left + bonus_left} وحدة)"
-                           " أو اعمل المرتجع الجزئي من الفاتورة بالصلاحية والسبب", code="bonus_line_whole")
-        paid = min(take, paid_left)
-        net, tax = line_value(line, paid) if paid else (0, 0)
-        plan.append((line["id"], paid, take - paid, net, tax))
-        remaining -= take
+    plan = [(line_id, paid, bonus, *line_value(lines[line_id], paid)) if paid else (line_id, paid, bonus, 0, 0)
+            for line_id, paid, bonus in _plan(receipts, lines, qty)]
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
     if not at_cost and qty * value > limit:

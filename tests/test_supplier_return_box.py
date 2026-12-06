@@ -224,3 +224,84 @@ class TestMixedUnits(Base):
             self.box_return(9)
         self.assertEqual(e.exception.code, "return_exceeds_bought")
         self.assertEqual(self.on_hand(), 175)                           # nothing left the shelf on the refusal
+
+
+class TestTheBoxValueIsWhatTheReturnDeducts(Base):
+    """Review 06/12, the note left on v3: the box figure the screen shows must be the amount the return deducts.
+    cap_for priced the box off the first line by line_no while create() draws from the oldest receipt, so a lot
+    that came in on two lines at two prices showed one price and deducted the other. Synthetic data only."""
+
+    def setUp(self):
+        super().setUp()
+        # a second box item and a filler item: this case's receipts are only the box lines it buys
+        self.tab2 = cat.create_item(self.db, self.ctx, {"name_en": "Box tab two", "pack_size": 20,
+                                                       "public_price": 4000})
+        self.filler = cat.create_item(self.db, self.ctx, {"name_en": "Filler", "public_price": 1000})
+
+    def buy_boxes(self, no, boxes, unit_net, *, discount_bp=0, pad=False):
+        """An approved invoice with `boxes` boxes of the second item at `unit_net` piasters a box. `pad` puts a
+        line of another item in front of it, so the box line is line 2 of its invoice."""
+        inv_id = self.p.create_manual(self.ctx, supplier_id=self.sup)
+        v = self.p.get(self.ctx, inv_id)["invoice"]["version"]
+        self.p.update_header(self.ctx, inv_id, {"invoice_no": no, "invoice_date": date.today().isoformat(),
+                                                "extra_discount": 0}, v)
+        if pad:
+            v = self.p.get(self.ctx, inv_id)["invoice"]["version"]
+            self.p.add_line(self.ctx, inv_id, {"item_id": self.filler, "qty": 1, "bonus_qty": 0, "public_price": 1000,
+                                               "discount_bp": 0, "unit_net_price": 1000, "line_total": 1000,
+                                               "batch_no": "F" + no, "expiry_date": FUT}, v)
+        v = self.p.get(self.ctx, inv_id)["invoice"]["version"]
+        self.p.add_line(self.ctx, inv_id, {"item_id": self.tab2, "qty": boxes, "bonus_qty": 0, "public_price": 4000,
+                                           "discount_bp": discount_bp, "unit_net_price": unit_net,
+                                           "line_total": boxes * unit_net, "batch_no": "TT1", "expiry_date": FUT}, v)
+        v = self.p.get(self.ctx, inv_id)["invoice"]["version"]
+        self.p.approve(self.ctx, inv_id, v)
+
+    def batch2(self):
+        return self.db.one("SELECT batch_id FROM stock_movements WHERE org_id=? AND item_id=? AND movement_type='purchase'"
+                           " ORDER BY rowid DESC LIMIT 1", (self.ctx.org_id, self.tab2))["batch_id"]
+
+    def box_value(self):
+        return returns.cap_for(self.db, self.ctx, self.sup, self.tab2, self.batch2())["box_value"]
+
+    def return_boxes(self, packs):
+        return returns.create(self.db, self.ctx, self.sup,
+                              [{"item_id": self.tab2, "batch_id": self.batch2(), "qty_packs": packs,
+                                "reason": "expired"}])
+
+    def test_a_box_is_priced_from_the_receipt_it_comes_from_not_the_first_line(self):
+        # the older invoice priced the box at 40.00 and carried it on its second line; the newer one priced it at
+        # 32.00 on its first line. v3 showed the newer 32.00 and deducted the older 40.00.
+        self.buy_boxes("INV-40", 10, 4000, pad=True)
+        self.buy_boxes("INV-32", 10, 3200, discount_bp=2000)
+        lots = {r["batch_id"] for r in self.db.all(
+            "SELECT batch_id FROM stock_movements WHERE org_id=? AND item_id=? AND movement_type='purchase'",
+            (self.ctx.org_id, self.tab2))}
+        self.assertEqual(len(lots), 1)                        # one lot, two invoices at two prices
+        self.assertEqual(self.box_value(), 4000)              # the oldest receipt's box, not the first line's
+        r = self.return_boxes(1)
+        self.assertEqual(r["total"], 4000)                    # and that same figure is what the account loses
+        self.assertEqual([(l["qty_base"], l["unit_value"]) for l in r["lines"]], [(20, 200)])
+        self.assertEqual(self.box_value(), 4000)              # nine boxes left at 40.00
+        self.assertEqual(self.return_boxes(9)["total"], 36000)
+        self.assertEqual(self.box_value(), 3200)              # the older receipt is used up: now the newer line
+        self.assertEqual(self.return_boxes(1)["total"], 3200)
+
+    def test_seven_units_left_of_a_box_of_twenty_are_not_a_box(self):
+        # 200 units in, 193 back as units: 7 left, less than the box the return is counted in.
+        returns.create(self.db, self.ctx, self.sup,
+                       [{"item_id": self.item, "batch_id": self.batch(), "qty_base": 193, "reason": "expired"}])
+        cap = returns.cap_for(self.db, self.ctx, self.sup, self.item, self.batch())
+        self.assertEqual((cap["left_units"], cap["left_boxes"], cap["left_extra_units"], cap["box_value"]),
+                         (7, 0, 7, 0))
+        before = (self.on_hand(), self.balance())
+        with self.assertRaises(Conflict) as e:
+            self.box_return(1)
+        self.assertEqual(e.exception.code, "return_exceeds_bought")
+        self.assertEqual((e.exception.details["left_boxes"], e.exception.details["left_units"]), (0, 7))
+        self.assertEqual((self.on_hand(), self.balance()), before)      # nothing moved on the refusal
+        seven = returns.create(self.db, self.ctx, self.sup,
+                               [{"item_id": self.item, "batch_id": self.batch(), "qty_base": 7, "reason": "expired"}])
+        self.assertEqual(seven["total"], 1120)                          # 7 x 1.60, the same unit price
+        self.assertEqual(self.on_hand(), 0)
+        self.assertEqual(returns.cap_for(self.db, self.ctx, self.sup, self.item, self.batch())["box_value"], 0)
