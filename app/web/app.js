@@ -436,7 +436,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
   let sig = null;
-  const opts = { method, headers: { "X-Requested-With": "pharm" }, credentials: "same-origin" };
+  const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
   if (form) opts.body = form;
   else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -1453,7 +1453,7 @@ async function viewCustomize() {
     }));
     app.querySelectorAll("[data-pk]").forEach((s) => s.addEventListener("change", () => {
       const a = s.dataset.pk, k = s.value, other = Object.keys(POS_KEY_DEFAULTS).find((b) => b !== a && ui.pos_keys[b] === k);
-      if (other) { toast("الزر ده متاخد لأمر تاني — غيّره هناك الأول", true); s.value = ui.pos_keys[a]; return; }
+      if (other) { toast("هذا الزر مستخدم لأمر آخر: غيّره من شاشة الأوامر أولًا", true); s.value = ui.pos_keys[a]; return; }
       save({ pos_keys: { [a]: k } });
     }));
     $("#cuPkReset")?.addEventListener("click", (e) => { if (confirmInline(e.target)) save({ pos_keys: {} }); });
@@ -1514,7 +1514,7 @@ function viewSetup() {
   let lastRestoreFailure;
   api("/api/setup").then((j) => {
     lastRestoreFailure = j.restore_failed?.at;
-    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع اترفض ومفيش شيء اتغير: ${esc(j.restore_failed.reason_ar || "شوف ملف restore.log")}</p>`);
+    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(j.restore_failed.reason_ar || "راجع ملف restore.log")}</p>`);
   }).catch(() => {});
   // A backup written while a stock difference exists is a real backup (review 03/12, #522): the server answers
   // restore_warnings with the lines to read, and the same file goes again only after the owner confirms.
@@ -1526,7 +1526,7 @@ function viewSetup() {
       await api("/api/setup/restore", { method: "POST", form: fd });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
       const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
-        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش شيء اتغير: " + (j.restore_failed.reason_ar || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
+        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("رفض الاسترجاع ولم يتغيّر شيء: " + (j.restore_failed.reason_ar || "راجع ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
     } catch (err) {
       btn.disabled = false; btn.textContent = "استرجع بياناتي";
@@ -1604,7 +1604,7 @@ async function viewSetupPrinters() {
   });
   $("#spLabel").addEventListener("click", async () => {
     const v = vals();
-    if (!v.label_target) { toast("اختار طابعة الملصقات الأول", true); return; }
+    if (!v.label_target) { toast("اختر طابعة الملصقات أولًا", true); return; }
     try { const r = await api("/api/print/label-test", { method: "POST", body: v }); toast(`أُرسل ${r.labels} ملصق تجربة — لو طلعوا سليمين اضغط «احفظ»`); }
     catch (e) { toast(e.message, true); }
   });
@@ -2109,7 +2109,7 @@ function purchaseLabels(cur) {
     if (b.dataset.go !== "1") return;
     const pick = [...d.querySelectorAll("[data-i]")].filter((c) => c.checked)
       .map((c) => ({ id: rows[+c.dataset.i].id, count: Math.max(1, Math.min(500, parseInt(d.querySelector(`[data-n="${c.dataset.i}"]`).value, 10) || 1)) }));
-    if (!pick.length) { toast("علّم صنف واحد على الأقل", true); return; }
+    if (!pick.length) { toast("اختر صنفًا واحدًا على الأقل", true); return; }
     const n = pick.reduce((a, x) => a + x.count, 0);
     // the label printer takes 500 labels a job: say so here, the dialog stays open (Codex P2 on #406)
     if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
@@ -2153,7 +2153,7 @@ function quickAddHtml() {
 }
 
 const newItemButton = () => (ME.permissions.includes("items.write")
-  ? ' <button type="button" class="btn small" data-qa-new title="الصنف مش موجود؟ ضيفه من هنا وكمّل الفاتورة">+ صنف جديد</button>' : "");
+  ? ' <button type="button" class="btn small" data-qa-new title="الصنف غير موجود؟ أضفه من هنا وأكمل الفاتورة">+ صنف جديد</button>' : "");
 function bindQuickAdd() {
   const q = $("#qaQ");
   if (!q) return;
@@ -2925,7 +2925,9 @@ function screenPurchaseMemory(restore) {
     return { kind: "purchases", hash: `#/purchases/${inv.id}`, state: {
       invoiceId: inv.id, supplier_id: inv.supplier_id || null, supplier_type: inv.supplier_type || null,
       entry_order: [...(CUR.entry_order || [])],
-      qa: { search: $("#qaQ")?.value || "", item_id: picker?.dataset.qaItem || "", fields },
+      // the item id is read from the picker on the screen now, not from the one this screen was drawn with:
+      // after a redraw the old element still holds the item chosen before it, next to the new item's boxes (owner 06/12)
+      qa: { search: $("#qaQ")?.value || "", item_id: $("#qa")?.dataset.qaItem || "", fields },
       scroll: screenScroll(),
     } };
   };
@@ -3028,8 +3030,8 @@ app.addEventListener("click", async (e) => {
     const elsewhere = async () => {
       await viewInvoice(invoice.id);
       if (CUR?.invoice?.status === "approved") toast("الفاتورة دي معتمدة بالفعل (اتعتمدت من شاشة تانية)");
-      else if (CUR?.invoice?.status === "cancelled") toast("الفاتورة دي اتلغت من شاشة تانية", true);
-      else toast("الفاتورة اتعدلت قبل الاعتماد: اتحدثت، راجعها واعتمد تاني", true);
+      else if (CUR?.invoice?.status === "cancelled") toast("أُلغيت هذه الفاتورة من شاشة أخرى: حدّث الشاشة", true);
+      else toast("عُدّلت الفاتورة قبل الاعتماد: حُدّثت، راجعها ثم اعتمدها مرة أخرى", true);
     };
     t.disabled = true;
     try {
@@ -3297,7 +3299,9 @@ async function viewItem(id) {
       <label class="f">السبب <select name="why"></select></label><label class="f grow">ملاحظة <input name="note"></label>
       <button class="btn small">سجّل</button>${ME.permissions.includes("purchases.approve") ? ` <a class="btn small secondary" href="#/supplier-returns/new?item=${esc(id)}">مرتجع للمورد</a>` : ""}</form>
     <p class="muted">يُسجَّل المنتهي والتالف "إعدام". تُسجَّل كل تسوية بسببها واسمك، وتظهر في تقرير خسائر المخزون.</p></section>` : ""}
-  ${ME.permissions.includes("inventory.read") ? `<section class="panel" id="mvRep"><div class="row between"><h2>حركة الصنف لفترة</h2>${reportTools("mv")}</div>${rangeBar("mvRange")}<div id="mvBox"></div></section>` : ""}`;
+  ${ME.permissions.includes("inventory.read") ? `<section class="panel" id="mvRep"><div class="row between"><h2>حركة الصنف لفترة</h2>${reportTools("mv")}</div>${rangeBar("mvRange")}
+    <div class="row noprint"><label class="f grow">نوع الحركة <select id="mvTypeSel"><option value="">كل الأنواع</option></select></label></div>
+    <div id="mvBox"></div><div id="mvEs"></div></section>` : ""}`;
   document.querySelectorAll(".bars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
   if ($("#altBox")) altPanel(id, $("#altBox"));
   if ($("#adjForm")) {
@@ -3321,27 +3325,63 @@ async function viewItem(id) {
     }
   });
   if ($("#mvRep")) {
-    let mv = null;
+    let mv = null, mvType = "", lastFrom = null, lastTo = null;
     const q = (n) => `${n < 0 ? "−" : ""}${fmtStock(Math.abs(n), { pack_size: c.pack_size, base_unit_name: c.base_unit_name }) || 0}`;
-    wireRange("mvRange", async (f, t) => {
-      try {
-        mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}`);
-        $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
-          ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
-          <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
-          <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>المرجع</th><th>التشغيلة</th><th>وارد</th><th>صادر</th><th>الرصيد</th><th>بواسطة</th></tr></thead><tbody>
-          ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}</td>
-            <td>${r.sale_no ? `فاتورة بيع ${r.sale_no}` : r.invoice_no ? `فاتورة ${esc(r.invoice_no)} — ${esc(r.supplier || "")}` : esc(r.note || "")}</td>
-            <td>${esc(r.batch_no || "")}${r.expiry_date ? ` <span class="muted">${esc(r.expiry_date.slice(0, 7))}</span>` : ""}</td>
-            <td>${r.qty_delta > 0 ? esc(q(r.qty_delta)) : ""}</td><td>${r.qty_delta < 0 ? esc(q(-r.qty_delta)) : ""}</td><td>${esc(q(r.balance))}</td><td>${esc(r.by_name || "")}</td></tr>`).join("")
-            || `<tr><td colspan="8" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>`;
-      } catch (err) { toast(err.message, true); }
+    const expTxt = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);
+    const drawMoves = () => {
+      $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
+        ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
+        <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
+        <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>رقم الفاتورة</th><th>البيان</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>الرصيد قبل</th><th>الرصيد بعد</th><th>بواسطة</th></tr></thead><tbody>
+        ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}</td>
+          <td>${r.doc_no ? `<bdi dir="ltr">${esc(r.doc_no)}</bdi>` : `<span class="muted">—</span>`}</td><td>${esc(r.statement || "")}</td>
+          <td>${esc(r.batch_no || "")}</td><td>${expTxt(r) ? `<bdi dir="ltr">${esc(expTxt(r))}</bdi>` : ""}</td>
+          <td>${r.qty_delta > 0 ? "+" : ""}${esc(q(r.qty_delta))}</td><td>${esc(q(r.balance_before))}</td><td>${esc(q(r.balance))}</td><td>${esc(r.by_name || "")}</td></tr>`).join("")
+          || `<tr><td colspan="10" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>
+        <p class="mt"><b>رصيد الصنف لحد <bdi dir="ltr">${esc(dmyDay(mv.to))}</bdi>: ${esc(q(mv.closing))}</b></p>
+        ${mv.filter ? `<p class="muted">الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.</p>` : ""}`;
+    };
+    const fillTypes = () => {
+      const sel = $("#mvTypeSel");
+      if (!sel) return;
+      sel.innerHTML = `<option value="">كل الأنواع</option>` + mv.types.map((t) => `<option value="${esc(t.type)}">${esc(t.label)} (${t.count})</option>`).join("");
+      sel.value = mv.filter || "";
+    };
+    // E-Stock's old movements: read only, never mixed into the balances above (owner request و)
+    const drawEstock = async () => {
+      const box = $("#mvEs");
+      if (!box) return;
+      box.innerHTML = "";
+      if (!(await estockOn()) || !ME.permissions.includes("items.read")) return;
+      const kinds = mvType === "sale" ? ["sale"] : mvType === "sale_return" ? ["sale_return"]
+        : mvType === "purchase" ? ["purchase"] : ["sale", "sale_return", "purchase"];
+      let rows = [];
+      try { rows = (await api(`/api/estock/items/${encodeURIComponent(id)}/history`)).history; } catch { return; }
+      rows = rows.filter((r) => kinds.includes(r.kind) && r.day && r.day >= lastFrom && r.day <= lastTo);
+      if (!box.isConnected || !rows.length) return;
+      box.innerHTML = `<h3 class="mt"><span>حركات إي ستوك القديمة (قبل تشغيل البرنامج) — للاطلاع، مش داخلة في الرصيد</span> ${ES_BADGE}</h3>
+        <p class="muted">إي ستوك ماسجلش الرصيد قبل وبعد ولا الموظف لكل حركة، فالكمية هنا زي ما هي في إي ستوك.</p>
+        <div class="tablewrap"><table><thead><tr><th>التاريخ</th><th>النوع</th><th>رقم الفاتورة</th><th>العميل أو المورد</th><th>الكمية (زي إي ستوك)</th><th>الصلاحية</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr class="clickable" data-go="${esc(r.kind)}/${esc(r.estock_id)}"><td>${esc(r.day)} ${ES_BADGE}</td><td>${ES_KIND[r.kind] || esc(r.kind)}</td>
+          <td>${esc(r.bill_number || r.estock_id)}</td><td>${esc(r.party || "—")}</td><td class="num">${esc(r.qty ?? "")}</td><td>${esc(r.expiry || "")}</td></tr>`).join("")}</tbody></table></div>`;
+      box.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/estock/${tr.dataset.go}`; }));
+    };
+    const loadMoves = async (f, t) => {
+      lastFrom = f; lastTo = t;
+      mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}${mvType ? `&type=${encodeURIComponent(mvType)}` : ""}`);
+      fillTypes(); drawMoves();
+      drawEstock().catch(() => {});
+    };
+    wireRange("mvRange", (f, t) => { loadMoves(f, t).catch((err) => toast(err.message, true)); });
+    $("#mvTypeSel")?.addEventListener("change", () => {
+      mvType = $("#mvTypeSel").value;
+      if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
     });
     wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: rangeText(mv.from, mv.to), el: $("#mvRep"), sheets: [
-      { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("المرجع"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد بالوحدة"), Tx("بواسطة")],
-        rows: [["", "الرصيد أول المدة", "", "", "", null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.label,
-          r.sale_no ? `فاتورة بيع ${r.sale_no}` : r.invoice_no ? `فاتورة ${r.invoice_no} — ${r.supplier || ""}` : r.note || "", r.batch_no || "", r.expiry_date || "", r.qty_delta, r.balance, r.by_name || ""])],
-        total: ["", "الرصيد آخر المدة", "", "", "", null, mv.closing, ""] }] }));
+      { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
+        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.label,
+          r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
+        total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
   $("#lbGo")?.addEventListener("click", () => printLabels([[id, Math.min(500, Math.max(1, +$("#lbN").value || 1))]]));
   $("#shortBtn")?.addEventListener("click", async () => {
@@ -4143,6 +4183,13 @@ async function viewCountSession(id) {
   });
   const q = $("#cntQ");
   let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
+  // «ملوش رصيد» is one state of the line, whether he pressed the button now or the screen came back with it:
+  // the batch and the expiry boxes open and «إضافة على السابق» is out of reach
+  const enterFound = () => {
+    foundMode = true;
+    $("#cntAdd").checked = false; $("#cntAdd").disabled = true;
+    $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
+  };
   const chooseItem = (it) => {
     foundMode = false;
     COUNT_ITEM = it;
@@ -4158,7 +4205,7 @@ async function viewCountSession(id) {
       <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
       <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
     $("#cntQty").focus();
-    $("#cntFound")?.addEventListener("click", () => { foundMode = true; $("#cntAdd").checked = false; $("#cntAdd").disabled = true; $("#cntFoundBox").hidden = false; $("#cntBatch").focus(); });
+    $("#cntFound")?.addEventListener("click", enterFound);
     $("#cntExp")?.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
     $("#cntSave").addEventListener("click", () => save(false));
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
@@ -4176,7 +4223,7 @@ async function viewCountSession(id) {
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
       // the running total after an «إضافة», not only the number typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
-      if (foundMode && r.no_cost) toast("مفيش تكلفة مسجلة للصنف ده: التكلفة مش معروفة (مش صفر)", true);
+      if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
@@ -4193,7 +4240,7 @@ async function viewCountSession(id) {
     if (!v) return;
     const found = await findItems(v), res = found.items;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
-    if (!res.length) return toast("الصنف غير موجود", true);
+    if (!res.length) return toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
@@ -4208,6 +4255,8 @@ async function viewCountSession(id) {
       const found = await findItems(saved.search || "").catch(() => null);
       const it = found?.items?.find((x) => x.id === saved.item_id);
       if (it) chooseItem(it);
+      // a «ملوش رصيد» line comes back as one: the same batch and the same expiry, not a bare quantity
+      if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
     }
     if ($("#cntQty")) $("#cntQty").value = saved.qty || "";
     if ($("#cntLoc") && typeof saved.loc === "string") $("#cntLoc").value = saved.loc;
@@ -4219,6 +4268,7 @@ async function viewCountSession(id) {
     kind: "counts", hash: `#/counts/${id}`, state: {
       sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
       qty: $("#cntQty")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
+      found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   });
@@ -4350,7 +4400,7 @@ async function renderDeviceRestore() {
         <button type="button" class="btn" id="dvGo">رجّع الإعدادات المختارة</button>`;
       $("#dvGo").addEventListener("click", async () => {
         const groups = [...out.querySelectorAll("[data-dvg]:checked")].map((x) => x.dataset.dvg);
-        if (!groups.length) { toast("اختار الإعدادات اللي عايز ترجعها", true); return; }
+        if (!groups.length) { toast("اختر الإعدادات التي تريد استرجاعها", true); return; }
         if (!confirm("هترجع الإعدادات المختارة من النسخة القديمة مكان الإعدادات الحالية. متأكد؟")) return;
         const g = $("#dvGo"); g.disabled = true;
         try {
@@ -4482,7 +4532,7 @@ async function viewRegisters() {
       <option value="on" ${r.drawer_kick === 1 ? "selected" : ""}>شغّال</option></select></label>
     ${r.id ? `<label class="chk"><input name="active" type="checkbox" ${r.active ? "checked" : ""}> خزينة نشطة</label>` : ""}`;
   app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>هذا الجهاز</h1><a href="#/shift">الشيفت</a></div>
-    ${current ? `<p>الخزينة المرتبطة: <b>${esc(current.name)}</b></p>` : `<p class="badge b-warn">الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».</p>`}
+    ${current ? `<p>الخزينة المرتبطة: <b>${esc(current.name)}</b></p>` : `<p class="badge b-warn">${esc(cfg.unbound)}</p>`}
     ${cfg.can_manage ? `<form id="registerBind" class="row"><label class="f">خزينة هذا الجهاز <select name="register_id">
       ${cfg.registers.filter((r) => r.active).map((r) => `<option value="${r.id}" ${r.id === current?.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
       </select></label><button class="btn" ${cfg.registers.some((r) => r.active) ? "" : "disabled"}>اربط هذا الجهاز</button></form>
@@ -5620,7 +5670,7 @@ async function viewExchange() {
     document.querySelectorAll("[data-xr]").forEach((i) => { const v = typedWhole(i.value); if (Number(v) > 0) lines[i.dataset.xr] = v; });
     const box = $("#exTot");
     if (!box) return null;
-    if (!Object.keys(lines).length || !draft) { box.innerHTML = H("اكتب كمية المرتجع وضيف صنف الاستبدال"); return null; }
+    if (!Object.keys(lines).length || !draft) { box.innerHTML = H("اكتب كمية المرتجع، وأضف صنف الاستبدال"); return null; }
     try {
       const t = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { preview: true, lines, new_sale_id: draft.id, draft_version: draft.version, refund_method: $("#exRm").value } });
       box.innerHTML = `<div class="totals"><div>قيمة المرتجع<b>${money(t.returned)}</b></div><div>فاتورة الاستبدال<b>${money(t.new_total)}</b></div>
@@ -5683,7 +5733,7 @@ async function viewExchange() {
       if (!q) return;
       try {
         const r = await findItems(q, 1), it = (r.items || r)[0];
-        if (!it) { toast("الصنف مش موجود", true); return; }
+        if (!it) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
         if (!draft) draft = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
         draft = await api(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, units: n, client_ref: newKey() } });
         e.target.q.value = ""; drawDraft(); totals();
@@ -5691,7 +5741,7 @@ async function viewExchange() {
     });
     $("#exGo").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget, got = await totals();
-      if (!got) { toast("اكتب كمية المرتجع وضيف صنف الاستبدال", true); return; }
+      if (!got) { toast("اكتب كمية المرتجع، وأضف صنف الاستبدال", true); return; }
       await withBusy(btn, async () => {
         try {
           const r = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { lines: got.lines, new_sale_id: draft.id,
@@ -6594,17 +6644,17 @@ async function viewProcurement() {
         // the save did not reach the server: the edits on this screen are the only copy of them, so the server's older
         // list does not replace them (Codex P2 on #625). The next save still sends them up.
         st.order = local;
-        toast("مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الطلبية اللي على الشاشة دي لسه على الجهاز زي ما هي", true);
+        toast("لا يمكن حفظ الطلبية على السيرفر الآن؛ الطلبية المعروضة ما زالت على الجهاز كما هي", true);
       }
       else if (draft.lines && Object.keys(draft.lines).length) {
         if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
-          toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
+          toast("توجد طلبية على السيرفر مختلفة عن التي على هذا الجهاز؛ المعروض هو ما على السيرفر", true);
         PR_RAW.set(draft.lines); st.order = draft.lines; prBase = draft.rev ?? null;
       }
       else if (draft.updated_at) {
         // updated_at with no lines means it was saved and emptied: the empty list is the decision, so an older
         // copy on this PC is dropped instead of being sent back
-        if (Object.keys(local).length) toast("الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)", true);
+        if (Object.keys(local).length) toast("أُزيلت الطلبية من جهاز آخر؛ المعروض هو ما على السيرفر (فارغ)", true);
         PR_RAW.set({}); st.order = {}; prBase = draft.rev ?? null;
       }
       else {
@@ -7282,11 +7332,11 @@ document.addEventListener("keydown", async (e) => {
   if (act === "item_card") {
     const id = e.target.closest?.("#posCart tr")?.querySelector("[data-rm]")?.dataset.rm;
     const line = SALE?.lines.find((l) => l.id === id) || posLine();
-    return go(() => line ? posInvoiceCard(line) : toast("مفيش صنف في الفاتورة", true));
+    return go(() => line ? posInvoiceCard(line) : toast("لا يوجد صنف في الفاتورة", true));
   }
   if (act === "branch_stock" || act === "qty") {
     const l = posLine();
-    if (!l) return go(() => toast("مفيش صنف في الفاتورة", true));
+    if (!l) return go(() => toast("لا يوجد صنف في الفاتورة", true));
     if (act === "branch_stock") return go(() => posBranchStock(l));
     return go(async () => {
       const r = await qtyDialog(l.item, l.qty_base);
@@ -7856,7 +7906,7 @@ function renderSide() {
     e.preventDefault();
     if (e.repeat || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
     if (e.target.validity?.badInput) {                       // «50..» reads as empty: never the exact amount
-      toast("المبلغ اللي العميل دفعه مش رقم صحيح. صحّحه أو امسحه", true);
+      toast("المبلغ الذي دفعه العميل ليس رقمًا صحيحًا: صحّحه أو امسحه", true);
       e.target.select();
       return;
     }
@@ -8157,7 +8207,7 @@ function checkoutDeviceNotice(sale, receipt, drawer, message) {
   const warn = [];
   if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — فُتحت الطباعة من المتصفح، وتقدر تعيد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
-  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج ← طابعة الإيصال والدرج»");
+  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");
   // QA-29: the sale IS saved: say that first; a printer or drawer problem is a yellow note, not a red failure
   if (warn.length) toast(`✓ اتحفظ البيع — فاتورة ${sale.sale_no}
@@ -8416,7 +8466,7 @@ async function viewShift(opts = {}) {
       const key = countKey();
       clearTimeout(splitT); if (!lastSplit) await showSplit();
       // Codex P2: a count edited while the preview loaded is never saved with the old numbers
-      if (countKey() !== key) { toast("العدد اتغيّر وانت بتأكد. راجع الأرقام واضغط إغلاق الشيفت تاني", true); return; }
+      if (countKey() !== key) { toast("تغيّر العدد أثناء التأكيد: راجع الأرقام واضغط «إغلاق الشيفت» مرة أخرى", true); return; }
       if (lastSplit && !confirm(`هيفضل في الخزينة ${money(lastSplit.float_left)} ج، ويتحوّل للخزينة الرئيسية ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
     }
     try {

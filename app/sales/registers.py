@@ -7,13 +7,13 @@ from sqlite3 import Row
 
 from ..core import audit, security
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import APPROVER_ROLES, Context
 from ..db import Database
 
 COOKIE = "pharm_register"
 COOKIE_AGE = 365 * 24 * 60 * 60
-UNBOUND = ("الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، "
-           "ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».")
+UNBOUND = msg("register.device_unbound")          # the words live in core/messages.py
 PUBLIC_COLUMNS = "id, name, receipt_printer, label_printer, drawer_kick, active"
 
 
@@ -67,14 +67,15 @@ def status(db: Database, ctx: Context) -> dict:
     bound = current(db, ctx)
     rows = db.all(f"SELECT {PUBLIC_COLUMNS} FROM registers WHERE org_id=? AND branch_id=? ORDER BY id",
                   (ctx.org_id, ctx.branch_id)) if manager else []
-    return {"current": dict(bound) if bound else None, "can_manage": manager, "registers": [dict(r) for r in rows]}
+    return {"current": dict(bound) if bound else None, "can_manage": manager, "registers": [dict(r) for r in rows],
+            "unbound": UNBOUND}
 
 
 def _get(db: Database, ctx: Context, rid: int) -> Row:
     row = db.one(f"SELECT {PUBLIC_COLUMNS} FROM registers WHERE org_id=? AND branch_id=? AND id=?",
                  (ctx.org_id, ctx.branch_id, rid))
     if not row:
-        raise NotFound("الخزينة غير موجودة")
+        raise NotFound(msg("register.not_found"))
     return row
 
 
@@ -100,7 +101,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
 
     _require_manager(ctx)
     if not ctx.branch_id:
-        raise ValidationFailed("مفيش فرع متاح")
+        raise ValidationFailed(msg("register.no_branch"))
     with db.transaction():
         before = dict(_get(db, ctx, rid)) if rid is not None else None
         fields = dict(before or {"name": "", "active": 1, "receipt_printer": None,
@@ -110,7 +111,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
                 raise ValidationFailed("اكتب اسم الخزينة")
             fields["name"] = data["name"].strip()
         if not 1 <= len(fields["name"]) <= 80:
-            raise ValidationFailed("اسم الخزينة من حرف واحد لـ ٨٠ حرف")
+            raise ValidationFailed(msg("register.name_invalid"))
         for key in ("receipt_printer", "label_printer"):
             if key in data:
                 fields[key] = check_target(data[key], allow_browser=key == "receipt_printer") or None
@@ -118,7 +119,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
             if key in data:
                 value = data[key]
                 if type(value) is not bool and not (key == "drawer_kick" and value is None):
-                    raise ValidationFailed("اختيار غير صحيح")
+                    raise ValidationFailed(msg("register.choice_invalid"))
                 fields[key] = value
         if before is None:
             rid = db.one("SELECT coalesce(max(id),0)+1 id FROM registers WHERE org_id=? AND branch_id=?",
@@ -127,7 +128,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
         kick_enabled = fields["drawer_kick"] != 0 if rid == 1 else bool(fields["drawer_kick"])
         if routing_changed and fields["active"] and kick_enabled:
             if not drawer_printer_allowed(db, ctx, rid, fields["receipt_printer"]):
-                raise ValidationFailed("اختار طابعة إيصال خاصة بالخزينة دي قبل تشغيل فتح الدرج",
+                raise ValidationFailed(msg("register.drawer_needs_printer"),
                                        code="drawer_needs_own_printer")
         if before is None:
             db.execute("INSERT INTO registers (org_id, branch_id, id, name, receipt_printer, label_printer,"
@@ -139,7 +140,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
                 "SELECT 1 FROM cash_shifts WHERE org_id=? AND branch_id=? AND register_id=? AND status='open'",
                 (ctx.org_id, ctx.branch_id, rid),
             ):
-                raise Conflict("اقفل شيفت الخزينة قبل إيقافها", code="register_shift_open")
+                raise Conflict(msg("register.close_shift_first"), code="register_shift_open")
             db.execute("UPDATE registers SET name=?, receipt_printer=?, label_printer=?, drawer_kick=?, active=?,"
                        " device_hash=CASE WHEN ? THEN device_hash END,"
                        " legacy_local=CASE WHEN ? THEN legacy_local ELSE 0 END"
@@ -157,7 +158,7 @@ def bind(db: Database, ctx: Context, rid: int) -> tuple[dict, str]:
     with db.transaction():
         row = _get(db, ctx, rid)
         if not row["active"]:
-            raise Conflict("الخزينة متوقفة", code="register_inactive")
+            raise Conflict(msg("register.inactive"), code="register_inactive")
         if ctx.register_device_hash:
             db.execute("UPDATE registers SET device_hash=NULL WHERE org_id=? AND branch_id=? AND device_hash=?",
                        (ctx.org_id, ctx.branch_id, ctx.register_device_hash))

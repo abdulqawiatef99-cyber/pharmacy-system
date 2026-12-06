@@ -22,6 +22,7 @@ from datetime import date
 
 from ..core import audit
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -62,9 +63,9 @@ def _amount(v, *, allow_zero: bool = False, signed: bool = False) -> int:
     try:
         n = whole_number(v)
     except (TypeError, ValueError):
-        raise ValidationFailed("المبلغ غير صحيح")
+        raise ValidationFailed(msg("money.amount_invalid"))
     if n < 0 and not signed or n == 0 and not allow_zero:
-        raise ValidationFailed("المبلغ غير صحيح")
+        raise ValidationFailed(msg("money.amount_invalid"))
     return n
 
 
@@ -83,9 +84,9 @@ def is_owner(ctx: Context) -> bool:
 def _account(db: Database, ctx: Context, account_id: str, *, active: bool = True):
     a = db.one("SELECT * FROM money_accounts WHERE id=? AND org_id=?", (account_id, ctx.org_id))
     if not a:
-        raise NotFound("الحساب غير موجود")
+        raise NotFound(msg("money.account_not_found"))
     if active and not a["is_active"]:
-        raise Conflict("الحساب موقوف", code="account_inactive")
+        raise Conflict(msg("money.account_inactive"), code="account_inactive")
     return a
 
 
@@ -208,12 +209,12 @@ def drawer_check(db: Database, ctx: Context, amount: int, branch_id: str | None 
     now = _drawer_expected(db, ctx, sid)
     if now - amount < 0:
         details = {"amount": amount}
-        message = "النقدية في الخزينة لا تكفي. سجّل إيداع في الخزينة قبل الصرف"
+        note = msg("money.drawer_empty")
         if ctx.can("cash.see_expected"):
             details["balance"] = now
             whole, fraction = divmod(max(0, now), 100)
-            message = f"النقدية في الخزينة لا تكفي. الحد الأقصى المتاح {whole:,}.{fraction:02d} ج"
-        raise Conflict(message, code="drawer_negative", details=details)
+            note = msg("money.drawer_empty_max").format(amount=f"{whole:,}.{fraction:02d}")
+        raise Conflict(note, code="drawer_negative", details=details)
     return sid
 
 
@@ -238,7 +239,7 @@ def check_source(db: Database, ctx: Context, source: str | None) -> str:
         return DRAWER
     if source in (None, "", OUTSIDE):
         if not is_owner(ctx):
-            raise Forbidden("الدفع من خارج حسابات البرنامج اختيار المالك وحده؛ اختر الحساب اللي اتدفع منه",
+            raise Forbidden(msg("money.account_required"),
                             code="approval_required",
                             details={"permission": "users.manage", "label": "الدفع من خارج حسابات البرنامج"})
         return OUTSIDE
@@ -341,14 +342,14 @@ def update_account(db: Database, ctx: Context, account_id: str, data: dict) -> d
                 raise ValidationFailed("الخزينة الرئيسية لا تسمح برصيد سالب", code="physical_cash")
             changes["allow_negative"] = int(bool(data["allow_negative"]))
             if not changes["allow_negative"] and bal < 0:
-                raise Conflict("رصيد الحساب بالسالب؛ سوّه الأول قبل منع السالب", code="account_negative")
+                raise Conflict(msg("money.account_negative"), code="account_negative")
         if "is_active" in data:
             changes["is_active"] = int(bool(data["is_active"]))
             if not changes["is_active"]:
                 if a["kind"] == "treasury":
                     raise Conflict("الخزينة الرئيسية لا تُوقف")
                 if bal:
-                    raise Conflict("الحساب فيه رصيد؛ حوّله لحساب تاني الأول", code="account_not_empty")
+                    raise Conflict(msg("money.account_not_empty"), code="account_not_empty")
         changes = {k: v for k, v in changes.items() if a[k] != v}
         if changes:
             db.execute(f"UPDATE money_accounts SET {', '.join(f'{k}=?' for k in changes)} WHERE id=? AND org_id=?",
@@ -382,7 +383,7 @@ def resolve(db: Database, ctx: Context, account: str) -> str:
     r = db.one("SELECT id FROM money_accounts WHERE org_id=? AND (id=? OR code=? OR source_ref=?)"
                " ORDER BY id=? DESC LIMIT 1", (ctx.org_id, account, account, account, account))
     if not r:
-        raise NotFound("الحساب غير موجود")
+        raise NotFound(msg("money.account_not_found"))
     return r["id"]
 
 
@@ -418,7 +419,7 @@ def ensure_account(db: Database, ctx: Context, *, kind: str, name: str, code: st
             for col, v in (("code", code), ("source_ref", source_ref)):
                 if v and found[col] != v:
                     if found[col]:
-                        raise Conflict(f"الحساب {found['name']} مربوط بمفتاح تاني", code="account_key_taken",
+                        raise Conflict(msg("money.account_key_taken").format(name=found["name"]), code="account_key_taken",
                                        details={"account_id": found["id"], col: found[col]})
                     changes[col] = v
             if changes:
@@ -481,7 +482,7 @@ def post_opening(db: Database, ctx: Context, account: str, amount: int, *, sourc
                 m = db.one("SELECT id FROM money_movements WHERE org_id=? AND account_id=? AND kind='opening'",
                            (ctx.org_id, account_id))
                 return {**get_account(db, ctx, account_id), "movement_id": m["id"] if m else None, "replayed": True}
-            raise Conflict("الرصيد الافتتاحي للحساب ده متسجل قبل كده؛ أي فرق بعد كده يتسجل بالجرد",
+            raise Conflict(msg("money.opening_exists"),
                            code="opening_exists", details={"account_id": account_id, "opening": prev.get("amount")})
         if db.one("SELECT 1 FROM money_movements WHERE org_id=? AND account_id=? LIMIT 1", (ctx.org_id, account_id)):
             raise Conflict(f"{a['name']} عليه حركات؛ الرصيد الافتتاحي لا يتسجل بعدها، سجّل الفرق بالجرد",
@@ -512,7 +513,7 @@ def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: in
         account_id = account_for(db, ctx, account) if account in STANDARD_ACCOUNTS else resolve(db, ctx, account)
         a = _account(db, ctx, account_id)
         if target < 0 and not a["allow_negative"]:
-            raise ValidationFailed("الرصيد الصحيح لا يكون بالسالب في الحساب ده", code="account_negative")
+            raise ValidationFailed(msg("money.balance_negative"), code="account_negative")
         before = balance(db, ctx.org_id, account_id)
         diff = target - before
         mid = _post(db, ctx, account_id, diff, "opening_adjustment", ref_type="opening_adjustment", note=why,
@@ -593,7 +594,7 @@ def transfer(db: Database, ctx: Context, from_source: str, to_source: str, amoun
     if from_source == to_source:
         raise ValidationFailed("اختر حسابين مختلفين")
     if OUTSIDE in (from_source, to_source):
-        raise ValidationFailed("استخدم مسحوبات أو إيداع المالك للفلوس اللي خارج الحسابات")
+        raise ValidationFailed(msg("money.owner_draw_only"))
     tid = new_id()
     with db.transaction():
         from_source, to_source = (x if x == DRAWER else _writable(db, ctx, x) for x in (from_source, to_source))
@@ -624,7 +625,7 @@ def owner_movement(db: Database, ctx: Context, source: str, amount: int, kind: s
     enters the profit report."""
     ctx.require("cash.manage")
     if kind not in ("owner_withdrawal", "owner_deposit"):
-        raise ValidationFailed("نوع الحركة غير صحيح")
+        raise ValidationFailed(msg("money.kind_invalid"))
     amount = _amount(amount)
     said = _note(note)
     text = KINDS[kind] + (f" — {said}" if said else "")
@@ -660,7 +661,7 @@ def shift_close_transfer(db: Database, ctx: Context, shift_id: str, float_left: 
         if not s:
             raise NotFound("الشيفت غير موجود")
         if s["status"] != "closed" or s["counted_cash"] is None:
-            raise Conflict("الشيفت لم يُقفل بعد", code="shift_not_closed")
+            raise Conflict(msg("money.shift_open"), code="shift_not_closed")
         if s["float_left"] is not None:
             m = db.one("SELECT id, amount FROM money_movements WHERE org_id=? AND kind='shift_close' AND ref_id=?",
                        (ctx.org_id, shift_id))
@@ -672,7 +673,7 @@ def shift_close_transfer(db: Database, ctx: Context, shift_id: str, float_left: 
         else:
             left = _amount(float_left, allow_zero=True)
             if left > counted:
-                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large",
+                raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large",
                                        details={"counted": counted, "float_left": left})
         moved = counted - left
         db.execute("UPDATE cash_shifts SET float_left=? WHERE id=? AND org_id=? AND float_left IS NULL",
@@ -724,7 +725,7 @@ def set_route(db: Database, ctx: Context, method: str, channel_id: str | None, a
     with db.transaction():
         if ch and not db.one("SELECT 1 FROM payment_channels WHERE id=? AND org_id=? AND kind=?",
                              (ch, ctx.org_id, method)):
-            raise NotFound("وسيلة الدفع غير موجودة")
+            raise NotFound(msg("sale.payment_channel_missing"))
         before = db.one("SELECT account_id FROM money_routes WHERE org_id=? AND method=? AND channel_id=?",
                         (ctx.org_id, method, ch))
         if account_id:
@@ -855,7 +856,7 @@ def _tender_account_history(db, org, sale_id, method, *, verified_only=False):
             channels = db.all("SELECT DISTINCT channel_id FROM sale_payments"
                               " WHERE org_id=? AND sale_id=? AND method=?", (org, sale_id, method))
             if len(channels) > 1:
-                raise Conflict("حساب وسيلة الدفع الأصلية مش محدد في الفاتورة القديمة", code="ambiguous_wallet_account")
+                raise Conflict(msg("money.wallet_account_missing"), code="ambiguous_wallet_account")
             source_channel = channels[0]["channel_id"] if channels else None
         key = (source_channel, row["account_id"])
         balances[key] = balances.get(key, 0) + row["amount"] - unavailable.get(meta.get("payment_id"), 0)
@@ -1037,7 +1038,7 @@ def _bounds(date_from: str | None, date_to: str | None) -> tuple[date, date, str
         d1 = date.fromisoformat(date_from) if date_from else local_today()
         d2 = date.fromisoformat(date_to) if date_to else d1
     except (TypeError, ValueError):
-        raise ValidationFailed("الفترة غير صحيحة")
+        raise ValidationFailed(msg("money.period_invalid"))
     if d2 < d1:
         raise ValidationFailed("تاريخ النهاية قبل البداية")
     if (d2 - d1).days > 1830:
@@ -1061,7 +1062,7 @@ def movements(db: Database, ctx: Context, *, account_id: str | None = None, kind
         p.append(account_id)
     if kind:
         if kind not in KINDS:
-            raise ValidationFailed("نوع الحركة غير صحيح")
+            raise ValidationFailed(msg("money.kind_invalid"))
         q += " AND m.kind=?"
         p.append(kind)
     q += " ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?"

@@ -331,7 +331,7 @@ def receipt_job(img: Image.Image, open_drawer: bool = False, timing: str = "afte
 # ---------------------------------------------------------------- transports
 def send(target: str, data: bytes, timeout: float = 5.0) -> None:
     if not target or target == "none":
-        raise PrinterError("لم تُختر طابعة الإيصال (البرنامج ← طابعة الإيصال والدرج)")
+        raise PrinterError("لم تُختر طابعة الإيصال (البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج)")
     kind, _, rest = target.partition(":")
     try:
         if kind == "tcp":

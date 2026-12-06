@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from ..core import audit
 from ..core.errors import ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 
@@ -53,7 +54,7 @@ def set_step(db: Database, ctx: Context, value) -> int:
     else:
         v = -1
     if v not in STEPS:
-        raise ValidationFailed("اختار: من غير تقريب، ربع جنيه، نص جنيه، أو جنيه")
+        raise ValidationFailed(msg("rounding.mode_invalid"))
     before = step(db, ctx.org_id)
     with db.transaction():
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
@@ -76,7 +77,7 @@ def manual_limit(db: Database, org_id: str) -> int:
 def set_manual_limit(db: Database, ctx: Context, value) -> int:
     ctx.require("settings.manage")
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MANUAL_MAX:
-        raise ValidationFailed("أقصى تقريب يدوي من صفر لـ 5 جنيه (بالقرش)")
+        raise ValidationFailed(msg("rounding.limit_invalid"))
     before = manual_limit(db, ctx.org_id)
     with db.transaction():
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
@@ -89,17 +90,17 @@ def check_manual(value, cash_due: int, limit: int) -> int:
     """The cashier's own rounding of the cash part to a whole pound, within the limit either way, never taking the
     cash part to nothing. Refused, never cut to fit."""
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationFailed("التقريب اليدوي غير صحيح")
+        raise ValidationFailed(msg("rounding.manual_invalid"))
     if not limit:
-        raise ValidationFailed("التقريب اليدوي مقفول من الإعدادات", code="manual_rounding_off")
+        raise ValidationFailed(msg("rounding.manual_off"), code="manual_rounding_off")
     if abs(value) > limit:
-        raise ValidationFailed(f"التقريب اليدوي أكبر من المسموح ({limit / 100:.2f} ج)", code="manual_rounding_limit",
+        raise ValidationFailed(msg("rounding.manual_over_limit").format(limit=f"{limit / 100:.2f}"), code="manual_rounding_limit",
                                details={"limit": limit})
     if cash_due <= 0 or cash_due + value <= 0:
-        raise ValidationFailed("التقريب اليدوي على جزء نقدي بس", code="manual_rounding_no_cash")
+        raise ValidationFailed(msg("rounding.cash_part_only"), code="manual_rounding_no_cash")
     # only the whole pound just below or just above (review P1: a bigger jump inside the limit would be a hidden
     # discount or an overcharge that skips the discount limit); never 0, never the amount already round
     below, above = cash_due // 100 * 100, -(-cash_due // 100) * 100
     if value == 0 or cash_due + value not in (below, above):
-        raise ValidationFailed("التقريب اليدوي لأقرب جنيه تحت أو فوق بس", code="manual_rounding_whole")
+        raise ValidationFailed(msg("rounding.whole_only"), code="manual_rounding_whole")
     return value
