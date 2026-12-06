@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
-from ..core.numbers import whole_number
+from ..core.numbers import normalize_digits, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -28,7 +28,7 @@ EG_MOBILE = re.compile(r"(?:\+|00)?20(1[0125]\d{8})")
 def clean_phone(v) -> str | None:
     """Keeps digits and a leading +; Arabic-Indic digits become 0-9. An Egyptian mobile in its international
     form (+20 / 0020 / 20) is saved as the local 01... number, so one buyer is one number (#324 M2-20)."""
-    s = str(v or "").strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    s = normalize_digits(str(v or "").strip())
     s = re.sub(r"[^\d+]", "", s)
     if not s:
         return None
@@ -76,7 +76,7 @@ def search_clause(q: str) -> tuple[str, list, str, list]:
         for w in words:
             params += [f"%{w}%", f"%{w}%"]
     # exact, never LIKE (a typed % or _ is not a wildcard), and ٣٣٥ is 335 (the move writes ASCII digits)
-    code = q.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    code = normalize_digits(q)
     code_sql = "(coalesce(c.notes,'') = ? OR substr(coalesce(c.notes,''), 1, length(?)) = ?)"
     code_params = [ESTOCK_TAG + code, ESTOCK_TAG + code + "؛", ESTOCK_TAG + code + "؛"]
     parts.append(code_sql)
@@ -155,7 +155,7 @@ def _bal_sql() -> str:
 
 def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, today: date | None = None,
             sort: str | None = None) -> list[dict]:
-    """only: debt / refill. Every customer is listed (owner 21/11: none hidden for E-Stock's flags). sort: code (the
+    """only: debt (they owe us) / credit (we owe them, biggest first; zero is in neither) / refill. Every customer is listed (owner 21/11: none hidden for E-Stock's flags). sort: code (the
     E-Stock code, default) / name / balance; a search puts the exact code first, then names starting with it."""
     ctx.require("sales.read")
     today = today or date.today()
@@ -176,11 +176,14 @@ def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, to
     sql = f"SELECT * FROM ({sql}) WHERE 1=1"
     if only == "debt":
         sql += " AND balance > 0"
+    elif only == "credit":                     # #291: the pharmacy owes them (negative ledger balance)
+        sql += " AND balance < 0"
     elif only == "refill":
         sql += " AND next_refill IS NOT NULL AND next_refill <= ?"
         params.append((today + timedelta(days=5)).isoformat())
-    order = {"name": "name", "balance": "balance DESC, name",
-             "code": "estock_code IS NULL, estock_code, name"}.get(sort or ("balance" if only == "debt" else "code"))
+    # «بالرصيد»: the biggest amount first; for the customers we owe (negative) that is the most negative first
+    order = {"name": "name", "balance": "balance, name" if only == "credit" else "balance DESC, name",
+             "code": "estock_code IS NULL, estock_code, name"}.get(sort or ("balance" if only in ("debt", "credit") else "code"))
     if order is None:
         raise ValidationFailed("ترتيب غير معروف")
     sql += f" ORDER BY rank, {order} LIMIT 300"

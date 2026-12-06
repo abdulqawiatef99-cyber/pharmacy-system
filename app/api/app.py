@@ -46,6 +46,7 @@ from ..finance import money, reconcile
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..purchasing import entry_settings
+from ..purchasing.model import parse_expiry
 from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
 from ..dataimport.service import DataImport, template_xlsx
@@ -58,6 +59,7 @@ from ..sales import registers
 from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
 from ..printing import service as printing
+from .hostcheck import address_kind
 import html as _html
 
 log = logging.getLogger("pharm.api")
@@ -88,6 +90,26 @@ def _web_build() -> str:
     st = (WEB_DIR / "index.html").stat()
     parts.append(_content_hash(WEB_DIR / "index.html", st.st_mtime_ns, st.st_size))
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _lan_addresses() -> list[str]:
+    """The PC's own addresses on the shop's network, for the phone URL on the register screen.
+    Only the ranges the Host check serves (#140 item 4): a VPN adapter (Radmin, 26.x) or a public address
+    is never a phone URL, and printing one would hand the owner a URL the same build refuses."""
+    import socket
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
+            ips.add(sk.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if address_kind(ip) == "lan")
 
 
 def _index_html() -> str:
@@ -879,10 +901,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
             raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
-        if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
+        # The upload itself is the owner's go-ahead for THIS file, so the sha-bound marker is written for every
+        # accepted upload, warned or clean. A clean backup is still restored without a question (nothing is asked);
+        # the marker is what lets the launcher run this file again if an earlier copy of the same bytes was
+        # refused and could not be moved away (it never runs a handled file twice on its own).
+        try:
             (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
                 json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
                 encoding="utf-8")
+        except OSError:
+            # without the marker the launcher still restores a file it has never handled; only a re-run of an
+            # already handled file loses its go-ahead. That must not leave the owner with an error and no restart.
+            log.exception("restore confirmation marker could not be written; restarting anyway")
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
@@ -1018,6 +1048,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not _sec.verify_password(str(b.get("password", "")), u["password_hash"]):
             raise ValidationFailed("كلمة المرور غير صحيحة")
         people.set_pin(db, ctx, ctx.user_id, str(b.get("pin", "")))
+        return J({"ok": True})
+
+    @handler
+    async def my_password(req):
+        # d-security 3: anyone signed in changes their own password here (the users screen needs users.manage).
+        # Same guard as the own PIN: current password re-asked, 5 tries in 5 minutes; this device stays signed in
+        ctx = ctx_of(req)
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        accounts.change_password(db, ctx, str(b.get("current_password", "")), str(b.get("password", "")),
+                                 keep_token=req.state.session_token)
         return J({"ok": True})
 
     @handler
@@ -1240,7 +1281,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), rs.get(db, ctx.org_id)["time_format"])  # #206
         rows = "".join(
             f"<tr><td>{i}</td><td>{e(l['name_en'] or l['name_ar'] or '')}</td><td>{e(l['batch_no'] or '')}</td>"
-            f"<td class='n'><bdi dir='ltr'>{e((l['expiry_date'] or '')[:7])}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
+            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
             + (f"<td>{m(l['unit_value'])}</td>" + (f"<td>{m(l.get('tax_value'))}</td>" if taxed else "")
                + f"<td>{m(l['unit_value'] * l['qty_base'] + (l.get('tax_value') or 0))}</td>" if show else "") + "</tr>"
             for i, l in enumerate(r["lines"], 1))
@@ -1635,6 +1676,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(rep_svc.stock_report, db, ctx_of(req)))
 
     @handler
+    async def expiry_alert(req):
+        """The bottom strip on every screen: the near-expiry count with the owner's months (read only)."""
+        from ..core import staff_ui
+        from ..reports import service as rep_svc
+        ctx = ctx_of(req)
+        ctx.require("inventory.read")     # exactly the permission the expiry list it opens needs (sweep 5/12)
+        v = await off_loop(staff_ui.get, db, ctx.org_id)
+        if not v["alerts_on"]:
+            return J({"on": False, "months": v["expiry_months"], "expired": 0, "near": 0, "nearest": []})
+        return J(await off_loop(rep_svc.expiry_strip, db, ctx, v["expiry_months"]))
+
+    @handler
     async def feedback_view(req):
         from ..core import feedback as fb
         ctx = ctx_of(req)
@@ -1645,22 +1698,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J({"items": fb.listing(db, ctx)})
             return J(fb.add(db, ctx, str(b.get("kind", "")), str(b.get("text", "")), b.get("screen")), status_code=201)
         return J({"items": fb.listing(db, ctx)})
-
-    def _lan_addresses() -> list[str]:
-        import socket
-        ips = set()
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
-                sk.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
-                ips.add(sk.getsockname()[0])
-        except OSError:
-            pass
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ips.add(info[4][0])
-        except OSError:
-            pass
-        return sorted(ip for ip in ips if not ip.startswith("127.") and not ip.startswith("169.254."))
 
     @handler
     async def register_settings(req):
@@ -2036,7 +2073,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     item_card.set_category(db, ctx, [iid], str(b["category_id"]))
             else:
                 iid = make()          # review P2: no outer transaction, so the search index is patched, not dropped
-            return J(catalog.get_item(db, ctx, iid), status_code=201)
+            created = catalog.get_item(db, ctx, iid)
+            if created.get("public_price") == 0:
+                created = {**created, "warning": catalog.ZERO_PRICE_WARNING}
+            return J(created, status_code=201)
 
         return await run_in_threadpool(create)
 
@@ -2051,7 +2091,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        return J(await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], await body(req)))
+        changes = await body(req)
+        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
+        if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
+            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
+        return J(saved)
 
     @handler
     async def suppliers_list(req):
@@ -2515,12 +2559,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             qty = whole_number(b.get("qty"))          # a counted 2.5 is refused, never posted as 2
         except (TypeError, ValueError):
             raise ValidationFailed("الكمية غير صحيحة")
+        new_batch = None
+        if str(b.get("batch_no") or "").strip() or str(b.get("expiry") or "").strip():
+            # an item found on the shelf with no balance: its lot is made at the count (no guessing a date)
+            iso, prec = parse_expiry(str(b.get("expiry") or ""), compact=True)
+            if str(b.get("expiry") or "").strip() and not iso:
+                raise ValidationFailed("صلاحية غير صحيحة")
+            new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
-                                         qty=qty, batch_id=b.get("batch_id"),
+                                         qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
-                                         confirm_repeat=b.get("confirm_repeat") is True))
+                                         confirm_repeat=b.get("confirm_repeat") is True,
+                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
     async def counts_variances(req):
@@ -3484,7 +3537,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else 'وحدة')}</small></td><td></td></tr>"
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
-        sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
+        sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%d/%m/%Y")
         MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
         exchange = x["exchange"]
         parts = exchange["refund_due"] if exchange else x["refund_payments"]
@@ -3544,8 +3597,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             restricted |= bool(l["item"].get("no_return"))
             exp = ""
             if cfg["show_expiry"]:
-                exps = sorted({(a.get("expiry_date") or "")[:7] for a in l["allocations"] if a.get("expiry_date")})
-                exp = f" · صلاحية {' / '.join(exps)}" if exps else ""
+                exps = sorted({a.get("expiry_date") or "" for a in l["allocations"] if a.get("expiry_date")})
+                exp = f" · صلاحية {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
             disc = "" if not item_off else f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
                 f" · خصم {m(l['discount_amount'])} ج" if l.get("discount_amount") else ""
             star = " ✱" if l["item"].get("no_return") else ""
@@ -3948,6 +4001,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/auth/quick-users", quick_users),
         Route("/api/auth/pin", pin_login, methods=["POST"]),
         Route("/api/me/pin", my_pin, methods=["POST"]),
+        Route("/api/me/password", my_password, methods=["POST"]),
         Route("/api/me/prefs", my_prefs, methods=["PUT"]),
         Route("/api/approvers", approvers_list),
         Route("/api/approvals/check", approval_check, methods=["POST"]),
@@ -3975,6 +4029,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/profit", profit_report),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
+        Route("/api/alerts/expiry", expiry_alert),
         Route("/api/home", home_view),
         Route("/api/feedback", feedback_view, methods=["GET", "POST"]),
         Route("/api/attendance", attendance_me, methods=["GET", "POST"]),

@@ -22,10 +22,13 @@ class TestExpiryCut(DBTestCase):
     def build(self, expired, near):
         item = cat.create_item(self.db, self.ctx, {"name_en": "Panadol 500mg", "pack_size": 1, "public_price": 100})
         today = date.today()
+        # the window is the owner's months now (6 by default), so the near lots sit inside the same cutoff the
+        # report uses instead of a fixed 180 days
+        horizon = (rep.expiry_cutoff(today, rep.stock_report(self.db, self.ctx)["expiry_months"]) - today).days
         for n in range(expired):
             self.stock(item, f"E{n}", (today - timedelta(days=10 + n)).isoformat())
         for n in range(near):
-            self.stock(item, f"N{n}", (today + timedelta(days=1 + n % (rep.EXPIRY_HORIZON_DAYS - 1))).isoformat())
+            self.stock(item, f"N{n}", (today + timedelta(days=1 + n % (horizon - 1))).isoformat())
         return rep.stock_report(self.db, self.ctx)
 
     def test_only_the_expired_list_cut_is_named(self):

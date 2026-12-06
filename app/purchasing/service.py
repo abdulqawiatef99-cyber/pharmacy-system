@@ -30,7 +30,7 @@ from ..db import Database, new_id
 from ..inventory import service as inventory
 from . import ai_usage, entry_settings, sanity, validation
 from .importers import ai_vision, files
-from .model import ExtractedInvoice, parse_expiry, pct_to_bp, to_piasters
+from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
                         "unit_net_price", "tax_amount", "tax_included", "line_total", "batch_no", "expiry_date",
@@ -687,10 +687,16 @@ class Purchasing:
                 if k == "pay_ref":
                     v = (str(v or "").strip()[:60]) or None
                 if k == "invoice_date" and v:
-                    try:
-                        d = date.fromisoformat(v)
-                    except (TypeError, ValueError):
-                        raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                    # owner 05/12: the date is typed day/month/year, so it is read the same way as every other date
+                    # in the program (parse_date): 26/11/2026 is 26 November, 03/12/2026 is 3 December, and
+                    # 11/26/2026 is refused rather than guessed. ISO is still accepted, so nothing else changes.
+                    iso = parse_date(v)
+                    if not iso:            # the ISO shapes fromisoformat knows are still accepted, exactly as before
+                        try:
+                            iso = date.fromisoformat(str(v)).isoformat()
+                        except (TypeError, ValueError):
+                            raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                    d = date.fromisoformat(iso)
                     from ..sales.service import local_today
                     if d > local_today():          # U2-0: a supplier invoice is never dated after today
                         raise ValidationFailed("تاريخ فاتورة المورد بعد النهارده: مستحيل، راجع التاريخ",
@@ -778,10 +784,20 @@ class Purchasing:
                 elif k in validation.NUMERIC_FIELDS:
                     if v is not None:
                         _, minimum, maximum = validation.NUMERIC_FIELDS[k]
+                        if k == "public_price" and isinstance(v, (int, float)) and not isinstance(v, bool) \
+                                and v < 0:
+                            # before the generic range wording: a negative price says what is wrong (review S1)
+                            raise ValidationFailed(catalog.NEGATIVE_PRICE_REFUSED, code="public_price_negative")
                         try:
                             v = whole_number(v)      # 2.5 boxes or 12.5 piasters is refused, never cut
                         except (TypeError, ValueError):
                             raise ValidationFailed(validation.numeric_message(k))
+                        if k == "public_price" and v == 0:
+                            # typed or pasted 0 on the line's public price: say why, in the same words as at approval
+                            # (every other bad value keeps the range wording)
+                            raise ValidationFailed(validation.MESSAGES["zero_public_price"], code="zero_public_price")
+                        if k == "public_price":
+                            catalog.check_public_price(v)      # the same ceiling the item card holds
                         if not minimum <= v <= maximum:
                             raise ValidationFailed(validation.numeric_message(k))
                     if k in ("bonus_qty", "distributor_margin") and v is None:
@@ -831,6 +847,17 @@ class Purchasing:
                 item = catalog.item_row(self.db, ctx, merged["item_id"])
                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
                     raise ValidationFailed("الكمية مع البونص أكبر من الحد المسموح للصنف")
+            if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
+                # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
+                # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
+                # three different unmatched names are not one item (review M2).
+                others = self.db.one(
+                    "SELECT coalesce(sum(qty + coalesce(bonus_qty,0)),0) s FROM purchase_invoice_lines"
+                    " WHERE invoice_id=? AND org_id=? AND id<>? AND item_id=?",
+                    (inv_id, ctx.org_id, line_id, merged["item_id"]))["s"] if merged["item_id"] else 0
+                total_boxes = others + (merged["qty"] or 0) + (merged["bonus_qty"] or 0)
+                if total_boxes > validation.QTY_HARD_MAX:
+                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling")
             for k in ("unit_net_price", "discount_bp", "line_total"):
                 upd[k] = merged[k]
             upd["field_sources"] = json.dumps(merged["field_sources"])
@@ -1071,6 +1098,10 @@ class Purchasing:
                 # owner 03/12/2026: whoever may approve the invoice accepts it with a reason, and the owner and
                 # managers are told every time (same transaction: no acceptance without its notification)
                 self._notify_very_short_expiry(ctx, inv, lines, line_id, now.details, reason.strip())
+            else:
+                # owner 14:01: anything illogical that gets through with a written reason tells the owner and the
+                # managers, the same way and in the same transaction as the short-expiry acceptance
+                self._notify_issue_accepted(ctx, inv, lines, line_id, code, reason.strip())
         return self.get(ctx, inv_id)
 
     def _notify_very_short_expiry(self, ctx: Context, inv, lines: list[dict], line_id: str | None,
@@ -1085,6 +1116,16 @@ class Purchasing:
                 f"{'، المورد ' + supplier['name'] if supplier else ''}. السبب: {reason}")
         notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
                     "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])
+
+    def _notify_issue_accepted(self, ctx: Context, inv, lines: list[dict], line_id: str | None, code: str,
+                               reason: str) -> None:
+        line = next((l for l in lines if l["id"] == line_id), None) or {}
+        item = self.db.one("SELECT name_en, name_ar FROM items WHERE id=? AND org_id=?",
+                           (line.get("item_id") or "", ctx.org_id)) if line.get("item_id") else None
+        name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "الفاتورة"
+        body = f"{name} — {validation.MESSAGES.get(code, code)}. السبب: {reason}"
+        notify.emit(self.db, ctx, "purchase_issue_accepted", "warning",
+                    "فاتورة شراء: مشكلة اتقبلت بكتابة سبب", body, "purchase_invoice", inv["id"])
 
     # ------------------------------------------------------------ approve
     def _price_review(self, ctx: Context, lines: list[dict]) -> dict:
@@ -1206,6 +1247,9 @@ class Purchasing:
             lines = [dict(r) for r in self.db.all(
                 "SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=? ORDER BY line_no",
                 (inv_id, ctx.org_id))]
+            priced = [l for l in lines if l["public_price"] is not None]
+            for l in priced:      # approval writes items.public_price below: the item card's rule holds here too
+                catalog.check_public_price(l["public_price"])
             blocking = validation.blocking(self.issues(ctx, inv, lines))
             if blocking:
                 raise Conflict(blocking[0].message, code="has_blocking_issues",

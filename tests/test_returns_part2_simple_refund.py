@@ -88,16 +88,18 @@ class TestTheListOnlyWhenMixed(PlanCase):
         self.assertEqual(p["note"], "الفلوس اللي اتدفعت في الفاتورة دي رجعت خلاص")
 
     def test_an_unsettled_delivery_has_no_choice_yet(self):
+        # owner 05/12/2026: a delivery waits only while its courier holds CASH - this one is paid in cash
         sid = self.s.create(self.ctx)
         self.s.add_line(self.ctx, sid, self.pan, units=2)
         self.s.set_details(self.ctx, sid, {"kind": "delivery", "delivery": {"address": "شارع تجربة", "phone": "0100",
                                                                           "fee": 1000}})
         f = self.s.safety_check(self.ctx, sid)
-        self.s.complete(self.ctx, sid, payments=[{"method": "transfer", "amount": 5000, "channel_id": self.insta}],
+        self.s.complete(self.ctx, sid, payments=[{"method": "cash", "amount": 5000}],
                         safety_decisions={i: "ok" for i in range(len(f))})
         p = self.plan(sid)
         self.assertEqual((p["mode"], p["options"]), ("blocked", []))
         self.assertIn("مااتسلمتش", p["note"])
+        self.assertIn("شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة", p["note"])
 
 
 class TestSavingWithoutAChoice(PlanCase):

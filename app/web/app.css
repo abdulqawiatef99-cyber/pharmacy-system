@@ -72,6 +72,24 @@ td.name { min-width: 230px; }
 .issues li { margin: 4px 0; }
 .issues .err::before { content: "⛔ "; } .issues .warn::before { content: "⚠️ "; }
 tr.has-err { background: var(--err-bg); }
+/* day/month/year field (owner 05/12): its own three parts, never the browser's date control */
+.dmyf { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dmyin { width: 9.5em; font-variant-numeric: tabular-nums; letter-spacing: .02em; text-align: center; }
+.dmycal { padding: 0 10px; min-height: 44px; }
+.dmyerr { color: var(--err); font-size: .8125rem; flex-basis: 100%; }
+.dmyin[aria-invalid="true"] { border: 2px solid var(--err); background: var(--err-bg); }
+.dmypop { position: fixed; z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .18); padding: 8px; width: 272px; }
+.dmypop .hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.dmypop .hd button { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 8px;
+  min-height: 36px; width: 36px; font-size: 1.15rem; cursor: pointer; }
+.dmypop .wd, .dmypop .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.dmypop .wd span { text-align: center; font-size: .75rem; color: var(--muted); }
+.dmypop .grid button { border: 0; background: transparent; color: inherit; border-radius: 8px; min-height: 34px;
+  cursor: pointer; font: inherit; }
+.dmypop .grid button:hover { background: var(--brand-soft); }
+.dmypop .grid button.today { outline: 2px solid var(--brand); }
+.dmypop .grid button.sel { background: var(--brand); color: var(--brand-ink); }
 input.low { border: 2px dashed var(--warn); background: var(--warn-bg); }
 input.inferred { font-style: italic; }
 input.ai { border-color: var(--ai); }
@@ -86,7 +104,7 @@ input.ai { border-color: var(--ai); }
 .totals div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .totals b { display: block; font-size: 1.125rem; direction: ltr; text-align: right; }
 .list a { color: var(--brand); }
-#toast { position: fixed; bottom: 16px; inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
+#toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
 #toast.error { background: var(--err); color: #fff; }
 #toast.warn { background: var(--warn-bg); color: var(--ink); border: 2px solid var(--warn); white-space: pre-line; }
@@ -95,6 +113,21 @@ input.ai { border-color: var(--ai); }
 .stale-bar[hidden] { display: none; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
 .stock-alert[hidden] { display: none; }
+/* the near-expiry strip: one thin line above the dhikr bar on every screen. Its height is reserved by the layout
+   (--alertbar-h, set from the rendered bar), so it never sits over a button or the payment panel. */
+.alertbar {
+  position: fixed; inset-inline: 0; bottom: var(--dhikr-h, 0px); z-index: 3;
+  display: block; block-size: 1.8em; line-height: 1.8em; font-size: .8em; padding: 0 16px;
+  text-align: center; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--warn-bg); color: var(--warn); border-block-start: 1px solid var(--warn);
+}
+.alertbar[hidden] { display: none; }
+.alertbar.err { background: var(--err-bg); color: var(--err); border-block-start-color: var(--err); }
+.alertbar .narrow { display: none; }
+.alertbar:hover, .alertbar:focus-visible { text-decoration: underline; }
+@media (max-width: 700px) { .alertbar .wide { display: none; } .alertbar .narrow { display: inline; } }
+/* the two bottom strips are reserved on the page itself, so the last row of any screen stays above them */
+body { padding-bottom: calc(var(--dhikr-h, 0px) + var(--alertbar-h, 0px)); }
 .login { max-width: 380px; margin: 10vh auto; }
 .login input { width: 100%; }
 .cands { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
@@ -498,11 +531,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
 /* The action footer is outside the scrolling details and the line tables. */
 .invoice-workspace {
   --invoice-sticky-top: calc(var(--invoice-header, 0px) + 8px);
-  --invoice-bottom: 12px;
+  --invoice-bottom: calc(max(12px, var(--dhikr-h, 0px)) + var(--alertbar-h, 0px));
   --invoice-space: calc(100dvh - var(--invoice-header, 0px) - var(--invoice-alerts, 0px) - 16px - var(--invoice-bottom));
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 12px; align-items: start;
 }
-body:has(#dhikrBar) .invoice-workspace { --invoice-bottom: max(12px, 1.6em); }
 .invoice-main { min-width: 0; }
 .invoice-side {
   position: sticky; inset-block-start: var(--invoice-sticky-top); z-index: 2;
@@ -524,6 +556,10 @@ body:has(#dhikrBar) .invoice-workspace { --invoice-bottom: max(12px, 1.6em); }
 .pos-work #posRes:empty, #posSafety:empty, #qaErr:empty { display: none; }
 #posCart { display: flex; flex-direction: column; min-block-size: 100px; margin: 0; padding: 8px; }
 #posCart .cart { min-inline-size: 740px; }
+#posCart .line-note { display: flex; flex-wrap: wrap; gap: 2px 6px; white-space: normal; }
+/* the discount is written before the name, on the name's own first line: a second name line cannot push it down
+   and it is the first thing on the row, so the pane edge never cuts it (review on PR657) */
+#posCart .name-line .line-disc { margin-inline-end: 6px; }
 #posCart > p { flex: none; margin: 0 0 4px; font-size: var(--table-small); }
 #posCart .dnotes { flex: none; max-block-size: 20dvh; overflow: auto; display: block; }
 .pos-side { block-size: max(120px, var(--invoice-space)); }
@@ -609,6 +645,19 @@ body:has(#dhikrBar) .invoice-workspace { --invoice-bottom: max(12px, 1.6em); }
   }
   #posCart { grid-area: lines; min-block-size: 0; }
   #posCart .cart { display: table; max-inline-size: none; }
+  /* the discount and the lots sit on the row's own line here, never on a line of their own and never hidden: the
+     row keeps its height so whole rows fit the cart pane, and the discount is written first so the part cut off at
+     the end of the line is a batch, never the money (owner: the cashier device is the small screen) */
+  #posCart .cart td { padding-block: 2px; }
+  #posCart .cart td > .muted.small { display: inline; }
+  #posCart .line-notes { display: inline; white-space: nowrap; }
+  #posCart .line-notes:empty { display: none; }
+  #posCart .line-note { display: inline; white-space: nowrap; margin-inline-start: 6px; }
+  #posCart .name-line .line-disc { display: inline; margin-inline-start: 0; line-height: 1.2; }
+  #posCart .cart td .btn.small { padding-block: 0; min-block-size: 0; line-height: 1.2; }
+  #posCart .cart td > .badge { line-height: 1.2; }
+  #posCart .line-note .badge { padding: 0; border: 0; background: none; line-height: 1.2; }
+  #posCart .line-notes * { line-height: 1.2; }
   #posSafety:not(:empty), .pos-details.on {
     grid-area: lines; position: absolute; inset: 0; z-index: 2;
     overflow: auto; overscroll-behavior: contain; background: var(--panel);

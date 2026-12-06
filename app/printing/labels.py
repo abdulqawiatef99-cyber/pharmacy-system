@@ -6,7 +6,9 @@
 Each label is drawn as a 1-bit image (name, barcode, code and price), the same layout as the
 browser labels, so Arabic names and any size work without fonts inside the printer. The image
 is sent with TSPL `BITMAP` or ZPL `^GFA`. Transports are the receipt printer's (tcp:/win:).
-Not yet tried on a physical label printer: the owner's printers are the test.
+Raw TSPL jobs (SIZE/GAP/SHIFT/BITMAP) were tried physically on the pharmacy PC's XP-235B on 11/11 and still
+misfed (issue #100). The Windows driver path (`win:` queue, `driver.py`) is the one that works there (docs/STATUS.md G7).
+ZPL has no recorded physical run. docs/VISIT_18_CHECKLIST.md B7 is the open procedure for the named TSPL variants.
 """
 from __future__ import annotations
 
