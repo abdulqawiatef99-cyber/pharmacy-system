@@ -1,17 +1,6 @@
 // English screen text: Arabic phrase -> English. Generated from the Arabic in app.js/index.html;
 // anything missing simply stays Arabic. Loaded only when a person chooses English.
 window.I18N_EN = {
-"✓ أُرسل الإيصال للطابعة": "✓ Receipt sent to the printer",
-"✓ أُرسل إيصال المرتجع للطابعة": "✓ Return slip sent to the printer",
-"✓ أُرسل تقرير الشيفت للطابعة": "✓ Shift report sent to the printer",
-"✓ أُرسل إذن المرتجع للطابعة": "✓ Supplier return slip sent to the printer",
-"طابعة الإيصال غير مضبوطة": "The receipt printer is not set",
-"الإيصال لم يُطبع": "The receipt was not printed",
-"لم تُفتح أي صفحة طباعة. اختر:": "No print page was opened. Choose:",
-"افتح الإعدادات": "Open the settings",
-"أعد المحاولة": "Try again",
-"اطبع في صفحة": "Print on a page",
-"— لم تُفتح أي صفحة: اختر من الرسالة، أو أعد من «اطبع إيصال آخر فاتورة»": "— no page was opened: choose in the message, or reprint from «Print the last invoice's receipt»",
 "لا": "No",
 "مشكلة في السطر": "Problem in this line",
 "حساب العميل بيظهر لمسؤول العملاء بس": "The customer account shows only to whoever manages customers",

@@ -510,59 +510,6 @@ function printInFrame(url) {
   document.body.appendChild(f);
 }
 
-// Receipt-like papers print from inside the program, straight to the till's receipt printer: no page, no print
-// dialog. A page (printInFrame) is only ever a CHOICE: the cashier presses «اطبع في صفحة» in the dialog below, or the
-// owner set the receipt printer to "browser" on purpose. Never a silent fallback.
-const PRINT_DOCS = {
-  receipt: { api: "/api/print/receipt/", page: "/receipt/", sent: "✓ أُرسل الإيصال للطابعة" },
-  return: { api: "/api/print/return-receipt/", page: "/return-receipt/", sent: "✓ أُرسل إيصال المرتجع للطابعة" },
-  shift: { api: "/api/print/shift-report/", page: "/shift-report/", sent: "✓ أُرسل تقرير الشيفت للطابعة" },
-  "supplier-return": { api: "/api/print/supplier-return/", page: "/supplier-return/", sent: "✓ أُرسل إذن المرتجع للطابعة" },
-};
-async function printDoc(kind, id, { given = 0 } = {}) {
-  const doc = PRINT_DOCS[kind], pageUrl = doc.page + encodeURIComponent(id) + (kind === "receipt" && given ? `?given=${given}` : "");
-  try {
-    await api(doc.api + encodeURIComponent(id), { method: "POST", body: kind === "receipt" && given ? { given } : {} });
-    toast(doc.sent);
-    return "printer";
-  } catch (er) {
-    if (er.code === "no_printer" && er.details?.browser_on_purpose) { printInFrame(pageUrl); return "page"; }   // the owner's choice
-    if (er.code === "no_printer" || er.code === "print_failed") {
-      printChoiceDialog({ message: er.message, noPrinter: er.code === "no_printer", pageUrl, retry: () => printDoc(kind, id, { given }) });
-      return "asked";
-    }
-    toast(er.message, true);
-    return "error";
-  }
-}
-// The cashier is told why nothing was printed and picks: fix the printer (settings / try again), or print on a page.
-function printChoiceDialog({ message, noPrinter, pageUrl, retry }) {
-  document.getElementById("printChoice")?.remove();
-  const d = document.createElement("dialog");
-  d.id = "printChoice";
-  d.innerHTML = `<form method="dialog" class="formgrid"><h2>${noPrinter ? "طابعة الإيصال غير مضبوطة" : "الإيصال لم يُطبع"}</h2>
-    <p>${esc(message || "")}</p><p class="muted small">لم تُفتح أي صفحة طباعة. اختر:</p>
-    <div class="row">${noPrinter ? `<button class="btn" value="settings">افتح الإعدادات</button>` : `<button class="btn" value="retry">أعد المحاولة</button>`}
-      <button class="btn secondary" value="page">اطبع في صفحة</button><button class="btn secondary" value="cancel" formnovalidate>إغلاق</button></div></form>`;
-  document.body.append(d);
-  d.addEventListener("close", () => {
-    const v = d.returnValue;
-    d.remove();
-    if (v === "settings") location.hash = "#/system";
-    else if (v === "retry") retry?.();
-    else if (v === "page") printInFrame(pageUrl);
-  });
-  d.showModal();
-  d.querySelector("button").focus();
-}
-// Any button with data-print="receipt|return|shift|supplier-return" and data-id prints that paper.
-document.addEventListener("click", (e) => {
-  const b = e.target.closest?.("[data-print]");
-  if (!b || !PRINT_DOCS[b.dataset.print]) return;
-  e.preventDefault();
-  withBusy(b, () => printDoc(b.dataset.print, b.dataset.id));
-});
-
 // ------------------------------------------------------------------ dhikr ticker, expiry strip and work hours (U3-7)
 // The ticker and the near-expiry strip are passive strips at the very bottom (never over a button, hidden in print);
 // the layout reserves their height (--dhikr-h, --alertbar-h) so nothing is ever drawn behind them, and the
@@ -4929,7 +4876,7 @@ async function renderReceiptCfg(c) {
     e.preventDefault();
     const last = (await api("/api/sales"))[0];
     if (!last) return toast("لا توجد فواتير اليوم", true);
-    printDoc("receipt", last.id);
+    printInFrame(`/receipt/${last.id}`);
   });
   $("#lbTest").addEventListener("click", async () => {
     try {
@@ -5657,7 +5604,7 @@ function refundParts(parts) {
 // after an exchange: a receipt the printer did not take (or browser printing) prints in the page, as at checkout
 function exchangeDevices(r) {
   const dv = (r && r.devices) || {};
-  offerReceiptPage(r.sale_id, dv);
+  if (dv.receipt === "browser" || dv.receipt === "failed") printInFrame(`/receipt/${r.sale_id}`);
   if (dv.message) toast(dv.message, dv.receipt === "failed");
   return dv.receipt || "none";
 }
@@ -5798,7 +5745,7 @@ async function viewSale(id) {
   const fq = (q, l) => fmtStock(q, { pack_size: l.item.pack_size, base_unit_name: l.item.base_unit });
   app.innerHTML = `
   <section class="panel"><div class="row between"><h1>فاتورة بيع ${s.sale_no ?? ""} ${s.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : ""}</h1>
-    <div class="row"><button type="button" class="btn secondary" data-print="receipt" data-id="${esc(s.id)}">طباعة</button><a href="#/sales">رجوع للفواتير</a></div></div>
+    <div class="row"><a class="btn secondary" href="/receipt/${s.id}" target="_blank">طباعة</a><a href="#/sales">رجوع للفواتير</a></div></div>
 
     <div class="totals"><div>الإجمالي<b>${moneyParts(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
       ${s.delivery_fee ? `<div>رسوم التوصيل<b>${money(s.delivery_fee)}</b></div>` : ""}
@@ -5808,7 +5755,7 @@ async function viewSale(id) {
     ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
   ${s.returns.length ? `<section class="panel"><h2>المرتجعات</h2><table><thead><tr><th>اليوم</th><th>المبلغ</th><th>رُدّ</th><th>السبب</th><th>سجّله</th><th></th></tr></thead><tbody>
     ${[...returns.values()].map((r) => `<tr><td>${esc(dayDmy(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${esc(refundParts(r.parts))}</td>
-      <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><button type="button" class="btn small secondary" data-print="return" data-id="${esc(r.id)}">🖨 إيصال المرتجع</button></td></tr>`).join("")}</tbody></table></section>` : ""}
+      <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><a class="btn small secondary" href="/return-receipt/${esc(r.id)}" target="_blank">🖨 إيصال المرتجع</a></td></tr>`).join("")}</tbody></table></section>` : ""}
   ${s.paid_transfer || s.attachments.length ? `<section class="panel"><h2>صورة التحويل ${s.paid_transfer > (s.verified_wallet_offset || 0) && !s.attachments.length ? `<span class="badge b-warn">⚠ لا توجد صورة</span>` : ""}</h2>
     <div class="proofs">${s.attachments.map((a) => `<figure>${a.mime_type === "application/pdf" ? `<a href="/api/attachments/${esc(a.id)}" target="_blank">📄 PDF</a>`
       : `<a href="/api/attachments/${esc(a.id)}" target="_blank"><img src="/api/attachments/${esc(a.id)}" alt="صورة التحويل" loading="lazy"></a>`}
@@ -8186,16 +8133,6 @@ async function finishSale(findings, sid) {
 }
 
 const checkoutPrinted = new Set();
-// The sale's receipt did not go to a printer (none set, or the printer refused): once per sale, ask instead of
-// opening a page. "browser" chosen on purpose in the settings is the owner's own choice, so that one prints the page.
-function offerReceiptPage(saleId, dv, given = 0) {
-  if (!(dv?.receipt === "browser" || dv?.receipt === "failed") || checkoutPrinted.has(saleId)) return;
-  if (checkoutPrinted.size >= 512) checkoutPrinted.delete(checkoutPrinted.values().next().value);
-  checkoutPrinted.add(saleId);
-  const pageUrl = `/receipt/${saleId}${given ? `?given=${given}` : ""}`;
-  if (dv.receipt === "browser" && dv.browser_on_purpose) { printInFrame(pageUrl); return; }
-  printChoiceDialog({ message: dv.message, noPrinter: dv.receipt === "browser", pageUrl, retry: () => printDoc("receipt", saleId, { given }) });
-}
 async function showCheckoutDevices(sale, given) {
   let dv = sale.devices;
   if (sale.devices_pending) {
@@ -8206,13 +8143,17 @@ async function showCheckoutDevices(sale, given) {
     }
   }
   if (!dv && !sale.devices_pending) return;
-  offerReceiptPage(sale.id, dv, given);
+  if ((dv?.receipt === "browser" || dv?.receipt === "failed") && !checkoutPrinted.has(sale.id)) {
+    if (checkoutPrinted.size >= 512) checkoutPrinted.delete(checkoutPrinted.values().next().value);
+    checkoutPrinted.add(sale.id);
+    printInFrame(`/receipt/${sale.id}${given ? `?given=${given}` : ""}`);
+  }
   checkoutDeviceNotice(sale, dv?.receipt || "unknown", dv?.drawer || "unknown", dv?.message);
 }
 
 function checkoutDeviceNotice(sale, receipt, drawer, message) {
   const warn = [];
-  if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — لم تُفتح أي صفحة: اختر من الرسالة، أو أعد من «اطبع إيصال آخر فاتورة»`);
+  if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — فُتحت الطباعة من المتصفح، وتقدر تعيد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
   if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج ← طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");
@@ -8233,7 +8174,8 @@ function bindPosExtras() {
     const a = e.currentTarget, last = lastSale();
     if (!last || a.dataset.busy) return;
     a.dataset.busy = "1";
-    try { await printDoc("receipt", last.id); }
+    try { await api(`/api/print/receipt/${last.id}`, { method: "POST", body: {} }); toast("✓ أُرسل الإيصال للطابعة"); }
+    catch (er) { printInFrame(`/receipt/${last.id}`); if (er.code === "print_failed") toast(er.message, true); }
     finally { delete a.dataset.busy; }
   });
   $("#posDeliv").addEventListener("click", async (e) => {
@@ -8341,7 +8283,7 @@ async function viewShift(opts = {}) {
     ${recent.map((r) => `<tr><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
       <td>${esc(r.closed_by_name || "")}</td><td class="num">${r.status === "closed" ? money(r.expected_cash) : ""}</td><td class="num">${r.status === "closed" ? money(r.counted_cash) : ""}</td>
       <td>${r.status !== "closed" ? "" : !r.difference ? `<span class="badge b-ok">✓ مطابق</span>` : r.difference < 0 ? `<span class="badge b-err">✕ عجز ${money(-r.difference)}</span>` : `<span class="badge b-warn">⚠ زيادة ${money(r.difference)}</span>`}</td>
-      <td>${r.status === "closed" ? `<button type="button" class="btn small secondary" data-print="shift" data-id="${esc(r.id)}">التقرير</button>${r.difference ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الخزينة</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
+      <td>${r.status === "closed" ? `<a href="/shift-report/${esc(r.id)}" target="_blank">التقرير</a>${r.difference ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الخزينة</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
   if (unbound) {
     app.innerHTML = `<section class="panel narrowpanel"><h1>الشيفت</h1><p class="badge b-warn">${esc(unbound)}</p><p>${deviceLink}</p></section>${hist}`;
     wireHist();
@@ -8484,10 +8426,10 @@ async function viewShift(opts = {}) {
         <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
         <div class="totals"><div>المتوقع<b>${money(r.expected_cash)}</b></div><div>المعدود<b>${money(r.counted_cash)}</b></div>
           ${moved != null ? `<div>اتحوّل من الخزينة<b>${money(moved)}</b></div><div>الفكة للشيفت الجاي<b>${money(r.float_left)}</b></div>` : ""}</div>
-        <div class="row mt"><button type="button" class="btn" data-print="shift" data-id="${esc(r.id)}">اطبع التقرير</button><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
+        <div class="row mt"><a class="btn" href="/shift-report/${esc(r.id)}" target="_blank">اطبع التقرير</a><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
-      printDoc("shift", r.id);                       // straight to the receipt printer; a dialog only if it cannot
+      printInFrame(`/shift-report/${r.id}`);
     } catch (err) {
       toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
       if (err.code === "difference_note_required") e.target.note.focus();
@@ -9335,13 +9277,14 @@ async function viewSupplierReturns(arg) {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
+      const w = window.open("", "_blank");
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, qty_base: l.qty_base, reason: l.reason, ...(money_ && l.typed ? { unit_value: l.unit_value } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
-        printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
+        if (w) w.location = `/supplier-return/${r.id}`;
         location.hash = "#/supplier-returns";
-      } catch (err) { toast(err.message, true); }
+      } catch (err) { w?.close(); toast(err.message, true); }
     });
     const pre = new URLSearchParams(location.hash.split("?")[1] || "").get("item");
     if (pre) addItem(pre).catch((e) => toast(e.message, true));
@@ -9354,7 +9297,7 @@ async function viewSupplierReturns(arg) {
       data = await api(`/api/supplier-returns?from=${f}&to=${t}`);
       $("#srBox").innerHTML = `<div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>المورد</th><th>أصناف</th>${data.total != null ? "<th>القيمة</th>" : ""}<th>سجّله</th><th></th></tr></thead><tbody>
         ${data.rows.map((r) => `<tr><td><b>${r.return_no}</b></td><td>${esc(dayOf(r.created_at))}</td><td>${esc(r.supplier)}</td><td>${r.lines}</td>${data.total != null ? `<td class="num">${money(r.total)}</td>` : ""}
-          <td>${esc(r.by_name || "")}</td><td><a href="#/supplier-returns/${esc(r.id)}">افتح</a> · <button type="button" class="btn small secondary" data-print="supplier-return" data-id="${esc(r.id)}">🖨 الإذن</button></td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد مرتجعات في هذه الفترة</td></tr>`}</tbody></table></div>
+          <td>${esc(r.by_name || "")}</td><td><a href="#/supplier-returns/${esc(r.id)}">افتح</a> · <a href="/supplier-return/${esc(r.id)}" target="_blank">🖨 الإذن</a></td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد مرتجعات في هذه الفترة</td></tr>`}</tbody></table></div>
         ${data.total != null && data.rows.length ? `<p><b>الإجمالي: ${money(data.total)} ج</b></p>` : ""}`;
     } catch (err) { toast(err.message, true); }
   });
@@ -9365,7 +9308,7 @@ async function viewSupplierReturns(arg) {
 async function viewSupplierReturn(id) {
   const r = await api(`/api/supplier-returns/${id}`);
   app.innerHTML = `<section class="panel"><a href="#/supplier-returns">← المرتجعات</a><div class="row between"><h1>مرتجع رقم ${r.return_no} — ${esc(r.supplier)}</h1>
-    <button type="button" class="btn secondary" data-print="supplier-return" data-id="${esc(r.id)}">🖨 اطبع الإذن</button></div>
+    <a class="btn secondary" href="/supplier-return/${esc(r.id)}" target="_blank">🖨 اطبع الإذن</a></div>
     <p class="muted">${esc(dayOf(r.created_at))} ${hhmm(r.created_at)} · سجّله ${esc(r.by_name || "")}${r.note ? ` · ${esc(r.note)}` : ""}</p>
     ${r.credit_note_no ? `<p>إشعار المورد: <b>${esc(r.credit_note_no)}</b></p>` : ""}
     <table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>السبب</th>${r.total != null ? `<th>قيمة الوحدة</th>${r.tax_total ? "<th>الضريبة</th>" : ""}<th>القيمة</th>` : ""}</tr></thead><tbody>
