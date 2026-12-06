@@ -1,5 +1,6 @@
 """Remaining tender capacity and integer allocation for an original-tender return."""
 from ..core.errors import Conflict
+from ..core.messages import msg
 from ..finance import money
 from .attachments import transfer_state
 
@@ -250,8 +251,7 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
                    (sale["id"], ctx.org_id))
         if delivery_waits_for_cash(d):
             return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
-                    "note": "فاتورة توصيل لسه مااتسلمتش — سجّل تسليم مبلغ التوصيل الأول من: "
-                            f"{DELIVERY_CASH_STEPS}، وبعدها المرتجع"}
+                    "note": msg("sale.delivery_not_settled_note").format(steps=DELIVERY_CASH_STEPS)}
         if delivery_needs_shift(db, ctx, sale, d):
             return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
                     "note": DELIVERY_SHIFT_NOTE}

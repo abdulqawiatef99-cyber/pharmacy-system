@@ -1833,8 +1833,7 @@ class Sales:
                                 " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?",
                                 (sid, ctx.org_id))
                 if refunds.delivery_waits_for_cash(d):
-                    raise Conflict("لم تُسوَّ فاتورة التوصيل بعد؛ سجّل تسليم مبلغ التوصيل أولًا من: "
-                                   f"{refunds.DELIVERY_CASH_STEPS}، ثم أجرِ المرتجع",
+                    raise Conflict(msg("sale.delivery_not_settled").format(steps=refunds.DELIVERY_CASH_STEPS),
                                    code="delivery_not_settled")
                 if d["status"] != "settled":
                     self._close_cashless_delivery(ctx, sid, d)

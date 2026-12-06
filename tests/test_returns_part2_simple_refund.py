@@ -98,7 +98,7 @@ class TestTheListOnlyWhenMixed(PlanCase):
                         safety_decisions={i: "ok" for i in range(len(f))})
         p = self.plan(sid)
         self.assertEqual((p["mode"], p["options"]), ("blocked", []))
-        self.assertIn("مااتسلمتش", p["note"])
+        self.assertIn("مااتقفلتش", p["note"])
         self.assertIn("شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة", p["note"])
 
 

@@ -970,6 +970,17 @@ MESSAGES.update({
         "ar": "صلاحية غير صحيحة: اكتب الصلاحية بالشكل شهر/سنة (مثل 10/27) أو امسحها",
         "en": "The expiry is not valid: type it as month/year (for example 10/27) or clear it",
     },
+    # The delivery that still waits for its cash: the refusal and the return screen's note say the same
+    # condition and the same next step, so both read from here (they differ only in register). The refusal
+    # names the screen path; the note does not, and the note's wording is Egyptian throughout.
+    "sale.delivery_not_settled": {
+        "ar": "لم تُسوَّ فاتورة التوصيل بعد: سجّل تسليم مبلغ التوصيل أولًا من: {steps}، ثم أجرِ المرتجع",
+        "en": "The delivery invoice is not settled yet: record the delivery money first from: {steps}, then make the return",
+    },
+    "sale.delivery_not_settled_note": {
+        "ar": "فاتورة التوصيل مااتقفلتش — سجّل تسليم مبلغ التوصيل الأول من: {steps}، وبعدها المرتجع",
+        "en": "A delivery invoice is not closed yet — record the delivery money first from: {steps}, then the return",
+    },
     "register.device_unbound": {
         "ar": "هذا الجهاز غير مربوط بخزينة: يدخل المالك أو المدير على هذا الجهاز بكلمة السر (لا الرقم السري)، ثم يفتح «هذا الجهاز» من شاشة «الشيفت» ويختار الخزينة ويضغط «اربط هذا الجهاز»",
         "en": "This device is not bound to a drawer: the owner or manager signs in on this device with the password (not the PIN), then opens «This device» from the Shift screen, picks the drawer and presses «Bind this device»",
