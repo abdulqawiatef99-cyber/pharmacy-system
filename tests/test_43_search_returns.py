@@ -150,7 +150,7 @@ const { chromium } = require('playwright');
   await p.click('#gsBox [data-g=supplier_returns] a');
   await p.waitForFunction(() => /^#\/supplier-returns\/[^/]+$/.test(location.hash));
   out.hash = await p.evaluate(() => location.hash);
-  await p.waitForSelector('h1');
+  await p.waitForFunction(() => /مرتجع رقم/.test(document.querySelector('h1')?.textContent || ''));
   out.heading = (await p.$eval('h1', (h) => h.textContent)).trim();
   await p.goto(base + '/#/home');
   await p.waitForSelector('#gsQ');

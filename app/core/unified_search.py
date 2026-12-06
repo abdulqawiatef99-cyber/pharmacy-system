@@ -112,9 +112,9 @@ def search(db: Database, ctx, q: str) -> dict:
                     "SELECT l.return_id, coalesce(i.name_ar, i.name_en) item FROM supplier_return_lines l"
                     " JOIN supplier_returns h ON h.id=l.return_id"
                     " JOIN items i ON i.id=l.item_id AND i.org_id=h.org_id"
-                    f" WHERE l.return_id IN ({','.join('?' * len(rows))})"
+                    f" WHERE h.org_id=? AND l.return_id IN ({','.join('?' * len(rows))})"
                     f" AND l.item_id IN ({','.join('?' * len(ids))}) ORDER BY l.return_id, l.id",
-                    (*[r["id"] for r in rows], *ids))}
+                    (ctx.org_id, *[r["id"] for r in rows], *ids))}
                 for r in rows:
                     r["item"] = back.get(r["id"])
             g["supplier_returns"] = rows

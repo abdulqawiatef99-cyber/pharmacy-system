@@ -101,7 +101,7 @@ const { chromium } = require('playwright');
       await p.click('#rConfirm button[value=ok]');
       const result = await (await response).json();
       ids.push(result.return_id);
-      await p.waitForFunction(count => document.querySelectorAll('button[data-print="return"]').length >= count, n + 1,
+      await p.waitForFunction(count => document.querySelectorAll('a[href^="/return-receipt/"]').length >= count, n + 1,
                               { timeout: 5000 });
     }
     out = { ids };
