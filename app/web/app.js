@@ -706,10 +706,129 @@ const routes = [
   [/^#\/setup-printers$/, viewSetupPrinters],
 ];
 
+// (د) a screen comes back the way it was left: one small memory per screen per person on this PC.
+// The server stays the owner of what the screen shows; the memory carries the address, the scroll, the open
+// count session and the text still sitting in a box — never an amount, never a new line, never a saved quantity.
+const SCREEN_TTL = 12 * 60 * 60 * 1000;
+const SCREEN_ROOTS = { purchases: "#/purchases", counts: "#/counts", customers: "#/customers" };
+const SCREEN_IN_PLACE = { customers: true };   // the customer list is remembered at its own address, not deeper
+const screenMemory = {
+  key: (kind) => `screen:${ME?.user?.id || ""}:${kind}`,
+  read(kind) {
+    try {
+      const m = JSON.parse(localStorage.getItem(screenMemory.key(kind)) || "null");
+      if (!m || !m.hash || typeof m.savedAt !== "number" || Date.now() - m.savedAt >= SCREEN_TTL) { screenMemory.clear(kind); return null; }
+      return m;
+    } catch { return null; }
+  },
+  write(kind, hash, state) {
+    if (!ME?.user?.id || !hash) return null;
+    const m = { hash, state: state || {}, savedAt: Date.now() };
+    try { localStorage.setItem(screenMemory.key(kind), JSON.stringify(m)); } catch { /* full storage: the screen still works */ }
+    return m;
+  },
+  clear(kind) { try { localStorage.removeItem(screenMemory.key(kind)); } catch { /* nothing to clear */ } },
+  clearAll() { Object.keys(SCREEN_ROOTS).forEach((kind) => screenMemory.clear(kind)); },
+};
+let SCREEN_CAPTURE = null;    // set by the open screen: () => ({ kind, hash, state })
+let SCREEN_FROM_MENU = null;  // the top menu was clicked, so its root address means «bring that screen back»
+let SCREEN_RESTORE = null;    // the memory handed to the screen now being drawn
+
+// the field under the caret is saved by the screen's own save path, so there is still one save path and one version
+function flushOpenField() {
+  const el = document.activeElement;
+  if (!el || !el.dataset || !(el.dataset.h || el.dataset.field)) return false;
+  if (el.value === el.defaultValue) return false;
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+function saveScreen() {
+  const cap = SCREEN_CAPTURE;
+  if (!cap || !ME?.user?.id) return;
+  let c = null;
+  try { c = cap(); } catch { return; }
+  if (c?.kind && c.hash) screenMemory.write(c.kind, c.hash, c.state);
+}
+window.addEventListener("hashchange", () => { if (!ME) return; flushOpenField(); saveScreen(); });
+window.addEventListener("pagehide", () => { if (!ME) return; flushOpenField(); saveScreen(); });
+document.addEventListener("visibilitychange", () => { if (!ME || !document.hidden) return; flushOpenField(); saveScreen(); });
+document.addEventListener("click", (e) => {
+  const a = e.target?.closest?.("a[data-nav]");
+  SCREEN_FROM_MENU = a && SCREEN_ROOTS[a.dataset.nav] ? a.dataset.nav : null;
+});
+// scroll of a screen: the page, the invoice lines pane and its summary pane
+function screenScroll() {
+  return { win: Math.round(window.scrollY || 0), lines: Math.round($(".invoice-lines")?.scrollTop || 0),
+    side: Math.round($(".purchase-summary .invoice-side-scroll")?.scrollTop || 0) };
+}
+function applyScreenScroll(s) {
+  if (!s) return;
+  const put = () => {
+    window.scrollTo(0, s.win || 0);
+    const lines = $(".invoice-lines"); if (lines) lines.scrollTop = s.lines || 0;
+    const side = $(".purchase-summary .invoice-side-scroll"); if (side) side.scrollTop = s.side || 0;
+  };
+  requestAnimationFrame(() => requestAnimationFrame(put));
+}
+function screenRestoreFor(kind, hash) {
+  const r = SCREEN_RESTORE;
+  if (!r || r.kind !== kind || r.mem.hash !== hash) return null;
+  SCREEN_RESTORE = null;
+  return r.mem;
+}
+// the top menu asks the server first: a draft invoice, an open count, the same supplier and the same order left
+async function screenStillOpen(kind, mem) {
+  const s = mem.state || {};
+  if (kind === "customers") return true;                 // the list has nothing on the server to go stale
+  try {
+    if (kind === "purchases") {
+      if (!s.invoiceId) return false;
+      const cur = await api(`/api/purchases/${encodeURIComponent(s.invoiceId)}`);
+      const inv = cur.invoice || {};
+      return inv.status === "draft" && (inv.supplier_id || null) === (s.supplier_id || null)
+        && (inv.supplier_type || null) === (s.supplier_type || null)
+        && (cur.entry_order || []).join(",") === (s.entry_order || []).join(",");
+    }
+    if (kind === "counts") {
+      if (!s.sessionId) return false;
+      const rows = await api("/api/counts");
+      return (rows || []).some((r) => r.id === s.sessionId && r.status === "open");
+    }
+  } catch { return false; }
+  return false;
+}
+// a root address from the top menu brings its screen back; a back link to the list clears that memory
+async function screenEnter(hash) {
+  const kind = SCREEN_FROM_MENU;
+  SCREEN_FROM_MENU = null;
+  if (!ME?.user?.id) return false;
+  if (kind && SCREEN_ROOTS[kind] === hash) {
+    const mem = screenMemory.read(kind);
+    if (!mem) return false;
+    if (mem.hash === hash) {                    // nothing deeper to bring back: the list screen reads it itself
+      if (!SCREEN_IN_PLACE[kind]) { screenMemory.clear(kind); return false; }
+      SCREEN_RESTORE = { kind, mem };
+      return false;
+    }
+    if (await screenStillOpen(kind, mem)) {
+      SCREEN_RESTORE = { kind, mem };
+      location.hash = mem.hash;
+      return true;
+    }
+    screenMemory.clear(kind);       // the server moved on: the list, not a screen that no longer holds
+    return false;
+  }
+  if (hash === "#/purchases" || hash === "#/counts") screenMemory.clear(hash.slice(2));
+  return false;
+}
+// the quick-add boxes of a purchase invoice, in the order they sit on the screen
+const QA_FIELDS = ["qaQty", "qaExp", "qaDisc", "qaNet", "qaBonus", "qaBatch", "qaPrice", "qaMargin", "qaTax", "qaTaxMode"];
+
 async function route() {
   if (TAB_BLOCKED) return;                     // a blocked tab on a pharmacy PC (owner 04/12): no screen behind it
   navigation++;
   const hash = routeHash(), current = onThisScreen();
+  SCREEN_CAPTURE = null;                       // the screen that draws next says how it is remembered
   if (!ME && hash !== "#/setup") {
     try { if ((await api("/api/setup")).needed) { location.hash = "#/setup"; return; } } catch { /* offline: fall through */ }
   }
@@ -746,6 +865,8 @@ async function route() {
     refreshBackupAlert(); route.backupTimer = setInterval(refreshBackupAlert, 300000);
   }
   if (ME && !route.badgeChecked) { route.badgeChecked = true; checkUpdateBadge(); }
+  // (د) the top menu brings a screen back the way it was left; a back link to the list opens the list
+  if (await screenEnter(hash)) return;
   document.querySelectorAll("[data-nav]").forEach((a) =>
     a.classList.toggle("active", hash.startsWith("#/" + a.dataset.nav)));
   $("#navMore")?.classList.toggle("active", !!$("#navMore .menu a.active"));
@@ -1360,6 +1481,7 @@ $("#logout").addEventListener("click", async () => {
   }
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+  screenMemory.clearAll();          // the next person on this PC starts on a clean list
   ME = null; location.hash = "#/login";
 });
 
@@ -2076,6 +2198,7 @@ function bindQuickAdd() {
     }
     entryItemId = it.id;
     item = it;
+    picker.dataset.qaItem = it.id;
     $("#qaRes").innerHTML = "";
     q.value = itemText(it);
     price.value = money(it.public_price);
@@ -2143,8 +2266,30 @@ function bindQuickAdd() {
     .catch((err) => { if (current()) toast(err.message, true); });
   const resetResults = () => {
     item = null; resultsFor = ""; seq++; newFrom = null; clearTimeout(timer); warnPrice();
+    delete picker.dataset.qaItem;
     suggestDiscount(null);
     $("#qaRes").innerHTML = ""; $("#qaPicked").textContent = "";
+  };
+  // (د) the boxes come back after a trip to another screen, as text and by item id; nothing is added by itself
+  picker.qaRestore = async (saved) => {
+    if (!saved) return;
+    // review on PR658: what he typed comes back, the price does not. pick() reads the item as it is now and sets the
+    // price from it; a saved price written over that would have him add the line at a price the item no longer has
+    const TYPED = ["qaQty", "qaExp", "qaDisc", "qaBonus", "qaBatch"];
+    const put = (only) => {
+      for (const [id, value] of Object.entries(saved.fields || {})) {
+        if (only && !only.includes(id)) continue;
+        const el = $(`#${id}`); if (el) el.value = value;
+      }
+      if (typeof saved.search === "string") q.value = saved.search;
+    };
+    put(null);
+    if (!saved.item_id || !saved.search) return;
+    const found = await findItems(saved.search).catch(() => null);
+    const it = found?.items?.find((x) => x.id === saved.item_id);
+    if (!it || !current()) return;
+    pick(it);
+    put(TYPED);
   };
   q.addEventListener("input", () => {
     resetResults();
@@ -2762,11 +2907,37 @@ async function savePurchase(path, body, method, keepPicker) {
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
 }
 
+// (د) what a draft purchase screen remembers: where it scrolled and the text still sitting in the quick-add boxes.
+// The header and the lines always come from the server, and coming back adds nothing to the invoice.
+function screenPurchaseMemory(restore) {
+  const picker = $("#qa");
+  if (CUR.invoice.status !== "draft") { screenMemory.clear("purchases"); return; }   // an approved invoice never comes back
+  if (restore) {
+    picker?.qaRestore?.(restore.state?.qa);
+    applyScreenScroll(restore.state?.scroll);
+  }
+  SCREEN_CAPTURE = () => {
+    if (!CUR) return null;
+    const inv = CUR.invoice;
+    if (inv.status !== "draft") { screenMemory.clear("purchases"); return null; }
+    const fields = {};
+    QA_FIELDS.forEach((id) => { const el = $(`#${id}`); if (el) fields[id] = el.value; });
+    return { kind: "purchases", hash: `#/purchases/${inv.id}`, state: {
+      invoiceId: inv.id, supplier_id: inv.supplier_id || null, supplier_type: inv.supplier_type || null,
+      entry_order: [...(CUR.entry_order || [])],
+      qa: { search: $("#qaQ")?.value || "", item_id: picker?.dataset.qaItem || "", fields },
+      scroll: screenScroll(),
+    } };
+  };
+}
+
 async function viewInvoice(id) {
   const updated = await api(`/api/purchases/${encodeURIComponent(id)}`);
   if (CUR?.invoice.id === id && updated.invoice.version < CUR.invoice.version) return;
   CUR = updated;
+  const restore = screenRestoreFor("purchases", `#/purchases/${id}`);
   renderInvoice();
+  screenPurchaseMemory(restore);
 }
 
 app.addEventListener("change", async (e) => {
@@ -4010,6 +4181,30 @@ async function viewCountSession(id) {
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookup(); } });
+  // (د) the same open session comes back with the item and the numbers still as text; the variances box and
+  // «تصفير الرصيد» are never filled in for him, and no quantity is ever saved by coming back
+  const restore = screenRestoreFor("counts", `#/counts/${id}`);
+  const applyCount = async (saved) => {
+    if (!saved) return;
+    if (saved.search) q.value = saved.search;
+    if (saved.item_id) {
+      const found = await findItems(saved.search || "").catch(() => null);
+      const it = found?.items?.find((x) => x.id === saved.item_id);
+      if (it) chooseItem(it);
+    }
+    if ($("#cntQty")) $("#cntQty").value = saved.qty || "";
+    if ($("#cntLoc") && typeof saved.loc === "string") $("#cntLoc").value = saved.loc;
+    if ($("#cntAdd")) $("#cntAdd").checked = !!saved.add;
+    applyScreenScroll({ win: saved.scroll?.win || 0 });
+  };
+  applyCount(restore?.state);
+  SCREEN_CAPTURE = () => ({
+    kind: "counts", hash: `#/counts/${id}`, state: {
+      sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
+      qty: $("#cntQty")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
+      scroll: { win: Math.round(window.scrollY || 0) },
+    },
+  });
   $("#cntCam")?.addEventListener("click", async () => {
     const video = $("#cntVideo");
     try {
@@ -9248,6 +9443,21 @@ async function viewCustomers(filter = "") {
     try { const r = await api("/api/customers", { method: "POST", body: { name: e.target.name.value, name_alt: e.target.name_alt.value || null, phone: e.target.phone.value || null, phone2: e.target.phone2.value || null, address1: e.target.address1.value || null, credit_limit: toPiasters(e.target.lim.value) || 0 } }); location.hash = `#/customers/${r.id}`; }
     catch (err) { toast(err.message, true); }
   });
+  // (د) the list comes back with the same search, the same filter and the same order, then asks the server
+  // also when he comes back from a customer's card: the list keeps its own search, filter and order
+  const restore = screenRestoreFor("customers", "#/customers") || { state: screenMemory.read("customers")?.state };
+  if (restore?.state) {
+    const s = restore.state;
+    if (typeof s.q === "string") $("#cuQ").value = s.q;
+    if (typeof s.only === "string") document.querySelectorAll("#cuF button").forEach((b) => b.classList.toggle("on", b.dataset.f === s.only));
+    if (s.sort && $("#cuSort").querySelector(`option[value="${CSS.escape(s.sort)}"]`)) $("#cuSort").value = s.sort;
+    AUTO_SORT = s.only === "credit" && $("#cuSort").value === "balance";
+    applyScreenScroll({ win: s.scroll?.win || 0 });
+  }
+  SCREEN_CAPTURE = () => ({ kind: "customers", hash: "#/customers", state: {
+    q: $("#cuQ")?.value || "", only: $("#cuF .on")?.dataset.f || "", sort: $("#cuSort")?.value || "code",
+    scroll: { win: Math.round(window.scrollY || 0) },
+  } });
   load();
 }
 
