@@ -149,6 +149,9 @@ def restore_reason_ar(reason: str | None, code: int | str | None = None) -> str:
 
 
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
+RESTORE_CANDIDATE = "restore-candidate.zip"     # a file the backup screen read, waiting for the owner's typed word
+RESTORE_RESULT = "restore-result.json"           # written by `manage.py restore` once it reopened and verified the data
+RESTORE_WORDS = ("استرجاع", "restore")         # the typed confirmation, in either screen language
 
 
 def owner_accepted(archive: Path, data_dir: Path) -> bool:
@@ -217,6 +220,26 @@ def logical_problems(db: Database) -> list[str]:
     if chain:
         problems.append(f"audit chain broken at seq {chain[0]['seq']} ({chain[0]['problem']})")
     return problems
+
+
+def _display(db: Database) -> dict:
+    """What the owner reads about a backup before anything is replaced: the pharmacy name inside it, how many
+    items it holds and when the last completed sale was. Read from the snapshot in the file, never from the
+    live database; a value that cannot be read is None, never an exception."""
+    out = {"pharmacy": None, "items": None, "last_sale_at": None}
+    try:
+        row = db.one("SELECT name FROM organizations LIMIT 1")
+        out["pharmacy"] = row["name"] if row else None
+        out["items"] = db.one("SELECT count(*) c FROM items")["c"]
+        row = db.one("SELECT max(completed_at) m FROM sales WHERE status='completed'")
+        last = row["m"] if row else None
+        if not last:
+            row = db.one("SELECT max(created_at) m FROM sales")
+            last = row["m"] if row else None
+        out["last_sale_at"] = last
+    except sqlite3.Error:
+        pass
+    return out
 
 
 def _counts(db: Database) -> dict:
@@ -753,6 +776,7 @@ def _verify_archive(archive: Path) -> dict:
                 problems += _attachment_problems(db, z)
                 if _counts(db) != manifest.get("counts"):
                     problems.append("record counts differ from the manifest")
+                manifest["display"] = _display(db)      # the restore screen: what is inside, before anything moves
             finally:
                 db.close()
         except sqlite3.DatabaseError as e:
@@ -760,6 +784,30 @@ def _verify_archive(archive: Path) -> dict:
         manifest["problems"] = problems
         manifest["files"] = len([n for n in names if n.startswith("uploads/")])
         return manifest
+
+
+def inspect_file(archive: Path) -> dict:
+    """What the restore screen shows before the owner confirms: the backup's own date, its size on disk, the
+    pharmacy name and the item count inside it, and the last sale. It reads the ZIP only (the snapshot is
+    unpacked in a temporary folder that is deleted afterwards) and never touches the live database, so a wrong
+    file costs nothing. `ok` means the restore would accept it (with the warnings shown, if any)."""
+    archive = Path(archive)
+    out = {"bytes": 0, "created_at": None, "pharmacy": None, "items": None, "last_sale_at": None,
+           "counts": None, "problems": [], "warnings": [], "ok": False}
+    try:
+        out["bytes"] = archive.stat().st_size
+    except OSError:
+        pass
+    info = verify_archive(archive)
+    out["problems"] = list(info.get("problems") or [])
+    out["warnings"] = list(info.get("warnings") or [])
+    out["counts"] = info.get("counts")
+    out["created_at"] = info.get("created_at")
+    shown = info.get("display") or {}
+    for key in ("pharmacy", "items", "last_sale_at"):
+        out[key] = shown.get(key)
+    out["ok"] = not blocking(info)
+    return out
 
 
 def _raw_copy(db_path: Path, dest_dir: Path) -> Path:
@@ -939,10 +987,21 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                 pre = create(live, upload_dir, pre_restore_dir)
             finally:
                 live.close()
-            pre_kind = "verified_backup"
-            shutil.rmtree(raw, ignore_errors=True)      # the verified backup replaces it
         except (RuntimeError, sqlite3.Error) as e:      # damaged live data must not block its own repair
             pre, pre_kind, pre_error = raw, "raw_copy", str(e)
+        else:
+            # the safety copy is read back before a single file of the live set moves: a backup that only
+            # claims to hold the old data protects nothing, so a torn write refuses the restore (F2)
+            try:
+                hard, _soft = split_problems(quick_check(pre))
+            except Exception as e:                      # noqa: BLE001 - an unreadable file is a problem, not a crash
+                hard, _soft = [f"the safety copy cannot be read back: {e}"], []
+            if hard:
+                Path(pre).unlink(missing_ok=True)       # a damaged backup must not sit there looking usable
+                raise RuntimeError("the safety copy of the current data does not verify, nothing restored"
+                                   f" (the bytes as they were are kept in {raw}): " + "; ".join(hard[:3]))
+            pre_kind = "verified_backup"
+            shutil.rmtree(raw, ignore_errors=True)      # the verified backup replaces it
     bad = {attachment_source(p) for p in soft}
     # room for everything written below, checked before the first file (after the safety copy above, which
     # takes its own room): a full disk half way left thousands of files in TEMP and a failed restore (e9)
