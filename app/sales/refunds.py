@@ -35,6 +35,7 @@ def has_multiple_tenders(db, org, sale):
     if sum(bool(sale[field]) for field in ("paid_cash", "paid_card", "paid_transfer", "on_credit")) > 1:
         return True
     return bool(db.one("SELECT 1 FROM sale_payments WHERE org_id=? AND sale_id=? AND amount>0"
+                       " AND superseded_by IS NULL"
                        " GROUP BY method,channel_id LIMIT 1 OFFSET 1", (org, sale["id"])))
 
 
@@ -42,6 +43,7 @@ def original_capacity(db, ctx, sale, rounding_left, *, rules, verified_only=Fals
     org, sid = ctx.org_id, sale["id"]
     received = {(r["method"], r["channel_id"]): r["amount"] for r in db.all(
         "SELECT method, channel_id, sum(amount) amount FROM sale_payments WHERE org_id=? AND sale_id=?"
+        " AND superseded_by IS NULL"
         " AND method IN ('card','transfer') GROUP BY method, channel_id ORDER BY min(rowid)", (org, sid))}
     # Sales from before channel-level payments still have the card amount on the invoice.
     card_left = sale["paid_card"] or 0

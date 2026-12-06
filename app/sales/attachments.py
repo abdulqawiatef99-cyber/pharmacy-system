@@ -144,8 +144,8 @@ def _transfer_state(db, org, sale_id, paid_transfer, known, rows=None):
     if sale_id in known:
         return known[sale_id]
     offsets = db.all("SELECT id,channel_id,exchange_offset,verified_exchange_offset,wallet_source_sale,wallet_source_verified"
-                     " FROM sale_payments WHERE org_id=? AND sale_id=? AND method='transfer' AND exchange_offset>0",
-                     (org, sale_id))
+                     " FROM sale_payments WHERE org_id=? AND sale_id=? AND method='transfer' AND exchange_offset>0"
+                     " AND superseded_by IS NULL", (org, sale_id))
     fresh_total = paid_transfer - sum(p["exchange_offset"] for p in offsets)
     if rows is None:
         rows = db.all("SELECT review,confirmed_amount FROM sale_attachments WHERE org_id=? AND sale_id=?",
@@ -218,9 +218,9 @@ def transfers(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     rows = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.completed_at, s.paid_transfer, s.total, s.status, u.full_name cashier,"
         " (SELECT group_concat(DISTINCT c.name) FROM sale_payments p JOIN payment_channels c ON c.id=p.channel_id"
-        "   WHERE p.sale_id=s.id AND p.method='transfer') channel,"
+        "   WHERE p.sale_id=s.id AND p.method='transfer' AND p.superseded_by IS NULL) channel,"
         " (SELECT coalesce(sum(p.exchange_offset),0) FROM sale_payments p WHERE p.sale_id=s.id"
-        "   AND p.org_id=s.org_id AND p.method='transfer') exchange_offset,"
+        "   AND p.org_id=s.org_id AND p.method='transfer' AND p.superseded_by IS NULL) exchange_offset,"
         " (SELECT count(*) FROM sale_attachments a WHERE a.org_id=s.org_id AND a.sale_id=s.id) proofs,"   # #324 B8
         " (SELECT CASE WHEN sum(a.review='problem') THEN 'problem' WHEN sum(a.review='pending') THEN 'pending'"
         "   WHEN count(*) THEN 'ok' END FROM sale_attachments a WHERE a.org_id=s.org_id AND a.sale_id=s.id) review"
