@@ -289,9 +289,13 @@ def home(db: Database, ctx: Context) -> dict:
                   " AND created_by=? AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, ctx.user_id, lo, hi))
     out["mine"] = dict(mine)
     if ctx.can("sales.totals"):
-        out["sales"] = dict(db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(returned_total),0) returns FROM sales"
+        out["sales"] = dict(db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(rounding),0) rounding,"
+                                   " coalesce(sum(returned_total),0) returns FROM sales"
                                    " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?",
                                    (ctx.org_id, ctx.branch_id, lo, hi)))
+        # what the drawer actually took: the invoice plus its cash rounding, the way the day review already ties
+        # (track 10, money 5: the first screen read up to 0.50 a sale high against the cash in the drawer)
+        out["sales"]["taken"] = out["sales"]["total"] + out["sales"]["rounding"]
         y_lo, y_hi = local_day_bounds(today - timedelta(days=7))
         out["sales_week_ago"] = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                                        " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, y_lo, y_hi))["t"]
