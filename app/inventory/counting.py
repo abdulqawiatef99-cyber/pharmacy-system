@@ -570,7 +570,19 @@ class Counting:
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units + u["system_qty"], loss_value + value
                     if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"]) is None:
                         loss_nocost += 1
-            large = [r for r in v["lines"] if not r.get("skipped") and r["counted"] > COUNT_REASON_ABOVE]
+            # the reason is demanded for the ITEM's total across its batches and places (review v12), so the
+            # notice speaks the same figure: 8,000 in two batches of one item is 16,000 and must not pass
+            # unwatched, and one item crossing the line tells the owner and the managers once
+            item_totals: dict[str, int] = {}
+            item_labels: dict[str, str] = {}
+            for r in v["lines"]:
+                if r.get("skipped"):
+                    continue
+                item_totals[r["item_id"]] = item_totals.get(r["item_id"], 0) + r["counted"]
+                item_labels.setdefault(r["item_id"], r["label"])
+            large = sorted(({"label": item_labels[item_id], "counted": total}
+                            for item_id, total in item_totals.items() if total > COUNT_REASON_ABOVE),
+                           key=lambda x: -x["counted"])
             if large:
                 # owner 14:01: a large quantity that passes with a written reason tells the owner and the managers,
                 # the same way a short-expiry purchase acceptance does
