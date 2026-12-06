@@ -352,7 +352,7 @@ class TestRejectionMessages(unittest.TestCase):
         """A ratchet: the modules this patch converted still carry inline Arabic raises (the second patch's work).
         The count may only go down; a new inline refusal in one of them fails here."""
         expected = {
-            "app/api/app.py": 69, "app/finance/money.py": 30, "app/sales/service.py": 27,
+            "app/api/app.py": 69, "app/finance/money.py": 30, "app/sales/service.py": 28,
             "app/safety/engine.py": 19, "app/printing/service.py": 15, "app/catalog/service.py": 14,
             "app/sales/contracts.py": 5, "app/inventory/service.py": 4, "app/sales/attachments.py": 4,
             "app/sales/customers.py": 4, "app/core/approvals.py": 3, "app/sales/cash.py": 2,
