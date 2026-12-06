@@ -195,7 +195,9 @@ class TestCheckoutDrawer(CheckoutCase):
     def test_browser_printing_cannot_open_the_drawer_and_says_so(self):
         rs.save(self.db, self.ctx, {"receipt_target": "browser"})
         out = self.complete(self.draft(), [{"method": "cash", "amount": 3000}], receipt=True)
-        self.assertEqual(out["devices"], {"receipt": "browser", "drawer": "unsupported", "message": None})
+        dv = out["devices"]                      # the screen prints the page only because "browser" was chosen on purpose
+        self.assertEqual((dv["receipt"], dv["drawer"], dv["receipt_reason"], dv["browser_on_purpose"]),
+                         ("browser", "unsupported", "browser", True))
         self.assertEqual((self.sent, self.audits("cash.drawer_auto")), ([], 0))
 
 
