@@ -6593,8 +6593,24 @@ POS_COMPACT.addEventListener("change", () => {
     syncQuick();
   }
 });
-const POS = { method: "cash", channel: null, split: false, parts: [], rcpt: {}, saving: null,
-              adding: new Map(), completing: false };
+const POS = { rcpt: {}, saving: null, adding: new Map(), completing: false };
+// The payment of an open invoice (method, wallet/card channel, split and its parts) is kept WITH that invoice, by its id,
+// so moving to another invoice and back finds it as it was left (owner at the machine: a credit invoice came back
+// as cash). POS.method & co. read and write the open invoice's own entry; a new invoice starts as cash.
+const POS_PAY = new Map();
+const newPay = () => ({ method: "cash", channel: null, split: false, parts: [] });
+// With no open invoice (SALE is null: while a draft is being fetched, or right after a sale) there is no entry to
+// keep: reads give a cash default and writes land on a throwaway object, never on a shared entry.
+const posPay = () => {
+  if (!SALE?.id) return newPay();
+  if (!POS_PAY.has(SALE.id)) POS_PAY.set(SALE.id, newPay());
+  return POS_PAY.get(SALE.id);
+};
+// The entry lives only as long as its invoice is open: freed on completion, cancel/delete, and by viewPos for any
+// invoice that is no longer in the list of open drafts (closed or completed elsewhere).
+const posPayFree = (id) => { POS_PAY.delete(id); };
+const posPayPrune = (open) => { for (const id of [...POS_PAY.keys()]) if (!open.has(id)) POS_PAY.delete(id); };
+for (const f of ["method", "channel", "split", "parts"]) Object.defineProperty(POS, f, { get: () => posPay()[f], set: (v) => { posPay()[f] = v; }, enumerable: true });
 // #81: no receipt unless the cashier asks (F4) or the owner's amount rule picks one. An explicit choice wins
 // over the rule for that sale only (POS.rcpt is keyed by sale id, so the next sale starts fresh).
 // A delivery sale always prints one receipt on completion.
@@ -6627,7 +6643,7 @@ function linePrice(l) {
 }
 async function openDraft(id) {
   SALE = id ? await api(`/api/sales/${id}`) : await api("/api/sales", { method: "POST", body: {} });
-  POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; POS.details = false;
+  POS.details = false;                           // the payment is not reset: it stays with the invoice (POS_PAY)
 }
 
 async function viewPos(afterCheckout = false, doneId = null) {
@@ -6659,6 +6675,7 @@ async function viewPos(afterCheckout = false, doneId = null) {
     if (!tabs.some((d) => d.id === SALE.id)) tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
   }
   POS.tabs = tabs; POS.tabsUser = ME.user.id;
+  posPayPrune(new Set(tabs.map((d) => d.id)));
   drawPos(tabs);
 }
 
@@ -6774,6 +6791,7 @@ function drawPos(tabs) {
     if ((n || n == null) && !confirm("هذه الفاتورة بها أصناف. هل تغلقها دون بيع؟")) return;
     try {
       await api(`/api/sales/${x.dataset.close}/discard`, { method: "POST", body: {} });
+      posPayFree(x.dataset.close);
       if (POS.tabs) POS.tabs = POS.tabs.filter((t) => t.id !== x.dataset.close);
       if (SALE.id === x.dataset.close) SALE = null;
       viewPos();
@@ -7848,7 +7866,7 @@ async function finishSale(findings, sid) {
       body: { payments, safety_decisions: decisions, version: SALE.version, request_id: SALE.request_id, cash_given: given, keep_change: keepIt,
               ...(posManual(SALE) != null ? { manual_rounding: posManual(SALE) } : {}),
               cost_reason: SALE.cost_reason || null, receipt: receiptWanted(SALE, RCFG, POS.rcpt[sid]), defer_devices: true } });
-    delete POS.rcpt[sid]; POS.noCoinsAsked = false;
+    delete POS.rcpt[sid]; POS.noCoinsAsked = false; posPayFree(sid);
     try { sessionStorage.setItem("posLast", JSON.stringify({ id: done.id, no: done.sale_no })); } catch { /* this tab only */ }
     toast(`✓ تم البيع — فاتورة رقم ${done.sale_no}${done.kind === "delivery" ? (done.delivery?.cash_due ? ` (توصيل: ${money(done.delivery.cash_due)} ج نقدي مع مندوب التوصيل حتى يسلّمها)` : " (توصيل: مدفوعة من غير نقدي، مفيش فلوس مع المندوب)") : ""}`);
     if (SALE?.id === sid) SALE = null;
