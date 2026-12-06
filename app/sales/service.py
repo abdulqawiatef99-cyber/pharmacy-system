@@ -31,11 +31,6 @@ from . import cash, registers
 
 NEAR_EXPIRY_DAYS = 30
 KEEP_CHANGE_MAX = 5000            # «خليها رصيد للعميل»: 50 EGP at most, real change only
-# Owner 05/12/2026 (his item, asked for): «تغيير طريقة الدفع» includes credit (آجل) like any other way of paying.
-# A credit change goes through the same checks a credit sale gets (a customer on the invoice, his remaining
-# credit limit under the write lock) and writes one customer_ledger row: +credit_sale on the way in and
-# -adjustment on the way out, the same shape the sale's own credit is written in.
-PAYMENT_LABELS = {"cash": "نقدي", "card": "بطاقة", "transfer": "تحويل بنكي", "credit": "آجل"}
 # 0055 (owner 04/12/2026): the store an invoice takes its stock from. 'hospital' = the Hikma hospital's own store
 # (batches.owner='hospital', 0039), sold on the hospital's invoices only; chosen per invoice before its first line.
 STORES = ("pharmacy", "hospital")
@@ -71,22 +66,6 @@ def _void_drawer_message(ctx: Context, already_out: int):
 
 def egp(piasters: int) -> str:
     return f"{piasters / 100:,.2f}"
-
-
-def _pay_json(payments) -> list[dict]:
-    """The payments as they are kept in the change record: what was paid and how, never a row id."""
-    return [{"method": p["method"], "channel_id": p.get("channel_id"), "amount": p["amount"]}
-            for p in payments]
-
-
-def _pay_label(payments) -> str:
-    """«نقدي» / «بطاقة + تحويل بنكي»: the ways the money was paid, once each, in the order they were given."""
-    names: list[str] = []
-    for p in payments:
-        label = PAYMENT_LABELS.get(p["method"], p["method"])
-        if label not in names:
-            names.append(label)
-    return " + ".join(names) or "مفيش دفع"
 
 
 def return_window_days(db: Database, org_id: str) -> int:
@@ -984,23 +963,11 @@ class Sales:
             s["dispensing_notes"] = dispensing.for_items(self.db, ctx.org_id, [l["item"] for l in lines])
         s["payments"] = [dict(r) for r in self.db.all(
             "SELECT p.method, p.amount, p.channel_id, c.name channel FROM sale_payments p LEFT JOIN payment_channels c"
-            " ON c.id=p.channel_id AND c.org_id=p.org_id WHERE p.sale_id=? AND p.org_id=?"
-            " AND p.superseded_by IS NULL ORDER BY p.rowid", (sid, ctx.org_id))]
+            " ON c.id=p.channel_id AND c.org_id=p.org_id WHERE p.sale_id=? AND p.org_id=? ORDER BY p.rowid",
+            (sid, ctx.org_id))]
         for payment in s["payments"]:
             if payment["method"] != "transfer":
                 payment.pop("channel_id")
-        # owner 05/12: how this invoice's payment was changed, and whether it can be changed now (the screen's
-        # button and the service read the same rule, so a shift closed meanwhile never shows a button that fails)
-        s["payment_changes"] = [dict(r) for r in self.db.all(
-            "SELECT c.id, c.old_payments, c.new_payments, c.old_rounding, c.new_rounding, c.reason, c.created_at,"
-            " u.full_name by_name, a.full_name approver_name FROM sale_payment_changes c"
-            " LEFT JOIN users u ON u.id=c.changed_by LEFT JOIN users a ON a.id=c.approver_id"
-            " WHERE c.org_id=? AND c.sale_id=? ORDER BY c.created_at, c.rowid", (ctx.org_id, sid))]
-        for change in s["payment_changes"]:
-            change["old_payments"] = json.loads(change["old_payments"] or "[]")
-            change["new_payments"] = json.loads(change["new_payments"] or "[]")
-        s["can_change_payment"] = bool(s["status"] == "completed" and ctx.can("sales.change_payment")
-                                       and self._payment_change_blocker(ctx, s) is None)
         if s["status"] == "completed":
             # part 2 of simple returns (owner 04/12/2026): the screen is told how the money goes back, so it
             # shows no list when the sale was paid one way and no wrong choice at all
@@ -1801,16 +1768,10 @@ class Sales:
 
     def open_deliveries(self, ctx: Context) -> list[dict]:
         ctx.require("sales.create")
-        rows = [dict(r) for r in self.db.all(
+        return [dict(r) for r in self.db.all(
             "SELECT d.*, s.sale_no, s.total, s.completed_at, c.name customer FROM sale_deliveries d JOIN sales s"
             " ON s.id=d.sale_id LEFT JOIN customers c ON c.id=s.customer_id WHERE d.org_id=? AND s.branch_id=?"
             " AND d.status IN ('out','delivered') ORDER BY s.completed_at", (ctx.org_id, ctx.branch_id))]
-        # owner 05/12: the same «تغيير طريقة الدفع» button as the invoice, shown only where it would be accepted
-        for r in rows:
-            s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (r["sale_id"], ctx.org_id))
-            r["can_change_payment"] = bool(s and ctx.can("sales.change_payment")
-                                           and self._payment_change_blocker(ctx, dict(s)) is None)
-        return rows
 
     # ------------------------------------------------------------ returns / void
     def refund_method_for(self, ctx: Context, sid: str, channel_id: str | None = None
@@ -2440,208 +2401,6 @@ class Sales:
                         f"السبب: {reason.strip()}" + registers.alert_suffix(self.db, ctx, s["branch_id"]), "sale", sid)
         # Codex P1: the kept change paid back with the void, shown to the cashier on its own
         return {**self.get(ctx, sid), "change_back": change_back}
-
-    # ------------------------------------------------------------ changing how an invoice was paid
-    def _payment_change_blocker(self, ctx: Context, s: dict) -> Conflict | None:
-        """Why this invoice's payment cannot be changed now (None = it can). The screen's button and the
-        refusal read the same rule, so they can never disagree: the invoice must be completed with nothing
-        returned, and the shift it belongs to — and the shift that took its cash — must still be open."""
-        if s["status"] != "completed":
-            return Conflict("الفاتورة مش مكتملة؛ مينفعش تغيير طريقة دفعها", code="shift_closed")
-        if not s["shift_id"]:
-            return Conflict("الفاتورة مش تابعة لشيفت؛ مفيش شيفت يتعدّل. استخدم المرتجع", code="shift_closed")
-        if s["returned_total"] or self.db.one("SELECT 1 FROM sale_returns WHERE sale_id=? AND org_id=?",
-                                               (s["id"], ctx.org_id)):
-            return Conflict("الفاتورة عليها مرتجع؛ مينفعش تغيير الدفع. استخدم المرتجع", code="shift_closed")
-        # a delivered order's cash came into the drawer at the shift that took it in, which is not always the
-        # invoice's own shift: both have to be open, or the reversal would land on the wrong drawer
-        shifts = {s["shift_id"]}
-        if s["kind"] == "delivery":      # a delivered order may have handed its cash in at a later shift
-            shifts |= {r["shift_id"] for r in self.db.all(
-                "SELECT DISTINCT shift_id FROM cash_movements WHERE org_id=? AND ref_id=? AND kind='sale'",
-                (ctx.org_id, s["id"]))}
-        for sh in shifts:
-            row = self.db.one("SELECT status FROM cash_shifts WHERE id=? AND org_id=?", (sh, ctx.org_id))
-            if not row or row["status"] != "open":
-                return Conflict("الشيفت اتقفل؛ مينفعش تغيير الدفع. استخدم المرتجع", code="shift_closed")
-        return None
-
-    def _drawer_shift_of(self, ctx: Context, s: dict) -> str | None:
-        """The shift whose drawer took this invoice's cash (the last cash movement of the sale), else its own."""
-        row = self.db.one("SELECT shift_id FROM cash_movements WHERE org_id=? AND ref_id=? AND kind='sale'"
-                          " ORDER BY rowid DESC LIMIT 1", (ctx.org_id, s["id"]))
-        return row["shift_id"] if row else s["shift_id"]
-
-    def change_payment(self, ctx: Context, sid: str, payments, reason: str, *, preview: bool = False,
-                       version: int | None = None) -> dict:
-        """Owner 05/12/2026: change how a completed invoice was paid, until the shift it belongs to is closed and
-        never after. The total never moves, the reason is written, and every change is a reversing entry plus a
-        new one: no old row is edited (the drawer, the accounts and sale_payments are all appended to).
-        preview=True answers what would change without writing anything (the screen's «معاينة»)."""
-        ctx.require("sales.change_payment")
-        new = self._check_payments(ctx, payments)          # the same methods / machine / wallet checks as completion
-        if preview:                                       # the screen previews before the reason is typed
-            with self.db.read_snapshot():
-                return self._payment_change_plan(ctx, sid, new, version)
-        why = str(reason or "").strip()
-        if len(why) < 5:
-            raise ValidationFailed(msg("sale.change_payment_reason"), code="reason_required")
-        with self.db.transaction():
-            plan = self._payment_change_plan(ctx, sid, new, version)     # every refusal inside the write lock
-            if plan["no_change"]:
-                return {**self.get(ctx, sid), "change": None, "no_change": True}
-            change = self._post_payment_change(ctx, plan, why)
-        out = self.get(ctx, sid)
-        out["change"] = change
-        out["no_change"] = False
-        return out
-
-    def _payment_change_plan(self, ctx: Context, sid: str, new: list[dict], version: int | None) -> dict:
-        """Read-only: what the change would do, and every refusal that stops it. Runs again inside the write
-        transaction, so a shift closed or a return recorded a moment ago is still caught."""
-        s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
-        if not s:
-            raise NotFound(msg("sale.invoice_not_found"))
-        s = dict(s)
-        self._may_view(ctx, s)
-        bad = self._payment_change_blocker(ctx, s)
-        if bad:
-            # internal: re-raises the refusal _payment_change_blocker() built from app/core/messages.py, so it
-            # carries no Arabic literal of its own and the inline-refusal ratchet in test_rejection_messages
-            # does not count it. The text the cashier reads is the blocker's key, not this line.
-            raise bad
-        if version is not None and s["version"] != version:
-            raise Conflict(msg("sale.change_payment_stale"), code="stale_version")
-        old = [dict(r) for r in self.db.all(
-            "SELECT id, method, channel_id, amount FROM sale_payments WHERE org_id=? AND sale_id=?"
-            " AND superseded_by IS NULL ORDER BY rowid", (ctx.org_id, sid))]
-        # a reviewed transfer proof is tied to its amount (money.settle_transfer_review): it cannot be moved away
-        if any(p["method"] == "transfer" for p in old) and self.db.one(
-                "SELECT 1 FROM sale_attachments WHERE org_id=? AND sale_id=?", (ctx.org_id, sid)):
-            raise Conflict(msg("sale.change_payment_transfer_proof"), code="transfer_proof_attached")
-        dl = self.db.one("SELECT status, cash_due FROM sale_deliveries WHERE sale_id=? AND org_id=?",
-                         (sid, ctx.org_id))
-        # a delivery still with the courier: the cash is not in the drawer yet, only what he hands in changes
-        courier = bool(s["kind"] == "delivery" and dl and dl["status"] in ("out", "delivered"))
-        old_cash = sum(p["amount"] for p in old if p["method"] == "cash")
-        old_credit = sum(p["amount"] for p in old if p["method"] == "credit")
-        new_cash = sum(p["amount"] for p in new if p["method"] == "cash")
-        new_card = sum(p["amount"] for p in new if p["method"] == "card")
-        new_transfer = sum(p["amount"] for p in new if p["method"] == "transfer")
-        new_credit = sum(p["amount"] for p in new if p["method"] == "credit")
-        if new_credit:      # a credit change gets the same checks a credit sale gets in complete(), not a lighter path
-            if not s["customer_id"]:
-                raise ValidationFailed(msg("sale.credit_needs_customer"), code="customer_required")
-            c = self.db.one("SELECT credit_limit FROM customers WHERE id=? AND org_id=?",
-                            (s["customer_id"], ctx.org_id))
-            owed = self.balance(ctx, s["customer_id"]) - old_credit    # his debt without this invoice's own credit
-            if not c or owed + new_credit > c["credit_limit"]:
-                raise Conflict(msg("sale.credit_limit"), code="credit_limit",
-                               details={"balance": owed, "limit": c["credit_limit"] if c else 0})
-        from .rounding import nearest, step
-        cash_due = s["total"] - new_card - new_transfer - new_credit
-        rounding = nearest(cash_due, step(self.db, ctx.org_id)) if cash_due > 0 and new_cash > 0 else 0
-        if cash_due + rounding <= 0:
-            rounding = 0
-        if cash_due < 0 or new_cash != cash_due + rounding:      # the total is fixed; only the ways it came change
-            raise ValidationFailed(msg("sale.payment_total_mismatch").format(
-                                       cash=egp(new_cash), required=egp(cash_due + rounding)), code="payment_mismatch",
-                                   details={"total": s["total"], "cash_due": max(0, cash_due),
-                                            "rounding": rounding, "cash_required": max(0, cash_due) + rounding})
-        same = (sorted((p["method"], p["channel_id"] or "", p["amount"]) for p in old)
-                == sorted((p["method"], p["channel_id"] or "", p["amount"]) for p in new))
-        return {
-            "preview": True, "no_change": bool(same and rounding == (s["rounding"] or 0)), "sale": s,
-            "old_rows": old,
-            "old": {"payments": _pay_json(old), "paid_cash": s["paid_cash"] or 0,
-                    "paid_card": s["paid_card"] or 0, "paid_transfer": s["paid_transfer"] or 0,
-                    "on_credit": s["on_credit"] or 0, "rounding": s["rounding"] or 0},
-            "new": {"payments": _pay_json(new), "paid_cash": new_cash, "paid_card": new_card,
-                    "paid_transfer": new_transfer, "on_credit": new_credit, "rounding": rounding},
-            "total": s["total"], "courier": courier,
-            "delivery": {"status": dl["status"], "cash_due": dl["cash_due"]} if dl else None,
-            "drawer_shift": None if courier else self._drawer_shift_of(ctx, s),
-            "drawer_delta": 0 if courier else new_cash - old_cash,
-            "courier_delta": (new_cash - (dl["cash_due"] or 0)) if courier else 0,
-            "card_delta": new_card - (s["paid_card"] or 0),
-            "transfer_delta": new_transfer - (s["paid_transfer"] or 0),
-            "credit_delta": new_credit - (s["on_credit"] or 0),
-        }
-
-    def _post_payment_change(self, ctx: Context, plan: dict, reason: str) -> dict:
-        """Inside the caller's transaction: the reversing entry, the new one, the change record, the audit row
-        and the owner's notice. Every table is appended to; the old rows keep their amounts and methods."""
-        from ..finance import money
-        s, old, new = plan["sale"], plan["old_rows"], plan["new"]["payments"]
-        sid, change_id = s["id"], new_id()
-        for p in old:
-            self.db.execute("UPDATE sale_payments SET superseded_by=?"
-                            " WHERE id=? AND org_id=? AND superseded_by IS NULL", (change_id, p["id"], ctx.org_id))
-        for p in new:
-            self.db.execute("INSERT INTO sale_payments (id, org_id, sale_id, method, channel_id, amount, change_id)"
-                            " VALUES (?,?,?,?,?,?,?)",
-                            (new_id(), ctx.org_id, sid, p["method"], p["channel_id"], p["amount"], change_id))
-        note = f"تغيير طريقة الدفع — فاتورة {s['sale_no']}"
-        old_cash, new_cash = plan["old"]["paid_cash"], plan["new"]["paid_cash"]
-        if plan["drawer_shift"]:            # the cash was in the drawer: out with the old, in with the new
-            if old_cash:
-                cash.record(self.db, ctx, -old_cash, "payment_change", sid, f"عكس دفع نقدي — {note}",
-                            branch_id=s["branch_id"], shift_id=plan["drawer_shift"])
-            if new_cash:
-                cash.record(self.db, ctx, new_cash, "payment_change", sid, f"دفع نقدي جديد — {note}",
-                            branch_id=s["branch_id"], shift_id=plan["drawer_shift"])
-        elif plan["delivery"]:              # the courier still carries it: what he hands in changes, nothing else
-            self.db.execute("UPDATE sale_deliveries SET cash_due=? WHERE sale_id=? AND org_id=?",
-                            (new_cash, sid, ctx.org_id))
-        for p in old:
-            if p["method"] in money.METHODS and p["amount"] > 0:
-                money.reverse_sale_payment(self.db, ctx, sid, p["method"], p["channel_id"], p["amount"],
-                                           change_id=change_id, payment_id=p["id"], note=note)
-        for p in new:
-            if p["method"] in money.METHODS and p["amount"] > 0:
-                # the new payment is written exactly as the sale's own payment (ref_type 'sale'): the transfer-proof
-                # review and the refund's account selection read the sale's money by that reference type, so a
-                # different one left a rejected proof on the wallet and a refund with no account to pay from
-                # (Codex P1 on #661). The reversal above is the only entry that marks itself as a change.
-                money.receive(self.db, ctx, p["method"], p["channel_id"], p["amount"], "sale",
-                              ref_type="sale", ref_id=sid, note=note)
-        self.db.execute("UPDATE sales SET paid_cash=?, paid_card=?, paid_transfer=?, on_credit=?, rounding=?,"
-                        " version=version+1 WHERE id=? AND org_id=?",
-                        (new_cash, plan["new"]["paid_card"], plan["new"]["paid_transfer"],
-                         plan["new"]["on_credit"], plan["new"]["rounding"], sid, ctx.org_id))
-        old_credit, new_credit = plan["old"]["on_credit"], plan["new"]["on_credit"]
-        if old_credit:      # the invoice stops being credit: the debt comes off the customer's account
-            self.db.execute("INSERT INTO customer_ledger (id, org_id, customer_id, amount, kind, ref_id, note,"
-                            " created_by) VALUES (?,?,?,?, 'adjustment', ?, ?, ?)",
-                            (new_id(), ctx.org_id, s["customer_id"], -old_credit, sid,
-                             f"تغيير طريقة الدفع — فاتورة {s['sale_no']}: الآجل اتشال", ctx.user_id))
-        if new_credit:      # ... and becomes credit: the same row a credit sale writes
-            self.db.execute("INSERT INTO customer_ledger (id, org_id, customer_id, amount, kind, ref_id, note,"
-                            " created_by) VALUES (?,?,?,?, 'credit_sale', ?, ?, ?)",
-                            (new_id(), ctx.org_id, s["customer_id"], new_credit, sid,
-                             f"تغيير طريقة الدفع — فاتورة {s['sale_no']}: بقيت آجل", ctx.user_id))
-        self.db.execute("INSERT INTO sale_payment_changes (id, org_id, sale_id, shift_id, old_payments, new_payments,"
-                        " old_rounding, new_rounding, reason, changed_by, approver_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (change_id, ctx.org_id, sid, s["shift_id"],
-                         json.dumps(plan["old"]["payments"], ensure_ascii=False),
-                         json.dumps(new, ensure_ascii=False), plan["old"]["rounding"], plan["new"]["rounding"],
-                         reason, ctx.user_id, ctx.approver_id))
-        before = {k: plan["old"][k] for k in ("payments", "paid_cash", "paid_card", "paid_transfer",
-                                               "on_credit", "rounding")}
-        before["cash_due"] = plan["delivery"]["cash_due"] if plan["delivery"] else None
-        after = {k: plan["new"][k] for k in ("payments", "paid_cash", "paid_card", "paid_transfer",
-                                              "on_credit", "rounding")}
-        after.update(reason=reason, change_id=change_id, shift_id=s["shift_id"],
-                     delivery_status=(plan["delivery"] or {}).get("status"),
-                     cash_due=new_cash if plan["courier"] else None)
-        audit.record(self.db, ctx, "sale.payment_changed", "sale", sid, before=before, after=after)
-        who = self.db.one("SELECT full_name FROM users WHERE id=?", (ctx.user_id,))
-        notify.emit(self.db, ctx, "payment_change", "warning",
-                    f"{who['full_name'] if who else ''} غيّر دفع فاتورة {s['sale_no']} من"
-                    f" {_pay_label(plan['old']['payments'])} إلى {_pay_label(new)}",
-                    f"السبب: {reason}" + registers.alert_suffix(self.db, ctx, s["branch_id"]), "sale", sid)
-        return {"id": change_id, "at": _now(), "reason": reason, "old": plan["old"], "new": plan["new"],
-                "drawer_delta": plan["drawer_delta"], "courier_delta": plan["courier_delta"]}
 
     def _acting_shift(self, ctx: Context, sale) -> str | None:
         """Attribute a void or non-cash refund to the acting shift, then the sale's still-open shift."""

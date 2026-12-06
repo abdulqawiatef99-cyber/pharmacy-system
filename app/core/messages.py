@@ -975,23 +975,3 @@ MESSAGES.update({
         "en": "This device is not bound to a drawer: the owner or manager signs in on this device with the password (not the PIN), then opens «This device» from the Shift screen, picks the drawer and presses «Bind this device»",
     },
 })
-
-MESSAGES.update({
-    # تغيير طريقة الدفع بعد الحفظ (patch payment-change-v2): الرسائل التي كان الباتش يكتبها نصًا داخل الرفض
-    "cash.shift_closed": {
-        "ar": "الشيفت مقفول: لا يمكن تسجيل حركة نقدية على شيفت مغلق. سجّل الحركة على الشيفت المفتوح، أو افتح شيفتًا جديدًا من شاشة «الشيفت»",
-        "en": "The shift is closed: cash cannot be recorded on a closed shift. Record it on the open shift, or open a new shift from the Shift screen",
-    },
-    "sale.change_payment_reason": {
-        "ar": "اكتب سبب تغيير طريقة الدفع (5 أحرف على الأقل): يظهر السبب في سجل المراجعة",
-        "en": "Type the reason for the payment change (at least 5 letters): the reason shows in the audit log",
-    },
-    "sale.change_payment_stale": {
-        "ar": "عُدّلت الفاتورة قبل تغيير طريقة الدفع: حدّث الشاشة وافتح الفاتورة من جديد",
-        "en": "The invoice changed before the payment change: refresh the screen and open the invoice again",
-    },
-    "sale.change_payment_transfer_proof": {
-        "ar": "الفاتورة عليها صورة تحويل، ومراجعة الصورة مربوطة بالمبلغ: لا يمكن تغيير طريقة الدفع على هذه الفاتورة",
-        "en": "This invoice carries a transfer photo, and the photo review is tied to the amount: the payment method cannot be changed on this invoice",
-    },
-})
