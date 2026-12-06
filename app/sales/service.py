@@ -1781,14 +1781,18 @@ class Sales:
     def _close_cashless_delivery(self, ctx: Context, sid: str, d) -> None:
         """A delivery paid in full without cash (cash_due 0) closes with the return itself (owner 05/12/2026):
         the customer is handing the goods back, so the order arrived and the courier carries nothing to hand
-        in. No money moves, so no shift is needed; the sale joins the open shift when it had none, the way
-        «وصل المبلغ إلى الخزينة» does, so its card / wallet amount still reaches a shift (review P1)."""
+        in. No cash moves, but the sale still has to land in a shift: a shift report counts the card / wallet
+        amount of the sales that belong to it, and a sale belonging to no shift is counted nowhere. So it joins
+        the open shift the way «وصل المبلغ إلى الخزينة» does, and with none open it waits for one exactly like
+        that path refuses (review P2)."""
+        shift = d["shift_id"] or cash.open_shift_id(self.db, ctx, d["branch_id"])
+        if not shift:
+            cash.require_open_shift(self.db, ctx, d["branch_id"])     # raises no_open_shift: nothing written
         at = _now()
         self.db.execute("UPDATE sale_deliveries SET status='settled', settled_at=?, settled_by=?,"
                         " delivered_at=coalesce(delivered_at, ?) WHERE sale_id=? AND org_id=?",
                         (at, ctx.user_id, at, sid, ctx.org_id))
-        shift = d["shift_id"] or cash.open_shift_id(self.db, ctx, d["branch_id"])
-        if shift and not d["shift_id"]:
+        if not d["shift_id"]:
             self.db.execute("UPDATE sales SET shift_id=? WHERE id=? AND org_id=? AND shift_id IS NULL",
                             (shift, sid, ctx.org_id))
         audit.record(self.db, ctx, "delivery.settled", "sale", sid,
