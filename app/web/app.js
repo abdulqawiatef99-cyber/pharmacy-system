@@ -8152,6 +8152,11 @@ async function complete(findings = null) {
   if (POS.completing) { POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   POS.completing = true;
   POS.again = false;
+  // Only a completion the server itself refused (or that failed on the way) may be pressed again for the cashier.
+  // Every other way out of this press (an item that was not added, an edit that was not saved, a customer to
+  // choose, a finding to answer) asks the cashier to look first, so the waiting press is dropped there (Codex P1
+  // #674, rounds 3 and 4): a list of the paths that may replay, not of the ones that may not.
+  POS.againOk = false;
   const btn = $("#posDone");
   // a second press sees that it is working: a button that looks dead is what the owner pressed twice (night 06/12)
   if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
@@ -8185,6 +8190,7 @@ async function complete(findings = null) {
     // the screen can be the one from before the refusal (the reload after it failed, or never ran), and replaying
     // onto it sent the old total and left the cashier on «المدفوع لا يساوي المطلوب» with no way forward (reviewer,
     // 06/12). So the invoice is read again here, and a read that fails is never replayed.
+    if (POS.again && !POS.againOk) POS.again = false;
     if (POS.again) {
       const waited = POS.again; POS.again = false;
       // the press belongs to the invoice it was made on: once that invoice is sold (or the screen moved to another
@@ -8279,6 +8285,7 @@ async function finishSale(findings, sid) {
       showCheckoutDevices(done, shown).catch(() => checkoutDeviceNotice(done, "unknown", "unknown"));
     }
   } catch (er) {
+    POS.againOk = er.code !== "safety_unresolved";   // the completion itself was refused: the waiting press may replay
     toast(er.message, true);
     app.inert = false;
     if (SALE?.id !== sid || !$("#posDone")) return;

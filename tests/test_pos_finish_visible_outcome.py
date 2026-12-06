@@ -78,6 +78,7 @@ class FinishOutcomeSource(unittest.TestCase):
         self.assertIn('now.status !== "draft"', comp)
         self.assertIn("SALE?.id !== waited.id", comp)                 # checked again after the read
         self.assertIn("SALE?.id === waited.id && SALE.version === waited.version", comp)   # and when it runs
+        self.assertIn("if (POS.again && !POS.againOk) POS.again = false;", comp)       # replay only after a refusal
 
     def test_a_late_printer_answer_never_lands_on_another_sale(self):
         panel = _slice("function saleDoneClose()", "// what the panel says about the receipt")
@@ -771,6 +772,51 @@ class WaitingPressDroppedWhenAnAdditionFails(APICase):
         done = self.db.one("SELECT COUNT(*) AS n FROM sales WHERE org_id=? AND status='completed'",
                            (self.ctx.org_id,))["n"]
         self.assertEqual(done, 0, out)                      # the partial invoice was not sold
+        self.assertEqual(out["completes"], 0, out)
+
+
+SCRIPT_EDIT_FAILS = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // a quantity change is saving when F9 is pressed twice, and the save fails: the invoice is not what the cashier
+  // asked for, so the press that waited must not sell it at the old quantity (Codex P1 #674, round 4)
+  let completes = 0, release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  p.on('request', (r) => { if (r.url().endsWith('/complete')) completes += 1; });
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('table.cart [data-plus]', { timeout: 10000 });
+  await p.route('**/api/sales/*/lines/*', async (r) => {
+    if (r.request().method() !== 'PATCH') return r.continue();
+    await hold;
+    return r.fulfill({ status: 409, json: { error: { code: 'insufficient_stock', message: 'Synthetic stock changed' } } });
+  });
+  await p.locator('table.cart [data-plus]').first().click();
+  await p.keyboard.press('F9');
+  await p.waitForSelector('#posDone[aria-busy]', { timeout: 10000 });
+  await p.keyboard.press('F9');                     // the press that waits
+  release();
+  await p.waitForTimeout(5000);                     // time for a wrong replay at the old quantity
+  console.log(JSON.stringify({ completes }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class WaitingPressDroppedWhenAnEditFails(APICase):
+    def test_a_failed_edit_never_lets_the_waiting_press_sell_the_old_invoice(self):
+        from app.sales.service import Sales
+        it = _item_with_stock(self, "Edit Item", "6221043010417")
+        _open_shift(self)
+        sales = Sales(self.db)
+        sid = sales.create(self.ctx)
+        sales.add_line(self.ctx, sid, it, packs=1)
+        out = run_node(self, SCRIPT_EDIT_FAILS, "owner", OWNER_PW)
+        done = self.db.one("SELECT COUNT(*) AS n FROM sales WHERE org_id=? AND status='completed'",
+                           (self.ctx.org_id,))["n"]
+        self.assertEqual(done, 0, out)                      # nothing sold at the quantity the cashier did not ask for
         self.assertEqual(out["completes"], 0, out)
 
 
