@@ -216,7 +216,7 @@ def delivery_waits_for_cash(d) -> bool:
     return d["status"] not in ("out", "delivered") or (d["cash_due"] or 0) > 0
 
 
-DELIVERY_CASH_STEPS = "شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة"
+DELIVERY_CASH_STEPS = msg("path.delivery_cash_steps")      # one wording, in the catalog: the English carries the English path
 
 # a cashless delivery return closes the delivery itself, so the sale has to land in a shift (its card / wallet
 # amount is counted on the shift it belongs to, and on no shift at all when it has none) - review P2

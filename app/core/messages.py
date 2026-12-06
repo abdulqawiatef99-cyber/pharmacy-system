@@ -853,6 +853,8 @@ def translate(text) -> str | None:
 
     The screen sends its language with each request, so a refusal is served in English to a cashier
     reading English: an exact match first, then the entry whose Arabic matches with its {values} filled.
+    A value that is itself one of this module's texts is translated too, so a sentence does not carry
+    half Arabic into the English screen (the delivery path inside {steps} is the case that found this).
     """
     if not isinstance(text, str):
         return None
@@ -863,7 +865,8 @@ def translate(text) -> str | None:
         for pattern, english in _templates():
             match = pattern.match(text)
             if match:
-                return english.format(**match.groupdict())
+                values = {name: (translate(value) or value) for name, value in match.groupdict().items()}
+                return english.format(**values)
     except Exception:            # a translation must never take down a refusal
         return None
     return None
@@ -971,8 +974,13 @@ MESSAGES.update({
         "en": "The expiry is not valid: type it as month/year (for example 10/27) or clear it",
     },
     # The delivery that still waits for its cash: the refusal and the return screen's note say the same
-    # condition and the same next step, so both read from here (they differ only in register). The refusal
-    # names the screen path; the note does not, and the note's wording is Egyptian throughout.
+    # condition and the same next step, so both read from here (they differ only in register). Both carry
+    # the screen path as {steps}, and the note's wording is Egyptian throughout.
+    # The path is its own entry so the English sentence carries an English path, not an Arabic one.
+    "path.delivery_cash_steps": {
+        "ar": "شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة",
+        "en": "Sales screen → Open deliveries → Money reached the drawer",
+    },
     "sale.delivery_not_settled": {
         "ar": "لم تُسوَّ فاتورة التوصيل بعد: سجّل تسليم مبلغ التوصيل أولًا من: {steps}، ثم أجرِ المرتجع",
         "en": "The delivery invoice is not settled yet: record the delivery money first from: {steps}, then make the return",
