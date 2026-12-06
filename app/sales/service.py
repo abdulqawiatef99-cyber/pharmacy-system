@@ -1739,6 +1739,23 @@ class Sales:
         except Forbidden:
             return {"id": sid, "sale_no": d["sale_no"], "delivery": {"status": status}}
 
+    def _close_cashless_delivery(self, ctx: Context, sid: str, d) -> None:
+        """A delivery paid in full without cash (cash_due 0) closes with the return itself (owner 05/12/2026):
+        the customer is handing the goods back, so the order arrived and the courier carries nothing to hand
+        in. No money moves, so no shift is needed; the sale joins the open shift when it had none, the way
+        «وصل المبلغ إلى الخزينة» does, so its card / wallet amount still reaches a shift (review P1)."""
+        at = _now()
+        self.db.execute("UPDATE sale_deliveries SET status='settled', settled_at=?, settled_by=?,"
+                        " delivered_at=coalesce(delivered_at, ?) WHERE sale_id=? AND org_id=?",
+                        (at, ctx.user_id, at, sid, ctx.org_id))
+        shift = d["shift_id"] or cash.open_shift_id(self.db, ctx, d["branch_id"])
+        if shift and not d["shift_id"]:
+            self.db.execute("UPDATE sales SET shift_id=? WHERE id=? AND org_id=? AND shift_id IS NULL",
+                            (shift, sid, ctx.org_id))
+        audit.record(self.db, ctx, "delivery.settled", "sale", sid,
+                     before={"status": d["status"], "cash_due": d["cash_due"]},
+                     after={"status": "settled", "cash": 0, "closed_by": "return"})
+
     def open_deliveries(self, ctx: Context) -> list[dict]:
         ctx.require("sales.create")
         return [dict(r) for r in self.db.all(
@@ -1799,10 +1816,18 @@ class Sales:
             if s["kind"] == "delivery":
                 # the courier may still hold the money (or bring the goods back): a return before the settlement
                 # would refund, restock or reduce a debt for a sale whose outcome is not known yet
-                d = self.db.one("SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sid, ctx.org_id))
-                if not d or d["status"] != "settled":
-                    raise Conflict("لم تُسوَّ فاتورة التوصيل بعد؛ سجّل تسليم مبلغ التوصيل أولًا ثم أجرِ المرتجع",
+                # (owner 05/12/2026: only while he really holds CASH - an invoice paid in full without cash has
+                # nothing to hand in, so its return goes through and closes the delivery here)
+                from . import refunds
+                d = self.db.one("SELECT d.status, d.cash_due, s.shift_id, s.branch_id FROM sale_deliveries d"
+                                " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?",
+                                (sid, ctx.org_id))
+                if refunds.delivery_waits_for_cash(d):
+                    raise Conflict("لم تُسوَّ فاتورة التوصيل بعد؛ سجّل تسليم مبلغ التوصيل أولًا من: "
+                                   f"{refunds.DELIVERY_CASH_STEPS}، ثم أجرِ المرتجع",
                                    code="delivery_not_settled")
+                if d["status"] != "settled":
+                    self._close_cashless_delivery(ctx, sid, d)
             refund = 0
             line_refunds: dict[str, int] = {}
             history: list[dict] | None = None

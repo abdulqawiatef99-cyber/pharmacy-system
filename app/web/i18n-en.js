@@ -4014,7 +4014,7 @@ window.I18N_EN = {
 "مفيش نتايج": "No results",
 "ابحث: شاشة، صنف، عميل، فاتورة": "Search: screen, item, customer, invoice",
 "بحث في البرنامج": "Search the program",
-"الأوردر اتسلّم والمبلغ لسه مع المندوب: سجّل «وصل المبلغ إلى الخزينة» من التوصيلات الأول، وبعدها المرتجع.": "The order was delivered and the courier still has the money: record «Money reached the drawer» in deliveries first, then the return.",
+"الأوردر اتسلّم والمبلغ لسه مع المندوب: شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة، وبعدها المرتجع.": "The order was delivered and the courier still has the money: Sales screen → Open deliveries → Money reached the drawer, then the return.",
 "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه والأصناف رجعت الصيدلية، استخدم «العميل لغى الأوردر» تحت.": "The order has not reached the customer yet: if the customer cancelled it and the items are back in the pharmacy, use «Customer cancelled the order» below.",
 "إلغاء الأوردر": "Cancel the order",
 "الأصناف ترجع المخزون: 0": "Items go back to stock: 0",
