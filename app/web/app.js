@@ -556,8 +556,9 @@ function printChoiceDialog({ message, noPrinter, pageUrl, retry, modal = false }
     else if (v === "retry") retry?.();
     else if (v === "page") printInFrame(pageUrl);
   });
-  if (modal) d.showModal(); else d.show();
-  d.querySelector("button").focus();
+  const was = document.activeElement;
+  if (modal) d.showModal(); else { d.show(); if (was && was !== document.body) was.focus?.(); }   // show() moves focus into the card: give it back
+  if (modal) d.querySelector("button").focus();   // a card nobody asked for never takes the keyboard (the next scan + Enter would press its button)
 }
 // Any button with data-print="receipt|return|shift|supplier-return" and data-id prints that paper.
 document.addEventListener("click", (e) => {
