@@ -2925,7 +2925,9 @@ function screenPurchaseMemory(restore) {
     return { kind: "purchases", hash: `#/purchases/${inv.id}`, state: {
       invoiceId: inv.id, supplier_id: inv.supplier_id || null, supplier_type: inv.supplier_type || null,
       entry_order: [...(CUR.entry_order || [])],
-      qa: { search: $("#qaQ")?.value || "", item_id: picker?.dataset.qaItem || "", fields },
+      // the item id is read from the picker on the screen now, not from the one this screen was drawn with:
+      // after a redraw the old element still holds the item chosen before it, next to the new item's boxes (owner 06/12)
+      qa: { search: $("#qaQ")?.value || "", item_id: $("#qa")?.dataset.qaItem || "", fields },
       scroll: screenScroll(),
     } };
   };
@@ -4181,6 +4183,13 @@ async function viewCountSession(id) {
   });
   const q = $("#cntQ");
   let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
+  // «ملوش رصيد» is one state of the line, whether he pressed the button now or the screen came back with it:
+  // the batch and the expiry boxes open and «إضافة على السابق» is out of reach
+  const enterFound = () => {
+    foundMode = true;
+    $("#cntAdd").checked = false; $("#cntAdd").disabled = true;
+    $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
+  };
   const chooseItem = (it) => {
     foundMode = false;
     COUNT_ITEM = it;
@@ -4196,7 +4205,7 @@ async function viewCountSession(id) {
       <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
       <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
     $("#cntQty").focus();
-    $("#cntFound")?.addEventListener("click", () => { foundMode = true; $("#cntAdd").checked = false; $("#cntAdd").disabled = true; $("#cntFoundBox").hidden = false; $("#cntBatch").focus(); });
+    $("#cntFound")?.addEventListener("click", enterFound);
     $("#cntExp")?.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
     $("#cntSave").addEventListener("click", () => save(false));
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
@@ -4246,6 +4255,8 @@ async function viewCountSession(id) {
       const found = await findItems(saved.search || "").catch(() => null);
       const it = found?.items?.find((x) => x.id === saved.item_id);
       if (it) chooseItem(it);
+      // a «ملوش رصيد» line comes back as one: the same batch and the same expiry, not a bare quantity
+      if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
     }
     if ($("#cntQty")) $("#cntQty").value = saved.qty || "";
     if ($("#cntLoc") && typeof saved.loc === "string") $("#cntLoc").value = saved.loc;
@@ -4257,6 +4268,7 @@ async function viewCountSession(id) {
     kind: "counts", hash: `#/counts/${id}`, state: {
       sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
       qty: $("#cntQty")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
+      found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   });
