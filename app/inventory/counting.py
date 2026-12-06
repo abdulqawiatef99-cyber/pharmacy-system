@@ -49,6 +49,11 @@ def _repeat_add(db, live, qty: int) -> bool:
     return live["qty"] - (prev["qty"] if prev else 0) == qty
 
 
+def adjust_avg_cost(db, org_id, branch_id, item_id):
+    from . import adjust
+    return adjust.avg_cost(db, org_id, branch_id, item_id)
+
+
 def _now() -> str:
     from ..core.accounts import iso, utcnow
     return iso(utcnow())
@@ -170,8 +175,16 @@ class Counting:
     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
                location: str = "", mode: str = "set", recount: bool = False,
                device: str | None = None, confirm_repeat: bool = False, reason: str | None = None,
-               confirm_big_difference: bool = False) -> dict:
+               confirm_big_difference: bool = False,
+               new_batch: tuple[str | None, str | None, str | None] | None = None) -> dict:
+        """new_batch: (batch_no, iso expiry, precision) of a lot the shelf has but the books do not (an item found
+        with no balance). The lot is made here, once the session and the item are checked, and counted like any
+        other batch; it makes a batch with 0 stock, so only a person who can approve the surplus may do it."""
         ctx.require("inventory.count")
+        if new_batch:
+            ctx.require("inventory.adjust")
+            if batch_id:
+                raise ValidationFailed("اختر تشغيلة موجودة أو اكتب تشغيلة جديدة، مش الاتنين")
         if mode not in ("set", "add"):
             raise ValidationFailed("وضع غير صحيح")
         if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:        # true is not 1 unit
@@ -185,6 +198,9 @@ class Counting:
                 raise NotFound("الصنف غير موجود")
             if not self._in_scope(s, dict(item)):
                 raise ValidationFailed("الصنف خارج نطاق هذا الجرد", code="out_of_scope")
+            if new_batch:
+                batch_id = inventory.get_or_create_batch(self.db, ctx, item_id, new_batch[0], new_batch[1], new_batch[2])
+                mode = "set"
             if batch_id and not self.db.one("SELECT 1 FROM batches WHERE id=? AND item_id=? AND org_id=?",
                                             (batch_id, item_id, ctx.org_id)):
                 raise NotFound("التشغيلة غير موجودة لهذا الصنف")
@@ -284,6 +300,9 @@ class Counting:
                                     "counted_total": place_total, "system_qty": system, "difference": difference,
                                     "reason": reason or None})
         out = {"entry_id": eid, "qty": new_qty}
+        if new_batch:
+            out["batch_id"] = batch_id
+            out["no_cost"] = not adjust_avg_cost(self.db, ctx.org_id, s["branch_id"], item_id)
         if not s["blind"]:
             out["system_qty"] = inventory.stock_for_item(self.db, ctx, item_id)["total_qty"] \
                 if ctx.can("inventory.read") else None
@@ -421,6 +440,12 @@ class Counting:
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
             r["_order"] = (1, abs(Decimal(c["avg_cost"]) * r["difference"])) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
                 else (0, Decimal(abs(r["difference"])))
+            if bk:          # the lot a line is about (a lot found on the shelf shows as «جديدة»: the books had none)
+                b = self.db.one("SELECT batch_no, expiry_date, expiry_precision FROM batches WHERE id=? AND org_id=?",
+                                (bk, ctx.org_id))
+                if b:
+                    r.update(batch_no=b["batch_no"], expiry_date=b["expiry_date"], expiry_precision=b["expiry_precision"],
+                             is_new=system == 0)
             r["label"] = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
                                      (item_id, ctx.org_id))["n"]
             if not bk and r["difference"] > 0 and self.db.one(

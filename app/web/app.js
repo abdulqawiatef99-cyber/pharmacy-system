@@ -4124,7 +4124,7 @@ async function viewCountSession(id) {
   }).catch(() => {}), 0);
   app.innerHTML = `
   <section class="panel">
-    <div class="row between"><h1>تسجيل الجرد</h1><a href="#/counts">رجوع</a></div>
+    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
     <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالوحدة الصغرى (شريط/وحدة).</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
@@ -4137,8 +4137,17 @@ async function viewCountSession(id) {
   </section>
   ${canManage ? `<section class="panel"><div class="row between"><h2>الفروق</h2>
     <button class="btn secondary" id="cntVar">تحديث الفروق</button></div><div id="cntVarBox" class="muted">اضغط «تحديث الفروق» لعرضها</div></section>` : ""}`;
+  $("#cntCancel")?.addEventListener("click", (e) => {
+    if (!confirm("إلغاء هذا الجرد؟ الكميات اللي اتسجلت فيه هتتشال من الجرد ومفيش أي رصيد في المخزون هيتغير. مش هينفع ترجعه بعد كده، وتقدر تبدأ جرد جديد.")) return;
+    withBusy(e.currentTarget, async () => {
+      try { await api(`/api/counts/${id}/cancel`, { method: "POST", body: {} }); toast("تم إلغاء الجرد — ماتغيّرش أي رصيد"); location.hash = "#/counts"; }
+      catch (err) { toast(err.message, true); if (err.code === "session_closed") location.hash = "#/counts"; }
+    });
+  });
   const q = $("#cntQ");
+  let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
   const chooseItem = (it) => {
+    foundMode = false;
     COUNT_ITEM = it;
     $("#cntPick").innerHTML = "";
     $("#cntItem").innerHTML = `<div class="panel"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
@@ -4146,8 +4155,14 @@ async function viewCountSession(id) {
       <div class="row mt"><label class="f">الكمية <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>
       <label class="f">الموقع <input id="cntLoc" value="${esc(it.location || "")}"></label>
       <label class="f"><span>إضافة على السابق</span><input id="cntAdd" type="checkbox"></label>
-      <button class="btn" id="cntSave">حفظ</button></div></div>`;
+      <button class="btn" id="cntSave">حفظ</button>
+      ${canManage ? `<button class="btn secondary" id="cntFound" type="button">ملوش رصيد؟ سجّله بتشغيلة</button>` : ""}</div>
+      <div id="cntFoundBox" class="row mt" hidden><label class="f">رقم التشغيلة <input id="cntBatch" autocomplete="off"></label>
+      <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
+      <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
     $("#cntQty").focus();
+    $("#cntFound")?.addEventListener("click", () => { foundMode = true; $("#cntAdd").checked = false; $("#cntAdd").disabled = true; $("#cntFoundBox").hidden = false; $("#cntBatch").focus(); });
+    $("#cntExp")?.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
     $("#cntSave").addEventListener("click", () => save(false));
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
   };
@@ -4160,9 +4175,11 @@ async function viewCountSession(id) {
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
-        reason, confirm_big_difference: confirmBig } });
+        reason, confirm_big_difference: confirmBig,
+          ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
       // the running total after an «إضافة», not only the number typed
-      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}`);
+      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
+      if (foundMode && r.no_cost) toast("مفيش تكلفة مسجلة للصنف ده: التكلفة مش معروفة (مش صفر)", true);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
@@ -4235,15 +4252,15 @@ async function viewCountSession(id) {
         <div>عجز (وحدات)<b>${v.summary.shortage_units}</b></div><div>زيادة (وحدات)<b>${v.summary.excess_units}</b></div>
         <div>أصناف لم تُجرد ولها رصيد<b>${v.summary.uncounted_items}</b></div></div>
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
-        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}</td><td>${l.system_qty}</td>
+        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${l.system_qty}</td>
           <td>${l.counted}</td><td>${l.moves_after_count}</td><td>${l.difference}</td><td>${esc(l.value ?? "")}</td>
           <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
           <button class="btn" id="cntApprove">اعتماد التسويات</button></div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
-        { name: "الجرد", columns: [Tx("الصنف"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
-          rows: v.lines.map((l) => [l.label, l.system_qty, l.counted, l.moves_after_count, l.difference, l.value ?? "", l.problem || ""]) }] }));
+        { name: "الجرد", columns: [Tx("الصنف"), Tx("التشغيلة / الصلاحية"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
+          rows: v.lines.map((l) => [l.label, countLotText(l), l.system_qty, l.counted, l.moves_after_count, l.difference, l.value ?? "", l.problem || ""]) }] }));
       $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
@@ -4287,6 +4304,16 @@ function countProblemLabel(problem, message) {
     moved_between_counts: "اتباع بين عدّتين: أعد عدّه",
   };
   return known[problem] || message || "مشكلة في السطر";
+}
+// the lot a differences line is about: «تشغيلة X · 11/2028», and «جديدة» when the books had none of it
+function countLotText(l) {
+  if (!l.batch_no && !l.expiry_date) return "";
+  const e = l.expiry_date ? (l.expiry_precision === "month" ? `${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}` : l.expiry_date) : "";
+  return `${l.batch_no || ""}${e ? ` · ${e}` : ""}`;
+}
+function countLotNote(l) {
+  const t = countLotText(l);
+  return t ? `<div class="muted small"><span>تشغيلة</span> <bdi>${esc(t)}</bdi>${l.is_new ? ` <span class="badge b-ok">جديدة</span>` : ""}</div>` : "";
 }
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;

@@ -46,6 +46,7 @@ from ..finance import money, reconcile
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..purchasing import entry_settings
+from ..purchasing.model import parse_expiry
 from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
 from ..dataimport.service import DataImport, template_xlsx
@@ -2558,9 +2559,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             qty = whole_number(b.get("qty"))          # a counted 2.5 is refused, never posted as 2
         except (TypeError, ValueError):
             raise ValidationFailed("الكمية غير صحيحة")
+        new_batch = None
+        if str(b.get("batch_no") or "").strip() or str(b.get("expiry") or "").strip():
+            # an item found on the shelf with no balance: its lot is made at the count (no guessing a date)
+            iso, prec = parse_expiry(str(b.get("expiry") or ""), compact=True)
+            if str(b.get("expiry") or "").strip() and not iso:
+                raise ValidationFailed("صلاحية غير صحيحة")
+            new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
-                                         qty=qty, batch_id=b.get("batch_id"),
+                                         qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
