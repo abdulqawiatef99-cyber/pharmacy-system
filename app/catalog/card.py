@@ -164,13 +164,18 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch, item_id))]
-        # what can be sold: not the hospital's lots, not expired ones (review M-009)
+        # what can be sold: not the hospital's lots, not expired ones (review M-009); and what is held in all,
+        # expired lots included, so the card's balance agrees with the expiry report (LOKAPAM, 06/12)
         from ..sales.service import local_today
-        out["stock_qty"] = db.one(
-            "SELECT coalesce(sum(sb.qty),0) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+        q = db.one(
+            "SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0) q,"
+            " coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END),0) x"
+            " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
-            " AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)",
-            (ctx.org_id, branch, item_id, local_today().isoformat()))["q"]
+            " AND coalesce(b.owner,'pharmacy')='pharmacy'",
+            (local_today().isoformat(), local_today().isoformat(), ctx.org_id, branch, item_id))
+        out["stock_qty"], out["expired_qty"] = q["q"], q["x"]
+        out["on_hand_qty"] = q["q"] + q["x"]
         # owner 04/12/2026: the Hikma hospital's store shown on its own line, never added to the pharmacy's
         from ..inventory import hospital_store
         out["hospital_qty"] = hospital_store.item_qty(db, ctx, item_id)
