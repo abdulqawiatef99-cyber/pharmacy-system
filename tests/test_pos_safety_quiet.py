@@ -65,4 +65,5 @@ if __name__ == "__main__":
 class TestPaidBoxOnAnEmptyInvoice(unittest.TestCase):
     def test_disabled_until_there_is_a_line(self):
         # launch day 21/11: «العميل دفع» could be typed in on an empty invoice
-        self.assertIn('placeholder="${money(dueNow(s))}" ${s.lines.length ? "" : \'disabled title="ضيف صنف الأول"\'}', JS)
+        # the placeholder is the cash due (the cash part of a split): the box is still disabled until there is a line
+        self.assertIn('placeholder="${money(cashDueNow(s))}" ${s.lines.length ? "" : \'disabled title="ضيف صنف الأول"\'}', JS)
