@@ -3410,9 +3410,11 @@ async function viewItem(id) {
       if (!(await estockOn()) || !ME.permissions.includes("items.read")) return;
       const kinds = mvType === "sale" ? ["sale"] : mvType === "sale_return" ? ["sale_return"]
         : mvType === "purchase" ? ["purchase"] : ["sale", "sale_return", "purchase"];
+      // Codex P2: the newest 500 is cut inside the archive, so the period and the kind must go to the server;
+      // filtering a window that was already cut hides an old movement that matches.
+      const kindQ = kinds.length === 1 ? `&kind=${kinds[0]}` : "";
       let rows = [];
-      try { rows = (await api(`/api/estock/items/${encodeURIComponent(id)}/history`)).history; } catch { return; }
-      rows = rows.filter((r) => kinds.includes(r.kind) && r.day && r.day >= lastFrom && r.day <= lastTo);
+      try { rows = (await api(`/api/estock/items/${encodeURIComponent(id)}/history?from=${lastFrom}&to=${lastTo}${kindQ}`)).history; } catch { return; }
       if (!box.isConnected || !rows.length) return;
       box.innerHTML = `<h3 class="mt"><span>حركات إي ستوك القديمة (قبل تشغيل البرنامج) — للاطلاع، مش داخلة في الرصيد</span> ${ES_BADGE}</h3>
         <p class="muted">إي ستوك ماسجلش الرصيد قبل وبعد ولا الموظف لكل حركة، فالكمية هنا زي ما هي في إي ستوك.</p>

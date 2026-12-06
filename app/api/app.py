@@ -1498,7 +1498,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def estock_item_history(req):
         from ..dataimport import estock_history as eh
-        return J({"history": await off_loop(eh.item_history, db, ctx_of(req), req.path_params["id"])})
+        qp = req.query_params   # the period and the kind are the archive's, so they filter before the newest 500
+        return J({"history": await off_loop(eh.item_history, db, ctx_of(req), req.path_params["id"],
+                                            kind=qp.get("kind") or None, date_from=qp.get("from") or None,
+                                            date_to=qp.get("to") or None)})
 
     @handler
     async def estock_statement(req):

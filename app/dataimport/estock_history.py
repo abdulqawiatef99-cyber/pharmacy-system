@@ -277,10 +277,25 @@ def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
              "first_day": _day(r["first"]), "last_day": _day(r["last"])} for r in rows]
 
 
-def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500) -> list[dict]:
+def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500, kind: str | None = None,
+                 date_from: str | None = None, date_to: str | None = None) -> list[dict]:
     """An item's E-Stock movements, newest first: sales lines, sale returns, purchase lines (cost only with
-    costs.read), each with its invoice and day."""
+    costs.read), each with its invoice and day.
+
+    `kind` and the two dates filter the whole archive, and only what matched is cut to the newest `limit`:
+    an item can have thousands of old movements, and a movement older than the newest 500 must still reach the
+    item movement report's period and type filter (Codex P2 on #666)."""
     ctx.require("items.read")
+    if kind and kind not in ("sale", "sale_return", "purchase"):
+        raise ValidationFailed("نوع الحركة غير معروف")
+    for v in (date_from, date_to):
+        if v:
+            try:
+                ok = isinstance(v, str) and date.fromisoformat(v).isoformat() == v
+            except ValueError:
+                ok = False
+            if not ok:
+                raise ValidationFailed("التاريخ لازم يكون YYYY-MM-DD")
     if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
         raise NotFound("الصنف غير موجود")
     show_cost = ctx.can("costs.read")
@@ -292,7 +307,7 @@ def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500) 
             return []
         ph = ",".join("?" * len(pids))
         lt, sale_extra, sale_xp = a.lines()
-        for kind, head, idc, lines, qty, price, party, pmap in (
+        for k, head, idc, lines, qty, price, party, pmap in (
                 ("sale", "Sales_header", "sales_id", lt, "amount", "sell_price", "customer_id", "customers"),
                 ("sale_return", "Back_sales_header", "back_sales_id", "Back_Sales_details", "back_amount", "back_price",
                  "customer_id", "customers"),
@@ -300,7 +315,9 @@ def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500) 
                  "suppliers")):
             if not (a.has(head) and a.has(lines)):
                 continue
-            if kind == "purchase" and not ctx.can("purchases.read"):
+            if kind and kind != k:
+                continue
+            if k == "purchase" and not ctx.can("purchases.read"):
                 continue
             m = a.map(pmap)
             for r in a.rows(f'SELECT {a.col(head, idc, "h")} id, {a.col(head, "bill_number", "h")} bill,'
@@ -308,15 +325,21 @@ def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500) 
                             f' {a.col(lines, qty, "l")} qty, {a.col(lines, price, "l")} price, {a.col(lines, "buy_price", "l")} cost,'
                             f' {a.col(lines, "exp_date", "l")} exp'
                             f' FROM "e_{head}" h JOIN "e_{lines}" l ON {a.col(lines, idc, "l")}={a.col(head, idc, "h")}'
-                            f' WHERE {a.col(lines, "product_id", "l")} IN ({ph}){sale_extra if kind == "sale" else ""}',
-                            (*pids, *(sale_xp if kind == "sale" else ()))):
-                row = {"source": SOURCE, "kind": kind, "estock_id": r["id"], "bill_number": r["bill"], "day": _day(r["at"]),
+                            f' WHERE {a.col(lines, "product_id", "l")} IN ({ph}){sale_extra if k == "sale" else ""}',
+                            (*pids, *(sale_xp if k == "sale" else ()))):
+                row = {"source": SOURCE, "kind": k, "estock_id": r["id"], "bill_number": r["bill"], "day": _day(r["at"]),
                        "at": r["at"], "party_id": m.get(r["party"]), "qty": r["qty"], "price": _egp(r["price"]),
                        "expiry": _day(r["exp"]) or None}
                 if show_cost:
                     row["cost"] = _egp(r["cost"])
                 out.append(row)
     out.sort(key=lambda r: r["at"] or "", reverse=True)
+    if kind:                                       # the filter runs over the whole archive, before the cut
+        out = [r for r in out if r["kind"] == kind]
+    if date_from:
+        out = [r for r in out if r["day"] and r["day"] >= date_from]
+    if date_to:
+        out = [r for r in out if r["day"] and r["day"] <= date_to]
     out = out[:_limit(limit)]
     for kind, table in (("customers", "customers"), ("suppliers", "suppliers")):
         names = _names(db, ctx, table, [r["party_id"] for r in out])
