@@ -1692,6 +1692,8 @@ window.I18N_EN = {
 "قفله": "Closed by",
 "قوالب جاهزة:": "Ready templates:",
 "قيمة المخزون": "Stock value",
+"التشغيلات:": "Lots:",
+"نصيبه من خصم الفاتورة": "its share of the invoice discount",
 "قيمة المخزون في الملف": "Stock value in the file",
 "ك.ب": "KB",
 "بطاقة الصنف": "Item card",

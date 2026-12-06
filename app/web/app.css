@@ -556,6 +556,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .pos-work #posRes:empty, #posSafety:empty, #qaErr:empty { display: none; }
 #posCart { display: flex; flex-direction: column; min-block-size: 100px; margin: 0; padding: 8px; }
 #posCart .cart { min-inline-size: 740px; }
+#posCart .line-note { display: flex; flex-wrap: wrap; gap: 2px 6px; white-space: normal; }
+/* the discount is written before the name, on the name's own first line: a second name line cannot push it down
+   and it is the first thing on the row, so the pane edge never cuts it (review on PR657) */
+#posCart .name-line .line-disc { margin-inline-end: 6px; }
 #posCart > p { flex: none; margin: 0 0 4px; font-size: var(--table-small); }
 #posCart .dnotes { flex: none; max-block-size: 20dvh; overflow: auto; display: block; }
 .pos-side { block-size: max(120px, var(--invoice-space)); }
@@ -641,6 +645,19 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
   #posCart { grid-area: lines; min-block-size: 0; }
   #posCart .cart { display: table; max-inline-size: none; }
+  /* the discount and the lots sit on the row's own line here, never on a line of their own and never hidden: the
+     row keeps its height so whole rows fit the cart pane, and the discount is written first so the part cut off at
+     the end of the line is a batch, never the money (owner: the cashier device is the small screen) */
+  #posCart .cart td { padding-block: 2px; }
+  #posCart .cart td > .muted.small { display: inline; }
+  #posCart .line-notes { display: inline; white-space: nowrap; }
+  #posCart .line-notes:empty { display: none; }
+  #posCart .line-note { display: inline; white-space: nowrap; margin-inline-start: 6px; }
+  #posCart .name-line .line-disc { display: inline; margin-inline-start: 0; line-height: 1.2; }
+  #posCart .cart td .btn.small { padding-block: 0; min-block-size: 0; line-height: 1.2; }
+  #posCart .cart td > .badge { line-height: 1.2; }
+  #posCart .line-note .badge { padding: 0; border: 0; background: none; line-height: 1.2; }
+  #posCart .line-notes * { line-height: 1.2; }
   #posSafety:not(:empty), .pos-details.on {
     grid-area: lines; position: absolute; inset: 0; z-index: 2;
     overflow: auto; overscroll-behavior: contain; background: var(--panel);
