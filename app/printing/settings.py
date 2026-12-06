@@ -40,11 +40,17 @@ DRAWER_TIMINGS = ("before", "with", "after")
 
 
 def fmt_when(dt, time_format: str = "12") -> str:
-    """Date and time on a receipt: 12-hour with ص/م (the default) or 24-hour."""
+    """Date and time on a receipt: 12-hour with ص/م (the default) or 24-hour, the day day/month/year (owner 05/12)."""
     if time_format == "24":
-        return dt.strftime("%Y-%m-%d %H:%M")
+        return dt.strftime("%d/%m/%Y %H:%M")
     h = dt.hour % 12 or 12
-    return f"{dt:%Y-%m-%d} {h}:{dt:%M} {'ص' if dt.hour < 12 else 'م'}"
+    return f"{dt:%d/%m/%Y} {h}:{dt:%M} {'ص' if dt.hour < 12 else 'م'}"
+
+
+def fmt_month(iso) -> str:
+    """An expiry month the way a person reads it: 2027-05 -> 05/2027 (owner 05/12)."""
+    s = str(iso or "")
+    return f"{s[5:7]}/{s[:4]}" if len(s) >= 7 and s[4] == "-" else s
 
 
 def get(db: Database, org_id: str) -> dict:

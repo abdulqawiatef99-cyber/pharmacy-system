@@ -7,11 +7,36 @@ import io
 import re
 from datetime import datetime
 
+from ..core.accounts import parse_iso
 from ..core.errors import ValidationFailed
 
-TYPES = ("text", "money", "int", "num", "date")
+try:                                  # the pharmacy's own clock, not the machine's
+    from zoneinfo import ZoneInfo
+    _CAIRO = ZoneInfo("Africa/Cairo")
+except Exception:                     # no time-zone database on this machine
+    _CAIRO = None
+
+TYPES = ("text", "money", "int", "num", "date", "moment")
 MAX_ROWS = 50_000
 MAX_SHEETS = 8
+
+
+def _moment(cell, v) -> None:
+    """A recorded moment on the pharmacy's clock, year first and on a fixed 24-hour clock (owner 05/12): the column
+    is read and sorted in Excel, and a 12-hour «6:05 م» would not sort inside the same day. The screens and the
+    receipt follow the 12/24 setting; this column does not, on purpose."""
+    if v in (None, ""):
+        return
+    try:
+        try:
+            dt = parse_iso(str(v))
+        except ValueError:
+            dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        dt = dt.astimezone(_CAIRO) if _CAIRO else dt.astimezone()
+    except (TypeError, ValueError):
+        _text(cell, v)
+        return
+    _text(cell, dt.strftime("%Y-%m-%d %H:%M"))
 
 
 def _text(cell, v) -> None:
@@ -78,8 +103,11 @@ def xlsx(spec: dict) -> bytes:
                         cell.value, cell.number_format = int(v), "#,##0"
                     elif t == "num":
                         cell.value = float(v)
+                    elif t == "moment":
+                        _moment(cell, v)
                     elif t == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v)):
-                        cell.value, cell.number_format = datetime.strptime(str(v), "%Y-%m-%d").date(), "yyyy-mm-dd"
+                        # a real date cell (sorting and filters keep working) shown day/month/year (owner 05/12)
+                        cell.value, cell.number_format = datetime.strptime(str(v), "%Y-%m-%d").date(), "dd/mm/yyyy"
                     else:
                         _text(cell, v)
                 except (TypeError, ValueError):

@@ -1,9 +1,9 @@
 """Integer input validation without implicit truncation or boolean coercion."""
 
 # Arabic-Indic (٠١٢٣٤٥٦٧٨٩) and Persian (۰۱۲۳۴۵۶۷۸۹) digits as ASCII: the owner's rule is that they are accepted in
-# every number field (Idea 55). This is the table the parse point and the browser use. Older Arabic-only copies
-# (the 10-digit string, not this one) still live in core/unified_search.py, purchasing/service.py,
-# dataimport/service.py and recalls/service.py; they are not folded in here.
+# every number field (Idea 55). This is the table the parse point, the browser and the unified search use. Older
+# Arabic-only copies (the 10-digit string, not this one) still live in purchasing/service.py, dataimport/service.py
+# and recalls/service.py; they are not folded in here.
 ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹"
 DIGIT_TABLE = str.maketrans(ARABIC_DIGITS, "01234567890123456789")
 

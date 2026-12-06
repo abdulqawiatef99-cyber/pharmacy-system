@@ -113,6 +113,21 @@ class TestFirstRunRestoreOfAWarnedBackup(DBTestCase):
         self.assertEqual(marker["sha256"], hashlib.sha256(self.warned.read_bytes()).hexdigest())
         self.assertTrue(marker["warnings"])
 
+    def test_a_confirmation_marker_that_cannot_be_written_still_restarts(self):
+        """A failed marker write used to end in a 500 with the restart timer never started."""
+        real = Path.write_text
+
+        def write_text(path, *a, **k):
+            if path.name == backup.RESTORE_ACCEPTED:
+                raise PermissionError("locked")
+            return real(path, *a, **k)
+        with mock.patch.object(Path, "write_text", write_text):
+            r, timer = self.post(self.warned, accept=True)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["restarting"])
+        timer.assert_called_once()
+        self.assertTrue((self.data / "pending_restore.zip").exists())
+
     def test_a_clean_backup_restores_without_any_confirmation(self):
         """Codex P1 on #591: a backup with no warning at all must restore as it did before, no question asked."""
         clean_db = Database(self.tmp / "clean.db")
@@ -124,7 +139,11 @@ class TestFirstRunRestoreOfAWarnedBackup(DBTestCase):
         self.assertEqual(r.status_code, 200, r.text)
         timer.assert_called_once()
         self.assertTrue((self.data / "pending_restore.zip").exists())
-        self.assertFalse((self.data / backup.RESTORE_ACCEPTED).exists())   # nothing to confirm
+        # nothing is asked, but the upload is recorded as the owner's go-ahead for this very file (sha-bound), so the
+        # launcher can run it again if an earlier copy of the same bytes was refused and could not be moved away
+        marker = json.loads((self.data / backup.RESTORE_ACCEPTED).read_text(encoding="utf-8"))
+        self.assertEqual(marker["sha256"], hashlib.sha256((self.data / "pending_restore.zip").read_bytes()).hexdigest())
+        self.assertEqual(marker["warnings"], [])
 
     def test_a_damaged_backup_is_still_refused_even_when_confirmed(self):
         r, timer = self.post(self.damaged, accept=True)

@@ -50,15 +50,15 @@ class TestTheParsePoint(APICase):
         self.assertEqual(normalize_digits("-١٢,٥"), "-12,5")          # separators untouched: still a refusal
 
     def test_the_digit_table_is_imported_not_copied(self):
-        # catalog/normalize and sales/customers used to carry their own copy; they now import the one in numbers.py.
-        # The scan below sees only the 20-character table, so it cannot see the older Arabic-only copies that are
-        # still there: core/unified_search.py:15, purchasing/service.py:52, dataimport/service.py:398 and
+        # catalog/normalize, sales/customers and core/unified_search used to carry their own copy; they now import
+        # the one in numbers.py. The scan below sees only the 20-character table, so it cannot see the older
+        # Arabic-only copies that are still there: purchasing/service.py:52, dataimport/service.py:398 and
         # recalls/service.py:25. Those are outside this patch. purchasing/model.py keeps a table with the
         # separators ٫٬٪ and is reserved for the v5 area, left alone on purpose.
         root = Path(__file__).resolve().parent.parent / "app"
         owners = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.py")
                         if "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹" in p.read_text(encoding="utf-8"))
-        self.assertEqual(owners, ["core/numbers.py", "core/unified_search.py", "purchasing/model.py"])
+        self.assertEqual(owners, ["core/numbers.py", "purchasing/model.py"])
         self.assertIn("DIGIT_TABLE", (root / "catalog/normalize.py").read_text(encoding="utf-8"))
         self.assertIn("normalize_digits", (root / "sales/customers.py").read_text(encoding="utf-8"))
 

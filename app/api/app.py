@@ -46,6 +46,7 @@ from ..finance import money, reconcile
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..purchasing import entry_settings
+from ..purchasing.model import parse_expiry
 from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
 from ..dataimport.service import DataImport, template_xlsx
@@ -900,10 +901,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
             raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
-        if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
+        # The upload itself is the owner's go-ahead for THIS file, so the sha-bound marker is written for every
+        # accepted upload, warned or clean. A clean backup is still restored without a question (nothing is asked);
+        # the marker is what lets the launcher run this file again if an earlier copy of the same bytes was
+        # refused and could not be moved away (it never runs a handled file twice on its own).
+        try:
             (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
                 json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
                 encoding="utf-8")
+        except OSError:
+            # without the marker the launcher still restores a file it has never handled; only a re-run of an
+            # already handled file loses its go-ahead. That must not leave the owner with an error and no restart.
+            log.exception("restore confirmation marker could not be written; restarting anyway")
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
@@ -1272,7 +1281,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), rs.get(db, ctx.org_id)["time_format"])  # #206
         rows = "".join(
             f"<tr><td>{i}</td><td>{e(l['name_en'] or l['name_ar'] or '')}</td><td>{e(l['batch_no'] or '')}</td>"
-            f"<td class='n'><bdi dir='ltr'>{e((l['expiry_date'] or '')[:7])}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
+            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
             + (f"<td>{m(l['unit_value'])}</td>" + (f"<td>{m(l.get('tax_value'))}</td>" if taxed else "")
                + f"<td>{m(l['unit_value'] * l['qty_base'] + (l.get('tax_value') or 0))}</td>" if show else "") + "</tr>"
             for i, l in enumerate(r["lines"], 1))
@@ -2550,9 +2559,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             qty = whole_number(b.get("qty"))          # a counted 2.5 is refused, never posted as 2
         except (TypeError, ValueError):
             raise ValidationFailed("الكمية غير صحيحة")
+        new_batch = None
+        if str(b.get("batch_no") or "").strip() or str(b.get("expiry") or "").strip():
+            # an item found on the shelf with no balance: its lot is made at the count (no guessing a date)
+            iso, prec = parse_expiry(str(b.get("expiry") or ""), compact=True)
+            if str(b.get("expiry") or "").strip() and not iso:
+                raise ValidationFailed("صلاحية غير صحيحة")
+            new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
-                                         qty=qty, batch_id=b.get("batch_id"),
+                                         qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
@@ -3521,7 +3537,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else 'وحدة')}</small></td><td></td></tr>"
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
-        sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
+        sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%d/%m/%Y")
         MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
         exchange = x["exchange"]
         parts = exchange["refund_due"] if exchange else x["refund_payments"]
@@ -3581,8 +3597,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             restricted |= bool(l["item"].get("no_return"))
             exp = ""
             if cfg["show_expiry"]:
-                exps = sorted({(a.get("expiry_date") or "")[:7] for a in l["allocations"] if a.get("expiry_date")})
-                exp = f" · صلاحية {' / '.join(exps)}" if exps else ""
+                exps = sorted({a.get("expiry_date") or "" for a in l["allocations"] if a.get("expiry_date")})
+                exp = f" · صلاحية {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
             disc = "" if not item_off else f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
                 f" · خصم {m(l['discount_amount'])} ج" if l.get("discount_amount") else ""
             star = " ✱" if l["item"].get("no_return") else ""
