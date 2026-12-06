@@ -76,6 +76,8 @@ class FinishOutcomeSource(unittest.TestCase):
         self.assertIn("POS.again = { id: SALE?.id,", comp)
         self.assertIn("SALE.id === waited.id", comp)
         self.assertIn('now.status !== "draft"', comp)
+        self.assertIn("SALE?.id !== waited.id", comp)                 # checked again after the read
+        self.assertIn("SALE?.id === waited.id && SALE.version === waited.version", comp)   # and when it runs
 
     def test_a_late_printer_answer_never_lands_on_another_sale(self):
         panel = _slice("function saleDoneClose()", "// what the panel says about the receipt")
@@ -663,6 +665,64 @@ class WaitingPressNeverSellsAnotherDraft(APICase):
                            (self.ctx.org_id,))["n"]
         self.assertEqual(done, 1, out)                      # one sale sold; the other invoice is untouched
         self.assertEqual(out["completes"], 1, out)
+
+
+SCRIPT_TAB_SWITCH = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // the first completion fails for no reason of the invoice's, and the replay's read of the invoice is slow: the
+  // cashier moves to the other open invoice inside that read (Codex P1 on #674, second round)
+  let completes = 0, slowRead = false;
+  await p.route('**/api/sales/*/complete', async (route) => {
+    completes += 1;
+    if (completes === 1) {
+      await new Promise((r) => setTimeout(r, 1200));
+      slowRead = true;
+      return route.fulfill({ status: 503, contentType: 'application/json',
+                             body: JSON.stringify({ error: { code: 'temporary', message: 'تعذّر إتمام البيع الآن — جرّب تاني' } }) });
+    }
+    await route.continue();
+  });
+  await p.route('**/api/sales/*', async (route) => {
+    const u = route.request().url();
+    if (slowRead && route.request().method() === 'GET' && /\/api\/sales\/[^/?]+$/.test(u)) {
+      slowRead = false;
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    await route.continue();
+  });
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
+  await p.keyboard.press('F9');
+  await p.waitForSelector('#posDone[aria-busy]', { timeout: 10000 });
+  await p.keyboard.press('F9');                     // the press that waits, on the first invoice
+  await p.waitForSelector('#posDone:not([aria-busy])', { timeout: 10000 });
+  await p.waitForTimeout(300);                      // the replay's read of the invoice is under way now
+  await p.locator('[data-tab]:not(.on)').first().click();      // the cashier moves to the other invoice
+  await p.waitForTimeout(5000);
+  console.log(JSON.stringify({ completes }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class WaitingPressNeverFollowsATabSwitch(APICase):
+    def test_a_tab_switch_during_the_replay_read_sells_nothing(self):
+        from app.sales.service import Sales
+        it = _item_with_stock(self, "Tab Switch Item", "6221043010414")
+        _open_shift(self)
+        sales = Sales(self.db)
+        for _ in range(2):
+            sid = sales.create(self.ctx)
+            sales.add_line(self.ctx, sid, it, packs=1)
+        out = run_node(self, SCRIPT_TAB_SWITCH, "owner", OWNER_PW)
+        done = self.db.one("SELECT COUNT(*) AS n FROM sales WHERE org_id=? AND status='completed'",
+                           (self.ctx.org_id,))["n"]
+        self.assertEqual(done, 0, out)                      # the waiting press never landed on the other invoice
+        self.assertEqual(out["completes"], 1, out)          # only the first (failed) completion was ever sent
 
 
 SCRIPT_SPLIT_LABEL = r"""

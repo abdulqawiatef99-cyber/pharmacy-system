@@ -8190,13 +8190,16 @@ async function complete(findings = null) {
       // draft) it is dropped, never replayed onto the next invoice — that sold a second draft unasked (Codex P1 #674)
       if (SALE && $("#posDone") && waited.id != null && SALE.id === waited.id) {
         let now = null;
-        try { now = await api(`/api/sales/${SALE.id}`); } catch { now = null; }
-        if (!now) toast("راجع الفاتورة واضغط إتمام البيع تاني", true);
+        try { now = await api(`/api/sales/${waited.id}`); } catch { now = null; }
+        if (SALE?.id !== waited.id) { /* the cashier moved to another invoice while the invoice was being read */ }
+        else if (!now) toast("راجع الفاتورة واضغط إتمام البيع تاني", true);
         else if (now.id !== waited.id || now.status !== "draft") { /* already sold or another invoice: nothing to replay */ }
         else if (now.version !== waited.version || now.total !== waited.total) {   // a price move does not bump the version
           SALE = now; renderCart(); renderSide();      // the new total on the screen, so the next press sells it
           toast("الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني", true);
-        } else setTimeout(() => complete(), 0);
+        } else setTimeout(() => {          // checked again when it runs: the screen must still be on that same invoice
+          if (SALE?.id === waited.id && SALE.version === waited.version && SALE.total === waited.total && !POS.completing) complete();
+        }, 0);
       }
     }
   }
