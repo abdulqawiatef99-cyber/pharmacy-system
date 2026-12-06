@@ -11,6 +11,7 @@ from PIL import Image
 
 from app.catalog import service as cat
 from app.core import accounts
+from app.core.messages import MESSAGES
 from app.core.errors import Forbidden, ValidationFailed
 from app.inventory import service as inv
 from app.printing import escpos, settings as rs
@@ -167,7 +168,9 @@ class TestCheckoutDrawer(CheckoutCase):
             sid = self.draft()
             out = self.complete(sid, [{"method": "cash", "amount": 3000}], receipt=True)
         self.assertEqual((out["status"], out["devices"]["receipt"], out["devices"]["drawer"]), ("completed", "failed", "failed"))
-        self.assertIn("الطابعة مغلقة", out["devices"]["message"])
+        # slice two: the printer's own text goes to the log, the screen gets the sentence (M-064)
+        self.assertEqual(out["devices"]["message"], MESSAGES["print.receipt_failed"]["ar"])
+        self.assertNotIn("الطابعة مغلقة", out["devices"]["message"])
         self.assertEqual(self.db.one("SELECT count(*) FROM sales WHERE status='completed'")[0], 1)
         self.assertEqual((self.audits("cash.drawer_auto", "sent"), self.audits("cash.drawer_auto", "failed")), (0, 1))
         r = self.c.post(f"/api/print/receipt/{sid}", json={}, headers=H)     # the retry button

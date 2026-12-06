@@ -247,6 +247,9 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
         # cost summed in Decimal from the stored decimal cost (not SQLite REAL) and rounded once per category
         # by the sale's cost rule; retail priced per balance row by the sale's own pricing rule (exact integers)
         cats: dict[str, list] = {}
+        # what this panel valued at nothing: an item with no recorded cost adds 0 to the shelf, and the screen
+        # used to say nothing about it while every other money screen prints «بدون تكلفة» (track 10, money 2)
+        no_cost: dict[str, int] = {}
         # the price of the lot when it has its own (an older pack bought before a price rise is still sold at
         # its printed price): the item's current price for every pack overstated the stock against the sale
         # screen and the expiry list above (#324 R4)
@@ -259,6 +262,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
                         (ctx.org_id, ctx.branch_id)):
             g = cats.setdefault(r["category"], [Decimal(0), {}])
             g[0] += r["qty"] * Decimal(r["avg_cost"] or 0) * 100
+            if r["avg_cost"] is None:
+                no_cost[r["item_id"]] = no_cost.get(r["item_id"], 0) + r["qty"]
             # an item's balances over several batches are one quantity, as a sale prices them (line_gross):
             # one unit here and two there of a pack of 3 is a whole pack, not three loose units
             k = (r["item_id"], r["price"], r["pack_size"])
@@ -270,6 +275,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
              for name, (c, qty) in cats.items()), key=lambda x: -x["cost"])
         out["value_cost"] = sum(r["cost"] for r in out["value_by_category"])
         out["value_retail"] = sum(r["retail"] for r in out["value_by_category"])
+        out["value_no_cost_items"] = len(no_cost)
+        out["value_no_cost_qty"] = sum(no_cost.values())
     return out
 
 
@@ -282,9 +289,13 @@ def home(db: Database, ctx: Context) -> dict:
                   " AND created_by=? AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, ctx.user_id, lo, hi))
     out["mine"] = dict(mine)
     if ctx.can("sales.totals"):
-        out["sales"] = dict(db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(returned_total),0) returns FROM sales"
+        out["sales"] = dict(db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(rounding),0) rounding,"
+                                   " coalesce(sum(returned_total),0) returns FROM sales"
                                    " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?",
                                    (ctx.org_id, ctx.branch_id, lo, hi)))
+        # what the drawer actually took: the invoice plus its cash rounding, the way the day review already ties
+        # (track 10, money 5: the first screen read up to 0.50 a sale high against the cash in the drawer)
+        out["sales"]["taken"] = out["sales"]["total"] + out["sales"]["rounding"]
         y_lo, y_hi = local_day_bounds(today - timedelta(days=7))
         out["sales_week_ago"] = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                                        " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, y_lo, y_hi))["t"]

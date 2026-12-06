@@ -108,7 +108,7 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
     sale = Sales(db).get(ctx, sale_id)
     if sale["status"] not in ("completed", "voided") or not sale.get("completed_at"):   # a discarded draft has none
         # a voided invoice prints its void slip (owner 04/12); a draft that was never completed has nothing to print
-        raise ValidationFailed("الإيصال متاح للفواتير المكتملة أو الملغاة فقط")
+        raise ValidationFailed(msg("print.receipt_not_completed"))
     if sale["status"] == "voided":
         open_drawer = False                                 # a void slip never opens the drawer
         by = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
@@ -147,6 +147,7 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
         rendered = True
         escpos.send(dest, escpos.receipt_job(img, open_drawer, cfg["drawer_timing"], cfg["copies"]))
     except escpos.PrinterError as e:
+        log.exception("the receipt for sale %s did not print on %s", sale_id, dest)
         # The receipt could not be drawn here (no Arabic shaping / font) but the printer may be fine:
         # the cash drawer still opens, and the browser prints the receipt instead.
         drawer = open_drawer and not rendered and _kick(db, ctx, dest, sale_id)
@@ -154,7 +155,7 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
             with db.transaction():
                 audit.record(db, ctx, "print.receipt", "sale", sale_id,
                              after={"drawer": open_drawer, "outcome": "not_printed", "error": str(e)[:200]})
-        raise PrintFailed(str(e) + " — يمكنك الطباعة من المتصفح بدلًا من ذلك",
+        raise PrintFailed(msg("print.receipt_failed"),
                           details={"drawer_opened": bool(drawer)}) from e
     with db.transaction():
         audit.record(db, ctx, "print.receipt", "sale", sale_id, after={"drawer": open_drawer, "outcome": "sent"})
@@ -280,7 +281,8 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
     except Exception as e:  # noqa: BLE001 — the sale is saved; report the device problem, never fail the sale
         log.exception("checkout devices failed for sale %s", sale.get("id"))
         # a printing failure must reach the screen as words, never as a raw exception text (M-064)
-        out["message"] = str(e) if isinstance(e, escpos.PrinterError) else "تعذر تجهيز الطباعة أو الدرج، راجع إعداد الطابعة"
+        out["message"] = msg("print.receipt_failed") if isinstance(e, escpos.PrinterError) \
+            else msg("print.checkout_devices_failed")
         out["receipt"] = "failed" if want_receipt else "none"
         out["drawer"] = "failed" if want_drawer and out["drawer"] == "none" else out["drawer"]
     if want_drawer and out["drawer"] == "failed":
@@ -292,6 +294,11 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
 DRAWER_REASONS = {"change": "فكة", "cash_check": "مراجعة النقدية", "other": "أخرى"}
 
 
+def _spoken(error) -> bool:
+    """A printer error that already reads as a sentence for the person, rather than machine text."""
+    return any("\u0600" <= ch <= "\u06FF" for ch in str(error or ""))
+
+
 def open_drawer(db: Database, ctx: Context, reason: str, target: str | None = None, note: str = "") -> dict:
     """Opening the drawer without a sale is sensitive: permission + reason + audit (the shift, the outcome).
     reason: change | cash_check | other (+ note), or free text from older screens / the settings test."""
@@ -299,10 +306,10 @@ def open_drawer(db: Database, ctx: Context, reason: str, target: str | None = No
     reason, note = (reason or "").strip(), (note or "").strip()
     if reason in DRAWER_REASONS:
         if reason == "other" and len(note) < 3:
-            raise ValidationFailed("اكتب سبب فتح الدرج")
+            raise ValidationFailed(msg("print.drawer_note_required"))
         label = DRAWER_REASONS[reason]
     elif len(reason) < 3:
-        raise ValidationFailed("اكتب سبب فتح الدرج")
+        raise ValidationFailed(msg("print.drawer_reason_required"))
     else:
         label = reason
     from ..sales import cash
@@ -313,17 +320,20 @@ def open_drawer(db: Database, ctx: Context, reason: str, target: str | None = No
             raise Conflict(msg("print.drawer_kick_disabled"), code="drawer_kick_disabled")
         dest = target or _receipt_destination(db, ctx, register)
     error = None
+    told = None
     try:
         if dest == "none":
-            raise escpos.PrinterError("الطباعة من المتصفح لا تستطيع فتح الدرج — اختر طابعة إيصال مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»")
+            told = msg("print.drawer_browser")
+            raise escpos.PrinterError(told)
         escpos.send(dest, escpos.INIT + escpos.DRAWER_KICK)
     except escpos.PrinterError as e:
+        log.exception("the drawer did not open on %s (reason %s)", dest, label)
         error = str(e)
     with db.transaction():
         audit.record(db, ctx, "cash.drawer_open", "cash_shift", shift,
                      after={"reason": label, "note": note[:200], "outcome": "failed" if error else "sent"})
     if error:
-        raise PrintFailed(error)
+        raise PrintFailed(told or msg("print.drawer_failed"))
     return {"ok": True, "sent": True}
 
 
@@ -345,7 +355,8 @@ def print_test(db: Database, ctx: Context, target: str | None = None) -> dict:
                                      ("small", "إذا ظهر النص مقروءًا فالطباعة سليمة", "")])
         escpos.send(dest, escpos.receipt_job(img))
     except escpos.PrinterError as e:
-        raise PrintFailed(str(e)) from e
+        log.warning("printer test failed: %s", e)
+        raise PrintFailed(msg("print.failed")) from e
     with db.transaction():
         audit.record(db, ctx, "print.test", "printer", None, after={"target": dest})
     return {"ok": True}
@@ -522,9 +533,14 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
     if cfg["label_lang"] in ("browser", "a4"):
         raise ValidationFailed(msg("print.labels_in_browser"), code="labels_in_browser")
     w, h = label_size(cfg, size)
+    if not wanted:
+        raise ValidationFailed(msg("print.labels_no_items"))
+    # The count arrives from a JSON body: a string or a fraction used to reach sum() and end as a 500.
+    if any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for _, n in wanted):
+        raise ValidationFailed(msg("print.label_count_invalid"))
     total = sum(n for _, n in wanted)
-    if not wanted or total > lb.MAX_LABELS or any(not isinstance(n, int) or n < 1 for _, n in wanted):
-        raise ValidationFailed(f"عدد الملصقات من 1 إلى {lb.MAX_LABELS}")
+    if total > lb.MAX_LABELS:
+        raise ValidationFailed(msg("print.label_count_too_many", max=lb.MAX_LABELS))
     imgs, dropped = [], set()
     try:
         datas = []
@@ -534,7 +550,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
                 continue
             datas.append((label_data(db, ctx, it, cfg), n))
         if not datas:
-            raise ValidationFailed("اختر الأصناف")
+            raise ValidationFailed(msg("print.items_required"))
         if cfg["label_lang"] == "driver":
             pg = _driver_labels({**cfg, "label_target": target or cfg["label_target"]}, datas, dropped)
             w, h = round(pg.w_mm, 1), round(pg.h_mm, 1)
@@ -547,7 +563,11 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
                         lb.job(cfg["label_lang"], imgs, w, h, cfg["label_gap"], lb.shift_dots(cfg["label_shift"], cfg["label_dpi"]),
                                _variant(cfg), cfg["label_dpi"]))
     except escpos.PrinterError as e:
-        raise PrintFailed(str(e) + " — يمكنك الطباعة من المتصفح بدلًا من ذلك") from e
+        log.exception("the labels did not print on %s", target or cfg["label_target"])
+        # The label driver's own Arabic sentences explain what a generic one cannot (the paper size in the
+        # driver, the missing Windows printer, the Windows-only case), so they keep their words. Anything
+        # else is machine text and never reaches the screen.
+        raise PrintFailed(str(e) if _spoken(e) else msg("print.labels_failed")) from e
     with db.transaction():
         audit.record(db, ctx, "print.labels", "item", None,
                      after={"labels": total, "size": f"{w:g}x{h:g}", "lang": cfg["label_lang"]})
@@ -570,8 +590,7 @@ def _label_cfg(db: Database, ctx: Context, data: dict) -> dict:
             raise ValidationFailed(msg("print.label_printer_invalid"))
         cfg["label_lang"] = data["label_lang"]
     if cfg["label_lang"] not in lb.DIRECT:
-        raise ValidationFailed("اختر نوع طابعة الملصقات (تعريف ويندوز أو TSPL أو ZPL) لتجربة الطباعة المباشرة",
-                               code="labels_in_browser")
+        raise ValidationFailed(msg("print.label_type_required"), code="labels_in_browser")
     if "label_barcode_source" in data:
         cfg["label_barcode_source"] = rs.label_barcode_source_ok(data["label_barcode_source"])
     if "label_size" in data:
@@ -580,11 +599,11 @@ def _label_cfg(db: Database, ctx: Context, data: dict) -> dict:
         cfg["label_target"] = rs.check_target(data["label_target"], "win:Xprinter XP-365B")
     if "label_dpi" in data:
         if data["label_dpi"] not in lb.DPIS:
-            raise ValidationFailed("دقة الطابعة 203 أو 300")
+            raise ValidationFailed(msg("print.label_dpi_invalid"))
         cfg["label_dpi"] = data["label_dpi"]
     if "label_gap" in data:
         if not isinstance(data["label_gap"], int) or isinstance(data["label_gap"], bool) or not 0 <= data["label_gap"] <= 10:
-            raise ValidationFailed("المسافة بين الملصقات من 0 إلى 10 مم")
+            raise ValidationFailed(msg("print.label_gap_invalid"))
         cfg["label_gap"] = data["label_gap"]
     if "label_shift" in data:
         cfg["label_shift"] = rs.label_shift_ok(data["label_shift"])
@@ -602,9 +621,9 @@ def _label_cfg(db: Database, ctx: Context, data: dict) -> dict:
     if isinstance(data.get("label_fields"), dict):
         cfg["label_fields"] = {**cfg["label_fields"], **{k: bool(v) for k, v in data["label_fields"].items() if k in lb.DEFAULT_FIELDS}}
     if not cfg["label_target"]:
-        raise ValidationFailed("اختر طابعة الملصقات (مكان الطابعة) أولًا", code="no_printer")
+        raise ValidationFailed(msg("print.label_printer_required"), code="no_printer")
     if cfg["label_lang"] == "driver" and not win_printer(cfg["label_target"]):
-        raise ValidationFailed("الطباعة عن طريق تعريف ويندوز تحتاج إلى طابعة ويندوز: win:اسم الطابعة", code="driver_needs_windows_printer")
+        raise ValidationFailed(msg("print.label_driver_needs_windows"), code="driver_needs_windows_printer")
     return cfg
 
 
@@ -618,7 +637,7 @@ def print_label_test(db: Database, ctx: Context, data: dict | None = None) -> di
     if cfg["label_lang"] == "driver":
         variant = "current"                 # the driver builds the job itself: TSPL variants do not apply
     elif variant != "current" and cfg["label_lang"] != "tspl":
-        raise ValidationFailed("طرق الإرسال البديلة لطابعات TSPL فقط", code="variant_tspl_only")
+        raise ValidationFailed(msg("print.label_variant_tspl_only"), code="variant_tspl_only")
     w, h = label_size(cfg)
     pharmacy, phone = rs.label_identity(db, ctx.org_id, cfg)
     internal = cfg["label_barcode_source"] == "internal"
@@ -638,7 +657,8 @@ def print_label_test(db: Database, ctx: Context, data: dict | None = None) -> di
             escpos.send(cfg["label_target"], lb.job(cfg["label_lang"], [(img, lb.TEST_LABELS)], w, h, cfg["label_gap"], shift,
                                                     variant, cfg["label_dpi"]))
     except escpos.PrinterError as e:
-        raise PrintFailed(str(e)) from e
+        log.warning("label test failed: %s", e)
+        raise PrintFailed(msg("print.failed")) from e
     with db.transaction():
         audit.record(db, ctx, "print.label_test", "printer", None,
                      after={"target": cfg["label_target"], "size": f"{w:g}x{h:g}", "gap": cfg["label_gap"], "flip": cfg["label_flip"],
@@ -655,20 +675,20 @@ def calibrate_labels(db: Database, ctx: Context, data: dict | None = None) -> di
     data = data or {}
     cfg = _label_cfg(db, ctx, data)
     if cfg["label_lang"] == "driver":
-        raise ValidationFailed("في الطباعة عن طريق تعريف ويندوز، المعايرة من «تفضيلات الطباعة» للطابعة في ويندوز"
-                               " (أو من زر الطابعة نفسها)", code="calibrate_in_windows")
+        raise ValidationFailed(msg("print.calibrate_in_windows"), code="calibrate_in_windows")
     if cfg["label_lang"] != "tspl":
-        raise ValidationFailed("المعايرة من البرنامج لطابعات TSPL (Xprinter / TSC) فقط", code="calibrate_tspl_only")
+        raise ValidationFailed(msg("print.calibrate_tspl_only"), code="calibrate_tspl_only")
     mode = data.get("mode", "sized")
     if mode not in lb.CALIBRATE_MODES:
-        raise ValidationFailed("طريقة المعايرة: sized أو auto")
+        raise ValidationFailed(msg("print.calibrate_mode_invalid"))
     w, h = label_size(cfg)
     if mode == "sized" and cfg["label_gap"] < 1:
-        raise ValidationFailed("المعايرة تحتاج إلى مسافة بين الملصقات 1 مم على الأقل")
+        raise ValidationFailed(msg("print.calibrate_needs_gap"))
     try:
         escpos.send(cfg["label_target"], lb.calibrate_job(w, h, cfg["label_gap"], cfg["label_dpi"], mode))
     except escpos.PrinterError as e:
-        raise PrintFailed(str(e)) from e
+        log.warning("label calibration failed: %s", e)
+        raise PrintFailed(msg("print.failed")) from e
     with db.transaction():
         audit.record(db, ctx, "print.label_calibrate", "printer", None,
                      after={"target": cfg["label_target"], "size": f"{w:g}x{h:g}", "gap": cfg["label_gap"],

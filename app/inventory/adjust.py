@@ -151,10 +151,16 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
                           pharmacy_only=True)      # independent review 03/12 item 4: never a hospital-owned lot
         audit.record(db, ctx, "stock.adjust", "item", item_id, before={"qty": current},
                      after={"qty": current + qty_delta, "reason": reason, "note": note, "batch": batch_id, "value": value})
-        if value < 0 or (qty_delta < 0 and known_cost is None):
+        if value < 0 or known_cost is None:
             worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
-            notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({worth})",
-                        note, "item", item_id)
+            # a surplus on an item with no recorded cost adds stock worth nothing on the books, and it used to
+            # pass in silence while the matching write-off was reported (track 10, money 3)
+            if qty_delta > 0:
+                notify.emit(db, ctx, "stock_surplus", "warning", f"{label(reason)}: {name} — +{qty_delta} وحدة ({worth})",
+                            note, "item", item_id)
+            else:
+                notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({worth})",
+                            note, "item", item_id)
     return {"item_id": item_id, "before": current, "after": current + qty_delta, "value": value}
 
 

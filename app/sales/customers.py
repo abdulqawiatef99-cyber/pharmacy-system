@@ -144,7 +144,7 @@ def check_phones(db: Database, org_id: str, phones: list[str], exclude: str | No
                    f" OR phone3 IN ({q}))" + (" AND id<>?" if exclude else ""),
                    (org_id, *forms, *forms, *forms) + ((exclude,) if exclude else ()))
         if r:
-            raise Conflict(f"رقم {ph} مسجل للعميل {r['name']}")
+            raise Conflict(msg("customer.phone_taken"))
     if len(set(phones)) != len(phones):
         raise ValidationFailed(msg("customer.phone_duplicate"))
 
@@ -201,7 +201,7 @@ def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
         if k in data:
             ch[k] = clean_phone(data[k]) if k.startswith("phone") else (str(data[k] or "").strip() or None)
     if "name" in ch and not ch["name"]:
-        raise ValidationFailed("اسم العميل مطلوب")
+        raise ValidationFailed(msg("customer.name_required"))
     phones = [ch.get(k, c[k]) for k in ("phone", "phone2", "phone3")]
     if "credit_limit" in data:
         try:                                   # as on create: true is not 1 piaster, and no number SQLite cannot hold
@@ -308,7 +308,7 @@ def prepare_refill(db: Database, ctx: Context, cid: str) -> str:
             continue                     # not enough stock: left out, the screen shows it as missing
     if not added:
         s.discard(ctx, sid)
-        raise Conflict("لا يتوفر أي صنف من الطلب الشهري", code="nothing_in_stock")
+        raise Conflict(msg("customer.nothing_in_stock"), code="nothing_in_stock")
     return sid
 
 
