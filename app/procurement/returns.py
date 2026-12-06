@@ -104,7 +104,9 @@ def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id
     never more boxes than were bought from them). `box_value` is the next box at the invoice's net price after
     its discount (and its share of an invoice-level discount or tax), the same figure create() credits: it is
     read off the same receipt-order plan the return draws from, so a lot that came in on two lines at two prices
-    shows the price of the box that actually goes back, not the first line's (review 06/12)."""
+    shows the price of the box that actually goes back, not the first line's (review 06/12). It is a purchase cost,
+    so it is left out of the answer for a person who may not see values (Codex P2 on #675); the quantity cap is
+    theirs either way."""
     ctx.require("purchases.return_by_box")
     ps = _pack_size(db, ctx, item_id)
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
@@ -122,11 +124,14 @@ def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id
             if paid:
                 credited += sum(line_value(lines[line_id], paid))
         box_value = min(credit_remaining, credited) if plan else 0
-    return {"pack_size": ps, "bought_units": bought, "returned_units": returned, "left_units": left,
-            "bought_boxes": bought // ps, "returned_boxes": returned // ps, "left_boxes": left // ps,
-            "left_extra_units": left % ps, "box_value": box_value,
-            "supplier_mismatch": bool(traced) and not receipts,
-            "on_hand": inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)}
+    out = {"pack_size": ps, "bought_units": bought, "returned_units": returned, "left_units": left,
+           "bought_boxes": bought // ps, "returned_boxes": returned // ps, "left_boxes": left // ps,
+           "left_extra_units": left % ps,
+           "supplier_mismatch": bool(traced) and not receipts,
+           "on_hand": inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)}
+    if ctx.can("costs.read") or ctx.can("suppliers.pay"):     # the same right get() and suggest_value() ask for
+        out["box_value"] = box_value
+    return out
 
 
 def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note: str | None = None, *,

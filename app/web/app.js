@@ -9380,13 +9380,21 @@ function srUnitQty(qty, from, to, ps) {
 }
 // Owner 05/12/2026 7:53 PM: the return is counted in the supplier's box, from the invoice that delivered it, and
 // never more boxes than were bought from that supplier. The cap is the server's own figures, shown before saving.
+// The answer belongs to the supplier and the batch it was asked about: a response that comes back after either
+// changed, or after a newer ask on the same line, is dropped — success or failure alike — so one supplier's price
+// and limit are never read for another (Codex P2 on #675, the rule srPropose() already follows).
 async function srCap(l, byBox = ME.permissions.includes("purchases.return_by_box")) {
-  if (!byBox) { l.cap = null; return; }                        // locked: the screen asks for no cap at all
-  const sup = $("#srSup")?.value;
-  if (!sup) { l.cap = null; return; }
+  if (!byBox) { l.cap = null; l.capSup = null; return; }        // locked: the screen asks for no cap at all
+  const sup = $("#srSup")?.value, batch = l.batch_id || "";
+  if (!sup) { l.cap = null; l.capSup = null; return; }
+  const gen = SR.gen, ask = (l.capAsk = (l.capAsk || 0) + 1);
+  l.cap = null; l.capSup = null;                               // nothing of the old supplier or batch is read meanwhile
+  let cap = null;
   try {
-    l.cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(l.batch_id || "")}`);
-  } catch { l.cap = null; }
+    cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(batch)}`);
+  } catch { cap = null; }
+  if (gen !== SR.gen || ask !== l.capAsk || $("#srSup")?.value !== sup || (l.batch_id || "") !== batch) return;
+  l.cap = cap; l.capSup = cap ? sup : null;
 }
 // Part 3 item 6b: a purchase return from its invoice. Supplier + invoice number load the lines with paid and bonus
 // units; paid units are credited at the net invoice price plus their tax, bonus units go back on their own line at 0;
@@ -9561,7 +9569,7 @@ async function viewSupplierReturns(arg) {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
-      const over = byBox && lines.find((l) => l.unit === "box" && l.cap && l.cap.bought_units && l.qty * (l.item.pack_size || 1) > l.cap.left_units);
+      const over = byBox && lines.find((l) => l.unit === "box" && l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty * (l.item.pack_size || 1) > l.cap.left_units);
       if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الفاضل ${over.cap.left_boxes} علبة (${over.cap.left_units} وحدة)`, true); return; }
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
