@@ -322,8 +322,7 @@ def space_shortfall(needs: list[tuple[Path, int]], margin: int = SPACE_MARGIN) -
     for free, need in disks.values():
         if free < need + margin:
             mb = 1024 ** 2
-            return (f"المساحة الفاضية على القرص {free // mb:,} ميجا ومحتاجين حوالي {(need + margin) // mb:,} ميجا."
-                    " فضّي مساحة وجرّب تاني")
+            return (f"المساحة الفاضية على القرص {free // mb:,} ميجا والمطلوب حوالي {(need + margin) // mb:,} ميجا")
     return None
 
 

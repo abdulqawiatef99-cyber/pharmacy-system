@@ -9,6 +9,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
+from app.core.messages import msg
 from app.catalog import service as cat
 from app.inventory import service as inventory
 from app.core import audit
@@ -129,7 +130,7 @@ class TestDay19Script(APICase):
         self.sale([(b, 1, 0)], customer=cust, credit=5000, tag="r2")
         r = self.c.post(f"/api/customers/{cust}/payments", json={"amount": 8000, "method": "cash"}, headers=H)
         self.assertEqual((r.status_code, r.json()["error"]["code"]), (422, "over_collection"), r.text)
-        self.assertEqual(r.json()["error"]["message"], "المبلغ أكبر من المستحق على العميل")
+        self.assertEqual(r.json()["error"]["message"], msg("sale.collect_over_due").format(due="50.00"))
         self.assertEqual(self.req("GET", f"/api/customers/{cust}")["balance"], 5000)
 
 

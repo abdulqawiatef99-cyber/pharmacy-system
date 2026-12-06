@@ -30,6 +30,7 @@ from ..catalog import matching
 from ..catalog.normalize import normalize_text
 from ..core import accounts, audit
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -119,7 +120,7 @@ class SafetyEngine:
             raise ValidationFailed("أدخل مادة فعالة واحدة على الأقل")
         with self.db.transaction():
             if not self.db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
-                raise NotFound("الصنف غير موجود")
+                raise NotFound(msg("sale.item_not_found"))
             if not ctx.can("safety.approve") and self.db.one(
                     "SELECT 1 FROM item_ingredients WHERE org_id=? AND item_id=? AND status='verified'",
                     (ctx.org_id, item_id)):
@@ -268,7 +269,7 @@ class SafetyEngine:
         item_ids = []
         for l in lines:
             if not self.db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id)):
-                raise NotFound("الصنف غير موجود")
+                raise NotFound(msg("sale.item_not_found"))
             item_ids.append(l["item_id"])
         labels = {i: self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=?", (i,))["n"]
                   for i in item_ids}
@@ -302,11 +303,11 @@ class SafetyEngine:
                 strengths = {c["strength"] for i in items for c in verified[i]
                              if c["ingredient_id"] == ing}
                 sev = dup_rule["severity"] if dup_rule else "high"
-                msg = (f"نفس المادة الفعالة ({names[ing]}) موجودة في أكثر من صنف: "
-                       + "، ".join(labels[i] for i in items))
+                note = (f"نفس المادة الفعالة ({names[ing]}) موجودة في أكثر من صنف: "
+                        + "، ".join(labels[i] for i in items))
                 if len(strengths) > 1:
-                    msg += " — وبتركيزات مختلفة"
-                findings.append(Finding("duplicate_ingredient", sev, msg, items,
+                    note += " — وبتركيزات مختلفة"
+                findings.append(Finding("duplicate_ingredient", sev, note, items,
                                         dup_rule["id"] if dup_rule else None,
                                         dup_rule["version"] if dup_rule else None,
                                         self._src(dup_rule) if dup_rule else None,

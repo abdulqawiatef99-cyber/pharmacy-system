@@ -10,6 +10,7 @@ import json
 
 from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database
@@ -38,18 +39,18 @@ def save_target(db: Database, ctx: Context, target: dict) -> dict:
     """Owner / manager: how much of each note to keep in the drawer for the next shift."""
     ctx.require("cash.manage")
     if not isinstance(target, dict) or set(target) - set(KEYS):
-        raise ValidationFailed("فئات غير صحيحة")
+        raise ValidationFailed(msg("shift.denoms_invalid"))
     clean = {}
     for k in KEYS:
         try:
             v = whole_number(target.get(k, 0) or 0)
         except (TypeError, ValueError):
-            raise ValidationFailed("المبلغ لازم رقم بالقرش")
+            raise ValidationFailed(msg("shift.amount_not_int"))
         if v < 0:
-            raise ValidationFailed("المبلغ مايكونش بالسالب")
+            raise ValidationFailed(msg("shift.amount_negative"))
         step = 25 if k == "coins" else int(k)
         if v % step:                       # 150 EGP of 100-pound notes is impossible: refused, not rounded
-            raise ValidationFailed(f"مبلغ فئة {int(k) // 100 if k != 'coins' else 'الفكة'} لازم يتقسم عليها",
+            raise ValidationFailed(msg("shift.denom_not_divisible").format(denom=int(k) // 100 if k != "coins" else "الفكة"),
                                    code="not_a_multiple")
         clean[k] = v
     if sum(clean.values()) > MAX_TOTAL:
@@ -192,7 +193,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
     ctx.require("cash.see_expected")
     s = db.one("SELECT * FROM cash_shifts WHERE id=? AND org_id=?", (shift_id, ctx.org_id))
     if not s:
-        raise NotFound("الشيفت غير موجود")
+        raise NotFound(msg("shift.not_found"))
     s = dict(s)
     from .cash import _report_access, _sales_of
     _report_access(db, ctx, s)
