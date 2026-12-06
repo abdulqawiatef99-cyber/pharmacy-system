@@ -10,6 +10,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -35,7 +36,7 @@ def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str 
     public_price: the price printed on the batch, when the caller knows it. One lot can carry several price
     variants (0045); the variant with this price is the one meant, not variant 0."""
     if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
-        raise NotFound("الصنف غير موجود")
+        raise NotFound(msg("inventory.item_not_found"))
     batch_no = (batch_no or "").strip().upper()
     if not batch_no and not expiry_date:
         return None
@@ -125,11 +126,11 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
     document that causes it."""
     branch_id = branch_id or ctx.branch_id
     if not branch_id:
-        raise ValidationFailed("لا يوجد فرع محدد")
+        raise ValidationFailed(msg("sale.branch_required"))
     if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:     # true is not 1 unit
         raise ValidationFailed("الكمية يجب أن تكون عددًا صحيحًا غير صفري")
     if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
-        raise NotFound("الصنف غير موجود")
+        raise NotFound(msg("inventory.item_not_found"))
     if not db.one("SELECT 1 FROM branches WHERE id=? AND org_id=?", (branch_id, ctx.org_id)):
         raise NotFound("الفرع غير موجود")
     if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",
@@ -140,7 +141,7 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
         guard_reversal(db, ctx.org_id, item_id, movement_type, ref_type, ref_id, batch_id)
     current_batch = batch_qty(db, ctx.org_id, branch_id, item_id, batch_id)
     if qty_delta < 0 and current_batch + qty_delta < 0 and not allow_negative:
-        raise Conflict("الكمية غير متاحة في المخزون (ربما بيعت)", code="insufficient_stock",
+        raise Conflict(msg("inventory.stock_gone"), code="insufficient_stock",
                        details={"item_id": item_id, "available": current_batch,
                                 "requested": -qty_delta})
     item_qty_before = _item_qty(db, ctx.org_id, branch_id, item_id)

@@ -238,7 +238,8 @@ class TestCodexReview397(Base):
 
 
 class TestExchangeReceiptFallback(__import__("unittest").TestCase):
-    """Codex on #396: after an exchange a browser / failed receipt prints in the page (the receipt URL)."""
+    """Codex on #396, then the owner (5 Dec): after an exchange a receipt the printer did not take is OFFERED as a page,
+    never opened unasked (only a printer set to "browser" on purpose prints the page)."""
 
     def test_browser_and_failed_print_in_the_page(self):
         import json, re, shutil, subprocess
@@ -247,16 +248,22 @@ class TestExchangeReceiptFallback(__import__("unittest").TestCase):
             self.skipTest("Node not available")
         js = (Path(__file__).resolve().parents[1] / "app" / "web" / "app.js").read_text(encoding="utf-8")
         fn = re.search(r"\nfunction exchangeDevices\(.*?\n\}\n", js, re.S).group(0)
-        run = fn + """
-const printed = [], toasts = [];
+        offer = re.search(r"const checkoutPrinted = new Set\(\);.*?\n\}\n", js, re.S).group(0)
+        run = offer + fn + """
+const printed = [], asked = [], toasts = [];
 function printInFrame(u) { printed.push(u); }
+function printChoiceDialog(o) { asked.push([o.pageUrl, o.noPrinter]); }
+function printDoc() {}
 function toast(m, bad) { toasts.push([m, !!bad]); }
-for (const st of ["browser", "failed", "sent", undefined]) exchangeDevices({ sale_id: "S1", devices: st ? { receipt: st, message: st === "failed" ? "x" : null } : undefined });
-console.log(JSON.stringify({ printed, toasts }));
+for (const [i, st] of ["browser", "failed", "sent", undefined].entries())
+  exchangeDevices({ sale_id: "S" + i, devices: st ? { receipt: st, message: st === "failed" ? "x" : null } : undefined });
+exchangeDevices({ sale_id: "P", devices: { receipt: "browser", browser_on_purpose: true } });
+console.log(JSON.stringify({ printed, asked, toasts }));
 """
         r = subprocess.run([shutil.which("node"), "-e", run], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout), {"printed": ["/receipt/S1", "/receipt/S1"], "toasts": [["x", True]]})
+        self.assertEqual(json.loads(r.stdout), {"printed": ["/receipt/P"], "asked": [["/receipt/S0", True], ["/receipt/S1", False]],
+                                                "toasts": [["x", True]]})        # a page opens only by the owner's own choice
         self.assertIn("exchangeDevices(r);", js)
         self.assertIn("expected_new_total: got.t.new_total", js)
         self.assertIn("findings = []; if ($(\"#exSafe\")) $(\"#exSafe\").innerHTML = \"\";", js)   # cleared on a change

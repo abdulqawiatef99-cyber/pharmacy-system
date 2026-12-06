@@ -436,7 +436,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
   let sig = null;
-  const opts = { method, headers: { "X-Requested-With": "pharm" }, credentials: "same-origin" };
+  const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
   if (form) opts.body = form;
   else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -509,6 +509,61 @@ function printInFrame(url) {
   f.src = url;
   document.body.appendChild(f);
 }
+
+// Receipt-like papers print from inside the program, straight to the till's receipt printer: no page, no print
+// dialog. A page (printInFrame) is only ever a CHOICE: the cashier presses «اطبع في صفحة» in the dialog below, or the
+// owner set the receipt printer to "browser" on purpose. Never a silent fallback.
+const PRINT_DOCS = {
+  receipt: { api: "/api/print/receipt/", page: "/receipt/", sent: "✓ أُرسل الإيصال للطابعة" },
+  return: { api: "/api/print/return-receipt/", page: "/return-receipt/", sent: "✓ أُرسل إيصال المرتجع للطابعة" },
+  shift: { api: "/api/print/shift-report/", page: "/shift-report/", sent: "✓ أُرسل تقرير الشيفت للطابعة" },
+  "supplier-return": { api: "/api/print/supplier-return/", page: "/supplier-return/", sent: "✓ أُرسل إذن المرتجع للطابعة" },
+};
+async function printDoc(kind, id, { given = 0, modal = false } = {}) {
+  const doc = PRINT_DOCS[kind], pageUrl = doc.page + encodeURIComponent(id) + (kind === "receipt" && given ? `?given=${given}` : "");
+  try {
+    await api(doc.api + encodeURIComponent(id), { method: "POST", body: kind === "receipt" && given ? { given } : {} });
+    toast(doc.sent);
+    return "printer";
+  } catch (er) {
+    if (er.code === "no_printer" && er.details?.browser_on_purpose) { printInFrame(pageUrl); return "page"; }   // the owner's choice
+    if (er.code === "no_printer" || er.code === "print_failed") {
+      printChoiceDialog({ message: er.message, noPrinter: er.code === "no_printer", pageUrl, modal, retry: () => printDoc(kind, id, { given, modal }) });
+      return "asked";
+    }
+    toast(er.message, true);
+    return "error";
+  }
+}
+// The cashier is told why nothing was printed and picks: fix the printer (settings / try again), or print on a page.
+function printChoiceDialog({ message, noPrinter, pageUrl, retry, modal = false }) {
+  document.getElementById("printChoice")?.remove();
+  const d = document.createElement("dialog");
+  d.id = "printChoice";
+  if (!modal) d.className = "soft";        // nobody pressed print: the screen behind stays usable (a modal swallowed the next press)
+  d.innerHTML = `<form method="dialog" class="formgrid"><h2>${noPrinter ? "طابعة الإيصال غير مضبوطة" : "الإيصال لم يُطبع"}</h2>
+    <p>${esc(message || "")}</p><p class="muted small">لم تُفتح أي صفحة طباعة. اختر:</p>
+    <div class="row">${noPrinter ? `<button class="btn" value="settings">افتح الإعدادات</button>` : `<button class="btn" value="retry">أعد المحاولة</button>`}
+      <button class="btn secondary" value="page">اطبع في صفحة</button><button class="btn secondary" value="cancel" formnovalidate>إغلاق</button></div></form>`;
+  document.body.append(d);
+  d.addEventListener("close", () => {
+    const v = d.returnValue;
+    d.remove();
+    if (v === "settings") location.hash = "#/system";
+    else if (v === "retry") retry?.();
+    else if (v === "page") printInFrame(pageUrl);
+  });
+  const was = document.activeElement;
+  if (modal) d.showModal(); else { d.show(); if (was && was !== document.body) was.focus?.(); }   // show() moves focus into the card: give it back
+  if (modal) d.querySelector("button").focus();   // a card nobody asked for never takes the keyboard (the next scan + Enter would press its button)
+}
+// Any button with data-print="receipt|return|shift|supplier-return" and data-id prints that paper.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-print]");
+  if (!b || !PRINT_DOCS[b.dataset.print]) return;
+  e.preventDefault();
+  withBusy(b, () => printDoc(b.dataset.print, b.dataset.id, { modal: true }));   // the person pressed print: ask them squarely
+});
 
 // ------------------------------------------------------------------ dhikr ticker, expiry strip and work hours (U3-7)
 // The ticker and the near-expiry strip are passive strips at the very bottom (never over a button, hidden in print);
@@ -1453,7 +1508,7 @@ async function viewCustomize() {
     }));
     app.querySelectorAll("[data-pk]").forEach((s) => s.addEventListener("change", () => {
       const a = s.dataset.pk, k = s.value, other = Object.keys(POS_KEY_DEFAULTS).find((b) => b !== a && ui.pos_keys[b] === k);
-      if (other) { toast("الزر ده متاخد لأمر تاني — غيّره هناك الأول", true); s.value = ui.pos_keys[a]; return; }
+      if (other) { toast("هذا الزر مستخدم لأمر آخر: غيّره من شاشة الأوامر أولًا", true); s.value = ui.pos_keys[a]; return; }
       save({ pos_keys: { [a]: k } });
     }));
     $("#cuPkReset")?.addEventListener("click", (e) => { if (confirmInline(e.target)) save({ pos_keys: {} }); });
@@ -1514,7 +1569,7 @@ function viewSetup() {
   let lastRestoreFailure;
   api("/api/setup").then((j) => {
     lastRestoreFailure = j.restore_failed?.at;
-    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع اترفض ومفيش شيء اتغير: ${esc(j.restore_failed.reason_ar || "شوف ملف restore.log")}</p>`);
+    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(j.restore_failed.reason_ar || "راجع ملف restore.log")}</p>`);
   }).catch(() => {});
   // A backup written while a stock difference exists is a real backup (review 03/12, #522): the server answers
   // restore_warnings with the lines to read, and the same file goes again only after the owner confirms.
@@ -1526,7 +1581,7 @@ function viewSetup() {
       await api("/api/setup/restore", { method: "POST", form: fd });
       btn.textContent = "جارٍ الاسترجاع وإعادة التشغيل…";
       const wait = async () => { try { const r = await fetch("/api/setup"); const j = r.ok ? await r.json() : null; if (j && !j.needed) { location.hash = "#/login"; location.reload(); return; }
-        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("الاسترجاع اترفض ومفيش شيء اتغير: " + (j.restore_failed.reason_ar || "شوف ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
+        if (j?.restore_failed && j.restore_failed.at !== was) { btn.disabled = false; btn.textContent = "استرجع بياناتي"; toast("رفض الاسترجاع ولم يتغيّر شيء: " + (j.restore_failed.reason_ar || "راجع ملف restore.log"), true); return; } } catch { /* restarting */ } setTimeout(wait, 1500); };
       setTimeout(wait, 3000);
     } catch (err) {
       btn.disabled = false; btn.textContent = "استرجع بياناتي";
@@ -1604,7 +1659,7 @@ async function viewSetupPrinters() {
   });
   $("#spLabel").addEventListener("click", async () => {
     const v = vals();
-    if (!v.label_target) { toast("اختار طابعة الملصقات الأول", true); return; }
+    if (!v.label_target) { toast("اختر طابعة الملصقات أولًا", true); return; }
     try { const r = await api("/api/print/label-test", { method: "POST", body: v }); toast(`أُرسل ${r.labels} ملصق تجربة — لو طلعوا سليمين اضغط «احفظ»`); }
     catch (e) { toast(e.message, true); }
   });
@@ -2109,7 +2164,7 @@ function purchaseLabels(cur) {
     if (b.dataset.go !== "1") return;
     const pick = [...d.querySelectorAll("[data-i]")].filter((c) => c.checked)
       .map((c) => ({ id: rows[+c.dataset.i].id, count: Math.max(1, Math.min(500, parseInt(d.querySelector(`[data-n="${c.dataset.i}"]`).value, 10) || 1)) }));
-    if (!pick.length) { toast("علّم صنف واحد على الأقل", true); return; }
+    if (!pick.length) { toast("اختر صنفًا واحدًا على الأقل", true); return; }
     const n = pick.reduce((a, x) => a + x.count, 0);
     // the label printer takes 500 labels a job: say so here, the dialog stays open (Codex P2 on #406)
     if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
@@ -2153,7 +2208,7 @@ function quickAddHtml() {
 }
 
 const newItemButton = () => (ME.permissions.includes("items.write")
-  ? ' <button type="button" class="btn small" data-qa-new title="الصنف مش موجود؟ ضيفه من هنا وكمّل الفاتورة">+ صنف جديد</button>' : "");
+  ? ' <button type="button" class="btn small" data-qa-new title="الصنف غير موجود؟ أضفه من هنا وأكمل الفاتورة">+ صنف جديد</button>' : "");
 function bindQuickAdd() {
   const q = $("#qaQ");
   if (!q) return;
@@ -2925,7 +2980,9 @@ function screenPurchaseMemory(restore) {
     return { kind: "purchases", hash: `#/purchases/${inv.id}`, state: {
       invoiceId: inv.id, supplier_id: inv.supplier_id || null, supplier_type: inv.supplier_type || null,
       entry_order: [...(CUR.entry_order || [])],
-      qa: { search: $("#qaQ")?.value || "", item_id: picker?.dataset.qaItem || "", fields },
+      // the item id is read from the picker on the screen now, not from the one this screen was drawn with:
+      // after a redraw the old element still holds the item chosen before it, next to the new item's boxes (owner 06/12)
+      qa: { search: $("#qaQ")?.value || "", item_id: $("#qa")?.dataset.qaItem || "", fields },
       scroll: screenScroll(),
     } };
   };
@@ -3028,8 +3085,8 @@ app.addEventListener("click", async (e) => {
     const elsewhere = async () => {
       await viewInvoice(invoice.id);
       if (CUR?.invoice?.status === "approved") toast("الفاتورة دي معتمدة بالفعل (اتعتمدت من شاشة تانية)");
-      else if (CUR?.invoice?.status === "cancelled") toast("الفاتورة دي اتلغت من شاشة تانية", true);
-      else toast("الفاتورة اتعدلت قبل الاعتماد: اتحدثت، راجعها واعتمد تاني", true);
+      else if (CUR?.invoice?.status === "cancelled") toast("أُلغيت هذه الفاتورة من شاشة أخرى: حدّث الشاشة", true);
+      else toast("عُدّلت الفاتورة قبل الاعتماد: حُدّثت، راجعها ثم اعتمدها مرة أخرى", true);
     };
     t.disabled = true;
     try {
@@ -3297,7 +3354,9 @@ async function viewItem(id) {
       <label class="f">السبب <select name="why"></select></label><label class="f grow">ملاحظة <input name="note"></label>
       <button class="btn small">سجّل</button>${ME.permissions.includes("purchases.approve") ? ` <a class="btn small secondary" href="#/supplier-returns/new?item=${esc(id)}">مرتجع للمورد</a>` : ""}</form>
     <p class="muted">يُسجَّل المنتهي والتالف "إعدام". تُسجَّل كل تسوية بسببها واسمك، وتظهر في تقرير خسائر المخزون.</p></section>` : ""}
-  ${ME.permissions.includes("inventory.read") ? `<section class="panel" id="mvRep"><div class="row between"><h2>حركة الصنف لفترة</h2>${reportTools("mv")}</div>${rangeBar("mvRange")}<div id="mvBox"></div></section>` : ""}`;
+  ${ME.permissions.includes("inventory.read") ? `<section class="panel" id="mvRep"><div class="row between"><h2>حركة الصنف لفترة</h2>${reportTools("mv")}</div>${rangeBar("mvRange")}
+    <div class="row noprint"><label class="f grow">نوع الحركة <select id="mvTypeSel"><option value="">كل الأنواع</option></select></label></div>
+    <div id="mvBox"></div><div id="mvEs"></div></section>` : ""}`;
   document.querySelectorAll(".bars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
   if ($("#altBox")) altPanel(id, $("#altBox"));
   if ($("#adjForm")) {
@@ -3321,27 +3380,63 @@ async function viewItem(id) {
     }
   });
   if ($("#mvRep")) {
-    let mv = null;
+    let mv = null, mvType = "", lastFrom = null, lastTo = null;
     const q = (n) => `${n < 0 ? "−" : ""}${fmtStock(Math.abs(n), { pack_size: c.pack_size, base_unit_name: c.base_unit_name }) || 0}`;
-    wireRange("mvRange", async (f, t) => {
-      try {
-        mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}`);
-        $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
-          ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
-          <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
-          <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>المرجع</th><th>التشغيلة</th><th>وارد</th><th>صادر</th><th>الرصيد</th><th>بواسطة</th></tr></thead><tbody>
-          ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}</td>
-            <td>${r.sale_no ? `فاتورة بيع ${r.sale_no}` : r.invoice_no ? `فاتورة ${esc(r.invoice_no)} — ${esc(r.supplier || "")}` : esc(r.note || "")}</td>
-            <td>${esc(r.batch_no || "")}${r.expiry_date ? ` <span class="muted">${esc(r.expiry_date.slice(0, 7))}</span>` : ""}</td>
-            <td>${r.qty_delta > 0 ? esc(q(r.qty_delta)) : ""}</td><td>${r.qty_delta < 0 ? esc(q(-r.qty_delta)) : ""}</td><td>${esc(q(r.balance))}</td><td>${esc(r.by_name || "")}</td></tr>`).join("")
-            || `<tr><td colspan="8" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>`;
-      } catch (err) { toast(err.message, true); }
+    const expTxt = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);
+    const drawMoves = () => {
+      $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
+        ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
+        <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
+        <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>رقم الفاتورة</th><th>البيان</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>الرصيد قبل</th><th>الرصيد بعد</th><th>بواسطة</th></tr></thead><tbody>
+        ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}</td>
+          <td>${r.doc_no ? `<bdi dir="ltr">${esc(r.doc_no)}</bdi>` : `<span class="muted">—</span>`}</td><td>${esc(r.statement || "")}</td>
+          <td>${esc(r.batch_no || "")}</td><td>${expTxt(r) ? `<bdi dir="ltr">${esc(expTxt(r))}</bdi>` : ""}</td>
+          <td>${r.qty_delta > 0 ? "+" : ""}${esc(q(r.qty_delta))}</td><td>${esc(q(r.balance_before))}</td><td>${esc(q(r.balance))}</td><td>${esc(r.by_name || "")}</td></tr>`).join("")
+          || `<tr><td colspan="10" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>
+        <p class="mt"><b>رصيد الصنف لحد <bdi dir="ltr">${esc(dmyDay(mv.to))}</bdi>: ${esc(q(mv.closing))}</b></p>
+        ${mv.filter ? `<p class="muted">الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.</p>` : ""}`;
+    };
+    const fillTypes = () => {
+      const sel = $("#mvTypeSel");
+      if (!sel) return;
+      sel.innerHTML = `<option value="">كل الأنواع</option>` + mv.types.map((t) => `<option value="${esc(t.type)}">${esc(t.label)} (${t.count})</option>`).join("");
+      sel.value = mv.filter || "";
+    };
+    // E-Stock's old movements: read only, never mixed into the balances above (owner request و)
+    const drawEstock = async () => {
+      const box = $("#mvEs");
+      if (!box) return;
+      box.innerHTML = "";
+      if (!(await estockOn()) || !ME.permissions.includes("items.read")) return;
+      const kinds = mvType === "sale" ? ["sale"] : mvType === "sale_return" ? ["sale_return"]
+        : mvType === "purchase" ? ["purchase"] : ["sale", "sale_return", "purchase"];
+      let rows = [];
+      try { rows = (await api(`/api/estock/items/${encodeURIComponent(id)}/history`)).history; } catch { return; }
+      rows = rows.filter((r) => kinds.includes(r.kind) && r.day && r.day >= lastFrom && r.day <= lastTo);
+      if (!box.isConnected || !rows.length) return;
+      box.innerHTML = `<h3 class="mt"><span>حركات إي ستوك القديمة (قبل تشغيل البرنامج) — للاطلاع، مش داخلة في الرصيد</span> ${ES_BADGE}</h3>
+        <p class="muted">إي ستوك ماسجلش الرصيد قبل وبعد ولا الموظف لكل حركة، فالكمية هنا زي ما هي في إي ستوك.</p>
+        <div class="tablewrap"><table><thead><tr><th>التاريخ</th><th>النوع</th><th>رقم الفاتورة</th><th>العميل أو المورد</th><th>الكمية (زي إي ستوك)</th><th>الصلاحية</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr class="clickable" data-go="${esc(r.kind)}/${esc(r.estock_id)}"><td>${esc(r.day)} ${ES_BADGE}</td><td>${ES_KIND[r.kind] || esc(r.kind)}</td>
+          <td>${esc(r.bill_number || r.estock_id)}</td><td>${esc(r.party || "—")}</td><td class="num">${esc(r.qty ?? "")}</td><td>${esc(r.expiry || "")}</td></tr>`).join("")}</tbody></table></div>`;
+      box.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/estock/${tr.dataset.go}`; }));
+    };
+    const loadMoves = async (f, t) => {
+      lastFrom = f; lastTo = t;
+      mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}${mvType ? `&type=${encodeURIComponent(mvType)}` : ""}`);
+      fillTypes(); drawMoves();
+      drawEstock().catch(() => {});
+    };
+    wireRange("mvRange", (f, t) => { loadMoves(f, t).catch((err) => toast(err.message, true)); });
+    $("#mvTypeSel")?.addEventListener("change", () => {
+      mvType = $("#mvTypeSel").value;
+      if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
     });
     wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: rangeText(mv.from, mv.to), el: $("#mvRep"), sheets: [
-      { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("المرجع"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد بالوحدة"), Tx("بواسطة")],
-        rows: [["", "الرصيد أول المدة", "", "", "", null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.label,
-          r.sale_no ? `فاتورة بيع ${r.sale_no}` : r.invoice_no ? `فاتورة ${r.invoice_no} — ${r.supplier || ""}` : r.note || "", r.batch_no || "", r.expiry_date || "", r.qty_delta, r.balance, r.by_name || ""])],
-        total: ["", "الرصيد آخر المدة", "", "", "", null, mv.closing, ""] }] }));
+      { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
+        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.label,
+          r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
+        total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
   $("#lbGo")?.addEventListener("click", () => printLabels([[id, Math.min(500, Math.max(1, +$("#lbN").value || 1))]]));
   $("#shortBtn")?.addEventListener("click", async () => {
@@ -4143,6 +4238,13 @@ async function viewCountSession(id) {
   });
   const q = $("#cntQ");
   let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
+  // «ملوش رصيد» is one state of the line, whether he pressed the button now or the screen came back with it:
+  // the batch and the expiry boxes open and «إضافة على السابق» is out of reach
+  const enterFound = () => {
+    foundMode = true;
+    $("#cntAdd").checked = false; $("#cntAdd").disabled = true;
+    $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
+  };
   const chooseItem = (it) => {
     foundMode = false;
     COUNT_ITEM = it;
@@ -4158,7 +4260,7 @@ async function viewCountSession(id) {
       <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
       <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
     $("#cntQty").focus();
-    $("#cntFound")?.addEventListener("click", () => { foundMode = true; $("#cntAdd").checked = false; $("#cntAdd").disabled = true; $("#cntFoundBox").hidden = false; $("#cntBatch").focus(); });
+    $("#cntFound")?.addEventListener("click", enterFound);
     $("#cntExp")?.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
     $("#cntSave").addEventListener("click", () => save(false));
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
@@ -4176,7 +4278,7 @@ async function viewCountSession(id) {
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
       // the running total after an «إضافة», not only the number typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
-      if (foundMode && r.no_cost) toast("مفيش تكلفة مسجلة للصنف ده: التكلفة مش معروفة (مش صفر)", true);
+      if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
@@ -4193,7 +4295,7 @@ async function viewCountSession(id) {
     if (!v) return;
     const found = await findItems(v), res = found.items;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
-    if (!res.length) return toast("الصنف غير موجود", true);
+    if (!res.length) return toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
@@ -4208,6 +4310,8 @@ async function viewCountSession(id) {
       const found = await findItems(saved.search || "").catch(() => null);
       const it = found?.items?.find((x) => x.id === saved.item_id);
       if (it) chooseItem(it);
+      // a «ملوش رصيد» line comes back as one: the same batch and the same expiry, not a bare quantity
+      if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
     }
     if ($("#cntQty")) $("#cntQty").value = saved.qty || "";
     if ($("#cntLoc") && typeof saved.loc === "string") $("#cntLoc").value = saved.loc;
@@ -4219,6 +4323,7 @@ async function viewCountSession(id) {
     kind: "counts", hash: `#/counts/${id}`, state: {
       sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
       qty: $("#cntQty")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
+      found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   });
@@ -4350,7 +4455,7 @@ async function renderDeviceRestore() {
         <button type="button" class="btn" id="dvGo">رجّع الإعدادات المختارة</button>`;
       $("#dvGo").addEventListener("click", async () => {
         const groups = [...out.querySelectorAll("[data-dvg]:checked")].map((x) => x.dataset.dvg);
-        if (!groups.length) { toast("اختار الإعدادات اللي عايز ترجعها", true); return; }
+        if (!groups.length) { toast("اختر الإعدادات التي تريد استرجاعها", true); return; }
         if (!confirm("هترجع الإعدادات المختارة من النسخة القديمة مكان الإعدادات الحالية. متأكد؟")) return;
         const g = $("#dvGo"); g.disabled = true;
         try {
@@ -4482,7 +4587,7 @@ async function viewRegisters() {
       <option value="on" ${r.drawer_kick === 1 ? "selected" : ""}>شغّال</option></select></label>
     ${r.id ? `<label class="chk"><input name="active" type="checkbox" ${r.active ? "checked" : ""}> خزينة نشطة</label>` : ""}`;
   app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>هذا الجهاز</h1><a href="#/shift">الشيفت</a></div>
-    ${current ? `<p>الخزينة المرتبطة: <b>${esc(current.name)}</b></p>` : `<p class="badge b-warn">الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».</p>`}
+    ${current ? `<p>الخزينة المرتبطة: <b>${esc(current.name)}</b></p>` : `<p class="badge b-warn">${esc(cfg.unbound)}</p>`}
     ${cfg.can_manage ? `<form id="registerBind" class="row"><label class="f">خزينة هذا الجهاز <select name="register_id">
       ${cfg.registers.filter((r) => r.active).map((r) => `<option value="${r.id}" ${r.id === current?.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
       </select></label><button class="btn" ${cfg.registers.some((r) => r.active) ? "" : "disabled"}>اربط هذا الجهاز</button></form>
@@ -4876,7 +4981,7 @@ async function renderReceiptCfg(c) {
     e.preventDefault();
     const last = (await api("/api/sales"))[0];
     if (!last) return toast("لا توجد فواتير اليوم", true);
-    printInFrame(`/receipt/${last.id}`);
+    printDoc("receipt", last.id);
   });
   $("#lbTest").addEventListener("click", async () => {
     try {
@@ -5604,7 +5709,7 @@ function refundParts(parts) {
 // after an exchange: a receipt the printer did not take (or browser printing) prints in the page, as at checkout
 function exchangeDevices(r) {
   const dv = (r && r.devices) || {};
-  if (dv.receipt === "browser" || dv.receipt === "failed") printInFrame(`/receipt/${r.sale_id}`);
+  offerReceiptPage(r.sale_id, dv);
   if (dv.message) toast(dv.message, dv.receipt === "failed");
   return dv.receipt || "none";
 }
@@ -5620,7 +5725,7 @@ async function viewExchange() {
     document.querySelectorAll("[data-xr]").forEach((i) => { const v = typedWhole(i.value); if (Number(v) > 0) lines[i.dataset.xr] = v; });
     const box = $("#exTot");
     if (!box) return null;
-    if (!Object.keys(lines).length || !draft) { box.innerHTML = H("اكتب كمية المرتجع وضيف صنف الاستبدال"); return null; }
+    if (!Object.keys(lines).length || !draft) { box.innerHTML = H("اكتب كمية المرتجع، وأضف صنف الاستبدال"); return null; }
     try {
       const t = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { preview: true, lines, new_sale_id: draft.id, draft_version: draft.version, refund_method: $("#exRm").value } });
       box.innerHTML = `<div class="totals"><div>قيمة المرتجع<b>${money(t.returned)}</b></div><div>فاتورة الاستبدال<b>${money(t.new_total)}</b></div>
@@ -5683,7 +5788,7 @@ async function viewExchange() {
       if (!q) return;
       try {
         const r = await findItems(q, 1), it = (r.items || r)[0];
-        if (!it) { toast("الصنف مش موجود", true); return; }
+        if (!it) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
         if (!draft) draft = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
         draft = await api(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, units: n, client_ref: newKey() } });
         e.target.q.value = ""; drawDraft(); totals();
@@ -5691,7 +5796,7 @@ async function viewExchange() {
     });
     $("#exGo").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget, got = await totals();
-      if (!got) { toast("اكتب كمية المرتجع وضيف صنف الاستبدال", true); return; }
+      if (!got) { toast("اكتب كمية المرتجع، وأضف صنف الاستبدال", true); return; }
       await withBusy(btn, async () => {
         try {
           const r = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { lines: got.lines, new_sale_id: draft.id,
@@ -5747,7 +5852,7 @@ async function viewSale(id) {
   const fq = (q, l) => fmtStock(q, { pack_size: l.item.pack_size, base_unit_name: l.item.base_unit });
   app.innerHTML = `
   <section class="panel"><div class="row between"><h1>فاتورة بيع ${s.sale_no ?? ""} ${s.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : ""}</h1>
-    <div class="row"><a class="btn secondary" href="/receipt/${s.id}" target="_blank">طباعة</a><a href="#/sales">رجوع للفواتير</a></div></div>
+    <div class="row"><button type="button" class="btn secondary" data-print="receipt" data-id="${esc(s.id)}">طباعة</button><a href="#/sales">رجوع للفواتير</a></div></div>
 
     <div class="totals"><div>الإجمالي<b>${moneyParts(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
       ${s.delivery_fee ? `<div>رسوم التوصيل<b>${money(s.delivery_fee)}</b></div>` : ""}
@@ -5757,7 +5862,7 @@ async function viewSale(id) {
     ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
   ${s.returns.length ? `<section class="panel"><h2>المرتجعات</h2><table><thead><tr><th>اليوم</th><th>المبلغ</th><th>رُدّ</th><th>السبب</th><th>سجّله</th><th></th></tr></thead><tbody>
     ${[...returns.values()].map((r) => `<tr><td>${esc(dayDmy(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${esc(refundParts(r.parts))}</td>
-      <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><a class="btn small secondary" href="/return-receipt/${esc(r.id)}" target="_blank">🖨 إيصال المرتجع</a></td></tr>`).join("")}</tbody></table></section>` : ""}
+      <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><button type="button" class="btn small secondary" data-print="return" data-id="${esc(r.id)}">🖨 إيصال المرتجع</button></td></tr>`).join("")}</tbody></table></section>` : ""}
   ${s.paid_transfer || s.attachments.length ? `<section class="panel"><h2>صورة التحويل ${s.paid_transfer > (s.verified_wallet_offset || 0) && !s.attachments.length ? `<span class="badge b-warn">⚠ لا توجد صورة</span>` : ""}</h2>
     <div class="proofs">${s.attachments.map((a) => `<figure>${a.mime_type === "application/pdf" ? `<a href="/api/attachments/${esc(a.id)}" target="_blank">📄 PDF</a>`
       : `<a href="/api/attachments/${esc(a.id)}" target="_blank"><img src="/api/attachments/${esc(a.id)}" alt="صورة التحويل" loading="lazy"></a>`}
@@ -6594,17 +6699,17 @@ async function viewProcurement() {
         // the save did not reach the server: the edits on this screen are the only copy of them, so the server's older
         // list does not replace them (Codex P2 on #625). The next save still sends them up.
         st.order = local;
-        toast("مش قادر أحفظ الطلبية على السيرفر دلوقتي؛ الطلبية اللي على الشاشة دي لسه على الجهاز زي ما هي", true);
+        toast("لا يمكن حفظ الطلبية على السيرفر الآن؛ الطلبية المعروضة ما زالت على الجهاز كما هي", true);
       }
       else if (draft.lines && Object.keys(draft.lines).length) {
         if (Object.keys(local).length && prCanon(local) !== prCanon(draft.lines))
-          toast("فيه طلبية على السيرفر مختلفة عن اللي على الجهاز ده؛ المعروض هي اللي على السيرفر", true);
+          toast("توجد طلبية على السيرفر مختلفة عن التي على هذا الجهاز؛ المعروض هو ما على السيرفر", true);
         PR_RAW.set(draft.lines); st.order = draft.lines; prBase = draft.rev ?? null;
       }
       else if (draft.updated_at) {
         // updated_at with no lines means it was saved and emptied: the empty list is the decision, so an older
         // copy on this PC is dropped instead of being sent back
-        if (Object.keys(local).length) toast("الطلبية اتشالت من جهاز تاني؛ المعروض هي اللي على السيرفر (فاضية)", true);
+        if (Object.keys(local).length) toast("أُزيلت الطلبية من جهاز آخر؛ المعروض هو ما على السيرفر (فارغ)", true);
         PR_RAW.set({}); st.order = {}; prBase = draft.rev ?? null;
       }
       else {
@@ -7282,11 +7387,11 @@ document.addEventListener("keydown", async (e) => {
   if (act === "item_card") {
     const id = e.target.closest?.("#posCart tr")?.querySelector("[data-rm]")?.dataset.rm;
     const line = SALE?.lines.find((l) => l.id === id) || posLine();
-    return go(() => line ? posInvoiceCard(line) : toast("مفيش صنف في الفاتورة", true));
+    return go(() => line ? posInvoiceCard(line) : toast("لا يوجد صنف في الفاتورة", true));
   }
   if (act === "branch_stock" || act === "qty") {
     const l = posLine();
-    if (!l) return go(() => toast("مفيش صنف في الفاتورة", true));
+    if (!l) return go(() => toast("لا يوجد صنف في الفاتورة", true));
     if (act === "branch_stock") return go(() => posBranchStock(l));
     return go(async () => {
       const r = await qtyDialog(l.item, l.qty_base);
@@ -7856,7 +7961,7 @@ function renderSide() {
     e.preventDefault();
     if (e.repeat || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
     if (e.target.validity?.badInput) {                       // «50..» reads as empty: never the exact amount
-      toast("المبلغ اللي العميل دفعه مش رقم صحيح. صحّحه أو امسحه", true);
+      toast("المبلغ الذي دفعه العميل ليس رقمًا صحيحًا: صحّحه أو امسحه", true);
       e.target.select();
       return;
     }
@@ -8135,6 +8240,16 @@ async function finishSale(findings, sid) {
 }
 
 const checkoutPrinted = new Set();
+// The sale's receipt did not go to a printer (none set, or the printer refused): once per sale, ask instead of
+// opening a page. "browser" chosen on purpose in the settings is the owner's own choice, so that one prints the page.
+function offerReceiptPage(saleId, dv, given = 0) {
+  if (!(dv?.receipt === "browser" || dv?.receipt === "failed") || checkoutPrinted.has(saleId)) return;
+  if (checkoutPrinted.size >= 512) checkoutPrinted.delete(checkoutPrinted.values().next().value);
+  checkoutPrinted.add(saleId);
+  const pageUrl = `/receipt/${saleId}${given ? `?given=${given}` : ""}`;
+  if (dv.receipt === "browser" && dv.browser_on_purpose) { printInFrame(pageUrl); return; }
+  printChoiceDialog({ message: dv.message, noPrinter: dv.receipt === "browser", pageUrl, retry: () => printDoc("receipt", saleId, { given }) });
+}
 async function showCheckoutDevices(sale, given) {
   let dv = sale.devices;
   if (sale.devices_pending) {
@@ -8145,11 +8260,7 @@ async function showCheckoutDevices(sale, given) {
     }
   }
   if (!dv && !sale.devices_pending) return;
-  if ((dv?.receipt === "browser" || dv?.receipt === "failed") && !checkoutPrinted.has(sale.id)) {
-    if (checkoutPrinted.size >= 512) checkoutPrinted.delete(checkoutPrinted.values().next().value);
-    checkoutPrinted.add(sale.id);
-    printInFrame(`/receipt/${sale.id}${given ? `?given=${given}` : ""}`);
-  }
+  offerReceiptPage(sale.id, dv, given);
   checkoutDeviceNotice(sale, dv?.receipt || "unknown", dv?.drawer || "unknown", dv?.message);
 }
 
@@ -8157,7 +8268,7 @@ function checkoutDeviceNotice(sale, receipt, drawer, message) {
   const warn = [];
   if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — فُتحت الطباعة من المتصفح، وتقدر تعيد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
-  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج ← طابعة الإيصال والدرج»");
+  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");
   // QA-29: the sale IS saved: say that first; a printer or drawer problem is a yellow note, not a red failure
   if (warn.length) toast(`✓ اتحفظ البيع — فاتورة ${sale.sale_no}
@@ -8176,8 +8287,7 @@ function bindPosExtras() {
     const a = e.currentTarget, last = lastSale();
     if (!last || a.dataset.busy) return;
     a.dataset.busy = "1";
-    try { await api(`/api/print/receipt/${last.id}`, { method: "POST", body: {} }); toast("✓ أُرسل الإيصال للطابعة"); }
-    catch (er) { printInFrame(`/receipt/${last.id}`); if (er.code === "print_failed") toast(er.message, true); }
+    try { await printDoc("receipt", last.id); }
     finally { delete a.dataset.busy; }
   });
   $("#posDeliv").addEventListener("click", async (e) => {
@@ -8285,7 +8395,7 @@ async function viewShift(opts = {}) {
     ${recent.map((r) => `<tr><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
       <td>${esc(r.closed_by_name || "")}</td><td class="num">${r.status === "closed" ? money(r.expected_cash) : ""}</td><td class="num">${r.status === "closed" ? money(r.counted_cash) : ""}</td>
       <td>${r.status !== "closed" ? "" : !r.difference ? `<span class="badge b-ok">✓ مطابق</span>` : r.difference < 0 ? `<span class="badge b-err">✕ عجز ${money(-r.difference)}</span>` : `<span class="badge b-warn">⚠ زيادة ${money(r.difference)}</span>`}</td>
-      <td>${r.status === "closed" ? `<a href="/shift-report/${esc(r.id)}" target="_blank">التقرير</a>${r.difference ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الخزينة</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
+      <td>${r.status === "closed" ? `<button type="button" class="btn small secondary" data-print="shift" data-id="${esc(r.id)}">التقرير</button>${r.difference ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الخزينة</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
   if (unbound) {
     app.innerHTML = `<section class="panel narrowpanel"><h1>الشيفت</h1><p class="badge b-warn">${esc(unbound)}</p><p>${deviceLink}</p></section>${hist}`;
     wireHist();
@@ -8416,7 +8526,7 @@ async function viewShift(opts = {}) {
       const key = countKey();
       clearTimeout(splitT); if (!lastSplit) await showSplit();
       // Codex P2: a count edited while the preview loaded is never saved with the old numbers
-      if (countKey() !== key) { toast("العدد اتغيّر وانت بتأكد. راجع الأرقام واضغط إغلاق الشيفت تاني", true); return; }
+      if (countKey() !== key) { toast("تغيّر العدد أثناء التأكيد: راجع الأرقام واضغط «إغلاق الشيفت» مرة أخرى", true); return; }
       if (lastSplit && !confirm(`هيفضل في الخزينة ${money(lastSplit.float_left)} ج، ويتحوّل للخزينة الرئيسية ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
     }
     try {
@@ -8428,10 +8538,10 @@ async function viewShift(opts = {}) {
         <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
         <div class="totals"><div>المتوقع<b>${money(r.expected_cash)}</b></div><div>المعدود<b>${money(r.counted_cash)}</b></div>
           ${moved != null ? `<div>اتحوّل من الخزينة<b>${money(moved)}</b></div><div>الفكة للشيفت الجاي<b>${money(r.float_left)}</b></div>` : ""}</div>
-        <div class="row mt"><a class="btn" href="/shift-report/${esc(r.id)}" target="_blank">اطبع التقرير</a><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
+        <div class="row mt"><button type="button" class="btn" data-print="shift" data-id="${esc(r.id)}">اطبع التقرير</button><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
-      printInFrame(`/shift-report/${r.id}`);
+      printDoc("shift", r.id);                       // straight to the receipt printer; a dialog only if it cannot
     } catch (err) {
       toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
       if (err.code === "difference_note_required") e.target.note.focus();
@@ -9279,14 +9389,13 @@ async function viewSupplierReturns(arg) {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
-      const w = window.open("", "_blank");
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, qty_base: l.qty_base, reason: l.reason, ...(money_ && l.typed ? { unit_value: l.unit_value } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
-        if (w) w.location = `/supplier-return/${r.id}`;
+        printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
         location.hash = "#/supplier-returns";
-      } catch (err) { w?.close(); toast(err.message, true); }
+      } catch (err) { toast(err.message, true); }
     });
     const pre = new URLSearchParams(location.hash.split("?")[1] || "").get("item");
     if (pre) addItem(pre).catch((e) => toast(e.message, true));
@@ -9299,7 +9408,7 @@ async function viewSupplierReturns(arg) {
       data = await api(`/api/supplier-returns?from=${f}&to=${t}`);
       $("#srBox").innerHTML = `<div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>المورد</th><th>أصناف</th>${data.total != null ? "<th>القيمة</th>" : ""}<th>سجّله</th><th></th></tr></thead><tbody>
         ${data.rows.map((r) => `<tr><td><b>${r.return_no}</b></td><td>${esc(dayOf(r.created_at))}</td><td>${esc(r.supplier)}</td><td>${r.lines}</td>${data.total != null ? `<td class="num">${money(r.total)}</td>` : ""}
-          <td>${esc(r.by_name || "")}</td><td><a href="#/supplier-returns/${esc(r.id)}">افتح</a> · <a href="/supplier-return/${esc(r.id)}" target="_blank">🖨 الإذن</a></td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد مرتجعات في هذه الفترة</td></tr>`}</tbody></table></div>
+          <td>${esc(r.by_name || "")}</td><td><a href="#/supplier-returns/${esc(r.id)}">افتح</a> · <button type="button" class="btn small secondary" data-print="supplier-return" data-id="${esc(r.id)}">🖨 الإذن</button></td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد مرتجعات في هذه الفترة</td></tr>`}</tbody></table></div>
         ${data.total != null && data.rows.length ? `<p><b>الإجمالي: ${money(data.total)} ج</b></p>` : ""}`;
     } catch (err) { toast(err.message, true); }
   });
@@ -9310,7 +9419,7 @@ async function viewSupplierReturns(arg) {
 async function viewSupplierReturn(id) {
   const r = await api(`/api/supplier-returns/${id}`);
   app.innerHTML = `<section class="panel"><a href="#/supplier-returns">← المرتجعات</a><div class="row between"><h1>مرتجع رقم ${r.return_no} — ${esc(r.supplier)}</h1>
-    <a class="btn secondary" href="/supplier-return/${esc(r.id)}" target="_blank">🖨 اطبع الإذن</a></div>
+    <button type="button" class="btn secondary" data-print="supplier-return" data-id="${esc(r.id)}">🖨 اطبع الإذن</button></div>
     <p class="muted">${esc(dayOf(r.created_at))} ${hhmm(r.created_at)} · سجّله ${esc(r.by_name || "")}${r.note ? ` · ${esc(r.note)}` : ""}</p>
     ${r.credit_note_no ? `<p>إشعار المورد: <b>${esc(r.credit_note_no)}</b></p>` : ""}
     <table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>السبب</th>${r.total != null ? `<th>قيمة الوحدة</th>${r.tax_total ? "<th>الضريبة</th>" : ""}<th>القيمة</th>` : ""}</tr></thead><tbody>

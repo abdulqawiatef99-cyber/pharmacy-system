@@ -10,6 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from ..core.errors import ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 from . import registers
@@ -23,7 +24,7 @@ def suggestions(db: Database, ctx: Context, change: int, sale_id: str | None = N
     """`sale_id`: the open invoice; units already on it are not offered again."""
     ctx.require("sales.create")
     if isinstance(change, bool) or not isinstance(change, int) or change < 0 or change > 10_000_000:
-        raise ValidationFailed("الباقي غير صحيح")
+        raise ValidationFailed(msg("sale.change_invalid"))
     from .service import Sales, local_today
     o, b = ctx.org_id, ctx.branch_id
     top = min(change, MAX_PRICE)

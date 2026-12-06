@@ -5,6 +5,7 @@
 from pathlib import Path
 
 from app.core.errors import Conflict
+from app.core.messages import msg
 from app.sales import shift_tools as st
 from app.sales.cash import CashDrawer
 from tests import test_sale_exchange
@@ -29,7 +30,7 @@ class TestVoidEmptyDrawerMessage(test_sale_exchange.Base):
         self.assertEqual(e.code, "drawer_negative")
         self.assertIn("10.00", str(e))                 # the amount owed back to the customer
         self.assertIn("الخزينة الرئيسية", str(e))
-        self.assertIn("ألغِ الفاتورة تاني", str(e))
+        self.assertIn(msg("sale.drawer_short").format(owed="10.00"), str(e))
         self.assertEqual(e.details["amount"], 1000)
 
     def test_other_drawer_outflows_keep_their_message(self):
@@ -69,4 +70,4 @@ class TestCountChangedWhileConfirming(PlanCase):
         at = JS.index("if (!lastSplit) await showSplit();")
         after = JS[at:at + 700]
         self.assertTrue("countKey() !== key" in after, after)
-        self.assertTrue("العدد اتغيّر" in after, after)
+        self.assertTrue("تغيّر العدد أثناء التأكيد" in after, after)

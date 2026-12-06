@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, replace
 
 from .errors import Forbidden, ValidationFailed
+from .messages import msg
 from .permissions import APPROVER_ROLES, PASSWORD_SESSION_PERMISSIONS, PERMISSIONS, Context
 
 TTL_SECONDS = 90
@@ -107,14 +108,14 @@ def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, 
         # reads too (review d-security 2): a grant only for the refusal the server itself answered
         origin = _challenges.get(_digest(challenge_token))
         if origin is None:
-            raise ValidationFailed("اطلب الموافقة من العملية نفسها", code="approval_intent_required")
+            raise ValidationFailed(msg("approval.intent_required"), code="approval_intent_required")
         if origin.until <= now:
             # the manager typed the PIN after the cashier waited too long (review full-2026-12-04 M-067): say so
             raise ValidationFailed("انتهت مهلة طلب الموافقة (٥ دقائق)؛ افتح العملية وأعد الطلب",
                                    code="approval_challenge_expired")
         if ((origin.subject, origin.action, origin.permission) != (subject, action, perm)
                 or (origin.intent is None) != action.startswith("GET ")):
-            raise ValidationFailed("الموافقة المطلوبة لعملية تانية؛ افتح العملية اللي محتاجة الموافقة وأعد الطلب",
+            raise ValidationFailed(msg("approval.wrong_intent"),
                                    code="approval_challenge_mismatch")
         intent = origin.intent
         key = _digest(previous) if previous else None
@@ -138,13 +139,13 @@ def apply(ctx: Context, session: str, token: str, action: str, access_of,
         if grant is None or grant.until <= time.monotonic() or grant.subject != _subject(ctx, session):
             raise Forbidden("انتهت مدة الموافقة، اطلبها مرة أخرى", code="approval_expired")
         if grant.action != action or grant.intent != intent:
-            raise Forbidden("الموافقة لعملية مختلفة", code="approval_mismatch")
+            raise Forbidden(msg("approval.mismatch"), code="approval_mismatch")
         access = access_of(grant.approver_id)
         if access["role_code"] not in APPROVER_ROLES:
             raise Forbidden("الموافقة من المالك أو المدير فقط", code="approver_invalid")
         perms = frozenset(p for p in grant.perms if p in PERMISSIONS and p in access["permissions"] and eligible(ctx, p))
         if len(perms) + (DISCOUNT in grant.perms) != len(grant.perms):
-            raise Forbidden("صلاحية الموافقة اتغيّرت", code="approver_invalid")
+            raise Forbidden(msg("approval.approver_invalid"), code="approver_invalid")
         if intent is not None and not grant.used:
             _grants[key] = replace(grant, used=True)
         authorized = replace(ctx, approver_id=grant.approver_id, approver_permissions=perms,

@@ -41,6 +41,7 @@ from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..core import accounts, approvals, audit, idempotency, notify, people
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
+from ..core.messages import msg, translate
 from ..core.numbers import whole_number
 from ..finance import money, reconcile
 from ..db import Database, new_id
@@ -58,6 +59,7 @@ from ..procurement import deadstock
 from ..sales import registers
 from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
+from ..printing import documents as print_docs
 from ..printing import service as printing
 from .hostcheck import address_kind
 import html as _html
@@ -151,7 +153,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -283,7 +285,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         try:
             n = whole_number(raw)
         except (TypeError, ValueError):
-            raise ValidationFailed("قيمة غير صحيحة: limit")
+            raise ValidationFailed(msg("api.limit_invalid"))
         return max(1, min(n, most))
 
     def client_ip(req: Request) -> str:
@@ -332,15 +334,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if required and req.headers.get("transfer-encoding"):
             # the HTTP parser streams a chunked body whatever Content-Length says, so a declared size is only
             # true without it; an upload is spooled before its real size is checked (#324 X18)
-            raise ValidationFailed("حجم الطلب غير معروف", code="length_required")
+            raise ValidationFailed(msg("api.length_unknown"), code="length_required")
         if cl is None:
             if required:
-                raise ValidationFailed("حجم الطلب غير معروف", code="length_required")
+                raise ValidationFailed(msg("api.length_unknown"), code="length_required")
             return
         if not cl.isdigit():
-            raise ValidationFailed("صيغة الطلب غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         if int(cl) > limit:
-            raise ValidationFailed("حجم الملف أكبر من المسموح" if limit > MAX_JSON else "الطلب كبير جدًا",
+            raise ValidationFailed(msg("api.file_too_big") if limit > MAX_JSON else msg("api.request_too_large"),
                                    code="too_large")
 
     def _body_limit(req: Request) -> int:
@@ -359,7 +361,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         async for chunk in req.stream():
             n += len(chunk)
             if n > limit:
-                raise ValidationFailed("الطلب كبير جدًا", code="too_large")
+                raise ValidationFailed(msg("api.request_too_large"), code="too_large")
             chunks.append(chunk)
         req._body = b"".join(chunks)
         return req._body
@@ -367,15 +369,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def body(req: Request) -> dict:
         raw = await _read_body(req)
         if len(raw) > JSON_LIMITS.get(req.url.path, MAX_JSON):
-            raise ValidationFailed("الطلب كبير جدًا", code="too_large")
+            raise ValidationFailed(msg("api.request_too_large"), code="too_large")
         if not raw:
             return {}
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
-            raise ValidationFailed("صيغة الطلب غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         if not isinstance(data, dict):
-            raise ValidationFailed("صيغة الطلب غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         return data
 
     def _query_part(req: Request) -> bytes:
@@ -475,7 +477,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if hit:
             stored, _, held = hit["request_hash"].partition("|")
             if stored != rhash:
-                raise ValidationFailed("نفس مفتاح الطلب استُخدم لطلب مختلف", code="idempotency_mismatch")
+                raise ValidationFailed(msg("api.idempotency_mismatch"), code="idempotency_mismatch")
             if hit["status"] == 0:
                 raise Conflict("هذه العملية أُرسلت من قبل ولم تتأكد نتيجتها بعد. راجعها (الفواتير/الخزينة/الحساب)"
                                " قبل إعادتها", code="idempotency_unconfirmed")
@@ -487,7 +489,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 # the stored answer was built under the permissions held then: after one of them was taken away
                 # it is not handed out again (a payroll answer after payroll.manage was revoked, #324 X7)
                 if held and not set(held.split(",")) <= current_permissions:
-                    raise Forbidden("صلاحياتك اتغيّرت بعد العملية دي؛ راجع نتيجتها من شاشتها",
+                    raise Forbidden(msg("api.perms_changed"),
                                     code="permissions_changed")
                 resp = Response(hit["response"], status_code=hit["status"], media_type="application/json")
             resp.headers["Idempotent-Replay"] = "true"
@@ -545,7 +547,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     ctx = await run_in_threadpool(ctx_of, req)
                     intent = await _approval_intent(req)
                     if req.method not in ("GET", "HEAD") and intent is None:
-                        raise ValidationFailed("العملية تحتاج مفتاح طلب للموافقة", code="approval_intent_required")
+                        raise ValidationFailed(msg("api.approval_intent_required"), code="approval_intent_required")
                     if intent is not None:
                         before = await run_in_threadpool(_audit_mark, ctx)
                     authorized, replay_only = await run_in_threadpool(
@@ -580,7 +582,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                             approvals.challenge, ctx, req.state.session_token, action, permission, intent)
                         details = {**details, "summary": await _approval_summary(req), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
-                return J({"error": {"code": e.code, "message": e.message, "details": details}},
+                message = e.message
+                if req.headers.get("x-ui-lang", "")[:2].lower() == "en":     # D6: English screen, English refusal
+                    try:
+                        message = translate(e.message) or message
+                    except Exception:              # a translation must never replace the refusal with a 500
+                        pass
+                return J({"error": {"code": e.code, "message": message, "details": details}},
                          status_code=status)
             except Exception:   # never leak internals
                 log.exception("unhandled error on %s %s", req.method, req.url.path)
@@ -680,7 +688,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if len(name) < 2 or len(user) < 3:
             raise ValidationFailed("اكتب اسم الصيدلية واسم المستخدم (3 حروف على الأقل)")
         if str(b.get("rounding") if b.get("rounding") is not None else "").strip() not in ("", "0", "25", "50", "100"):
-            raise ValidationFailed("اختار تقريب الفاتورة")
+            raise ValidationFailed(msg("api.rounding_mode_required"))
         with setup_lock:
             if not _setup_needed():
                 raise Conflict("البرنامج مُعَدّ بالفعل؛ سجّل الدخول", code="already_setup")
@@ -863,7 +871,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         n = int(req.headers["content-length"])
         short = backup_mod.space_shortfall([(Path(tempfile.gettempdir()), n), (s.data_dir, n)])
         if short:
-            raise ValidationFailed("مفيش مساحة كفاية لملف النسخة الاحتياطية: " + short, code="no_space")
+            raise ValidationFailed(msg("backup.no_space").format(detail=short), code="no_space")
         form = await req.form(max_files=1, max_fields=3)
         up = form.get("file")
         accepted = str(form.get("accept_warnings") or "").strip().lower() in ("1", "true", "yes", "on")
@@ -897,8 +905,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if hard or (warned and not accepted):
             pending.unlink(missing_ok=True)
             if warned and not hard:
-                raise Conflict("النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات"
-                               " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
+                raise Conflict(msg("backup.restore_warnings"),
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
             raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
         # The upload itself is the owner's go-ahead for THIS file, so the sha-bound marker is written for every
@@ -983,7 +990,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             b = await body(req)
             ml = b.get("manual_limit")
             if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
-                raise ValidationFailed("أقصى تقريب يدوي من صفر لـ 5 جنيه (بالقرش)")      # nothing saved
+                raise ValidationFailed(msg("rounding.limit_invalid"))      # nothing saved
             if "step" in b:
                 rnd.set_step(db, ctx, b.get("step"))
             if "manual_limit" in b:
@@ -1301,7 +1308,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_moves(req):
         qp = req.query_params
-        return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", "")))
+        return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", ""),
+                                     qp.get("type")))
 
     @handler
     async def item_action(req):
@@ -1421,7 +1429,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     def estock_move_context(req):
         ctx = ctx_of(req)
         if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
-            raise Forbidden("افتح تجربة نقل إي ستوك من الكمبيوتر اللي عليه إي ستوك.", code="local_only")
+            raise Forbidden(msg("api.estock_local_only"), code="local_only")
         return ctx
 
     @handler
@@ -1498,7 +1506,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         key = req.headers.get("idempotency-key", "").strip()
         return J(await run_in_threadpool(er.return_items, db, ctx, req.path_params["id"], lines,
@@ -1950,10 +1958,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 order = b["refund_order"]
                 if (not isinstance(order, list) or len(order) != len(METHODS)
                         or not all(m in METHODS for m in order) or len(set(order)) != len(METHODS)):
-                    raise ValidationFailed("اختار ترتيب فيه كل وسيلة رد مرة واحدة")
+                    raise ValidationFailed(msg("api.refund_order_invalid"))
             for key in rules - {"refund_order"}:
                 if type(b[key]) is not bool:
-                    raise ValidationFailed("اختار تشغيل أو إيقاف لقاعدة المرتجع")
+                    raise ValidationFailed(msg("api.return_rule_invalid"))
             days = None
             if "return_window_days" in b or not (rules or {"line_order", "refund_allocation"}.intersection(b)):
                 try:
@@ -2291,7 +2299,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         finally:
             await up.close()
         if len(data) > s.max_upload_bytes:
-            raise ValidationFailed("حجم الملف أكبر من المسموح")
+            raise ValidationFailed(msg("api.file_too_big"))
         return data, up.filename or "upload", {k: v for k, v in form.items() if k != "file"}
 
     @handler
@@ -2336,7 +2344,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             running = next((k for k, j in import_jobs.items() if j["status"] == "running"
                             and j["org_id"] == ctx.org_id and j["user_id"] == ctx.user_id), None)
             if running:      # the screen follows that job instead (review P2)
-                raise Conflict("فيه ملف لسه بيتحلل، استنى لما يخلص", code="import_running", details={"job": running})
+                raise Conflict(msg("api.import_running"), code="import_running", details={"job": running})
             job_id = new_id()
             job = import_jobs[job_id] = {"org_id": ctx.org_id, "user_id": ctx.user_id, "status": "running",
                                          "done": 0, "total": None, "run_id": None, "error": None, "at": now}
@@ -2564,7 +2572,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # an item found on the shelf with no balance: its lot is made at the count (no guessing a date)
             iso, prec = parse_expiry(str(b.get("expiry") or ""), compact=True)
             if str(b.get("expiry") or "").strip() and not iso:
-                raise ValidationFailed("صلاحية غير صحيحة")
+                raise ValidationFailed(msg("count.expiry_invalid"))
             new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
@@ -2783,7 +2791,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             files[k] = await up.read(s.max_upload_bytes + 1)
             await up.close()
             if len(files[k]) > s.max_upload_bytes:
-                raise ValidationFailed("حجم الملف أكبر من المسموح")
+                raise ValidationFailed(msg("api.file_too_big"))
         rep = await run_in_threadpool(deadstock.compute, files["stock"], files["sales"], files["purchases"],
                                       store=str(form.get("store") or "الصيدلية"))
         if req.query_params.get("format") == "xlsx":
@@ -2897,7 +2905,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # Checked before the sale is saved so a bad value can never fail an already-saved sale.
         given = _int(b.get("cash_given"), "المبلغ المدفوع من العميل")
         if not 0 <= given <= 100_000_000:
-            raise ValidationFailed("المبلغ المدفوع من العميل غير صحيح")
+            raise ValidationFailed(msg("api.customer_paid_invalid"))
         # an amount typed below the cash part is a short tender, not a full payment: refused before posting so
         # the cashier corrects it or splits the payment (#324 M2-03); nothing typed (0) prints no change
         pays = b.get("payments") if isinstance(b.get("payments"), list) else None
@@ -2959,7 +2967,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx.require("sales.create")
         key = (ctx.org_id, ctx.user_id, ctx.register_id, req.path_params["id"])
         if key not in checkout_results:
-            raise NotFound("نتيجة أجهزة الفاتورة غير متاحة")
+            raise NotFound(msg("api.device_result_missing"))
         return J({"devices": checkout_results[key]})
 
     @handler
@@ -2968,7 +2976,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
@@ -2992,7 +3000,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
@@ -3143,11 +3151,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 "handover": b["handover"] if isinstance(b.get("handover"), bool) else None}
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
-            raise ValidationFailed("الشيفت غير صحيح")
+            raise ValidationFailed(msg("api.shift_invalid"))
         # a count is a map of notes or an amount, never an empty list or nothing at all (#324 M2-19)
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):
-                raise ValidationFailed("عدد الفئات غير صحيح")
+                raise ValidationFailed(msg("cash.denoms_invalid"))
             return J(await run_in_threadpool(CashDrawer(db).close, ctx, note=b.get("note"), denominations=b["denominations"],
                                              shift_id=shift, **more))
         if b.get("counted_cash") in (None, ""):
@@ -3259,7 +3267,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J({"history": ob.correction_history(db, ctx, kind, pid)})
         b = await body(req)
         if b.get("amount") in (None, "") or b.get("seen_opening") in (None, "") or b.get("seen_revision") in (None, ""):
-            raise ValidationFailed("اكتب الرصيد الصحيح")
+            raise ValidationFailed(msg("api.balance_invalid"))
         return J(ob.correct(db, ctx, kind, pid, _int(b.get("amount"), "amount"),
                             seen_opening=_int(b.get("seen_opening"), "seen_opening"), reason=b.get("reason"),
                             seen_revision=_int(b.get("seen_revision"), "seen_revision")),
@@ -3391,9 +3399,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 fl = whole_number(fl)
             except (TypeError, ValueError):
-                raise ValidationFailed("الفكة غير صحيحة")
+                raise ValidationFailed(msg("cash.float_invalid"))
             if not 0 <= fl <= total:
-                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large")
+                raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large")
         elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
             from ..sales.cash import open_shift_id
             sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
@@ -3493,9 +3501,31 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def print_receipt(req):
         ctx = ctx_of(req)
-        await body(req)
         # a reprint never opens the drawer (#81): the automatic pulse belongs to the sale's completion only
-        return J(await run_in_threadpool(printing.print_receipt, db, ctx, req.path_params["id"]))
+        # `given` (cash handed over) only shapes the change line on the paper; the sale itself is untouched
+        b = await body(req)
+        given = b.get("given", 0)
+        if isinstance(given, bool) or not isinstance(given, int) or not 0 <= given <= 100_000_000:
+            given = 0
+        return J(await run_in_threadpool(printing.print_receipt, db, ctx, req.path_params["id"], given=given))
+
+    @handler
+    async def print_return_receipt(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_return_receipt, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_report(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_supplier_return(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_supplier_return, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_drawer(req):
@@ -3722,10 +3752,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except ValueError:
             pass
         name = it["name_ar"] or it["name_en"] or it["code"] or ""
-        why = (f"الكود «{data['value']}» فيه حروف مش إنجليزي، والباركود بيتطبع بحروف إنجليزية وأرقام بس"
-               if data["value"] else "مالوش باركود ولا كود يتطبع")
-        raise ValidationFailed(f"ملصق «{name}»: {why}. ضيف باركود للصنف، أو غيّر الكود لحروف إنجليزية وأرقام،"
-                               " أو اطبع الملصق من غير باركود (إعدادات الملصق).", code="label_barcode",
+        why = (msg("print.label_code_not_english").format(code=data["value"]) if data["value"]
+               else msg("print.label_no_code"))
+        raise ValidationFailed(msg("print.label_barcode").format(name=name, why=why), code="label_barcode",
                                details={"item_id": it["id"]})
 
     @handler
@@ -3753,7 +3782,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
             except lb.PrinterError as err:
-                raise ValidationFailed(str(err)) from err
+                raise ValidationFailed(msg("print.label_too_small")) from err
             phone = e(data["phone"]) if on["phone"] else ""
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
@@ -4189,6 +4218,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/receipt", receipt_settings, methods=["GET", "PUT"]),
         Route("/api/settings/receipt/logo", receipt_logo),
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
+        Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
+        Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),
         Route("/api/print/test", print_test, methods=["POST"]),
