@@ -5,6 +5,7 @@ it is not an account lock (owner decision 02/12: an account is never locked).
 
 Synthetic data only."""
 import json
+import os
 import time
 import tempfile
 import unittest
@@ -148,7 +149,18 @@ class TestADamagedFileNeverStopsTheTill(unittest.TestCase):
     def test_the_counter_file_is_private(self):
         lim = RateLimiter(3, 60, store=self.store)
         lim.record(("10.0.0.5", "u1"))                      # the rows carry a username and an address
-        self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
+            return
+        # Windows has no 0600: the file is private through the profile's access list (the data folder lives in
+        # the user's own AppData). Read that list and make sure no one beyond the system, the administrators
+        # and the user can read it: no Everyone, no Users, no Authenticated Users.
+        import subprocess
+        r = subprocess.run(["icacls", str(self.store)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        acl = r.stdout
+        for broad in ("Everyone", "BUILTIN\\Users", "Authenticated Users"):
+            self.assertNotIn(broad, acl, f"the counter file is readable by {broad}: {acl}")
 
     def test_the_capacity_rule_applies_to_what_is_loaded(self):
         rows = [[time.time(), ["k", i]] for i in range(RateLimiter.MAX_KEYS + 5)]
