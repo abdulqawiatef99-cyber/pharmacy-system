@@ -251,3 +251,21 @@ The owner: «في الأصناف والمشتريات، الأكواد المس�
 - The small unit name is one default on every screen («وحدة»), and `no_unit` in «فحص بيانات الأصناف» lists an
   item that has stock while its unit is still that generic one. The pack size stays optional at save: it locks
   after the first movement, so it belongs in a question, not a block.
+
+## ADR-023 A close below the owner's float is recorded and warned, never passed silently (owner 07/12/2026)
+**Context.** The float left in the drawer is what the next shift gives change from, and the owner sets its target
+per note. A close can leave less than that: the counted notes may not make the target, or the person closing keeps
+less. The owner's rule for the pharmacy is «نسجّل ونحذّر» — record it and warn — and section 7 of his rules adds
+that such a close does not pass on its own: it needs a confirmation and a written reason.
+**Decision.** A close that leaves the float below the target records the gap on the shift (an audit row carrying
+the shortfall, the target, the float actually left and the reason), names it in the closing report and on the
+printed copy, and tells the owner and the manager. The close itself is refused with `float_short_needs_reason`
+until the person writes why — three characters at least, the same rule a cash movement's reason already has — and
+the acknowledgement is recorded beside it, not instead of it; nothing is written before that refusal, so the same
+close is sent again with the reason.
+The money is untouched either way: what moves to the treasury is still the counted cash less the float left.
+**Consequences.** A cashier at midnight can still close a drawer that has no change, and the owner learns about it
+the same night with the words of whoever closed. The close screen asks for one extra sentence in exactly the case
+where the next shift will be short. **Rejected:** refusing the close outright («نمنع»). It stops the pharmacy from
+closing at all when the change is simply not there — the drawer has to be closed and the shift has to end — and it
+teaches the person at the counter to work around the program instead of saying what happened.
