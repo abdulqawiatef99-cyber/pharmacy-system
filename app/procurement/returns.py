@@ -69,6 +69,21 @@ def _unit_value(db: Database, ctx: Context, item_id: str, batch_id: str | None, 
     return _half_up(c) if c is not None else 0
 
 
+def _value_cap(db: Database, ctx: Context, item_id: str, batch_id: str | None, cost: Decimal | None) -> int:
+    """Highest unit value a return with no purchase invoice may credit without approval (review c12): the item's
+    average cost per unit (or the lot cost the screen proposes, when higher); with no cost at all, its public
+    price per unit."""
+    avg = avg_cost(db, ctx.org_id, ctx.branch_id, item_id)
+    costs = [c for c in (cost, avg * 100 if avg is not None else None) if c is not None]     # piasters per unit
+    if costs:
+        return _half_up(max(costs))
+    # the sale's shelf price: the lot's own price, or the untracked stock's, else the item's (sales _pack_price)
+    r = db.one("SELECT i.pack_size, coalesce(CASE WHEN ? IS NULL THEN i.untracked_public_price ELSE b.public_price END,"
+               " i.public_price) price FROM items i LEFT JOIN batches b ON b.id=? AND b.org_id=i.org_id"
+               " WHERE i.id=? AND i.org_id=?", (batch_id, batch_id, item_id, ctx.org_id))
+    return _half_up(Decimal(r["price"]) / (r["pack_size"] or 1)) if r and r["price"] is not None else 0
+
+
 def _pieces(qty: int, value: int) -> list[tuple[int, int]]:
     """`qty` units worth `value` piasters together, as lines of whole piasters per unit that add up to it
     exactly: three units worth 100 are two at 33 and one at 34 (never 3 x 33 = 99)."""
@@ -178,7 +193,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValidationFailed("قيمة الوحدة غير صحيحة")
         clean.append((item_id, batch_id, qty, value, reason, packs is not None))
-    rid = new_id()
+    rid, over_cost = new_id(), []
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
                    " ON CONFLICT(org_id, branch_id, kind) DO NOTHING", (ctx.org_id, ctx.branch_id))
@@ -207,7 +222,8 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 raise Conflict(f"الكمية المطلوبة أكبر من {lot}؛ المتاح {available} وحدة", code="insufficient_stock")
             for qty, value, tax, purchase_line_id, bonus in _lot_return_rows(db, ctx, supplier_id, item_id,
                                                                             batch_id, qty, value,
-                                                                            explicit_unit_values=explicit_unit_values):
+                                                                            explicit_unit_values=explicit_unit_values,
+                                                                            note=note, over_cost=over_cost):
                 lid = new_id()
                 db.execute("INSERT INTO supplier_return_lines (id, return_id, item_id, batch_id, qty_base, unit_value,"
                            " reason, purchase_line_id, is_bonus, tax_value) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -225,9 +241,12 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                        " VALUES (?,?,?,?,'return',?,?,?)", (new_id(), ctx.org_id, supplier_id, -total, rid,
                                                           f"مرتجع رقم {no}", ctx.user_id))
         audit.record(db, ctx, "supplier.return", "supplier_return", rid,
-                     after={"supplier": supplier_id, "no": no, "total": total, "lines": len(clean)})
-        notify.emit(db, ctx, "supplier_return", "info", f"مرتجع رقم {no} إلى {sup['name']} — {total / 100:,.2f} ج",
-                    f"{len(clean)} صنف", "supplier_return", rid)
+                     after={"supplier": supplier_id, "no": no, "total": total, "lines": len(clean),
+                            "over_cost": over_cost or None, "approved_by": ctx.approver_id if over_cost else None})
+        notify.emit(db, ctx, "supplier_return", "warning" if over_cost else "info",
+                    f"مرتجع رقم {no} إلى {sup['name']} — {total / 100:,.2f} ج",
+                    f"{len(clean)} صنف" + (f" · بقيمة أعلى من التكلفة: {(note or '').strip()[:200]}" if over_cost else ""),
+                    "supplier_return", rid)
     if not ctx.can("purchases.read"):
         # saved: answer without the slip this person may not read, never a 403 after the commit (#324 S6)
         return {"ok": True, "id": rid, "return_no": no}
@@ -256,7 +275,7 @@ def _lot_invoice_lines(db: Database, ctx: Context, supplier_id: str, item_id: st
 
 def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                      batch_id: str | None, qty: int, value: int | None, *,
-                     explicit_unit_values: bool) -> list[tuple]:
+                     explicit_unit_values: bool, note: str | None = None, over_cost: list | None = None) -> list[tuple]:
     cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id)
     # Some clients echo an unchanged unit suggestion. An explicit zero is a zero-credit return.
     proposed = {_half_up(cost) if cost is not None else 0, _unit_value(db, ctx, item_id, batch_id)}
@@ -272,6 +291,24 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
         if traced:
             raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
                            code="return_supplier_mismatch")
+        if not at_cost:
+            cap = _value_cap(db, ctx, item_id, batch_id, cost)
+            if value > cap:
+                # review c12: no invoice to cap the credit, so above the item's cost is a rare exception
+                # (owner / manager on the screen, with the reason written in the note), like an advance payment
+                name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?",
+                              (item_id, ctx.org_id))["n"]
+                if len((note or "").strip()) < 3:
+                    raise ValidationFailed(f"«{name}»: قيمة الوحدة ({value / 100:,.2f} ج) أعلى من تكلفته"
+                                           f" ({cap / 100:,.2f} ج) ومفيش فاتورة شراء ليه: اكتب السبب في الملاحظة",
+                                           code="reason_required", details={"cap": cap, "value": value})
+                if not ctx.allowed("purchases.return_over_cost"):
+                    raise Forbidden(f"«{name}»: قيمة الوحدة ({value / 100:,.2f} ج) أعلى من تكلفته ({cap / 100:,.2f} ج)",
+                                    code="approval_required",
+                                    details={"permission": "purchases.return_over_cost",
+                                             "label": "مرتجع للمورد بقيمة أعلى من التكلفة", "cap": cap, "value": value})
+                if over_cost is not None:
+                    over_cost.append({"item_id": item_id, "unit_value": value, "cap": cap})
         total = (_half_up(cost * qty) if cost is not None else 0) if at_cost else qty * value
         return [(q, unit, 0, None, 0) for q, unit in _pieces(qty, total)]
 
