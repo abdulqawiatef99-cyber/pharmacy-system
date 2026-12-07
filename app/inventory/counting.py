@@ -25,6 +25,7 @@ from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..sales.service import cost_piasters
 from . import service as inventory
 
 
@@ -433,8 +434,16 @@ class Counting:
                      difference=expected_now - system)
             c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                             (ctx.org_id, s["branch_id"], item_id))
+            costed = bool(c and c["avg_cost"])
             r["value"] = str((Decimal(c["avg_cost"]) * r["difference"]).quantize(Decimal("0.01"), ROUND_HALF_UP)) \
-                if c and ctx.can("costs.read") else None
+                if costed and ctx.can("costs.read") else None
+            # the same figure in integer piasters, through the sale's own cost rule and nothing of its own: the
+            # screen weighs the whole adjustment without a float (ADR-003), and a line whose cost is not recorded is
+            # marked so the screen says the money leaves it out. No rounding lives here (Codex P1 on this patch):
+            # cost_piasters is the one half-up rule for a cost, the way discount_of is for a discount.
+            r["value_piasters"] = (cost_piasters(Decimal(c["avg_cost"]) * r["difference"] * 100)
+                                   if costed and ctx.can("costs.read") else None)
+            r["cost_known"] = costed
             # U3-5: the order of the report is by value (cost of the difference), high -> low, whoever reads it;
             # the figure itself is shown only with costs.read
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
@@ -446,8 +455,14 @@ class Counting:
                 if b:
                     r.update(batch_no=b["batch_no"], expiry_date=b["expiry_date"], expiry_precision=b["expiry_precision"],
                              is_new=system == 0)
-            r["label"] = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
-                                     (item_id, ctx.org_id))["n"]
+            item_row = self.db.one("SELECT coalesce(name_en,name_ar) n, pack_size, base_unit_name, pack_unit_name,"
+                                   " coalesce(is_service,0) is_service FROM items WHERE id=? AND org_id=?",
+                                   (item_id, ctx.org_id))
+            r["label"] = item_row["n"]
+            # the screen reads the difference in the item's own boxes and units, as the sale screen does: «28 علبة + 4»
+            # beside the bare base-unit figure, never the number alone. The stored model stays base units (no migration).
+            r.update(pack_size=item_row["pack_size"] or 1, base_unit_name=item_row["base_unit_name"],
+                     pack_unit_name=item_row["pack_unit_name"], is_service=bool(item_row["is_service"]))
             if not bk and r["difference"] > 0 and self.db.one(
                     "SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
                     " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
@@ -515,6 +530,15 @@ class Counting:
         out.sort(key=lambda r: (*r["_order"], abs(r["difference"])), reverse=True)
         for r in out:
             r.pop("_order", None)
+        # what the whole adjustment is worth, in piasters, over exactly the lines approval posts (M-011 v3): the
+        # screen shows it before the one press that writes the stock off. It is a sum of the lines' own figures,
+        # never a new valuation, and it is null for a reader without costs.read (their permission, unchanged).
+        posted = [r for r in out if not r.get("skipped") and r["difference"]]
+        visible = ctx.can("costs.read")
+        shortage_value = sum(abs(r["value_piasters"]) for r in posted
+                             if r["difference"] < 0 and r.get("value_piasters") is not None) if visible else None
+        excess_value = sum(abs(r["value_piasters"]) for r in posted
+                           if r["difference"] > 0 and r.get("value_piasters") is not None) if visible else None
         return {"session": s, "lines": out, "uncounted_with_stock": uncounted,
                 "uncounted_confirmation": confirmation,
                 # M-011 v3: the totals count only what approval posts; a skipped hospital line is left out of both
@@ -523,7 +547,12 @@ class Counting:
                                                     if r["difference"] < 0 and not r.get("skipped")),
                             "excess_units": sum(r["difference"] for r in out
                                                 if r["difference"] > 0 and not r.get("skipped")),
-                            "uncounted_items": len(uncounted)}}
+                            "uncounted_items": len(uncounted),
+                            "shortage_value_piasters": shortage_value,
+                            "excess_value_piasters": excess_value,
+                            "adjustment_value_piasters": (excess_value - shortage_value) if visible else None,
+                            "uncosted_lines": sum(1 for r in posted if not r.get("cost_known")),
+                            "values_visible": visible}}
 
     def approve(self, ctx: Context, sid: str, *, zero_uncounted: bool = False,
                 reason: str | None = None, reasons: dict | None = None,

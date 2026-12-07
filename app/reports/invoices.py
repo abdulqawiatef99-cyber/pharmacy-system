@@ -106,21 +106,21 @@ def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: l
             " (SELECT count(*) FROM sale_lines l WHERE l.sale_id=s.id) lines"
             " FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.created_by"
             " LEFT JOIN contracts k ON k.id=s.contract_id")
-    sql = [f"SELECT s.id, {when} at FROM sales s LEFT JOIN customers c ON c.id=s.customer_id",
-           f" WHERE s.org_id=? AND s.branch_id=? AND {when}>=? AND {when}<=?"]
-    p: list = [ctx.org_id, ctx.branch_id, lo, min(hi, as_of)]
+    sql = [f"SELECT s.id, {when} at FROM sales s LEFT JOIN customers c ON c.id=s.customer_id"]
+    where = [f" WHERE s.org_id=? AND s.branch_id=? AND {when}>=? AND {when}<=?"]
+    p: list = [ctx.org_id, ctx.branch_id, lo, hi]
     if drafts:
-        sql.append(" AND s.status='draft' AND EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)")
+        where.append(" AND s.status='draft' AND EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)")
     elif "voided" in types:
-        sql.append(" AND s.status='voided'")
+        where.append(" AND s.status='voided'")
     else:
-        sql.append(" AND s.status='completed'")
+        where.append(" AND s.status='completed'")
     pay = {"cash": "s.paid_cash>0", "card": "s.paid_card>0", "transfer": "s.paid_transfer>0", "credit": "s.on_credit>0",
            "delivery": "s.kind='delivery'", "contract": "s.contract_id IS NOT NULL", "returned": "s.returned_total>0",
            "discounted": "s.discount_total>0"}
     ors = [pay[t] for t in types if t in pay]
     if ors:                                         # any of the chosen kinds
-        sql.append(f" AND ({' OR '.join(ors)})")
+        where.append(f" AND ({' OR '.join(ors)})")
     q = (q or "").strip()[:60]
     if q:                                           # invoice number, or part of a customer's name / phone
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -132,13 +132,26 @@ def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: l
         elif q.isdigit() and len(q) <= 9:
             cond += " OR s.sale_no=?"
             p.append(int(q))
-        sql.append(f" AND ({cond})")
+        where.append(f" AND ({cond})")
     if item_id:
-        sql.append(" AND EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id AND l.item_id=?)")
+        where.append(" AND EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id AND l.item_id=?)")
         p.append(item_id)
     if user_id:
-        sql.append(" AND s.created_by=?")
+        where.append(" AND s.created_by=?")
         p.append(user_id)
+    # The window's own newest invoice, never the device clock alone, is the ceiling the answer is taken at.
+    # A stamp can sit ahead of `now`: a sale completed while the PC clock ran fast, or after the clock was set
+    # back (a correction, a dead CMOS battery). Such a sale is already recorded, so hiding it until the clock
+    # catches up took an invoice off «فواتير البيع» while the day reports still counted it. `as_of` still exists:
+    # it is what the later pages of one export are read at, so a sale made while the pages are read never joins a
+    # total that did not count it.
+    if not until:
+        newest = db.one(f"SELECT max({when}) m FROM sales s LEFT JOIN customers c ON c.id=s.customer_id"
+                        + "".join(where), tuple(p))["m"]
+        if newest and newest > as_of:
+            as_of = newest
+    p[3] = min(hi, as_of)
+    sql += where
     # every match, in one stable order (the id settles equal times): the pages never overlap or skip
     sql.append(f" ORDER BY {when} DESC, s.id DESC")
     found = [(r["at"], r["id"]) for r in db.all("".join(sql), tuple(p))]

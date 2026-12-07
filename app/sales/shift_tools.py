@@ -83,6 +83,37 @@ def split_float(counted: dict, target: dict) -> dict:
             "short": max(0, sum(target.values()) - kept)}
 
 
+def _short_row(db: Database, org_id: str, shift_id: str) -> dict:
+    """The shortfall recorded at this close (empty when the float met the owner's target)."""
+    r = db.one("SELECT after_json FROM audit_log WHERE org_id=? AND entity_type='cash_shift' AND entity_id=?"
+               " AND action='cash.float_short' ORDER BY at DESC LIMIT 1", (org_id, shift_id))
+    try:
+        return json.loads(r["after_json"] or "{}") if r else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def float_short(db: Database, org_id: str, shift_id: str) -> int:
+    """How far the float left in the drawer fell short of the owner's target at this close (0 when it was met)."""
+    try:
+        return int(_short_row(db, org_id, shift_id).get("short") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def float_reason(db: Database, org_id: str, shift_id: str) -> str:
+    """Why the float came up short, in the words of whoever closed the shift ("" when nothing was recorded)."""
+    return str(_short_row(db, org_id, shift_id).get("reason") or "").strip()
+
+
+def float_target(db: Database, org_id: str, shift_id: str) -> int:
+    """The owner's float target as it stood at this close (0 when no shortfall was recorded: nothing to compare)."""
+    try:
+        return int(_short_row(db, org_id, shift_id).get("target") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 # --------------------------------------------------------------------------------- report extras (U2-28)
 def report_extras(db: Database, ctx: Context, s: dict) -> dict:
     """Credit sales with the customer, discounts by seller, the notes kept / moved at the close."""
@@ -100,7 +131,10 @@ def report_extras(db: Database, ctx: Context, s: dict) -> dict:
                " AND action='cash.float_split' ORDER BY at DESC LIMIT 1", (ctx.org_id, s["id"]))
     if a:
         kept = json.loads(a["after_json"] or "{}")
-    return {"credit_sales": credit, "discount_by_user": disc, "float_split": kept}
+    return {"credit_sales": credit, "discount_by_user": disc, "float_split": kept,
+            "float_short": float_short(db, ctx.org_id, s["id"]),
+            "float_target": float_target(db, ctx.org_id, s["id"]),
+            "float_reason": float_reason(db, ctx.org_id, s["id"])}
 
 
 def split_for(counted: dict, target: dict, float_left: int | None = None) -> dict:

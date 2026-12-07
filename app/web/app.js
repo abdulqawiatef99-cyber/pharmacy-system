@@ -21,6 +21,8 @@ const fmtStock = (q, it) => {
   if (p <= 1) return `${q} ${unitName(it)}`;
   return [packs ? `${packs} ${packName(it)}` : "", rest ? `${rest} ${unitName(it)}` : ""].filter(Boolean).join(" + ");
 };
+// the same reading for a signed quantity: «−77 علبة + 4 شريط» for a shortage, «3 شريط» for a surplus
+const fmtStockSigned = (q, it) => `${q < 0 ? "−" : ""}${fmtStock(Math.abs(q), it) || "0"}`;
 // Arabic-Indic (٠-٩) and Persian (۰-۹) digits as ASCII, and the one place a number box is allowed to see them:
 // a type=number input drops a «١» keystroke and stays EMPTY, so a cashier typing ١٠٠٠٠ opened the shift on 0.
 const AR_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/;
@@ -48,6 +50,21 @@ function mixedQty(packs, units, ps) {
   if (p == null || u == null) return null;
   const q = p * Math.max(1, ps || 1) + u;
   return q > 0 && Number.isSafeInteger(q) ? q : null;
+}
+// stocktake (ADR-021): the counted quantity is the same box + unit pair a sale line asks for (UX-27), and a
+// typed «0» is a real count («مفيش على الرف»), which is why this is not mixedQty: base units out, whole parts only.
+// An EMPTY pair is not a count of zero: it is refused (null), so a stray Enter on the empty form saves nothing
+// instead of writing the whole shelf off as a shortage.
+function countedQty(packs, units, ps) {
+  const whole = (v) => {
+    const t = digits(v ?? "").trim();
+    return t === "" ? 0 : /^\d{1,6}$/.test(t) ? Number(t) : null;
+  };
+  if (String(packs ?? "").trim() === "" && String(units ?? "").trim() === "") return null;
+  const p = whole(packs), u = whole(units);
+  if (p == null || u == null) return null;
+  const q = p * Math.max(1, ps || 1) + u;
+  return Number.isSafeInteger(q) ? q : null;
 }
 const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(digits(v)) * 100));
 // exact piasters from the typed text, never rounded: "475.5" -> 47550, "-20" -> -2000; "475.005" or "1e3" -> null
@@ -121,6 +138,18 @@ const I18N_FULL_TEXT = [
   [/مبيعات ([\d.,]+) · مرتجع ([\d.,]+)/g, "Sales $1 · Refunds $2"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
+  // the box return's own sentences: numbers inside, so a full-text pattern, never a key written with 0s (review 06/12)
+  [/من فاتورة المورد: ([\d.,]+) علبة(?: \+ ([\d.,]+) وحدة)?(?: · العلبة ([\d.,]+) ج)?/g,
+    (m, boxes, extra, price) => `From the supplier's invoice: ${boxes} packs${extra ? ` + ${extra} units` : ""}${price ? ` · Pack ${price} EGP` : ""}`],
+  [/الكمية ([\d.,]+) وحدة (?:مش|ليست) علبة كاملة \(العلبة ([\d.,]+) وحدة\) — (?:سيبها|اتركها) بالوحدة أو اكتب مضاعف ([\d.,]+)/g,
+    (m, qty, ps, mult) => `The quantity ${qty} units is not a whole pack (the pack is ${ps} units) — leave it in units or type a multiple of ${mult}`],
+  [/عدد العلب أكبر من (?:اللي|الذي) اشتريته من (?:المورد ده|هذا المورد)؛ الفاضل ([\d.,]+) علبة \(([\d.,]+) وحدة\)/g,
+    (m, boxes, units) => `More packs than you bought from this supplier; ${boxes} packs (${units} units) left`],
+  // the pack price alone: the static extractor sees the cap line's tail with a 0 in place of the number, so the
+  // tail is translated with the number it really carries (a key written with 0s would never match at run time)
+  [/^· العلبة ([\d.,]+) ج$/g, (m, price) => `· Pack ${price} EGP`],
+  // the unit choice of a box return: «علبة 20» is a pack of 20 units (the number is the item's pack size)
+  [/^علبة ([\d.,]+)$/g, (m, n) => `Pack of ${n}`],
 ];
 const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*فواتير|${NUM}\\s*فاتورة`, "g"), (m, a, b) => `${a || b} invoices`],
@@ -247,6 +276,12 @@ const itemText = (it) => upperEn((PREFS.names === "ar" ? it.name_ar || it.name_e
 const bidi = (t) => `<bdi>${esc(t)}</bdi>`;
 const itemHtml = (it) => (PREFS.names === "both" && it.name_en && it.name_ar
   ? `${bidi(upperEn(it.name_en))}<span class="iname-ar">${bidi(it.name_ar)}</span>` : bidi(itemText(it)));
+// 0059 (owner 06/12/2026 22:23): «الأكواد المستخدمة المفروض تظهر بلون أخضر». An item is used when it has a
+// balance, a sale or a purchase — the server marks it once, at its first stock movement (items.ever_used), so
+// the search answers it without reading anything else. Unused codes stay muted, so the green means something.
+const usedTitle = "مستخدم: له رصيد أو حركة بيع أو شراء";
+const codeHtml = (it) => `<bdi dir="ltr" class="icode${it.ever_used ? " used" : ""}"${it.ever_used ? ` title="${usedTitle}"` : ""}>${esc(it.code || "")}</bdi>`;
+const codeCell = (it) => (it.code ? codeHtml(it) : "");
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
 async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false) {
   const sale = stock && location.hash === "#/pos" ? SALE?.id : null;
@@ -430,10 +465,40 @@ function onThisScreen() {
   return () => id === navigation && hash === routeHash();
 }
 
+// A request that never answers must not hang the screen: the till talks to its own server, so a normal call answers
+// in milliseconds. The slow ones do real work on the server (a report over a period, a backup, an import, printing
+// on a printer, a purchase plan) and keep a long budget. A restore or an update moves a whole database or package
+// through the server and can be gigabytes, so it gets the longest one. The finished-sale panel's device read is
+// polled inside its own 60 s budget, so it gives up sooner: an answer that is not here in 10 s is not coming, and
+// the panel says so instead of staying on «… جاري تجهيز الإيصال» (Codex P2 on #674, reviewer 07/12).
+const API_FAST_MS = 10000, API_TIMEOUT_MS = 30000, API_SLOW_MS = 180000, API_RESTORE_MS = 900000;
+const FAST_API = /^\/api\/sales\/[^/]+\/devices$/;
+// long work on the server: a report over a period (the daily reports, and a contract's own report), a backup, an
+// import, printing, an export, a purchase plan, approving a stock count
+const SLOW_API = /^\/api\/(reports|backup|imports|print|export|procurement)(\/|$)|^\/api\/(purchases|hospital-store)\/import$|^\/api\/counts\/[^/]+\/approve$|^\/api\/contracts\/[^/]+\/report$/;
+// moving a whole database or package through the server: minutes, and a restore can be gigabytes
+const LONG_API = /^\/api\/(setup\/restore|settings\/device-restore\/(preview|apply))$/;
+const UPDATE_API = /^\/api\/system\/update$/;            // POST prepares and installs an update; GET is just the status
+function apiWait(method, apiPath) {
+  if (FAST_API.test(apiPath)) return API_FAST_MS;
+  if (LONG_API.test(apiPath) || (UPDATE_API.test(apiPath) && method !== "GET")) return API_RESTORE_MS;
+  if (SLOW_API.test(apiPath)) return API_SLOW_MS;
+  return API_TIMEOUT_MS;
+}
+// A call the server never answered. The screen says so and the cashier can press again; a write may have landed, so
+// it keeps its Idempotency-Key for the retry, like an unanswered save over a dropped connection (UNSURE).
+function apiTimeout(wait, sig, opts) {
+  if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
+  const err = new Error(`الخادم مبيردّش — الطلب اتلغى بعد ${Math.round(wait / 1000)} ثانية. جرّب تاني`);
+  err.code = "timeout";
+  return err;
+}
+
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
 async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, _approvals = 0, _key = null, _asked = [] } = {}) {
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
+  const wait = apiWait(method, apiPath);
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
@@ -447,15 +512,20 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   // A write approval uses the same operation key as the request and its retries.
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
   Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
-  let r, data;
+  let r, data, ctl = null, timer = null;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
   try {
     for (let attempt = 0; ; attempt++) {
       // Leave the abandoned view suspended, including its catch/final render paths.
       if (!current()) return new Promise(() => {});
-      try { r = await fetch(path, opts); break; }
+      ctl = new AbortController();
+      timer = setTimeout(() => ctl.abort(), wait);
+      try { r = await fetch(path, { ...opts, signal: ctl.signal }); break; }
       catch (netErr) {
+        clearTimeout(timer);
         if (!current()) return new Promise(() => {});
+        // the server never answered: say so now, not after three tries of the same silence
+        if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);
         if (method === "GET" && attempt >= 1) throw new Error("لا يوجد اتصال بالخادم");
         if (attempt >= 2) {
           if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
@@ -464,13 +534,14 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
         await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
       }
     }
-    data = await r.json().catch(() => ({}));
+    // an answer that started and never finished is cut by the same signal
+    data = await r.json().catch((e) => { if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts); return {}; });
     if (!current() || (range && RANGE_SEQ[range.id] !== range.seq)) return new Promise(() => {});   // a newer period was chosen
     // an answer came: the outcome is known, unless the server itself says the first attempt is unconfirmed
     if (sig && data?.error?.code !== "idempotency_unconfirmed") UNSURE.delete(sig);
     // An acknowledged partial return can be followed by another of the same quantity.
     if (sig && r.ok && /^\/api\/sales\/[^/]+\/return$/.test(apiPath)) ONCE_SENT.delete(sig);
-  } finally { API.busy--; API.last = Date.now(); }
+  } finally { clearTimeout(timer); API.busy--; API.last = Date.now(); }
   // one approval per distinct permission the action needs (a late restricted return of someone else's
   // invoice needs four), each added to the same token; a permission asked twice means it was not granted
   const perm = data?.error?.details?.permission;
@@ -485,8 +556,13 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; location.hash = "#/login"; }
-    const err = new Error(data?.error?.message || "خطأ في الاتصال");
-    err.code = data?.error?.code; err.details = data?.error?.details;
+    // The server did answer (r.status); only the body was not the error the screen knows how to read.
+    // Saying «خطأ في الاتصال» here claimed a connection problem the program never had: a print that failed after a
+    // close that had already saved put a red toast next to «تم إغلاق الشيفت» for a request that closed nothing.
+    const err = new Error(data?.error?.message || `رد غير مفهوم من البرنامج (كود ${r.status})`);
+    // the code is kept so the screen can tell a print that failed from a real refusal (a 404 «المرتجع غير موجود»
+    // is not a printer problem); only a body it could not read gets the marker
+    err.code = data?.error?.code || "unreadable_response"; err.details = data?.error?.details;
     throw err;
   }
   return data;
@@ -527,8 +603,12 @@ async function printDoc(kind, id, { given = 0, modal = false } = {}) {
     return "printer";
   } catch (er) {
     if (er.code === "no_printer" && er.details?.browser_on_purpose) { printInFrame(pageUrl); return "page"; }   // the owner's choice
-    if (er.code === "no_printer" || er.code === "print_failed") {
-      printChoiceDialog({ message: er.message, noPrinter: er.code === "no_printer", pageUrl, modal, retry: () => printDoc(kind, id, { given, modal }) });
+    // A print that failed, and a request whose answer could not be read, are both «nothing was printed»: the
+    // dialog names the reason and offers the page. Anything else is a real refusal (no such return, no permission)
+    // and stays the red toast it always was — a retry button would never work for it.
+    if (["no_printer", "print_failed", "unreadable_response"].includes(er.code)) {
+      printChoiceDialog({ message: er.message, noPrinter: er.code === "no_printer", pageUrl, modal,
+                          retry: () => printDoc(kind, id, { given, modal }) });
       return "asked";
     }
     toast(er.message, true);
@@ -1252,17 +1332,49 @@ function tourPlace() {
       && (x.hasAttribute("data-xl") || /Excel|تصدير|استخراج|تنزيل/i.test(x.textContent || "")))
     .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0 && k.bottom > 0 && k.top < H && k.right > 0 && k.left < W);
   const hits = (tp, lf, list) => list.filter((k) => !(lf + bw <= k.left || k.right <= lf || tp + bh <= k.top || k.bottom <= tp)).length;
-  const free = (tp, lf) => hits(tp, lf, keep) === 0;
+  // the counter's own controls are never covered either: «إتمام البيع» and the payment bar (owner, night 06/12: a
+  // press on the button landed on the tour and the sale did not finish)
+  const counter = [...document.querySelectorAll("#posDone, .pos-bar, #posConfirm, #posCart")]
+    .filter(tourVisible).map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0);
+  // the top bar's own controls are never under the tour's buttons (owner, 07/12: on a wrapped top bar the tour's ✕
+  // sat on «خروج» and a press meant to sign out closed the tour instead — the logout test timed out on the tour):
+  // the nav, the search box, «؟», «ملاحظة», the account link and «خروج». What takes a press is a button of the
+  // bubble (its body is pointer-events: none), so only the buttons are kept off the bar — the anchored place stays.
+  // a link inside the closed «المزيد» menu is in the markup but not on the screen: it is not a control the person
+  // can press, and its box must not push the bubble around (it moved 6 of 13 steps on 1366/1280 before this)
+  const topctl = [...document.querySelectorAll("#topbar a, #topbar button, #topbar summary, #topbar input")]
+    .filter((x) => !el.contains(x) && !x.contains(el) && tourVisible(x)
+      && (!x.checkVisibility || x.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })))
+    .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0);
+  const bb = bub.getBoundingClientRect();
+  const btns = [...bub.querySelectorAll("button")].map((x) => x.getBoundingClientRect());
+  // a control is in the way when the bubble's button box overlaps it at all: a press anywhere on the control can
+  // land on the bubble's ✕ (on 1080x720 the ✕ sat inside «حسابي» while the middle of «حسابي» was clear of it, so
+  // measuring the middle said "free" and the press was still refused) — so compare the boxes
+  const hitsBtn = (tp, lf, list) => list.some((c) => btns.some((k) =>
+    k.left - bb.left + lf < c.right && c.left < k.right - bb.left + lf
+    && k.top - bb.top + tp < c.bottom && c.top < k.bottom - bb.top + tp));
+  const free = (tp, lf) => hits(tp, lf, keep) === 0 && hits(tp, lf, counter) === 0 && !hitsBtn(tp, lf, topctl);
   const tries = [];
   if (t.bottom + gap + bh <= H - 8) tries.push([t.bottom + gap, "up"]);                    // under the control, arrow up
   if (t.top - gap - bh >= 8) tries.push([t.top - gap - bh, "down"]);                        // over it, arrow down
+  // a wrapped top bar (two rows: the bar's controls are beside and under each other): the bubble goes under the
+  // whole bar with its arrow up, before it gives up its own control. On the small windows that means the bubble
+  // drops below the bar on the early steps too, which is the price of never sitting on a control a person presses
+  const head = $("#topbar");                                                                // a wrapped top bar: under the whole bar, arrow up
+  const hb = head && tourVisible(head) ? head.getBoundingClientRect().bottom + gap : null;
+  if (hb && hb + bh <= H - 8) tries.push([hb, "up"]);
   tries.push([Math.max(8, H - bh - 8), "none"], [8, "none"]);                                // bottom, then top of the window
   const other = left < W / 2 ? Math.max(8, W - bw - 8) : 8;
   const places = [...tries.map(([tp, sd]) => [tp, left, sd]), ...tries.map(([tp]) => [tp, other, "none"])];
   const mid = Math.max(8, Math.round((H - bh) / 2));                                        // and the middle of the window, either side
   places.push([mid, left, "none"], [mid, other, "none"]);
   const ok = places.filter(([tp, lf]) => free(tp, lf));
-  let [top, lf, side] = ok.map((pl) => [hits(pl[0], pl[1], ctl), pl]).sort((x, y) => x[0] - y[0])[0]?.[1] || places[0];
+  // nowhere free (a narrow screen full of controls): the place covering the fewest bar and typing controls wins,
+  // never the anchored one by default, so the bubble does not sit on the top bar when it has a choice
+  let [top, lf, side] = ok.map((pl) => [hits(pl[0], pl[1], ctl), pl]).sort((x, y) => x[0] - y[0])[0]?.[1]
+    || places.map((pl) => [(hitsBtn(pl[0], pl[1], topctl) ? 3 : 0) + hits(pl[0], pl[1], keep) + hits(pl[0], pl[1], counter), pl])
+      .sort((x, y) => x[0] - y[0])[0][1];
   left = lf;
   Object.assign(bub.style, { top: `${top}px`, left: `${left}px` });
   bub.dataset.side = side;
@@ -2279,7 +2391,7 @@ function bindQuickAdd() {
   });
   price.addEventListener("input", warnPrice);
   let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
-  const resultLabel = (r) => `${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
+  const resultLabel = (r) => `${r.code ? codeHtml(r) + " " : ""}${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
     const request = ++seq;
@@ -2876,6 +2988,10 @@ function openPurchaseLineCard(row) {
       await waitForPurchaseSave(invoice.id);
       if (current()) refreshPurchaseItem(item);
     },
+    onPriceSaved: async (item) => {
+      await waitForPurchaseSave(invoice.id);
+      if (current() && item?.id) refreshPurchaseItem(item);
+    },
     restore,
   });
 }
@@ -3233,6 +3349,7 @@ async function viewItems() {
       <label class="f">القسم <select id="qCat"><option value="">كل الأقسام</option><option value="none">بدون قسم</option>
         ${cats.filter((c) => c.is_active).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.items})</option>`).join("")}</select></label></div>
     <p class="muted small">للبحث بالقسم اكتب # وبعدها اسم القسم، مثال: <bdi data-raw>#تلاجة</bdi> أو <bdi data-raw>#برطمان</bdi></p>
+    <p class="muted small">الأكواد الخضراء: أصناف مستخدمة (لها رصيد أو حركة بيع أو شراء). الأكواد الرمادية: أصناف لم تُستخدم بعد.</p>
   </section>
   <section class="panel"><div id="itemsHint"></div>
     ${canW() ? `<div class="row bulk" id="bulk" hidden><b id="bulkN"></b> <select id="bulkCat"><option value="">— اختر قسمًا —</option>
@@ -3260,8 +3377,8 @@ async function viewItems() {
       <td>${itemHtml(it)}${it.shortage_at ? ` <span class="badge b-warn">⚠ في النواقص</span>` : ""}</td>
       <td>${esc(it.category || "—")} ${markChip(it.mark)}${it.no_return ? ` <span class="chip mk-nr">لا يُقبل إرجاعه</span>` : ""}</td>
       <td>${it.pack_size} ${esc(unitName(it))}</td><td>${money(it.public_price)}</td>
-      <td><b>${esc(fmtStock(it.stock_qty, it)) || "0"}</b>${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
-      <td>${esc(it.code || "")}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد نتائج</td></tr>`;
+      <td><b>${esc(fmtStock(it.on_hand_qty ?? it.stock_qty, it)) || "0"}</b>${it.expired_qty > 0 ? ` <span class="badge b-err" title="رصيد موجود لكنه منتهي الصلاحية: مش بيت باع ولا بيتحسب في المتاح للبيع">منها ${esc(fmtStock(it.expired_qty, it))} منتهية</span>` : ""}${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
+      <td>${codeCell(it)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد نتائج</td></tr>`;
     applyCols($("#itTable"), "items");
     $("#itemsBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", (e) => {
       if (e.target.matches("input[type=checkbox]")) return;
@@ -3293,6 +3410,121 @@ async function viewItems() {
   load();
 }
 
+// ------------------------------------------------------------------ one field for the public price
+// Owner 06/12/2026 (item 20): the public price changes from the item card, from the sale screen and from the purchase
+// screen with one field and one save. The question the purchase invoice asks about the stock already on the shelf
+// comes with it, and «كل الرصيد» is what he expects, so it is the default. The permission (items.price) and the audit
+// are the server's; no price rule (discount, margin, minimum) is touched here.
+// review 06/12/2026 on v7: the same three choices, in the same words, as the purchase dialog
+// (PURCHASE_PRICE_MODES), with «all stock» first because it is the owner's default
+const QP_MODES = { all: PURCHASE_PRICE_MODES.all, keep: PURCHASE_PRICE_MODES.keep,
+                   per_batch: PURCHASE_PRICE_MODES.per_batch };
+// review 06/12/2026 on v5: the card shows this branch's batches, but a repricing covers every branch, so the
+// question lists what a repricing would touch (c.reprice_stock).
+// review 07/12/2026 on v9: no fallback to this branch's batches. While the owner's switch is off the card carries no
+// reprice_stock, and the fallback made the screen ask a question the server then dropped: the till kept selling at
+// the old price while the card said the new one. The card always carries the list while the switch is on (an empty
+// list hides the block), and while it is off nothing asks.
+const qpStock = (c) => (c.reprice_stock || []).map((b) => ({ batch_id: b.id || null, batch_no: b.batch_no,
+  expiry_date: b.expiry_date, qty: b.qty, public_price: b.public_price }));
+// A price saved from the item form or from the procurement price box asks the same question the inline block asks,
+// so no screen reprices the stock without being asked and told (review of the first version, 06/12).
+function askStockPrice(itemId, newPrice) {
+  return api(`/api/items/${encodeURIComponent(itemId)}/card`).then((c) => {
+    const stock = qpStock(c);
+    if (!stock.length || c.public_price === newPrice) return undefined;
+    const pack = { pack_size: c.pack_size };
+    const d = document.createElement("dialog");
+    d.innerHTML = `<form method="dialog"><h2>سعر الرصيد الحالي</h2>
+      <p>السعر اتغير من ${money(c.public_price)} لـ ${money(newPrice)}: الرصيد الموجود (${esc(fmtStock(stock.reduce((n, b) => n + b.qty, 0), c))}) هيتسعّر إزاي؟</p>
+      ${newPrice === 0 ? `<p class="err">السعر صفر: الرصيد كله هيتباع بصفر لحد ما تحدد له سعر.</p>` : ""}
+      <label class="f"><select data-sp-mode>${Object.entries(QP_MODES).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+      <div data-sp-batches hidden>${stock.map((b) => `<label class="chk"><input type="checkbox" value="${esc(b.batch_id || "")}">
+        ${esc(b.batch_no || (b.batch_id ? "تشغيلة بدون رقم" : "رصيد من غير تشغيلة"))} · ${esc(b.expiry_date || "—")}
+        · ${esc(fmtStock(b.qty, pack))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} ← ${money(newPrice)} ج</label>`).join("")}</div>
+      <div class="row"><button class="btn" value="save">حفظ السعر</button>
+        <button class="btn secondary" value="cancel">رجوع</button></div></form>`;
+    const mode = $("[data-sp-mode]", d), box = $("[data-sp-batches]", d);
+    mode.addEventListener("change", () => { box.hidden = mode.value !== "per_batch"; });
+    app.appendChild(d);
+    return new Promise((resolve) => {
+      d.addEventListener("close", () => {
+        const chosen = [...box.querySelectorAll("input:checked")].map((x) => x.value);
+        resolve(d.returnValue === "save" ? { mode: mode.value, batches: mode.value === "per_batch" ? chosen : [] } : null);
+        d.remove();
+      }, { once: true });
+      d.showModal();
+    });
+  });
+}
+
+function quickPriceHtml(c) {
+  if (c.is_service || !canW() || !ME.permissions.includes("items.price")) return "";
+  const last = c.last_reprice;
+  return `<form class="row qprice" data-qprice novalidate>
+    <label class="f">سعر الجمهور للعبوة (ج)<input name="qp" type="number" step="0.01" min="0" autocomplete="off" value="${c.public_price != null ? money(c.public_price) : ""}"></label>
+    <button class="btn" data-qp-save>حفظ السعر</button>
+    <div class="grow" data-qp-stock hidden></div><span class="muted" data-qp-msg role="status"></span>
+    ${last ? `<span class="muted small">آخر تعديل غيّر سعر ${last.count} تشغيلة <button type="button" class="btn small secondary" data-qp-undo="${esc(last.reprice_id)}">رجوع</button></span>` : ""}</form>`;
+}
+function mountQuickPrice(root, c, after) {
+  const form = $("[data-qprice]", root);
+  if (!form) return;
+  const stock = qpStock(c), box = $("[data-qp-stock]", form), msg = $("[data-qp-msg]", form), save = $("[data-qp-save]", form);
+  const say = (m, err) => { msg.textContent = m; msg.className = err ? "err" : "muted"; };
+  const drawStock = () => {
+    const target = exactPiasters(form.qp.value);
+    if (!stock.length || target == null || target === c.public_price) { box.hidden = true; box.innerHTML = ""; return; }
+    // review 06/12/2026 on v7: a batch row shows where its price goes («69 ← 75»), not the price it sells at now,
+    // and the rows follow the field: the chosen mode and the ticks survive a redraw.
+    const mode = $("[data-qp-mode]", box)?.value || "all";
+    const keep = new Set([...box.querySelectorAll("input:checked")].map((x) => x.value));
+    box.hidden = false;
+    box.innerHTML = `<label class="f">الرصيد الحالي (${esc(fmtStock(stock.reduce((n, b) => n + b.qty, 0), c))})
+        <select data-qp-mode>${Object.entries(QP_MODES).map(([k, t]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <div data-qp-batches ${mode === "per_batch" ? "" : "hidden"}>${stock.map((b) => `<label class="chk"><input type="checkbox" value="${esc(b.batch_id || "")}" ${keep.has(b.batch_id || "") ? "checked" : ""}>
+        ${esc(b.batch_no || (b.batch_id ? "تشغيلة بدون رقم" : "رصيد من غير تشغيلة"))} · ${esc(b.expiry_date || "—")}
+        · ${esc(fmtStock(b.qty, c))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} ← ${money(target)} ج</label>`).join("")}</div>`;
+    $("[data-qp-mode]", box).addEventListener("change", (e) => { $("[data-qp-batches]", box).hidden = e.target.value !== "per_batch"; });
+  };
+  form.qp.addEventListener("input", drawStock);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    const text = form.qp.value.trim(), price = exactPiasters(text);
+    if (text === "" || price == null || price < 0) { say("اكتب السعر رقم بقرشين بالكتير", true); return; }
+    if (price === c.public_price) { say("ده نفس السعر الحالي"); return; }
+    if (price === 0 && stock.length && !confirm(`السعر صفر: الرصيد الحالي (${stock.length} تشغيلة) هيتسعّر صفر، والصنف هيتباع بصفر لحد ما تحدد له سعر. تكمل؟`)) return;
+    const body = { public_price: price };
+    if (stock.length) {
+      const mode = $("[data-qp-mode]", box)?.value || "all";
+      body.stock_price = { mode, batches: mode === "per_batch" ? [...box.querySelectorAll("input:checked")].map((x) => x.value) : [] };
+    }
+    save.disabled = true;
+    try {
+      const saved = await api(`/api/items/${encodeURIComponent(c.id)}`, { method: "PATCH", body });
+      const n = (saved.stock_reprice?.changed || []).filter((x) => !x.pinned).length;   // pins are not repriced
+      if (saved.warning) { say(saved.warning, true); toast(saved.warning, "warn", 8000); }   // a zero price is told, not silent
+      else toast(n ? `اتحفظ السعر · اتغيّر سعر ${n} تشغيلة` : "اتحفظ السعر");
+      await after?.(saved);
+    } catch (err) { say(err.message, true); }
+    finally { save.disabled = false; }
+  });
+  $("[data-qp-undo]", form)?.addEventListener("click", async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const r = await api(`/api/items/${encodeURIComponent(c.id)}/price-revert`, { method: "POST", body: { reprice_id: b.dataset.qpUndo } });
+      // review 06/12/2026 on v7: the card may have been priced again from another path since; the batches came
+      // back but the card did not, and the person has to be told instead of hearing that everything is back.
+      const said = r.skipped?.length ? `رجّعنا ${r.restored.length} تشغيلة، و${r.skipped.length} اتغير سعرها بعد كده فاتسابت`
+                                     : `رجّعنا السعر القديم لـ ${r.restored.length} تشغيلة`;
+      toast(r.card_changed_since ? `${said} · سعر الجمهور اتغير بعده من مسار تاني فمش رجع — راجعه` : said,
+            r.card_changed_since ? "warn" : false, r.card_changed_since ? 9000 : 0);
+      await after?.(null);
+    } catch (err) { say(err.message, true); b.disabled = false; }
+  });
+}
+
 // ------------------------------------------------------------------ item card
 const packs = (q, it) => (it.pack_size > 1 ? fmtStock(q, it) : `${q} ${esc(unitName(it))}`);
 async function viewItem(id) {
@@ -3317,13 +3549,15 @@ async function viewItem(id) {
       <button class="btn secondary" id="shortBtn">${c.shortage_at ? "إزالة علامة النقص" : "سجّله ناقصًا"}</button></div>` : ""}
   </div></section>
   <div class="totals">
-    <div>الرصيد<b>${c.stock_qty != null ? esc(packs(c.stock_qty, c)) || "0" : "—"}</b>
+    <div>الرصيد<b>${c.on_hand_qty != null ? esc(packs(c.on_hand_qty, c)) || "0" : c.stock_qty != null ? esc(packs(c.stock_qty, c)) || "0" : "—"}</b>
+      ${c.expired_qty > 0 ? `<span class="badge b-err">منها ${esc(packs(c.expired_qty, c))} منتهية — للبيع ${esc(packs(c.stock_qty, c)) || "0"}</span>` : ""}
       ${low ? `<span class="badge b-warn">⚠ تحت حد الطلب (${esc(packs(c.min_stock, c))})</span>` : c.min_stock ? `<span class="muted">حد الطلب ${esc(packs(c.min_stock, c))}</span>` : `<span class="muted">لا يوجد حد طلب</span>`}</div>
     ${c.hospital_qty ? `<div>مخزن مستشفى الحكمة<b>${esc(packs(c.hospital_qty, c)) || "0"}</b><span class="muted">مش من رصيد الصيدلية</span></div>` : ""}
     <div>سعر الجمهور<b>${money(c.public_price)} ج</b>${c.pack_size > 1 && c.public_price ? `<span class="muted">${esc(unitName(c))}: ${money(Math.round(c.public_price / c.pack_size))} ج</span>` : ""}</div>
     ${c.avg_cost_pack != null ? `<div>متوسط التكلفة<b>${money(c.avg_cost_pack)} ج</b><span class="badge ${c.margin_pct >= 0 ? "b-ok" : "b-err"}">ربح ${c.margin_pct}%</span></div>` : ""}
     <div>المكان<b>${esc(c.location || "—")}</b></div>
   </div>
+  ${quickPriceHtml(c) ? `<section class="panel">${quickPriceHtml(c)}</section>` : ""}
   <div class="grid2 mt">
     <section class="panel"><h2>الوحدات والبيع</h2>
       <div class="totals"><div>العبوة<b>${esc(c.pack_unit_name === "pack" ? "علبة" : c.pack_unit_name)}</b></div>
@@ -3344,7 +3578,7 @@ async function viewItem(id) {
       ${c.suppliers ? `<h2 class="mt">الموردون وآخر أسعار الشراء</h2><table><thead><tr><th>المورد</th><th>آخر مرة</th><th>الخصم</th><th>سعر الشراء</th></tr></thead><tbody>
         ${c.suppliers.map((sp, i) => `<tr${i === 0 && c.suppliers.length > 1 ? ` class="best"` : ""}><td>${esc(sp.supplier)}${i === 0 && c.suppliers.length > 1 ? ` <span class="badge b-ok">✓ الأرخص</span>` : ""}</td>
           <td>${esc(sp.last_date || "")}</td><td>${sp.discount_bp != null ? pct(sp.discount_bp) + "%" : "—"}</td><td>${money(sp.unit_net_price)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا يوجد شراء مسجل بعد</td></tr>`}</tbody></table>` : ""}
-      ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayOf(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} ← ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
+      ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayOf(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} ← ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : h.source === "revert" ? "رجوع" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
     </section></div>
   ${c.is_service ? "" : `<div id="altBox"></div>`}
   ${ME.permissions.includes("inventory.adjust") && c.batches ? `<section class="panel" id="adjBox"><h2>تسوية الرصيد (تصفير، تالف، منتهي، مفقود…)</h2>
@@ -3440,6 +3674,7 @@ async function viewItem(id) {
           r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
+  mountQuickPrice(app, c, () => viewItem(id));
   $("#lbGo")?.addEventListener("click", () => printLabels([[id, Math.min(500, Math.max(1, +$("#lbN").value || 1))]]));
   $("#shortBtn")?.addEventListener("click", async () => {
     try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: !c.shortage_at } }); viewItem(id); }
@@ -3502,13 +3737,22 @@ async function showNewItemCard(query, onCreated, scanned = null) {
       <label class="f">اسم العبوة<input name="pack_unit_name" autocomplete="off" value="علبة"></label>
       <label class="f">عدد الوحدات الصغيرة في العبوة<input name="pack_size" type="number" min="1" step="1" value="1" required></label>
       <label class="f">اسم الوحدة الصغيرة<input name="base_unit_name" autocomplete="off" placeholder="شريط / أمبول / قرص"></label>
-      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0" ${canPrice ? "" : "disabled"}>
-        ${canPrice ? "" : `<span class="muted">السعر للمالك والمدير؛ سعر الفاتورة بيتسجل مع الاعتماد</span>`}</label>
+      <label class="f">سعر الجمهور للعبوة (ج)<input name="public_price" type="number" step="0.01" min="0" ${canPrice ? "required" : "disabled"}>
+        ${canPrice ? `<span class="muted">مطلوب: اكتبه، أو اختر «بدون سعر» لو سعره بييجي من سطر الفاتورة</span>` : `<span class="muted">السعر للمالك والمدير: محتاج صلاحية تعديل السعر عشان تحفظ صنف جديد</span>`}</label>
+      ${canPrice ? `<label class="chk"><input type="checkbox" name="no_price"> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو سعره من سطر الفاتورة عند الاعتماد)</label>` : ""}
       <label class="f">القسم<select name="category_id"><option value="">— بدون قسم —</option>${cats.filter((c) => c.is_active && (canNoReturn || !c.no_return))
         .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
     </div>
     <div class="row mt"><button class="btn" type="submit">احفظ وحطه في الفاتورة</button></div></form>`;
   const form = $("form", d), error = $("[role=alert]", d);
+  const syncNoPrice = () => {
+    const box = form.elements.public_price, off = form.elements.no_price?.checked;
+    if (!box || !canPrice) return;
+    box.disabled = !!off; box.required = !off;
+    if (off) box.value = "";
+  };
+  form.elements.no_price?.addEventListener("change", syncNoPrice);
+  syncNoPrice();
   let busy = false;
   const lifecycle = new AbortController();
   const dismiss = () => {
@@ -3529,8 +3773,10 @@ async function showNewItemCard(query, onCreated, scanned = null) {
     const item = Object.fromEntries(Object.entries({ name_en: txt("name_en") && upperEn(txt("name_en")), name_ar: txt("name_ar"),
       pack_size: typedWhole(f.pack_size.value) ?? f.pack_size.value, pack_unit_name: txt("pack_unit_name"),
       base_unit_name: txt("base_unit_name") }).filter(([, v]) => v !== null && v !== ""));
-    if (canPrice && f.public_price.value.trim() !== "") item.public_price = exactPiasters(f.public_price.value) ?? f.public_price.value;
-    const body = { item, barcodes: txt("barcode") ? [txt("barcode")] : [], ...(f.category_id.value ? { category_id: f.category_id.value } : {}) };
+    if (canPrice && !f.public_price.disabled && f.public_price.value.trim() !== "") item.public_price = exactPiasters(f.public_price.value) ?? f.public_price.value;
+    if (f.no_price?.checked) item.no_price = true;
+    const body = { item, barcodes: txt("barcode") ? [txt("barcode")] : [],
+      ...(f.category_id.value ? { category_id: f.category_id.value } : {}) };
     busy = true; error.hidden = true;
     try {
       let created;
@@ -3553,7 +3799,7 @@ async function showNewItemCard(query, onCreated, scanned = null) {
   (digits || !q ? form.elements.name_en : (latin ? form.elements.name_ar : form.elements.name_en)).focus();
 }
 
-function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCreate, onSaved, restore } = {}) {
+function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCreate, onSaved, onPriceSaved, restore } = {}) {
   if ($("dialog[open]")) return;
   const focused = document.activeElement, current = onThisScreen();
   const d = document.createElement("dialog");
@@ -3600,7 +3846,14 @@ function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCrea
     box.innerHTML = '<p role="status">بنعرض كارت الصنف…</p>';
     const item = await api(path(itemId));
     if (!d.open) return;
-    box.innerHTML = invoiceCardDetails(item) + (canW() ? '<button type="button" class="btn mt" data-card-edit>تعديل</button>' : "");
+    box.innerHTML = quickPriceHtml(item) + invoiceCardDetails(item) + (canW() ? '<button type="button" class="btn mt" data-card-edit>تعديل</button>' : "");
+    // Codex on #676 (07/12/2026): «رجوع» hands back null, and `item` is the card as it was before the revert — the
+    // line kept the price the revert had just taken back. Read the card again, after the change, and hand that on.
+    mountQuickPrice(box, item, async (saved) => {
+      const after = saved || await api(path(itemId));
+      await onPriceSaved?.(after);
+      if (d.open) await show(itemId);
+    });
     $("[data-card-edit]", box)?.addEventListener("click", () => run(async () => {
       const cats = await loadCats(true);
       if (!d.open) return;
@@ -3682,7 +3935,14 @@ async function viewItemEdit(id) {
 function renderItemEdit(root, id, it, categories, modal = null) {
   const cats = categories.filter((c) => c.is_active || c.id === it.category_id);
   const $ = (s) => root.querySelector(s);
-  const canPrice = ME.permissions.includes("items.price") || !id;
+  // 0059 v6: the price is asked of whoever may give it. `|| !id` used to light up the box on a new item for
+  // everyone, and the new required-price rule then turned into «a pharmacist cannot save an item at all» (the
+  // server refuses their price with items.price). Someone who may not price gets the disabled box and the hint;
+  // their item is saved with no price and shows in «فحص بيانات الأصناف» for the owner.
+  const canPrice = ME.permissions.includes("items.price");
+  // one default for the small unit on every screen (main agent 06/12/2026 22:39: the item card said «شريط», the
+  // card inside the invoice saved «وحدة», and the item then read «تُباع بـ وحدة»). Both now show the program's
+  // own default, «وحدة», and the person writes «شريط / أمبول / قرص» when the pack has one.
   const unitVal = (v, def) => (v === "unit" ? "" : v === "pack" ? "" : v) || def;
   root.innerHTML = `<form class="panel" id="itemForm">${modal
     ? '<h3>تعديل الصنف</h3>'
@@ -3698,10 +3958,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       <label class="f">الشكل <select name="dosage_form"><option value="">—</option>${(it.dosage_form && !FORMS.some((x) => x[0] === it.dosage_form) ? [[it.dosage_form, it.dosage_form], ...FORMS] : FORMS).map(([c, t]) => `<option value="${esc(c)}" ${c === it.dosage_form ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
       <label class="f">الكود الداخلي <input name="code" lang="en" dir="ltr" value="${esc(it.code || "")}"></label>
       <label class="f">القسم <select name="category_id"><option value="">— بدون قسم —</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === it.category_id ? "selected" : ""}>${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
-      <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" type="number" step="0.01" min="0" value="${it.public_price != null ? money(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
-        ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط</span>`}</label>
+      <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" id="priceIn" type="number" step="0.01" min="0" value="${it.public_price != null ? money(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
+        ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط${id ? "" : " — محتاج صلاحية تعديل السعر عشان تحفظ صنف جديد"}</span>`}</label>
+      <label class="chk" id="noPriceRow" ${id || !canPrice ? "hidden" : ""}><input type="checkbox" name="no_price" id="noPriceIn" ${it.no_price ? "checked" : ""}> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو يُسعَّر بعدين)</label>
       <label class="f">اسم العبوة <input name="pack_unit_name" value="${esc(unitVal(it.pack_unit_name, "علبة"))}"></label>
-      <label class="f">اسم الوحدة الصغيرة <input name="base_unit_name" value="${esc(unitVal(it.base_unit_name, modal ? "وحدة" : "شريط"))}" placeholder="شريط / أمبول / قرص"></label>
+      <label class="f">اسم الوحدة الصغيرة <input name="base_unit_name" value="${esc(unitVal(it.base_unit_name, "وحدة"))}" placeholder="شريط / أمبول / قرص"></label>
       <label class="f">عدد الوحدات في العبوة <input name="pack_size" type="number" min="1" step="1" value="${it.pack_size}" ${id && it.stock_qty ? "disabled" : ""}>
         ${id && it.stock_qty ? `<span class="muted">مقفلة لأن للصنف رصيدًا</span>` : ""}
         ${!modal && id && !it.is_service && canFixPack() && (it.pack_size > 1 || packAsk(it)) ? `<button type="button" class="btn small secondary" id="packFixBtn">${packAsk(it) ? PACK_QUESTIONS[packAsk(it)][0] : "تصحيح عدد الوحدات (الرصيد يتحوّل معاه)"}</button>` : ""}</label>
@@ -3725,6 +3986,22 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       ${id ? `<button type="button" class="btn small secondary" data-rm="${esc(b.code)}">إزالة</button>` : ""}</li>`).join("")}</ul>
     <div class="row"><input id="bcNew" lang="en" dir="ltr" placeholder="امسح هنا" autocomplete="off"><button type="button" class="btn small secondary" id="bcAdd">أضف</button></div>
     <div class="row mt"><button class="btn">احفظ</button></div></form>`;
+  // 0059 (owner 06/12/2026 22:23): «إزاي كارت الصنف يتحفظ من غير إضافة سعر الجمهور؟» — a new item needs a price.
+  // The one way out is a choice, not an empty box: the «الصنف بدون سعر» tick (sample, gift, priced later), or a
+  // service. Someone who may not set prices at all cannot give one: the tick is theirs already, and the item is
+  // saved without a price and shows in «فحص بيانات الأصناف» for the owner.
+  const priceIn = $("#priceIn"), noPriceIn = $("#noPriceIn");
+  if (priceIn && noPriceIn) {
+    const syncNoPrice = () => {
+      if (id) return;        // creation only: on an existing item the tick is not shown, and the price box is the
+                             // way to price it (review of 0059: a ticked item could never be priced again)
+      const off = noPriceIn.checked;
+      if (canPrice) { priceIn.disabled = off; priceIn.required = !off; }
+      if (off) priceIn.value = "";
+    };
+    noPriceIn.addEventListener("change", syncNoPrice);
+    syncNoPrice();
+  }
   const newCodes = new Set(), removedCodes = new Set();
   const perform = modal ? modal.run : async (action) => {
     try { await action(); } catch (err) { toast(err.message, true); }
@@ -3779,7 +4056,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       pack_unit_name: v("pack_unit_name") || "علبة", base_unit_name: v("base_unit_name") || "وحدة",
       min_stock: v("min_packs") ? +v("min_packs") * pack : 0, max_stock: v("max_packs") ? +v("max_packs") * pack : null,
       rx_required: f.rx_required.checked, misuse_risk: f.misuse_risk.checked, sale_note: v("sale_note") || null,
-      is_service: f.is_service.checked, hide_on_receipt: f.hide_on_receipt.checked, ...(f.hidden ? { hidden: f.hidden.checked } : {}) };
+      is_service: f.is_service.checked, hide_on_receipt: f.hide_on_receipt.checked,
+      // 0059: the tick is a creation choice only. Sending it on an edit refused the price that is the repair
+      // path, and the server clears the mark by itself when a price is given (catalog.update_item).
+      ...(!id && f.no_price ? { no_price: f.no_price.checked } : {}),
+      ...(f.hidden ? { hidden: f.hidden.checked } : {}) };
     if (data.is_service && !id && ["شريط", "وحدة"].includes(data.base_unit_name)) { data.base_unit_name = "مرة"; data.pack_unit_name = "خدمة"; }
     if (v("pack_size") !== undefined) data.pack_size = pack;
     if (v("public_price") !== undefined) data.public_price = toPiasters(v("public_price"));
@@ -3799,6 +4080,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     if (id && (data.dosage_form || "") === (it.dosage_form || "")) delete data.dosage_form;
     perform(async () => {
       let iid = id, saved = it, warn = "";
+      if (id && data.public_price !== undefined && data.public_price !== it.public_price) {
+        const choice = await askStockPrice(id, data.public_price);
+        if (choice === null) return;                       // «رجوع» in the question: nothing is saved
+        if (choice) data.stock_price = choice;
+      }
       if (id && (!modal || Object.keys(data).length)) {
         saved = await api(`/api/items/${id}`, { method: "PATCH", body: data });
         if (saved?.warning) warn = saved.warning;
@@ -4219,7 +4505,7 @@ async function viewCountSession(id) {
   app.innerHTML = `
   <section class="panel">
     <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
-    <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالوحدة الصغرى (شريط/وحدة).</p>
+    <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
@@ -4250,10 +4536,16 @@ async function viewCountSession(id) {
   const chooseItem = (it) => {
     foundMode = false;
     COUNT_ITEM = it;
+    const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;   // ADR-021: same pair as a sale line
     $("#cntPick").innerHTML = "";
     $("#cntItem").innerHTML = `<div class="panel"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
       <div class="muted">${esc(it.strength_norm || "")} ${esc(it.dosage_form || "")} — العبوة ${it.pack_size} ${esc(unitName(it))} — موقع ${esc(it.location || "—")}</div>
-      <div class="row mt"><label class="f">الكمية <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>
+      <div class="row mt">${mix
+        ? `<label class="f">${esc(packName(it))} <input id="cntQtyP" type="number" min="0" step="1" inputmode="numeric"></label>
+           <span class="plus">+</span>
+           <label class="f">${esc(unitName(it))} <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>`
+        : `<label class="f">الكمية (${esc(unitName(it))}) <input id="cntQty" type="number" min="0" step="1" inputmode="numeric"></label>`}
+      <span id="cntMixOut" class="muted small"></span>
       <label class="f">الموقع <input id="cntLoc" value="${esc(it.location || "")}"></label>
       <label class="f"><span>إضافة على السابق</span><input id="cntAdd" type="checkbox"></label>
       <button class="btn" id="cntSave">حفظ</button>
@@ -4261,15 +4553,34 @@ async function viewCountSession(id) {
       <div id="cntFoundBox" class="row mt" hidden><label class="f">رقم التشغيلة <input id="cntBatch" autocomplete="off"></label>
       <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
       <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
-    $("#cntQty").focus();
+    // the base units the two boxes add up to, while they are being typed: 30 + 4 shows 604 on the screen too
+    const showQty = () => {
+      const q = countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps);
+      $("#cntMixOut").textContent = q == null ? "" : `= ${q} وحدة`;
+    };
+    $("#cntQtyP")?.addEventListener("input", showQty);
+    $("#cntQty").addEventListener("input", showQty);
+    ($("#cntQtyP") || $("#cntQty")).focus();
     $("#cntFound")?.addEventListener("click", enterFound);
     $("#cntExp")?.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
     $("#cntSave").addEventListener("click", () => save(false));
+    // Enter on the box count saves when no units were typed, and moves to the units box when some were
+    $("#cntQtyP")?.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (String($("#cntQty").value).trim() === "") save(false); else $("#cntQty").focus();
+    });
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
+  };
+  // ADR-021: the two boxes are what is typed, the base units are what the stocktake stores (the model is unchanged)
+  const typedCount = () => {
+    const ps = Math.max(1, COUNT_ITEM?.pack_size || 1);
+    return ps > 1 && !COUNT_ITEM?.is_service
+      ? countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps) : typedWhole($("#cntQty").value);
   };
   let saving = false;
   const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
-    const qty = typedWhole($("#cntQty").value);
+    const qty = typedCount();
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
     if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
     saving = true;
@@ -4278,8 +4589,8 @@ async function viewCountSession(id) {
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
         reason, confirm_big_difference: confirmBig,
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
-      // the running total after an «إضافة», not only the number typed
-      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${r.qty ?? qty}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
+      // the running total after an «إضافة», not only the number typed, and in boxes + units as it was typed
+      toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${fmtStock(r.qty ?? qty, COUNT_ITEM) || (r.qty ?? qty)}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
@@ -4316,6 +4627,8 @@ async function viewCountSession(id) {
       if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
     }
     if ($("#cntQty")) $("#cntQty").value = saved.qty || "";
+    // the box count comes back too, and the base-unit line is drawn again from the two boxes (ADR-021)
+    if ($("#cntQtyP")) { $("#cntQtyP").value = saved.qtyP || ""; $("#cntQtyP").dispatchEvent(new Event("input")); }
     if ($("#cntLoc") && typeof saved.loc === "string") $("#cntLoc").value = saved.loc;
     if ($("#cntAdd")) $("#cntAdd").checked = !!saved.add;
     applyScreenScroll({ win: saved.scroll?.win || 0 });
@@ -4324,7 +4637,7 @@ async function viewCountSession(id) {
   SCREEN_CAPTURE = () => ({
     kind: "counts", hash: `#/counts/${id}`, state: {
       sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
-      qty: $("#cntQty")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
+      qty: $("#cntQty")?.value || "", qtyP: $("#cntQtyP")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
       found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
     },
@@ -4356,8 +4669,8 @@ async function viewCountSession(id) {
         <div>عجز (وحدات)<b>${v.summary.shortage_units}</b></div><div>زيادة (وحدات)<b>${v.summary.excess_units}</b></div>
         <div>أصناف لم تُجرد ولها رصيد<b>${v.summary.uncounted_items}</b></div></div>
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
-        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${l.system_qty}</td>
-          <td>${l.counted}</td><td>${l.moves_after_count}</td><td>${l.difference}</td><td>${esc(l.value ?? "")}</td>
+        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${countQtyCell(l.system_qty, l)}</td>
+          <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
           <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
@@ -4373,6 +4686,9 @@ async function viewCountSession(id) {
         if (short.length && !$("#cntWhy").value) { toast("اختر سبب العجز (لكل الأصناف أو لكل صنف)", true); $("#cntWhy").focus(); return; }
         let reason = null;
         if (zero) { reason = prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
+        // ADR-021: a large adjustment is shown in money and asked about once, before the one press that posts it
+        const big = countLargeAdjustment(v);
+        if (big.large && !confirm(countLargeMessage(big, v.summary))) return;
         if (!confirm("اعتماد الجرد وتسجيل التسويات في المخزون؟")) return;
         try {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
@@ -4418,6 +4734,58 @@ function countLotText(l) {
 function countLotNote(l) {
   const t = countLotText(l);
   return t ? `<div class="muted small"><span>تشغيلة</span> <bdi>${esc(t)}</bdi>${l.is_new ? ` <span class="badge b-ok">جديدة</span>` : ""}</div>` : "";
+}
+// ADR-021: a counted quantity and the difference read in the item's own boxes and units, with the base units under
+// them: «28 علبة + 4» beside the bare base-unit figure, so a person sees the box that is missing.
+function countQtyCell(q, l) {
+  if (q == null) return "";
+  const mix = Math.max(1, l.pack_size || 1) > 1;
+  return `<bdi>${esc(fmtStock(q, l) || "0")}</bdi>${mix ? `<div class="muted small">${q} وحدة</div>` : ""}`;
+}
+function countDiffCell(l) {
+  const d = l.difference || 0;
+  if (!d) return "<bdi>0</bdi>";
+  const units = `${d > 0 ? "+" : "−"}${Math.abs(d)} وحدة`;
+  if (Math.max(1, l.pack_size || 1) <= 1) return `<bdi>${units}</bdi>`;
+  return `<bdi>${esc(fmtStockSigned(d, l))}</bdi><div class="muted small">${units}</div>`;
+}
+// ADR-021 (docs/DECISIONS.md): when a count adjustment is large enough to stop and ask. Two independent tests on
+// every line: its money (100 EGP or more) or its shelf (one full pack, or 20 units for an item with no pack) — either
+// one opens the question, so a whole box off a cheap fast mover is never waved through for being cheap. Plus the whole
+// adjustment at 1,000 EGP. The gate lives in this screen only; the approval path and the server's rules are untouched.
+const COUNT_LARGE_LINE = 10000;        // piasters: one line's difference worth 100.00 EGP
+const COUNT_LARGE_ALL = 100000;        // piasters: the whole adjustment worth 1,000.00 EGP
+const COUNT_LARGE_UNITS = 20;          // base units: one shelf pack, for an item with no pack
+function countLargeLines(v) {
+  return (v.lines || []).filter((l) => {
+    if (countSkipped(l) || !l.difference) return false;
+    if (l.value_piasters != null && Math.abs(l.value_piasters) >= COUNT_LARGE_LINE) return true;
+    const ps = Math.max(1, l.pack_size || 1);
+    return Math.abs(l.difference) >= (ps > 1 ? ps : COUNT_LARGE_UNITS);
+  });
+}
+function countLargeAdjustment(v) {
+  const lines = countLargeLines(v);
+  const s = v.summary || {};
+  const gross = (s.shortage_value_piasters || 0) + (s.excess_value_piasters || 0);
+  return { large: lines.length > 0 || gross >= COUNT_LARGE_ALL, lines };
+}
+// the money of the whole adjustment, summed by the server in piasters; the screen only prints it
+function countLargeMessage(big, s) {
+  const money = (p) => `${p < 0 ? "−" : ""}${(Math.abs(p) / 100).toFixed(2)} ج`;
+  const out = ["الفرق في الجرد كبير:",
+    ...big.lines.slice(0, 3).map((l) => `${l.label}: ${fmtStockSigned(l.difference, l)} (${l.difference > 0 ? "+" : "−"}${Math.abs(l.difference)} وحدة)`) ];
+  if (big.lines.length > 3) out.push("وفي سطور تانية كمان");
+  if (s.adjustment_value_piasters == null) out.push("قيمة التسوية مش ظاهرة: محتاجة صلاحية عرض التكلفة");
+  else if (!s.shortage_value_piasters && !s.excess_value_piasters) out.push(`قيمة التسوية كلها: ${money(0)}`);
+  else {
+    if (s.shortage_value_piasters) out.push(`قيمة العجز: ${money(s.shortage_value_piasters)}`);
+    if (s.excess_value_piasters) out.push(`قيمة الزيادة: ${money(s.excess_value_piasters)}`);
+    if (s.shortage_value_piasters && s.excess_value_piasters) out.push(`الصافي: ${money(s.adjustment_value_piasters)}`);
+  }
+  if (s.uncosted_lines) out.push("وفي سطور بدون تكلفة مسجلة مش داخلة في القيمة");
+  out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
+  return out.join("\n");
 }
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
@@ -6837,8 +7205,13 @@ async function viewProcurement() {
     if (d) { delete p[d.dataset.id]; PR_PRICES.set(p); drawPrices(); return; }
     if (!s) return;
     try {
-      await api(`/api/items/${encodeURIComponent(s.dataset.id)}`, { method: "PATCH", body: { public_price: p[s.dataset.id].price } });
-      delete p[s.dataset.id]; PR_PRICES.set(p); toast("اتحدّث السعر"); load().catch(() => {});
+      const row = p[s.dataset.id];
+      const choice = await askStockPrice(s.dataset.id, row.price);
+      if (choice === null) return;
+      const body = { public_price: row.price, ...(choice ? { stock_price: choice } : {}) };
+      const saved = await api(`/api/items/${encodeURIComponent(s.dataset.id)}`, { method: "PATCH", body });
+      delete p[s.dataset.id]; PR_PRICES.set(p);
+      toast(saved?.warning || "اتحدّث السعر", saved?.warning ? "warn" : false, saved?.warning ? 8000 : 0); load().catch(() => {});
     } catch (er) { toast(er.message, true); }
   });
   $("#prOrderClear").addEventListener("click", () => { PR_ORDER.set({}); $("#prMsg").innerHTML = ""; draw(); });
@@ -7362,6 +7735,7 @@ function posInvoiceCard(line) {
   const attr = ["data-pos-card", "data-disc", "data-damt", "data-qp", "data-qu", "data-plus", "data-minus", "data-rm"]
     .find((name) => active.hasAttribute(name));
   showInvoiceItemCard(line.item_id, {
+    onPriceSaved: async () => { if (SALE?.id === sid) { SALE = await api(`/api/sales/${sid}`); renderCart(); renderSide(); } },
     restore: async () => {
       await POS.saving;
       await Promise.allSettled(pendingPosAdds(sid));
@@ -7384,7 +7758,9 @@ document.addEventListener("keydown", async (e) => {
   const k = (e.ctrlKey ? "Ctrl+" : "") + e.key, typing = e.target.matches?.("input, select, textarea") && e.target.id !== "posQ";
   const go = (fn) => { e.preventDefault(); Promise.resolve().then(fn).catch((er) => toast(er.message, true)); };
   const act = posAction(k);
-  if (POS.completing) { if (act) e.preventDefault(); return; }
+  // a finish key pressed while the last press is still working is kept (POS.again), not swallowed: the refusal's
+  // reload used to eat it and the sale never completed
+  if (POS.completing) { if (act) e.preventDefault(); if (act === "done" && !e.repeat) POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   if (act === "search") return go(() => { POS_SEL = -1; posMark(); $("#posQ")?.focus(); $("#posQ")?.select(); });
   if (act === "item_card") {
     const id = e.target.closest?.("#posCart tr")?.querySelector("[data-rm]")?.dataset.rm;
@@ -7494,7 +7870,7 @@ function pendingPosAdds(sid) {
 function trackPosAdd(work) {
   const sid = SALE.id;
   const pending = work.catch((er) => {
-    if (SALE?.id === sid) toast(er.message, true);
+    if (SALE?.id === sid) { toast(er.message, true); POS.addFail = er.message; }   // kept for the finish press (D1)
     return false;
   }).finally(() => {
     POS.adding.delete(pending);
@@ -7534,6 +7910,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   const update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { item_id: item.id, packs, units, client_ref: newKey() } });
   if (SALE?.id !== sid || !$("#posCart") || update.version < SALE.version) return;
   SALE = update;
+  saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const added = SALE.lines.find((l) => l.item_id === item.id);
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
     toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
@@ -7858,7 +8235,7 @@ function renderSide() {
       <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
       <div class="pos-tender">
         ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
-        ${!POS.split && POS.method === "cash" ? `<label class="f mt">العميل دفع <input id="payGiven" type="number" step="0.01" min="0" class="big" placeholder="${money(dueNow(s))}" ${s.lines.length ? "" : 'disabled title="ضيف صنف الأول"'} autocomplete="off"></label>
+        ${(!POS.split && POS.method === "cash") || (POS.split && cashDueNow(s) > 0) ? `<label class="f mt">${POS.split ? "العميل دفع كاش" : "العميل دفع"} <input id="payGiven" type="number" step="0.01" min="0" class="big" placeholder="${money(cashDueNow(s))}" ${s.lines.length ? "" : 'disabled title="ضيف صنف الأول"'} autocomplete="off"></label>
           <div class="sum ok" id="changeBox" hidden><span>الباقي للعميل</span><b id="changeV"></b></div>` : ""}
       </div>
       <button type="button" class="btn small secondary" id="posDetailsToggle" aria-controls="posDetails" aria-expanded="${!!POS.details}">تفاصيل الفاتورة</button>
@@ -7972,9 +8349,9 @@ function renderSide() {
     else complete();
   });
   $("#payGiven")?.addEventListener("input", (e) => {
-    const g = toPiasters(e.target.value), ch = g - dueNow(s);
-    $("#changeBox").hidden = !(g >= dueNow(s)); $("#changeV").textContent = money(ch);
-    if ($("#keepBox")) $("#keepBox").hidden = !(g > dueNow(s) && g - dueNow(s) <= 5000);   // real change only (50 EGP)
+    const g = toPiasters(e.target.value), ch = g - cashDueNow(s);          // a split payment: the cash part only
+    $("#changeBox").hidden = !(g >= cashDueNow(s)); $("#changeV").textContent = money(ch);
+    if ($("#keepBox")) $("#keepBox").hidden = !(g > cashDueNow(s) && g - cashDueNow(s) <= 5000);   // real change only (50 EGP)
     $("#noChange").hidden = !(ch > 0);
     $("#noChangeRes").innerHTML = "";
     if (!$("#noChange").hidden && !POS.noCoinsAsked) {          // the hint: from the last close, once per invoice
@@ -8125,6 +8502,11 @@ function dueNow(s) {
   if (manual != null) return s.total + manual;
   return POS.method === "cash" ? s.total + roundNear(s.total, s.rounding_step || 0) : s.total;
 }
+// what the customer hands over in cash: the whole invoice for one cash payment, the cash part of a split payment
+// (the card part never becomes change — the panel said «مفيش» for every split sale, manager/Codex 06/12)
+function cashDueNow(s) {
+  return POS.split ? POS.parts.filter((p) => p.method === "cash").reduce((t, p) => t + (p.amount || 0), 0) : dueNow(s);
+}
 function currentPayments() {
   if (POS.split) return POS.parts.filter((p) => p.amount > 0).map((p) => ({ method: p.method, amount: p.amount, channel_id: p.channel_id || null }));
   return [{ method: POS.method, amount: dueNow(SALE), channel_id: ["card", "transfer"].includes(POS.method) ? ($("#posSide [data-ch]")?.value || POS.channel) : null }];
@@ -8133,8 +8515,21 @@ function currentPayments() {
 // a discount still being typed (line or invoice): saved before completion like a delivery field (Codex #400)
 const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");
 async function complete(findings = null) {
-  if (POS.completing || !SALE || !$("#posDone")) return;
+  if (!SALE || !$("#posDone")) return;
+  // A press while the last one is still working is kept, not thrown away. A refusal reloads the invoice and the
+  // cashier's second press used to land inside that reload and vanish: the sale then never completed, and the
+  // screen looked like a button that stopped working (manager, 06/12).
+  if (POS.completing) { POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   POS.completing = true;
+  POS.again = false;
+  // Only a completion the server itself refused (or that failed on the way) may be pressed again for the cashier.
+  // Every other way out of this press (an item that was not added, an edit that was not saved, a customer to
+  // choose, a finding to answer) asks the cashier to look first, so the waiting press is dropped there (Codex P1
+  // #674, rounds 3 and 4): a list of the paths that may replay, not of the ones that may not.
+  POS.againOk = false;
+  const btn = $("#posDone");
+  // a second press sees that it is working: a button that looks dead is what the owner pressed twice (night 06/12)
+  if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
   const sid = SALE.id;
   try {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
@@ -8144,13 +8539,46 @@ async function complete(findings = null) {
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
     const added = await Promise.all(pendingPosAdds(sid));
-    if (added.includes(false) || SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) return;
+    // a scan that never reached the invoice used to end the press with nothing on screen at all
+    if (added.includes(false)) {          // the reason the scan gave stays in the sentence (D1)
+      const why = String(POS.addFail || "صنف لم يُضف للفاتورة").replace(/[\s.،,]+$/u, "");   // a reason with its own full stop
+      POS.addFail = null;
+      POS.again = false;                  // the invoice is not what the cashier pressed on: a fresh press, never a replay (Codex P1 #674)
+      toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
+      return;
+    }
+    if (SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) { POS.again = false; return; }
     while (await finishSale(findings, sid)) { /* retry with the reason the cashier entered */ }
   } catch (er) { toast(er.message, true); }
   finally {
     app.inert = false;
     POS.completing = false;
+    const b = $("#posDone");                       // the same button, unless the screen was redrawn meanwhile
+    if (b && b === btn) { b.disabled = SALE ? !(SALE.lines.length || pendingPosAdds(SALE.id).length) : false; b.removeAttribute("aria-busy"); }
     if (!document.activeElement?.closest(".pos") && !$("dialog[open]")) $("#posQ")?.focus();
+    // the press that waited: honoured only if the server still has the invoice the cashier pressed on. The copy on
+    // the screen can be the one from before the refusal (the reload after it failed, or never ran), and replaying
+    // onto it sent the old total and left the cashier on «المدفوع لا يساوي المطلوب» with no way forward (reviewer,
+    // 06/12). So the invoice is read again here, and a read that fails is never replayed.
+    if (POS.again && !POS.againOk) POS.again = false;
+    if (POS.again) {
+      const waited = POS.again; POS.again = false;
+      // the press belongs to the invoice it was made on: once that invoice is sold (or the screen moved to another
+      // draft) it is dropped, never replayed onto the next invoice — that sold a second draft unasked (Codex P1 #674)
+      if (SALE && $("#posDone") && waited.id != null && SALE.id === waited.id) {
+        let now = null;
+        try { now = await api(`/api/sales/${waited.id}`); } catch { now = null; }
+        if (SALE?.id !== waited.id) { /* the cashier moved to another invoice while the invoice was being read */ }
+        else if (!now) toast("راجع الفاتورة واضغط إتمام البيع تاني", true);
+        else if (now.id !== waited.id || now.status !== "draft") { /* already sold or another invoice: nothing to replay */ }
+        else if (now.version !== waited.version || now.total !== waited.total) {   // a price move does not bump the version
+          SALE = now; renderCart(); renderSide();      // the new total on the screen, so the next press sells it
+          toast("الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني", true);
+        } else setTimeout(() => {          // checked again when it runs: the screen must still be on that same invoice
+          if (SALE?.id === waited.id && SALE.version === waited.version && SALE.total === waited.total && !POS.completing) complete();
+        }, 0);
+      }
+    }
   }
 }
 
@@ -8201,23 +8629,37 @@ async function finishSale(findings, sid) {
   SALE.request_id = SALE.request_id || newKey();
   // «خليها رصيد للعميل»: the change he leaves is his credit, so no receipt says it is still due (Codex P2 on #424)
   const keepIt = !!$("#keepChange")?.checked && given > cashPart, shown = keepIt ? cashPart : given;
+  // read before the request: completing the sale frees the payment choice, and with it the split parts
+  const changeDue = POS.split ? cashPart : dueNow(SALE);   // the change is the cash part's: 60 card + 50 cash on 100 hands back 10
   try {
     const done = await api(`/api/sales/${sid}/complete`, { method: "POST",
       body: { payments, safety_decisions: decisions, version: SALE.version, request_id: SALE.request_id, cash_given: given, keep_change: keepIt,
               ...(posManual(SALE) != null ? { manual_rounding: posManual(SALE) } : {}),
               cost_reason: SALE.cost_reason || null, receipt: receiptWanted(SALE, RCFG, POS.rcpt[sid]), defer_devices: true } });
     delete POS.rcpt[sid]; POS.noCoinsAsked = false; posPayFree(sid);
+    // what the panel keeps: read before the invoice is cleared from the screen
+    // the change on the panel is the cash part's: 100 paid 60 card + 50 cash hands back 10, not 50 - 100
+    const summary = { id: done.id, no: done.sale_no, total: SALE.total, given: shown, due: changeDue };
     try { sessionStorage.setItem("posLast", JSON.stringify({ id: done.id, no: done.sale_no })); } catch { /* this tab only */ }
     toast(`✓ تم البيع — فاتورة رقم ${done.sale_no}${done.kind === "delivery" ? (done.delivery?.cash_due ? ` (توصيل: ${money(done.delivery.cash_due)} ج نقدي مع مندوب التوصيل حتى يسلّمها)` : " (توصيل: مدفوعة من غير نقدي، مفيش فلوس مع المندوب)") : ""}`);
     if (SALE?.id === sid) SALE = null;
     try {
       if (location.hash.startsWith("#/pos")) await viewPos(true, sid);
+    } catch {
+      // the sale is saved; a screen that did not redraw must not be reported as a failed sale
+      toast("تم البيع، لكن الشاشة لم تتحدث — افتح شاشة البيع من جديد", "warn", 8000);
     } finally {
+      showSaleDone(summary);          // after the redraw, so it sits on the screen the cashier is looking at
       app.inert = false;
       $("#posQ")?.focus();
-      showCheckoutDevices(done, shown).catch(() => checkoutDeviceNotice(done, "unknown", "unknown"));
+      // a device read that failed or timed out is not «… جاري تجهيز الإيصال»: the panel says the answer is missing
+      showCheckoutDevices(done, shown).catch(() => {
+        saleDoneReceipt("مفيش معلومات عن الطباعة — اضغط «اطبع الإيصال» لو العميل عايزه", done.id);
+        checkoutDeviceNotice(done, "unknown", "unknown");
+      });
     }
   } catch (er) {
+    POS.againOk = er.code !== "safety_unresolved";   // the completion itself was refused: the waiting press may replay
     toast(er.message, true);
     app.inert = false;
     if (SALE?.id !== sid || !$("#posDone")) return;
@@ -8241,6 +8683,49 @@ async function finishSale(findings, sid) {
   }
 }
 
+// ------------------------------------------------------------------ the finished sale, kept on the screen
+// Owner (night 06/12): «إتمام البيع» sometimes closed the screen with no confirmation and no receipt. A saved sale
+// now ends on a panel that stays until the cashier moves on: the invoice number, the total, the change and what
+// the printer and the drawer actually answered, with the receipt one press away. The toast alone lasts three
+// seconds and the screen redraws to a new empty invoice, which is what looked like a close with nothing in it.
+function saleDoneClose() { $("#saleDone")?.remove(); }
+function saleDoneReceipt(text, saleId) {
+  const at = $("#saleDoneRcpt"), box = at?.closest("#saleDone");
+  if (!at) return;
+  if (saleId && box && box.dataset.sale !== saleId) return;   // a late answer for another sale never lands here (D2)
+  at.textContent = text;
+}
+function showSaleDone(sale) {
+  saleDoneClose();
+  const box = document.createElement("div");
+  box.id = "saleDone"; box.className = "panel sale-done noprint"; box.dataset.sale = sale.id;
+  box.setAttribute("role", "status"); box.setAttribute("aria-live", "polite");
+  const change = sale.given > 0 && sale.due != null ? sale.given - sale.due : 0;
+  box.innerHTML = `<p class="sale-done-t">✓ تم البيع — فاتورة رقم <b>${esc(sale.no)}</b></p>
+    <p class="muted small">الإجمالي ${money(sale.total)} ج${sale.given > 0 ? ` · دفع ${money(sale.given)} ج` : ""}${change > 0 ? ` · الباقي ${money(change)} ج` : ""}</p>
+    <p class="small" id="saleDoneRcpt">… جاري تجهيز الإيصال</p>
+    <div class="row"><button type="button" class="btn" id="saleDonePrint">🧾 اطبع الإيصال</button>
+      <button type="button" class="btn secondary" id="saleDoneNew">فاتورة جديدة</button>
+      <button type="button" class="link" id="saleDoneX">إغلاق</button></div>`;
+  const at = $("#posCart") || $("#app");
+  if (at) at.parentNode.insertBefore(box, at); else document.body.append(box);
+  // printing v2: the receipt goes to the printer; a page is only the dialog's choice, never opened here
+  $("#saleDonePrint").addEventListener("click", () => printDoc("receipt", sale.id, { given: sale.given }));
+  $("#saleDoneNew").addEventListener("click", () => { saleDoneClose(); $("#posQ")?.focus(); });
+  $("#saleDoneX").addEventListener("click", saleDoneClose);
+  return box;
+}
+// what the panel says about the receipt: the printer's own answer, never a guess. "browser" is only the owner's
+// own choice when the server says so: with no printer set up the answer is "browser" too, and a green tick there
+// would tell the cashier the receipt went somewhere when nothing opened (reviewer, 06/12)
+function receiptLine(receipt, drawer, browserOnPurpose) {
+  const r = receipt === "sent" ? "✓ الإيصال اتبعت للطابعة"
+    : receipt === "browser" ? (browserOnPurpose ? "✓ الإيصال فتح للطباعة من المتصفح" : "⚠ الطابعة غير مضبوطة — اضغط «اطبع الإيصال»")
+    : receipt === "failed" ? "⚠ الإيصال لم يُطبع — اضغط «اطبع الإيصال»" : "مفيش إيصال مطلوب لهذه الفاتورة — تقدر تطبعه من هنا";
+  const d = drawer === "sent" ? " · الدرج اتفتح" : drawer === "failed" ? " · افتح الدرج بـ F8 أو بالمفتاح" : "";
+  return r + d;
+}
+
 const checkoutPrinted = new Set();
 // The sale's receipt did not go to a printer (none set, or the printer refused): once per sale, ask instead of
 // opening a page. "browser" chosen on purpose in the settings is the owner's own choice, so that one prints the page.
@@ -8256,17 +8741,29 @@ async function showCheckoutDevices(sale, given) {
   let dv = sale.devices;
   if (sale.devices_pending) {
     const end = Date.now() + 60000;
-    while (!dv && Date.now() < end) {
-      ({ devices: dv } = await api(`/api/sales/${sale.id}/devices`));
-      if (!dv) await new Promise((resolve) => setTimeout(resolve, 300));
-    }
+    try {
+      while (!dv && Date.now() < end) {
+        ({ devices: dv } = await api(`/api/sales/${sale.id}/devices`));
+        if (!dv) await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    } catch { dv = null; }        // a device read that failed is an answer we do not have: the line below says so,
+                                  // instead of leaving «… جاري تجهيز الإيصال» on the panel for good (Codex P2 #674)
   }
-  if (!dv && !sale.devices_pending) return;
-  offerReceiptPage(sale.id, dv, given);
+  // no device answer at all used to end here with nothing said — and after a 60 s poll that never got one it fell
+  // through to «مفيش إيصال مطلوب», telling a cashier who asked for a receipt that he never asked (D5)
+  if (!dv) {                       // say what is missing for the receipt, and still report the drawer's own result
+    saleDoneReceipt("مفيش معلومات عن الطباعة — اضغط «اطبع الإيصال» لو العميل عايزه", sale.id);
+    checkoutDeviceNotice(sale, "unknown", "unknown");
+    return;
+  }
+  offerReceiptPage(sale.id, dv, given);          // printing v2's path: ask instead of opening a page
+  saleDoneReceipt(receiptLine(dv?.receipt, dv?.drawer, dv?.browser_on_purpose), sale.id);
   checkoutDeviceNotice(sale, dv?.receipt || "unknown", dv?.drawer || "unknown", dv?.message);
 }
 
 function checkoutDeviceNotice(sale, receipt, drawer, message) {
+  // every caller of this runs with the panel already on screen (showSaleDone comes first), so a drawer line gated
+  // on the panel being absent is dead code — and it was the only warning that the drawer would not open (D4)
   const warn = [];
   if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — لم تُفتح صفحة طباعة، فاطبع الفاتورة من المتصفح أو أعد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
@@ -8531,23 +9028,60 @@ async function viewShift(opts = {}) {
       if (countKey() !== key) { toast("تغيّر العدد أثناء التأكيد: راجع الأرقام واضغط «إغلاق الشيفت» مرة أخرى", true); return; }
       if (lastSplit && !confirm(`هيفضل في الخزينة ${money(lastSplit.float_left)} ج، ويتحوّل للخزينة الرئيسية ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
     }
-    try {
-      const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
-      if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
-      const r = await api("/api/cash/close", { method: "POST", body });
+    const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
+    const sendClose = async (b) => {
+      const r = await api("/api/cash/close", { method: "POST", body: b });
       const d = r.difference, moved = r.float_left != null ? r.counted_cash - r.float_left : null;
       app.innerHTML = `<section class="panel narrowpanel"><h1>تم إغلاق الشيفت</h1><p>${esc(r.register_name || sh.register_name)}</p>
-        <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
+        <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة (مفيش فرق)" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
         <div class="totals"><div>المتوقع<b>${money(r.expected_cash)}</b></div><div>المعدود<b>${money(r.counted_cash)}</b></div>
           ${moved != null ? `<div>اتحوّل من الخزينة<b>${money(moved)}</b></div><div>الفكة للشيفت الجاي<b>${money(r.float_left)}</b></div>` : ""}</div>
+        ${r.float_short ? `<p class="result b-warn">⚠ الفكة للشيفت الجاي ناقصة ${money(r.float_short)} ج — المطلوب ${money(r.float_target)} ج، واتسجلت على الشيفت</p>` : ""}
         <div class="row mt"><button type="button" class="btn" data-print="shift" data-id="${esc(r.id)}">اطبع التقرير</button><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
       printDoc("shift", r.id);                       // straight to the receipt printer; a dialog only if it cannot
+    };
+    try {
+      await sendClose(body);
     } catch (err) {
+      // a close that leaves the next shift short of the float is refused until somebody says why: the dialog asks
+      // for the reason and the SAME close goes again with it. Nothing was saved on the refused attempt (no status,
+      // no money), so the retry is the first close, not a second one
+      if (err.code === "float_short_needs_reason") {
+        const why = await askFloatReason(err.details);
+        if (!why) return;
+        try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
+        return;
+      }
       toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
-      if (err.code === "difference_note_required") e.target.note.focus();
+      if (err.code === "difference_note_required") f.note.focus();
     }
+  });
+}
+
+// The float for the next shift came up short of the owner's target: the close does not pass until the reason is
+// written (three characters at least, the same rule a cash movement's reason has). The dialog collects it and the
+// caller sends the same close again with it as the note, so the reason lands on the shift, the report and the paper.
+function askFloatReason(details) {
+  let dlg = $("#floatWhy");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "floatWhy"; document.body.append(dlg); }
+  dlg.returnValue = "";
+  dlg.innerHTML = `<form method="dialog" class="approve"><h2>الفكة للشيفت الجاي ناقصة</h2>
+    <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p>
+    <label>سبب النقص<input name="why" minlength="3" maxlength="120" required></label>
+    <p class="muted" data-err>اكتب 3 حروف على الأقل</p>
+    <div class="row"><button class="btn" value="ok">متابعة التقفيل</button>
+      <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+  dlg.showModal();
+  dlg.querySelector("[name=why]").focus();
+  return new Promise((done) => {
+    dlg.addEventListener("close", function once() {
+      dlg.removeEventListener("close", once);
+      const why = (dlg.querySelector("[name=why]").value || "").trim();
+      done(dlg.returnValue === "ok" && why.length >= 3 ? why : "");
+    });
   });
 }
 
@@ -9238,6 +9772,32 @@ async function srPropose(l, supplier) {
   } catch { /* unknown here: the server prices it */ }
   if (gen === SR.gen && ask === l.ask && !l.typed) l.unit_value = v;   // typed meanwhile: the person's value stays
 }
+// A box is whole (review 06/12): switching a typed 7 units to boxes is refused, never rounded up. Rounding up
+// sent 20 units to the shelf and credited 32.00 for an 11.20 return in the reviewer's browser case. So the
+// person keeps the units and sees why, instead of a quantity changing under their hand.
+function srUnitQty(qty, from, to, ps) {
+  if (to === from) return qty;
+  if (to === "unit") return qty * ps;
+  return qty % ps === 0 ? qty / ps : null;          // null = not a whole box: the switch is refused
+}
+// Owner 05/12/2026 7:53 PM: the return is counted in the supplier's box, from the invoice that delivered it, and
+// never more boxes than were bought from that supplier. The cap is the server's own figures, shown before saving.
+// The answer belongs to the supplier and the batch it was asked about: a response that comes back after either
+// changed, or after a newer ask on the same line, is dropped — success or failure alike — so one supplier's price
+// and limit are never read for another (Codex P2 on #675, the rule srPropose() already follows).
+async function srCap(l, byBox = ME.permissions.includes("purchases.return_by_box")) {
+  if (!byBox) { l.cap = null; l.capSup = null; return; }        // locked: the screen asks for no cap at all
+  const sup = $("#srSup")?.value, batch = l.batch_id || "";
+  if (!sup) { l.cap = null; l.capSup = null; return; }
+  const gen = SR.gen, ask = (l.capAsk = (l.capAsk || 0) + 1);
+  l.cap = null; l.capSup = null;                               // nothing of the old supplier or batch is read meanwhile
+  let cap = null;
+  try {
+    cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(batch)}`);
+  } catch { cap = null; }
+  if (gen !== SR.gen || ask !== l.capAsk || $("#srSup")?.value !== sup || (l.batch_id || "") !== batch) return;
+  l.cap = cap; l.capSup = cap ? sup : null;
+}
 // Part 3 item 6b: a purchase return from its invoice. Supplier + invoice number load the lines with paid and bonus
 // units; paid units are credited at the net invoice price plus their tax, bonus units go back on their own line at 0;
 // settlement on the supplier's account; a line that came with bonus goes back whole (owner #310) unless the person
@@ -9319,6 +9879,7 @@ async function viewSupplierReturns(arg) {
   if (arg && arg !== "new") return viewSupplierReturn(arg);
   SR.gen++; SR.busy = false;                                   // a new screen: nothing asked before counts
   const canNew = ME.permissions.includes("purchases.approve"), money_ = ME.permissions.includes("suppliers.pay") || ME.permissions.includes("costs.read");
+  const byBox = ME.permissions.includes("purchases.return_by_box");   // owner rule 06/12: off for every role but his
   const [sups, R] = await Promise.all([api("/api/suppliers"), stockReasons()]);
   app.innerHTML = `${canNew ? `<section class="panel" id="srNew"><div class="row between"><h1>مرتجع جديد للمورد</h1><a class="btn secondary" href="#/supplier-returns/invoice">مرتجع من فاتورة شراء ←</a></div>
       <div class="row"><label class="f">المورد <select id="srSup"><option value="">— اختر —</option>${sups.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
@@ -9326,7 +9887,7 @@ async function viewSupplierReturns(arg) {
       <div id="srRes" class="cands"></div>
       <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الكمية (وحدة)</th><th>السبب</th>${money_ ? "<th>قيمة الوحدة (ج)</th>" : ""}<th></th></tr></thead><tbody id="srLines"></tbody></table></div>
       <div class="row mt"><label class="f grow">ملاحظة (اسم المندوب مثلًا) <input id="srNote"></label><b id="srTot"></b><button class="btn" id="srGo">سجّل المرتجع واطبع الإذن</button></div>
-      <p class="muted">تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر.</p></section>` : ""}
+      <p class="muted">${byBox ? "الكمية بالعلبة زي ما اشتريتها من المورد، ومن فاتورة الشراء بتاعته وبنفس خصمها؛ ومينفعش ترجع علب أكتر من اللي اشتريته منه. تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر." : "تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر."}</p></section>` : ""}
     <section class="panel" id="srRep"><div class="row between"><h2>المرتجعات للموردين</h2>${reportTools("sr")}</div>${rangeBar("srRange")}<div id="srBox"></div></section>`;
   supMetaSet(sups); supPicker($("#srSup"));
   // ---- new return
@@ -9337,15 +9898,31 @@ async function viewSupplierReturns(arg) {
     const focused = document.activeElement?.dataset?.sv;
     $("#srLines").innerHTML = lines.map((l, i) => `<tr><td>${itemHtml(l.item)}</td>
       <td><select data-sb="${i}">${l.batches.map((b) => `<option value="${esc(b.batch_id || "")}" ${b.batch_id === l.batch_id ? "selected" : ""}>${esc(b.batch_no || "بدون تشغيلة")} — ${esc((b.expiry_date || "").slice(0, 7))} — متاح ${b.qty}</option>`).join("")}</select></td>
-      <td><input class="narrow" type="number" min="1" step="1" data-sq="${i}" value="${l.qty_base}"></td>
+      <td><input class="narrow" type="number" min="1" step="1" data-sq="${i}" value="${l.qty}">${byBox ? `
+        <select data-su="${i}" aria-label="الوحدة">${(l.item.pack_size || 1) > 1 ? `<option value="box" ${l.unit === "box" ? "selected" : ""}>علبة ${l.item.pack_size}</option>` : ""}<option value="unit" ${l.unit === "unit" ? "selected" : ""}>وحدة</option></select>
+        ${l.cap && l.cap.bought_units ? `<div class="muted small">من فاتورة المورد: ${l.cap.left_boxes} علبة${l.cap.left_extra_units ? ` + ${l.cap.left_extra_units} وحدة` : ""}${money_ ? ` · العلبة ${money(l.cap.box_value)} ج` : ""}</div>` : ""}` : ""}</td>
       <td><select data-sw="${i}">${Object.entries(R.supplier_return).map(([k, t]) => `<option value="${k}" ${k === l.reason ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></td>
       ${money_ ? `<td><input class="narrow" type="number" min="0" step="0.01" data-sv="${i}" value="${l.unit_value == null ? "" : money(l.unit_value)}" placeholder="بسعر الشراء"></td>` : ""}
       <td><button class="btn small danger" data-sx="${i}" aria-label="إزالة">✕</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">ابحث عن الصنف وأضفه</td></tr>`;
     if (focused != null) { const x = $(`#srLines [data-sv="${focused}"]`); if (x) x.focus(); }
-    if ($("#srTot")) $("#srTot").textContent = money_ && lines.length ? `الإجمالي: ${money(lines.reduce((a, l) => a + l.qty_base * (l.unit_value || 0), 0))} ج` : "";
-    const val = async (l) => { await srPropose(l, $("#srSup")?.value); draw(); };
+    const qtyBase = (l) => (l.unit === "box" ? l.qty * (l.item.pack_size || 1) : l.qty);
+    if ($("#srTot")) $("#srTot").textContent = money_ && lines.length ? `الإجمالي: ${money(lines.reduce((a, l) => a + qtyBase(l) * (l.unit_value || 0), 0))} ج` : "";
+    const val = async (l) => { await Promise.all([srPropose(l, $("#srSup")?.value), srCap(l)]); draw(); };
     document.querySelectorAll("[data-sb]").forEach((x) => x.addEventListener("change", () => { const l = lines[x.dataset.sb]; l.batch_id = x.value || null; val(l); }));
-    document.querySelectorAll("[data-sq]").forEach((x) => x.addEventListener("change", () => { lines[x.dataset.sq].qty_base = +x.value || 1; draw(); }));
+    document.querySelectorAll("[data-sq]").forEach((x) => x.addEventListener("change", () => {
+      const l = lines[x.dataset.sq], v = +x.value;
+      if (!Number.isInteger(v) || v < 1) { toast("الكمية لازم تكون عدد صحيح", true); draw(); return; }
+      l.qty = v; draw();
+    }));
+    document.querySelectorAll("[data-su]").forEach((x) => x.addEventListener("change", () => {
+      const l = lines[x.dataset.su], ps = l.item.pack_size || 1, next = srUnitQty(l.qty, l.unit, x.value, ps);
+      if (next == null) {                       // 7 units is not a box: nothing changes, and the screen says so
+        toast(`الكمية ${l.qty} وحدة ليست علبة كاملة (العلبة ${ps} وحدة) — اتركها بالوحدة أو اكتب مضاعف ${ps}`, true);
+        draw();
+        return;
+      }
+      l.qty = next; l.unit = x.value; draw();
+    }));
     document.querySelectorAll("[data-sw]").forEach((x) => x.addEventListener("change", () => { lines[x.dataset.sw].reason = x.value; }));
     // each keystroke is the person's value at once: an answer arriving while the field is still focused never
     // replaces it, whatever the browser does with the field it redraws (#368)
@@ -9365,16 +9942,19 @@ async function viewSupplierReturns(arg) {
     const c = await api(`/api/items/${itemId}/card`);
     const batches = (c.batches || []).filter((b) => b.qty > 0);
     if (!batches.length) { toast("هذا الصنف ليس له رصيد", true); return; }
-    const b = batches[0], l = { item: c, batches, batch_id: b.batch_id || null, qty_base: Math.min(b.qty, c.pack_size || 1), reason: (b.expiry_date || "9") < isoDay(new Date()) ? "expired" : "near_expiry", unit_value: 0 };
+    const b = batches[0], ps = c.pack_size || 1;
+    const l = { item: c, batches, batch_id: b.batch_id || null, unit: byBox && ps > 1 && b.qty >= ps ? "box" : "unit",
+      qty: byBox && ps > 1 && b.qty >= ps ? 1 : Math.min(b.qty, ps),
+      reason: (b.expiry_date || "9") < isoDay(new Date()) ? "expired" : "near_expiry", unit_value: 0 };
     lines.push(l); draw();
-    await srPropose(l, $("#srSup")?.value);
+    await Promise.all([srPropose(l, $("#srSup")?.value), srCap(l)]);
     draw();
   };
   // the proposed value is that supplier's price: another supplier, every line asked again (#324 S30)
   $("#srSup")?.addEventListener("change", async () => {
     const gen = ++SR.gen;
     SR.busy = true; $("#srGo").disabled = true;               // the return waits for the new supplier's prices
-    await Promise.all(lines.map((l) => srPropose(l, $("#srSup").value)));
+    await Promise.all(lines.map((l) => Promise.all([srPropose(l, $("#srSup").value), srCap(l)])));
     if (gen !== SR.gen) return;                                // a newer change is still asking
     SR.busy = false; $("#srGo").disabled = false;
     draw();
@@ -9391,9 +9971,13 @@ async function viewSupplierReturns(arg) {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
+      const over = byBox && lines.find((l) => l.unit === "box" && l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty * (l.item.pack_size || 1) > l.cap.left_units);
+      if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الفاضل ${over.cap.left_boxes} علبة (${over.cap.left_units} وحدة)`, true); return; }
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
-          lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, qty_base: l.qty_base, reason: l.reason, ...(money_ && l.typed ? { unit_value: l.unit_value } : {}) })) } });
+          lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,
+            ...(byBox && l.unit === "box" ? { qty_packs: l.qty } : { qty_base: l.qty }),
+            ...(money_ && l.typed ? { unit_value: l.unit_value } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
         location.hash = "#/supplier-returns";
@@ -10583,6 +11167,10 @@ async function viewUsers() {
     <form id="retWin" class="row"><label class="f">عدد الأيام <input class="narrow" type="number" min="0" max="365" name="days" value="${sales.return_window_days}"></label>
     <button class="btn small secondary">احفظ</button></form>
     <p class="muted">بعد هذه المدة يحتاج المرتجع إلى المالك (أو من منحه المالك هذه الصلاحية "مرتجع بعد مدة المرتجع").</p></section>
+  ${ME.permissions.includes("settings.manage") ? `<section class="panel"><h2>سعر الجمهور والرصيد الموجود</h2>
+    <label class="chk"><input type="checkbox" id="spOn"> تطبيق السعر الجديد على الرصيد الموجود (مقفول افتراضيًا)</label>
+    <p class="muted">لما يكون مقفول، تغيير سعر الجمهور بيغيّر سعر الكارت بس، ومن غير سؤال عن الرصيد.</p>
+    <button class="btn small secondary" id="spSave">احفظ</button></section>` : ""}
   ${ME.user.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
     <form id="refundRules">
       <label class="f">توزيع مرتجع الدفع المختلط<select name="allocation">
@@ -10610,6 +11198,22 @@ async function viewUsers() {
     try { await api(`/api/roles/${b.dataset.rsave}/discount`, { method: "POST", body: { max_discount_bp: toBp(v) ?? 0 } }); toast("تم الحفظ"); }
     catch (err) { toast(err.message, true); }
   }));
+  const spOn = $("#spOn");
+  if (spOn) {
+    api("/api/settings/stock-price").then((v) => { spOn.checked = !!v.stock_reprice; }).catch(() => {});
+    $("#spSave").addEventListener("click", async () => {
+      // review 07/12/2026 on v9: switching it off leaves the batches it already priced where they are, and «رجوع»
+      // stays possible, but the person flipping it must be told, not discover it from the shelf.
+      // review on v10: the number is read here, when it is about to be closed, not when the page was opened.
+      if (!spOn.checked) {
+        const v = await api("/api/settings/stock-price").catch(() => null);
+        const repriced = v ? v.repriced_items || 0 : 0;
+        if (repriced && !confirm(`فيه ${repriced} صنف اتغيّر رصيدهم بالميزة دي. القفل بيوقف السؤال الجديد بس، والرجوع هيفضل ممكن من الكارت. تقفل؟`)) return;
+      }
+      try { await api("/api/settings/stock-price", { method: "PUT", body: { stock_reprice: spOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
   $("#retWin").addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await api("/api/settings/sales", { method: "PUT", body: { return_window_days: +e.target.days.value } }); toast("تم الحفظ"); }

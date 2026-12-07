@@ -23,7 +23,7 @@ class TestCashlessReturnNeedsAShift(V2):
         return self.done(d, payments)
 
     def close_shift(self):
-        self.cd.close(self.ctx, self.cd.summary(self.ctx)["expected_cash"])
+        self.cd.close(self.ctx, self.cd.summary(self.ctx)["expected_cash"], note="فكة ناقصة")
 
     def verify_transfer(self, sid):
         aid = att.attach(self.db, self.tmp, self.ctx, sid, PNG)["attachments"][-1]["id"]

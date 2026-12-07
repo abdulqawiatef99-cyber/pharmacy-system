@@ -1338,6 +1338,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J(returns.from_invoice(db, ctx, qp.get("supplier", ""), qp.get("no", ""), qp.get("id") or None))
             if rid == "invoices":       # review h7: pick the invoice from the supplier's list
                 return J(returns.invoices_for(db, ctx, qp.get("supplier", ""), qp.get("item") or None))
+            if rid == "cap":            # owner 05/12: how many of this supplier's boxes are still returnable
+                return J(returns.cap_for(db, ctx, qp.get("supplier", ""), qp.get("item", ""), qp.get("batch") or None))
             if rid:
                 return J(returns.get(db, ctx, rid))
             return J(returns.listing(db, ctx, qp.get("from", ""), qp.get("to", ""), qp.get("supplier") or None))
@@ -1397,6 +1399,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         elif action == "shortage-note":
             from ..procurement import suppliers as sup
             return J({"note": sup.set_shortage_note(db, ctx, iid, b.get("note"), b.get("qty"))})
+        elif action == "price-revert":
+            return J(await run_in_threadpool(catalog.revert_stock_reprice, db, ctx, iid, str(b.get("reprice_id") or "")))
         elif action == "category":
             item_card.set_category(db, ctx, [iid], b.get("category_id") or None)
         elif action == "barcode":
@@ -2111,12 +2115,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]
             from ..sales.service import local_today as _today_local     # M-009: the sale's own filter
-            qty = {r["item_id"]: r["q"] for r in db.all(
-                f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+            day = _today_local().isoformat()
+            # stock_qty is what can be sold (an expired lot is refused at the till); on_hand_qty is what the
+            # pharmacy actually holds, expired lots included, so a balance never reads 0 while the expiry report
+            # shows units of the same item. expired_qty is the part of on_hand that is past its date.
+            qty = {r["item_id"]: dict(r) for r in db.all(
+                f"SELECT sb.item_id,"
+                f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"
+                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x"
+                f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
-                f" AND coalesce(b.owner,'pharmacy')=? AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
+                f" AND coalesce(b.owner,'pharmacy')=?"
                 f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
-                (ctx.org_id, ctx.branch_id, store, _today_local().isoformat(), *ids))}
+                (day, day, ctx.org_id, ctx.branch_id, store, *ids))}
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
@@ -2124,7 +2135,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
-                r["stock_qty"] = qty.get(r["id"], 0)     # base units
+                got = qty.get(r["id"]) or {}
+                r["stock_qty"] = got.get("q") or 0                 # base units that can be sold
+                r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
+                r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock = 0
         if stock_first and rows and "stock_qty" in rows[0]:
@@ -2147,13 +2161,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def items_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        # 0059 (owner 06/12/2026 22:23, and the screen walk 22:39): the same rule on every screen a person uses to
+        # create an item — the items screen, the new-item card and the card inside a purchase invoice. The only way
+        # out is the person's own «الصنف بدون سعر» tick or a service; the E-Stock import and an item built from a
+        # purchase line are service paths, not this door.
+        source = "manual"
 
         def create():
             # UX-28: the group (section) of a new item is saved with it, so a refused group (unknown, or a
             # no-return one without the owner's right) refuses the whole item, never leaves it half made
+            # 0059 v6: and it is refused before the item is built at all, so the answer is the section's (404/403),
+            # never a price refusal that comes later in create_item (reviewer's pharmacist case).
+            if b.get("category_id"):
+                item_card.require_category_for_new(db, ctx, str(b["category_id"]))
+
             def make():
                 return catalog.create_item(db, ctx, b.get("item") or {}, barcodes=b.get("barcodes") or [],
-                                           force=bool(b.get("force")))
+                                           force=bool(b.get("force")), source=source, price_required=True)
             if b.get("category_id"):
                 with db.transaction():
                     iid = make()
@@ -2179,9 +2203,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
         changes = await body(req)
-        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
+        stock_price = None
+        if isinstance(changes, dict):
+            changes = dict(changes)
+            stock_price = changes.pop("stock_price", None)
+        # review 06/12/2026 on v5: a missing answer is not «all». The owner's «all» stays the default of the
+        # question the screen asks; a screen that never asked may not reprice the shelf unseen. update_item asks
+        # for the answer itself, after the permission and the validation (review on v7).
+        saved = await run_in_threadpool(lambda: catalog.update_item(db, ctx, req.path_params["id"], changes,
+                                                                    stock_price, require_answer=True))
         if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
-            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
+            n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
+            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
+                     + (f" — و{n} من الرصيد الحالي اتسعّر صفر كمان" if n else "")}
         return J(saved)
 
     @handler
@@ -2336,6 +2370,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(entry_settings.save(db, ctx, await body(req)))
         return J(entry_settings.get(db, ctx.org_id))
+
+    @handler
+    async def stock_price_settings(req):
+        # owner 07/12/2026: moving the new price onto the stock already on the shelf is money, so it ships off and
+        # he opens it after trying it. Off = the program's behaviour before the feature, exactly.
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            return J(catalog.save_stock_reprice(db, ctx, await body(req)))
+        return J(catalog.stock_reprice_setting(db, ctx.org_id))
 
     @handler
     async def purchase_approve(req):
@@ -3228,7 +3272,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
-                "handover": b["handover"] if isinstance(b.get("handover"), bool) else None}
+                "handover": b["handover"] if isinstance(b.get("handover"), bool) else None,
+                "float_ack": b["float_ack"] if isinstance(b.get("float_ack"), bool) else None}
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
@@ -3549,8 +3594,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         fl = r.get("float_left")
         kept = ""
         if r["status"] == "closed" and fl is not None:
+            # the page is the paper the owner keeps when there is no printer: a close that left
+            # the drawer short of the change the next shift needs says so here too, with what was wanted
+            short = ""
+            if r.get("float_short"):
+                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                         f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
+                if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
+                    short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
             kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr></table>")
+                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
+                    f"{short}</table>")
         hint = ""
         if r["status"] == "closed" and diff:
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
@@ -4209,6 +4263,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
+        Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),

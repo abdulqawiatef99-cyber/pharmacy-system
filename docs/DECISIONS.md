@@ -165,3 +165,107 @@ tender amounts. A setting change also applies to the return side of exchanges.
 - A sale from a hospital lot records the lot's own cost, so the claim's «half the margin» is the real one.
 - Opening stock: E-Stock's `hospital-stock.csv` (preview, then load) or typed by hand; each load has a reference that
   posts once, and the count and units posted must equal what was read or nothing stays. Lots are numbered «HK-…».
+
+## ADR-021 The stocktake reads in boxes and units, and asks before a large adjustment
+- **Context.** The count screen took the counted quantity in base units only. In live use a shelf counted in boxes
+  was typed as that many base units, and one press on «اعتماد التسويات» recorded a large shortage on stock that had
+  not shrunk. The screen showed the program's own balance in base units beside the box, and the recording step's own
+  10,000-unit "big difference" check could not fire at that size.
+- **Decision (counting).** The counted-quantity field is the same «pack + unit» pair a sale line asks for
+  (`countedQty` beside `mixedQty` in `app/web/app.js`) for an item whose `pack_size` is above 1; an item with no pack
+  keeps one unit field. A counted 0 stays a real count («مفيش على الرف»), and an **empty** pair is refused
+  («اكتب كمية صحيحة») instead of being read as 0: an untouched form that saves a zero writes off the whole shelf in
+  one keystroke (review of v1). The stored model is untouched:
+  `count_entries.qty` stays base units, so there is no migration and no change to any stock arithmetic, any
+  permission or the approval path.
+- **Decision (reading).** A differences line carries the item's own `pack_size`, `base_unit_name` and
+  `pack_unit_name`; the screen shows the counted quantity in the item's own boxes and units with the base units
+  underneath, and the difference in the same shape, so a person reads the boxes that are missing and not a bare
+  number.
+- **Decision ("large", and why).** Before approving, the screen stops and asks once when the adjustment is large, and
+  shows the money of the whole adjustment (summed by the server in integer piasters: `shortage_value_piasters`,
+  `excess_value_piasters`, `adjustment_value_piasters`). "Large" is any of, and the first two are independent tests on
+  every line — either one opens the question:
+  - a line whose difference is worth 100.00 EGP or more (`COUNT_LARGE_LINE = 10000` piasters), or
+  - a line whose difference is one full pack or more, or 20 base units for an item with no pack
+    (`COUNT_LARGE_UNITS`), whatever the line is worth, or
+  - the whole adjustment worth 1,000.00 EGP or more (`COUNT_LARGE_ALL = 100000` piasters).
+
+  Why: the harm is money, so money is one measure. 100 EGP is about three boxes of a mid-priced item and well under
+  the money an incident of this kind writes off. But money alone leaves a cheap fast mover open: at a few piasters a
+  strip a whole box is a few pounds, so a shelf can be off by boxes with no question. The counting unit is the box,
+  so a whole box off is its own reason to stop, whatever the item costs. The two rules are deliberately independent
+  rather than one standing in for the other when the money is hidden: a reader without `costs.read` (a manager, by
+  default) gets the same shelf rule, never a weaker one. The 1,000 EGP total catches many medium lines that add up.
+  The cost of the shelf rule is one extra confirmation on a cheap item, which is the right side to err on.
+- **Consequences.** The gate lives in the screen (`countLargeAdjustment` / `countLargeMessage` in `app/web/app.js`),
+  not on the server: the approval path stays as it is, so a direct call to `/api/counts/{id}/approve` is not stopped
+  by it. The screen says the money is not shown instead of guessing it; `costs.read` and every other permission are
+  unchanged.
+- **Revisit when.** The owner sets a different money line, or the gate is wanted as a server refusal.
+
+## ADR-022 Used items and a public price a new item must have (owner 06/12/2026, 22:23)
+
+The owner: «في الأصناف والمشتريات، الأكواد المستخدمة المفروض تظهر بلون أخضر، والمفروض يكون في تمييز
+للأكواد المستخدمة» and «إنشاء صنف جديد: إزاي كارت الصنف يتحفظ من غير مثلًا إضافة سعر الجمهور؟».
+
+- **«مستخدم»** = an item that has a balance, a sale movement or a purchase movement. E-Stock's screens and
+  the repository's documents (`docs/ESTOCK_MAP.md` and the rest) describe its item list with no colour column
+  and never define a coloured code, so this is the owner's own definition.
+- The mark is stored, not computed on every search: `items.ever_used` is set once, by the first stock movement
+  (`inventory.post_movement` is the only writer of the ledger and of the balance), and stays set — an item that
+  was sold and then went back to zero stock is still a used code. Migration 0059 fills it for what the pharmacy
+  already has (any movement, or a balance that is not zero).
+- The code is green in the items list and in the item search inside a purchase invoice; an unused code is muted,
+  the colour comes from `--ok`/`--muted` so it stays readable in the dark and high-contrast themes, and the
+  cell's title plus the line under the search box say what green means (colour is never the only sign).
+- **A new item is refused without a public price** (`catalog.price_required`), at every door a person creates
+  one through: the items screen, the new-item card, and the card opened inside a purchase invoice — all three are
+  `POST /api/items`, which passes `price_required=True`. The exception is deliberate and named, never an empty
+  box: a service, the owner's or a manager's «الصنف بدون سعر» tick (`items.no_price` — a sample or a gift, both
+  of them the price right's business, see below), or a machine path that builds the item from a document
+  carrying its price: the E-Stock import, and the item linked from a purchase line, whose price is the line's and
+  is written when the invoice is approved (`purchasing.link_item`, `source="purchase_invoice"`). Those two
+  sources are `PRICE_OPTIONAL_SOURCES`, and `price_required` defaults to False, so they save an item with no
+  price and no tick. The card inside a purchase invoice is a person's door, not one of them, and it needs the
+  price or the tick like any other. When the person linking a line may not set prices, the item is saved without
+  one. A price and the tick together are refused (`catalog.no_price_with_price`), at creation and on an edit; a
+  price given later clears the tick.
+- **The price is required of every role** (owner 07/12/2026, after the pharmacist question): a person without
+  `items.price` is refused with `catalog.price_permission_required` — «محتاج صلاحية تعديل السعر» — and nothing is
+  saved; whoever may price but left the box empty gets `catalog.price_required`. The named exceptions stay the
+  only ones: a service, and a machine path whose price arrives with its document. The section's own answer comes
+  first: an unknown section (404), or a no-return one without `items.no_return` (403), refuses the item before the
+  price is read (`item_card.require_category_for_new`).
+- **The tick is the price right** (owner 07/12/2026, decision closed): «الصنف بدون سعر» is a way to save an item
+  with no public price, so asking for it needs `items.price` exactly as typing a price does. A request from
+  anyone else is refused with the same answer a typed price gets — `Forbidden`, permission `items.price`, the
+  same message — at creation and on an edit (`catalog.create_item`, `catalog.update_item`), and nothing is
+  saved. The owner and a manager keep it for a sample or a gift; the item card shows the tick only to someone who
+  may price. `no_price_by_choice` in «فحص بيانات الأصناف» still counts them, and every item with no public price
+  — the ticked ones included, their row saying «معلَّم «بدون سعر»» — is listed under `no_public_price`, so the
+  owner's «أصناف بدون سعر» list is the whole list.
+- A zero price stays accepted, with the warning it already had (owner 14:35: items with no price, samples).
+- The cashier is told what to do when a line has no price (`sale.lines_no_price`), not only that the line is
+  unavailable.
+- The small unit name is one default on every screen («وحدة»), and `no_unit` in «فحص بيانات الأصناف» lists an
+  item that has stock while its unit is still that generic one. The pack size stays optional at save: it locks
+  after the first movement, so it belongs in a question, not a block.
+
+## ADR-023 A close below the owner's float is recorded and warned, never passed silently (owner 07/12/2026)
+**Context.** The float left in the drawer is what the next shift gives change from, and the owner sets its target
+per note. A close can leave less than that: the counted notes may not make the target, or the person closing keeps
+less. The owner's rule for the pharmacy is «نسجّل ونحذّر» — record it and warn — and section 7 of his rules adds
+that such a close does not pass on its own: it needs a confirmation and a written reason.
+**Decision.** A close that leaves the float below the target records the gap on the shift (an audit row carrying
+the shortfall, the target, the float actually left and the reason), names it in the closing report and on the
+printed copy, and tells the owner and the manager. The close itself is refused with `float_short_needs_reason`
+until the person writes why — three characters at least, the same rule a cash movement's reason already has — and
+the acknowledgement is recorded beside it, not instead of it; nothing is written before that refusal, so the same
+close is sent again with the reason.
+The money is untouched either way: what moves to the treasury is still the counted cash less the float left.
+**Consequences.** A cashier at midnight can still close a drawer that has no change, and the owner learns about it
+the same night with the words of whoever closed. The close screen asks for one extra sentence in exactly the case
+where the next shift will be short. **Rejected:** refusing the close outright («نمنع»). It stops the pharmacy from
+closing at all when the change is simply not there — the drawer has to be closed and the shift has to end — and it
+teaches the person at the counter to work around the program instead of saying what happened.

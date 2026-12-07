@@ -122,5 +122,5 @@ class TestOneMonth(DBTestCase):
         sm = cd.summary(ctx)
         refund = 2 * a["lines"][0]["allocations"][-1]["unit_price"]
         self.assertEqual(sm["expected_cash"], 20000 + a["total"] + (b["total"] - 12000) - refund)
-        cd.close(ctx, sm["expected_cash"])
+        cd.close(ctx, sm["expected_cash"], note="تقفيل تجربة")
         self.consistent("end of month")

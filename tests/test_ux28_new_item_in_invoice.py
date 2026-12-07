@@ -68,8 +68,13 @@ class TestRefusals(APICase):
         # a no-return group changes what can be returned: the owner's right, and the whole item is refused
         self.assertEqual(self.post(new_item(public_price=None), category_id=self.category("Synthetic No-Return Group", True)).status_code, 403)
         self.assertEqual(self.count(), before)
+        # owner 07/12/2026: the price is required of every role, the pharmacist included — and the refusal names
+        # the right they are missing instead of leaving an item with no price behind
         r = self.post(new_item(public_price=None), category_id=self.category("Synthetic Group B"))
-        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(r.json()["error"]["code"], "price_permission_required")
+        self.assertIn("صلاحية تعديل السعر", r.json()["error"]["message"])
+        self.assertEqual(self.count(), before)
 
     def test_unknown_group_refuses_the_whole_item(self):
         self.http_login()
@@ -128,6 +133,7 @@ const { chromium } = require('playwright');
   await p.fill('dialog.new-item-card [name=barcode]', '6221234567890');
   await p.fill('dialog.new-item-card [name=pack_size]', '2');
   await p.fill('dialog.new-item-card [name=public_price]', '95.50');
+  out.priceRequired = await p.$eval('dialog.new-item-card [name=public_price]', (e) => e.required);
   const created = p.waitForResponse((r) => r.url().endsWith('/api/items') && r.request().method() === 'POST');
   await p.press('dialog.new-item-card [name=public_price]', 'Enter');
   out.status = (await created).status();
@@ -173,6 +179,9 @@ const { chromium } = require('playwright');
   out.gs1Barcode = await p.inputValue('dialog.new-item-card [name=barcode]');
   out.gs1Name = await p.inputValue('dialog.new-item-card [name=name_en]');
   await p.fill('dialog.new-item-card [name=name_en]', 'SYNTHO GS1 DROPS');
+  // 0059: this card has no price to give — its subject is the code, not the price — so the person makes the
+  // explicit choice the rule asks for, and the item is saved «بدون سعر» and listed for the owner.
+  await p.check('dialog.new-item-card [name=no_price]');
   await p.press('dialog.new-item-card [name=name_en]', 'Enter');
   await p.waitForSelector('dialog.new-item-card', { state: 'detached' });
   out.gs1Batch = await p.inputValue('#qaBatch');
@@ -268,6 +277,11 @@ class TestScreen(APICase):
         self.assertEqual(out["alnum"], ["ABC12345", ""])
         self.assertTrue(out["reopened"])
         self.assertTrue(out["closedOnLeave"])
+        # 0059: an owner's card asks for the price (the browser refuses an empty one before it posts), and the
+        # GS1 card that had none was saved through the explicit «بدون سعر» choice, not as an empty box.
+        self.assertTrue(out["priceRequired"])
+        gs1 = self.db.one("SELECT * FROM items WHERE name_en='SYNTHO GS1 DROPS'")
+        self.assertEqual((gs1["public_price"], gs1["no_price"]), (None, 1))
 
     def test_no_button_without_items_write(self):
         inv = self.draft()

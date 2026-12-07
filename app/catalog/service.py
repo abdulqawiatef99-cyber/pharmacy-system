@@ -1,6 +1,7 @@
 """Catalog: items, suppliers, barcodes, aliases, supplier codes, price history."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -17,7 +18,8 @@ from .normalize import (dedupe_key, ingredient_key, normalize_barcode, normalize
 ITEM_FIELDS = ("code", "name_en", "name_ar", "active_ingredient", "strength", "dosage_form",
                "manufacturer", "is_drug", "is_imported", "vat_bp", "pack_size",
                "base_unit_name", "pack_unit_name", "public_price", "min_stock", "max_stock", "location",
-               "status", "rx_required", "misuse_risk", "sale_note", "is_service", "hide_on_receipt", "hidden", "quick_pin")
+               "status", "rx_required", "misuse_risk", "sale_note", "is_service", "hide_on_receipt", "hidden", "quick_pin",
+               "no_price")
 DUPLICATE_SCORE = 0.93
 ADD_DUPLICATE = "items.add_duplicate"
 
@@ -92,6 +94,16 @@ PRICE_MAX = 100_000_000          # piasters: 1,000,000 EGP is the highest public
 PRICE_CEILING_MESSAGE = "سعر الجمهور أكبر من 1,000,000 جنيه ومش مقبول. راجع السعر (ممكن يكون فيه صفر زيادة)"
 ZERO_PRICE_WARNING = "السعر صفر: الصنف هيتباع بسعر صفر لحد ما تحدد له سعر"
 
+# 0059 (owner 06/12/2026 22:23): «إنشاء صنف جديد: إزاي كارت الصنف يتحفظ من غير سعر الجمهور؟». A new item is
+# refused without a public price, unless the price is deliberately not the person's to give:
+# - a service (delivery, blood pressure) may be priced or not;
+# - «الصنف بدون سعر»: the person ticked it (sample, gift, priced later) — an explicit choice, stored in
+#   items.no_price, not an empty box;
+# - a machine path: the E-Stock import carries the item as it is, and an item created from a purchase invoice
+#   takes its price from the invoice line when that invoice is approved (purchasing._price_review).
+# The old behaviour (any item saved with no price at all) is what he asked to stop.
+PRICE_OPTIONAL_SOURCES = frozenset({"import", "purchase_invoice"})
+
 
 NEGATIVE_PRICE_REFUSED = "سعر الجمهور لا يكون بالسالب. صحّح السعر"
 
@@ -125,7 +137,8 @@ def _clean_item(data: dict) -> dict:
                 out[k] = whole_number(out[k])
             except (TypeError, ValueError):
                 raise ValidationFailed(msg("catalog.field_invalid", field=FIELD_NAMES.get(k, k)))
-    for k in ("rx_required", "misuse_risk", "is_service", "hide_on_receipt", "hidden", "quick_pin"):
+    for k in ("rx_required", "misuse_risk", "is_service", "hide_on_receipt", "hidden", "quick_pin",
+              "no_price"):
         if k in out:
             out[k] = int(bool(out[k]))
     if "active_ingredient" in out:
@@ -150,30 +163,27 @@ def find_duplicates(db: Database, ctx: Context, name: str, *, exclude_id: str | 
 
 def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] | None = None,
                 force: bool = False, source: str = "manual",
-                dedupe_suffix: str | None = None) -> str:
+                dedupe_suffix: str | None = None, price_required: bool = False) -> str:
     """Creates an item. Refuses near-duplicates (same name after normalization,
-    including Arabic/English spelling) unless force=True."""
+    including Arabic/English spelling) unless force=True.
+
+    price_required (0059, owner 06/12/2026 22:23): the person's screen passes True, and a new item is then
+    refused without a public price. The exception is deliberate and named, never an empty box: a service, the
+    person's own «الصنف بدون سعر» tick (items.no_price), or a source whose price arrives with its document
+    (the E-Stock import, a purchase invoice line approved later). Callers that build an item from another
+    document — the import and the purchase line — keep their own rule and leave it False.
+
+    The price is required of every role (owner 07/12/2026): a person without `items.price` is refused with
+    `catalog.price_permission_required` — the right they are missing — never saved with no price. The only
+    exceptions stay the two named ones: a service, and a source whose price arrives with its document."""
     ctx.require("items.write")
     d = _clean_item(data)
-    if d.get("public_price") is not None:
-        ctx.require("items.price")
     name = d.get("name_en") or d.get("name_ar")
     if not name:
         raise ValidationFailed(msg("catalog.item_name_required"))
-    parsed = parse_name(name)
-    d.setdefault("pack_size", 1)
-    d["strength_norm"] = strength_norm(d.get("strength")) or parsed.strength
-    d["dosage_form"] = d.get("dosage_form") or parsed.form
-    d["name_norm"] = parsed.norm
-    d["name_ar_norm"] = normalize_text(d.get("name_ar")) or None
-    d["dedupe_key"] = dedupe_key(name, d.get("strength"), d.get("dosage_form"), d["pack_size"],
-                                 d.get("manufacturer"))
-    if dedupe_suffix:
-        # a duplicate the user chose to keep (e.g. two E-Stock codes for one product):
-        # stored as a separate item, visibly tagged so it can be merged later
-        if not force:
-            raise ValidationFailed("dedupe_suffix requires force")
-        d["dedupe_key"] += f"|dup:{dedupe_suffix}"
+    # 0059 v7 (the reviewer's rule «أي شرط سعر جديد مينفعش يسبق فحص الصلاحية»): the duplicate answer is a
+    # permission — «may this person add a look-alike at all» — so it is settled before the price rule, and a
+    # pharmacist is told about the duplicate right, not about a price he cannot give.
     if not force:
         dups = find_duplicates(db, ctx, name)
         if dups:
@@ -189,6 +199,36 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
                             code="approval_required",
                             details={"permission": ADD_DUPLICATE, "label": PERMISSIONS[ADD_DUPLICATE],
                                      "duplicates": dups})
+    if d.get("public_price") is not None:
+        ctx.require("items.price")
+    if d.get("no_price"):
+        # 0059 v9 (owner 07/12/2026): «الصنف بدون سعر» is the price right — the tick is a way to save an item with
+        # no public price, so whoever may not price gets the same refusal as when they type a price.
+        ctx.require("items.price")
+    if d.get("no_price") and d.get("public_price") is not None:
+        raise ValidationFailed(msg("catalog.no_price_with_price"), code="no_price_with_price")
+    if price_required and d.get("public_price") is None and not d.get("is_service") \
+            and not d.get("no_price") and source not in PRICE_OPTIONAL_SOURCES:
+        if not ctx.allowed("items.price"):
+            # Owner 07/12/2026: the price is required of every role, the pharmacist included. Someone who may
+            # not price is refused with the right they are missing, not told to fill a box they cannot use.
+            raise Forbidden(msg("catalog.price_permission_required"), code="price_permission_required",
+                            details={"permission": "items.price", "label": PERMISSIONS["items.price"]})
+        raise ValidationFailed(msg("catalog.price_required"), code="price_required")
+    parsed = parse_name(name)
+    d.setdefault("pack_size", 1)
+    d["strength_norm"] = strength_norm(d.get("strength")) or parsed.strength
+    d["dosage_form"] = d.get("dosage_form") or parsed.form
+    d["name_norm"] = parsed.norm
+    d["name_ar_norm"] = normalize_text(d.get("name_ar")) or None
+    d["dedupe_key"] = dedupe_key(name, d.get("strength"), d.get("dosage_form"), d["pack_size"],
+                                 d.get("manufacturer"))
+    if dedupe_suffix:
+        # a duplicate the user chose to keep (e.g. two E-Stock codes for one product):
+        # stored as a separate item, visibly tagged so it can be merged later
+        if not force:
+            raise ValidationFailed("dedupe_suffix requires force")
+        d["dedupe_key"] += f"|dup:{dedupe_suffix}"
     item_id = new_id()
     d["id"], d["org_id"] = item_id, ctx.org_id
     cols = ", ".join(d)
@@ -227,7 +267,8 @@ def get_item(db: Database, ctx: Context, item_id: str) -> dict:
     return item
 
 
-def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict:
+def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_price: dict | None = None,
+                *, require_answer: bool = False) -> dict:
     ctx.require("items.write")
     before = get_item(db, ctx, item_id)
     d = _clean_item(changes)
@@ -243,6 +284,14 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
             del d["public_price"]
         else:
             ctx.require("items.price")
+    if d.get("no_price"):
+        ctx.require("items.price")     # 0059 v9: the tick is the price right, on an edit too
+    if d.get("no_price") and (d["public_price"] if "public_price" in d else before.get("public_price")) is not None:
+        # 0059: the same refusal as a new item — «بدون سعر» and a price never stand together, and it is said,
+        # not dropped in silence (review of 0059)
+        raise ValidationFailed(msg("catalog.no_price_with_price"), code="no_price_with_price")
+    if d.get("public_price") is not None:
+        d["no_price"] = 0            # a price given later clears the deliberate «no price» mark
     if not d:
         return before
     if "hidden" in d and bool(d["hidden"]) != bool(before.get("hidden")):
@@ -252,6 +301,14 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
         # a service sells with no batch, expiry, recall hold or stock movement, and its past sales would be
         # reversed without stock (#324 S17 / X10)
         raise Conflict(msg("catalog.has_stock"), code="service_has_stock")
+    if stock_reprice_on(db, ctx.org_id) and "public_price" in d and stock_price is None and require_answer \
+            and stock_price_batches(db, ctx, item_id):
+        # review 06/12/2026 on v6: the screen's PATCH says what happens to the shelf. It is asked for here, after
+        # items.price and after the price itself was validated, so a person without items.price is refused 403 and
+        # a bad price gets its own message, never this one. The same price sent as text is not a change (the line
+        # above drops it), so it asks nothing. The check stands outside the price branch on purpose: a patch that
+        # adds to that branch then does not collide with this one.
+        raise ValidationFailed(msg("catalog.stock_price_required"), code="stock_price_required")
     merged = {**before, **d}
     name = merged.get("name_en") or merged.get("name_ar")
     if not name:
@@ -270,6 +327,7 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
     d["updated_at"] = _now()
     sets = ", ".join(f"{k}=?" for k in d)
     outer = db.conn.in_transaction
+    reprice = None
     with db.transaction():
         seen = matching.before_change(db, ctx.org_id, outer)
         try:
@@ -279,6 +337,8 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
             raise Conflict(msg("catalog.item_duplicate_on_edit")) from e
         if "public_price" in d and d["public_price"] != before.get("public_price"):
             record_price(db, ctx, item_id, d["public_price"], before.get("public_price"), "manual")
+            if stock_price is not None and stock_reprice_on(db, ctx.org_id):
+                reprice = _reprice_stock(db, ctx, item_id, before.get("public_price"), d["public_price"], stock_price)
             old = before.get("public_price")
             notify.emit(db, ctx, "price_change", "warning",
                         f"تحديث سعر الجمهور: {merged.get('name_en') or merged.get('name_ar')}",
@@ -287,7 +347,192 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
                      before={k: before.get(k) for k in d if k != "updated_at"},
                      after={k: v for k, v in d.items() if k != "updated_at"})
     matching.item_changed(db, ctx.org_id, item_id, seen)
-    return get_item(db, ctx, item_id)
+    saved = get_item(db, ctx, item_id)
+    if reprice is not None:
+        saved["stock_reprice"] = reprice
+    return saved
+
+
+STOCK_REPRICE_KEY = "stock_reprice"
+
+
+def stock_reprice_on(db: Database, org_id: str) -> bool:
+    """Owner 07/12/2026: moving the new public price onto the stock already on the shelf is money, so the whole
+    question is off until he turns it on after trying it. Off = the program's behaviour before it, exactly: a price
+    change moves the card price and nothing else, and no screen asks about the shelf."""
+    row = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, STOCK_REPRICE_KEY))
+    return bool(row) and row["value"] == "1"
+
+
+def stock_reprice_setting(db: Database, org_id: str) -> dict:
+    # review 07/12/2026 on v9: the settings screen warns with this before it is switched off — the batches already
+    # repriced stay where they are, and «رجوع» stays possible
+    repriced = db.one(
+        "SELECT count(DISTINCT entity_id) n FROM (SELECT entity_id, json_extract(after_json,'$.reprice_id') rid"
+        "  FROM audit_log"
+        "  WHERE org_id=? AND action='item.stock_reprice' ORDER BY seq DESC) t WHERE NOT EXISTS ("
+        "  SELECT 1 FROM audit_log r WHERE r.org_id=? AND r.action='item.stock_reprice_revert'"
+        "  AND r.entity_id=t.entity_id AND json_extract(r.after_json,'$.reprice_id')=t.rid)", (org_id, org_id))
+    return {"stock_reprice": stock_reprice_on(db, org_id), "repriced_items": repriced["n"] if repriced else 0}
+
+
+def save_stock_reprice(db: Database, ctx: Context, body: dict) -> dict:
+    ctx.require("settings.manage")
+    # review 07/12/2026 on v9: bool("0") is True — the switch reads what it means, and nothing else opens it
+    raw = body.get("stock_reprice")
+    on = raw is True or raw == 1 or (isinstance(raw, str) and raw.strip().lower() in ("1", "true", "on"))
+    before = stock_reprice_on(db, ctx.org_id)
+    with db.transaction():
+        db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, ?, ?)"
+                   " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value",
+                   (ctx.org_id, STOCK_REPRICE_KEY, "1" if on else "0"))
+        audit.record(db, ctx, "settings.stock_reprice", "organization", ctx.org_id,
+                     before={"stock_reprice": before}, after={"stock_reprice": on})
+    return stock_reprice_setting(db, ctx.org_id)
+
+
+STOCK_PRICE_MODES = ("keep", "all", "per_batch")
+
+
+def stock_price_batches(db: Database, ctx: Context, item_id: str) -> list[dict]:
+    """The pharmacy's own stock of an item, one row per batch (id '' = stock with no batch), with the price each
+    row sells at today (None = it follows the card price). The same rows the purchase-invoice question shows."""
+    item = db.one("SELECT untracked_public_price FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    rows = [dict(r) for r in db.all(
+        "SELECT sb.batch_key id, b.batch_no, b.expiry_date, b.public_price, sum(sb.qty) qty FROM stock_balances sb"
+        " LEFT JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id"
+        " WHERE sb.org_id=? AND sb.item_id=? AND sb.qty>0 AND coalesce(b.owner,'pharmacy')='pharmacy'"
+        " GROUP BY sb.batch_key ORDER BY b.expiry_date IS NULL, b.expiry_date, sb.batch_key",
+        (ctx.org_id, item_id))]
+    for r in rows:
+        if not r["id"]:
+            r["public_price"] = item["untracked_public_price"] if item else None
+    return rows
+
+
+def _reprice_stock(db: Database, ctx: Context, item_id: str, old_card: int | None, new_card: int,
+                   choice: dict) -> dict:
+    """Owner 06/12/2026: a changed public price asks the purchase-invoice question about the stock already on the
+    shelf. keep = every batch stays at the price it sells at today; all = every batch of the pharmacy's stock goes
+    to the new price; per_batch = only the chosen ones. Runs inside update_item's transaction, so a batch can never
+    change without its audit row. Each batch whose selling price changes gets its own audit row, and one summary
+    row (`reprice_id`) lets `revert_stock_reprice` put the old prices back. Price rules are not touched."""
+    mode = choice.get("mode") if isinstance(choice, dict) else None
+    if mode not in STOCK_PRICE_MODES:
+        raise ValidationFailed(msg("catalog.stock_price_mode"))
+    ctx.require("items.price")
+    batches = stock_price_batches(db, ctx, item_id)
+    ids = {b["id"] for b in batches}
+    chosen = choice.get("batches") or []
+    if mode != "per_batch":
+        chosen = []
+    if not isinstance(chosen, list) or any(not isinstance(b, str) or b not in ids for b in chosen):
+        raise ValidationFailed(msg("catalog.stock_price_batches"))
+    reprice_id = new_id()
+    changed = []
+    for b in batches:
+        old = b["public_price"] if b["public_price"] is not None else old_card
+        new = new_card if (mode == "all" or b["id"] in chosen) else old
+        if not b["id"]:
+            if new != b["public_price"]:
+                db.execute("UPDATE items SET untracked_public_price=? WHERE id=? AND org_id=?",
+                           (new, item_id, ctx.org_id))
+        elif new != b["public_price"]:
+            db.execute("UPDATE batches SET public_price=? WHERE id=? AND org_id=?", (new, b["id"], ctx.org_id))
+        if new != old or new != b["public_price"]:
+            # review 06/12/2026 on v5: «keep» on a batch that followed the card price (stored NULL) writes the old
+            # card price into it. The selling price did not move, but the stored one did: it is recorded here, so it
+            # has its own audit row and «رجوع» can put the NULL back.
+            changed.append({"batch_id": b["id"], "batch_no": b["batch_no"], "expiry_date": b["expiry_date"],
+                            "qty": b["qty"], "old": old, "new": new, "stored_old": b["public_price"],
+                            "pinned": new == old})
+    for c in changed:
+        audit.record(db, ctx, "batch.price_change", "batch" if c["batch_id"] else "item",
+                     c["batch_id"] or item_id,
+                     before={"price": c["old"], "item_id": item_id, "batch_no": c["batch_no"]},
+                     after={"price": c["new"], "reprice_id": reprice_id, "mode": mode})
+    audit.record(db, ctx, "item.stock_reprice", "item", item_id,
+                 before={"card": old_card},
+                 after={"reprice_id": reprice_id, "mode": mode, "card": new_card, "batches": changed})
+    return {"reprice_id": reprice_id, "mode": mode, "changed": changed}
+
+
+def revert_stock_reprice(db: Database, ctx: Context, item_id: str, reprice_id: str) -> dict:
+    """Puts back the prices one stock repricing changed. A batch whose price was changed again since is left
+    alone and reported; the card price goes back only if it still is the one that change set."""
+    ctx.require("items.price")
+    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+        raise NotFound(msg("catalog.item_not_found"))
+    row = db.one("SELECT before_json, after_json FROM audit_log WHERE org_id=? AND action='item.stock_reprice' AND entity_id=?"
+                 " AND json_extract(after_json,'$.reprice_id')=?", (ctx.org_id, item_id, reprice_id))
+    if not row:
+        raise NotFound(msg("catalog.reprice_not_found"))
+    latest = db.one("SELECT json_extract(after_json,'$.reprice_id') rid FROM audit_log"
+                    " WHERE org_id=? AND action='item.stock_reprice' AND entity_id=? ORDER BY seq DESC LIMIT 1",
+                    (ctx.org_id, item_id))
+    if not latest or latest["rid"] != reprice_id:
+        # review 06/12/2026 on v5: taking back an older change put the shelf and the card at two prices. Only the
+        # newest change is still the one in force, so only it can be undone.
+        raise Conflict(msg("catalog.reprice_not_latest"), code="reprice_not_latest")
+    if db.one("SELECT 1 FROM audit_log WHERE org_id=? AND action='item.stock_reprice_revert' AND entity_id=?"
+              " AND json_extract(after_json,'$.reprice_id')=?", (ctx.org_id, item_id, reprice_id)):
+        raise Conflict(msg("catalog.reprice_already_reverted"), code="already_reverted")
+    data = json.loads(row["after_json"])
+    old_card = json.loads(row["before_json"]).get("card")
+    card = db.one("SELECT public_price FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["public_price"]
+    card_back = data.get("card") is not None and card == data["card"] and old_card != card
+    card_after = old_card if card_back else card      # the card the shelf reads once this revert is done
+    restored, skipped = [], []
+    with db.transaction():
+        for c in data["batches"]:
+            if c["batch_id"]:
+                cur = db.one("SELECT public_price FROM batches WHERE id=? AND org_id=?", (c["batch_id"], ctx.org_id))
+                cur_price = cur["public_price"] if cur else None
+            else:
+                row_item = db.one("SELECT untracked_public_price p FROM items WHERE id=? AND org_id=?",
+                                  (item_id, ctx.org_id))
+                if not row_item:                 # the item was removed since: a refusal, not a crash
+                    raise NotFound(msg("catalog.item_not_found"))
+                cur_price = row_item["p"]
+            if cur_price != c["new"]:
+                skipped.append(c)
+                continue
+            # Codex on #676 (07/12/2026): a batch that followed the card price stores NULL, and this revert is the
+            # only writer that can put a NULL back. NULL is right only while the card still is the price the batch
+            # followed; if another path has priced the card since (an approved purchase invoice, an import, the
+            # card's own field), NULL would make the shelf sell at the new card price — the run said it went back to
+            # 69.00 while the sale read 80.00. So the price it actually sold at is written, not the NULL.
+            stored = c["stored_old"]
+            if stored is None and c["old"] is not None and card_after != c["old"]:
+                stored = c["old"]
+            if c["batch_id"]:
+                db.execute("UPDATE batches SET public_price=? WHERE id=? AND org_id=?",
+                           (stored, c["batch_id"], ctx.org_id))
+            else:
+                db.execute("UPDATE items SET untracked_public_price=? WHERE id=? AND org_id=?",
+                           (stored, item_id, ctx.org_id))
+            audit.record(db, ctx, "batch.price_change", "batch" if c["batch_id"] else "item",
+                         c["batch_id"] or item_id,
+                         before={"price": c["new"], "item_id": item_id, "batch_no": c["batch_no"]},
+                         after={"price": c["old"], "reverted": reprice_id})
+            restored.append(c)
+        # review 06/12/2026 on v7: the card may have been priced again since by another path (an approved purchase
+        # invoice, an import). The batches still go back, but the card does not: the answer says so, so the screen
+        # can say it too instead of telling the person everything came back.
+        card_changed_since = data.get("card") is not None and card != data["card"] and card != old_card
+        if card_back:
+            db.execute("UPDATE items SET public_price=?, updated_at=? WHERE id=? AND org_id=?",
+                       (old_card, _now(), item_id, ctx.org_id))
+            if old_card is not None:        # the price history needs a price; the audit row below has the rest
+                record_price(db, ctx, item_id, old_card, card, "revert", reprice_id)
+            audit.record(db, ctx, "item.update", "item", item_id, before={"public_price": card},
+                         after={"public_price": old_card, "reverted": reprice_id})
+            card_back = True
+        audit.record(db, ctx, "item.stock_reprice_revert", "item", item_id,
+                     before=None, after={"reprice_id": reprice_id, "restored": len(restored), "skipped": len(skipped),
+                           "card_restored": card_back})
+    return {"restored": restored, "skipped": skipped, "card_restored": card_back,
+            "card_changed_since": card_changed_since}
 
 
 def record_price(db: Database, ctx: Context, item_id: str, new_price: int, old_price: int | None,

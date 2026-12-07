@@ -81,7 +81,7 @@ class TestShift(Base):
             self.cd.movement(actx, 100, "payout", "سحب")
         # assistant closes "count only": never sees the expected amount, no note demanded
         self.assertNotIn("expected_cash", self.cd.summary(actx))
-        r = self.cd.close(actx, 0)
+        r = self.cd.close(actx, 0, note="فكة ناقصة")
         self.assertLess(r["difference"], 0)            # after his count is saved, the closer sees the result
         owner_view = self.cd.summary(self.ctx, r["id"])
         self.assertLess(owner_view["difference"], 0)
