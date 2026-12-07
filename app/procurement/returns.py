@@ -6,7 +6,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
-from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inv
@@ -29,6 +29,12 @@ def suggest_value(db: Database, ctx: Context, item_id: str, batch_id: str | None
 
 def _half_up(v: Decimal) -> int:
     return int(v.to_integral_value(ROUND_HALF_UP))
+
+
+def _pack_size(db: Database, ctx: Context, item_id: str) -> int:
+    """Units in the supplier's box (owner 05/12/2026 7:53 PM: the return is counted in the box that was bought)."""
+    r = db.one("SELECT pack_size FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    return max(1, int((r["pack_size"] if r else None) or 1))
 
 
 def _unit_cost(db: Database, ctx: Context, item_id: str, batch_id: str | None, supplier_id: str | None) -> Decimal | None:
@@ -70,6 +76,64 @@ def _pieces(qty: int, value: int) -> list[tuple[int, int]]:
     return [(qty, base)] if not extra else [(qty - extra, base), (extra, base + 1)]
 
 
+def _plan(receipts: list[dict], lines: dict[str, dict], qty: int) -> list[tuple[str, int, int]]:
+    """Which receipt units a return of `qty` takes, oldest receipt first: (line id, paid units, bonus units).
+    create() values a return from this plan and cap_for prices a box from it, so the figure the screen shows
+    before saving is the figure the return deducts."""
+    plan: list[tuple[str, int, int]] = []
+    remaining = qty
+    for receipt in receipts:
+        take = min(remaining, receipt["left"])
+        if not take:
+            continue
+        line = lines[receipt["line_id"]]
+        paid_left = line["paid_units"] - line["paid_returned"]
+        bonus_left = line["bonus_units"] - line["bonus_returned"]
+        if line["bonus_units"] and take != paid_left + bonus_left:
+            raise Conflict(f"«{line['name']}»: السطر عليه بونص؛ رجّع كل المتبقي ({paid_left + bonus_left} وحدة)"
+                           " أو اعمل المرتجع الجزئي من الفاتورة بالصلاحية والسبب", code="bonus_line_whole")
+        paid = min(take, paid_left)
+        plan.append((line["id"], paid, take - paid))
+        remaining -= take
+    return plan
+
+
+def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id: str | None) -> dict:
+    """What the supplier's own approved invoices still allow to go back of this lot, counted in boxes (owner
+    05/12/2026 7:53 PM: the return is the supplier's box, from their purchase invoice, at the same discount, and
+    never more boxes than were bought from them). `box_value` is the next box at the invoice's net price after
+    its discount (and its share of an invoice-level discount or tax), the same figure create() credits: it is
+    read off the same receipt-order plan the return draws from, so a lot that came in on two lines at two prices
+    shows the price of the box that actually goes back, not the first line's (review 06/12). It is a purchase cost,
+    so it is left out of the answer for a person who may not see values (Codex P2 on #675); the quantity cap is
+    theirs either way."""
+    ctx.require("purchases.return_by_box")
+    ps = _pack_size(db, ctx, item_id)
+    receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
+    bought = sum(l["paid_units"] + l["bonus_units"] for l in lines.values())
+    returned = sum(l["paid_returned"] + l["bonus_returned"] for l in lines.values())
+    left = sum(r["left"] for r in receipts)
+    box_value = 0
+    if left >= ps:                      # less than a box left: there is no box to price
+        try:
+            plan = _plan(receipts, lines, ps)
+        except Conflict:                # a bonus line that has to go back whole: no single box to price
+            plan = []
+        credited = 0
+        for line_id, paid, _ in plan:
+            if paid:
+                credited += sum(line_value(lines[line_id], paid))
+        box_value = min(credit_remaining, credited) if plan else 0
+    out = {"pack_size": ps, "bought_units": bought, "returned_units": returned, "left_units": left,
+           "bought_boxes": bought // ps, "returned_boxes": returned // ps, "left_boxes": left // ps,
+           "left_extra_units": left % ps,
+           "supplier_mismatch": bool(traced) and not receipts,
+           "on_hand": inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)}
+    if ctx.can("costs.read") or ctx.can("suppliers.pay"):     # the same right get() and suggest_value() ask for
+        out["box_value"] = box_value
+    return out
+
+
 def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note: str | None = None, *,
            explicit_unit_values: bool = False) -> dict:
     ctx.require("purchases.approve")
@@ -83,12 +147,25 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
         if not isinstance(ln, dict):
             raise ValidationFailed("بيانات الصنف المرتجع غير صحيحة")
         item_id, batch_id = str(ln.get("item_id") or ""), (ln.get("batch_id") or None)
-        qty, reason = ln.get("qty_base"), ln.get("reason")
+        qty, reason, packs = ln.get("qty_base"), ln.get("reason"), ln.get("qty_packs")
         if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
             raise NotFound("صنف غير موجود")
         if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",
                                    (batch_id, ctx.org_id, item_id)):
             raise NotFound("التشغيلة لا تخص الصنف")
+        if packs is not None:
+            # owner rule 06/12: the box return moves stock and money, so it stays off for every role but his
+            if not ctx.can("purchases.return_by_box"):
+                raise Forbidden("مرتجع المورد بالعلبة مش متفعّل ليك — سيبها بالوحدة زي شاشة المرتجع العادية، "
+                                "أو اطلب من المالك يفعّلهالك", code="box_return_locked",
+                                details={"permission": "purchases.return_by_box"})
+            # owner 05/12/2026 7:53 PM: the quantity is the supplier's box, not the strip
+            if not isinstance(packs, int) or isinstance(packs, bool) or packs <= 0:
+                raise ValidationFailed("عدد العلب غير صحيح")
+            ps = _pack_size(db, ctx, item_id)
+            if qty is not None and qty != packs * ps:
+                raise ValidationFailed("الكمية بالعلبة والوحدة مش متطابقين")
+            qty = packs * ps
         if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:     # true is not 1 unit
             raise ValidationFailed("الكمية غير صحيحة")
         if reason not in REASONS:
@@ -100,7 +177,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 ctx.require("suppliers.pay")
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValidationFailed("قيمة الوحدة غير صحيحة")
-        clean.append((item_id, batch_id, qty, value, reason))
+        clean.append((item_id, batch_id, qty, value, reason, packs is not None))
     rid = new_id()
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
@@ -113,7 +190,17 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                    " VALUES (?,?,?,?,?,0,?,?)", (rid, ctx.org_id, ctx.branch_id, supplier_id, no,
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
-        for item_id, batch_id, qty, value, reason in clean:
+        for item_id, batch_id, qty, value, reason, by_box in clean:
+            if by_box:
+                # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
+                # than were bought from them — said before the shelf, because it is the rule the screen shows
+                cap = cap_for(db, ctx, supplier_id, item_id, batch_id)
+                if cap["supplier_mismatch"]:
+                    raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
+                                   code="return_supplier_mismatch", details=cap)
+                if qty > cap["left_units"]:
+                    raise Conflict(f"عدد العلب أكبر من اللي اشتريته من المورد ده؛ الفاضل {cap['left_boxes']} علبة"
+                                   f" ({cap['left_units']} وحدة)", code="return_exceeds_bought", details=cap)
             available = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
             if qty > available:
                 lot = "التشغيلة" if batch_id else "الرصيد بدون تشغيلة"
@@ -192,22 +279,8 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
         raise Conflict(f"الكمية أكبر من المتبقي في فواتير المورد لهذه التشغيلة؛ المتاح {available} وحدة",
                        code="return_exceeds")
 
-    plan = []
-    remaining = qty
-    for receipt in receipts:
-        take = min(remaining, receipt["left"])
-        if not take:
-            continue
-        line = lines[receipt["line_id"]]
-        paid_left = line["paid_units"] - line["paid_returned"]
-        bonus_left = line["bonus_units"] - line["bonus_returned"]
-        if line["bonus_units"] and take != paid_left + bonus_left:
-            raise Conflict(f"«{line['name']}»: السطر عليه بونص؛ رجّع كل المتبقي ({paid_left + bonus_left} وحدة)"
-                           " أو اعمل المرتجع الجزئي من الفاتورة بالصلاحية والسبب", code="bonus_line_whole")
-        paid = min(take, paid_left)
-        net, tax = line_value(line, paid) if paid else (0, 0)
-        plan.append((line["id"], paid, take - paid, net, tax))
-        remaining -= take
+    plan = [(line_id, paid, bonus, *line_value(lines[line_id], paid)) if paid else (line_id, paid, bonus, 0, 0)
+            for line_id, paid, bonus in _plan(receipts, lines, qty)]
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
     if not at_cost and qty * value > limit:
