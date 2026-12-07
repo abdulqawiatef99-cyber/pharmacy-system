@@ -20,8 +20,8 @@ class ReturnWithoutInvoiceCap(APICase):
         self.staff = replace(self.ctx, role_code="pharmacist",
                              permissions=self.ctx.permissions - {"purchases.return_over_cost"})
 
-    def ret(self, ctx, value, note=None, item=None):
-        return returns.create(self.db, ctx, self.sup, [{"item_id": item or self.pan, "qty_base": 1,
+    def ret(self, ctx, value, note=None, item=None, qty=1):
+        return returns.create(self.db, ctx, self.sup, [{"item_id": item or self.pan, "qty_base": qty,
                                                         "reason": "damaged", "unit_value": value}],
                               note, explicit_unit_values=True)
 
@@ -55,6 +55,26 @@ class ReturnWithoutInvoiceCap(APICase):
         audit = self.db.one("SELECT after_json FROM audit_log WHERE action='supplier.return' ORDER BY rowid DESC LIMIT 1")
         self.assertIn("approved_by", audit["after_json"])
         self.assertIn(self.ctx.user_id, audit["after_json"])
+
+    def test_a_box_price_that_does_not_divide_by_its_pack_size_is_not_rounded_up(self):
+        # Codex P1 on #690: 1,001 piasters a box of 3 is 333.67 a unit. Rounding the share up to 334 let three
+        # units go back worth 1,002 — a piaster more than the supplier sells the box for — with no written
+        # reason and nobody's approval, because the cap was compared as a rounded whole piaster.
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Odd box", "pack_size": 3, "public_price": 1001})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=6, movement_type="opening")
+        with self.assertRaises(AppError) as e:
+            self.ret(self.staff, 334, qty=3, item=item)                     # 3 x 334 = 1,002 for a 1,001 box
+        self.assertEqual(e.exception.code, "reason_required")
+        self.assertEqual(e.exception.details["cap"], 333)                   # never the rounded-up 334
+        with self.assertRaises(AppError) as e:                             # the reason alone is not the permission
+            self.ret(self.staff, 334, qty=3, note="المورد هيحسبها بسعر أعلى", item=item)
+        self.assertEqual(e.exception.code, "approval_required")
+        self.assertEqual(e.exception.details["permission"], "purchases.return_over_cost")
+        self.assertFalse(self.db.one("SELECT 1 FROM supplier_returns WHERE supplier_id=?", (self.sup,)))
+        self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, item, None), 6)
+        # inside the box price, in whole piasters: 3 x 333 = 999 goes through with nothing written
+        self.assertEqual(self.ret(self.staff, 333, qty=3, item=item)["total"], 999)
 
     def test_no_cost_at_all_caps_at_the_public_price_per_unit(self):
         item = cat.create_item(self.db, self.ctx, {"name_en": "No cost item", "pack_size": 4, "public_price": 2000})
