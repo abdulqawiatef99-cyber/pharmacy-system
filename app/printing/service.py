@@ -155,8 +155,11 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
             with db.transaction():
                 audit.record(db, ctx, "print.receipt", "sale", sale_id,
                              after={"drawer": open_drawer, "outcome": "not_printed", "error": str(e)[:200]})
-        raise PrintFailed(msg("print.receipt_failed"),
-                          details={"drawer_opened": bool(drawer)}) from e
+        # A paper longer than the printer can be given has its own sentence: «الإيصال لم يطبع» sent the
+        # cashier to check power and paper for a receipt that would never fit (review of PR 703, owner 8 Dec).
+        reason = (msg("print.receipt_too_long", length=f"{e.rows / 8000:.1f}", limit=f"{e.limit / 8000:.1f}")
+                  if isinstance(e, escpos.PrinterTooLong) else msg("print.receipt_failed"))
+        raise PrintFailed(reason, details={"drawer_opened": bool(drawer)}) from e
     with db.transaction():
         audit.record(db, ctx, "print.receipt", "sale", sale_id, after={"drawer": open_drawer, "outcome": "sent"})
         if open_drawer:
