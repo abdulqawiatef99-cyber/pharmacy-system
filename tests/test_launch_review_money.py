@@ -53,7 +53,7 @@ class TestShiftReportCountsEveryRefund(Base):
         rb = self.s.return_items(self.ctx, b["id"], {b["lines"][0]["id"]: 1}, refund_method="card", reason="مرتجع")
         at = self.db.one("SELECT created_at FROM sale_returns WHERE id=?", (rb["return_id"],))["created_at"]
         self.assertRegex(at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$")
-        self.cd.close(self.ctx, 10000 + 4000 - 2000)
+        self.cd.close(self.ctx, 10000 + 4000 - 2000, note="فكة ناقصة")
         with self.db.transaction():           # a row written by the old default, same millisecond as the close
             closed = self.db.one("SELECT closed_at FROM cash_shifts WHERE id=?", (sh,))["closed_at"]
             self.db.execute("UPDATE sale_returns SET created_at=? WHERE id=?", (closed[:23] + "Z", ra["return_id"]))
@@ -75,7 +75,7 @@ class TestShiftReportCountsEveryRefund(Base):
         sh = self.cd.open(self.ctx, 10000)
         a = self.sale()                                                          # 40.00 cash
         self.sale(card=4000)
-        self.cd.close(self.ctx, 14000)
+        self.cd.close(self.ctx, 14000, note="فكة ناقصة")
         before = self.cd.report(self.ctx, sh)
         keys = ("sales_count", "sales_total", "card_total", "voided_count", "expected_cash", "cash_by_kind",
                 "by_channel")

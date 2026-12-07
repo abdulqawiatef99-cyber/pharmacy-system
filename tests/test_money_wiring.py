@@ -150,7 +150,7 @@ class TestScreensApi(WiringCase):
 
     def test_shift_close_through_the_api_moves_cash_to_the_chosen_account(self):
         self.sell(self.pan, units=2)                           # 40.00 cash
-        self.call("POST", "/api/cash/close", json={"counted_cash": 14000, "float_left": 5000, "to_account": "treasury"})
+        self.call("POST", "/api/cash/close", json={"note": "فكة ناقصة", "counted_cash": 14000, "float_left": 5000, "to_account": "treasury"})
         self.assertEqual(self.bal(self.t), 9000)
 
 

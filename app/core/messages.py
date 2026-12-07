@@ -407,6 +407,10 @@ MESSAGES.update({
         "ar": "الفكة التي تبقى في الخزينة أكبر من المبلغ المعدود: قلّل الفكة أو راجع العدّ",
         "en": "The float kept in the drawer is larger than the counted amount: reduce the float or check the count",
     },
+    "cash.float_short_needs_reason": {
+        "ar": "الفكة للشيفت الجاي ناقصة؛ اكتب سبب النقص قبل الإغلاق",
+        "en": "The float for the next shift is short: write the reason for the shortfall before closing",
+    },
     "cash.denoms_float_mismatch": {
         "ar": "الفئات المعدودة لا تكوّن الفكة التي تبقى في الخزينة: اختر مبلغًا من هذه الفئات، أو بدّل الفئات وعدّها مرة أخرى قبل الإغلاق",
         "en": "The counted notes do not make up the float kept in the drawer: pick an amount from these notes, or swap the notes and count them again before closing",

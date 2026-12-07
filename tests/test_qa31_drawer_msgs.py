@@ -18,7 +18,7 @@ class TestVoidEmptyDrawerMessage(test_sale_exchange.Base):
     def empty_next_shift(self):
         self.drawer = CashDrawer(self.db)
         sid = self.sell(self.a, 1)
-        self.drawer.close(self.ctx, denominations={"1000": 1}, float_left=0)
+        self.drawer.close(self.ctx, denominations={"1000": 1}, float_left=0, note="فكة ناقصة")
         self.drawer.open(self.ctx, 0)
         return sid
 

@@ -143,7 +143,7 @@ class TestRefundDate(PlanCase):
         self.assertEqual(d["total"], 1990)
         cash = self.complete(sid, [{"method": "cash", "amount": 2000}])
         card = self.sell(self.pan, payments=[{"method": "card", "amount": 2000, "channel_id": self.channel("card")}], units=1)
-        drawer.close(self.ctx, counted_cash=12000, float_left=12000)
+        drawer.close(self.ctx, counted_cash=12000, float_left=12000, note="تقفيل تجربة")
         with self.db.transaction():
             self.db.execute("UPDATE sales SET completed_at=? WHERE id IN (?,?)", (during(old), cash["id"], card["id"]))
             self.db.execute("UPDATE cash_shifts SET opened_at=?, closed_at=? WHERE id=?", (during(old), during(old), shift))

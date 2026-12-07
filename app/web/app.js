@@ -9028,23 +9028,60 @@ async function viewShift(opts = {}) {
       if (countKey() !== key) { toast("تغيّر العدد أثناء التأكيد: راجع الأرقام واضغط «إغلاق الشيفت» مرة أخرى", true); return; }
       if (lastSplit && !confirm(`هيفضل في الخزينة ${money(lastSplit.float_left)} ج، ويتحوّل للخزينة الرئيسية ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
     }
-    try {
-      const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
-      if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
-      const r = await api("/api/cash/close", { method: "POST", body });
+    const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
+    const sendClose = async (b) => {
+      const r = await api("/api/cash/close", { method: "POST", body: b });
       const d = r.difference, moved = r.float_left != null ? r.counted_cash - r.float_left : null;
       app.innerHTML = `<section class="panel narrowpanel"><h1>تم إغلاق الشيفت</h1><p>${esc(r.register_name || sh.register_name)}</p>
-        <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
+        <p class="result ${!d ? "b-ok" : d < 0 ? "b-err" : "b-warn"}">${!d ? "✓ الخزينة مطابقة (مفيش فرق)" : d < 0 ? `✕ عجز ${money(-d)} ج` : `⚠ زيادة ${money(d)} ج`}</p>
         <div class="totals"><div>المتوقع<b>${money(r.expected_cash)}</b></div><div>المعدود<b>${money(r.counted_cash)}</b></div>
           ${moved != null ? `<div>اتحوّل من الخزينة<b>${money(moved)}</b></div><div>الفكة للشيفت الجاي<b>${money(r.float_left)}</b></div>` : ""}</div>
+        ${r.float_short ? `<p class="result b-warn">⚠ الفكة للشيفت الجاي ناقصة ${money(r.float_short)} ج — المطلوب ${money(r.float_target)} ج، واتسجلت على الشيفت</p>` : ""}
         <div class="row mt"><button type="button" class="btn" data-print="shift" data-id="${esc(r.id)}">اطبع التقرير</button><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
       printDoc("shift", r.id);                       // straight to the receipt printer; a dialog only if it cannot
+    };
+    try {
+      await sendClose(body);
     } catch (err) {
+      // a close that leaves the next shift short of the float is refused until somebody says why: the dialog asks
+      // for the reason and the SAME close goes again with it. Nothing was saved on the refused attempt (no status,
+      // no money), so the retry is the first close, not a second one
+      if (err.code === "float_short_needs_reason") {
+        const why = await askFloatReason(err.details);
+        if (!why) return;
+        try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
+        return;
+      }
       toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
-      if (err.code === "difference_note_required") e.target.note.focus();
+      if (err.code === "difference_note_required") f.note.focus();
     }
+  });
+}
+
+// The float for the next shift came up short of the owner's target: the close does not pass until the reason is
+// written (three characters at least, the same rule a cash movement's reason has). The dialog collects it and the
+// caller sends the same close again with it as the note, so the reason lands on the shift, the report and the paper.
+function askFloatReason(details) {
+  let dlg = $("#floatWhy");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "floatWhy"; document.body.append(dlg); }
+  dlg.returnValue = "";
+  dlg.innerHTML = `<form method="dialog" class="approve"><h2>الفكة للشيفت الجاي ناقصة</h2>
+    <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p>
+    <label>سبب النقص<input name="why" minlength="3" maxlength="120" required></label>
+    <p class="muted" data-err>اكتب 3 حروف على الأقل</p>
+    <div class="row"><button class="btn" value="ok">متابعة التقفيل</button>
+      <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+  dlg.showModal();
+  dlg.querySelector("[name=why]").focus();
+  return new Promise((done) => {
+    dlg.addEventListener("close", function once() {
+      dlg.removeEventListener("close", once);
+      const why = (dlg.querySelector("[name=why]").value || "").trim();
+      done(dlg.returnValue === "ok" && why.length >= 3 ? why : "");
+    });
   });
 }
 

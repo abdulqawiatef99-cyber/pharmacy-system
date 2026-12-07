@@ -3272,7 +3272,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
-                "handover": b["handover"] if isinstance(b.get("handover"), bool) else None}
+                "handover": b["handover"] if isinstance(b.get("handover"), bool) else None,
+                "float_ack": b["float_ack"] if isinstance(b.get("float_ack"), bool) else None}
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
@@ -3593,8 +3594,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         fl = r.get("float_left")
         kept = ""
         if r["status"] == "closed" and fl is not None:
+            # the page is the paper the owner keeps when there is no printer: a close that left
+            # the drawer short of the change the next shift needs says so here too, with what was wanted
+            short = ""
+            if r.get("float_short"):
+                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                         f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
+                if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
+                    short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
             kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr></table>")
+                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
+                    f"{short}</table>")
         hint = ""
         if r["status"] == "closed" and diff:
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"

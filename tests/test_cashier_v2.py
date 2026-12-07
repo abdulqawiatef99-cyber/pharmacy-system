@@ -145,7 +145,7 @@ class TestShiftCount(V2):
         with self.assertRaises(Forbidden):
             self.cd.report(a, r["id"])                     # someone else's shift
         self.cd.open(a, 0)
-        mine = self.cd.close(a, denominations={})
+        mine = self.cd.close(a, denominations={}, note="فكة ناقصة")
         self.assertEqual(mine["difference"], 0)            # his own, after closing: he sees it
         self.assertEqual(len(self.cd.recent(self.ctx)), 2)
 
@@ -154,7 +154,7 @@ class TestShiftAPI(APICase):
     def test_close_with_denominations_and_print_page(self):
         self.http_login()
         self.c.post("/api/cash/open", json={"opening_cash": 5000}, headers=H)
-        r = self.c.post("/api/cash/close", json={"denominations": {"5000": 1}}, headers=H)
+        r = self.c.post("/api/cash/close", json={"note": "فكة ناقصة", "denominations": {"5000": 1}}, headers=H)
         self.assertEqual(r.status_code, 200, r.text)
         page = self.c.get(f"/shift-report/{r.json()['id']}")
         self.assertIn("تقرير إغلاق الشيفت", page.text)

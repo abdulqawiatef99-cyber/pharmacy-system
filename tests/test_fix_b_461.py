@@ -33,7 +33,7 @@ class TestDrawerOutflow(ExchangeCase):
     def empty_next_shift(self, customer=None, **pay):
         self.drawer = CashDrawer(self.db)
         sid = self.sell(self.a, 1, customer=customer, **pay)
-        self.drawer.close(self.ctx, denominations={"1000": 1} if not pay else {}, float_left=0)
+        self.drawer.close(self.ctx, denominations={"1000": 1} if not pay else {}, float_left=0, note="فكة ناقصة")
         self.drawer.open(self.ctx, 0)
         return sid
 
@@ -175,13 +175,13 @@ class TestShiftClose(DBTestCase):
         shift = drawer.open(self.ctx, 10000)
         before = self.db.one("SELECT count(*) FROM audit_log")[0]
         with self.assertRaises(ValidationFailed) as error:
-            drawer.close(self.ctx, denominations={"10000": 1}, float_left=2000, shift_id=shift)
+            drawer.close(self.ctx, denominations={"10000": 1}, float_left=2000, shift_id=shift, note="فكة ناقصة")
         self.assertEqual(error.exception.code, "float_split_impossible")
         self.assertEqual(drawer.summary(self.ctx)["id"], shift)
         self.assertFalse(self.db.one("SELECT 1 FROM money_movements WHERE org_id=?", (self.ctx.org_id,)))
         self.assertEqual(self.db.one("SELECT count(*) FROM audit_log")[0], before)
         result = drawer.close(self.ctx, denominations={"5000": 1, "2000": 2, "1000": 1},
-                              float_left=2000, shift_id=shift)
+                              float_left=2000, shift_id=shift, note="فكة ناقصة")
         self.assertEqual(result["float_split"], {"keep": {"2000": 1},
                                                  "move": {"5000": 1, "2000": 1, "1000": 1}, "float_left": 2000})
         self.assertEqual(self.db.one("SELECT amount FROM money_movements WHERE ref_id=?", (shift,))[0], 8000)
