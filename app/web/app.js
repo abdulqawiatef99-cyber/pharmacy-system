@@ -1432,9 +1432,27 @@ new MutationObserver(addTourBtn).observe(app, { childList: true });
 // ------------------------------------------------------------------ F36 guided tour — END
 // top bar: the pharmacy's chosen screens first, in its order; the rest stay under "المزيد"
 let NAV_ORDER = null;
+// Owner 07/12 (ease report, item 19-2): the Hikma claim is asked for every month, so it gets its own entry in
+// «المزيد» at the first level instead of being reachable only from «التقارير». The bar's own links are markup; this is
+// where the program decides what sits in the bar and what stays under «المزيد», so the entry is added here — once,
+// and only for a person who may open the claim.
+// Codex P2 on #694: the entry is looked up in the whole bar, not in «المزيد» alone. Once the person moves it to the
+// bar, the menu no longer holds it, and a menu-only lookup made a second one on every navigation — two links, the same
+// id twice, and one more each time. And the claim's own screen requires costs.read AND sales.totals
+// (app/reports/hikma_claim.py), so the entry is shown on both, like the link on the «التقارير» page.
+const NAV_MORE_EXTRA = [["hikma-claim", "مطالبة الحكمة", ["costs.read", "sales.totals"]]];
 function applyNav() {
   const nav = $("#topbar nav"), more = $("#navMore"), menu = $("#navMore .menu");
   if (!nav || !more) return;
+  for (const [k, label, perms] of NAV_MORE_EXTRA) {
+    let a = nav.querySelector(`a[data-nav="${k}"]`);          // the bar as a whole: it may already sit in the bar
+    if (!a) {
+      a = document.createElement("a");
+      a.href = `#/${k}`; a.dataset.nav = k; a.id = `nav${k}`; a.textContent = label;
+      menu.append(a);
+    }
+    a.hidden = !perms.every((p) => ME.permissions.includes(p));
+  }
   const all = [...nav.querySelectorAll("a[data-nav]")];
   NAV_ORDER ||= all.map((a) => a.dataset.nav);
   const byKey = Object.fromEntries(all.map((a) => [a.dataset.nav, a]));
@@ -6705,6 +6723,12 @@ async function viewHikmaClaim() {
   $("#hkGo").addEventListener("click", () => load().catch((er) => toast(er.message, true)));
   $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
   $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
+  // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
+  // already showed — so the link in «المزيد» lands on a figure and not on a form waiting for «اعرض».
+  // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
+  // toast the moment the link is opened — on a pharmacy whose branch customer is not picked yet that was the first
+  // thing the person saw. «اعرض» still says it loudly when he asks for the report himself.
+  load().catch((er) => { const o = $("#hkOut"); if (o) o.innerHTML = `<p class="muted">${esc(er.message)}</p>`; });
 }
 
 // ------------------------------------------------------------------ dispensing notes (U2-21)
