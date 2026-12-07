@@ -68,9 +68,10 @@ def xlsx(spec: dict) -> bytes:
         cols, rows = sh.get("columns") or [], sh.get("rows") or []
         if not cols or len(rows) > MAX_ROWS:
             raise ValidationFailed("الجدول فارغ أو كبير جدًا")
-        cols = [{"label": str(c.get("label", ""))[:80], "type": c.get("type") if c.get("type") in TYPES else "text"} for c in cols]
+        cols = [{"label": str(c.get("label", ""))[:80], "type": c.get("type") if c.get("type") in TYPES else "text",
+                 **({"format": str(c["format"])[:40]} if c.get("format") else {})} for c in cols]
         ws = wb.create_sheet(_sheet_name(sh.get("name"), used))
-        ws.sheet_view.rightToLeft = True
+        ws.sheet_view.rightToLeft = bool(sh.get("rtl", True))     # an English sheet reads left to right
         r0 = 1
         for line in (spec.get("title"), spec.get("subtitle")):
             if line:
@@ -106,8 +107,10 @@ def xlsx(spec: dict) -> bytes:
                     elif t == "moment":
                         _moment(cell, v)
                     elif t == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v)):
-                        # a real date cell (sorting and filters keep working) shown day/month/year (owner 05/12)
-                        cell.value, cell.number_format = datetime.strptime(str(v), "%Y-%m-%d").date(), "dd/mm/yyyy"
+                        # a real date cell (sorting and filters keep working) shown day/month/year (owner 05/12), or in
+                        # the shape the sheet asks for (an English sheet writes 07 Dec 2026: 07/12 reads as 12 July)
+                        cell.value, cell.number_format = (datetime.strptime(str(v), "%Y-%m-%d").date(),
+                                                          c.get("format") or "dd/mm/yyyy")
                     else:
                         _text(cell, v)
                 except (TypeError, ValueError):

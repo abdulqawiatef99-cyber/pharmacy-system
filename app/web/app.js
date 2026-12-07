@@ -228,6 +228,7 @@ async function setLanguage(lang) {
   I18N.on = true; h.lang = "en"; h.dir = "ltr";
   trNode(document.body); document.title = trString(document.title) ?? document.title;
   staffUi(true);                      // the strips are counted sentences: they re-render in this language
+  document.dispatchEvent(new Event("pharm:lang"));   // a screen carrying the language in a link refreshes it here
   if (!I18N.obs) {
     I18N.obs = new MutationObserver((muts) => {
       if (!I18N.on) return;
@@ -822,6 +823,7 @@ const routes = [
   [/^#\/hospital-store$/, viewHospitalStore],
   [/^#\/dispensing-notes$/, viewDispensingNotes],
   [/^#\/item-health$/, viewItemHealth],
+  [/^#\/distribution$/, viewDistribution],
   [/^#\/pack-review$/, viewPackReview],
   [/^#\/customer-name-review$/, viewCustomerNameReview],
   [/^#\/customers\/([\w-]+)$/, async (id) => { await viewCustomer(id); estockPanel("customer", id); }],
@@ -1059,7 +1061,7 @@ const SCREENS = {
   pos: ["شاشة البيع", "sales.create"], sales: ["فواتير البيع", "sales.read"], exchange: ["مرتجع واستبدال", "sales.return"], purchases: ["الشراء", "purchases.read"],
   items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"],
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
-  expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"],
+  expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
   shortages: ["النواقص", "items.read"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
   procurement: ["الطلبية", "purchases.read"], deadstock: ["الرواكد", "purchases.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
@@ -1111,6 +1113,7 @@ const HELP = {
   "hikma-claim": ["مطالبة مستشفى نور الحكمة لأي فترة، لكل فرع لوحده: مخزن الصيدلية (التكلفة + نص الربح) ومخزن المستشفى (نص الربح).", ["ملف «Excel للمستشفى» من غير تكلفة: ده اللي يتبعت.", "«Excel داخلي» فيه التكلفة والربح: للمالك والمحاسب بس."]],
   "dispensing-notes": ["ملاحظات الصرف: تذكير بيظهر للبائع مرة واحدة في الفاتورة لما يكون فيها صنف بالمادة الفعالة دي، ومبيوقفش البيع.", ["الخمس مواد من دليل قرار هيئة الدواء 375 لسنة 2026 شغالة من الأول.", "أي مادة تانية بتبدأ مقفولة «محتاج تأكيد» لحد ما تشغلها."]],
   "item-health": ["فحص بيانات الأصناف: الأخطاء في عدد الوحدات والأسعار والأسماء والصلاحية والرصيد، صنف صنف.", ["البرنامج مبيغيّرش أي شيء لوحده: «صحّح» بيفتح بطاقة الصنف.", "«صحّح العبوة» بيحوّل الرصيد معاه (نفس عدد العلب)."]],
+  "distribution": ["جدول التوزيع: كل شكل دوائي في صف — الأصناف والوحدات في المخزون وقيمة المخزون ومبيعات ٩٠ يوم ونصيبها من المبيعات، وبدون بيع ٩٠ يوم وقيمته، وقرب الانتهاء، ونواقص ٩٠ يوم.", ["قراءة فقط: التقرير لا يغيّر أي بيانات.", "الأصناف اللي من غير شكل دوائي ليها صف لوحدها في الآخر.", "المنتهية صلاحيتها بتتعد لوحدها في عمود، مش مع قرب الانتهاء.", "التقرير كله يحتاج صلاحية التكلفة: الشاشة والملف بيترفضوا من غيرها."]],
   "day-review": ["مراجعة اليوم: كل حركة يوم في صفحة واحدة: الشراء ومرتجعه، والبيع ومرتجعه، والخصومات، والآجل، وكل طريقة دفع، والخزينة.", ["اختار التاريخ من فوق.", "المتوقع في الخزينة من الشيفتات اللي اتقفلت في اليوم ده."]],
   import: ["نقل البيانات من برنامج آخر: ارفع الملف، وراجع التقرير، ثم طبّق.", ["لا يُطبَّق شيء قبل موافقتك."]],
   "estock-move": ["جرّب نقل إي ستوك على نسخة من قاعدة البرنامج الجديدة وراجع تقرير المطابقة.", ["افتح الشاشة من الكمبيوتر اللي عليه إي ستوك. لو الجهاز فصل، ارجع للشاشة واضغط «كمّل التجربة»."]],
@@ -5697,6 +5700,13 @@ const dmy = (iso) => {
 const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
 const dmyStamp = (iso) => (iso ? `${dayDmy(iso)} ${hhmm(iso)}` : "");       // the same moment, day-first, with its time
 const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
+const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// an English reader reads 07 Dec 2026, not 07/12/2026 (which he takes as 12 July); the Excel file writes the same
+// shape, so the screen and the file never disagree (review P2-4)
+const enDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ""))
+  ? `${String(v).slice(8, 10)} ${MON3[+String(v).slice(5, 7) - 1]} ${String(v).slice(0, 4)}` : v);
+const enStamp = (d) => `${String(d.getDate()).padStart(2, "0")} ${MON3[d.getMonth()]} ${d.getFullYear()}`
+  + ` ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 const dmyRange = (f, t) => (!f && !t ? "" : f === t ? `يوم ${dmy(f)}` : `من ${dmy(f)} إلى ${dmy(t)}`);
 const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
 // the field's own three parts as ISO: no dialect and no guessing, and a day that does not exist in that month
@@ -7033,6 +7043,52 @@ async function viewDayReview() {
   };
   $("#drDay").addEventListener("change", () => load().catch((er) => toast(er.message, true)));
   load().catch((er) => { $("#drOut").textContent = er.message; });
+}
+
+// ------------------------------------------------------------------ distribution table (جدول التوزيع)
+// One row per dosage form: items, units on the shelf, what it is worth, what sold in 90 days and its share, what
+// sat still, what ends soon and what sells with nothing on the shelf. Read only. The cost and value columns are
+// not drawn at all for a person without costs.read, and the Excel file is built on the server with the same rule.
+async function viewDistribution() {
+  app.innerHTML = `<section class="panel" id="distRep"><div class="row between noprint"><div><a href="#/reports">← التقارير</a><h1>جدول التوزيع</h1></div>
+      <span class="row noprint"><a class="btn small secondary" id="distXl" href="#">⬇ استخراج ملف Excel</a><button type="button" class="btn small secondary" id="distPv">🖨 معاينة الطباعة / PDF</button></span></div>
+    <p class="muted noprint" id="distSub">جارٍ الحساب…</p><div id="distOut" class="muted">جارٍ الحساب…</div></section>`;
+  let data;
+  try { data = await api("/api/reports/distribution"); } catch (er) { $("#distOut").textContent = er.message; return; }
+  const pct = (bp) => `${(bp / 100).toFixed(1)}%`;
+  // an English screen reads its dates, not 07/12 which reads as 12 July there (review P2-4)
+  const day = (iso) => (I18N.on ? enDay(iso) : dmyDay(iso));
+  const range = I18N.on ? `${day(data.from)} to ${day(data.to)}` : rangeText(data.from, data.to);
+  const store = I18N.on ? " — the pharmacy's own store only" : " — مخزن الصيدلية بس";
+  const sub = `${range} — ${I18N.on ? "near expiry before" : "قرب الانتهاء: تشغيلات صلاحيتها قبل"} ${day(data.expiry_cutoff)}${store}`;
+  $("#distSub").innerHTML = `<span>${esc(range)}</span> — <span>قرب الانتهاء: تشغيلات صلاحيتها قبل</span> <bdi dir="ltr">${esc(day(data.expiry_cutoff))}</bdi><span> — مخزن الصيدلية بس</span>`;
+  const line = (r, bold) => `<tr>${bold ? "<td><b>" : "<td>"}${esc(r.label)}${bold ? "</b>" : ""}</td><td class="num">${r.items}</td><td class="num">${r.units}</td>
+    <td class="num">${r.packs}</td>
+    <td class="num">${money(r.stock_value)}</td><td class="num">${r.sold_qty}</td><td class="num">${money(r.sold_value)}</td>
+    <td class="num">${pct(r.sold_bp)}</td><td class="num">${r.dead_items}</td><td class="num">${money(r.dead_value)}</td>
+    <td class="num">${r.near_lots}${r.expired_lots ? ` <span class="muted small">+${r.expired_lots}</span> <span class="muted small">منتهية</span>` : ""}</td><td class="num">${r.missing_items}</td></tr>`;
+  const head = `<tr><th>الشكل الدوائي</th><th>الأصناف</th><th>الوحدات في المخزون</th><th>العلب في المخزون</th><th>قيمة المخزون</th>
+    <th>مبيعات ٩٠ يوم — الكمية</th><th>مبيعات ٩٠ يوم — القيمة</th><th>النسبة من المبيعات</th><th>بدون بيع ٩٠ يوم</th><th>بدون بيع ٩٠ يوم — القيمة</th>
+    <th>قرب الانتهاء</th><th>نواقص ٩٠ يوم</th></tr>`;
+  $("#distOut").className = "";
+  $("#distOut").innerHTML = data.rows.length ? `<div class="tablewrap"><table><thead>${head}</thead><tbody>
+      ${data.rows.map((r) => line(r, false)).join("")}</tbody><tfoot>${line(data.totals, true)}</tfoot></table></div>`
+    : `<p class="muted">لا توجد أصناف في الكتالوج.</p>`;
+  const notes = [`قراءة فقط: التقرير لا يغيّر أي بيانات.`, `الوحدات: الوحدة الصغرى للصنف (شريط، قرص، علبة) زي ما هي في المخزون، والعلب = الوحدات ÷ حجم العبوة.`,
+    `المبيعات من مخزن الصيدلية بس: فواتير مخزن مستشفى الحكمة مش محسوبة هنا.`,
+    `بدون بيع ٩٠ يوم: صنف عليه رصيد وما بيعش منه شيء في ٩٠ يوم، مش زي «الرواكد» في الطلبية اللي ١٢ شهر.`,
+    `نواقص ٩٠ يوم: صنف اتباع في الفترة ورصيده صفر أو أقل، مش زي شاشة النواقص اللي ٦٠ يوم.`,
+    `قيمة المخزون بتتجمع بالضبط وبتتقرّب مرة واحدة لكل شكل دوائي زي لوحة قيمة المخزون، والعلب كمان بتتقرّب لكل صف، فشيت الأصناف ممكن يفرق قرش أو اتنين عن صف الشكل.`];
+  const noCost = data.totals.no_cost_items
+    ? `<p class="muted small">${data.totals.no_cost_items} <span>صنف برصيد من غير تكلفة متسجلة — مش محسوبين صفر ولا داخلين في قيمة المخزون.</span></p>` : "";
+  $("#distOut").insertAdjacentHTML("beforeend", `<p class="muted small">${notes.map((n) => `<span>${esc(n)}</span>`).join(" ")}</p>${noCost}`);
+  const xlFile = () => `/api/reports/distribution.xlsx${I18N.on ? "?lang=en" : ""}`;
+  const xl = $("#distXl");
+  xl.href = xlFile();                    // right-click and "open in new tab" keep working
+  xl.addEventListener("click", () => { xl.href = xlFile(); });   // the link is the screen's language at the click,
+  // not at the drawing: a language switched afterwards used to leave an Arabic file behind an English screen
+  document.addEventListener("pharm:lang", () => { xl.href = xlFile(); }, { once: true });   // Arabic reloads the page
+  $("#distPv").addEventListener("click", () => printPreview($("#distRep"), I18N.on ? "Distribution table" : "جدول التوزيع", sub));
 }
 
 // ------------------------------------------------------------------ procurement
@@ -10891,9 +10947,11 @@ async function exportXlsx(filename, subtitle, sheets) {
 function printPreview(el, title, subtitle = "") {
   let area = $("#printArea");
   if (!area) { area = document.createElement("div"); area.id = "printArea"; document.body.append(area); }
-  const now = new Date().toLocaleString(LOC(), { dateStyle: "medium", timeStyle: "short", hour12: H12() });
+  const now = I18N.on ? enStamp(new Date())
+    : new Date().toLocaleString(LOC(), { dateStyle: "medium", timeStyle: "short", hour12: H12() });
+  area.dir = I18N.on ? "ltr" : "rtl";       // a printed page in English reads left to right, with an English date
   area.innerHTML = `<header class="print-head"><b>${esc(ME.organization.name)}</b><h1>${esc(title)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}
-    <small>طُبع ${esc(now)} — ${esc(ME.user.full_name)}</small></header>`;
+    <small>${I18N.on ? "Printed" : "طُبع"} ${esc(now)} — ${esc(ME.user.full_name)}</small></header>`;
   const copy = el.cloneNode(true);
   copy.querySelectorAll(".noprint, button, input[type=checkbox], form").forEach((x) => x.remove());
   area.append(copy);
@@ -11104,7 +11162,7 @@ async function viewOwnerReports() {
 
 async function viewReports() {
   const can = (p) => ME.permissions.includes(p);
-  app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</span></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/distribution">جدول التوزيع</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</span></div>
     ${can("sales.totals") ? rangeBar("rRange") : `<p class="muted">تقارير المبيعات للمدير والمالك.</p>`}
     <p class="muted noprint">تقارير أخرى: ${can("audit.read") ? `<a href="#/stock-check">مطابقة الأرصدة</a> · ` : ""}<a href="#/customers">العملاء</a> · <a href="#/sales">فواتير البيع</a> · <a href="#/expenses">المصروفات</a> · <a href="#/suppliers">مطالبات الموردين</a> · <a href="#/transfers">مراجعة التحويلات</a> · <a href="#/supplier-returns">مرتجعات للموردين</a> · <a href="#/counts">الجرد</a> · <a href="#/deadstock">الرواكد</a> · <a href="#/shortages">النواقص</a></p></section>
   <div id="rSales"></div>${can("sales.totals") ? `<section class="panel mt" id="rWarn"><div class="row between"><h2>تحذيرات الأصناف المؤكدة وقت البيع</h2>${reportTools("warn")}</div>${rangeBar("warnRange", "week")}<div id="warnBox"></div></section>` : ""}${can("costs.read") ? `<section class="panel mt" id="rLoss"><div class="row between"><h2>خسائر المخزون (منتهي، تالف، مفقود، تسويات الجرد) والمرتجع للموردين</h2>${reportTools("loss")}</div>${rangeBar("lossRange")}<div id="lossBox"></div></section>` : ""}<div id="rStock"></div>`;
