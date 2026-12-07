@@ -73,9 +73,14 @@ class TestDuplicateItemApi(APICase):
         people.add_user(self.db, self.ctx, username="pharm-fixture", full_name="Pharmacist fixture",
                         password="Fixture-Pass-2026", role_code="pharmacist")
         self.http_login()
-        r = self.c.post("/api/items", json={"item": {"name_en": "Synthomol 500mg 24 tab", "pack_size": 2}}, headers=H)
+        r = self.c.post("/api/items", json={"item": {"name_en": "Synthomol 500mg 24 tab", "pack_size": 2,
+                                                     "public_price": 4000}}, headers=H)
         self.assertEqual(r.status_code, 201, r.text)
         body = {"item": dict(NEAR), "force": True}
+        # 0059: this test is about the duplicate right, not about the price. The owner may price, so his own save
+        # carries one (an owner's item with no price is exactly what the owner asked to stop); the pharmacist's
+        # attempt keeps no price, because a price is not his to give — his refusal must stay the duplicate's.
+        owner_body = {"item": {**NEAR, "public_price": 4000}, "force": True}
         self.http_login("pharm-fixture", "Fixture-Pass-2026")
         r = self.c.post("/api/items", json=body, headers=H)
         self.assertEqual(r.status_code, 403, r.text)
@@ -83,5 +88,5 @@ class TestDuplicateItemApi(APICase):
         self.assertEqual((err["code"], err["details"]["permission"]), ("approval_required", "items.add_duplicate"))
         self.assertTrue(err["details"]["duplicates"])
         self.http_login()
-        r = self.c.post("/api/items", json=body, headers=H)
+        r = self.c.post("/api/items", json=owner_body, headers=H)
         self.assertEqual(r.status_code, 201, r.text)

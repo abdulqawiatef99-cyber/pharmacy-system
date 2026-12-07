@@ -17,7 +17,8 @@ from .normalize import (dedupe_key, ingredient_key, normalize_barcode, normalize
 ITEM_FIELDS = ("code", "name_en", "name_ar", "active_ingredient", "strength", "dosage_form",
                "manufacturer", "is_drug", "is_imported", "vat_bp", "pack_size",
                "base_unit_name", "pack_unit_name", "public_price", "min_stock", "max_stock", "location",
-               "status", "rx_required", "misuse_risk", "sale_note", "is_service", "hide_on_receipt", "hidden", "quick_pin")
+               "status", "rx_required", "misuse_risk", "sale_note", "is_service", "hide_on_receipt", "hidden", "quick_pin",
+               "no_price")
 DUPLICATE_SCORE = 0.93
 ADD_DUPLICATE = "items.add_duplicate"
 
@@ -92,6 +93,16 @@ PRICE_MAX = 100_000_000          # piasters: 1,000,000 EGP is the highest public
 PRICE_CEILING_MESSAGE = "سعر الجمهور أكبر من 1,000,000 جنيه ومش مقبول. راجع السعر (ممكن يكون فيه صفر زيادة)"
 ZERO_PRICE_WARNING = "السعر صفر: الصنف هيتباع بسعر صفر لحد ما تحدد له سعر"
 
+# 0059 (owner 06/12/2026 22:23): «إنشاء صنف جديد: إزاي كارت الصنف يتحفظ من غير سعر الجمهور؟». A new item is
+# refused without a public price, unless the price is deliberately not the person's to give:
+# - a service (delivery, blood pressure) may be priced or not;
+# - «الصنف بدون سعر»: the person ticked it (sample, gift, priced later) — an explicit choice, stored in
+#   items.no_price, not an empty box;
+# - a machine path: the E-Stock import carries the item as it is, and an item created from a purchase invoice
+#   takes its price from the invoice line when that invoice is approved (purchasing._price_review).
+# The old behaviour (any item saved with no price at all) is what he asked to stop.
+PRICE_OPTIONAL_SOURCES = frozenset({"import", "purchase_invoice"})
+
 
 NEGATIVE_PRICE_REFUSED = "سعر الجمهور لا يكون بالسالب. صحّح السعر"
 
@@ -125,7 +136,8 @@ def _clean_item(data: dict) -> dict:
                 out[k] = whole_number(out[k])
             except (TypeError, ValueError):
                 raise ValidationFailed(msg("catalog.field_invalid", field=FIELD_NAMES.get(k, k)))
-    for k in ("rx_required", "misuse_risk", "is_service", "hide_on_receipt", "hidden", "quick_pin"):
+    for k in ("rx_required", "misuse_risk", "is_service", "hide_on_receipt", "hidden", "quick_pin",
+              "no_price"):
         if k in out:
             out[k] = int(bool(out[k]))
     if "active_ingredient" in out:
@@ -150,30 +162,27 @@ def find_duplicates(db: Database, ctx: Context, name: str, *, exclude_id: str | 
 
 def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] | None = None,
                 force: bool = False, source: str = "manual",
-                dedupe_suffix: str | None = None) -> str:
+                dedupe_suffix: str | None = None, price_required: bool = False) -> str:
     """Creates an item. Refuses near-duplicates (same name after normalization,
-    including Arabic/English spelling) unless force=True."""
+    including Arabic/English spelling) unless force=True.
+
+    price_required (0059, owner 06/12/2026 22:23): the person's screen passes True, and a new item is then
+    refused without a public price. The exception is deliberate and named, never an empty box: a service, the
+    person's own «الصنف بدون سعر» tick (items.no_price), or a source whose price arrives with its document
+    (the E-Stock import, a purchase invoice line approved later). Callers that build an item from another
+    document — the import and the purchase line — keep their own rule and leave it False.
+
+    The price is required of every role (owner 07/12/2026): a person without `items.price` is refused with
+    `catalog.price_permission_required` — the right they are missing — never saved with no price. The only
+    exceptions stay the two named ones: a service, and a source whose price arrives with its document."""
     ctx.require("items.write")
     d = _clean_item(data)
-    if d.get("public_price") is not None:
-        ctx.require("items.price")
     name = d.get("name_en") or d.get("name_ar")
     if not name:
         raise ValidationFailed(msg("catalog.item_name_required"))
-    parsed = parse_name(name)
-    d.setdefault("pack_size", 1)
-    d["strength_norm"] = strength_norm(d.get("strength")) or parsed.strength
-    d["dosage_form"] = d.get("dosage_form") or parsed.form
-    d["name_norm"] = parsed.norm
-    d["name_ar_norm"] = normalize_text(d.get("name_ar")) or None
-    d["dedupe_key"] = dedupe_key(name, d.get("strength"), d.get("dosage_form"), d["pack_size"],
-                                 d.get("manufacturer"))
-    if dedupe_suffix:
-        # a duplicate the user chose to keep (e.g. two E-Stock codes for one product):
-        # stored as a separate item, visibly tagged so it can be merged later
-        if not force:
-            raise ValidationFailed("dedupe_suffix requires force")
-        d["dedupe_key"] += f"|dup:{dedupe_suffix}"
+    # 0059 v7 (the reviewer's rule «أي شرط سعر جديد مينفعش يسبق فحص الصلاحية»): the duplicate answer is a
+    # permission — «may this person add a look-alike at all» — so it is settled before the price rule, and a
+    # pharmacist is told about the duplicate right, not about a price he cannot give.
     if not force:
         dups = find_duplicates(db, ctx, name)
         if dups:
@@ -189,6 +198,36 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
                             code="approval_required",
                             details={"permission": ADD_DUPLICATE, "label": PERMISSIONS[ADD_DUPLICATE],
                                      "duplicates": dups})
+    if d.get("public_price") is not None:
+        ctx.require("items.price")
+    if d.get("no_price"):
+        # 0059 v9 (owner 07/12/2026): «الصنف بدون سعر» is the price right — the tick is a way to save an item with
+        # no public price, so whoever may not price gets the same refusal as when they type a price.
+        ctx.require("items.price")
+    if d.get("no_price") and d.get("public_price") is not None:
+        raise ValidationFailed(msg("catalog.no_price_with_price"), code="no_price_with_price")
+    if price_required and d.get("public_price") is None and not d.get("is_service") \
+            and not d.get("no_price") and source not in PRICE_OPTIONAL_SOURCES:
+        if not ctx.allowed("items.price"):
+            # Owner 07/12/2026: the price is required of every role, the pharmacist included. Someone who may
+            # not price is refused with the right they are missing, not told to fill a box they cannot use.
+            raise Forbidden(msg("catalog.price_permission_required"), code="price_permission_required",
+                            details={"permission": "items.price", "label": PERMISSIONS["items.price"]})
+        raise ValidationFailed(msg("catalog.price_required"), code="price_required")
+    parsed = parse_name(name)
+    d.setdefault("pack_size", 1)
+    d["strength_norm"] = strength_norm(d.get("strength")) or parsed.strength
+    d["dosage_form"] = d.get("dosage_form") or parsed.form
+    d["name_norm"] = parsed.norm
+    d["name_ar_norm"] = normalize_text(d.get("name_ar")) or None
+    d["dedupe_key"] = dedupe_key(name, d.get("strength"), d.get("dosage_form"), d["pack_size"],
+                                 d.get("manufacturer"))
+    if dedupe_suffix:
+        # a duplicate the user chose to keep (e.g. two E-Stock codes for one product):
+        # stored as a separate item, visibly tagged so it can be merged later
+        if not force:
+            raise ValidationFailed("dedupe_suffix requires force")
+        d["dedupe_key"] += f"|dup:{dedupe_suffix}"
     item_id = new_id()
     d["id"], d["org_id"] = item_id, ctx.org_id
     cols = ", ".join(d)
@@ -243,6 +282,14 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
             del d["public_price"]
         else:
             ctx.require("items.price")
+    if d.get("no_price"):
+        ctx.require("items.price")     # 0059 v9: the tick is the price right, on an edit too
+    if d.get("no_price") and (d["public_price"] if "public_price" in d else before.get("public_price")) is not None:
+        # 0059: the same refusal as a new item — «بدون سعر» and a price never stand together, and it is said,
+        # not dropped in silence (review of 0059)
+        raise ValidationFailed(msg("catalog.no_price_with_price"), code="no_price_with_price")
+    if d.get("public_price") is not None:
+        d["no_price"] = 0            # a price given later clears the deliberate «no price» mark
     if not d:
         return before
     if "hidden" in d and bool(d["hidden"]) != bool(before.get("hidden")):

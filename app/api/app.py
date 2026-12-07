@@ -2149,13 +2149,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def items_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        # 0059 (owner 06/12/2026 22:23, and the screen walk 22:39): the same rule on every screen a person uses to
+        # create an item — the items screen, the new-item card and the card inside a purchase invoice. The only way
+        # out is the person's own «الصنف بدون سعر» tick or a service; the E-Stock import and an item built from a
+        # purchase line are service paths, not this door.
+        source = "manual"
 
         def create():
             # UX-28: the group (section) of a new item is saved with it, so a refused group (unknown, or a
             # no-return one without the owner's right) refuses the whole item, never leaves it half made
+            # 0059 v6: and it is refused before the item is built at all, so the answer is the section's (404/403),
+            # never a price refusal that comes later in create_item (reviewer's pharmacist case).
+            if b.get("category_id"):
+                item_card.require_category_for_new(db, ctx, str(b["category_id"]))
+
             def make():
                 return catalog.create_item(db, ctx, b.get("item") or {}, barcodes=b.get("barcodes") or [],
-                                           force=bool(b.get("force")))
+                                           force=bool(b.get("force")), source=source, price_required=True)
             if b.get("category_id"):
                 with db.transaction():
                     iid = make()

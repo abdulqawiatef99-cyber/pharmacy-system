@@ -165,3 +165,51 @@ tender amounts. A setting change also applies to the return side of exchanges.
 - A sale from a hospital lot records the lot's own cost, so the claim's «half the margin» is the real one.
 - Opening stock: E-Stock's `hospital-stock.csv` (preview, then load) or typed by hand; each load has a reference that
   posts once, and the count and units posted must equal what was read or nothing stays. Lots are numbered «HK-…».
+
+## ADR-022 Used items and a public price a new item must have (owner 06/12/2026, 22:23)
+
+The owner: «في الأصناف والمشتريات، الأكواد المستخدمة المفروض تظهر بلون أخضر، والمفروض يكون في تمييز
+للأكواد المستخدمة» and «إنشاء صنف جديد: إزاي كارت الصنف يتحفظ من غير مثلًا إضافة سعر الجمهور؟».
+
+- **«مستخدم»** = an item that has a balance, a sale movement or a purchase movement. E-Stock's screens and
+  the repository's documents (`docs/ESTOCK_MAP.md` and the rest) describe its item list with no colour column
+  and never define a coloured code, so this is the owner's own definition.
+- The mark is stored, not computed on every search: `items.ever_used` is set once, by the first stock movement
+  (`inventory.post_movement` is the only writer of the ledger and of the balance), and stays set — an item that
+  was sold and then went back to zero stock is still a used code. Migration 0059 fills it for what the pharmacy
+  already has (any movement, or a balance that is not zero).
+- The code is green in the items list and in the item search inside a purchase invoice; an unused code is muted,
+  the colour comes from `--ok`/`--muted` so it stays readable in the dark and high-contrast themes, and the
+  cell's title plus the line under the search box say what green means (colour is never the only sign).
+- **A new item is refused without a public price** (`catalog.price_required`), at every door a person creates
+  one through: the items screen, the new-item card, and the card opened inside a purchase invoice — all three are
+  `POST /api/items`, which passes `price_required=True`. The exception is deliberate and named, never an empty
+  box: a service, the owner's or a manager's «الصنف بدون سعر» tick (`items.no_price` — a sample or a gift, both
+  of them the price right's business, see below), or a machine path that builds the item from a document
+  carrying its price: the E-Stock import, and the item linked from a purchase line, whose price is the line's and
+  is written when the invoice is approved (`purchasing.link_item`, `source="purchase_invoice"`). Those two
+  sources are `PRICE_OPTIONAL_SOURCES`, and `price_required` defaults to False, so they save an item with no
+  price and no tick. The card inside a purchase invoice is a person's door, not one of them, and it needs the
+  price or the tick like any other. When the person linking a line may not set prices, the item is saved without
+  one. A price and the tick together are refused (`catalog.no_price_with_price`), at creation and on an edit; a
+  price given later clears the tick.
+- **The price is required of every role** (owner 07/12/2026, after the pharmacist question): a person without
+  `items.price` is refused with `catalog.price_permission_required` — «محتاج صلاحية تعديل السعر» — and nothing is
+  saved; whoever may price but left the box empty gets `catalog.price_required`. The named exceptions stay the
+  only ones: a service, and a machine path whose price arrives with its document. The section's own answer comes
+  first: an unknown section (404), or a no-return one without `items.no_return` (403), refuses the item before the
+  price is read (`item_card.require_category_for_new`).
+- **The tick is the price right** (owner 07/12/2026, decision closed): «الصنف بدون سعر» is a way to save an item
+  with no public price, so asking for it needs `items.price` exactly as typing a price does. A request from
+  anyone else is refused with the same answer a typed price gets — `Forbidden`, permission `items.price`, the
+  same message — at creation and on an edit (`catalog.create_item`, `catalog.update_item`), and nothing is
+  saved. The owner and a manager keep it for a sample or a gift; the item card shows the tick only to someone who
+  may price. `no_price_by_choice` in «فحص بيانات الأصناف» still counts them, and every item with no public price
+  — the ticked ones included, their row saying «معلَّم «بدون سعر»» — is listed under `no_public_price`, so the
+  owner's «أصناف بدون سعر» list is the whole list.
+- A zero price stays accepted, with the warning it already had (owner 14:35: items with no price, samples).
+- The cashier is told what to do when a line has no price (`sale.lines_no_price`), not only that the line is
+  unavailable.
+- The small unit name is one default on every screen («وحدة»), and `no_unit` in «فحص بيانات الأصناف» lists an
+  item that has stock while its unit is still that generic one. The pack size stays optional at save: it locks
+  after the first movement, so it belongs in a question, not a block.

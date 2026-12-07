@@ -8,7 +8,10 @@ Checks (worst first):
   21TAB with a pack of 6 strips; 21 tablets cannot be 6 equal strips, the real box is 3 strips of 7.
 - unit_price_split: the box price does not divide by the units in it, so units sold one by one add up to a different
   total than the box (strip price × strips ≠ box price).
-- no_public_price: public price 0 or missing (not a service).
+- no_public_price: public price 0 or missing (not a service) — the person's own «بدون سعر» tick too, marked
+  as such, so the owner's list is the whole list (owner 07/12/2026).
+- no_unit: the item has stock and its small unit is still the program's generic «وحدة» — a strip, an ampoule or a
+  tablet was never written, so every quantity and price on it is read in the wrong unit.
 - price_vs_purchase: public price far (> 25%) from the public price on the last approved purchase invoice.
 - cost_above_public: average cost of a box above its public price (only for someone who may see costs).
 - duplicate_name: two or more active items with the same normalized name.
@@ -89,7 +92,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     costs = ctx.can("costs.read")
     items = db.all(
         "SELECT i.id, i.code, i.name_en, i.name_ar, i.name_norm, i.pack_size, i.base_unit_name, i.public_price,"
-        " i.is_service, coalesce(sb.q,0) stock, coalesce(sb.no_exp,0) no_exp"
+        " i.is_service, coalesce(i.no_price,0) no_price, coalesce(sb.q,0) stock, coalesce(sb.no_exp,0) no_exp"
         " FROM items i LEFT JOIN (SELECT s.item_id, sum(s.qty) q,"
         "   sum(CASE WHEN s.qty>0 AND (s.batch_key='' OR b.expiry_date IS NULL) THEN s.qty ELSE 0 END) no_exp"
         "   FROM stock_balances s LEFT JOIN batches b ON b.id=nullif(s.batch_key,'') AND b.org_id=s.org_id"
@@ -127,8 +130,11 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             out.append(_row(it, "unit_price_split", "warn",
                             f"سعر العلبة {_egp(pub)} مايتقسمش على {ps}: الوحدة بتتباع {_egp(unit)} و{ps} وحدات = {_egp(unit * ps)}"))
         if not svc and not pub:
+            # 0059 v9 (owner 07/12/2026): the list is every item with no public price — the «بدون سعر» mark too,
+            # said in the row so the owner sees it is his own choice and not a mistake. The count stays.
             out.append(_row(it, "no_public_price", "bad" if it["stock"] > 0 else "warn",
-                            "سعر الجمهور صفر أو مش متسجل" + (" وعليه رصيد" if it["stock"] > 0 else "")))
+                            "سعر الجمهور صفر أو مش متسجل" + (" وعليه رصيد" if it["stock"] > 0 else "")
+                            + (" (معلَّم «بدون سعر»)" if it["no_price"] else "")))
         lp = last_pub.get(it["id"])
         if pub and lp and abs(pub - lp) * 10000 > PRICE_GAP_BP * lp:
             out.append(_row(it, "price_vs_purchase", "warn",
@@ -140,6 +146,11 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
                                 f"تكلفة العلبة ({_egp(int(box_cost))}) أعلى من سعر الجمهور ({_egp(pub)})"))
         if it["stock"] < 0:
             out.append(_row(it, "negative_stock", "bad", f"الرصيد بالسالب ({it['stock']} {it['base_unit_name']}) — اعمل جرد للصنف"))
+        # the item card saves the Arabic «وحدة» when the box is left as it is, the database default is 'unit':
+        # both are the same generic unit, and both must be caught (review of 0059)
+        if not svc and it["stock"] > 0 and str(it["base_unit_name"] or "unit").strip() in ("unit", "", "وحدة"):
+            out.append(_row(it, "no_unit", "warn",
+                            "الوحدة الصغرى مش مكتوبة (مسجّلة «وحدة» العامة) وعليه رصيد — اكتب شريط أو أمبول أو قرص من بطاقة الصنف"))
         if not svc and it["no_exp"] > 0:
             out.append(_row(it, "stock_no_expiry", "warn", f"{it['no_exp']} {it['base_unit_name']} في المخزون من غير تاريخ صلاحية"))
     for norm, group in dup_names.items():
@@ -166,7 +177,9 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     if limit is not None:
         out = out[:limit]
     return {"rows": out, "counts": counts, "total": total, "matching": shown, "items_checked": len(items),
-            "costs": costs}
+            "costs": costs,
+            "no_price_by_choice": sum(1 for it in items if it["no_price"] and not it["public_price"]
+                                      and not it["is_service"])}
 
 
 def open_credit_by_item(db: Database, ctx: Context) -> dict[str, int]:
