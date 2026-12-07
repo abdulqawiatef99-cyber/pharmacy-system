@@ -33,7 +33,7 @@ class TestNonCashDelivery(V2):
     def test_sold_with_no_shift_open_joins_the_shift_it_is_closed_in(self):
         # review P1: a card delivery sold before any shift opened must still reach a shift's card total
         sm = self.cd.summary(self.ctx)
-        self.cd.close(self.ctx, sm["expected_cash"])
+        self.cd.close(self.ctx, sm["expected_cash"], note="فكة ناقصة")
         d = self.delivery()
         self.done(d, [{"method": "card", "amount": 5000, "channel_id": self.visa}])
         self.assertIsNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (d["id"],))["shift_id"])
@@ -45,7 +45,7 @@ class TestNonCashDelivery(V2):
     def test_closing_with_no_shift_open_is_refused(self):
         # review P1 (2nd round): settled with no shift open, the card money would belong to no shift ever
         from app.core.errors import Conflict
-        self.cd.close(self.ctx, self.cd.summary(self.ctx)["expected_cash"])
+        self.cd.close(self.ctx, self.cd.summary(self.ctx)["expected_cash"], note="فكة ناقصة")
         d = self.delivery()
         self.done(d, [{"method": "card", "amount": 5000, "channel_id": self.visa}])
         with self.assertRaises(Conflict):

@@ -9,7 +9,7 @@ class TestM8VoidInALaterShift(Base):
     def test_the_shift_that_paid_the_void_back_counts_it(self):
         self.cd.open(self.ctx, 10000)
         sale = self.sell(units=2)                                            # 40.00 cash in shift A
-        a = self.cd.close(self.ctx, 14000)["id"]
+        a = self.cd.close(self.ctx, 14000, note="فكة ناقصة")["id"]
         b = self.cd.open(self.ctx, 14000)
         self.s.void(self.ctx, sale["id"], "خطأ في الفاتورة")                  # same day, in shift B
         rb = self.cd.report(self.ctx, b)
@@ -37,7 +37,7 @@ class TestM9DeliverySettledLater(Base):
     def test_a_delivery_already_in_a_shift_stays_there(self):
         a = self.cd.open(self.ctx, 0)
         sale = self._delivery()
-        self.cd.close(self.ctx, 0)
+        self.cd.close(self.ctx, 0, note="فكة ناقصة")
         self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, sale["id"], "settled")
         self.assertEqual(self.db.one("SELECT shift_id FROM sales WHERE id=?", (sale["id"],))["shift_id"], a)

@@ -69,7 +69,7 @@ class TestTabAudit(SalesCase):
         self.s.remove_line(self.ctx, sid, removed["id"])
         left = self.s.get(self.ctx, sid)["total"]
         self.s.discard(self.ctx, sid)
-        CashDrawer(self.db).close(self.ctx, counted_cash=50000, float_left=50000)
+        CashDrawer(self.db).close(self.ctx, counted_cash=50000, float_left=50000, note="تقفيل تجربة")
         r = shift_summary(self.db, self.ctx, self.shift)
         [e] = r["tab_losses"]
         self.assertEqual((e["discarded"], e["discarded_value"], e["removed"], e["removed_value"]),

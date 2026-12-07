@@ -66,6 +66,12 @@ class PrintFailureAfterAClosedShift(APICase):
         self.call_open = self.c.post("/api/cash/open", json={"opening_cash": 10000},
                                      headers={"X-Requested-With": "pharm"})
         self.assertEqual(self.call_open.status_code, 201, self.call_open.text)
+        # The owner's float target for this test is the drawer's own 100.00, so the close leaves the float whole and
+        # goes straight through: this test is about a print that fails after a close that succeeded, not about the
+        # rule for a short float (that rule has its own tests). Invented amounts.
+        target = self.c.post("/api/cash/float-target", json={"target": {"10000": 10000}},
+                             headers={"X-Requested-With": "pharm"})
+        self.assertEqual(target.status_code, 200, target.text)
         self.app = _PrintFails(self.app)
 
     def test_the_print_failure_is_a_print_failure_and_the_close_stands(self):

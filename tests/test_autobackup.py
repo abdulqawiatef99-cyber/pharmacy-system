@@ -139,7 +139,7 @@ class TestAutoBackup(DBTestCase):
         try:
             cd = CashDrawer(self.db)
             cd.open(self.ctx, 0)
-            cd.close(self.ctx, 0)
+            cd.close(self.ctx, 0, note="فكة ناقصة")
             self.assertTrue(self.ab.wake.is_set())
             self.assertEqual(self.ab.pending_reason, "shift_close")
         finally:

@@ -88,4 +88,4 @@ class WholeNumberRange(PlanCase):
             with self.subTest(bad=bad):
                 self.call("POST", "/api/cash/open", 422, json={"opening_cash": bad})
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})
-        self.call("POST", "/api/cash/close", 422, json={"counted_cash": 10**21})
+        self.call("POST", "/api/cash/close", 422, json={"note": "فكة ناقصة", "counted_cash": 10**21})
