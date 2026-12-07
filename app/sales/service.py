@@ -1882,8 +1882,13 @@ class Sales:
                     if take <= 0:
                         continue
                     if not is_service:
+                        # the units go back at the cost they left with (the sale's own allocation), so the shelf
+                        # cost is reweighed the way a purchase reweighs it (owner 05/12/2026); a line whose cost was
+                        # never known passes None and changes nothing
                         inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=take,
                                                 batch_id=a["batch_id"], movement_type="sale_return",
+                                                unit_cost=(Decimal(a["unit_cost"])
+                                                           if a["unit_cost"] is not None else None),
                                                 ref_type="sale", ref_id=sid, ref_line_id=line_id,
                                                 branch_id=s["branch_id"], note=reason)
                     self.db.execute("UPDATE sale_allocations SET returned_qty=returned_qty+? WHERE id=?",
@@ -2369,8 +2374,11 @@ class Sales:
             for a in self.db.all("SELECT a.*, l.item_id FROM sale_allocations a JOIN sale_lines l"
                                  " ON l.id=a.sale_line_id JOIN items i ON i.id=l.item_id WHERE l.sale_id=? AND i.is_service=0",
                                  (sid,)):
+                # a void puts the units back exactly as a return does, at the cost they left with
                 inventory.post_movement(self.db, ctx, item_id=a["item_id"], qty_delta=a["qty_base"],
                                         batch_id=a["batch_id"], movement_type="sale_return",
+                                        unit_cost=(Decimal(a["unit_cost"])
+                                                   if a["unit_cost"] is not None else None),
                                         ref_type="sale_void", ref_id=sid, branch_id=s["branch_id"], note=reason)
             # the courier branch only for a delivery sale: a store sale may still carry a delivery draft row
             # (made delivery, then back to store), and its cash IS in the drawer and must leave it on void
