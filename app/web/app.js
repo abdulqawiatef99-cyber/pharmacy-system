@@ -11126,7 +11126,7 @@ async function viewReports() {
     const cutText = { expired: "قايمة المنتهي مقطوعة: أول ٥٠٠ فقط",
                       near_expiry: "قايمة قريب الانتهاء مقطوعة: أول ٥٠٠ فقط" };
     const cutNotes = (s.expiry_cut || []).map((c) => cutText[c]).filter(Boolean);
-    $("#rStock").innerHTML = `${s.value_by_category ? `<section class="panel mt" id="rValBox"><div class="row between"><h2>قيمة المخزون</h2>${reportTools("value")}</div><div class="totals"><div>بالتكلفة<b>${money(s.value_cost)}</b></div><div>بسعر الجمهور<b>${money(s.value_retail)}</b></div>${s.value_no_cost_items ? `<div class="t-warn">بدون تكلفة<b>${s.value_no_cost_items} صنف</b><span>${s.value_no_cost_qty} وحدة محسوبة بصفر — القيمة ناقصة</span></div>` : ""}</div>
+    $("#rStock").innerHTML = `${s.value_by_category ? `<section class="panel mt" id="rValBox"><div class="row between"><h2>قيمة المخزون</h2>${reportTools("value")}</div><div class="totals"><div>بالتكلفة<b>${money(s.value_cost)}</b></div><div>بسعر الجمهور<b>${money(s.value_retail)}</b></div>${s.value_no_cost_items ? `<div class="t-warn">بدون تكلفة<b>${s.value_no_cost_items} صنف</b><span>قيمة البيع الواقفة عليهم ${money(s.value_no_cost_retail)}</span><span>الربح المتوقع بدونهم ${money(s.value_profit_expected)}</span></div>` : ""}</div>
       <table class="mt"><thead><tr><th>القسم</th><th>أصناف</th><th>بالتكلفة</th><th>بسعر الجمهور</th></tr></thead><tbody>${s.value_by_category.map((c) => `<tr><td>${esc(c.category)}</td><td>${c.items}</td><td class="num">${money(c.cost)}</td><td class="num">${money(c.retail)}</td></tr>`).join("")}</tbody></table></section>` : ""}
     <section class="panel mt" id="rExpBox"><div class="row between"><h2>${expiryHeading(s.expiry_months, s.expiring.length)}</h2>${reportTools("expiry")}</div>
       <table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>القيمة (جمهور)</th></tr></thead><tbody>
@@ -11146,7 +11146,13 @@ async function viewReports() {
       ...(cutNotes.length ? [{ name: "ملاحظة", columns: [Tx("ملاحظة")], rows: cutNotes.map((t) => [t]) }] : [])] }));
     if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: today, el: $("#rValBox"), sheets: [
       { name: "قيمة المخزون", columns: [Tx("القسم"), N("أصناف"), M("بالتكلفة"), M("بسعر الجمهور")],
-        rows: s.value_by_category.map((c) => [c.category, c.items, c.cost, c.retail]), total: ["الإجمالي", null, s.value_cost, s.value_retail] }] }));
+        // the two lines the screen says under this table, in the same shape as the rows above it: the costless
+        // items keep their count and the public-price value standing on them, and the expected profit is the
+        // priced part alone (owner 05/12/2026 18:32)
+        rows: [...s.value_by_category.map((c) => [c.category, c.items, c.cost, c.retail]),
+          ["أصناف من غير تكلفة — قيمة البيع", s.value_no_cost_items, null, s.value_no_cost_retail],
+          ["الربح المتوقع", null, null, s.value_profit_expected]],
+        total: ["الإجمالي", null, s.value_cost, s.value_retail] }] }));
   }
 }
 
