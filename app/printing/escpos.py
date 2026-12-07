@@ -60,6 +60,20 @@ class PrinterError(RuntimeError):
     pass
 
 
+class PrinterTooLong(PrinterError):
+    """The paper asked for is longer than the printer can be given (check_length).
+
+    Its own class, so a caller that shows a message of its own says *this* on the screen: the sale receipt
+    used to answer every printer failure with «الإيصال لم يطبع» and the cashier could not tell a paper that
+    was too long from a printer that was off (review of PR 703, owner 8 Dec). `rows` and `limit` are the dots
+    asked for and the ceiling, so the message can carry both in metres."""
+
+    def __init__(self, message: str, rows: int, limit: int):
+        super().__init__(message)
+        self.rows = rows
+        self.limit = limit
+
+
 def find_font() -> str:
     for f in FONT_CANDIDATES:
         if f and Path(f).exists():
@@ -320,9 +334,9 @@ def check_length(img: Image.Image, copies: int = 1) -> None:
     down where they are built — the shift report summarises its detail lines (documents.shift_rows)."""
     rows = img.height * max(1, copies)
     if rows > MAX_JOB_ROWS:
-        raise PrinterError(
+        raise PrinterTooLong(
             f"الطباعة أطول من الحد المسموح ({paper_meters(rows):.1f} متر، والحد {paper_meters(MAX_JOB_ROWS):.1f} متر) — "
-            "اطبع التقرير من صفحته على الشاشة، أو اطبعه مختصر")
+            "اطبع التقرير من صفحته على الشاشة، أو اطبعه مختصر", rows=rows, limit=MAX_JOB_ROWS)
 
 
 def raster_bands(img: Image.Image, rows: int = BAND_ROWS) -> list[bytes]:
@@ -332,9 +346,9 @@ def raster_bands(img: Image.Image, rows: int = BAND_ROWS) -> list[bytes]:
     bw = img.convert("L").point(lambda p: 255 if p > THRESHOLD else 0, mode="1")
     w, h = bw.size
     if h > GS_V0_MAX_ROWS:
-        raise PrinterError(
+        raise PrinterTooLong(
             f"صورة الطباعة أطول من اللي أمر الطابعة يقدر يوصفه ({h} سطر طباعة، والحد {GS_V0_MAX_ROWS}) — "
-            "اطبع التقرير من صفحته على الشاشة، أو اطبعه مختصر")
+            "اطبع التقرير من صفحته على الشاشة، أو اطبعه مختصر", rows=h, limit=GS_V0_MAX_ROWS)
     wb = (w + 7) // 8
     px = bw.load()
     out: list[bytes] = []
