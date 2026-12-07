@@ -1071,6 +1071,17 @@ const SCREENS = {
   reconcile: ["مطابقة الأرصدة", "cash.see_expected"], "opening-fix": ["تصحيح الأرصدة بعد النقل", "balances.correct"], estock: ["تاريخ إي ستوك", "sales.read"],
 };
 const canScreen = (k) => !!SCREENS[k] && (!SCREENS[k][1] || ME.permissions.includes(SCREENS[k][1]));
+
+// Owner 07/12 (ease report, item 19-1): the eight tasks the counter does most, one tap from the home screen. Links
+// only — the screen behind each tile owns its own rules, and a tile whose screen this person may not open is not
+// drawn at all.
+const HOME_TASKS = [["exchange", "مرتجع"], ["hospital-store", "مخزن الحكمة"], ["items", "طباعة باركود"],
+  ["items", "تعديل سعر"], ["hikma-claim", "مطالبة"], ["counts", "الجرد"], ["purchases", "شراء"], ["pos", "بيع"]];
+const homeTasksHtml = () => {
+  const tiles = HOME_TASKS.filter(([k]) => canScreen(k))
+    .map(([k, label]) => `<a class="tile" href="#/${k}">${esc(label)}</a>`).join("");
+  return tiles ? `<h2 class="mt">المهام</h2><div class="tiles" id="homeTasks">${tiles}</div>` : "";
+};
 const HELP = {
   "pack-review": ["راجع العبوات المنقولة اللي اسمها فيه عدد والبرنامج مسجلها علبة واحدة.", ["راجع العلبة نفسها، واكتب عدد الوحدات اللي بتتباع وسبب اختيارك."]],
   "customer-name-review": ["راجع أسماء نفس الحساب في إي ستوك وتاريخ البيع.", ["اختار الاسم اللي هيظهر في البرنامج واضغط اعتمد الاسم."]],
@@ -10705,7 +10716,7 @@ async function viewHome() {
     <div class="quick">
       ${(ME.ui?.home || []).filter(canScreen).map((k, i) => `<a class="btn ${i === 0 ? "big" : "secondary"}" href="#/${k}">${esc(SCREENS[k][0])}</a>`).join("")}
       ${ME.role !== "owner" ? `<button class="btn ${att.open ? "danger" : ""}" id="attBtn">${att.open ? "سجّل انصراف" : "سجّل حضور"}</button>
-        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div></section>
+        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>${homeTasksHtml()}</section>
   <div class="totals">
     ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن اليوم نفسه من الأسبوع الماضي` : ""}</span></div>` : ""}
     <div>فواتيرك اليوم<b>${h.mine.n}</b><span>${money(h.mine.t)} ج</span></div>
