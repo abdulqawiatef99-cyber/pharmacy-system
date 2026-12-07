@@ -1,0 +1,181 @@
+"""«جدول التوزيع» on a real Chromium: the row per form, the formless row, the totals, and the same screen in
+English. The numbers themselves are fixed in tests/test_distribution_report.py; this checks what the person
+actually sees, including that a screen with no cost permission draws no cost column at all.
+
+Synthetic data only."""
+import os
+from datetime import date, timedelta
+from decimal import Decimal
+
+from app.catalog import service as cat
+from app.core import people
+from app.inventory import service as inv
+from app.sales.cash import CashDrawer
+from app.sales.service import Sales
+from tests.helpers import OWNER_PW, needs_browser, today
+from tests.pos_browser import LOGIN, run_node
+from tests.test_api import APICase
+
+PW = "Staff-Pass-2026"
+
+SCREEN = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, shot] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/distribution');
+  await p.waitForSelector('#distOut table', { timeout: 15000 });
+  await p.waitForTimeout(600);
+  const out = {};
+  out.head = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut thead th')).map((x) => x.innerText.trim()));
+  out.rows = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut tbody tr')).map((tr) =>
+    Array.from(tr.children).map((td) => td.innerText.replace(/\s+/g, ' ').trim())));
+  out.total = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut tfoot tr td')).map((td) =>
+    td.innerText.replace(/\s+/g, ' ').trim()));
+  out.sub = await p.evaluate(() => document.querySelector('#distSub').innerText);
+  out.notes = await p.evaluate(() => document.querySelector('#distOut').innerText.includes('قراءة فقط'));
+  out.num = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut tbody tr td:not(:first-child)'))
+    .every((td) => td.classList.contains('num')));
+  out.excel = await p.evaluate(() => document.querySelector('#distXl').getAttribute('href'));
+  if (shot) { await p.evaluate(() => { document.querySelectorAll('#tourBub, #tourRing').forEach((e) => e.remove()); });
+    await p.setViewportSize({ width: 1280, height: 900 }); await p.screenshot({ path: shot, fullPage: true }); }
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+EN_SCREEN = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, shot, printShot] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.evaluate(async () => fetch('/api/me/prefs', { method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ lang: 'en' }) }));
+  await p.goto(base + '/#/distribution');
+  await p.waitForSelector('#distOut table', { timeout: 15000 });
+  await p.waitForTimeout(800);
+  const out = {};
+  out.head = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut thead th')).map((x) => x.innerText.trim()));
+  out.first = await p.evaluate(() => document.querySelector('#distOut tbody tr td').innerText.trim());
+  out.sub = await p.evaluate(() => document.querySelector('#distSub').innerText);
+  out.excel = await p.evaluate(() => document.querySelector('#distXl').getAttribute('href'));
+  out.text = await p.evaluate(() => document.querySelector('#app').innerText.replace(/\s+/g, ' '));
+  await p.evaluate(() => { window.print = () => {}; });      // the header of the printed page, without a dialog
+  await p.click('#distPv');
+  await p.waitForTimeout(300);
+  out.print = await p.evaluate(() => document.querySelector('#printArea').innerText.replace(/\s+/g, ' '));
+  out.printDir = await p.evaluate(() => document.querySelector('#printArea').getAttribute('dir'));
+  if (printShot) { await p.evaluate(() => { const a = document.querySelector('#printArea');
+      a.style.display = 'block'; a.style.position = 'static'; a.style.background = '#fff'; });
+    await p.locator('#printArea').screenshot({ path: printShot }); }
+  if (shot) { await p.evaluate(() => { document.querySelectorAll('#tourBub, #tourRing').forEach((e) => e.remove()); });
+    await p.setViewportSize({ width: 1280, height: 900 }); await p.screenshot({ path: shot, fullPage: true }); }
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+NO_COST = r"""const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/distribution');
+  await p.waitForSelector('#distOut table', { timeout: 15000 });
+  await p.waitForTimeout(600);
+  const out = {};
+  out.head = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut thead th')).map((x) => x.innerText.trim()));
+  out.cells = await p.evaluate(() => document.querySelector('#distOut tbody tr').children.length);
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+DOWNLOAD = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, out] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/distribution');
+  await p.waitForSelector('#distOut table', { timeout: 15000 });
+  const [file] = await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('#distXl')]);
+  await file.saveAs(out);                           // the real file the button hands the person
+  console.log(JSON.stringify({ name: file.suggestedFilename() }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+class DistScreen(APICase):
+    def setUp(self):
+        super().setUp()
+        self.cd = CashDrawer(self.db)
+        self.cd.open(self.ctx, 0)
+        made = {}
+        for name, form, qty, cost in (("PANADOL 24 TAB", "tab", 10, "12"), ("AMOXIL 12 CAP", "cap", 4, "8"),
+                                      ("UNKNOWN FORM ITEM", None, 3, "5")):
+            it = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 2, "public_price": 4000,
+                                                     "dosage_form": form, "code": name[:8]})
+            made[form] = it
+            with self.db.transaction():
+                b = inv.get_or_create_batch(self.db, self.ctx, it, "B1",
+                                            (date.fromisoformat(today()) + timedelta(days=500)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=qty, batch_id=b,
+                                  movement_type="purchase", unit_cost=Decimal(cost))
+        s = Sales(self.db)                                   # one sale, so a share and a sold figure are not zero
+        sid = s.create(self.ctx)
+        d = s.add_line(self.ctx, sid, made["tab"], units=2)
+        f = s.safety_check(self.ctx, sid)
+        s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={i: "ok" for i in range(len(f))})
+
+
+@needs_browser
+class TestTheScreen(DistScreen):
+    def test_one_row_per_form_the_formless_row_and_the_totals(self):
+        shot = os.environ.get("DIST_SHOT") or ""
+        r = run_node(self, SCREEN, "owner", OWNER_PW, shot)
+        self.assertEqual(r["head"][:4], ["الشكل الدوائي", "الأصناف", "الوحدات في المخزون", "قيمة المخزون"])
+        self.assertEqual(r["head"][7:], ["بدون بيع ٩٠ يوم", "بدون بيع ٩٠ يوم — القيمة", "قرب الانتهاء", "نواقص ٩٠ يوم"])
+        self.assertTrue(r["num"])                              # every count cell is a number cell (review P2-8)
+        self.assertEqual([row[0] for row in r["rows"]], ["أقراص", "كبسولات", "بدون شكل دوائي"])
+        self.assertEqual(r["rows"][0][1], "2")                # the tab: the API case's own Panadol and this test's item
+        self.assertEqual(r["rows"][2][1], "1")                 # the formless item, on its own row
+        self.assertEqual(r["total"][1], "4")                   # items in the totals row
+        self.assertIn("قرب الانتهاء", r["sub"])
+        self.assertTrue(r["notes"])
+        self.assertEqual(r["excel"], "/api/reports/distribution.xlsx")
+
+    def test_the_screen_in_english(self):
+        r = run_node(self, EN_SCREEN, "owner", OWNER_PW, os.environ.get("DIST_SHOT_EN") or "",
+                     os.environ.get("DIST_PRINT_SHOT") or "")
+        self.assertEqual(r["head"][0], "Dosage form")
+        self.assertIn("No sale in 90 days", r["head"])
+        self.assertIn("Short in 90 days", r["head"])
+        self.assertEqual(r["first"], "Tablets")
+        self.assertEqual(r["excel"], "/api/reports/distribution.xlsx?lang=en")
+        # review P2-4: an English page reads its dates, not 07/12 which an English reader takes as 12 July
+        self.assertRegex(r["sub"], r"\d{2} [A-Z][a-z]{2} \d{4} to \d{2} [A-Z][a-z]{2} \d{4}")
+        self.assertNotIn("/", r["sub"])
+        self.assertIn("Printed", r["print"])                  # and the printed page's header too
+        self.assertNotIn("طُبع", r["print"])
+        self.assertEqual(r["printDir"], "ltr")
+        # every word of the screen is translated, not only the headings: an untranslated key would leave Arabic
+        for arabic in ("الشكل الدوائي", "قيمة المخزون", "بدون بيع ٩٠ يوم", "قرب الانتهاء", "نواقص ٩٠ يوم",
+                       "قراءة فقط", "النسبة من المبيعات", "جدول التوزيع", "بدون شكل دوائي"):
+            self.assertNotIn(arabic, r["text"])
+        self.assertIn("Distribution table", r["text"])
+
+    def test_the_excel_button_hands_a_real_file(self):
+        from openpyxl import load_workbook
+        out = str(self.tmp / "distribution.xlsx")
+        r = run_node(self, DOWNLOAD, "owner", OWNER_PW, out)
+        self.assertEqual(r["name"], "جدول التوزيع.xlsx")
+        wb = load_workbook(out)
+        self.assertEqual(wb.sheetnames, ["الملخص", "الأصناف"])
+
+    def test_a_person_without_the_cost_permission_sees_no_cost_column(self):
+        people.add_user(self.db, self.ctx, username="mgr9", full_name="M", password=PW, role_code="manager")
+        r = run_node(self, NO_COST, "mgr9", PW)
+        self.assertNotIn("قيمة المخزون", r["head"])
+        self.assertNotIn("بدون بيع ٩٠ يوم — القيمة", r["head"])
+        self.assertEqual(r["cells"], 9)                        # the two cost cells are not drawn at all

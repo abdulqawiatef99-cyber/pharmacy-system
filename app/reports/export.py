@@ -70,7 +70,7 @@ def xlsx(spec: dict) -> bytes:
             raise ValidationFailed("الجدول فارغ أو كبير جدًا")
         cols = [{"label": str(c.get("label", ""))[:80], "type": c.get("type") if c.get("type") in TYPES else "text"} for c in cols]
         ws = wb.create_sheet(_sheet_name(sh.get("name"), used))
-        ws.sheet_view.rightToLeft = True
+        ws.sheet_view.rightToLeft = bool(sh.get("rtl", True))     # an English sheet reads left to right
         r0 = 1
         for line in (spec.get("title"), spec.get("subtitle")):
             if line:
