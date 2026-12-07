@@ -18,7 +18,7 @@ class TestVoidEmptyDrawerMessage(test_sale_exchange.Base):
     def empty_next_shift(self):
         self.drawer = CashDrawer(self.db)
         sid = self.sell(self.a, 1)
-        self.drawer.close(self.ctx, denominations={"1000": 1}, float_left=0, note="فكة ناقصة")
+        self.drawer.close(self.ctx, denominations={"1000": 1}, float_left=0, note="فكة ناقصة", float_ack=True)
         self.drawer.open(self.ctx, 0)
         return sid
 
@@ -54,7 +54,7 @@ class TestEmptyFloatPreview(PlanCase):
     def test_preview_of_an_emptied_box_matches_the_close(self):
         sp = self.call("POST", "/api/cash/float-preview", json={"denominations": {"5000": 2}, "empty_float": True})
         self.assertEqual((sp["float_left"], sp["to_treasury"], sp["wanted"]), (5000, 5000, 7500))
-        r = self.call("POST", "/api/cash/close", json={"denominations": {"5000": 2}, "note": "فرق تجربة",
+        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"5000": 2}, "note": "فرق تجربة",
                                                        "float_left": None, "handover": False})
         self.assertEqual(r["float_left"], sp["float_left"])
 

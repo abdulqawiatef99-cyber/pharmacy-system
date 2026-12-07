@@ -56,6 +56,19 @@ class TestSupplierDiscount(Case):
             rc.supplier_discount(self.db, self.ph, self.sup, 100, payment_id="P3")
 
 
+    def test_discount_never_goes_past_what_is_owed(self):
+        # review c-purchasing 1: owed 1000, paid 1000 + "discount" 900 left the supplier at -900
+        with self.assertRaises(Conflict) as refused, self.db.transaction():
+            sup.pay(self.db, self.m, self.sup, 100000, "cash")
+            rc.supplier_discount(self.db, self.m, self.sup, 90000, payment_id="P")
+        self.assertEqual(refused.exception.code, "discount_above_balance")
+        self.assertEqual(self.sbal(), 100000)                       # the whole payment rolled back with it
+        with self.db.transaction():
+            sup.pay(self.db, self.m, self.sup, 98000, "cash")
+            rc.supplier_discount(self.db, self.m, self.sup, 2000, payment_id="P")
+        self.assertEqual(self.sbal(), 0)
+
+
 class TestReconcile(Case):
     def test_check_shows_the_difference_without_writing(self):
         r = rc.check(self.db, self.m, "supplier", self.sup, 97000)

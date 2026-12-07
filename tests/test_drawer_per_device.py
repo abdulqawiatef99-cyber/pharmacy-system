@@ -196,7 +196,7 @@ class TestDrawerPerDevice(Base):
         self.assertEqual((first["sales_count"], first["sales_total"], first["voided_count"]), (1, sale["total"], 0))
         self.assertEqual((first["cash_by_kind"]["sale"], second["cash_by_kind"]["void"]), (sale["total"], -sale["total"]))
         self.assertEqual((second["sales_count"], second["voided_count"]), (0, 1))
-        closed = self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 14000, "shift_id": main_shift}).json()
+        closed = self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 14000, "shift_id": main_shift, "float_ack": True}).json()
         self.assertEqual((closed["sales_count"], closed["sales_total"]), (1, sale["total"]))
 
     def test_card_voids_from_idle_and_unbound_devices_appear_in_original_open_shift(self):
@@ -208,7 +208,7 @@ class TestDrawerPerDevice(Base):
         report = self.request(self.main, "GET", f"/api/cash/shifts/{main_shift}").json()
         self.assertEqual((report["sales_count"], report["card_total"], report["voided_count"]), (0, 0, 2))
         self.assertEqual(report["cash_by_kind"], {})
-        self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": main_shift})
+        self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": main_shift, "float_ack": True})
         summary = self.request(self.main, "GET", f"/api/cash/shifts/{main_shift}/owner-summary").json()
         self.assertEqual({void["sale_id"] for void in summary["voids"]}, {sale["id"] for sale in sales})
 
@@ -228,7 +228,7 @@ class TestDrawerPerDevice(Base):
         customer = self.s.create_customer(self.ctx, name="Synthetic customer", credit_limit=12000)
         voided = self.sell(credit=4000, customer=customer)
         returned = self.sell(credit=4000, customer=customer)
-        self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": old_shift})
+        self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": old_shift, "float_ack": True})
         main_shift = self.open(self.main)
         self.request(self.fresh, "POST", f"/api/sales/{voided['id']}/void", {"reason": "إلغاء تجريبي"})
         self.request(self.fresh, "POST", f"/api/sales/{returned['id']}/return", {
@@ -245,7 +245,7 @@ class TestDrawerPerDevice(Base):
         customer = self.s.create_customer(self.ctx, name="Synthetic customer", credit_limit=12000)
         voided = self.sell(credit=4000, customer=customer)
         returned = self.sell(credit=4000, customer=customer)
-        self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": original})
+        self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": original, "float_ack": True})
         sub_shift = self.open(self.sub)
         self.request(self.fresh, "POST", f"/api/sales/{voided['id']}/void", {"reason": "إلغاء تجريبي"})
         self.request(self.fresh, "POST", f"/api/sales/{returned['id']}/return", {
@@ -263,11 +263,11 @@ class TestDrawerPerDevice(Base):
         accounts.add_user(self.db, self.ctx, username="assistant", full_name="Synthetic", role_code="assistant",
                           password=STAFF_PW)
         self.login_browser(self.sub, "assistant", STAFF_PW)
-        self.error(self.sub, "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": main_shift},
+        self.error(self.sub, "/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "shift_id": main_shift, "float_ack": True},
                    "other_register_shift", status=403)
         self.assertEqual(self.request(self.sub, "GET", "/api/cash/current").json()["id"], sub_shift)
         result = self.request(self.main, "POST", "/api/cash/close", {"note": "فكة ناقصة",
-            "counted_cash": 10500, "shift_id": sub_shift, "float_left": 10000})
+            "counted_cash": 10500, "shift_id": sub_shift, "float_left": 10000, "float_ack": True})
         self.assertEqual(result.json()["register_name"], "الجهاز الفرعي")
         self.assertEqual(self.request(self.main, "GET", "/api/cash/current").json()["id"], main_shift)
         treasury = [a for a in money.accounts(self.db, self.ctx) if a["kind"] == "treasury"]

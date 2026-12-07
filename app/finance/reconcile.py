@@ -131,6 +131,14 @@ def supplier_discount(db: Database, ctx: Context, supplier_id: str, amount: int,
     if not amount:
         return None
     with db.transaction():
+        # the discount clears what is still owed after the payment, never more: 1000 owed, paid 1000 and a
+        # 900 "discount" left the supplier at -900 with no advance permission or reason (review c-purchasing 1).
+        # Read under the write lock, after the payment row.
+        from ..procurement.suppliers import balance
+        left = balance(db, ctx.org_id, supplier_id)
+        if amount > left:
+            raise Conflict(f"الخصم ({amount / 100:,.2f} ج) أكبر من الباقي للمورد بعد الدفع ({max(left, 0) / 100:,.2f} ج)",
+                           code="discount_above_balance", details={"discount": amount, "balance": left})
         lid = post_adjustment(db, ctx, "supplier", supplier_id, -amount, "early_discount", note=note, ref_id=payment_id)
         audit.record(db, ctx, "supplier.discount", "supplier", supplier_id,
                      after={"amount": amount, "payment_id": payment_id, "ledger_id": lid})

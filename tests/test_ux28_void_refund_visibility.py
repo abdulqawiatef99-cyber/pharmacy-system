@@ -38,7 +38,7 @@ class TestShiftSummary(Base):
         c_sid, dc = self.sell(units=2, card=True)
         self.s.return_items(self.ctx, c_sid, {dc["lines"][0]["id"]: 1}, refund_method="card", reason="على الفيزا")
         CashDrawer(self.db).close(self.ctx, counted_cash=CashDrawer(self.db).report(self.ctx, shift)["expected_cash"] or 0,
-                                  note="عدّ", float_left=0)
+                                  note="عدّ", float_left=0, float_ack=True)
         out = shift_summary(self.db, self.ctx, shift)
         self.assertEqual(len(out["voids"]), 1)
         x = out["voids"][0]
@@ -66,7 +66,7 @@ class TestShiftSummary(Base):
         self.s.add_line(self.ctx, draft, self.pan, units=1)
         self.s.void(self.ctx, draft, "مسودة مش محتاجينها")
         CashDrawer(self.db).close(self.ctx, counted_cash=CashDrawer(self.db).report(self.ctx, shift)["expected_cash"] or 0,
-                                  note="عدّ", float_left=0)
+                                  note="عدّ", float_left=0, float_ack=True)
         out = shift_summary(self.db, self.ctx, shift)
         self.assertEqual((out["voids"], out["cash_refunds"]), ([], []))
         self.assertIn("مفيش إلغاء ولا مرتجع نقدي", out["text"])
@@ -78,13 +78,13 @@ class TestShiftSummary(Base):
         first = self.shift()
         v1, d1 = self.sell(units=2)
         self.s.void(self.ctx, v1, "غلط في الصنف")
-        cd.close(self.ctx, counted_cash=cd.report(self.ctx, first)["expected_cash"], note="عدّ", float_left=0)
+        cd.close(self.ctx, counted_cash=cd.report(self.ctx, first)["expected_cash"], note="عدّ", float_left=0, float_ack=True)
         cd.open(self.ctx, 0)
         second = self.shift()
         r2, d2 = self.sell(units=4)
         self.s.return_items(self.ctx, r2, {d2["lines"][0]["id"]: 2}, refund_method="cash", reason="العميل غير رأيه")
         refund = self.db.one("SELECT total FROM sale_returns WHERE sale_id=?", (r2,))["total"]
-        cd.close(self.ctx, counted_cash=cd.report(self.ctx, second)["expected_cash"], note="عدّ", float_left=0)
+        cd.close(self.ctx, counted_cash=cd.report(self.ctx, second)["expected_cash"], note="عدّ", float_left=0, float_ack=True)
         out = shift_summary(self.db, self.ctx, second)
         self.assertEqual(len(out["voids"]), 0)                      # the first shift's void is not this shift's
         self.assertEqual(out["day"], {"voids": 1, "voids_total": d1["total"], "cash_refunds": 1,
@@ -191,7 +191,7 @@ class TestScreens(Base):
         r, dr = self.sell(units=4)
         self.s.return_items(self.ctx, r, {dr["lines"][0]["id"]: 1}, refund_method="cash", reason="علبة مفتوحة")
         cd = CashDrawer(self.db)
-        cd.close(self.ctx, counted_cash=cd.report(self.ctx, shift)["expected_cash"], note="عدّ", float_left=0)
+        cd.close(self.ctx, counted_cash=cd.report(self.ctx, shift)["expected_cash"], note="عدّ", float_left=0, float_ack=True)
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         kinds = [row[0] for row in out["rows"]]
         self.assertEqual(kinds, ["إلغاء", "مرتجع نقدي"])

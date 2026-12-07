@@ -243,6 +243,22 @@ class CashDrawer:
     def __init__(self, db: Database):
         self.db = db
 
+    def opening_warning(self, ctx: Context, opening_cash: int) -> dict | None:
+        """review a-money 1 (soft): the float the last closed shift of this drawer left, when the typed opening
+        balance differs from it. Nothing is refused: the shift still opens, the gap is audited, the owner is
+        notified and the screen warns. None when there is no closed shift before or the two figures agree."""
+        ctx.require("sales.create")            # the same right open() asks for: the last float is cash information
+        register = registers.require_current(self.db, ctx)
+        last = self.db.one("SELECT float_left, counted_cash FROM cash_shifts WHERE org_id=? AND branch_id=?"
+                           " AND register_id=? AND status='closed' ORDER BY closed_at DESC LIMIT 1",
+                           (ctx.org_id, ctx.branch_id, register["id"]))
+        if last is None:
+            return None
+        left = last["float_left"] if last["float_left"] is not None else (last["counted_cash"] or 0)
+        if opening_cash == left:
+            return None
+        return {"float_left": left, "opening_cash": opening_cash, "difference": opening_cash - left}
+
     def open(self, ctx: Context, opening_cash: int) -> str:
         ctx.require("sales.create")
         if not isinstance(opening_cash, int) or opening_cash < 0:
@@ -251,11 +267,22 @@ class CashDrawer:
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
                 raise Conflict(msg("cash.shift_already_open"), code="shift_already_open")
+            warn = self.opening_warning(ctx, opening_cash)
             sid = new_id()
             self.db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, register_id, opening_cash, opened_by, opened_at)"
                             " VALUES (?,?,?,?,?,?,?)", (sid, ctx.org_id, ctx.branch_id, register["id"], opening_cash,
                                                         ctx.user_id, _now()))
-            audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after={"opening_cash": opening_cash})
+            after = {"opening_cash": opening_cash}
+            if warn:
+                after.update({"float_left": warn["float_left"], "difference": warn["difference"]})
+            audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after=after)
+            if warn:      # the gap used to vanish into the new shift's "expected"; now the owner hears about it
+                notify.emit(self.db, ctx, "cash.opening_difference", "warning",
+                            f"شيفت فتح {'بأكثر من' if warn['difference'] > 0 else 'بأقل من'} الفكة المتبقية"
+                            f" بـ{abs(warn['difference']) / 100:,.2f} ج",
+                            f"الفكة اللي الشيفت السابق سابها {warn['float_left'] / 100:,.2f} ج، ورصيد البداية المكتوب "
+                            f"{opening_cash / 100:,.2f} ج. الفرق {warn['difference'] / 100:,.2f} ج مسجّل في الأوديت.",
+                            "cash_shift", sid)
         return sid
 
     def summary(self, ctx: Context, shift_id: str | None = None) -> dict:
@@ -379,7 +406,14 @@ class CashDrawer:
             # least, the rule a cash movement's reason already has — and float_ack only records that the warning was
             # seen. A difference is asked about first (it is about the money counted), then the float. Nothing has
             # changed yet at either point (no status, no money), so the same close is sent again with the reason.
+            # The owner's rule (07/12): the confirmation and the reason are two things, and a note already written
+            # for another reason (a counting difference, say) is no substitute for the confirmation. A close that
+            # leaves the next shift short asks first, whatever the note says; the words come after it. Neither one
+            # changes anything on its own: both refusals land before the status, the money or the audit row.
             float_reason = (note or "").strip()
+            if float_short and not float_ack:
+                raise Conflict(msg("cash.float_short_needs_ack"), code="float_short_needs_ack",
+                               details={"short": float_short, "target": wanted_float})
             if float_short and len(float_reason) < 3:
                 raise Conflict(msg("cash.float_short_needs_reason"), code="float_short_needs_reason",
                                details={"short": float_short, "target": wanted_float})

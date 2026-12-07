@@ -138,6 +138,11 @@ const I18N_FULL_TEXT = [
   [/مبيعات ([\d.,]+) · مرتجع ([\d.,]+)/g, "Sales $1 · Refunds $2"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
+  // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
+  [/⚠ الشيفت فتح بأكثر من الفكة المتبقية بـ([\d.,]+) ج \(الفكة المتبقية ([\d.,]+) ج\)\. الفرق مسجّل في الأوديت ووصل إشعار للمالك/g,
+    "⚠ Shift opened with more than the float left, by $1 EGP (the float left is $2 EGP). The gap is in the audit and the owner was notified"],
+  [/⚠ الشيفت فتح بأقل من الفكة المتبقية بـ([\d.,]+) ج \(الفكة المتبقية ([\d.,]+) ج\)\. الفرق مسجّل في الأوديت ووصل إشعار للمالك/g,
+    "⚠ Shift opened with less than the float left, by $1 EGP (the float left is $2 EGP). The gap is in the audit and the owner was notified"],
   // the box return's own sentences: numbers inside, so a full-text pattern, never a key written with 0s (review 06/12)
   [/من فاتورة المورد: ([\d.,]+) علبة(?: \+ ([\d.,]+) وحدة)?(?: · العلبة ([\d.,]+) ج)?/g,
     (m, boxes, extra, price) => `From the supplier's invoice: ${boxes} packs${extra ? ` + ${extra} units` : ""}${price ? ` · Pack ${price} EGP` : ""}`],
@@ -1066,6 +1071,17 @@ const SCREENS = {
   reconcile: ["مطابقة الأرصدة", "cash.see_expected"], "opening-fix": ["تصحيح الأرصدة بعد النقل", "balances.correct"], estock: ["تاريخ إي ستوك", "sales.read"],
 };
 const canScreen = (k) => !!SCREENS[k] && (!SCREENS[k][1] || ME.permissions.includes(SCREENS[k][1]));
+
+// Owner 07/12 (ease report, item 19-1): the eight tasks the counter does most, one tap from the home screen. Links
+// only — the screen behind each tile owns its own rules, and a tile whose screen this person may not open is not
+// drawn at all.
+const HOME_TASKS = [["exchange", "مرتجع"], ["hospital-store", "مخزن الحكمة"], ["items", "طباعة باركود"],
+  ["items", "تعديل سعر"], ["hikma-claim", "مطالبة"], ["counts", "الجرد"], ["purchases", "شراء"], ["pos", "بيع"]];
+const homeTasksHtml = () => {
+  const tiles = HOME_TASKS.filter(([k]) => canScreen(k))
+    .map(([k, label]) => `<a class="tile" href="#/${k}">${esc(label)}</a>`).join("");
+  return tiles ? `<h2 class="mt">المهام</h2><div class="tiles" id="homeTasks">${tiles}</div>` : "";
+};
 const HELP = {
   "pack-review": ["راجع العبوات المنقولة اللي اسمها فيه عدد والبرنامج مسجلها علبة واحدة.", ["راجع العلبة نفسها، واكتب عدد الوحدات اللي بتتباع وسبب اختيارك."]],
   "customer-name-review": ["راجع أسماء نفس الحساب في إي ستوك وتاريخ البيع.", ["اختار الاسم اللي هيظهر في البرنامج واضغط اعتمد الاسم."]],
@@ -1416,9 +1432,27 @@ new MutationObserver(addTourBtn).observe(app, { childList: true });
 // ------------------------------------------------------------------ F36 guided tour — END
 // top bar: the pharmacy's chosen screens first, in its order; the rest stay under "المزيد"
 let NAV_ORDER = null;
+// Owner 07/12 (ease report, item 19-2): the Hikma claim is asked for every month, so it gets its own entry in
+// «المزيد» at the first level instead of being reachable only from «التقارير». The bar's own links are markup; this is
+// where the program decides what sits in the bar and what stays under «المزيد», so the entry is added here — once,
+// and only for a person who may open the claim.
+// Codex P2 on #694: the entry is looked up in the whole bar, not in «المزيد» alone. Once the person moves it to the
+// bar, the menu no longer holds it, and a menu-only lookup made a second one on every navigation — two links, the same
+// id twice, and one more each time. And the claim's own screen requires costs.read AND sales.totals
+// (app/reports/hikma_claim.py), so the entry is shown on both, like the link on the «التقارير» page.
+const NAV_MORE_EXTRA = [["hikma-claim", "مطالبة الحكمة", ["costs.read", "sales.totals"]]];
 function applyNav() {
   const nav = $("#topbar nav"), more = $("#navMore"), menu = $("#navMore .menu");
   if (!nav || !more) return;
+  for (const [k, label, perms] of NAV_MORE_EXTRA) {
+    let a = nav.querySelector(`a[data-nav="${k}"]`);          // the bar as a whole: it may already sit in the bar
+    if (!a) {
+      a = document.createElement("a");
+      a.href = `#/${k}`; a.dataset.nav = k; a.id = `nav${k}`; a.textContent = label;
+      menu.append(a);
+    }
+    a.hidden = !perms.every((p) => ME.permissions.includes(p));
+  }
   const all = [...nav.querySelectorAll("a[data-nav]")];
   NAV_ORDER ||= all.map((a) => a.dataset.nav);
   const byKey = Object.fromEntries(all.map((a) => [a.dataset.nav, a]));
@@ -1533,6 +1567,12 @@ function gsMount() {
   $("#gsBox")?.addEventListener("mousedown", (e) => e.preventDefault());   // a click keeps the box until it opens
   $("#gsBox")?.addEventListener("click", (e) => { const a = e.target.closest("a"); if (a) { e.preventDefault(); gsGo(a.getAttribute("href")); } });
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#gsWrap")) gsClose(); });
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-lbl-item]");
+  if (!b) return;
+  e.preventDefault();
+  printItemLabel(b.dataset.lblItem);
+});
   window.addEventListener("hashchange", () => { if (!ME || GS.uid !== ME.user?.id) gsReset(); });
 }
 function gsGo(href) {
@@ -1653,9 +1693,24 @@ $("#logout").addEventListener("click", async () => {
 });
 
 // ------------------------------------------------------------------ login
+// Walk 06/12, defect 2: this screen used to open while a pharmacy was running, with a restore control on it
+// that replaces the live database on one wrong press. It asks first now: with a pharmacy in place it refuses
+// in one line and sends the owner to the backup screen, which is the only restore path that asks for the word.
 function viewSetup() {
   ME = null;                       // a fresh install: any old session in this tab is meaningless
   $("#topbar").hidden = true;
+  app.innerHTML = `<section class="panel login"><p class="muted">جارٍ التحقق من حالة البرنامج…</p></section>`;
+  api("/api/setup").then((j) => (j.needed ? drawSetup(j) : drawSetupLocked()))
+    .catch(() => drawSetupLocked());     // cannot tell: never show a control that replaces data on a guess
+}
+function drawSetupLocked() {
+  app.innerHTML = `<form class="panel login" id="setupLocked">
+    <h1>البرنامج مُعَدّ بالفعل</h1>
+    <p class="muted">توجد صيدلية على هذا الجهاز، فشاشة أول تشغيل مغلقة. استرجاع نسخة احتياطية أصبح من «البرنامج والنسخ الاحتياطي».</p>
+    <p class="row"><a class="btn" href="#/login">تسجيل الدخول</a><a class="btn secondary" href="#/system">البرنامج والنسخ الاحتياطي</a></p>
+  </form>`;
+}
+function drawSetup(status) {
   app.innerHTML = `
   <form class="panel login" id="setupForm">
     <h1>أهلًا بك</h1>
@@ -1678,11 +1733,8 @@ function viewSetup() {
     <button class="btn secondary" type="submit">استرجع بياناتي</button>
   </form>`;
   // a restore refused while the window was closed is shown on opening setup too (Codex P2 on #527)
-  let lastRestoreFailure;
-  api("/api/setup").then((j) => {
-    lastRestoreFailure = j.restore_failed?.at;
-    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(j.restore_failed.reason_ar || "راجع ملف restore.log")}</p>`);
-  }).catch(() => {});
+  let lastRestoreFailure = status?.restore_failed?.at;
+  if (status?.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(status.restore_failed.reason_ar || "راجع ملف restore.log")}</p>`);
   // A backup written while a stock difference exists is a real backup (review 03/12, #522): the server answers
   // restore_warnings with the lines to read, and the same file goes again only after the owner confirms.
   const sendRestore = async (fd) => {
@@ -2250,6 +2302,29 @@ function renderInvoice(keepPicker = true) {
 // time they were bought (remembered on this PC); counts editable; Enter never prints; one confirm with the totals.
 const LBL_KEY = "lblItems";
 const lblRemembered = () => { try { return new Set(JSON.parse(localStorage.getItem(LBL_KEY) || "[]")); } catch { return new Set(); } };
+// Owner 07/12 (ease report, item 19-3): one «ملصق» button per item — in the quick-add results of a purchase invoice and
+// on every invoice line — printing the count that item was last printed with (1 the first time). The count lives on
+// this PC beside the remembered tick above: no endpoint, no setting on the server, nothing to migrate.
+const LBL_COUNT_KEY = "lblCounts";
+const lblCounts = () => { try { return JSON.parse(localStorage.getItem(LBL_COUNT_KEY) || "{}") || {}; } catch { return {}; } };
+const lblCount = (id) => { const n = +lblCounts()[id]; return n > 0 ? Math.min(500, n) : 1; };
+// Codex P2 on #695: the number on a «ملصق» button was written once, when the line was drawn, so a count changed
+// afterwards from the invoice labels dialog (or from the item card) left the button reading «1» while its press
+// printed 30. Every button on the screen is repainted from the stored count wherever that count changes.
+const lblPaint = () => {
+  for (const b of document.querySelectorAll("[data-lbl-item]")) {
+    const n = b.querySelector("b");
+    if (n) n.textContent = lblCount(b.dataset.lblItem);
+  }
+};
+const lblSaid = (id, n) => {
+  const m = lblCounts(); m[id] = Math.max(1, Math.min(500, parseInt(n, 10) || 1));
+  try { localStorage.setItem(LBL_COUNT_KEY, JSON.stringify(m)); } catch { /* this PC only */ }
+  lblPaint();                                                 // the buttons follow the number from any place it is set
+};
+// data-lbl-item, not data-label: the invoice cells already carry data-label for the narrow-screen layout
+const labelBtn = (id) => `<button type="button" class="btn small secondary" data-lbl-item="${esc(id)}" title="اطبع ملصق باركود">ملصق <b>${lblCount(id)}</b></button>`;
+const printItemLabel = (id) => printLabels([[id, lblCount(id)]]).then(lblPaint).catch((er) => toast(er.message, true));
 function purchaseLabels(cur) {
   const seen = new Set(), rows = [];
   for (const l of cur.lines || []) {
@@ -2282,6 +2357,7 @@ function purchaseLabels(cur) {
     if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
     if (!confirm(`هتطبع ${n} ملصق لـ ${pick.length} صنف؟`)) return;
     const keep = lblRemembered(); rows.forEach((r2) => keep.delete(r2.id)); pick.forEach((x) => keep.add(x.id));
+    pick.forEach((x) => lblSaid(x.id, x.count));
     try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
     d.close();
     // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406)
@@ -2426,7 +2502,7 @@ function bindQuickAdd() {
       return;
     }
     $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
-      class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
+      class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
@@ -2704,7 +2780,7 @@ function renderLine(l) {
     <td data-label="التشغيلة">${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</td>
     <td data-label="الصلاحية">${fieldInput(l, "expiry_date", l.expiry_precision === "month" && l.expiry_date
       ? l.expiry_date.slice(5, 7) + "/" + l.expiry_date.slice(0, 4) : l.expiry_date || "", { type: "text" })}</td>
-    <td>${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
+    <td>${l.item_id ? labelBtn(l.item_id) : ""}${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
       ${l.item_id && l.qty > 1 ? `<button class="btn small secondary" data-split="${esc(l.id)}" title="جزء من الكمية بصلاحية تانية">+ صلاحية</button>` : ""}` : ""}</td>
   </tr>`;
 }
@@ -3675,7 +3751,11 @@ async function viewItem(id) {
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
   mountQuickPrice(app, c, () => viewItem(id));
-  $("#lbGo")?.addEventListener("click", () => printLabels([[id, Math.min(500, Math.max(1, +$("#lbN").value || 1))]]));
+  $("#lbGo")?.addEventListener("click", () => {
+    const n = Math.min(500, Math.max(1, +$("#lbN").value || 1));
+    lblSaid(id, n);
+    printLabels([[id, n]]);
+  });
   $("#shortBtn")?.addEventListener("click", async () => {
     try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: !c.shortage_at } }); viewItem(id); }
     catch (err) { toast(err.message, true); }
@@ -5008,6 +5088,7 @@ async function viewRegisters() {
 async function viewSystem() {
   if (!ME.permissions.includes("settings.manage")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
   app.innerHTML = `<section class="panel"><h1>النسخ الاحتياطي</h1><div id="bkBox"><p class="muted">…</p></div></section>
+    <section class="panel" id="bkRestorePanel"><h1>استرجاع نسخة احتياطية</h1><div id="bkRestore"><p class="muted">…</p></div></section>
     <section class="panel"><h1>الهاتف المحمول على شبكة الصيدلية</h1><div id="lanBox"></div><p><a href="#/registers">هذا الجهاز — تشغيل جهاز فرعي</a></p></section>
     <section class="panel"><h1>شكل الفاتورة المطبوعة والملصقات</h1><div id="rcBox"></div></section>
     <section class="panel" id="dvPanel"><h1>رجّع إعدادات الأجهزة والطباعة من نسخة قديمة</h1><div id="dvBox"><p class="muted">…</p></div></section>
@@ -5018,6 +5099,7 @@ async function viewSystem() {
       <div id="awBox"></div>
       <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
   renderBackup(await api("/api/backup"));
+  renderRestorePanel(await api("/api/backup/restore-result").catch(() => ({})));
   renderChannels((await api("/api/payment-channels")).channels);
   renderReceiptCfg(await api("/api/settings/receipt"));
   renderDeviceRestore();
@@ -5448,6 +5530,101 @@ function renderBackup(b) {
     catch (err) { e.target.disabled = false; e.target.textContent = "اعمل نسخة الآن"; toast(err.message, true); }
   });
 }
+// ---------------------------------------------------------------- restore from a backup file (walk 06/12, defect 1)
+// The program had no restore anywhere but the first-run screen. Reading a file here is free and changes nothing:
+// the server opens the ZIP (never the live database) and answers what is inside it, and the panel shows that
+// before the owner types anything. The swap itself happens after the program restarts, when no database
+// connection is open: the safety copy of the current data, the staged check and the move are backup.restore's,
+// and a step that fails leaves the current database as it was. The file handed over is the one that was shown,
+// bound by its sha256.
+const BK_WORDS = ["استرجاع", "restore"];   // the typed word in either screen language (Codex P2: English mode
+                                          // asked for «Restore» and the button stayed shut)
+const bkWordOk = (v) => BK_WORDS.includes(String(v || "").trim().toLowerCase());
+const BK_COUNT = [["items", "صنف"], ["sales", "فاتورة بيع"], ["purchase_invoices", "فاتورة شراء"], ["customers", "عميل"]];
+function rowCounts(c) {
+  if (!c) return "";
+  return BK_COUNT.filter(([k]) => c[k] !== undefined).map(([k, t]) => `${c[k]} ${t}`).join(" · ");
+}
+function renderRestorePanel(s) {
+  const box = $("#bkRestore");
+  if (!box) return;
+  const r = s?.result, f = s?.failure;
+  box.innerHTML = `
+    ${f ? `<p class="badge b-err">✕ آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(f.reason_ar || "راجع ملف restore.log")}</p>
+      <p><button class="btn small secondary" type="button" id="bkResSeen">تمام</button></p>` : ""}
+    ${r ? `<p class="badge b-ok">✓ تم الاسترجاع وفتح البيانات: ${esc(rowCounts(r.counts))}${r.last_sale_at ? ` — آخر بيع ${esc(dayDmy(r.last_sale_at))}` : ""}</p>
+      <p class="muted">النسخة المسترجعة: ${esc(r.file || "")} — ${esc(dmyStamp(r.at))}${r.pre_restore ? `. بياناتك اللي قبلها محفوظة في ${esc(String(r.pre_restore).split(/[\\/]/).pop())}` : ""}</p>
+      <p><button class="btn small secondary" type="button" id="bkResOk">تمام</button></p>` : ""}
+    <p class="muted">اختر ملف نسخة احتياطية. الملف يُفحص ويُعرض ما بداخله قبل أي تغيير، وبياناتك الحالية تُحفظ في نسخة قبل الاسترجاع.</p>
+    <div class="row"><label class="f">ملف النسخة الاحتياطية <input type="file" id="bkRestoreFile" accept=".zip"></label>
+      <button class="btn secondary" type="button" id="bkRestoreCheck">افحص الملف</button></div>
+    <div id="bkRestoreOut"></div>`;
+  const dismiss = async (which) => {
+    try { renderRestorePanel(await api("/api/backup/restore-result", { method: "POST", body: { dismiss: which } })); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("#bkResOk")?.addEventListener("click", () => dismiss("result"));
+  $("#bkResSeen")?.addEventListener("click", () => dismiss("failure"));
+  $("#bkRestoreFile")?.addEventListener("change", () => { const out = $("#bkRestoreOut"); if (out) out.innerHTML = ""; });
+  $("#bkRestoreCheck")?.addEventListener("click", async (e) => {
+    const file = $("#bkRestoreFile")?.files?.[0];
+    if (!file) { toast("اختر ملف النسخة الاحتياطية أولًا", true); return; }
+    const btn = e.target;
+    btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
+    try { showRestoreFile(await api("/api/backup/inspect", { method: "POST", form: (() => { const fd = new FormData(); fd.set("file", file); return fd; })() })); }
+    catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; btn.textContent = "افحص الملف"; }
+  });
+}
+// what is actually inside the file, then the word. Nothing is sent before both.
+function showRestoreFile(info) {
+  const out = $("#bkRestoreOut");
+  if (!out) return;
+  if (!info.ok) {
+    out.innerHTML = `<p class="badge b-err">✕ هذا الملف ليس نسخة احتياطية سليمة، ولم يتغير شيء:</p>
+      <ul class="notes">${(info.problems_ar || []).map((p) => `<li>${esc(p)}</li>`).join("") || `<li>الملف غير مقروء</li>`}</ul>`;
+    return;
+  }
+  out.innerHTML = `<div class="panel">
+    <h2>اللي جوه الملف</h2>
+    <div class="totals">
+      <div>تاريخ النسخة<b>${esc(dmyStamp(info.created_at) || "غير معروف")}</b></div>
+      <div>حجم الملف<b>${esc(MB(info.bytes))}</b></div>
+      <div>اسم الصيدلية<b>${esc(info.pharmacy || "غير معروف")}</b></div>
+      <div>عدد الأصناف<b>${info.items === null || info.items === undefined ? "غير معروف" : info.items}</b></div>
+      <div>آخر بيع<b>${esc(info.last_sale_at ? dayDmy(info.last_sale_at) : "لا يوجد")}</b></div>
+    </div>
+    ${(info.warnings_ar || []).length ? `<p class="badge b-warn">⚠ النسخة فيها تحذيرات — البيانات مقروءة، لكن دي مش نسخة نظيفة:</p>
+      <ul class="notes">${info.warnings_ar.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+    <p class="badge b-warn">⚠ الاسترجاع يستبدل بيانات هذا الجهاز بالتي في الملف. نحفظ بياناتك الحالية في نسخة قبلها، ولو فشلت أي خطوة لا يتغير شيء.</p>
+    <label class="f">اكتب كلمة «استرجاع» حتى يُفتح زر الاسترجاع <input id="bkRestoreWord" autocomplete="off" dir="auto"></label>
+    <p class="row"><button class="btn danger" type="button" id="bkRestoreGo" disabled>استرجع النسخة</button></p>
+  </div>`;
+  const word = $("#bkRestoreWord"), go = $("#bkRestoreGo");
+  word.addEventListener("input", () => { go.disabled = !bkWordOk(word.value); });
+  go.addEventListener("click", async () => {
+    go.disabled = true; go.textContent = "جارٍ الاسترجاع…";
+    try {
+      await api("/api/backup/restore", { method: "POST", body: { token: info.token, confirm: word.value.trim(),
+        accept_warnings: (info.warnings_ar || []).length > 0 } });
+      toast("بدأ الاسترجاع. البرنامج بيقفل ويفتح لوحده، وبياناتك القديمة محفوظة.");
+      await waitForRestart();
+    } catch (err) {
+      go.disabled = false; go.textContent = "استرجع النسخة";
+      toast(err.message, true);
+    }
+  });
+}
+// the program closes itself (exit 75) and the launcher starts it again: wait for it to go and come back
+async function waitForRestart() {
+  let down = false;
+  for (let i = 0; i < 120; i++) {
+    try { const r = await fetch("/api/health", { cache: "no-store" }); if (r.ok && down) { location.reload(); return; } }
+    catch { down = true; }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+  toast("البرنامج لا يزال يغلق. افتح الصفحة مرة أخرى بعد قليل.", true);
+}
 async function checkUpdateBadge() {
   if (!ME?.permissions?.includes("settings.manage")) { $("#navSystem")?.setAttribute("hidden", ""); return; }
   const user = ME.user.id;
@@ -5518,6 +5695,7 @@ const dmy = (iso) => {
   return mo ? `${mo[2]}/${mo[1]}` : s;
 };
 const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
+const dmyStamp = (iso) => (iso ? `${dayDmy(iso)} ${hhmm(iso)}` : "");       // the same moment, day-first, with its time
 const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
 const dmyRange = (f, t) => (!f && !t ? "" : f === t ? `يوم ${dmy(f)}` : `من ${dmy(f)} إلى ${dmy(t)}`);
 const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
@@ -6545,6 +6723,12 @@ async function viewHikmaClaim() {
   $("#hkGo").addEventListener("click", () => load().catch((er) => toast(er.message, true)));
   $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
   $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
+  // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
+  // already showed — so the link in «المزيد» lands on a figure and not on a form waiting for «اعرض».
+  // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
+  // toast the moment the link is opened — on a pharmacy whose branch customer is not picked yet that was the first
+  // thing the person saw. «اعرض» still says it loudly when he asks for the report himself.
+  load().catch((er) => { const o = $("#hkOut"); if (o) o.innerHTML = `<p class="muted">${esc(er.message)}</p>`; });
 }
 
 // ------------------------------------------------------------------ dispensing notes (U2-21)
@@ -8909,7 +9093,17 @@ async function viewShift(opts = {}) {
     wireHunt();
     $("#shOpen").addEventListener("submit", async (e) => {
       e.preventDefault();
-      try { await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0 } }); toast("✓ تم فتح الشيفت"); viewShift(); }
+      try {
+        const r = await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0 } }), w = r.opening_warning;
+        if (w) {
+          const d = money(Math.abs(w.difference)), f = money(w.float_left);
+          toast(w.difference < 0
+            ? `⚠ الشيفت فتح بأقل من الفكة المتبقية بـ${d} ج (الفكة المتبقية ${f} ج). الفرق مسجّل في الأوديت ووصل إشعار للمالك`
+            : `⚠ الشيفت فتح بأكثر من الفكة المتبقية بـ${d} ج (الفكة المتبقية ${f} ج). الفرق مسجّل في الأوديت ووصل إشعار للمالك`, "warn", 8000);
+        }
+        else toast("✓ تم فتح الشيفت");
+        viewShift();
+      }
       catch (err) { toast(err.message, true); }
     });
     return;
@@ -9028,7 +9222,24 @@ async function viewShift(opts = {}) {
       if (countKey() !== key) { toast("تغيّر العدد أثناء التأكيد: راجع الأرقام واضغط «إغلاق الشيفت» مرة أخرى", true); return; }
       if (lastSplit && !confirm(`هيفضل في الخزينة ${money(lastSplit.float_left)} ج، ويتحوّل للخزينة الرئيسية ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
     }
-    const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    const f = e.target;
+    // The owner's rule (07/12): the confirmation is its own question, asked before the close is sent, and a note
+    // already written for another reason never stands in for it. The preview answers whether the float comes up
+    // short, so the dialog opens first — and a cashier who says no sends nothing at all.
+    let floatAck = false;
+    if (Object.keys(den).length) {
+      const own = (keeps || f.ho.checked) ? toPiasters(f.fl.value) : null;
+      const pv = await api("/api/cash/float-preview", { method: "POST", body: { denominations: den, shift_id: sh.id,
+        ...(own != null ? { float_left: own } : {}) } }).catch(() => null);
+      if (pv && pv.short > 0) {
+        const why = await askFloatReason({ short: pv.short, target: pv.target }, f.note.value || "");
+        if (!why) return;                                   // no confirmation: no close
+        f.note.value = why;
+        floatAck = true;
+      }
+    }
+    const body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    if (floatAck) body.float_ack = true;
     if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
     const sendClose = async (b) => {
       const r = await api("/api/cash/close", { method: "POST", body: b });
@@ -9046,11 +9257,14 @@ async function viewShift(opts = {}) {
     try {
       await sendClose(body);
     } catch (err) {
-      // a close that leaves the next shift short of the float is refused until somebody says why: the dialog asks
-      // for the reason and the SAME close goes again with it. Nothing was saved on the refused attempt (no status,
-      // no money), so the retry is the first close, not a second one
-      if (err.code === "float_short_needs_reason") {
-        const why = await askFloatReason(err.details);
+      // A close that leaves the next shift short of the float asks twice, and the owner's rule (07/12) is that the
+      // confirmation and the reason are two things: the note the cashier already wrote for another reason (a
+      // counting difference, say) never stands in for the confirmation. float_short_needs_ack is the confirmation
+      // and it keeps that note; float_short_needs_reason is the words, when there are none. Either way the SAME
+      // close goes again with both. Nothing was saved on the refused attempt (no status, no money), so the retry is
+      // the first close, not a second one.
+      if (err.code === "float_short_needs_ack" || err.code === "float_short_needs_reason") {
+        const why = await askFloatReason(err.details, err.code === "float_short_needs_ack" ? body.note : "");
         if (!why) return;
         try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
         return;
@@ -9061,19 +9275,23 @@ async function viewShift(opts = {}) {
   });
 }
 
-// The float for the next shift came up short of the owner's target: the close does not pass until the reason is
-// written (three characters at least, the same rule a cash movement's reason has). The dialog collects it and the
-// caller sends the same close again with it as the note, so the reason lands on the shift, the report and the paper.
-function askFloatReason(details) {
+// The float for the next shift came up short of the owner's target: the close asks once for the confirmation and
+// once for the reason (three characters at least, the same rule a cash movement's reason has). `given` is the note
+// the cashier already wrote: it is shown, kept, and sent back as the reason, so the confirmation never quietly
+// replaces words that were already there. The caller sends the same close again with the answer, so the reason
+// lands on the shift, the report and the paper.
+function askFloatReason(details, given) {
   let dlg = $("#floatWhy");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "floatWhy"; document.body.append(dlg); }
   dlg.returnValue = "";
-  dlg.innerHTML = `<form method="dialog" class="approve"><h2>الفكة للشيفت الجاي ناقصة</h2>
+  const kept = (given || "").trim();
+  dlg.innerHTML = `<form method="dialog" class="approve"><h2>${kept ? "تأكيد الفكة الناقصة" : "الفكة للشيفت الجاي ناقصة"}</h2>
     <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p>
-    <label>سبب النقص<input name="why" minlength="3" maxlength="120" required></label>
+    <label>${kept ? "سبب النقص — زي ما كتبته" : "سبب النقص"}<input name="why" minlength="3" maxlength="120" required></label>
     <p class="muted" data-err>اكتب 3 حروف على الأقل</p>
-    <div class="row"><button class="btn" value="ok">متابعة التقفيل</button>
+    <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+  if (kept) dlg.querySelector("[name=why]").value = kept;
   dlg.showModal();
   dlg.querySelector("[name=why]").focus();
   return new Promise((done) => {
@@ -9886,7 +10104,7 @@ async function viewSupplierReturns(arg) {
         <label class="f grow">الصنف <input id="srQ" placeholder="اسم أو باركود" autocomplete="off"></label></div>
       <div id="srRes" class="cands"></div>
       <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الكمية (وحدة)</th><th>السبب</th>${money_ ? "<th>قيمة الوحدة (ج)</th>" : ""}<th></th></tr></thead><tbody id="srLines"></tbody></table></div>
-      <div class="row mt"><label class="f grow">ملاحظة (اسم المندوب مثلًا) <input id="srNote"></label><b id="srTot"></b><button class="btn" id="srGo">سجّل المرتجع واطبع الإذن</button></div>
+      <div class="row mt"><label class="f grow">ملاحظة (اسم المندوب، أو سبب قيمة أعلى من التكلفة) <input id="srNote"></label><b id="srTot"></b><button class="btn" id="srGo">سجّل المرتجع واطبع الإذن</button></div>
       <p class="muted">${byBox ? "الكمية بالعلبة زي ما اشتريتها من المورد، ومن فاتورة الشراء بتاعته وبنفس خصمها؛ ومينفعش ترجع علب أكتر من اللي اشتريته منه. تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر." : "تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر."}</p></section>` : ""}
     <section class="panel" id="srRep"><div class="row between"><h2>المرتجعات للموردين</h2>${reportTools("sr")}</div>${rangeBar("srRange")}<div id="srBox"></div></section>`;
   supMetaSet(sups); supPicker($("#srSup"));
@@ -9981,7 +10199,7 @@ async function viewSupplierReturns(arg) {
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
         location.hash = "#/supplier-returns";
-      } catch (err) { toast(err.message, true); }
+      } catch (err) { toast(err.message, true); if (err.code === "reason_required") $("#srNote")?.focus(); }
     });
     const pre = new URLSearchParams(location.hash.split("?")[1] || "").get("item");
     if (pre) addItem(pre).catch((e) => toast(e.message, true));
@@ -10489,6 +10707,31 @@ async function viewProfit() {
 }
 
 // ------------------------------------------------------------------ home
+// The home backup card (walk 06/12, defect 3). It used to say «✓ آخر نسخة احتياطية» while every copy sat on the
+// same PC as the database. Green now means what it says: a verified backup that is off this device and inside a
+// sane age. Anything else is amber or red, with one line naming what is missing and a way to the backup screen.
+const BK_CARD = {
+  no_offsite: "لا توجد نسخة خارج الجهاز — لو تعطّل الجهاز ضاعت النسخة معه",
+  offsite_stale: "النسخة خارج الجهاز قديمة أو الفلاشة مش متوصلة",
+  offsite_error: "آخر نسخة خارج الجهاز فشلت",
+  failed: "آخر نسخة احتياطية فشلت",
+  never: "لم تُعمل أي نسخة احتياطية بعد",
+  stale: "النسخة الاحتياطية التلقائية متأخرة",
+  file_missing: "ملف آخر نسخة احتياطية غير موجود على الجهاز",
+  low_disk: "مساحة القرص قليلة للنسخ",
+  scheduler_dead: "النسخ التلقائي متوقف",
+  scheduler_stuck: "نسخة احتياطية بدأت ولم تنتهِ",
+  incomplete: "النسخة ناقصها ملفات فواتير",
+};
+function backupCard(b) {
+  if (!b) return "";
+  const lines = (b.reasons || []).map((r) => BK_CARD[r]).filter(Boolean);
+  const cls = b.green ? "t-ok" : b.level === "error" ? "t-err" : "t-warn";
+  const head = b.green ? "✓ نسخة احتياطية سليمة خارج الجهاز" : "⚠ النسخة الاحتياطية ناقصة";
+  const when = b.green ? dmyStamp(b.offsite_at || b.last_backup_at) : (b.last_backup_at ? dmyStamp(b.last_backup_at) : "—");
+  const said = b.green ? "" : `${esc(lines.join(" · ") || "افتح «البرنامج والنسخ الاحتياطي»")} · `;
+  return `<div class="${cls}" id="bkCard">${head}<b>${esc(when)}</b><span>${said}<a href="#/system">افتح «البرنامج والنسخ الاحتياطي»</a></span></div>`;
+}
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
@@ -10498,17 +10741,25 @@ async function viewHome() {
   }), 0);
   const can = (p) => ME.permissions.includes(p);
   const diff = h.sales && h.sales_week_ago ? Math.round((h.sales.total - h.sales_week_ago) / h.sales_week_ago * 100) : null;
+  setTimeout(() => $("#homeResOk")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await api("/api/backup/restore-result", { method: "POST", body: { dismiss: "result" } }); viewHome(); }
+    catch (err) { e.target.disabled = false; toast(err.message, true); }
+  }), 0);
   app.innerHTML = `<section class="panel"><h1>السلام عليكم يا ${esc(ME.user.full_name)}</h1>
     <div class="quick">
       ${(ME.ui?.home || []).filter(canScreen).map((k, i) => `<a class="btn ${i === 0 ? "big" : "secondary"}" href="#/${k}">${esc(SCREENS[k][0])}</a>`).join("")}
       ${ME.role !== "owner" ? `<button class="btn ${att.open ? "danger" : ""}" id="attBtn">${att.open ? "سجّل انصراف" : "سجّل حضور"}</button>
-        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div></section>
+        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>${homeTasksHtml()}</section>
   <div class="totals">
     ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن اليوم نفسه من الأسبوع الماضي` : ""}</span></div>` : ""}
     <div>فواتيرك اليوم<b>${h.mine.n}</b><span>${money(h.mine.t)} ج</span></div>
     <div class="${h.shift_open ? "t-ok" : "t-warn"}">${h.shift_open ? "✓ الشيفت مفتوح" : "⚠ الشيفت مغلق"}<b>${h.shift_open ? "شغّال" : "افتحه"}</b></div>
-    ${h.backup ? `<div class="${!h.backup.last_at && h.backup.ok == null ? "t-warn" : h.backup.warn ? "t-err" : "t-ok"}">${!h.backup.last_at && h.backup.ok == null ? "⚠ لا توجد نسخة تلقائية بعد" : h.backup.failed ? "✕ النسخة الاحتياطية فشلت" : h.backup.late ? "⚠ النسخة الاحتياطية متأخرة" : "✓ آخر نسخة احتياطية"}<b>${h.backup.last_good_at ? esc(stamp(h.backup.last_good_at)) : "—"}</b><span>${h.backup.offsite_error ? "⚠ النسخة خارج الجهاز بها مشكلة" : h.backup.warn ? `<a href="#/system">افتح «البرنامج والنسخ الاحتياطي»</a>` : ""}</span></div>` : ""}
+    ${backupCard(h.backup)}
   </div>
+  ${h.restore_result ? `<section class="panel mt"><p class="badge b-ok">✓ تم استرجاع نسخة احتياطية وفتح البيانات: ${esc(rowCounts(h.restore_result.counts))}${h.restore_result.last_sale_at ? ` — آخر بيع ${esc(dayDmy(h.restore_result.last_sale_at))}` : ""}</p>
+    <p class="muted">النسخة: ${esc(h.restore_result.file || "")} — ${esc(dmyStamp(h.restore_result.at))}${h.restore_result.pre_restore ? `. بياناتك اللي قبلها محفوظة في ${esc(String(h.restore_result.pre_restore).split(/[\\/]/).pop())}` : ""}</p>
+    <p class="row"><a class="btn small secondary" href="#/system">البرنامج والنسخ الاحتياطي</a><button class="btn small secondary" id="homeResOk" type="button">تمام</button></p></section>` : ""}
   <section class="panel mt"><h2>يحتاج إلى انتباهك</h2>
     <ul class="notes">${h.alerts.map((a) => `<li><span class="badge ${lvl[a.level][0]}">${lvl[a.level][1]}</span><div>${esc(a.text)} ${a.link ? `<a href="${a.link}">افتح</a>` : ""}</div></li>`).join("")
       || `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
@@ -10875,7 +11126,7 @@ async function viewReports() {
     const cutText = { expired: "قايمة المنتهي مقطوعة: أول ٥٠٠ فقط",
                       near_expiry: "قايمة قريب الانتهاء مقطوعة: أول ٥٠٠ فقط" };
     const cutNotes = (s.expiry_cut || []).map((c) => cutText[c]).filter(Boolean);
-    $("#rStock").innerHTML = `${s.value_by_category ? `<section class="panel mt" id="rValBox"><div class="row between"><h2>قيمة المخزون</h2>${reportTools("value")}</div><div class="totals"><div>بالتكلفة<b>${money(s.value_cost)}</b></div><div>بسعر الجمهور<b>${money(s.value_retail)}</b></div>${s.value_no_cost_items ? `<div class="t-warn">بدون تكلفة<b>${s.value_no_cost_items} صنف</b><span>${s.value_no_cost_qty} وحدة محسوبة بصفر — القيمة ناقصة</span></div>` : ""}</div>
+    $("#rStock").innerHTML = `${s.value_by_category ? `<section class="panel mt" id="rValBox"><div class="row between"><h2>قيمة المخزون</h2>${reportTools("value")}</div><div class="totals"><div>بالتكلفة<b>${money(s.value_cost)}</b></div><div>بسعر الجمهور<b>${money(s.value_retail)}</b></div>${s.value_no_cost_items ? `<div class="t-warn">بدون تكلفة<b>${s.value_no_cost_items} صنف</b><span>قيمة البيع الواقفة عليهم ${money(s.value_no_cost_retail)}</span><span>الربح المتوقع بدونهم ${money(s.value_profit_expected)}</span></div>` : ""}</div>
       <table class="mt"><thead><tr><th>القسم</th><th>أصناف</th><th>بالتكلفة</th><th>بسعر الجمهور</th></tr></thead><tbody>${s.value_by_category.map((c) => `<tr><td>${esc(c.category)}</td><td>${c.items}</td><td class="num">${money(c.cost)}</td><td class="num">${money(c.retail)}</td></tr>`).join("")}</tbody></table></section>` : ""}
     <section class="panel mt" id="rExpBox"><div class="row between"><h2>${expiryHeading(s.expiry_months, s.expiring.length)}</h2>${reportTools("expiry")}</div>
       <table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>القيمة (جمهور)</th></tr></thead><tbody>
@@ -10895,7 +11146,13 @@ async function viewReports() {
       ...(cutNotes.length ? [{ name: "ملاحظة", columns: [Tx("ملاحظة")], rows: cutNotes.map((t) => [t]) }] : [])] }));
     if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: today, el: $("#rValBox"), sheets: [
       { name: "قيمة المخزون", columns: [Tx("القسم"), N("أصناف"), M("بالتكلفة"), M("بسعر الجمهور")],
-        rows: s.value_by_category.map((c) => [c.category, c.items, c.cost, c.retail]), total: ["الإجمالي", null, s.value_cost, s.value_retail] }] }));
+        // the two lines the screen says under this table, in the same shape as the rows above it: the costless
+        // items keep their count and the public-price value standing on them, and the expected profit is the
+        // priced part alone (owner 05/12/2026 18:32)
+        rows: [...s.value_by_category.map((c) => [c.category, c.items, c.cost, c.retail]),
+          ["أصناف من غير تكلفة — قيمة البيع", s.value_no_cost_items, null, s.value_no_cost_retail],
+          ["الربح المتوقع", null, null, s.value_profit_expected]],
+        total: ["الإجمالي", null, s.value_cost, s.value_retail] }] }));
   }
 }
 
