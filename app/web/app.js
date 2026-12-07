@@ -1658,9 +1658,24 @@ $("#logout").addEventListener("click", async () => {
 });
 
 // ------------------------------------------------------------------ login
+// Walk 06/12, defect 2: this screen used to open while a pharmacy was running, with a restore control on it
+// that replaces the live database on one wrong press. It asks first now: with a pharmacy in place it refuses
+// in one line and sends the owner to the backup screen, which is the only restore path that asks for the word.
 function viewSetup() {
   ME = null;                       // a fresh install: any old session in this tab is meaningless
   $("#topbar").hidden = true;
+  app.innerHTML = `<section class="panel login"><p class="muted">جارٍ التحقق من حالة البرنامج…</p></section>`;
+  api("/api/setup").then((j) => (j.needed ? drawSetup(j) : drawSetupLocked()))
+    .catch(() => drawSetupLocked());     // cannot tell: never show a control that replaces data on a guess
+}
+function drawSetupLocked() {
+  app.innerHTML = `<form class="panel login" id="setupLocked">
+    <h1>البرنامج مُعَدّ بالفعل</h1>
+    <p class="muted">توجد صيدلية على هذا الجهاز، فشاشة أول تشغيل مغلقة. استرجاع نسخة احتياطية أصبح من «البرنامج والنسخ الاحتياطي».</p>
+    <p class="row"><a class="btn" href="#/login">تسجيل الدخول</a><a class="btn secondary" href="#/system">البرنامج والنسخ الاحتياطي</a></p>
+  </form>`;
+}
+function drawSetup(status) {
   app.innerHTML = `
   <form class="panel login" id="setupForm">
     <h1>أهلًا بك</h1>
@@ -1683,11 +1698,8 @@ function viewSetup() {
     <button class="btn secondary" type="submit">استرجع بياناتي</button>
   </form>`;
   // a restore refused while the window was closed is shown on opening setup too (Codex P2 on #527)
-  let lastRestoreFailure;
-  api("/api/setup").then((j) => {
-    lastRestoreFailure = j.restore_failed?.at;
-    if (j.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(j.restore_failed.reason_ar || "راجع ملف restore.log")}</p>`);
-  }).catch(() => {});
+  let lastRestoreFailure = status?.restore_failed?.at;
+  if (status?.restore_failed) $("#restoreForm")?.insertAdjacentHTML("afterbegin", `<p class="badge b-err">آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(status.restore_failed.reason_ar || "راجع ملف restore.log")}</p>`);
   // A backup written while a stock difference exists is a real backup (review 03/12, #522): the server answers
   // restore_warnings with the lines to read, and the same file goes again only after the owner confirms.
   const sendRestore = async (fd) => {
@@ -5013,6 +5025,7 @@ async function viewRegisters() {
 async function viewSystem() {
   if (!ME.permissions.includes("settings.manage")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
   app.innerHTML = `<section class="panel"><h1>النسخ الاحتياطي</h1><div id="bkBox"><p class="muted">…</p></div></section>
+    <section class="panel" id="bkRestorePanel"><h1>استرجاع نسخة احتياطية</h1><div id="bkRestore"><p class="muted">…</p></div></section>
     <section class="panel"><h1>الهاتف المحمول على شبكة الصيدلية</h1><div id="lanBox"></div><p><a href="#/registers">هذا الجهاز — تشغيل جهاز فرعي</a></p></section>
     <section class="panel"><h1>شكل الفاتورة المطبوعة والملصقات</h1><div id="rcBox"></div></section>
     <section class="panel" id="dvPanel"><h1>رجّع إعدادات الأجهزة والطباعة من نسخة قديمة</h1><div id="dvBox"><p class="muted">…</p></div></section>
@@ -5023,6 +5036,7 @@ async function viewSystem() {
       <div id="awBox"></div>
       <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
   renderBackup(await api("/api/backup"));
+  renderRestorePanel(await api("/api/backup/restore-result").catch(() => ({})));
   renderChannels((await api("/api/payment-channels")).channels);
   renderReceiptCfg(await api("/api/settings/receipt"));
   renderDeviceRestore();
@@ -5453,6 +5467,101 @@ function renderBackup(b) {
     catch (err) { e.target.disabled = false; e.target.textContent = "اعمل نسخة الآن"; toast(err.message, true); }
   });
 }
+// ---------------------------------------------------------------- restore from a backup file (walk 06/12, defect 1)
+// The program had no restore anywhere but the first-run screen. Reading a file here is free and changes nothing:
+// the server opens the ZIP (never the live database) and answers what is inside it, and the panel shows that
+// before the owner types anything. The swap itself happens after the program restarts, when no database
+// connection is open: the safety copy of the current data, the staged check and the move are backup.restore's,
+// and a step that fails leaves the current database as it was. The file handed over is the one that was shown,
+// bound by its sha256.
+const BK_WORDS = ["استرجاع", "restore"];   // the typed word in either screen language (Codex P2: English mode
+                                          // asked for «Restore» and the button stayed shut)
+const bkWordOk = (v) => BK_WORDS.includes(String(v || "").trim().toLowerCase());
+const BK_COUNT = [["items", "صنف"], ["sales", "فاتورة بيع"], ["purchase_invoices", "فاتورة شراء"], ["customers", "عميل"]];
+function rowCounts(c) {
+  if (!c) return "";
+  return BK_COUNT.filter(([k]) => c[k] !== undefined).map(([k, t]) => `${c[k]} ${t}`).join(" · ");
+}
+function renderRestorePanel(s) {
+  const box = $("#bkRestore");
+  if (!box) return;
+  const r = s?.result, f = s?.failure;
+  box.innerHTML = `
+    ${f ? `<p class="badge b-err">✕ آخر استرجاع رُفض ولم يتغيّر شيء: ${esc(f.reason_ar || "راجع ملف restore.log")}</p>
+      <p><button class="btn small secondary" type="button" id="bkResSeen">تمام</button></p>` : ""}
+    ${r ? `<p class="badge b-ok">✓ تم الاسترجاع وفتح البيانات: ${esc(rowCounts(r.counts))}${r.last_sale_at ? ` — آخر بيع ${esc(dayDmy(r.last_sale_at))}` : ""}</p>
+      <p class="muted">النسخة المسترجعة: ${esc(r.file || "")} — ${esc(dmyStamp(r.at))}${r.pre_restore ? `. بياناتك اللي قبلها محفوظة في ${esc(String(r.pre_restore).split(/[\\/]/).pop())}` : ""}</p>
+      <p><button class="btn small secondary" type="button" id="bkResOk">تمام</button></p>` : ""}
+    <p class="muted">اختر ملف نسخة احتياطية. الملف يُفحص ويُعرض ما بداخله قبل أي تغيير، وبياناتك الحالية تُحفظ في نسخة قبل الاسترجاع.</p>
+    <div class="row"><label class="f">ملف النسخة الاحتياطية <input type="file" id="bkRestoreFile" accept=".zip"></label>
+      <button class="btn secondary" type="button" id="bkRestoreCheck">افحص الملف</button></div>
+    <div id="bkRestoreOut"></div>`;
+  const dismiss = async (which) => {
+    try { renderRestorePanel(await api("/api/backup/restore-result", { method: "POST", body: { dismiss: which } })); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("#bkResOk")?.addEventListener("click", () => dismiss("result"));
+  $("#bkResSeen")?.addEventListener("click", () => dismiss("failure"));
+  $("#bkRestoreFile")?.addEventListener("change", () => { const out = $("#bkRestoreOut"); if (out) out.innerHTML = ""; });
+  $("#bkRestoreCheck")?.addEventListener("click", async (e) => {
+    const file = $("#bkRestoreFile")?.files?.[0];
+    if (!file) { toast("اختر ملف النسخة الاحتياطية أولًا", true); return; }
+    const btn = e.target;
+    btn.disabled = true; btn.textContent = "جارٍ فحص الملف…";
+    try { showRestoreFile(await api("/api/backup/inspect", { method: "POST", form: (() => { const fd = new FormData(); fd.set("file", file); return fd; })() })); }
+    catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; btn.textContent = "افحص الملف"; }
+  });
+}
+// what is actually inside the file, then the word. Nothing is sent before both.
+function showRestoreFile(info) {
+  const out = $("#bkRestoreOut");
+  if (!out) return;
+  if (!info.ok) {
+    out.innerHTML = `<p class="badge b-err">✕ هذا الملف ليس نسخة احتياطية سليمة، ولم يتغير شيء:</p>
+      <ul class="notes">${(info.problems_ar || []).map((p) => `<li>${esc(p)}</li>`).join("") || `<li>الملف غير مقروء</li>`}</ul>`;
+    return;
+  }
+  out.innerHTML = `<div class="panel">
+    <h2>اللي جوه الملف</h2>
+    <div class="totals">
+      <div>تاريخ النسخة<b>${esc(dmyStamp(info.created_at) || "غير معروف")}</b></div>
+      <div>حجم الملف<b>${esc(MB(info.bytes))}</b></div>
+      <div>اسم الصيدلية<b>${esc(info.pharmacy || "غير معروف")}</b></div>
+      <div>عدد الأصناف<b>${info.items === null || info.items === undefined ? "غير معروف" : info.items}</b></div>
+      <div>آخر بيع<b>${esc(info.last_sale_at ? dayDmy(info.last_sale_at) : "لا يوجد")}</b></div>
+    </div>
+    ${(info.warnings_ar || []).length ? `<p class="badge b-warn">⚠ النسخة فيها تحذيرات — البيانات مقروءة، لكن دي مش نسخة نظيفة:</p>
+      <ul class="notes">${info.warnings_ar.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+    <p class="badge b-warn">⚠ الاسترجاع يستبدل بيانات هذا الجهاز بالتي في الملف. نحفظ بياناتك الحالية في نسخة قبلها، ولو فشلت أي خطوة لا يتغير شيء.</p>
+    <label class="f">اكتب كلمة «استرجاع» حتى يُفتح زر الاسترجاع <input id="bkRestoreWord" autocomplete="off" dir="auto"></label>
+    <p class="row"><button class="btn danger" type="button" id="bkRestoreGo" disabled>استرجع النسخة</button></p>
+  </div>`;
+  const word = $("#bkRestoreWord"), go = $("#bkRestoreGo");
+  word.addEventListener("input", () => { go.disabled = !bkWordOk(word.value); });
+  go.addEventListener("click", async () => {
+    go.disabled = true; go.textContent = "جارٍ الاسترجاع…";
+    try {
+      await api("/api/backup/restore", { method: "POST", body: { token: info.token, confirm: word.value.trim(),
+        accept_warnings: (info.warnings_ar || []).length > 0 } });
+      toast("بدأ الاسترجاع. البرنامج بيقفل ويفتح لوحده، وبياناتك القديمة محفوظة.");
+      await waitForRestart();
+    } catch (err) {
+      go.disabled = false; go.textContent = "استرجع النسخة";
+      toast(err.message, true);
+    }
+  });
+}
+// the program closes itself (exit 75) and the launcher starts it again: wait for it to go and come back
+async function waitForRestart() {
+  let down = false;
+  for (let i = 0; i < 120; i++) {
+    try { const r = await fetch("/api/health", { cache: "no-store" }); if (r.ok && down) { location.reload(); return; } }
+    catch { down = true; }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+  toast("البرنامج لا يزال يغلق. افتح الصفحة مرة أخرى بعد قليل.", true);
+}
 async function checkUpdateBadge() {
   if (!ME?.permissions?.includes("settings.manage")) { $("#navSystem")?.setAttribute("hidden", ""); return; }
   const user = ME.user.id;
@@ -5523,6 +5632,7 @@ const dmy = (iso) => {
   return mo ? `${mo[2]}/${mo[1]}` : s;
 };
 const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
+const dmyStamp = (iso) => (iso ? `${dayDmy(iso)} ${hhmm(iso)}` : "");       // the same moment, day-first, with its time
 const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
 const dmyRange = (f, t) => (!f && !t ? "" : f === t ? `يوم ${dmy(f)}` : `من ${dmy(f)} إلى ${dmy(t)}`);
 const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
@@ -10528,6 +10638,31 @@ async function viewProfit() {
 }
 
 // ------------------------------------------------------------------ home
+// The home backup card (walk 06/12, defect 3). It used to say «✓ آخر نسخة احتياطية» while every copy sat on the
+// same PC as the database. Green now means what it says: a verified backup that is off this device and inside a
+// sane age. Anything else is amber or red, with one line naming what is missing and a way to the backup screen.
+const BK_CARD = {
+  no_offsite: "لا توجد نسخة خارج الجهاز — لو تعطّل الجهاز ضاعت النسخة معه",
+  offsite_stale: "النسخة خارج الجهاز قديمة أو الفلاشة مش متوصلة",
+  offsite_error: "آخر نسخة خارج الجهاز فشلت",
+  failed: "آخر نسخة احتياطية فشلت",
+  never: "لم تُعمل أي نسخة احتياطية بعد",
+  stale: "النسخة الاحتياطية التلقائية متأخرة",
+  file_missing: "ملف آخر نسخة احتياطية غير موجود على الجهاز",
+  low_disk: "مساحة القرص قليلة للنسخ",
+  scheduler_dead: "النسخ التلقائي متوقف",
+  scheduler_stuck: "نسخة احتياطية بدأت ولم تنتهِ",
+  incomplete: "النسخة ناقصها ملفات فواتير",
+};
+function backupCard(b) {
+  if (!b) return "";
+  const lines = (b.reasons || []).map((r) => BK_CARD[r]).filter(Boolean);
+  const cls = b.green ? "t-ok" : b.level === "error" ? "t-err" : "t-warn";
+  const head = b.green ? "✓ نسخة احتياطية سليمة خارج الجهاز" : "⚠ النسخة الاحتياطية ناقصة";
+  const when = b.green ? dmyStamp(b.offsite_at || b.last_backup_at) : (b.last_backup_at ? dmyStamp(b.last_backup_at) : "—");
+  const said = b.green ? "" : `${esc(lines.join(" · ") || "افتح «البرنامج والنسخ الاحتياطي»")} · `;
+  return `<div class="${cls}" id="bkCard">${head}<b>${esc(when)}</b><span>${said}<a href="#/system">افتح «البرنامج والنسخ الاحتياطي»</a></span></div>`;
+}
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
@@ -10537,6 +10672,11 @@ async function viewHome() {
   }), 0);
   const can = (p) => ME.permissions.includes(p);
   const diff = h.sales && h.sales_week_ago ? Math.round((h.sales.total - h.sales_week_ago) / h.sales_week_ago * 100) : null;
+  setTimeout(() => $("#homeResOk")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await api("/api/backup/restore-result", { method: "POST", body: { dismiss: "result" } }); viewHome(); }
+    catch (err) { e.target.disabled = false; toast(err.message, true); }
+  }), 0);
   app.innerHTML = `<section class="panel"><h1>السلام عليكم يا ${esc(ME.user.full_name)}</h1>
     <div class="quick">
       ${(ME.ui?.home || []).filter(canScreen).map((k, i) => `<a class="btn ${i === 0 ? "big" : "secondary"}" href="#/${k}">${esc(SCREENS[k][0])}</a>`).join("")}
@@ -10546,8 +10686,11 @@ async function viewHome() {
     ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن اليوم نفسه من الأسبوع الماضي` : ""}</span></div>` : ""}
     <div>فواتيرك اليوم<b>${h.mine.n}</b><span>${money(h.mine.t)} ج</span></div>
     <div class="${h.shift_open ? "t-ok" : "t-warn"}">${h.shift_open ? "✓ الشيفت مفتوح" : "⚠ الشيفت مغلق"}<b>${h.shift_open ? "شغّال" : "افتحه"}</b></div>
-    ${h.backup ? `<div class="${!h.backup.last_at && h.backup.ok == null ? "t-warn" : h.backup.warn ? "t-err" : "t-ok"}">${!h.backup.last_at && h.backup.ok == null ? "⚠ لا توجد نسخة تلقائية بعد" : h.backup.failed ? "✕ النسخة الاحتياطية فشلت" : h.backup.late ? "⚠ النسخة الاحتياطية متأخرة" : "✓ آخر نسخة احتياطية"}<b>${h.backup.last_good_at ? esc(stamp(h.backup.last_good_at)) : "—"}</b><span>${h.backup.offsite_error ? "⚠ النسخة خارج الجهاز بها مشكلة" : h.backup.warn ? `<a href="#/system">افتح «البرنامج والنسخ الاحتياطي»</a>` : ""}</span></div>` : ""}
+    ${backupCard(h.backup)}
   </div>
+  ${h.restore_result ? `<section class="panel mt"><p class="badge b-ok">✓ تم استرجاع نسخة احتياطية وفتح البيانات: ${esc(rowCounts(h.restore_result.counts))}${h.restore_result.last_sale_at ? ` — آخر بيع ${esc(dayDmy(h.restore_result.last_sale_at))}` : ""}</p>
+    <p class="muted">النسخة: ${esc(h.restore_result.file || "")} — ${esc(dmyStamp(h.restore_result.at))}${h.restore_result.pre_restore ? `. بياناتك اللي قبلها محفوظة في ${esc(String(h.restore_result.pre_restore).split(/[\\/]/).pop())}` : ""}</p>
+    <p class="row"><a class="btn small secondary" href="#/system">البرنامج والنسخ الاحتياطي</a><button class="btn small secondary" id="homeResOk" type="button">تمام</button></p></section>` : ""}
   <section class="panel mt"><h2>يحتاج إلى انتباهك</h2>
     <ul class="notes">${h.alerts.map((a) => `<li><span class="badge ${lvl[a.level][0]}">${lvl[a.level][1]}</span><div>${esc(a.text)} ${a.link ? `<a href="${a.link}">افتح</a>` : ""}</div></li>`).join("")
       || `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
