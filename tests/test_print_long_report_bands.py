@@ -73,9 +73,10 @@ class TestRasterBands(unittest.TestCase):
         one = escpos.raster_bytes(img)
         self.assertEqual(banded, one[8:])                              # same dots, same order
 
-    @unittest.skipUnless(escpos.shaping_available(), "The Arabic receipt needs libraqm (missing on Windows CI)")
     def test_a_normal_receipt_is_still_one_command(self):
-        img = escpos.render_receipt([("title", "صيدلية تجربة", ""), ("row", "بانادول", "40.00")])
+        # the real two-line receipt where raqm is there; a picture of a short receipt's height where it is not
+        img = (escpos.render_receipt([("title", "صيدلية تجربة", ""), ("row", "بانادول", "40.00")])
+               if escpos.shaping_available() else picture(300))
         job = escpos.receipt_job(img)
         body = job[len(escpos.INIT):-len(b"\n\n\n" + escpos.CUT)]
         cmds = commands(body)
@@ -122,13 +123,17 @@ class TestLongShiftReport(DocCase):
         img = escpos.render_receipt(rows, escpos.DOTS_80MM, template=cfg.get("template", "detailed"))
         return img.height
 
-    @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
     def test_the_detail_lines_are_counted_not_printed(self):
         cfg = rs.get(self.db, self.ctx.org_id)
         rows = docs.shift_rows("صيدلية تجربة", self.long_report(), cfg)
         t = "\n".join(f"{a} {b}" for _, a, b in rows)
         self.assertIn("و 175 فاتورة آجلة كمان (الكشف كامل على الشاشة)", t)
         self.assertIn("و 80 فتح للخزينة من غير بيع كمان (الكشف كامل على الشاشة)", t)
+
+    @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
+    def test_the_summarised_report_fits_on_the_paper(self):
+        cfg = rs.get(self.db, self.ctx.org_id)
+        rows = docs.shift_rows("صيدلية تجربة", self.long_report(), cfg)
         self.assertLessEqual(self.printed_height(rows), escpos.MAX_JOB_ROWS)
 
     def test_no_money_figure_changes(self):
@@ -143,11 +148,10 @@ class TestLongShiftReport(DocCase):
         self.assertEqual(aggregate(capped), aggregate(whole))
         self.assertIn(("row", "آجل", "12345.00"), capped)
 
-    @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
     def test_the_printer_gets_short_commands(self):
         from app.sales.cash import CashDrawer
         r = self.long_report()
-        with mock.patch.object(CashDrawer, "report", lambda *a, **k: r):
+        with mock.patch.object(CashDrawer, "report", lambda *a, **k: r), tall_without_raqm(3000):
             self.printer()
             docs.print_shift_report(self.db, self.ctx, "shift-1")
         self.assertEqual(len(self.sent), 1)
