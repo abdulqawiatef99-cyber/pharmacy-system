@@ -3220,12 +3220,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_open(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"))
+        opening = _int(b.get("opening_cash"), "opening_cash")
+        # review a-money 1 (soft): a balance that differs from the float the drawer was left with is recorded and
+        # warned about, never refused; the screen shows it and the owner is notified
+        warn = await run_in_threadpool(CashDrawer(db).opening_warning, ctx, opening)
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening)
+        extra = {"opening_warning": warn} if warn else {}
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
                                (sid, ctx.org_id))
-            return J({**dict(s), "blind": True}, status_code=201)
-        return J(await off_loop(CashDrawer(db).summary, ctx, sid), status_code=201)
+            return J({**dict(s), "blind": True, **extra}, status_code=201)
+        return J({**await off_loop(CashDrawer(db).summary, ctx, sid), **extra}, status_code=201)
 
     @handler
     async def cash_current(req):
