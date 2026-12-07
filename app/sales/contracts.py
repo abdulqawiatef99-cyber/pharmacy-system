@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -29,17 +30,17 @@ def save(db: Database, ctx: Context, data: dict, cid: str | None = None) -> list
     if cid:
         cur = db.one("SELECT * FROM contracts WHERE id=? AND org_id=?", (cid, ctx.org_id))
         if not cur:
-            raise NotFound("التعاقد غير موجود")
+            raise NotFound(msg("contract.not_found"))
     v = dict(cur) if cur else {"discount_local_bp": 0, "discount_imported_bp": 0, "note": None, "is_active": 1}
     for k in ("name", "discount_local_bp", "discount_imported_bp", "note", "is_active"):
         if k in data:
             v[k] = data[k]
     v["name"] = str(v.get("name") or "").strip()[:80]
     if len(v["name"]) < 2:
-        raise ValidationFailed("اكتب اسم الجهة (شركة، نقابة، نادٍ…)")
+        raise ValidationFailed(msg("contract.name_required"))
     for k in ("discount_local_bp", "discount_imported_bp"):
         if isinstance(v[k], bool) or not isinstance(v[k], int) or not 0 <= v[k] <= MAX_BP:   # true is not 1 bp
-            raise ValidationFailed("الخصم من 0 إلى 50%")
+            raise ValidationFailed(msg("contract.discount_range"))
     v["note"] = (str(v.get("note") or "").strip()[:200]) or None
     v["is_active"] = int(bool(v["is_active"]))
     cols = ("name", "discount_local_bp", "discount_imported_bp", "note", "is_active")
@@ -55,7 +56,7 @@ def save(db: Database, ctx: Context, data: dict, cid: str | None = None) -> list
                 audit.record(db, ctx, "contract.create", "contract", cid, after={k: v[k] for k in cols})
         except Exception as e:
             if "UNIQUE" in str(e):
-                raise Conflict("يوجد تعاقد بالاسم نفسه") from e
+                raise Conflict(msg("contract.name_taken")) from e
             raise
     return listing(db, ctx)
 
@@ -64,11 +65,11 @@ def link_customer(db: Database, ctx: Context, customer_id: str, contract_id: str
     ctx.require("contracts.manage")
     c = db.one("SELECT contract_id FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id))
     if not c:
-        raise NotFound("العميل غير موجود")
+        raise NotFound(msg("contract.customer_not_found"))
     if contract_id is not None and not isinstance(contract_id, str):
-        raise ValidationFailed("اختر التعاقد")
+        raise ValidationFailed(msg("contract.choose"))
     if contract_id and not db.one("SELECT 1 FROM contracts WHERE id=? AND org_id=?", (contract_id, ctx.org_id)):
-        raise NotFound("التعاقد غير موجود")
+        raise NotFound(msg("contract.not_found"))
     with db.transaction():
         db.execute("UPDATE customers SET contract_id=? WHERE id=?", (contract_id, customer_id))
         audit.record(db, ctx, "customer.contract", "customer", customer_id, before={"contract": c["contract_id"]},
@@ -100,27 +101,27 @@ def set_ticket(db: Database, ctx: Context, sid: str, data: dict) -> dict:
     audited). Only on a sale that carries a contract."""
     ctx.require("sales.create")
     if not isinstance(data, dict):
-        raise ValidationFailed("بيانات التذكرة غير صحيحة")
+        raise ValidationFailed(msg("contract.claim_invalid"))
     vals = {}
     for key, (col, size) in TICKET_FIELDS.items():
         v = data.get(key)
         if isinstance(v, bool) or (v is not None and not isinstance(v, (str, int))):
-            raise ValidationFailed("بيانات التذكرة غير صحيحة")
+            raise ValidationFailed(msg("contract.claim_invalid"))
         vals[col] = (str(v).strip()[:size] if v is not None else "") or None
     with db.transaction():
         s = db.one("SELECT id, status, contract_id, created_by, ticket_name, ticket_ref, ticket_no FROM sales"
                    " WHERE id=? AND org_id=?", (sid, ctx.org_id))
         if not s:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("sale.invoice_not_found"))
         if s["status"] == "voided":
-            raise Conflict("الفاتورة ملغاة")
+            raise Conflict(msg("sale.invoice_void"))
         if s["status"] == "completed":
             ctx.require("contracts.manage")
         else:     # an open invoice is changed by whoever may open it, as every other draft change (#340 review)
             from .service import Sales
             Sales._may_view(ctx, dict(s))
         if not s["contract_id"] and any(vals.values()):
-            raise ValidationFailed("التذكرة لفواتير التعاقد بس: اختار عميل على تعاقد الأول", code="no_contract")
+            raise ValidationFailed(msg("contract.needs_contract_customer"), code="no_contract")
         before = {c: s[c] for c in vals}
         if before != vals:
             db.execute("UPDATE sales SET ticket_name=?, ticket_ref=?, ticket_no=? WHERE id=? AND org_id=?",
@@ -186,11 +187,11 @@ def report(db: Database, ctx: Context, contract_id: str, date_from: str, date_to
     ctx.require("sales.totals")
     k = db.one("SELECT * FROM contracts WHERE id=? AND org_id=?", (contract_id, ctx.org_id))
     if not k:
-        raise NotFound("التعاقد غير موجود")
+        raise NotFound(msg("contract.not_found"))
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     rows = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.completed_at, s.total, s.discount_total, s.returned_total, s.on_credit, c.name customer,"
         " s.ticket_name, s.ticket_ref, s.ticket_no"
@@ -231,11 +232,11 @@ def claim(db: Database, ctx: Context, contract_id: str, date_from: str, date_to:
     show_cost = ctx.can("costs.read")
     k = db.one("SELECT * FROM contracts WHERE id=? AND org_id=?", (contract_id, ctx.org_id))
     if not k:
-        raise NotFound("التعاقد غير موجود")
+        raise NotFound(msg("contract.not_found"))
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     lines: list[dict] = []
     # the program: completed sales of this contract, each line at what the customer kept (outstanding_value)
     sales = {r["id"]: dict(r) for r in db.all(

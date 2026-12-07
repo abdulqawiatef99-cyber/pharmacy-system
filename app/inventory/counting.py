@@ -21,7 +21,7 @@ import hashlib
 import json
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..core import audit
+from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -29,6 +29,9 @@ from . import service as inventory
 
 
 REPEAT_SECONDS = 2
+COUNT_REASON_ABOVE = 10000       # base units: a counted quantity above this needs a written reason
+COUNT_HARD_MAX = 100000          # base units: above this the entry is refused, with or without a reason
+COUNT_BIG_DIFFERENCE = 10000     # base units: a counted figure this far from the system's needs a confirmation
 # the pharmacy's own lots (a hospital-owned lot is not ours: #520/#547); with "LEFT JOIN batches b"
 PHARMACY_OWNED = inventory.PHARMACY_OWNED
 
@@ -46,9 +49,18 @@ def _repeat_add(db, live, qty: int) -> bool:
     return live["qty"] - (prev["qty"] if prev else 0) == qty
 
 
+def adjust_avg_cost(db, org_id, branch_id, item_id):
+    from . import adjust
+    return adjust.avg_cost(db, org_id, branch_id, item_id)
+
+
 def _now() -> str:
     from ..core.accounts import iso, utcnow
     return iso(utcnow())
+
+
+def _too_big(qty: int) -> str:
+    return f"الكمية {qty:,} أكتر من 100,000 وحدة ومش مقبولة في الجرد. راجع الرقم (ممكن يكون فيه صفر زيادة)"
 
 
 class Counting:
@@ -162,12 +174,23 @@ class Counting:
 
     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
                location: str = "", mode: str = "set", recount: bool = False,
-               device: str | None = None, confirm_repeat: bool = False) -> dict:
+               device: str | None = None, confirm_repeat: bool = False, reason: str | None = None,
+               confirm_big_difference: bool = False,
+               new_batch: tuple[str | None, str | None, str | None] | None = None) -> dict:
+        """new_batch: (batch_no, iso expiry, precision) of a lot the shelf has but the books do not (an item found
+        with no balance). The lot is made here, once the session and the item are checked, and counted like any
+        other batch; it makes a batch with 0 stock, so only a person who can approve the surplus may do it."""
         ctx.require("inventory.count")
+        if new_batch:
+            ctx.require("inventory.adjust")
+            if batch_id:
+                raise ValidationFailed("اختر تشغيلة موجودة أو اكتب تشغيلة جديدة، مش الاتنين")
         if mode not in ("set", "add"):
             raise ValidationFailed("وضع غير صحيح")
         if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:        # true is not 1 unit
             raise ValidationFailed("الكمية يجب أن تكون عددًا صحيحًا موجبًا")
+        if qty > COUNT_HARD_MAX:
+            raise ValidationFailed(_too_big(qty), code="count_qty_over_ceiling")
         with self.db.transaction():
             s = self._session(ctx, sid, open_only=True)
             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
@@ -175,14 +198,17 @@ class Counting:
                 raise NotFound("الصنف غير موجود")
             if not self._in_scope(s, dict(item)):
                 raise ValidationFailed("الصنف خارج نطاق هذا الجرد", code="out_of_scope")
+            if new_batch:
+                batch_id = inventory.get_or_create_batch(self.db, ctx, item_id, new_batch[0], new_batch[1], new_batch[2])
+                mode = "set"
             if batch_id and not self.db.one("SELECT 1 FROM batches WHERE id=? AND item_id=? AND org_id=?",
                                             (batch_id, item_id, ctx.org_id)):
                 raise NotFound("التشغيلة غير موجودة لهذا الصنف")
             key = batch_id or ""
             loc = (location or "").strip()
-            live = self.db.one("SELECT * FROM count_entries WHERE session_id=? AND item_id=? AND"
+            live = self.db.one("SELECT * FROM count_entries WHERE org_id=? AND session_id=? AND item_id=? AND"
                                " batch_key=? AND location=? AND superseded_by IS NULL",
-                               (sid, item_id, key, loc))
+                               (ctx.org_id, sid, item_id, key, loc))
             new_qty = qty
             if live:
                 if mode == "add" and live["counted_by"] == ctx.user_id:
@@ -201,16 +227,82 @@ class Counting:
                 elif live["counted_by"] != ctx.user_id and not recount:
                     raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="already_counted",
                                    details={"qty": live["qty"], "counted_at": live["counted_at"]})
+            if new_qty > COUNT_HARD_MAX:         # "add" on top of an earlier entry
+                raise ValidationFailed(_too_big(new_qty), code="count_qty_over_ceiling")
+            reason = (reason or "").strip()
+            # M1 + review v12: the ceiling and the reason are the ITEM's, whatever the places and the batches it was
+            # counted in: 60,000 in each of two batches is 120,000 of one item. A hospital-owned lot is not ours and
+            # is never approved, so it keeps its own batch as the scope. The difference from the system is compared
+            # per batch (or per item when counted without batches) across the places, never against one place.
+            hospital_lot = bool(batch_id) and (self.db.one(
+                "SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=?",
+                (batch_id, ctx.org_id)) or {"o": "pharmacy"})["o"] != "pharmacy"
+            if hospital_lot:
+                elsewhere_qty = self.db.one(
+                    "SELECT coalesce(sum(qty),0) q FROM count_entries WHERE org_id=? AND session_id=? AND item_id=?"
+                    " AND batch_key=? AND superseded_by IS NULL AND id<>?",
+                    (ctx.org_id, sid, item_id, key, live["id"] if live else ""))["q"]
+            else:
+                elsewhere_qty = self.db.one(
+                    "SELECT coalesce(sum(e.qty),0) q FROM count_entries e LEFT JOIN batches b"
+                    " ON b.id=nullif(e.batch_key,'') AND b.org_id=e.org_id"
+                    " WHERE e.org_id=? AND e.session_id=? AND e.item_id=? AND e.superseded_by IS NULL AND e.id<>?"
+                    " AND coalesce(b.owner,'pharmacy')='pharmacy'",
+                    (ctx.org_id, sid, item_id, live["id"] if live else ""))["q"]
+            item_total = elsewhere_qty + new_qty
+            place_total = self.db.one(
+                "SELECT coalesce(sum(qty),0) q FROM count_entries WHERE org_id=? AND session_id=? AND item_id=?"
+                " AND batch_key=? AND superseded_by IS NULL AND id<>?",
+                (ctx.org_id, sid, item_id, key, live["id"] if live else ""))["q"] + new_qty
+            where = loc or "بدون مكان"
+            if item_total > COUNT_HARD_MAX:
+                raise ValidationFailed(
+                    f"إجمالي الصنف في الجرد {item_total:,} وحدة (المكان «{where}» لوحده {new_qty:,})،"
+                    " وأكبر من 100,000 ومش مقبول. صحّح رقم المكان اللي فيه الزيادة",
+                    code="count_qty_over_ceiling", details={"qty": item_total, "location": where})
+            if item_total > COUNT_REASON_ABOVE and len(reason) < 5:
+                if elsewhere_qty:
+                    raise Conflict(
+                        f"إجمالي الصنف في الجرد بقى {item_total:,} وحدة: «{where}» فيه {new_qty:,}،"
+                        f" وفيه {elsewhere_qty:,} في مكان تاني. اكتب سبب الكمية دي، أو صحّح رقم المكان",
+                        code="count_reason_required", details={"qty": item_total, "location": where,
+                                                               "elsewhere_qty": elsewhere_qty})
+                raise Conflict(f"الكمية {new_qty:,} وحدة كبيرة (أكتر من {COUNT_REASON_ABOVE:,}). اكتب سبب واضح للكمية دي",
+                               code="count_reason_required", details={"qty": new_qty, "location": where})
+            system = (inventory.batch_qty(self.db, ctx.org_id, s["branch_id"], item_id, batch_id) if batch_id
+                      else inventory._item_qty(self.db, ctx.org_id, s["branch_id"], item_id))
+            difference = abs(place_total - system)
+            if difference > COUNT_BIG_DIFFERENCE and confirm_big_difference is not True:
+                if s["blind"]:
+                    # a blind count never learns the system figure, not even inside the question (review v2)
+                    raise Conflict("الفرق كبير جدًا بين اللي عدّيته والرصيد المسجل. متأكد من الرقم؟",
+                                   code="count_big_difference", details={"qty": place_total})
+                raise Conflict(f"الفرق كبير جدًا: إجمالي الجرد {place_total:,} والنظام {system:,} (فرق {difference:,} وحدة)."
+                               " متأكد من الرقم؟", code="count_big_difference",
+                               details={"qty": place_total, "system_qty": system, "difference": difference})
             eid = new_id()
             seq = self.db.one("SELECT coalesce(max(rowid),0) s FROM stock_movements")["s"]
             if live:
-                self.db.execute("UPDATE count_entries SET superseded_by=? WHERE id=?", (eid, live["id"]))
+                self.db.execute("UPDATE count_entries SET superseded_by=? WHERE id=? AND org_id=?",
+                                (eid, live["id"], ctx.org_id))
             self.db.execute("INSERT INTO count_entries (id, session_id, org_id, item_id, batch_key,"
                             " location, qty, counted_by, device, counted_at, ledger_seq)"
                             " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (eid, sid, ctx.org_id, item_id, key, loc, new_qty, ctx.user_id, device,
                              _now(), seq))
+            if item_total > COUNT_REASON_ABOVE:      # the figure that needed the reason: the item's total
+                audit.record(self.db, ctx, "count.large_entry", "count_session", sid,
+                             after={"entry_id": eid, "item_id": item_id, "batch_id": batch_id, "qty": new_qty,
+                                    "item_total": item_total, "system_qty": system, "reason": reason})
+            if difference > COUNT_BIG_DIFFERENCE:
+                audit.record(self.db, ctx, "count.large_difference", "count_session", sid,
+                             after={"entry_id": eid, "item_id": item_id, "batch_id": batch_id, "qty": new_qty,
+                                    "counted_total": place_total, "system_qty": system, "difference": difference,
+                                    "reason": reason or None})
         out = {"entry_id": eid, "qty": new_qty}
+        if new_batch:
+            out["batch_id"] = batch_id
+            out["no_cost"] = not adjust_avg_cost(self.db, ctx.org_id, s["branch_id"], item_id)
         if not s["blind"]:
             out["system_qty"] = inventory.stock_for_item(self.db, ctx, item_id)["total_qty"] \
                 if ctx.can("inventory.read") else None
@@ -257,6 +349,30 @@ class Counting:
             params.append(batch_key)
         return self.db.one(q + " LIMIT 1", tuple(params)) is not None
 
+    @staticmethod
+    def _problem(r: dict, code: str, message: str | None = None) -> None:
+        """Set a line's problem code. A code that brings no message of its own drops the message of the code it
+        replaced, so the screen never shows another problem's words under this code (M-046)."""
+        r["problem"] = code
+        if message is None:
+            r.pop("problem_message", None)
+        else:
+            r["problem_message"] = message
+
+    def _large_entry_reasons(self, org_id: str, sid: str) -> dict[str, str]:
+        """The written reason of each counted entry above the threshold, as the recording step logged it. The entry
+        row has no reason column (this patch adds no migration), so its audit row is the record."""
+        out: dict[str, str] = {}
+        for row in self.db.all("SELECT after_json FROM audit_log WHERE org_id=? AND action='count.large_entry'"
+                               " AND entity_id=?", (org_id, sid)):
+            try:
+                after = json.loads(row["after_json"] or "{}")
+            except ValueError:
+                continue
+            if after.get("entry_id") and (after.get("reason") or "").strip():
+                out[after["entry_id"]] = after["reason"]
+        return out
+
     def variances(self, ctx: Context, sid: str) -> dict:
         ctx.require("inventory.adjust")
         with self.db.read_snapshot():
@@ -267,7 +383,8 @@ class Counting:
 
         s = self._session(ctx, sid)
         entries = [dict(e) for e in self.db.all(
-            "SELECT * FROM count_entries WHERE session_id=? AND superseded_by IS NULL", (sid,))]
+            "SELECT * FROM count_entries WHERE org_id=? AND session_id=? AND superseded_by IS NULL",
+            (ctx.org_id, sid))]
         rows: dict[tuple, dict] = {}
         for e in entries:
             k = (e["item_id"], e["batch_key"])
@@ -275,11 +392,27 @@ class Counting:
                                     "counted": 0, "seq": e["ledger_seq"], "last_seq": e["ledger_seq"],
                                     "level": "batch" if e["batch_key"] else "item"})
             r["counted"] += e["qty"]
+            r.setdefault("_entries", []).append(e["id"])
+            r.setdefault("_places", []).append((e["location"] or "بدون مكان", e["qty"]))
             r["seq"] = min(r["seq"], e["ledger_seq"])
             r["last_seq"] = max(r["last_seq"], e["ledger_seq"])
         # an item counted both by batch and at item level is ambiguous
+        # M-011: a hospital-owned lot is not ours to count or write off; its line is reported and skipped
+        hospital = {k for k in rows if k[1] and (self.db.one(
+            "SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=?",
+            (k[1], ctx.org_id)) or {"o": "pharmacy"})["o"] != "pharmacy"}
+        large_reasons = self._large_entry_reasons(ctx.org_id, sid)
+        # review v12: the ceiling and the reason are the item's, across its batches and places (hospital lots apart)
+        item_counted: dict[str, int] = {}
+        item_entries: dict[str, list] = {}
+        item_places: dict[str, list] = {}
+        for k, r in rows.items():
+            if k not in hospital:
+                item_counted[k[0]] = item_counted.get(k[0], 0) + r["counted"]
+                item_entries.setdefault(k[0], []).extend(r["_entries"])
+                item_places.setdefault(k[0], []).extend(r["_places"])
         items_level = {k[0] for k in rows if k[1] == ""}
-        items_batch = {k[0] for k in rows if k[1] != ""}
+        items_batch = {k[0] for k in rows if k[1] != "" and k not in hospital}
         out = []
         for (item_id, bk), r in rows.items():
             if item_id in items_level and item_id in items_batch:
@@ -307,6 +440,12 @@ class Counting:
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
             r["_order"] = (1, abs(Decimal(c["avg_cost"]) * r["difference"])) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
                 else (0, Decimal(abs(r["difference"])))
+            if bk:          # the lot a line is about (a lot found on the shelf shows as «جديدة»: the books had none)
+                b = self.db.one("SELECT batch_no, expiry_date, expiry_precision FROM batches WHERE id=? AND org_id=?",
+                                (bk, ctx.org_id))
+                if b:
+                    r.update(batch_no=b["batch_no"], expiry_date=b["expiry_date"], expiry_precision=b["expiry_precision"],
+                             is_new=system == 0)
             r["label"] = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
                                      (item_id, ctx.org_id))["n"]
             if not bk and r["difference"] > 0 and self.db.one(
@@ -314,22 +453,45 @@ class Counting:
                     " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
                     " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
                     " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
-                r["problem"] = "surplus_requires_batch"
-                r["problem_message"] = (f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
-                                        " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
+                self._problem(r, "surplus_requires_batch",
+                              f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
+                              " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
             if expected_now < 0:
-                r["problem"] = "negative_after_sales"
+                self._problem(r, "negative_after_sales")
             if r["last_seq"] > r["seq"] and self._moved_between(ctx, s["branch_id"], item_id, bk or None,
                                                                  r["seq"], r["last_seq"]):
                 # counted in two places with a sale or receipt in between: which place it touched is unknown,
                 # so "counted + moves after the first count" may deduct it twice (#324 S13)
-                r["problem"] = "moved_between_counts"
-                r["problem_message"] = (f"«{r['label']}»: اتباع أو اتحرك بين عدّه في مكانين؛ أعد عدّه قبل الاعتماد")
+                self._problem(r, "moved_between_counts",
+                              f"«{r['label']}»: اتباع أو اتحرك بين عدّه في مكانين؛ أعد عدّه قبل الاعتماد")
             if self._adjusted_after(ctx, sid, s["branch_id"], item_id, bk or None, r["seq"]):
-                r["problem"] = "adjusted_since_count"
-                r["problem_message"] = (f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
-                                        " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
+                self._problem(r, "adjusted_since_count",
+                              f"«{r['label']}»: تم تعديل رصيده (تسوية يدوية أو جرد آخر) بعد عدّه"
+                              " في هذا الجرد؛ أعد عدّه قبل الاعتماد")
+            # review v2: approval re-checks the ceilings the recording step applies, so a count stored before
+            # this patch (or by an older client) cannot be approved unchecked
+            own = (item_id, bk) not in hospital
+            total = item_counted[item_id] if own else r["counted"]
+            shown = (item_places[item_id] if own else r.get("_places")) or []
+            places = "، ".join(f"«{p}» {q:,}" for p, q in shown)
+            where = f" ({places})" if len(shown) > 1 else ""
+            if total > COUNT_HARD_MAX:
+                self._problem(r, "count_qty_over_ceiling",
+                              f"«{r['label']}»: الإجمالي المجرود {total:,} وحدة{where} أكبر من 100,000"
+                              " ومش مقبول. صحّح رقم المكان اللي فيه الزيادة قبل الاعتماد")
+            elif total > COUNT_REASON_ABOVE and not any(
+                    large_reasons.get(x) for x in (item_entries[item_id] if own else r.get("_entries")) or []):
+                self._problem(r, "count_reason_required",
+                              f"«{r['label']}»: الإجمالي المجرود {total:,} وحدة{where} كبير ومفيش سبب"
+                              " مكتوب له. اعد عدّ المكان اللي فيه الرقم الغلط واكتب السبب قبل الاعتماد")
+            r.pop("_entries", None)
+            r.pop("_places", None)
             r.pop("last_seq")
+            if (item_id, bk) in hospital:       # M-011: shown as counted, but approval leaves it alone
+                r.pop("problem", None)
+                r.pop("problem_message", None)
+                r["skipped"] = "hospital_batch"
+                r["skipped_message"] = f"«{r['label']}»: تشغيلة ملك المستشفى؛ اتسابت كما هي ولم تدخل في الاعتماد"
             out.append(r)
         counted_items = {r["item_id"] for r in out}
         uncounted, reviewed_stock = [], []
@@ -355,9 +517,12 @@ class Counting:
             r.pop("_order", None)
         return {"session": s, "lines": out, "uncounted_with_stock": uncounted,
                 "uncounted_confirmation": confirmation,
+                # M-011 v3: the totals count only what approval posts; a skipped hospital line is left out of both
                 "summary": {"counted_lines": len(out),
-                            "shortage_units": -sum(r["difference"] for r in out if r["difference"] < 0),
-                            "excess_units": sum(r["difference"] for r in out if r["difference"] > 0),
+                            "shortage_units": -sum(r["difference"] for r in out
+                                                    if r["difference"] < 0 and not r.get("skipped")),
+                            "excess_units": sum(r["difference"] for r in out
+                                                if r["difference"] > 0 and not r.get("skipped")),
                             "uncounted_items": len(uncounted)}}
 
     def approve(self, ctx: Context, sid: str, *, zero_uncounted: bool = False,
@@ -402,7 +567,13 @@ class Counting:
                 raise Conflict("رصيد الأصناف اللي لم تُجرد اتغيّر أو التقرير قديم؛ اعرض الفروق تاني قبل التصفير",
                                code="uncounted_changed")
             posted = 0
+            loss_lines = loss_units = loss_value = 0
+            loss_nocost = 0
+            skipped_hospital = [{"item_id": r["item_id"], "batch_key": r["batch_key"], "label": r["label"],
+                                 "message": r["skipped_message"]} for r in v["lines"] if r.get("skipped")]
             for r in v["lines"]:
+                if r.get("skipped"):
+                    continue
                 diff = r["difference"]
                 if diff == 0:
                     continue
@@ -411,15 +582,67 @@ class Counting:
                     raise ValidationFailed(f"«{r.get('label') or r['item_id']}»: اختر سبب العجز",
                                            code="shortage_reason_required")
                 adjust.check_reason(why, "تسوية جرد" if why == "other" else None, diff > 0)
-                self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
+                value = self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
                 posted += 1
+                if diff < 0:
+                    loss_lines, loss_units, loss_value = loss_lines + 1, loss_units - diff, loss_value + value
+                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], r["item_id"]) is None:
+                        loss_nocost += 1
             if zero_uncounted:
                 for u in v["uncounted_with_stock"]:
-                    self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
+                    value = self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
                     posted += 1
+                    loss_lines, loss_units, loss_value = loss_lines + 1, loss_units + u["system_qty"], loss_value + value
+                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"]) is None:
+                        loss_nocost += 1
+            # the reason is demanded for the ITEM's total across its batches and places (review v12), so the
+            # notice speaks the same figure: 8,000 in two batches of one item is 16,000 and must not pass
+            # unwatched, and one item crossing the line tells the owner and the managers once
+            item_totals: dict[str, int] = {}
+            item_labels: dict[str, str] = {}
+            for r in v["lines"]:
+                if r.get("skipped"):
+                    continue
+                item_totals[r["item_id"]] = item_totals.get(r["item_id"], 0) + r["counted"]
+                item_labels.setdefault(r["item_id"], r["label"])
+            large = sorted(({"label": item_labels[item_id], "counted": total}
+                            for item_id, total in item_totals.items() if total > COUNT_REASON_ABOVE),
+                           key=lambda x: -x["counted"])
+            if large:
+                # owner 14:01: a large quantity that passes with a written reason tells the owner and the managers,
+                # the same way a short-expiry purchase acceptance does
+                notify.emit(self.db, ctx, "count_large_accepted", "warning",
+                            "جرد: كمية كبيرة اتقبلت بكتابة سبب",
+                            "، ".join(f"{r['label']}: {r['counted']:,} وحدة" for r in large)[:500],
+                            "count_session", sid)
             report = {"summary": v["summary"], "adjustment_lines": posted,
                       "zero_uncounted": zero_uncounted, "reason": reason, "shortage_reason": shortage_reason,
-                      "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None}
+                      "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None,
+                      "skipped_hospital_lines": skipped_hospital}
+            if skipped_hospital:
+                report["skipped_hospital_message"] = "تم تخطي تشغيلات ملك المستشفى (لم يتغير رصيدها): " + \
+                    "، ".join(x["label"] for x in skipped_hospital)
+            # the approval writes stock off with nobody watching the shelf: the owner hears about it, as he
+            # does for a hand adjustment (review full-2026-12-04, M-051)
+            if loss_lines:
+                # adjust.take returns the loss as a positive number of piasters, as a hand adjustment's notice
+                # shows it: the count notice says the same figure the same way. A figure that leaves out lines
+                # with no recorded cost must say «مش شامل», or it reads as the total; with no costed line at all
+                # there is no figure to print, only that the cost is not recorded (M-051 review).
+                costed = loss_lines - loss_nocost
+                if costed:
+                    # «للسطور اللي ليها تكلفة» only when some line really has no cost: with every line costed
+                    # the clause is true but makes the owner wonder what was left out (M-051 review)
+                    worth = f"{loss_value / 100:,.2f} ج بالتكلفة" + (" للسطور اللي ليها تكلفة" if loss_nocost else "")
+                    if loss_nocost:
+                        worth += f"، ومش شامل {loss_nocost} بدون تكلفة مسجلة"
+                else:
+                    worth = "بدون تكلفة مسجلة"
+                how_many = {1: "سطر", 2: "سطرين"}.get(loss_lines, f"{loss_lines} سطر")
+                notify.emit(self.db, ctx, "stock_loss", "warning",
+                            f"تسوية جرد «{s['title']}»: شطب {how_many} — {loss_units} وحدة ({worth})",
+                            "اعتُمد الجرد، واتسجلت الفروق كتسويات. راجع تقرير الخسائر للتفاصيل.",
+                            "count_session", sid)
             self.db.execute("UPDATE count_sessions SET status='approved', approved_by=?, approved_at=?,"
                             " report=? WHERE id=?",
                             (ctx.user_id, _now(), json.dumps(report, ensure_ascii=False), sid))
@@ -427,16 +650,17 @@ class Counting:
         return report
 
     def _post_adjust(self, ctx: Context, s: dict, item_id: str, batch_id: str | None, diff: int,
-                     sid: str, why: str = "lost") -> None:
+                     sid: str, why: str = "lost") -> int:
+        """Posts one variance line and returns its value in piasters (0 for a surplus or an unknown cost)."""
         from . import adjust
         if diff > 0:
             inventory.post_movement(self.db, ctx, item_id=item_id, qty_delta=diff, batch_id=batch_id,
                                     movement_type="adjustment", ref_type="count_session", ref_id=sid,
                                     branch_id=s["branch_id"], note="تسوية جرد", reason=why,
                                     unit_cost=adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], item_id))
-            return
+            return 0
         try:   # shortage: from the counted batch, or the earliest expiry first
-            adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
+            return adjust.take(self.db, ctx, item_id, -diff, batch_id=batch_id, reason=why, note="تسوية جرد",
                         ref_type="count_session", ref_id=sid, branch_id=s["branch_id"],
                         pharmacy_only=batch_id is None)
         except Conflict as e:

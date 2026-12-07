@@ -297,9 +297,9 @@ class TestApply(SmartUpdateBase):
             order.append(("backup", Path(out).exists()))
             return out
 
-        def check(candidate, copy, deps, run):
+        def check(candidate, copy, deps, run, home=None):
             order.append(("check", None))
-            return real_check(candidate, copy, deps, run)
+            return real_check(candidate, copy, deps, run, home)
 
         with patch.object(su, "_verified_backup", backup), patch.object(su, "check_copy", check):
             su.apply_prepared(self.s, self.legacy, p["release"], self.backups)

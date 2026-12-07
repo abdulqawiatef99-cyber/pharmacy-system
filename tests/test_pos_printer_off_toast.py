@@ -45,7 +45,8 @@ const { chromium } = require('playwright');
   await p.waitForSelector('#toast.warn:not([hidden])', { timeout: 10000 });
   await p.waitForTimeout(300);
   out.toast = await p.locator('#toast').innerText();
-  out.printFrame = await p.locator('#printFrame').count();                 // the browser receipt was offered
+  out.printFrame = await p.locator('#printFrame').count();                 // no page was opened on its own
+  out.choice = await p.locator('#printChoice').count();                    // the cashier was asked instead
   await p.waitForTimeout(8000);                                             // past the normal 7 s error toast
   out.stillShown = await p.locator('#toast.warn:not([hidden])').count();
   out.red = await p.locator('#toast.error').count();
@@ -95,10 +96,14 @@ class TestPrinterOffWarningInBrowser(APICase):
         self.assertTrue(out["toast"].startswith("✓ اتحفظ البيع"), out["toast"])     # success first (QA-29)
         self.assertEqual(out["red"], 0)
         self.assertIn("الإيصال لم يُطبع مباشرة", out["toast"])
-        self.assertIn("لا تستجيب", out["toast"])
+        # 0668 (slice two): the toast carries the dictionary sentence, the spooler's own words stay in the log (M-064)
+        from app.core.messages import MESSAGES
+        self.assertIn(MESSAGES["print.receipt_failed"]["ar"], out["toast"])
+        self.assertNotIn("لا تستجيب", out["toast"])
         self.assertIn("أمر فتح الدرج لم يصل للطابعة", out["toast"])
         self.assertNotIn("أُرسل", out["toast"])
-        self.assertEqual(out["printFrame"], 1)
+        self.assertEqual(out["printFrame"], 0)
+        self.assertEqual(out["choice"], 1)
         self.assertEqual(out["stillShown"], 1)
         self.assertEqual((spool.deleted, spool.jobs), ([7, 7], {}))   # both jobs cancelled; nothing happens later
         self.assertEqual(spool.data[0], escpos.INIT + escpos.DRAWER_KICK)

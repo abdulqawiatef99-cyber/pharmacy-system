@@ -158,7 +158,8 @@ class TestExactPiastersOnTheScreen(__import__("unittest").TestCase):
         js = (Path(__file__).resolve().parents[1] / "app" / "web" / "app.js").read_text(encoding="utf-8")
         fn = re.search(r"\nfunction exactPiasters\(.*?\n\}\n", js, re.S).group(0)
         cases = ["475.5", "475.50", "-20", "0", "1.005", "475.005", "1e3", "", "abc", "12,5", "9007199254740993"]
-        r = subprocess.run([shutil.which("node"), "-e", fn + f"console.log(JSON.stringify({json.dumps(cases)}.map(exactPiasters)))"],
+        helpers = "".join(re.search(rf"\nconst {n} = .*?;\n", js, re.S).group(0) for n in ("AR_DIGIT", "ASCII_OF", "digits"))
+        r = subprocess.run([shutil.which("node"), "-e", helpers + fn + f"console.log(JSON.stringify({json.dumps(cases)}.map(exactPiasters)))"],
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), [47550, 47550, -2000, 0, None, None, None, None, None, 1250, None])

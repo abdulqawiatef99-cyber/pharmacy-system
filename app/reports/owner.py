@@ -20,6 +20,12 @@ UNIT_FIELDS = {"pack_size": "عدد الوحدات في العبوة", "pack_uni
 METHODS = {"cash": "نقدي", "card": "بطاقة", "credit": "على الحساب", "transfer": "المحفظة الأصلية"}
 
 
+def _chunks(ids: list, n: int = 500):
+    """Slices of at most n ids, so an IN (...) list stays far below SQLite's bound-parameter limit."""
+    for i in range(0, len(ids), n):
+        yield ids[i:i + n]
+
+
 def _out(d1: date, d2: date, rows: list, **kw) -> dict:
     return {"from": d1.isoformat(), "to": d2.isoformat(), "rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS, **kw}
 
@@ -202,17 +208,26 @@ def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         d = grouped.setdefault(r["part_of"] or r["id"], {**dict(r), "total": 0, "refund_payments": []})
         d["total"] += r["total"]
         d["refund_payments"].append({"method": method, "amount": r["total"], "channel": r["channel"]})
+    # one lookup per batch of ids instead of one per return and per returned line
+    sale_ids = list({d["sale_id"] for d in grouped.values()})
+    audits: dict = {}
+    for part in _chunks(sale_ids):
+        for a in db.all("SELECT entity_id, json_extract(after_json,'$.return_id') rid, after_json FROM audit_log WHERE org_id=?"
+                        " AND entity_type='sale' AND action='sale.return' AND entity_id IN (%s)" % ",".join("?" * len(part)),
+                        (ctx.org_id, *part)):
+            audits.setdefault((a["entity_id"], a["rid"]), a["after_json"])
+    parsed = {}
     for d in grouped.values():
-        a = db.one("SELECT after_json FROM audit_log WHERE org_id=? AND entity_type='sale' AND entity_id=? AND action='sale.return'"
-                   " AND json_extract(after_json,'$.return_id')=?", (ctx.org_id, d["sale_id"], d["id"]))   # org_id: uses the index
-        lines = json.loads(a["after_json"]).get("lines", {}) if a else {}
-        items = []
-        for lid, q in lines.items():
-            it = db.one("SELECT i.name_en, i.name_ar, i.pack_size, i.base_unit_name FROM sale_lines l JOIN items i ON i.id=l.item_id"
-                        " WHERE l.id=?", (lid,))
-            if it:
-                items.append({**dict(it), "qty": q})
-        d["items"] = items
+        aj = audits.get((d["sale_id"], d["id"]))
+        parsed[d["id"]] = json.loads(aj).get("lines", {}) if aj else {}
+    line_ids = list({lid for ls in parsed.values() for lid in ls})
+    item_of: dict = {}
+    for part in _chunks(line_ids):
+        for it in db.all("SELECT l.id lid, i.name_en, i.name_ar, i.pack_size, i.base_unit_name FROM sale_lines l"
+                         " JOIN items i ON i.id=l.item_id WHERE l.id IN (%s)" % ",".join("?" * len(part)), part):
+            item_of[it["lid"]] = {k: it[k] for k in ("name_en", "name_ar", "pack_size", "base_unit_name")}
+    for d in grouped.values():
+        d["items"] = [{**item_of[lid], "qty": q} for lid, q in parsed[d["id"]].items() if lid in item_of]
         d["method_label"] = "، ".join(
             METHODS[p["method"]] + (f" · {p['channel']}" if p["channel"] else "") for p in d["refund_payments"])
         d["age_days"] = (_local_date(d["at"]) - _local_date(d["completed_at"])).days if d["completed_at"] else None
@@ -239,7 +254,7 @@ def discounts_report(db: Database, ctx: Context, date_from: str, date_to: str) -
                " coalesce(sum(discount_total>0),0) n_disc FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                " AND completed_at>=? AND completed_at<?", (o, b, lo, hi))
     by_who: dict[str, dict] = {}
-    for l in db.all("SELECT l.id, l.discount_bp, l.discount_amount, l.invoice_share, l.discount_source, l.line_total,"
+    disc_lines = db.all("SELECT l.id, l.discount_bp, l.discount_amount, l.invoice_share, l.discount_source, l.line_total,"
                     " coalesce(l.discount_by, CASE WHEN l.invoice_share>0 THEN s.invoice_discount_by END) discount_by,"
                     " coalesce(l.discount_approved_by, CASE WHEN l.invoice_share>0 THEN s.invoice_discount_approved_by END)"
                     " discount_approved_by, s.invoice_discount_by inv_by, ui.full_name inv_name,"
@@ -251,10 +266,16 @@ def discounts_report(db: Database, ctx: Context, date_from: str, date_to: str) -
                     " LEFT JOIN users ua ON ua.id=coalesce(l.discount_approved_by,"
                     " CASE WHEN l.invoice_share>0 THEN s.invoice_discount_approved_by END)"
                     " WHERE s.org_id=? AND s.branch_id=? AND s.status='completed' AND s.completed_at>=? AND s.completed_at<?"
-                    " AND (l.discount_bp>0 OR l.discount_amount>0 OR l.invoice_share>0)", (o, b, lo, hi)):
-        gross = line_gross_as_sold([dict(a) for a in db.all(
-            "SELECT qty_base, unit_price, pack_price, pack_size FROM sale_allocations WHERE sale_line_id=?", (l["id"],))],
-            l["discount_bp"], l["line_total"], line_fixed(l))
+                    " AND (l.discount_bp>0 OR l.discount_amount>0 OR l.invoice_share>0)", (o, b, lo, hi))
+    allocs: dict[str, list] = {}                         # one query per batch of line ids, not one per line
+    ids = [l["id"] for l in disc_lines]
+    for part in _chunks(ids):
+        for a in db.all("SELECT sale_line_id, qty_base, unit_price, pack_price, pack_size FROM sale_allocations"
+                        " WHERE sale_line_id IN (%s)" % ",".join("?" * len(part)), part):
+            allocs.setdefault(a["sale_line_id"], []).append(
+                {k: a[k] for k in ("qty_base", "unit_price", "pack_price", "pack_size")})
+    for l in disc_lines:
+        gross = line_gross_as_sold(allocs.get(l["id"], []), l["discount_bp"], l["line_total"], line_fixed(l))
         disc = gross - (l["line_total"] if l["line_total"] is not None else gross)
         parts = [(disc, "contract" if l["discount_source"] == "contract" else (l["discount_by"] or "?"), l["by_name"],
                   bool(l["discount_approved_by"]))]
@@ -346,7 +367,8 @@ def unsold_items(db: Database, ctx: Context, date_from: str, date_to: str) -> di
             " FROM stock_balances sb JOIN items i ON i.id=sb.item_id AND i.org_id=sb.org_id"
             " LEFT JOIN batches bt ON bt.id=nullif(sb.batch_key,'') LEFT JOIN categories c ON c.id=i.category_id"
             " LEFT JOIN item_costs ic ON ic.item_id=i.id AND ic.org_id=i.org_id AND ic.branch_id=sb.branch_id"
-            f" WHERE sb.org_id=? AND sb.branch_id=? AND i.status='active' AND i.is_service=0{probe}"
+            f" WHERE sb.org_id=? AND sb.branch_id=? AND i.status='active' AND i.is_service=0"
+            f" AND coalesce(bt.owner,'pharmacy')='pharmacy'{probe}"
             " GROUP BY i.id HAVING sum(sb.qty) > 0", (o, b, *probe_params)):
         d = dict(r)
         if d["item_id"] in sold or (d.pop("hidden") and not see_hidden):

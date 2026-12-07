@@ -41,11 +41,13 @@ from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..core import accounts, approvals, audit, idempotency, notify, people
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
+from ..core.messages import msg, translate
 from ..core.numbers import whole_number
 from ..finance import money, reconcile
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..purchasing import entry_settings
+from ..purchasing.model import parse_expiry
 from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
 from ..dataimport.service import DataImport, template_xlsx
@@ -57,7 +59,9 @@ from ..procurement import deadstock
 from ..sales import registers
 from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
+from ..printing import documents as print_docs
 from ..printing import service as printing
+from .hostcheck import address_kind
 import html as _html
 
 log = logging.getLogger("pharm.api")
@@ -90,6 +94,26 @@ def _web_build() -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
 
 
+def _lan_addresses() -> list[str]:
+    """The PC's own addresses on the shop's network, for the phone URL on the register screen.
+    Only the ranges the Host check serves (#140 item 4): a VPN adapter (Radmin, 26.x) or a public address
+    is never a phone URL, and printing one would hand the owner a URL the same build refuses."""
+    import socket
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
+            ips.add(sk.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if address_kind(ip) == "lan")
+
+
 def _index_html() -> str:
     page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     for name in SHELL_ASSETS:
@@ -114,14 +138,22 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
 IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
-AUTO_ONCE_PATHS = ("/api/supplier-returns",)
+AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),)     # the account count under /api/money/accounts/{id}/count
+
+
+def auto_once(path: str) -> bool:
+    """A money POST that is protected from a double submit even when the client sends no key (#M-058): two
+    identical requests (a double click, a retrying non-browser client) must not move the money twice."""
+    return path in AUTO_ONCE_PATHS or any(path.startswith(a) and path.endswith(b)
+                                          for a, b in AUTO_ONCE_SUFFIXES)
 
 CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -161,6 +193,10 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif printable:
+            # a receipt or a shift report carries the customer's name, phone and items: it is never left in the
+            # browser's cache or its back/forward history on a shared counter PC
+            resp.headers["Cache-Control"] = "no-store"
         elif request.url.path.startswith("/static/"):
             # Revalidate with the ETag on every load: no heuristic caching of an old app.js after an update (#85).
             resp.headers.setdefault("Cache-Control", "no-cache")
@@ -168,27 +204,101 @@ class SecurityHeaders(BaseHTTPMiddleware):
 
 
 class RateLimiter:
-    def __init__(self, limit: int, window_s: int, message: str = "محاولات كثيرة، انتظر دقيقة"):
+    def __init__(self, limit: int, window_s: int, message: str = "محاولات كثيرة، انتظر دقيقة",
+                 store: Path | None = None):
         self.limit, self.window, self.message = limit, window_s, message
         self.hits: dict[Hashable, deque[float]] = defaultdict(deque)
         self.lock = threading.Lock()
+        # a login or PIN budget that forgets itself when the program restarts is not a budget: with a store the
+        # attempts are kept in a small file under the data folder (track 10, security finding 2)
+        self.store = Path(store) if store is not None else None
+        self._load()
 
     def check(self, key: Hashable) -> None:
         if self.record(key):
             raise DomainError(self.message, code="rate_limited")
 
+    MAX_KEYS = 4096
+
     def record(self, key: Hashable) -> bool:
         with self.lock:
-            if key not in self.hits and len(self.hits) >= 4096:
-                del self.hits[next(iter(self.hits))]
-            now = time.monotonic()
-            q = self.hits[key]
+            now = self._now()
+            q = self.hits.get(key)
+            if q is None:
+                if len(self.hits) >= self.MAX_KEYS:
+                    self._drop_expired(now)
+                    if len(self.hits) >= self.MAX_KEYS:
+                        # every slot holds a live counter: refuse the new key instead of forgetting an old one,
+                        # which would hand a flooder a way to reset the counter it is aiming at (M-121)
+                        return True
+                q = self.hits[key] = deque()
             while q and now - q[0] > self.window:
                 q.popleft()
             if len(q) >= self.limit:
                 return True
             q.append(now)
+            self._save()
             return False
+
+    def _drop_expired(self, now: float) -> None:
+        for k in [k for k, v in self.hits.items() if not v or now - v[-1] > self.window]:
+            del self.hits[k]
+
+    def _now(self) -> float:
+        # a kept budget counts in wall-clock seconds: time.monotonic() starts again at every restart
+        return time.time() if self.store is not None else time.monotonic()
+
+    def _load(self) -> None:
+        if self.store is None or not self.store.exists():
+            return
+        try:
+            rows = json.loads(self.store.read_text("utf-8"))
+        except (OSError, ValueError):
+            return                       # unreadable: a fresh budget, never a lockout
+        if not isinstance(rows, list):
+            return                       # not a list of rows: a fresh budget, never a crash on the way in
+        now = self._now()
+        for row in rows:
+            try:
+                ts, key = row
+                if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+                    continue
+                if isinstance(key, list):
+                    key = tuple(key)
+                hash(key)                # an unhashable key is a damaged row, not a reason to refuse to start
+            except (TypeError, ValueError):
+                continue                 # one bad row must not throw away the good rows beside it
+            if ts > now:
+                ts = now                 # a row dated ahead (a clock set back) must not hold the budget open
+            if now - float(ts) <= self.window:
+                self.hits[key].append(float(ts))
+        self.hits = defaultdict(deque, {k: v for k, v in self.hits.items() if v})
+        self._trim()                     # MAX_KEYS holds for what is loaded too, not only for what is saved
+
+    def _trim(self) -> None:
+        """A file edited to hold thousands of counters cannot grow the table without bound. The counters closest
+        to expiring go first; the in-memory rule (M-121: at capacity a new key is refused, never an old one
+        dropped) is unchanged for the running program."""
+        if len(self.hits) <= self.MAX_KEYS:
+            return
+        order = sorted(self.hits, key=lambda k: self.hits[k][-1] if self.hits[k] else 0.0)
+        for k in order[:len(self.hits) - self.MAX_KEYS]:
+            del self.hits[k]
+
+    def _save(self) -> None:
+        """One small file, replaced in one step: a power cut leaves the old one, never half of a new one."""
+        if self.store is None:
+            return
+        try:
+            self.store.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(self.store.parent, 0o700)
+            rows = [[ts, list(k) if isinstance(k, tuple) else k] for k, v in self.hits.items() for ts in v]
+            side = self.store.with_name(self.store.name + ".tmp")
+            side.write_text(json.dumps(rows), "utf-8")
+            os.chmod(side, 0o600)        # the rows carry a username and an address: the owner's eyes only
+            os.replace(side, self.store)
+        except OSError:
+            pass                         # a full disk must not lock a cashier out of the counter: memory still holds
 
 
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
@@ -222,10 +332,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     recalls = Recalls(db)
     counting = Counting(db)
     password_workers = CapacityLimiter(2)
-    password_failures = RateLimiter(5, 60)
-    pin_limiter = RateLimiter(10, 60)
+    security_dir = s.data_dir / "security"          # the attempt budgets outlive a restart (track 10, security 2)
+    password_failures = RateLimiter(5, 60, store=security_dir / "password.json")
+    pin_limiter = RateLimiter(10, 60, store=security_dir / "pin.json")
     setup_limiter = RateLimiter(10, 60)
-    approver_limiter = RateLimiter(20, 60)
+    approver_limiter = RateLimiter(20, 60, store=security_dir / "approver.json")
     # the current password typed in an open session (#134): 5 tries in 5 minutes per user, so an open
     # session cannot be used to guess the password at full speed
     reauth_limiter = RateLimiter(5, 300, "محاولات كثيرة لكلمة المرور، انتظر 5 دقائق")
@@ -237,7 +348,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         try:
             n = whole_number(raw)
         except (TypeError, ValueError):
-            raise ValidationFailed("قيمة غير صحيحة: limit")
+            raise ValidationFailed(msg("api.limit_invalid"))
         return max(1, min(n, most))
 
     def client_ip(req: Request) -> str:
@@ -286,15 +397,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if required and req.headers.get("transfer-encoding"):
             # the HTTP parser streams a chunked body whatever Content-Length says, so a declared size is only
             # true without it; an upload is spooled before its real size is checked (#324 X18)
-            raise ValidationFailed("حجم الطلب غير معروف", code="length_required")
+            raise ValidationFailed(msg("api.length_unknown"), code="length_required")
         if cl is None:
             if required:
-                raise ValidationFailed("حجم الطلب غير معروف", code="length_required")
+                raise ValidationFailed(msg("api.length_unknown"), code="length_required")
             return
         if not cl.isdigit():
-            raise ValidationFailed("صيغة الطلب غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         if int(cl) > limit:
-            raise ValidationFailed("حجم الملف أكبر من المسموح" if limit > MAX_JSON else "الطلب كبير جدًا",
+            raise ValidationFailed(msg("api.file_too_big") if limit > MAX_JSON else msg("api.request_too_large"),
                                    code="too_large")
 
     def _body_limit(req: Request) -> int:
@@ -313,7 +424,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         async for chunk in req.stream():
             n += len(chunk)
             if n > limit:
-                raise ValidationFailed("الطلب كبير جدًا", code="too_large")
+                raise ValidationFailed(msg("api.request_too_large"), code="too_large")
             chunks.append(chunk)
         req._body = b"".join(chunks)
         return req._body
@@ -321,15 +432,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def body(req: Request) -> dict:
         raw = await _read_body(req)
         if len(raw) > JSON_LIMITS.get(req.url.path, MAX_JSON):
-            raise ValidationFailed("الطلب كبير جدًا", code="too_large")
+            raise ValidationFailed(msg("api.request_too_large"), code="too_large")
         if not raw:
             return {}
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
-            raise ValidationFailed("صيغة الطلب غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         if not isinstance(data, dict):
-            raise ValidationFailed("صيغة الطلب غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         return data
 
     def _query_part(req: Request) -> bytes:
@@ -380,13 +491,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Idempotency-Key (client retry after a network drop / double click)."""
         if req.url.path == "/api/settings/registers/bind":
             return await fn(req)  # binding returns a fresh HttpOnly cookie instead of a cacheable result
+        if req.method == "POST" and req.url.path.endswith("/return"):
+            # the confirmation screen's preview writes nothing, so it is neither replayed nor recorded
+            try:
+                if isinstance(json.loads(await _read_body(req)), dict) and \
+                        json.loads(await _read_body(req)).get("preview") is True:
+                    return await fn(req)
+            except (ValueError, UnicodeError):
+                pass
         # This database-only route commits its action and replay record together.
         if req.method == "POST" and (req.url.path in ("/api/cash/movements", "/api/estock/move") or
                 (req.url.path.startswith("/api/customers/") and req.url.path.endswith("/payments"))):
             return await fn(req)
         key = req.headers.get("idempotency-key", "").strip()
         # no key from the client on a money form: one made from the request itself (review a-money item 9)
-        auto = not key and req.method == "POST" and req.url.path in AUTO_ONCE_PATHS
+        auto = not key and req.method == "POST" and auto_once(req.url.path)
         if ((req.method != "POST" and not getattr(req.state, "reserved_approval", False))
                 or (not key and not auto) or len(key) > idempotency.MAX_CLIENT_KEY
                 or req.url.path.startswith("/api/auth/")):
@@ -421,7 +540,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if hit:
             stored, _, held = hit["request_hash"].partition("|")
             if stored != rhash:
-                raise ValidationFailed("نفس مفتاح الطلب استُخدم لطلب مختلف", code="idempotency_mismatch")
+                raise ValidationFailed(msg("api.idempotency_mismatch"), code="idempotency_mismatch")
             if hit["status"] == 0:
                 raise Conflict("هذه العملية أُرسلت من قبل ولم تتأكد نتيجتها بعد. راجعها (الفواتير/الخزينة/الحساب)"
                                " قبل إعادتها", code="idempotency_unconfirmed")
@@ -433,7 +552,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 # the stored answer was built under the permissions held then: after one of them was taken away
                 # it is not handed out again (a payroll answer after payroll.manage was revoked, #324 X7)
                 if held and not set(held.split(",")) <= current_permissions:
-                    raise Forbidden("صلاحياتك اتغيّرت بعد العملية دي؛ راجع نتيجتها من شاشتها",
+                    raise Forbidden(msg("api.perms_changed"),
                                     code="permissions_changed")
                 resp = Response(hit["response"], status_code=hit["status"], media_type="application/json")
             resp.headers["Idempotent-Replay"] = "true"
@@ -491,7 +610,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     ctx = await run_in_threadpool(ctx_of, req)
                     intent = await _approval_intent(req)
                     if req.method not in ("GET", "HEAD") and intent is None:
-                        raise ValidationFailed("العملية تحتاج مفتاح طلب للموافقة", code="approval_intent_required")
+                        raise ValidationFailed(msg("api.approval_intent_required"), code="approval_intent_required")
                     if intent is not None:
                         before = await run_in_threadpool(_audit_mark, ctx)
                     authorized, replay_only = await run_in_threadpool(
@@ -526,13 +645,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                             approvals.challenge, ctx, req.state.session_token, action, permission, intent)
                         details = {**details, "summary": await _approval_summary(req), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
-                return J({"error": {"code": e.code, "message": e.message, "details": details}},
+                message = e.message
+                if req.headers.get("x-ui-lang", "")[:2].lower() == "en":     # D6: English screen, English refusal
+                    try:
+                        message = translate(e.message) or message
+                    except Exception:              # a translation must never replace the refusal with a 500
+                        pass
+                return J({"error": {"code": e.code, "message": message, "details": details}},
                          status_code=status)
             except Exception:   # never leak internals
                 log.exception("unhandled error on %s %s", req.method, req.url.path)
                 return J({"error": {"code": "internal", "message": "حدث خطأ غير متوقع"}},
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
+
+    def device_words(req, result):
+        """#D6: the checkout's device feedback rides a 200 body, so the refusal hook never sees it.
+        An English screen must not read the Arabic sentence at the till, so it is translated here."""
+        if not isinstance(result, dict) or not result.get("message"):
+            return result
+        if req.headers.get("x-ui-lang", "")[:2].lower() != "en":
+            return result
+        try:
+            english = translate(result["message"])
+        except Exception:               # a translation must never take down a saved sale's feedback
+            return result
+        return {**result, "message": english} if english else result
 
     async def off_loop(fn, *args, **kwargs):
         """#249: a report reads in a worker thread, on that thread's own connection and inside one
@@ -599,9 +737,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         failed = s.data_dir / "restore_failed.json"       # written by the launcher (review e-backup 2)
         if needed and failed.exists():
             try:
-                out["restore_failed"] = json.loads(failed.read_text(encoding="utf-8"))
+                from ..core import backup as backup_mod
+                payload = json.loads(failed.read_text(encoding="utf-8"))
+                # the launcher keeps the raw English line for the log; the screen reads Arabic (M-064)
+                payload["reason_ar"] = backup_mod.restore_reason_ar(payload.get("reason"), payload.get("code"))
+                out["restore_failed"] = payload
             except (OSError, ValueError):
-                out["restore_failed"] = {"reason": ""}
+                out["restore_failed"] = {"reason": "", "reason_ar": "شوف ملف logs/restore.log"}
         return J(out)
 
     @handler
@@ -622,7 +764,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if len(name) < 2 or len(user) < 3:
             raise ValidationFailed("اكتب اسم الصيدلية واسم المستخدم (3 حروف على الأقل)")
         if str(b.get("rounding") if b.get("rounding") is not None else "").strip() not in ("", "0", "25", "50", "100"):
-            raise ValidationFailed("اختار تقريب الفاتورة")
+            raise ValidationFailed(msg("api.rounding_mode_required"))
         with setup_lock:
             if not _setup_needed():
                 raise Conflict("البرنامج مُعَدّ بالفعل؛ سجّل الدخول", code="already_setup")
@@ -805,7 +947,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         n = int(req.headers["content-length"])
         short = backup_mod.space_shortfall([(Path(tempfile.gettempdir()), n), (s.data_dir, n)])
         if short:
-            raise ValidationFailed("مفيش مساحة كفاية لملف النسخة الاحتياطية: " + short, code="no_space")
+            raise ValidationFailed(msg("backup.no_space").format(detail=short), code="no_space")
         form = await req.form(max_files=1, max_fields=3)
         up = form.get("file")
         accepted = str(form.get("accept_warnings") or "").strip().lower() in ("1", "true", "yes", "on")
@@ -839,14 +981,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if hard or (warned and not accepted):
             pending.unlink(missing_ok=True)
             if warned and not hard:
-                raise Conflict("النسخة دي فيها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات"
-                               " مقروءة، وهتسترجع زي ما هي. راجع التحذيرات وأكّد إنك موافق.",
+                raise Conflict(msg("backup.restore_warnings"),
                                code="restore_warnings", details={"warnings": backup_mod.warnings_ar(warned[:5])})
-            raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(info["problems"][:3]))
-        if warned:                                  # a clean backup needs no confirmation, as before (Codex P1)
+            raise ValidationFailed("ملف النسخة الاحتياطية غير سليم: " + "؛ ".join(backup_mod.problems_ar(info["problems"][:3])))
+        # The upload itself is the owner's go-ahead for THIS file, so the sha-bound marker is written for every
+        # accepted upload, warned or clean. A clean backup is still restored without a question (nothing is asked);
+        # the marker is what lets the launcher run this file again if an earlier copy of the same bytes was
+        # refused and could not be moved away (it never runs a handled file twice on its own).
+        try:
             (s.data_dir / backup_mod.RESTORE_ACCEPTED).write_text(
                 json.dumps({"sha256": backup_mod.archive_sha256(pending), "warnings": warned}, ensure_ascii=False),
                 encoding="utf-8")
+        except OSError:
+            # without the marker the launcher still restores a file it has never handled; only a re-run of an
+            # already handled file loses its go-ahead. That must not leave the owner with an error and no restart.
+            log.exception("restore confirmation marker could not be written; restarting anyway")
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
@@ -917,7 +1066,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             b = await body(req)
             ml = b.get("manual_limit")
             if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
-                raise ValidationFailed("أقصى تقريب يدوي من صفر لـ 5 جنيه (بالقرش)")      # nothing saved
+                raise ValidationFailed(msg("rounding.limit_invalid"))      # nothing saved
             if "step" in b:
                 rnd.set_step(db, ctx, b.get("step"))
             if "manual_limit" in b:
@@ -982,6 +1131,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not _sec.verify_password(str(b.get("password", "")), u["password_hash"]):
             raise ValidationFailed("كلمة المرور غير صحيحة")
         people.set_pin(db, ctx, ctx.user_id, str(b.get("pin", "")))
+        return J({"ok": True})
+
+    @handler
+    async def my_password(req):
+        # d-security 3: anyone signed in changes their own password here (the users screen needs users.manage).
+        # Same guard as the own PIN: current password re-asked, 5 tries in 5 minutes; this device stays signed in
+        ctx = ctx_of(req)
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        accounts.change_password(db, ctx, str(b.get("current_password", "")), str(b.get("password", "")),
+                                 keep_token=req.state.session_token)
         return J({"ok": True})
 
     @handler
@@ -1178,6 +1338,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J(returns.from_invoice(db, ctx, qp.get("supplier", ""), qp.get("no", ""), qp.get("id") or None))
             if rid == "invoices":       # review h7: pick the invoice from the supplier's list
                 return J(returns.invoices_for(db, ctx, qp.get("supplier", ""), qp.get("item") or None))
+            if rid == "cap":            # owner 05/12: how many of this supplier's boxes are still returnable
+                return J(returns.cap_for(db, ctx, qp.get("supplier", ""), qp.get("item", ""), qp.get("batch") or None))
             if rid:
                 return J(returns.get(db, ctx, rid))
             return J(returns.listing(db, ctx, qp.get("from", ""), qp.get("to", ""), qp.get("supplier") or None))
@@ -1204,7 +1366,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), rs.get(db, ctx.org_id)["time_format"])  # #206
         rows = "".join(
             f"<tr><td>{i}</td><td>{e(l['name_en'] or l['name_ar'] or '')}</td><td>{e(l['batch_no'] or '')}</td>"
-            f"<td class='n'><bdi dir='ltr'>{e((l['expiry_date'] or '')[:7])}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
+            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
             + (f"<td>{m(l['unit_value'])}</td>" + (f"<td>{m(l.get('tax_value'))}</td>" if taxed else "")
                + f"<td>{m(l['unit_value'] * l['qty_base'] + (l.get('tax_value') or 0))}</td>" if show else "") + "</tr>"
             for i, l in enumerate(r["lines"], 1))
@@ -1224,7 +1386,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_moves(req):
         qp = req.query_params
-        return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", "")))
+        return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", ""),
+                                     qp.get("type")))
 
     @handler
     async def item_action(req):
@@ -1233,6 +1396,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         if action == "shortage":
             item_card.set_shortage(db, ctx, iid, bool(b.get("on")))
+        elif action == "shortage-note":
+            from ..procurement import suppliers as sup
+            return J({"note": sup.set_shortage_note(db, ctx, iid, b.get("note"), b.get("qty"))})
         elif action == "category":
             item_card.set_category(db, ctx, [iid], b.get("category_id") or None)
         elif action == "barcode":
@@ -1341,7 +1507,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     def estock_move_context(req):
         ctx = ctx_of(req)
         if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
-            raise Forbidden("افتح تجربة نقل إي ستوك من الكمبيوتر اللي عليه إي ستوك.", code="local_only")
+            raise Forbidden(msg("api.estock_local_only"), code="local_only")
         return ctx
 
     @handler
@@ -1397,7 +1563,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def estock_item_history(req):
         from ..dataimport import estock_history as eh
-        return J({"history": await off_loop(eh.item_history, db, ctx_of(req), req.path_params["id"])})
+        qp = req.query_params   # the period and the kind are the archive's, so they filter before the newest 500
+        return J({"history": await off_loop(eh.item_history, db, ctx_of(req), req.path_params["id"],
+                                            kind=qp.get("kind") or None, date_from=qp.get("from") or None,
+                                            date_to=qp.get("to") or None)})
 
     @handler
     async def estock_statement(req):
@@ -1414,14 +1583,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def estock_return(req):
         """A return against an old E-Stock sale (#346): money back only the way it was received, never more."""
         from ..sales import estock_returns as er
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         key = req.headers.get("idempotency-key", "").strip()
-        return J(er.return_items(db, ctx, req.path_params["id"], lines, reason=str(b.get("reason") or ""), key=key),
+        return J(await run_in_threadpool(er.return_items, db, ctx, req.path_params["id"], lines,
+                                         reason=str(b.get("reason") or ""), key=key),
                  status_code=201)
 
     @handler
@@ -1508,8 +1678,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qp = req.query_params
         flt = dict(status=qp.get("status") or None, month=qp.get("month") or None, date_from=qp.get("from") or None,
                    date_to=qp.get("to") or None)
-        return J({"expenses": fin.listing(db, ctx, **flt), "totals": fin.totals(db, ctx, **flt),
-                  "categories": fin.categories(db, ctx), "manager_limit": fin.manager_limit(db, ctx.org_id)})
+        return J(await off_loop(lambda: {"expenses": fin.listing(db, ctx, **flt), "totals": fin.totals(db, ctx, **flt),
+                                         "categories": fin.categories(db, ctx),
+                                         "manager_limit": fin.manager_limit(db, ctx.org_id)}))
 
     @handler
     async def expenses_add(req):
@@ -1594,6 +1765,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(rep_svc.stock_report, db, ctx_of(req)))
 
     @handler
+    async def expiry_alert(req):
+        """The bottom strip on every screen: the near-expiry count with the owner's months (read only)."""
+        from ..core import staff_ui
+        from ..reports import service as rep_svc
+        ctx = ctx_of(req)
+        ctx.require("inventory.read")     # exactly the permission the expiry list it opens needs (sweep 5/12)
+        v = await off_loop(staff_ui.get, db, ctx.org_id)
+        if not v["alerts_on"]:
+            return J({"on": False, "months": v["expiry_months"], "expired": 0, "near": 0, "nearest": []})
+        return J(await off_loop(rep_svc.expiry_strip, db, ctx, v["expiry_months"]))
+
+    @handler
     async def feedback_view(req):
         from ..core import feedback as fb
         ctx = ctx_of(req)
@@ -1604,22 +1787,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return J({"items": fb.listing(db, ctx)})
             return J(fb.add(db, ctx, str(b.get("kind", "")), str(b.get("text", "")), b.get("screen")), status_code=201)
         return J({"items": fb.listing(db, ctx)})
-
-    def _lan_addresses() -> list[str]:
-        import socket
-        ips = set()
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
-                sk.connect(("10.255.255.255", 1))          # no packet is sent; picks the LAN interface
-                ips.add(sk.getsockname()[0])
-        except OSError:
-            pass
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ips.add(info[4][0])
-        except OSError:
-            pass
-        return sorted(ip for ip in ips if not ip.startswith("127.") and not ip.startswith("169.254."))
 
     @handler
     async def register_settings(req):
@@ -1659,7 +1826,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import retention
         ctx = ctx_of(req)
         ctx.require("settings.manage")
-        return J(await run_in_threadpool(retention.sizes, db, Path(db.path), s.upload_dir, s.backup_path))
+        # ?fresh=1 recomputes instead of reusing M-062's 30-second cache. A device visit compares the row
+        # counts before and after an install (docs/visit/visit_runner.js, B5/B13): served from the cache the
+        # second read returns the first one's numbers, so the visit says "nothing changed" and the audit
+        # delta is +0 while the flows did add sales and audit rows.
+        max_age = 0 if req.query_params.get("fresh") in ("1", "true", "yes") else retention.SIZES_MAX_AGE
+        return J(await run_in_threadpool(retention.sizes, db, Path(db.path), s.upload_dir, s.backup_path,
+                                         max_age=max_age))
 
     @handler
     async def system_network(req):
@@ -1742,7 +1915,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
         own_pin = (perm == approvals.CASH_REFUND and method == "POST"
                    and re.fullmatch(r"/api/sales/[^/]+/(?:return|exchange)", path) is not None)
-        approver_limiter.check(ctx.user_id)
+        approver_limiter.check(("approver", approver.lower()))   # the budget belongs to the PIN being guessed
+        approver_limiter.check(("actor", ctx.user_id))          # and to the session asking, against spam
         ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
                                       req.headers.get("x-approver-pin", "")[:6], allow_self=own_pin)
         ok = approvals.eligible(ctx, perm) and (
@@ -1799,7 +1973,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if action == "active":
             return J(people.set_active(db, ctx, uid, bool(b.get("active"))))
         if action == "password":
-            people.reset_password(db, ctx, uid, str(b.get("password", "")))
+            people.reset_password(db, ctx, uid, str(b.get("password", "")),
+                                  keep_token=(req.state.session_token if uid == ctx.user_id else None))
             return J({"ok": True})
         if action == "pin":
             people.set_pin(db, ctx, uid, str(b.get("pin", "")))
@@ -1864,10 +2039,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 order = b["refund_order"]
                 if (not isinstance(order, list) or len(order) != len(METHODS)
                         or not all(m in METHODS for m in order) or len(set(order)) != len(METHODS)):
-                    raise ValidationFailed("اختار ترتيب فيه كل وسيلة رد مرة واحدة")
+                    raise ValidationFailed(msg("api.refund_order_invalid"))
             for key in rules - {"refund_order"}:
                 if type(b[key]) is not bool:
-                    raise ValidationFailed("اختار تشغيل أو إيقاف لقاعدة المرتجع")
+                    raise ValidationFailed(msg("api.return_rule_invalid"))
             days = None
             if "return_window_days" in b or not (rules or {"line_order", "refund_allocation"}.intersection(b)):
                 try:
@@ -1929,19 +2104,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             r["pack_question"] = (pack_question(r.get("dosage_form"), r.get("name_en"), r.get("name_ar"))
                                   if r.get("pack_size") == 1 else None)
         rows = res["items"]
+        # 0055 (owner 04/12/2026): on an invoice of the Hikma hospital's store, its stock is what counts
+        store = "pharmacy"
+        if query.get("sale"):
+            srow = db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (query["sale"], ctx.org_id))
+            if srow and "stock_owner" in srow.keys() and srow["stock_owner"] == "hospital":
+                store = "hospital"
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]
+            from ..sales.service import local_today as _today_local     # M-009: the sale's own filter
             qty = {r["item_id"]: r["q"] for r in db.all(
-                f"SELECT item_id, sum(qty) q FROM stock_balances WHERE org_id=? AND branch_id=?"
-                f" AND item_id IN ({','.join('?' * len(ids))}) GROUP BY item_id",
-                (ctx.org_id, ctx.branch_id, *ids))}
-            from ..sales.service import local_today as _today_local
+                f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                f" WHERE sb.org_id=? AND sb.branch_id=?"
+                f" AND coalesce(b.owner,'pharmacy')=? AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
+                f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
+                (ctx.org_id, ctx.branch_id, store, _today_local().isoformat(), *ids))}
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
                 f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date>=?"
-                f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
-                (ctx.org_id, ctx.branch_id, _today_local().isoformat(), *ids))}
+                f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
+                (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
                 r["stock_qty"] = qty.get(r["id"], 0)     # base units
                 r["nearest_expiry"] = soon.get(r["id"])
@@ -1979,7 +2162,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     item_card.set_category(db, ctx, [iid], str(b["category_id"]))
             else:
                 iid = make()          # review P2: no outer transaction, so the search index is patched, not dropped
-            return J(catalog.get_item(db, ctx, iid), status_code=201)
+            created = catalog.get_item(db, ctx, iid)
+            if created.get("public_price") == 0:
+                created = {**created, "warning": catalog.ZERO_PRICE_WARNING}
+            return J(created, status_code=201)
 
         return await run_in_threadpool(create)
 
@@ -1988,13 +2174,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         item = catalog.get_item(db, ctx, req.path_params["id"])
         if ctx.can("inventory.read"):
-            item["stock"] = inventory.stock_for_item(db, ctx, item["id"])
+            item["stock"] = inventory.stock_for_item(db, ctx, item["id"], sellable_only=True)
         return J(item)
 
     @handler
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        return J(await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], await body(req)))
+        changes = await body(req)
+        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
+        if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
+            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
+        return J(saved)
 
     @handler
     async def suppliers_list(req):
@@ -2080,24 +2270,24 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def line_add(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(purch.add_line(ctx, req.path_params["id"], b.get("line") or {}, b.get("version"),
-                                picked=b.get("picked") is True))
+        return J(await run_in_threadpool(purch.add_line, ctx, req.path_params["id"], b.get("line") or {}, b.get("version"),
+                                         picked=b.get("picked") is True))
 
     @handler
     async def line_update(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(purch.update_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                   b.get("changes") or {}, b.get("version")))
+        return J(await run_in_threadpool(purch.update_line, ctx, req.path_params["id"], req.path_params["line_id"],
+                                         b.get("changes") or {}, b.get("version")))
 
     @handler
     async def line_delete(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(purch.delete_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                   b.get("version")))
+        return J(await run_in_threadpool(purch.delete_line, ctx, req.path_params["id"], req.path_params["line_id"],
+                                         b.get("version")))
 
     @handler
     async def line_split(req):
@@ -2190,7 +2380,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         finally:
             await up.close()
         if len(data) > s.max_upload_bytes:
-            raise ValidationFailed("حجم الملف أكبر من المسموح")
+            raise ValidationFailed(msg("api.file_too_big"))
         return data, up.filename or "upload", {k: v for k, v in form.items() if k != "file"}
 
     @handler
@@ -2235,7 +2425,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             running = next((k for k, j in import_jobs.items() if j["status"] == "running"
                             and j["org_id"] == ctx.org_id and j["user_id"] == ctx.user_id), None)
             if running:      # the screen follows that job instead (review P2)
-                raise Conflict("فيه ملف لسه بيتحلل، استنى لما يخلص", code="import_running", details={"job": running})
+                raise Conflict(msg("api.import_running"), code="import_running", details={"job": running})
             job_id = new_id()
             job = import_jobs[job_id] = {"org_id": ctx.org_id, "user_id": ctx.user_id, "status": "running",
                                          "done": 0, "total": None, "run_id": None, "error": None, "at": now}
@@ -2428,7 +2618,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_daily_pick(req):
-        return J({"items": counting.daily_pick(ctx_of(req), 10)})
+        return J({"items": await off_loop(counting.daily_pick, ctx_of(req), 10)})
 
     @handler
     async def counts_create(req):
@@ -2452,21 +2642,31 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_entry(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         try:
             qty = whole_number(b.get("qty"))          # a counted 2.5 is refused, never posted as 2
         except (TypeError, ValueError):
             raise ValidationFailed("الكمية غير صحيحة")
-        return J(counting.record(ctx, req.path_params["id"], item_id=str(b.get("item_id", "")),
-                                 qty=qty, batch_id=b.get("batch_id"),
-                                 location=str(b.get("location") or ""), mode=b.get("mode", "set"),
-                                 recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
-                                 confirm_repeat=b.get("confirm_repeat") is True))
+        new_batch = None
+        if str(b.get("batch_no") or "").strip() or str(b.get("expiry") or "").strip():
+            # an item found on the shelf with no balance: its lot is made at the count (no guessing a date)
+            iso, prec = parse_expiry(str(b.get("expiry") or ""), compact=True)
+            if str(b.get("expiry") or "").strip() and not iso:
+                raise ValidationFailed(msg("count.expiry_invalid"))
+            new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
+        return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
+                                         item_id=str(b.get("item_id", "")),
+                                         qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
+                                         location=str(b.get("location") or ""), mode=b.get("mode", "set"),
+                                         recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
+                                         confirm_repeat=b.get("confirm_repeat") is True,
+                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
     async def counts_variances(req):
-        report = counting.variances(ctx_of(req), req.path_params["id"])
+        report = await off_loop(counting.variances, ctx_of(req), req.path_params["id"])
         # The count screen echoes these IDs from the report it is displaying. Carry the
         # stock revision in the first reference so existing tabs submit their own preview.
         if report["uncounted_with_stock"]:
@@ -2477,7 +2677,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_approve(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         reasons = b.get("reasons") if isinstance(b.get("reasons"), dict) else None
         zero = b.get("zero_uncounted", False)
@@ -2491,10 +2691,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ids = [item_id, *ids[1:]]
                 if confirmation is None:
                     confirmation = revision
-        return J(counting.approve(ctx, req.path_params["id"], zero_uncounted=zero,
-                                  reason=b.get("reason"), reasons=reasons,
-                                  shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
-                                  uncounted_item_ids=ids, uncounted_confirmation=confirmation))
+        return J(await run_in_threadpool(counting.approve, ctx, req.path_params["id"], zero_uncounted=zero,
+                                         reason=b.get("reason"), reasons=reasons,
+                                         shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
+                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation))
 
     @handler
     async def counts_cancel(req):
@@ -2566,6 +2766,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
     @handler
+    async def proc_order_cost(req):
+        """What the picked order costs per supplier and what the cheaper supplier would have saved (read-only)."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        return J(await off_loop(pp.order_cost, db, ctx_of(req), b.get("groups")))
+
+    @handler
     async def proc_orders(req):
         from ..procurement import purchase_plan as pp
         ctx = ctx_of(req)
@@ -2582,6 +2789,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              status=str(b.get("status") or ""), got=b.get("got")))
 
     @handler
+    async def proc_order_receipt(req):
+        """الوارد: record one delivery on an order line (how many boxes came). No stock moves here."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        return J(pp.add_receipt(db, ctx_of(req), req.path_params["id"], str(b.get("item_id") or ""),
+                                packs=b.get("packs"), key=b.get("key")))
+
+    @handler
     async def proc_supplier_name(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
@@ -2593,6 +2808,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import purchase_plan as pp
         b = await body(req)
         return J({"text": pp.message_draft(db, ctx_of(req), b.get("supplier_id"), b.get("lines"))})
+
+    @handler
+    async def proc_draft(req):
+        """The order list the branch is working on (one list for every PC) and the decision taken on it."""
+        from ..procurement import purchase_plan as pp
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(pp.save_draft(db, ctx, b.get("lines"), b.get("based_on")))
+        return J(pp.get_draft(db, ctx))
+
+    @handler
+    async def proc_draft_approve(req):
+        from ..procurement import purchase_plan as pp
+        return J(pp.approve_draft(db, ctx_of(req)))
 
     @handler
     async def proc_health(req):
@@ -2642,7 +2872,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             files[k] = await up.read(s.max_upload_bytes + 1)
             await up.close()
             if len(files[k]) > s.max_upload_bytes:
-                raise ValidationFailed("حجم الملف أكبر من المسموح")
+                raise ValidationFailed(msg("api.file_too_big"))
         rep = await run_in_threadpool(deadstock.compute, files["stock"], files["sales"], files["purchases"],
                                       store=str(form.get("store") or "الصيدلية"))
         if req.query_params.get("format") == "xlsx":
@@ -2660,10 +2890,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_create(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
-        return J(sales.get(ctx, sales.create(ctx, b.get("customer_id"))), status_code=201)
+        sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id"))
+        return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
     async def sales_list(req):
@@ -2680,17 +2911,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_add_line(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).add_line(ctx, req.path_params["id"], str(b.get("item_id", "")),
-                                    packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
-                                    discount_bp=_int(b.get("discount_bp"), "discount"),
-                                    client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+        return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
+                                         packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
+                                         discount_bp=_int(b.get("discount_bp"), "discount"),
+                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
 
     @handler
     async def sales_remove_line(req):
-        ctx = ctx_of(req)
-        return J(Sales(db).remove_line(ctx, req.path_params["id"], req.path_params["line_id"]))
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).remove_line, ctx, req.path_params["id"], req.path_params["line_id"]))
 
     @handler
     async def sales_drafts(req):
@@ -2698,32 +2929,34 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_details(req):
-        ctx = ctx_of(req)
-        return J(Sales(db).set_details(ctx, req.path_params["id"], await body(req)))
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).set_details, ctx, req.path_params["id"], await body(req)))
 
     @handler
     async def sales_discard(req):
-        Sales(db).discard(ctx_of(req), req.path_params["id"])
+        await run_in_threadpool(Sales(db).discard, await run_in_threadpool(ctx_of, req), req.path_params["id"])
         return J({"ok": True})
 
     @handler
     async def sales_update_line(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).update_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                       qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
-                                       discount_amount=b.get("discount_amount")))
+        return J(await run_in_threadpool(Sales(db).update_line, ctx, req.path_params["id"], req.path_params["line_id"],
+                                         qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
+                                         discount_amount=b.get("discount_amount")))
 
     @handler
     async def sales_invoice_discount(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).set_invoice_discount(ctx, req.path_params["id"], amount=b.get("amount"), bp=b.get("bp")))
+        return J(await run_in_threadpool(Sales(db).set_invoice_discount, ctx, req.path_params["id"],
+                                         amount=b.get("amount"), bp=b.get("bp")))
 
     @handler
     async def sales_delivery(req):
-        ctx = ctx_of(req)
-        return J(Sales(db).delivery_status(ctx, req.path_params["id"], str((await body(req)).get("status", ""))))
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
+                                         str((await body(req)).get("status", ""))))
 
     @handler
     async def deliveries_open(req):
@@ -2753,7 +2986,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # Checked before the sale is saved so a bad value can never fail an already-saved sale.
         given = _int(b.get("cash_given"), "المبلغ المدفوع من العميل")
         if not 0 <= given <= 100_000_000:
-            raise ValidationFailed("المبلغ المدفوع من العميل غير صحيح")
+            raise ValidationFailed(msg("api.customer_paid_invalid"))
         # an amount typed below the cash part is a short tender, not a full payment: refused before posting so
         # the cashier corrects it or splits the payment (#324 M2-03); nothing typed (0) prints no change
         pays = b.get("payments") if isinstance(b.get("payments"), list) else None
@@ -2787,7 +3020,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if key in checkout_results:
                 return J({**done, "devices_pending": True})
         elif not done.get("replayed"):
-            done["devices"] = await run_in_threadpool(printing.checkout_devices, db, ctx, done, receipt, given - kept)
+            done["devices"] = device_words(req, await run_in_threadpool(
+                printing.checkout_devices, db, ctx, done, receipt, given - kept))
         return J(done)
 
     # This cache is only for showing device feedback. Posting and replay use the durable sale and request IDs.
@@ -2815,46 +3049,57 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx.require("sales.create")
         key = (ctx.org_id, ctx.user_id, ctx.register_id, req.path_params["id"])
         if key not in checkout_results:
-            raise NotFound("نتيجة أجهزة الفاتورة غير متاحة")
-        return J({"devices": checkout_results[key]})
+            raise NotFound(msg("api.device_result_missing"))
+        return J({"devices": device_words(req, checkout_results[key])})
 
     @handler
     async def sales_return(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
-        return J(Sales(db).return_items(ctx, req.path_params["id"], lines,
-                                        refund_method=str(b.get("refund_method", "")),
-                                        reason=b.get("reason", ""), channel_id=b.get("channel_id")))
+        if b.get("preview"):
+            # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
+            return J(await run_in_threadpool(Sales(db).return_quote, ctx, req.path_params["id"], lines,
+                                             refund_method=str(b.get("refund_method", "")),
+                                             channel_id=b.get("channel_id")))
+        return J(await run_in_threadpool(Sales(db).return_items, ctx, req.path_params["id"], lines,
+                                         refund_method=str(b.get("refund_method", "")),
+                                         reason=b.get("reason", ""), channel_id=b.get("channel_id"),
+                                         expected_refund=(_int(b["expected_refund"], "expected_refund")
+                                                          if b.get("expected_refund") is not None else None),
+                                         expected_change_back=(_int(b["expected_change_back"], "expected_change_back")
+                                                               if b.get("expected_change_back") is not None else None),
+                                         expected_payments=(b["expected_payments"]
+                                                            if isinstance(b.get("expected_payments"), list) else None)))
 
     @handler
     async def sales_exchange(req):
         """Part 3 item 6a: a return and its replacement sale in one operation."""
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         raw = b.get("lines")
         if not isinstance(raw, dict) or not raw:
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
-            return J(Sales(db).return_value(ctx, req.path_params["id"], lines,
-                                            new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
-                                            refund_method=str(b.get("refund_method", "")),
-                                            channel_id=b.get("refund_channel_id"), quote=True))
+            return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
+                                             new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
+                                             refund_method=str(b.get("refund_method", "")),
+                                             channel_id=b.get("refund_channel_id"), quote=True))
         decisions = {int(k): str(v) for k, v in (b.get("safety_decisions") or {}).items()}
-        done = Sales(db).exchange(ctx, req.path_params["id"], lines, str(b.get("new_sale_id", "")),
-                                  refund_method=str(b.get("refund_method", "")), pay_method=str(b.get("pay_method", "cash")),
-                                  reason=b.get("reason", ""), channel_id=b.get("channel_id") or None,
-                                  refund_channel_id=b.get("refund_channel_id") or None,
-                                  version=b.get("version"),
-                                  request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
-                                  safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
-                                  expected_refund_due=b.get("expected_refund_due"),
-                                  expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
-                                                      if b.get("expected_new_total") is not None else None))
+        done = await run_in_threadpool(Sales(db).exchange, ctx, req.path_params["id"], lines, str(b.get("new_sale_id", "")),
+                                       refund_method=str(b.get("refund_method", "")), pay_method=str(b.get("pay_method", "cash")),
+                                       reason=b.get("reason", ""), channel_id=b.get("channel_id") or None,
+                                       refund_channel_id=b.get("refund_channel_id") or None,
+                                       version=b.get("version"),
+                                       request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
+                                       safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
+                                       expected_refund_due=b.get("expected_refund_due"),
+                                       expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
+                                                           if b.get("expected_new_total") is not None else None))
         if not done.get("replayed"):        # the receipt, and the drawer only when cash really moves
             sale = done["sale"]
             sale = {**sale, "paid_cash": abs(done["cash_delta"])}
@@ -2872,9 +3117,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_void(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(Sales(db).void(ctx, req.path_params["id"], str(b.get("reason", ""))))
+        return J(await run_in_threadpool(Sales(db).void, ctx, req.path_params["id"], str(b.get("reason", ""))))
 
     @handler
     async def sales_summary(req):
@@ -2931,22 +3176,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_open(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        sid = CashDrawer(db).open(ctx, _int(b.get("opening_cash"), "opening_cash"))
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"))
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
-            s = db.one("SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
-                       (sid, ctx.org_id))
+            s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
+                               (sid, ctx.org_id))
             return J({**dict(s), "blind": True}, status_code=201)
-        return J(CashDrawer(db).summary(ctx, sid), status_code=201)
+        return J(await off_loop(CashDrawer(db).summary, ctx, sid), status_code=201)
 
     @handler
     async def cash_current(req):
-        return J(CashDrawer(db).summary(ctx_of(req)))
+        return J(await off_loop(CashDrawer(db).summary, ctx_of(req)))
 
     @handler
     async def cash_move(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         # Recheck permissions even when the response was cached before revocation.
         ctx.require("cash.manage")
         ctx.require("sales.read")
@@ -2968,7 +3213,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return resp.status_code, resp.body.decode("utf-8")
 
         # All awaits are above: the transaction below never spans an async yield.
-        status, payload, replayed = idempotency.run(
+        status, payload, replayed = await run_in_threadpool(
+            idempotency.run,
             db, ctx, key=key, method=req.method, path=req.url.path,
             request_hash=rhash, ttl_days=IDEMPOTENCY_TTL_DAYS, action=perform,
             replay_only=getattr(req.state, "approval_replay_only", False))
@@ -2980,23 +3226,24 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_close(req):
-        ctx = ctx_of(req)
+        ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
                 "handover": b["handover"] if isinstance(b.get("handover"), bool) else None}
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
-            raise ValidationFailed("الشيفت غير صحيح")
+            raise ValidationFailed(msg("api.shift_invalid"))
         # a count is a map of notes or an amount, never an empty list or nothing at all (#324 M2-19)
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):
-                raise ValidationFailed("عدد الفئات غير صحيح")
-            return J(CashDrawer(db).close(ctx, note=b.get("note"), denominations=b["denominations"], shift_id=shift,
-                                            **more))
+                raise ValidationFailed(msg("cash.denoms_invalid"))
+            return J(await run_in_threadpool(CashDrawer(db).close, ctx, note=b.get("note"), denominations=b["denominations"],
+                                             shift_id=shift, **more))
         if b.get("counted_cash") in (None, ""):
             raise ValidationFailed("اكتب المبلغ المعدود في الخزينة")
-        return J(CashDrawer(db).close(ctx, _int(b.get("counted_cash"), "counted_cash"), b.get("note"), shift_id=shift, **more))
+        return J(await run_in_threadpool(CashDrawer(db).close, ctx, _int(b.get("counted_cash"), "counted_cash"),
+                                         b.get("note"), shift_id=shift, **more))
 
     # ------------------------------------------------------------- money accounts (F105) and reconciliation (F108)
     @handler
@@ -3102,7 +3349,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J({"history": ob.correction_history(db, ctx, kind, pid)})
         b = await body(req)
         if b.get("amount") in (None, "") or b.get("seen_opening") in (None, "") or b.get("seen_revision") in (None, ""):
-            raise ValidationFailed("اكتب الرصيد الصحيح")
+            raise ValidationFailed(msg("api.balance_invalid"))
         return J(ob.correct(db, ctx, kind, pid, _int(b.get("amount"), "amount"),
                             seen_opening=_int(b.get("seen_opening"), "seen_opening"), reason=b.get("reason"),
                             seen_revision=_int(b.get("seen_revision"), "seen_revision")),
@@ -3117,8 +3364,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         value = req.query_params.get("register")
         register_id = _int(value, "الخزينة") if value else None
-        return J({"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
-                  "drawer_totals": money.drawer_totals(db, ctx)})
+        return J(await off_loop(lambda: {"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
+                                         "drawer_totals": money.drawer_totals(db, ctx)}))
 
     @handler
     async def customer_usual(req):
@@ -3130,6 +3377,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..reports import hikma_claim as hk
         ctx, q = ctx_of(req), req.query_params
         return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or ""))
+
+    @handler
+    async def hospital_store_settings_api(req):
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(await run_in_threadpool(hs.set_enabled, db, ctx, b.get("enabled")))
+        ctx.require("inventory.read")
+        return J({"enabled": hs.enabled(db, ctx.org_id)})
+
+    @handler
+    async def hospital_store_stock_api(req):
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await off_loop(hs.stock, db, ctx))
+
+    @handler
+    async def hospital_store_opening_api(req):
+        """Typed by hand for a few items: {lines:[{item_id, units, expiry_date, batch_no?, unit_cost, pack_price?}],
+        ref} — the screen makes `ref` once per save, so a retried request is refused, never posted twice."""
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(hs.post_opening, db, ctx, b.get("lines"), b.get("ref"),
+                                         str(b.get("note") or "")))
+
+    @handler
+    async def hospital_store_import_api(req):
+        """E-Stock's hospital-stock.csv as text: {text, confirm}. Without confirm: what would move and what not."""
+        from ..inventory import hospital_store as hs
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(hs.load_estock_csv, db, ctx, b.get("text"), b.get("confirm") is True))
 
     @handler
     async def hikma_settings_api(req):
@@ -3159,11 +3440,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shift_owner_summary(req):
         from ..reports.owner_summary import shift_summary
-        return J(shift_summary(db, ctx_of(req), req.path_params["id"]))
+        return J(await off_loop(shift_summary, db, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def cash_report(req):
-        return J(CashDrawer(db).report(ctx_of(req), req.path_params["id"]))
+        return J(await off_loop(CashDrawer(db).report, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def cash_float_target(req):
@@ -3200,9 +3481,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 fl = whole_number(fl)
             except (TypeError, ValueError):
-                raise ValidationFailed("الفكة غير صحيحة")
+                raise ValidationFailed(msg("cash.float_invalid"))
             if not 0 <= fl <= total:
-                raise ValidationFailed("الفكة اللي هتفضل في الخزينة أكبر من المعدود", code="float_too_large")
+                raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large")
         elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
             from ..sales.cash import open_shift_id
             sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
@@ -3302,9 +3583,31 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def print_receipt(req):
         ctx = ctx_of(req)
-        await body(req)
         # a reprint never opens the drawer (#81): the automatic pulse belongs to the sale's completion only
-        return J(await run_in_threadpool(printing.print_receipt, db, ctx, req.path_params["id"]))
+        # `given` (cash handed over) only shapes the change line on the paper; the sale itself is untouched
+        b = await body(req)
+        given = b.get("given", 0)
+        if isinstance(given, bool) or not isinstance(given, int) or not 0 <= given <= 100_000_000:
+            given = 0
+        return J(await run_in_threadpool(printing.print_receipt, db, ctx, req.path_params["id"], given=given))
+
+    @handler
+    async def print_return_receipt(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_return_receipt, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_report(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_supplier_return(req):
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_supplier_return, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_drawer(req):
@@ -3346,7 +3649,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else 'وحدة')}</small></td><td></td></tr>"
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
-        sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
+        sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%d/%m/%Y")
         MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
         exchange = x["exchange"]
         parts = exchange["refund_due"] if exchange else x["refund_payments"]
@@ -3377,8 +3680,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales.service import return_window_days
         ctx = ctx_of(req)
         sale = Sales(db).get(ctx, req.path_params["id"])
-        if sale["status"] != "completed":
-            raise ValidationFailed("الإيصال متاح للفواتير المكتملة فقط")
+        if sale["status"] not in ("completed", "voided") or not sale.get("completed_at"):   # never a discarded draft
+            # a voided invoice prints its void slip (owner 04/12)
+            raise ValidationFailed("الإيصال متاح للفواتير المكتملة أو الملغاة فقط")
+        voided = sale["status"] == "voided"
         cfg = rs.get(db, ctx.org_id)
         if req.query_params.get("w") in ("58", "80"):
             cfg["paper"] = int(req.query_params["w"])
@@ -3404,8 +3709,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             restricted |= bool(l["item"].get("no_return"))
             exp = ""
             if cfg["show_expiry"]:
-                exps = sorted({(a.get("expiry_date") or "")[:7] for a in l["allocations"] if a.get("expiry_date")})
-                exp = f" · صلاحية {' / '.join(exps)}" if exps else ""
+                exps = sorted({a.get("expiry_date") or "" for a in l["allocations"] if a.get("expiry_date")})
+                exp = f" · صلاحية {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
             disc = "" if not item_off else f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
                 f" · خصم {m(l['discount_amount'])} ج" if l.get("discount_amount") else ""
             star = " ✱" if l["item"].get("no_return") else ""
@@ -3414,9 +3719,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 shown = e(qty) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
-        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "تحويل", "credit": "آجل"}
+        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
         pays = sale.get("payments") or []
-        pay = "".join(f"<tr><td>{MET.get(p['method'], '')}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
+        delivery = sale.get("delivery") or {}
+        is_delivery = sale.get("kind") == "delivery"
+
+        def pay_label(p):
+            """The paper's own wording, so a reprint from «فواتير البيع» reads like the till's copy (M-026):
+            a wallet is «محفظة», and a delivery's cash stays «نقدي عند الاستلام» until the courier hands it in.
+            The page used to say «تحويل», and «نقدي» as if the cash had already been paid."""
+            if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
+                return "نقدي عند الاستلام"
+            return MET.get(p["method"], "")
+
+        pay = "".join(f"<tr><td>{pay_label(p)}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
                       for p in pays)
         if not pays:
             pay = "".join(f"<tr><td>{lbl}</td><td>{m(sale[k])}</td></tr>" for k, lbl in
@@ -3479,14 +3795,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in (("phone", "موبايل"), ("address1", "العنوان")) if cu.get(k)]
         if sale.get("kind") == "delivery":
             info.append('<b class="cu">توصيل: ' + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
+        void_box = ""
+        if voided:
+            vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
+            vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
+            void_box = ("<div class='void'><h2>إيصال إلغاء — الفاتورة دي ملغاة</h2>"
+                        + (f"<p>السبب: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
+                        + (f"<p>اتلغت: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>ألغاها: {e(vby['full_name'])}</p>" if vby else "")
+                        + "<p>الأصناف دي رجعت المخزون</p></div><hr>")
         policy = ""
-        if cfg["show_return_policy"]:
+        if cfg["show_return_policy"] and not voided:
             # one text for both receipts (B1): Arabic number agreement, 0 days, the ✱ note
             policy = f"<p class='s'>{e(_esc.policy_text(return_window_days(db, ctx.org_id), restricted))}</p>"
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>إيصال {sale['sale_no']}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{'إيصال إلغاء' if voided else 'إيصال'} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
-<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>
+<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>{void_box}
 <table>{''.join(rows)}</table><hr><table>{count}
 <tr><td>الإجمالي</td><td>{m(view['subtotal'])}</td></tr>
 {f"<tr><td>الخصم</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
@@ -3509,10 +3834,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except ValueError:
             pass
         name = it["name_ar"] or it["name_en"] or it["code"] or ""
-        why = (f"الكود «{data['value']}» فيه حروف مش إنجليزي، والباركود بيتطبع بحروف إنجليزية وأرقام بس"
-               if data["value"] else "مالوش باركود ولا كود يتطبع")
-        raise ValidationFailed(f"ملصق «{name}»: {why}. ضيف باركود للصنف، أو غيّر الكود لحروف إنجليزية وأرقام،"
-                               " أو اطبع الملصق من غير باركود (إعدادات الملصق).", code="label_barcode",
+        why = (msg("print.label_code_not_english").format(code=data["value"]) if data["value"]
+               else msg("print.label_no_code"))
+        raise ValidationFailed(msg("print.label_barcode").format(name=name, why=why), code="label_barcode",
                                details={"item_id": it["id"]})
 
     @handler
@@ -3540,7 +3864,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
             except lb.PrinterError as err:
-                raise ValidationFailed(str(err)) from err
+                raise ValidationFailed(msg("print.label_too_small")) from err
             phone = e(data["phone"]) if on["phone"] else ""
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
@@ -3686,10 +4010,52 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def health(req):
-        from ..version import __version__
-        last = db.one("SELECT max(version) v FROM schema_migrations")["v"]
-        return J({"ok": True, "version": __version__, "schema": last, "boot_id": os.environ.get("PHARM_BOOT_ID"),
-                  "web": _web_build()})
+        from ..core import app_window
+        # review full-2026-12-04 M-123: a phone or any other machine on the LAN reads this without a login, so
+        # it is told the program is up and nothing about which build it runs. The launcher, the local scripts
+        # and a signed-in screen still get the detail (the reload after an update reads the web build).
+        local = client_ip(req) in ("127.0.0.1", "::1", "testclient")
+        try:
+            ctx_of(req)
+            signed_in = True
+        except Unauthorized:
+            signed_in = False
+        out = {"ok": True, "app_window_only": app_window.only(s.data_dir)}
+        if local or signed_in:
+            from ..version import __version__
+            out.update(version=__version__, schema=db.one("SELECT max(version) v FROM schema_migrations")["v"],
+                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build())
+        return J(out)
+
+    async def open_app_window(req):
+        """POST, from a browser tab on this PC only: open the program in its own window (owner 04/12/2026). No
+        session needed: it starts a window on this PC and writes nothing. A tab on a phone is never blocked."""
+        from ..core import app_window
+        if client_ip(req) not in ("127.0.0.1", "::1", "testclient"):
+            return J({"ok": False, "reason": "not_local"}, status_code=403)
+        try:
+            _auth_screen(req, screen_only=True)          # the program's own screen only, as the keyboard switch
+        except Unauthorized:
+            return J({"ok": False, "reason": "not_this_screen"}, status_code=403)
+        if os.environ.get("PHARM_LAUNCHER") != "1":    # a test or developer server never starts a window
+            return J({"ok": False, "reason": "not_installed"}, status_code=503)
+        port = req.url.port or 80
+        out = await run_in_threadpool(app_window.open_window, s.data_dir, f"http://127.0.0.1:{port}/")
+        return J(out, status_code=200 if out["ok"] else 503)
+
+    @handler
+    async def app_window_setting(req):
+        """The owner turns «only in its own window» on or off (settings.manage)."""
+        from ..core import app_window
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            want = bool((await body(req)).get("only"))
+            before = app_window.only(s.data_dir)
+            app_window.set_only(s.data_dir, want)
+            with db.transaction():
+                audit.record(db, ctx, "system.app_window", "system", None, before={"only": before}, after={"only": want})
+        return J({"only": app_window.only(s.data_dir)})
 
     async def keyboard_layout(req):
         """POST {"lang": "ar" | "en"}: the input language of the window in front, on the cashier PC itself.
@@ -3734,6 +4100,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
+        Route("/api/system/open-window", open_app_window, methods=["POST"]),
+        Route("/api/system/app-window", app_window_setting, methods=["GET", "PUT"]),
         Route("/api/setup", setup_create, methods=["POST"]),
         Route("/api/setup/restore", setup_restore, methods=["POST"]),
         Route("/api/auth/logout", logout, methods=["POST"]),
@@ -3744,6 +4112,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/auth/quick-users", quick_users),
         Route("/api/auth/pin", pin_login, methods=["POST"]),
         Route("/api/me/pin", my_pin, methods=["POST"]),
+        Route("/api/me/password", my_password, methods=["POST"]),
         Route("/api/me/prefs", my_prefs, methods=["PUT"]),
         Route("/api/approvers", approvers_list),
         Route("/api/approvals/check", approval_check, methods=["POST"]),
@@ -3771,6 +4140,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/profit", profit_report),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
+        Route("/api/alerts/expiry", expiry_alert),
         Route("/api/home", home_view),
         Route("/api/feedback", feedback_view, methods=["GET", "POST"]),
         Route("/api/attendance", attendance_me, methods=["GET", "POST"]),
@@ -3861,10 +4231,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/safety/sources", safety_source_add, methods=["POST"]),
         Route("/api/procurement/suggestions", proc_suggest),
         Route("/api/procurement/suggestions.xlsx", proc_suggest_xlsx),
+        Route("/api/procurement/orders/{id}/line/receipt", proc_order_receipt, methods=["POST"]),
         Route("/api/procurement/health", proc_health),
         Route("/api/procurement/plan", proc_plan),
         Route("/api/procurement/plan.xlsx", proc_plan_xlsx, methods=["POST"]),
         Route("/api/procurement/orders", proc_orders, methods=["GET", "POST"]),
+        Route("/api/procurement/draft", proc_draft, methods=["GET", "PUT"]),
+        Route("/api/procurement/draft/approve", proc_draft_approve, methods=["POST"]),
         Route("/api/procurement/orders/{id}/line", proc_order_line, methods=["POST"]),
         Route("/api/procurement/supplier-name", proc_supplier_name, methods=["POST"]),
         Route("/api/procurement/message", proc_message, methods=["POST"]),
@@ -3872,6 +4245,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
+        Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
         Route("/api/sales", sales_create, methods=["POST"]),
         Route("/api/sales", sales_list),
@@ -3926,6 +4300,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/receipt", receipt_settings, methods=["GET", "PUT"]),
         Route("/api/settings/receipt/logo", receipt_logo),
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
+        Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
+        Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),
         Route("/api/print/test", print_test, methods=["POST"]),
@@ -3948,6 +4325,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/hospital-store/stock", hospital_store_stock_api),
+        Route("/api/hospital-store/opening", hospital_store_opening_api, methods=["POST"]),
+        Route("/api/hospital-store/import", hospital_store_import_api, methods=["POST"]),
         Route("/api/cash/shifts/{id}", cash_report),
         Route("/api/cash/shifts/{id}/owner-summary", shift_owner_summary),
         Route("/api/cash/shifts/{id}/hunt", cash_hunt),

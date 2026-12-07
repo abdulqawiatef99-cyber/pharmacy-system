@@ -31,7 +31,7 @@ def _fn(name):
 class TestRules(unittest.TestCase):
     def run_js(self, body):
         src = "const esc = (v) => String(v ?? '');\n" + "".join(
-            _const(n) for n in ("unitName", "packName", "fmtStock", "qtyText", "qtyStep")) + _fn("mixedQty") + body
+            _const(n) for n in ("unitName", "packName", "fmtStock", "qtyText", "qtyStep")) + _const("ASCII_OF") + _const("digits") + _fn("mixedQty") + body
         r = subprocess.run([shutil.which("node"), "-e", src], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)

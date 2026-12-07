@@ -86,6 +86,13 @@ def correct_pack(db: Database, ctx: Context, item_id: str, new_pack: int, reason
             raise Conflict("الصنف موجود في فاتورة بيع لسه ما اتقفلتش: اقفلها أو احذف السطر الأول", code="pack_in_draft")
         if p["counting"]:
             raise Conflict("الصنف في جرد مفتوح: اعتمد الجرد أو الغيه الأول", code="pack_in_count")
+        # Codex on #620: a hospital lot keeps its own cost per unit; a pack fix would re-cost it at the pharmacy's
+        # average. Refused while the hospital's store holds the item (rare; its stock is moved or sold first)
+        if any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)")) and db.one(
+                "SELECT 1 FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id"
+                " WHERE sb.org_id=? AND sb.item_id=? AND sb.qty<>0 AND b.owner='hospital' LIMIT 1", (ctx.org_id, item_id)):
+            raise Conflict("الصنف ليه رصيد في مخزن مستشفى الحكمة: تصحيح العبوة بعد ما رصيد المستشفى منه يخلص",
+                           code="pack_hospital_stock")
         if any(l["qty"] < 0 for l in p["lots"]):
             raise Conflict("فيه رصيد بالسالب على الصنف ده: اعمل جرد للصنف الأول وبعدين صحّح العبوة", code="pack_negative")
         if p["not_whole"]:

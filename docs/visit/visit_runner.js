@@ -123,7 +123,10 @@
     const [health, upd, storage, items, customers, suppliers, purchases, stock, cash, summ, receipt, backup, salesSet, ui, page] =
       await Promise.all([
         call("GET", "/api/health"), call("GET", "/api/system/update", undefined, { timeout: 15000 }),
-        call("GET", "/api/system/storage"), call("GET", "/api/items?limit=200"), call("GET", "/api/customers/all"),
+        // ?fresh=1: the row counts are compared before and after the install (B5) and the audit delta is
+        // counted here (B13). The endpoint reuses its counts for 30 s (M-062), which would make both read the
+        // same numbers and report "nothing changed" after the flows added rows.
+        call("GET", "/api/system/storage?fresh=1"), call("GET", "/api/items?limit=200"), call("GET", "/api/customers/all"),
         call("GET", "/api/suppliers/all"), call("GET", "/api/purchases"), call("GET", "/api/reports/stock"),
         call("GET", "/api/cash/current"), call("GET", "/api/sales/summary"), call("GET", "/api/settings/receipt"),
         call("GET", "/api/backup"), call("GET", "/api/settings/sales"), call("GET", "/api/settings/ui"), call("GET", "/")]);
@@ -326,10 +329,14 @@
     };
     let qty = null;
     for (let i = 0; i < 80 && !qty && !dl.over(); i++) { await sleep(100); qty = ours(); }
+    // part 2 of simple returns (owner 04/12): a sale paid one way shows its way as one sentence, no list
     const sel = document.getElementById("rMethod");
-    if (!qty || !sel) { location.hash = back; return [row("B9 UI", "FAIL", `invoice ${sale.sale_no}: its return form did not show; nothing was clicked`)]; }
-    rows.push(row("B9 default", sel.value === "credit" ? "PASS" : "FAIL",
-                  `TEST credit sale no. ${sale.sale_no} (${money(sale.total)} آجل): refund method preselected "${sel.value}", expected "credit"`));
+    const how = document.getElementById("rHow");
+    if (!qty || !(sel || how)) { location.hash = back; return [row("B9 UI", "FAIL", `invoice ${sale.sale_no}: its return form did not show; nothing was clicked`)]; }
+    const shown = sel ? sel.value : how.textContent.trim();
+    const isCredit = sel ? sel.value === "credit" : /على حساب العميل/.test(shown);
+    rows.push(row("B9 default", isCredit ? "PASS" : "FAIL",
+                  `TEST credit sale no. ${sale.sale_no} (${money(sale.total)} آجل): refund way shown "${shown}", expected the customer's account`));
     const reason = document.getElementById("rReason");
     const go = document.getElementById("rGo");
     qty.value = "1";
@@ -337,6 +344,12 @@
     if (ours() !== qty) { location.hash = back; return [...rows, row("B9 double click", "FAIL", "the screen changed before the click; nothing was clicked")]; }
     go.click(); go.click();                      // a fast double click
     await sleep(60); go.click();                 // and a late third click while the first is saving
+    // the one confirmation screen: confirm it once (a second dialog would mean a second return was started)
+    let dlg = null;
+    for (let i = 0; i < 50 && !dlg && !dl.over(); i++) { await sleep(100); dlg = document.getElementById("rConfirm"); }
+    const dialogs = document.querySelectorAll("#rConfirm").length;
+    if (dlg) dlg.querySelector('button[value="ok"]').click();
+    if (dialogs > 1) rows.push(row("B9 one confirmation", "FAIL", `${dialogs} confirmation screens opened`));
     let s = null;
     for (let i = 0; i < 30 && !s && !dl.over(); i++) {
       await sleep(200);

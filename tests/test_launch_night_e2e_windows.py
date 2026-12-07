@@ -28,6 +28,42 @@ PASSWORD = "Owner-Pass-2026"
 ESTOCK = Path(r"C:\estock")
 
 
+def write_signed_release(program, rel, rid, *, sign=True):
+    """Make the copy of the program in `rel` a release the launcher accepts: its files listed in
+    .release-source.json and a startup proof signed by a throw-away key (.startup-proof.json), the same
+    proof scripts/release/build_bundle.py embeds. The key is made here, per run: its public half is added to
+    `program` (the installed copy inside the throw-away profile, which is the trust root the launcher checks
+    with) next to the publisher's real public keys, which stay as they are; the private half is never saved.
+    sign=False signs with another key (for the test that an untrusted signature is still refused).
+    Returns the entry for active-release.json."""
+    from app.core import smart_update as su, update_sign
+
+    priv, pub = update_sign.generate()
+    other_priv, _ = update_sign.generate()
+    keys = program / update_sign.KEY_DIR
+    keys.mkdir(exist_ok=True)
+    (keys / "e2e-test.pub").write_text(pub, encoding="ascii")
+    shutil.copytree(keys, rel / update_sign.KEY_DIR, dirs_exist_ok=True)
+    meta = (".release-source.json", su.STARTUP_PROOF)
+    files = {p.relative_to(rel).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(rel.rglob("*")) if p.is_file() and p.name not in meta}
+    req = rel / "requirements.txt"
+    python, platform = su.python_tag(), su.platform_tag()
+    release = {"format": su.FORMAT, "channel": "main", "sha": "e" * 40, "commit_time": 1700000000,
+               "version": "0.0.0-e2e", "python": python, "platform": platform,
+               "deps": {"id": su.deps_id(req.read_bytes() if req.exists() else b"", python, platform)},
+               "migrations": [], "notes": []}
+    payload = json.dumps({"purpose": "pharmacy-startup-v1", "release": release, "files": files},
+                         ensure_ascii=False, sort_keys=True)
+    proof = {"payload": payload,
+             "signature": update_sign.sign(payload.encode("utf-8"), priv if sign else other_priv)}
+    (rel / su.STARTUP_PROOF).write_text(json.dumps(proof, ensure_ascii=False), encoding="utf-8")
+    files[su.STARTUP_PROOF] = hashlib.sha256((rel / su.STARTUP_PROOF).read_bytes()).hexdigest()
+    (rel / ".release-source.json").write_text(json.dumps({"id": rid, "files": files}), encoding="utf-8")
+    return {"id": rid, "sha": release["sha"], "commit_time": release["commit_time"], "ref": release["channel"],
+            "deps": None}
+
+
 def wait_http(url, want_ok=True, timeout=60):
     end = time.time() + timeout
     while time.time() < end:
@@ -76,16 +112,15 @@ class LaunchNightOnWindows(unittest.TestCase):
         cls.pyw = cls.inst / "python" / "pythonw.exe"
         # trial data with a pharmacy in it
         cls.manage("init", "--pharmacy", "Trial", "--username", "owner", "--password", PASSWORD)
-        # active code chosen by an "update": a verified release inside the data folder
+        # active code chosen by an "update": a release inside the data folder that carries the publisher's signed
+        # startup proof, like a real one (the launcher refuses a selected release without it, since 23/11)
         rid = hashlib.sha256(b"launch-night-e2e").hexdigest()
         home = cls.data / "code-releases"
         rel = home / "releases" / rid
         shutil.copytree(cls.inst / "program", rel)
-        files = {p.relative_to(rel).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in rel.rglob("*") if p.is_file()}
-        (rel / ".release-source.json").write_text(json.dumps({"id": rid, "files": files}), encoding="utf-8")
+        entry = write_signed_release(cls.inst / "program", rel, rid)
         (home / "active-release.json").write_text(json.dumps(
-            {"protocol": 1, "legacy_root": str(cls.inst / "program"), "active": {"id": rid, "sha": "e2e"},
+            {"protocol": 1, "legacy_root": str(cls.inst / "program"), "active": entry,
              "previous": None, "pending": False}), encoding="utf-8")
         cls.rid = rid
         cls.scripts = rel / "scripts" / "windows"

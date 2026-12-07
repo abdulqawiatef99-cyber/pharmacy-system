@@ -94,18 +94,24 @@ const { chromium } = require('playwright');
     for (let n = 0; n < 2; n++) {
       await p.locator('[data-ret]').fill('1');
       await p.fill('#rReason', 'QA repeat return');
-      const response = p.waitForResponse(r => r.url().endsWith('/return') && r.request().method() === 'POST');
+      // part 2 of simple returns: one confirmation screen between the click and the save (preview is not the save)
+      const response = p.waitForResponse(r => r.url().endsWith('/return') && r.request().method() === 'POST'
+                                              && !(r.request().postDataJSON() || {}).preview);
       await p.click('#rGo');
+      await p.click('#rConfirm button[value=ok]');
       const result = await (await response).json();
       ids.push(result.return_id);
-      await p.waitForFunction(count => document.querySelectorAll('a[href^="/return-receipt/"]').length >= count, n + 1,
+      await p.waitForFunction(count => document.querySelectorAll('button[data-print="return"]').length >= count, n + 1,
                               { timeout: 5000 });
     }
     out = { ids };
   } else if (probe === 'wallet') {
+    // part 2 of simple returns (owner 04/12): a one-way sale shows its way as one sentence, not a list
+    await p.locator('#rHow, #rWhy, #rMethod').first().waitFor();
     const options = await p.locator('#rMethod option').evaluateAll(options =>
       options.filter(o => !o.disabled).map(o => o.textContent));
-    out = { options, wallet: options.some(t => /محفظة|تحويل/.test(t)) };
+    const how = await p.locator('#rHow').allTextContents();
+    out = { options, how, wallet: options.concat(how).some(t => /محفظة|تحويل/.test(t)) };
   } else {
     await p.fill('#posQ', 'QA Amber');
     const result = p.locator('#posRes .res').first();
@@ -488,6 +494,8 @@ class QA20261123(APICase):
         channels = self.c.get("/api/payment-channels").json()["channels"]
         channel = next(c["id"] for c in channels if c["kind"] == "transfer")
         sid = self.finish_sale({"method": "transfer", "channel_id": channel})
+        proof = attachments.attach(self.db, self.tmp, self.ctx, sid, b"%PDF synthetic transfer proof")
+        attachments.review(self.db, self.ctx, proof["attachments"][0]["id"], True, amount=4000)
         out = run_node(self, SCRIPT, "owner", OWNER_PW, f"#/sales/{sid}", "wallet")
         self.assertTrue(out["wallet"], "QA-004: a transfer-paid sale needs a same-method refund choice")
 

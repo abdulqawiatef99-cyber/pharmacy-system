@@ -1,5 +1,6 @@
 """Remaining tender capacity and integer allocation for an original-tender return."""
 from ..core.errors import Conflict
+from ..core.messages import msg
 from ..finance import money
 from .attachments import transfer_state
 
@@ -163,3 +164,135 @@ def exchange_due(parts, replacement_total):
     return [{"method": p["method"], "channel_id": p["channel_id"], "channel": p["channel"],
              "amount": p["amount"] - offset}
             for p, offset in exchange_parts(parts, replacement_total) if p["amount"] > offset]
+
+
+# ------------------------------------------------------------------ part 2 of simple returns (owner 04/12/2026)
+REFUND_WAYS = {"cash": "نقدًا من الخزينة", "card": "على البطاقة", "transfer": "للمحفظة الأصلية",
+               "credit": "على حساب العميل"}
+
+
+def _transfer_unconfirmed(db, ctx, sale):
+    """Money paid by wallet that nobody has confirmed arrived yet: it can fund no refund."""
+    state = transfer_state(db, ctx.org_id, sale["id"], sale["paid_transfer"])
+    return state["verified"] < (sale["paid_transfer"] or 0)
+
+
+def _nothing_left(db, ctx, sale, method=None, rules=None):
+    """No room to give anything back. Two different reasons, two different sentences: a wallet nobody confirmed
+    is not the same as money that already went back (review of part 2, finding 3)."""
+    unreviewed_ok = bool(rules and rules.get("refund_unreviewed_wallet"))   # the owner allowed it (Codex on #601)
+    if sale["paid_transfer"] and method in (None, "transfer") and not unreviewed_ok and _transfer_unconfirmed(db, ctx, sale):
+        return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
+                "note": "التحويل لسه ماتأكدش وصوله — راجع صورة التحويل أو خلّي المالك أو المدير يأكدها، وبعدها المرتجع"}
+    return {"mode": "none", "method": method, "channel_id": None, "options": [], "label": "",
+            "note": "الفلوس اللي اتدفعت في الفاتورة دي رجعت خلاص"}
+
+
+def _items_left(db, ctx, sale):
+    """Some quantity of this invoice can still come back to stock, even when no money is left to give back
+    (a free or fully discounted item after the paid ones were returned: Codex on #599)."""
+    return bool(db.one(
+        "SELECT 1 FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id WHERE l.sale_id=?"
+        " AND l.org_id=? AND a.qty_base > a.returned_qty LIMIT 1", (sale["id"], ctx.org_id)))
+
+
+def _stock_only(db, ctx, sale, method, rules=None):
+    """No money left, items left: the return still goes through for the stock, at zero value, the plain way."""
+    blocked = _nothing_left(db, ctx, sale, method, rules)
+    if blocked["mode"] == "blocked" or not _items_left(db, ctx, sale):
+        return blocked
+    return {"mode": "single", "method": method, "channel_id": None, "options": [],
+            "label": REFUND_WAYS[method], "note": "مفيش فلوس هترجع: الأصناف بس ترجع المخزون"}
+
+
+def delivery_waits_for_cash(d) -> bool:
+    """A delivery invoice holds a return back only while the courier still carries cash for it (owner
+    05/12/2026). One paid in full without cash - card, wallet or the customer's account, cash_due 0 - has
+    nothing to hand in: the return goes through at once and closes the delivery itself."""
+    if not d:
+        return True
+    if d["status"] == "settled":
+        return False
+    return d["status"] not in ("out", "delivered") or (d["cash_due"] or 0) > 0
+
+
+DELIVERY_CASH_STEPS = msg("path.delivery_cash_steps")      # one wording, in the catalog: the English carries the English path
+
+# a cashless delivery return closes the delivery itself, so the sale has to land in a shift (its card / wallet
+# amount is counted on the shift it belongs to, and on no shift at all when it has none) - review P2
+DELIVERY_SHIFT_NOTE = ("فاتورة التوصيل دي اتباعت من غير شيفت مفتوح — افتح شيفت من شاشة الخزينة الأول عشان "
+                       "مبلغ الكارت أو المحفظة يظهر في تقرير الشيفت، وبعدها أجرِ المرتجع")
+
+
+def delivery_needs_shift(db, ctx, sale, d) -> bool:
+    """A delivery paid in full without cash is closed by its return, and that close joins the sale to the open
+    shift - the one place its card / wallet amount is counted. With no shift open it would join nothing and
+    reach no report ever, so the return waits for one, the way «وصل المبلغ إلى الخزينة» refuses (review P2).
+    A sale that already belongs to a shift (even a closed one) needs no new shift: it is counted there."""
+    if not d or d["status"] == "settled" or sale["shift_id"]:
+        return False
+    from . import cash
+    return cash.open_shift_id(db, ctx, sale["branch_id"]) is None
+
+
+def plan(db, ctx, sale, *, rules, rounding_left=None):
+    """How the money goes back on this invoice, as the return screen shows it (owner 04/12/2026, part 2 of
+    simple returns: «الفلوس ترجع بنفس طريقة الدفع من غير قايمة، والقايمة تظهر بس لو الدفع مختلط، والاختيار
+    الغلط مايظهرش خالص»).
+
+    one way paid   -> that way, no list at all («single»)
+    more than one  -> a list of the ways that really have room, the original tenders first («mixed»)
+    nothing can go back, or the delivery is not settled -> one plain sentence, no choice («none» / «blocked»)
+    """
+    if rounding_left is None:                 # the return itself reserves the pending rounding on the cash part
+        rounding_left = max(0, sale["rounding"] or 0)
+    if sale["kind"] == "delivery":
+        d = db.one("SELECT status, cash_due FROM sale_deliveries WHERE sale_id=? AND org_id=?",
+                   (sale["id"], ctx.org_id))
+        if delivery_waits_for_cash(d):
+            return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
+                    "note": msg("sale.delivery_not_settled_note").format(steps=DELIVERY_CASH_STEPS)}
+        if delivery_needs_shift(db, ctx, sale, d):
+            return {"mode": "blocked", "method": None, "channel_id": None, "options": [], "label": "",
+                    "note": DELIVERY_SHIFT_NOTE}
+    ways = [m for m, paid in (("cash", sale["paid_cash"] or 0), ("card", sale["paid_card"] or 0),
+                              ("transfer", sale["paid_transfer"] or 0),
+                              ("credit", (sale["on_credit"] or 0) if sale["customer_id"] else 0)) if paid]
+    if not ways:
+        if _items_left(db, ctx, sale):     # a free invoice: its items still go back to stock at zero (Codex on #601)
+            return {"mode": "single", "method": "cash", "channel_id": None, "options": [],
+                    "label": REFUND_WAYS["cash"], "note": "مفيش فلوس هترجع: الأصناف بس ترجع المخزون"}
+        return {"mode": "none", "method": None, "channel_id": None, "options": [], "label": "",
+                "note": "الفاتورة دي مافيهاش فلوس اتدفعت، فمفيش فلوس ترجع"}
+    caps = dict(original_capacity(db, ctx, sale, rounding_left, rules=rules))
+    room = {m: sum(cap for (mm, _), cap in caps.items() if mm == m) for m in ways}
+    if len(ways) == 1:
+        method = ways[0]
+        if room[method] <= 0:
+            return _stock_only(db, ctx, sale, method, rules)
+        channel = None
+        if method == "transfer":              # only a wallet refund takes a channel; a card machine is not one
+            open_channels = [c for (mm, c), cap in caps.items() if mm == "transfer" and cap > 0]
+            if len(open_channels) > 1:        # two wallets: keep the split over both, or one the cashier picks
+                return {"mode": "mixed", "method": None, "channel_id": None, "selected": "original",
+                        "options": [{"value": "original", "label": "حسب وسائل الدفع الأصلية"},
+                                    {"value": "transfer", "label": REFUND_WAYS["transfer"]}],
+                        "label": "حسب وسائل الدفع الأصلية", "note": ""}   # Codex on #601
+            channel = open_channels[0] if open_channels else None
+        return {"mode": "single", "method": method, "channel_id": channel, "options": [],
+                "label": REFUND_WAYS[method], "note": ""}
+    options = [{"value": "original", "label": "حسب وسائل الدفع الأصلية"}]
+    options += [{"value": m, "label": REFUND_WAYS[m]} for m in ways if room[m] > 0]
+    if len(options) == 1:          # no way left to give anything back: no choice worth showing
+        return _stock_only(db, ctx, sale, ways[0], rules)
+    return {"mode": "mixed", "method": None, "channel_id": None, "options": options, "selected": "original",
+            "label": "حسب وسائل الدفع الأصلية", "note": ""}
+
+
+def method_for(plan_value):
+    """The refund_method the server records for a plan: the single way, or the original tenders for a mixed one."""
+    if plan_value["mode"] == "single":
+        return plan_value["method"], plan_value["channel_id"]
+    if plan_value["mode"] == "mixed":
+        return "original", None
+    return None, None

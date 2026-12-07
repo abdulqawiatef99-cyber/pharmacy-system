@@ -19,6 +19,7 @@ from pathlib import Path
 from ..core import audit
 from ..dataimport.estock_db import CONFLICT_REASON, COPY_REASON
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
@@ -52,7 +53,7 @@ def _ident(v) -> str:
 def _archive(db: Database, ctx: Context) -> sqlite3.Connection:
     from ..dataimport import estock_archive
     if db.path == ":memory:":
-        raise NotFound("مفيش تاريخ إي ستوك", code="no_estock_history")
+        raise NotFound(msg("estock.no_history"), code="no_estock_history")
     con = estock_archive.open_for(Path(db.path).parent / estock_archive.NAME, ctx.org_id)
     con.row_factory = sqlite3.Row
     return con
@@ -152,11 +153,10 @@ def _quarantine_guard(con, sales_id: str) -> None:
                 if why == CONFLICT_REASON:
                     clash.add(str(int(d)))
     if sales_id in clash and not unknown:
-        raise Conflict("فاتورة إي ستوك دي متسجلة أكتر من مرة ببيانات مختلفة: المرتجع عليها موقوف لحد ما المالك يراجعها",
+        raise Conflict(msg("estock.dup_invoice"),
                        code="estock_history_duplicate")
     if unknown or sales_id in ids:
-        raise Conflict("فاتورة إي ستوك دي (أو مرتجعها) فيها سطر اتعزل في النقل بقيم مستحيلة: المرتجع عليها موقوف لحد ما"
-                       " المالك يراجعها", code="estock_history_quarantined",
+        raise Conflict(msg("estock.impossible_line"), code="estock_history_quarantined",
                        details={"invoice": sales_id, "all_invoices": unknown})
 
 
@@ -166,11 +166,11 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         _quarantine_guard(con, sales_id)
         heads = _rows(con, "Sales_header", {"sales_id": sales_id})
         if not heads:
-            raise NotFound("الفاتورة دي مش في تاريخ إي ستوك")
+            raise NotFound(msg("estock.not_in_history"))
         if len(heads) > 1:
             # one invoice number twice with different cells (an exact copy is set apart at the move): which
             # payment the refund follows is not known (Codex on #385)
-            raise Conflict("فاتورة إي ستوك دي متسجلة مرتين ببيانات مختلفة: المرتجع عليها موقوف لحد ما المالك يراجعها",
+            raise Conflict(msg("estock.dup_twice"),
                            code="estock_history_duplicate")
         h = heads[0]
         items, customers = _map(con, "items"), _map(con, "customers")
@@ -188,8 +188,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     keys = [_ident(l.get("details_id")) or str(n) for n, l in enumerate(lines, start=1)]
     if len(set(keys)) != len(keys):
         # E-Stock holds one line number of this invoice twice with different cells: what was sold is not known
-        raise Conflict("فاتورة إي ستوك دي فيها سطرين بنفس الرقم وبيانات مختلفة: المرتجع عليها موقوف لحد ما المالك"
-                       " يراجعها", code="estock_history_duplicate")
+        raise Conflict(msg("estock.dup_line"), code="estock_history_duplicate")
     for n, l in enumerate(lines, start=1):
         key = _ident(l.get("details_id")) or str(n)
         pid = _ident(l.get("product_id"))
@@ -271,18 +270,18 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
     ctx.require("sales.return_others")            # an E-Stock invoice was never sold by a program user
     sales_id = str(sales_id)
     if not isinstance(key, str) or not key.strip() or len(key) > 128:
-        raise ValidationFailed("مفتاح العملية مطلوب", code="key_required")
+        raise ValidationFailed(msg("estock.key_required"), code="key_required")
     if len((reason or "").strip()) < 3:
-        raise ValidationFailed("اكتب سبب المرتجع")
+        raise ValidationFailed(msg("sale.return_reason"))
     if not isinstance(lines, dict) or not lines:
-        raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+        raise ValidationFailed(msg("sale.return_items"), code="empty_return")
     norm: dict[str, int] = {}
     for k, q in lines.items():
         if isinstance(q, bool) or not isinstance(q, int) or q <= 0:
-            raise ValidationFailed("كمية المرتجع غير صحيحة")
+            raise ValidationFailed(msg("sale.return_qty_invalid"))
         sk = str(k).strip()
         if sk in norm:                             # '1' and 1 are one line: never counted twice (#346 review)
-            raise ValidationFailed("السطر متكرر في المرتجع", code="duplicate_line")
+            raise ValidationFailed(msg("estock.duplicate_line"), code="duplicate_line")
         norm[sk] = q
     lines = norm
     inv = _invoice(db, ctx, sales_id)
@@ -301,22 +300,22 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
         for k, q in lines.items():
             l = inv["lines"].get(str(k))
             if not l:
-                raise NotFound("السطر ده مش في الفاتورة")
+                raise NotFound(msg("estock.line_missing"))
             if not l["item_id"]:
-                raise ValidationFailed("صنف الفاتورة القديمة مش مربوط بصنف في البرنامج", code="unmapped_item")
+                raise ValidationFailed(msg("estock.item_unmapped"), code="unmapped_item")
             nr = db.one("SELECT c.name FROM items i JOIN categories c ON c.id=i.category_id"
                         " WHERE i.id=? AND i.org_id=? AND c.no_return=1", (l["item_id"], ctx.org_id))
             if nr and not ctx.allowed("sales.return_restricted"):     # as Sales.return_items (#346 review)
-                raise Forbidden(f"هذا الصنف من قسم «{nr['name']}» ولا يُقبل إرجاعه ولا استبداله",
+                raise Forbidden(msg("sale.return_restricted").format(section=nr["name"]),
                                 code="approval_required",
                                 details={"permission": "sales.return_restricted",
                                          "label": f"مرتجع صنف من قسم «{nr['name']}»"})
             if l["sold_units"] is None or l["estock_returned_units"] is None:
-                raise ValidationFailed("كمية السطر في إي ستوك مش عدد صحيح من الوحدات", code="fractional_line")
+                raise ValidationFailed(msg("estock.fractional_line"), code="fractional_line")
             done = l["estock_returned_units"] + _returned_in_program(hist, str(k))
             left_units = l["sold_units"] - done
             if q > left_units:
-                raise Conflict(f"الباقي من السطر ده {max(0, left_units)} وحدة بس", code="return_exceeds_sold",
+                raise Conflict(msg("estock.return_exceeds_sold").format(qty=max(0, left_units)), code="return_exceeds_sold",
                                details={"left": max(0, left_units)})
             already = sum(int(hh.get("line_refunds", {}).get(str(k), 0)) for hh in hist)
             # E-Stock's own returns of the line were refunded at its price: what remains of the line's net
@@ -339,7 +338,7 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             parts[part] = take
             rest -= take
         if rest > 0:
-            raise Conflict("المرتجع أكبر من الفلوس اللي اتدفعت في الفاتورة دي", code="refund_exceeds_received",
+            raise Conflict(msg("estock.refund_exceeds_received"), code="refund_exceeds_received",
                            details={"refund": refund, "left": left})
         rid = new_id()
         for k, q in lines.items():
@@ -353,7 +352,7 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
                                     ref_line_id=str(k), note=f"مرتجع فاتورة إي ستوك {sales_id}: {reason.strip()}")
         if parts["account"]:
             if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (inv["customer_id"], ctx.org_id)):
-                raise NotFound("عميل الفاتورة مش موجود")
+                raise NotFound(msg("estock.customer_missing"))
             db.execute("INSERT INTO customer_ledger (id, org_id, customer_id, amount, kind, ref_id, note, created_by)"
                        " VALUES (?,?,?,?, 'return', ?, ?, ?)",
                        (new_id(), ctx.org_id, inv["customer_id"], -parts["account"], rid,

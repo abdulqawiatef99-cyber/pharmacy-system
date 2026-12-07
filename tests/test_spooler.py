@@ -5,6 +5,7 @@ import sys
 import unittest
 from unittest import mock
 
+from app.core.messages import MESSAGES
 from app.printing import escpos
 from app.printing import service as printing, settings as rs
 from tests.test_checkout_devices import KICK, CheckoutCase
@@ -149,7 +150,9 @@ class TestCheckoutPrinterOff(CheckoutCase):
         out = self.complete(sid, [{"method": "cash", "amount": 3000}], receipt=True)
         dv = out["devices"]
         self.assertEqual((dv["receipt"], dv["drawer"]), ("failed", "failed"))     # the screen warns for both
-        self.assertIn("لا تستجيب", dv["message"])
+        # slice two: the screen gets the dictionary sentence, the spooler's own words stay in the log (M-064)
+        self.assertEqual(dv["message"], MESSAGES["print.receipt_failed"]["ar"])
+        self.assertNotIn("لا تستجيب", dv["message"])
         self.assertEqual(self.spool.deleted, [7])
         self.assertEqual(self.spool.jobs, {})                                         # no receipt, no drawer later
         self.assertIn(KICK, self.spool.data[0])                                       # the pulse was in the cancelled job

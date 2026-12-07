@@ -4,7 +4,7 @@ from dataclasses import replace
 from starlette.testclient import TestClient
 
 from app.api.app import create_app
-from app.api.hostcheck import split_host
+from app.api.hostcheck import address_kind, split_host
 from tests.test_api import APICase, H
 
 
@@ -53,3 +53,117 @@ class TestHostHeader(APICase):
         self.assertEqual(split_host("[::1]"), ("::1", None))
         self.assertIsNone(split_host("[::1]x"))
         self.assertIsNone(split_host("a:b:c"))
+
+
+class TestLanExposure(APICase):
+    """#140 item 4: only the shop's own network reaches the program, and only by the address it arrived on.
+
+    LAN mode listens on every adapter (launcher.py binds 0.0.0.0), so a VPN adapter (Radmin) or a public
+    address is reachable too; nothing on the shop's Wi-Fi arrives that way. /api/health answers every
+    request, so a 403 here is the Host check itself and not a route's own local-only rule.
+    """
+
+    def _get(self, base_url, host, path="/api/health", client=("192.168.1.50", 50000)):
+        c = TestClient(self.app, base_url=base_url, client=client)
+        return c.get(path, headers={"Host": host})
+
+    def test_connection_that_arrived_on_a_vpn_or_public_adapter_is_refused(self):
+        for address in ("26.31.4.9:8000", "203.0.113.5:8000"):
+            r = self._get(f"http://{address}", address)
+            self.assertEqual(r.status_code, 403, address)
+            self.assertEqual(r.json()["error"]["code"], "bad_host")
+
+    def test_a_lan_peer_cannot_send_a_loopback_name(self):
+        for host in ("127.0.0.1:8000", "localhost:8000", "[::1]:8000"):
+            r = self._get("http://192.168.1.20:8000", host)
+            self.assertEqual(r.status_code, 403, host)
+            self.assertEqual(r.json()["error"]["code"], "bad_host")
+
+    def test_a_phone_on_the_shop_lan_still_works_by_the_pc_address(self):
+        for address in ("192.168.1.20:8000", "10.8.0.4:8000", "172.20.36.2:8000"):
+            self.assertEqual(self._get(f"http://{address}", address).status_code, 200, address)
+
+    def test_an_ipv4_mapped_address_is_classified_as_its_ipv4_address(self):
+        # a program listening on an IPv6 wildcard (::) reports ::ffff:<ipv4> as the arrived-on address
+        self.assertEqual(address_kind("::ffff:192.168.1.20"), "lan")
+        self.assertEqual(address_kind("::ffff:127.0.0.1"), "loopback")
+        self.assertEqual(address_kind("::ffff:26.31.4.9"), "other")
+        self.assertEqual(address_kind("::ffff:203.0.113.5"), "other")
+
+    def test_a_phone_on_an_ipv6_wildcard_bind_is_served(self):
+        r = self._get("http://[::ffff:192.168.1.20]:8000", "192.168.1.20:8000")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self._get("http://[::ffff:192.168.1.20]:8000", "127.0.0.1:8000").status_code, 403)
+
+    def test_the_counter_is_unaffected(self):
+        for host in ("127.0.0.1:8000", "localhost:8000"):
+            r = self._get("http://127.0.0.1:8000", host, client=("127.0.0.1", 50000))
+            self.assertEqual(r.status_code, 200, host)
+        # the sign-in screen's own local-only route, from the counter's browser
+        r = self._get("http://127.0.0.1:8000", "127.0.0.1:8000", path="/api/auth/quick-users",
+                      client=("127.0.0.1", 50000))
+        self.assertEqual(r.status_code, 200)
+
+    def test_the_refusal_names_the_way_out_for_a_phone(self):
+        r = self._get("http://192.168.1.20:8000", "127.0.0.1:8000")
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("PHARM_ALLOWED_HOSTS", r.json()["error"]["message"])
+
+
+class TestThePhoneUrlTheScreensPrint(APICase):
+    """#140 item 4: the register and LAN screens print a phone URL, and the same build must answer it."""
+
+    class _Sock:
+        """The UDP probe _lan_addresses uses to pick the LAN interface."""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def connect(self, address):
+            pass
+
+        def getsockname(self):
+            return ("192.168.1.20", 50000)
+
+    def _addresses(self):
+        """_lan_addresses with a PC that has the shop LAN address, a Radmin VPN adapter and a public one."""
+        from unittest.mock import patch
+        rows = [(2, 1, 6, "", (ip, 0)) for ip in ("26.31.4.9", "203.0.113.5", "192.168.1.20")]
+        with patch("socket.socket", return_value=self._Sock()), \
+             patch("socket.getaddrinfo", return_value=rows):
+            from app.api.app import _lan_addresses
+            return _lan_addresses()
+
+    def test_only_the_shop_network_addresses_are_listed(self):
+        self.assertEqual(self._addresses(), ["192.168.1.20"])
+
+    def test_a_vpn_or_public_address_is_never_printed_as_a_phone_url(self):
+        from unittest.mock import patch
+        self.http_login()
+        with patch("app.api.app._lan_addresses", return_value=self._addresses()):
+            r = self.c.get("/api/settings/registers")
+            lan = self.c.get("/api/system/network").json()["addresses"]
+        self.assertEqual(r.status_code, 200, r.text)
+        urls = r.json()["lan_urls"]
+        self.assertIn("http://192.168.1.20:80", urls)
+        for printed in urls + lan:
+            self.assertNotIn("26.31.4.9", printed)
+            self.assertNotIn("203.0.113.5", printed)
+        self.assertEqual(lan, ["http://192.168.1.20:80/"])
+
+    def test_every_printed_url_is_one_the_host_check_answers(self):
+        from unittest.mock import patch
+        from app.api.hostcheck import HostAllowlist
+        self.http_login()
+        with patch("app.api.app._lan_addresses", return_value=self._addresses()):
+            urls = self.c.get("/api/settings/registers").json()["lan_urls"]
+            lan = self.c.get("/api/system/network").json()["addresses"]
+        guard = HostAllowlist(lambda scope, receive, send: None)
+        for url in urls + lan:
+            host = url.split("//", 1)[1].rstrip("/")
+            name, port = host.rsplit(":", 1)
+            scope = {"type": "http", "headers": [(b"host", host.encode())], "server": (name, int(port))}
+            self.assertTrue(guard.allowed(scope), url)

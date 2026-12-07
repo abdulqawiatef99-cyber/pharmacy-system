@@ -33,7 +33,7 @@ class TestDayChecks(Base):
     def test_a_clean_day_is_all_ok(self):
         got = self.by_key(dayhealth.day_checks(self.db, self.ctx, backup={"last_good_at": "2026-11-21T10:00:00"}))
         self.assertEqual({k: c["status"] for k, c in got.items()},
-                         {"backup": "ok", "stock": "ok", "drafts": "ok", "transfers": "ok", "expenses": "ok",
+                         {"backup": "ok", "stock": "ok", "drafts": "ok", "couriers": "ok", "transfers": "ok", "expenses": "ok",
                           "returns": "ok", "alerts": "ok"})
 
     def test_problems_come_first_and_say_what_to_do(self):

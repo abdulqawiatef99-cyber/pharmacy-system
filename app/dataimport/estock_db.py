@@ -108,6 +108,17 @@ def implausible(col: str, raw: str) -> str | None:
     return None
 
 
+def _inside(folder: Path, rel: str) -> Path:
+    """The file a manifest row names must stay inside its own run folder (review full-2026-12-04 M-128): the
+    manifest is written by the reader but read back as data, so a `file` of `..\\..\\something.csv` or an
+    absolute path must not make the import read anything outside the export."""
+    root = folder.resolve()
+    path = (root / rel.replace("\\", "/")).resolve()
+    if path != root and root not in path.parents:
+        raise ExportError(f"ملف في التصدير خارج مجلد القراية: {rel}")
+    return path
+
+
 class ExportError(ValidationFailed):
     pass
 
@@ -127,15 +138,30 @@ csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))
 FINISHED = ("PASS", "PARTIAL")                      # RESULT of a read that ran to its end
 
 
+# A driver's message is not ours to predict: a SQL client can print the connection string, password included,
+# and the screen sits at the counter while the log line goes to support. Only the value disappears (M-065).
+# A quoted value is swallowed whole (.NET quotes one that holds ; or ") and an unquoted one runs to the next
+# semicolon or quote, spaces included: the value with a space inside is emitted unquoted (review of M-065 v4).
+MASK_SECRETS = re.compile(r"(?i)\b(password|pwd)\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^;'\"]*)")
+
+
+def mask_secrets(text: str | None) -> str:
+    """The reader's own words with any password value in them replaced by ***: the sentence stays useful, the
+    secret does not travel. summary.txt keeps the raw line - it is the reader's own file, not ours to rewrite."""
+    return MASK_SECRETS.sub(r"\1=***", text or "")
+
+
 def read_summary(run: Path) -> dict:
-    """What estock-db-read.ps1 says about one run (summary.txt): its result, whether it was a retry of
-    another run or a partial read (-Only), and the tables it could not read ("db.schema.table", lower
-    case; a table whose counts alone failed is still exported and is not listed)."""
-    out = {"name": run.name, "result": None, "retry_of": None, "only": False, "failed": []}
+    """What estock-db-read.ps1 says about one run (summary.txt): its result, the reader's own reason for a
+    failed read, whether it was a retry of another run or a partial read (-Only), and the tables it could not
+    read ("db.schema.table", lower case; a table whose counts alone failed is still exported and is not
+    listed)."""
+    out = {"name": run.name, "result": None, "retry_of": None, "only": False, "failed": [], "reason": ""}
     f = run / "summary.txt"
     if not f.is_file():
         return out
     in_list = False
+    in_reason = False
     for line in f.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         if line.startswith("retry of run "):
             out["retry_of"] = line[len("retry of run "):].split(":", 1)[0].strip()
@@ -144,7 +170,16 @@ def read_summary(run: Path) -> dict:
         if line.startswith("RESULT: "):
             out["result"] = line[8:].split(" ", 1)[0]
             in_list = line.startswith("RESULT: PARTIAL")
+            in_reason = out["result"] == "FAIL"
+            if in_reason:                     # the reader's own words for a failed read (M-065)
+                out["reason"] = line[8:][4:].lstrip(" -\u2013\u2014:")
             continue
+        if in_reason:                         # a PowerShell message that wrapped over several lines
+            if not line.strip():
+                in_reason = False
+            else:
+                out["reason"] = (out["reason"] + " " + line.strip()).strip()
+                continue
         if not in_list:
             continue
         if not line.startswith("   "):
@@ -157,6 +192,7 @@ def read_summary(run: Path) -> dict:
         if e.endswith(" (stats)"):
             continue
         out["failed"].append(e.lower())           # "db.schema.table", or "db (why)" for a whole database
+    out["reason"] = mask_secrets(out["reason"])   # masked where it is read, so every consumer gets masked text
     return out
 
 
@@ -347,7 +383,7 @@ class Export:
                 continue
             self.tables[key] = {"name": r["table"], "schema": r.get("schema", ""),
                                 "rows": int(r["rows"]) if r.get("rows", "").isdigit() else None,
-                                "path": r["_dir"] / r["file"].replace("\\", "/")}
+                                "path": _inside(r["_dir"], r["file"])}
         db = self.database.lower()
         self.missing = [m for m in missing if m.split(".", 1)[0].split(" (", 1)[0] == db]
         if unfinished:
@@ -698,6 +734,13 @@ def _plan_items(ex: Export, p: Plan, packs: dict[str, int]) -> None:
             p.issue("Products", pid, code, "sell_price", r.get("sell_price") or "(فاضي)",
                     "سعر الجمهور اتساب فاضي (يتحدد من شاشة الصنف أو أول فاتورة شراء)", kind="info" if price == 0 else "fixed")
             it["public_price"] = None
+            if price is not None and price < 0:
+                it["impossible_price"] = str(price)
+        elif piasters(price) > catalog.PRICE_MAX:
+            p.issue("Products", pid, code, "sell_price", r.get("sell_price"),
+                    "سعر الجمهور أكبر من 1,000,000 جنيه: اتساب فاضي والصنف ورصيده اتنقلوا", kind="fixed")
+            it["public_price"] = None
+            it["impossible_price"] = str(price)
         else:
             it["public_price"] = piasters(price)
             if exact_piasters(price) is None:
@@ -1966,6 +2009,20 @@ def _has_batch_owner(db: Database) -> bool:
     return any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)"))
 
 
+# The Arabic noun the owner reads for each table a refusal can name; the table name itself is English (M-064d).
+TABLE_AR = {"items": "الأصناف", "customers": "العملاء", "suppliers": "الموردين",
+            "cash_movements": "حركات الخزنة", "purchase_invoices": "فواتير الشراء", "expenses": "المصروفات"}
+# Every refusal here ends with the same next step: the transfer goes into a new, empty database, and support can
+# be asked before anything is done.
+NEXT_STEP = ("اللي تعمله: خد نسخة احتياطية من القاعدة اللي عندك، وابدأ النقل على قاعدة جديدة فاضية "
+             "(زي ليلة الإطلاق)؛ ولو مش واضح، ابعت الرسالة دي للدعم.")
+
+
+def _refused(reason: str) -> str:
+    """A refusal the owner reads: what the database holds, the rule, and what he can do next (M-064d)."""
+    return reason.rstrip(". ") + ". " + NEXT_STEP
+
+
 def refusal(db: Database, ctx: Context, export_sha: str | None) -> str | None:
     """Only into a new database (launch night), or the same export again (resume after a failure).
     export_sha None: the export is not read yet (before the rehearsal reads it), so only the database is checked;
@@ -1973,38 +2030,42 @@ def refusal(db: Database, ctx: Context, export_sha: str | None) -> str | None:
     # An empty draft is what opening the sale screen leaves behind; it holds no sale and does not block.
     if db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND NOT (s.status='draft' AND NOT EXISTS"
               " (SELECT 1 FROM sale_lines l WHERE l.sale_id=s.id)) LIMIT 1", (ctx.org_id,)):
-        return "قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+        return _refused("قاعدة البيانات فيها فواتير بيع: النقل من إي ستوك يكون على قاعدة جديدة بس."
+                        " مفيش أي شيء اتكتب")
     ours = "(SELECT id FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied')"
     if db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND NOT (coalesce(ref_type,'')='import_run' AND"
               f" ref_id IN {ours}) LIMIT 1", (ctx.org_id, ctx.org_id)):
-        return "قاعدة البيانات فيها حركات مخزون: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+        return _refused("قاعدة البيانات فيها حركات مخزون: النقل من إي ستوك يكون على قاعدة جديدة بس."
+                        " مفيش أي شيء اتكتب")
     for table, what in (("customer_ledger", "حركات في حسابات العملاء"), ("supplier_ledger", "حركات في حسابات الموردين")):
         if db.one(f"SELECT 1 FROM {table} WHERE org_id=? AND coalesce(ref_id,'') NOT IN {ours} LIMIT 1",
                   (ctx.org_id, ctx.org_id)):
-            return f"قاعدة البيانات فيها {what} مش من النقل ده: مفيش أي شيء اتكتب"
+            return _refused(f"قاعدة البيانات فيها {what} مش من النقل ده: مفيش أي شيء اتكتب")
     if db.one("SELECT 1 FROM audit_log WHERE org_id=? AND action='estock.opening_confirm' LIMIT 1", (ctx.org_id,)):
         # the owner confirmed balances in the program (even with no difference, #339 review): the import is closed
-        return "الأرصدة الافتتاحية اتأكدت من البرنامج: النقل من إي ستوك اتقفل. مفيش أي شيء اتكتب"
+        return _refused("الأرصدة الافتتاحية اتأكدت من البرنامج: النقل من إي ستوك اتقفل. مفيش أي شيء اتكتب")
     for table in ("cash_movements", "purchase_invoices", "expenses"):
         mine = (f" AND id NOT IN (SELECT target_id FROM import_rows WHERE target_id IS NOT NULL AND run_id IN {ours})"
                 if table == "purchase_invoices" else "")
         if db.one(f"SELECT 1 FROM {table} WHERE org_id=?{mine} LIMIT 1",
                   (ctx.org_id, ctx.org_id) if mine else (ctx.org_id,)):
-            return f"قاعدة البيانات فيها حركات فلوس ({table}): النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+            return _refused(f"قاعدة البيانات فيها {TABLE_AR[table]} مش من النقل ده: النقل من إي ستوك يكون"
+                            " على قاعدة جديدة بس. مفيش أي شيء اتكتب")
     if _has_money(db) and db.one("SELECT 1 FROM money_movements WHERE org_id=? AND NOT (kind='opening' AND"
                                  " coalesce(ref_id,'') LIKE 'Cash_depots:%') LIMIT 1", (ctx.org_id,)):
-        return "قاعدة البيانات فيها حركات في حسابات الفلوس مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب"
+        return _refused("قاعدة البيانات فيها حركات في حسابات الفلوس مش من النقل ده: النقل من إي ستوك يكون"
+                        " على قاعدة جديدة بس. مفيش أي شيء اتكتب")
     for table in ("items", "customers", "suppliers"):
         if db.one(f"SELECT 1 FROM {table} t WHERE t.org_id=? AND t.id NOT IN (SELECT target_id FROM import_rows"
                   f" WHERE target_id IS NOT NULL AND run_id IN {ours}) LIMIT 1", (ctx.org_id, ctx.org_id)):
-            return (f"قاعدة البيانات فيها بيانات ({table}) مش من النقل ده: النقل من إي ستوك يكون على قاعدة جديدة بس."
-                    " مفيش أي شيء اتكتب")
+            return _refused(f"قاعدة البيانات فيها بيانات ({TABLE_AR[table]}) مش من النقل ده: النقل من إي ستوك"
+                            " يكون على قاعدة جديدة بس. مفيش أي شيء اتكتب")
     for r in db.all("SELECT options FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied'",
                     (ctx.org_id,)):
         o = json.loads(r["options"] or "{}")
         if export_sha is not None and o.get("export_sha") and o["export_sha"] != export_sha:
-            return ("قاعدة البيانات فيها نقل من تصدير تاني لإي ستوك؛ نفس التصدير بس ينفع يكمّل. "
-                    "مفيش أي شيء اتكتب")
+            return _refused("قاعدة البيانات فيها نقل من تصدير تاني لإي ستوك؛ نفس التصدير بس ينفع يكمّل."
+                            " مفيش أي شيء اتكتب")
     return None
 
 
@@ -2064,11 +2125,15 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
     items_sha = H("items", ex.sha("Products", "Companys"), packs_sha)
 
     def do_items(run_id):
-        rows = []
+        rows, refused = [], []
         for it in plan.items:
             f = {k: it[k] for k in ("code", "name_en", "name_ar", "active_ingredient", "manufacturer", "is_drug",
                                      "pack_size", "public_price", "pack_unit_name", "base_unit_name")
                  if it.get(k) is not None}
+            if it.get("impossible_price") is not None:
+                # nothing is skipped in a migration: the item and its stock transfer, the price is stored empty,
+                # and the impossible value is recorded for the reconciliation report
+                refused.append({"code": it["code"], "value": it["impossible_price"]})
             if it["inactive"]:
                 f["status"] = "inactive"
             try:
@@ -2080,7 +2145,8 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
             for bc in it["barcodes"]:
                 catalog.add_barcode(db, ctx, iid, bc)
             rows.append(({"product_id": it["product_id"], "code": it["code"], "extras": it.get("extras", {})}, iid))
-        return rows, {"items": len(rows), "barcodes": sum(len(i["barcodes"]) for i in plan.items)}
+        return rows, {"items": len(rows), "barcodes": sum(len(i["barcodes"]) for i in plan.items),
+                      "refused_price": refused}
     runs["items"], r = _step(db, ctx, "items", "items", items_sha, esha, label, do_items)
     resumed += ["items"] if r else []
     matching.invalidate(ctx.org_id)
@@ -2193,7 +2259,7 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
             for h in hosp:
                 iid = item_map[h["product_id"]]
                 bid = inventory.get_or_create_batch(db, ctx, iid, h["batch_no"], h["expiry"],
-                                                    "day" if h["expiry"] else None)
+                                                    "day" if h["expiry"] else None, owner="hospital")
                 db.execute("UPDATE batches SET owner='hospital' WHERE id=? AND org_id=?", (bid, ctx.org_id))
                 inventory.post_movement(db, ctx, item_id=iid, qty_delta=h["units"], movement_type="opening",
                                         batch_id=bid, unit_cost=h["unit_cost"], ref_type="import_run", ref_id=run_id,
@@ -2275,6 +2341,14 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
 
 
 # ---------------------------------------------------------------- reconciliation
+def _refused_prices(db: Database, ctx: Context, run_id) -> list:
+    """The impossible prices an items run recorded (item code and value), read for this organisation only."""
+    if not run_id:
+        return []
+    row = db.one("SELECT report FROM import_runs WHERE id=? AND org_id=?", (run_id, ctx.org_id))
+    return json.loads((dict(row).get("report") if row else None) or "{}").get("refused_price") or []
+
+
 def reconcile(db: Database, ctx: Context, plan: Plan, runs: dict, ex: Export, archive_counts: dict | None) -> dict:
     out: dict = {"mismatches": []}
     mm = out["mismatches"]
@@ -2323,6 +2397,11 @@ def reconcile(db: Database, ctx: Context, plan: Plan, runs: dict, ex: Export, ar
     if inventory.verify_balances(db, ctx.org_id):
         mm.append({"what": "stock", "code": "", "name": "", "detail": "أرصدة المخزن مش مطابقة لدفتر الحركات", "value": Decimal(0)})
     n_items = db.one("SELECT count(*) n FROM items WHERE org_id=?", (ctx.org_id,))["n"]
+    refused_price = _refused_prices(db, ctx, runs.get("items"))
+    for bad in refused_price:      # the item itself transferred with its stock; only its price is left empty
+        mm.append({"what": "items", "code": str(bad.get("code") or ""), "name": "",
+                   "detail": f"سعر مستحيل في إي ستوك: {bad.get('value')}. الصنف والرصيد اتنقلوا والسعر اتساب فاضي",
+                   "value": Decimal(0)})
     if n_items != len(plan.items) or len(item_map) != len(plan.items):
         mm.append({"what": "items", "code": "", "name": "", "detail": f"الأصناف {n_items}، إي ستوك {len(plan.items)}", "value": Decimal(0)})
     # active counts too (launch day 21/11: a wrong deleted/active reading made almost every item inactive while
@@ -2414,13 +2493,40 @@ ESTOCK_SETTINGS = (       # (E-Stock's setting, what the program has, recommende
     ("تنبيه لو فيه صلاحية أقرب", "مفيش إعداد: البرنامج بيبيع الأقرب صلاحية الأول لوحده", "المقترح: مش محتاج"),
     ("شريط الصلاحية 6 شهور", "إعداد تشغيل (PHARM_SHORT_EXPIRY_DAYS=180)", "المقترح: 180 يوم زي ما هو"),
     ("مفيش إيصال تحت 20 جنيه", "مفيش إعداد", "المقترح: 20 جنيه لما الإعداد يتعمل"),
-    ("يسأل قبل كل طباعة", "مفيش إعداد", "المقترح: لأ (الطباعة بزر)"),
+    ("يسأل قبل كل طباعة", "مفيش إعداد", "المقترح: لا (الطباعة بزر)"),
     ("نص أول وآخر الإيصال", "فيه (إعداد الإيصال)", "المقترح: نفس نص إي ستوك، يتنقل من شاشته"),
     ("شكل الليبل", "مفيش إعداد", "المقترح: نفس مقاس ليبل إي ستوك لما الإعداد يتعمل"),
 )
 
 
 # ---------------------------------------------------------------- reports
+CSV_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+
+
+# a cell that is nothing but a number: the reports hold these as strings (egp() returns "-45.50"), and a cost
+# or loss column must stay a number Excel can sum, so a plain number is never escaped (M-068 review)
+CSV_NUMBER = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?")
+
+
+def csv_text(value):
+    """Text from E-Stock lands in the owner's Excel. A cell that starts with = + - @ (or a tab / carriage
+    return) is read as a formula there, and docs/SECURITY.md requires the guard for every export, so such a
+    text cell is written as text - unless the whole cell is a plain number, which is a value, not a formula."""
+    if not isinstance(value, str) or not value.startswith(CSV_TRIGGERS):
+        return value
+    return value if CSV_NUMBER.fullmatch(value) else "'" + value
+
+
+class _SafeWriter:
+    """csv.writer with the spreadsheet guard applied to every cell of a row."""
+
+    def __init__(self, f) -> None:
+        self._w = csv.writer(f)
+
+    def writerow(self, row) -> None:
+        self._w.writerow([csv_text(v) for v in row])
+
+
 def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsal: bool = False) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {"data_quality": out_dir / "data-quality.csv", "reconciliation": out_dir / "reconciliation.txt",
@@ -2429,20 +2535,20 @@ def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsa
              "hospital_stock": out_dir / "hospital-stock.csv", "owner": out_dir / "owner-report.txt"}
     order = {"block": 0, "review": 1, "fixed": 2, "info": 3}
     with open(paths["data_quality"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
+        w = _SafeWriter(f)
         w.writerow(["الخطورة", "الجدول", "رقم إي ستوك", "الكود", "الخانة", "قيمة إي ستوك", "اللي اتعمل", "القيمة ج"])
         for d in sorted(plan.dq, key=lambda d: (order[d["severity"]], -abs(Decimal(d["value_egp"] or 0)))):
             w.writerow([{"block": "يوقف النقل", "review": "للمراجعة", "fixed": "اتصلح", "info": "للعلم"}[d["severity"]], d["table"],
                         d["estock_id"], d["code"], d["field"], d["estock_value"], d["action"], d["value_egp"]])
     with open(paths["supplier_contacts"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
+        w = _SafeWriter(f)
         w.writerow(["رقم إي ستوك", "الكود", "المورد", "التليفون", "المندوبين والملاحظات"])
         for d in plan.suppliers:
             w.writerow([d["estock_id"], d["code"], d["name"], d.get("phone") or "", " | ".join(d.get("contacts") or [])])
     write_openings(plan, paths["openings"])
     items_by_id = {it["product_id"]: it for it in plan.items}
     with open(paths["hospital_stock"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)          # the hospital's own stock (store 2): never in the pharmacy's stock or value
+        w = _SafeWriter(f)          # the hospital's own stock (store 2): never in the pharmacy's stock or value
         w.writerow(["المخزن", "رقم إي ستوك", "الكود", "الصنف", "الكمية (علبة)", "الصلاحية", "سعر الشراء", "سعر البيع", "القيمة"])
         for h in plan.hospital:
             it = items_by_id.get(h["product_id"], {})
@@ -2450,7 +2556,7 @@ def write_reports(out_dir: Path, plan: Plan, rec: dict, extra: dict, *, rehearsa
                         h["amount"], h["expiry"] or "", h["buy_price"], h["sell_price"], h["value"]])
     keys = sorted({k for it in plan.items for k in it.get("extras", {})})
     with open(paths["item_extras"], "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)          # what has no item column in the program yet (manager 22:15): kept, listed
+        w = _SafeWriter(f)          # what has no item column in the program yet (manager 22:15): kept, listed
         w.writerow(["رقم إي ستوك", "الكود", "الصنف", *keys])
         for it in plan.items:
             if it.get("extras"):

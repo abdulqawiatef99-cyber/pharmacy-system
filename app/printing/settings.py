@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from ..core import audit
 from ..core.errors import ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 from . import logo, qr, qrlinks
+
+log = logging.getLogger("pharm.print.settings")
 
 DEFAULTS = {"paper": 80, "template": "detailed", "title": "", "lines": ["", ""], "footer": "شكرًا لزيارتكم — ألف سلامة",
             "names": "en", "show_cashier": True, "show_customer": True, "show_expiry": False,
@@ -40,11 +44,17 @@ DRAWER_TIMINGS = ("before", "with", "after")
 
 
 def fmt_when(dt, time_format: str = "12") -> str:
-    """Date and time on a receipt: 12-hour with ص/م (the default) or 24-hour."""
+    """Date and time on a receipt: 12-hour with ص/م (the default) or 24-hour, the day day/month/year (owner 05/12)."""
     if time_format == "24":
-        return dt.strftime("%Y-%m-%d %H:%M")
+        return dt.strftime("%d/%m/%Y %H:%M")
     h = dt.hour % 12 or 12
-    return f"{dt:%Y-%m-%d} {h}:{dt:%M} {'ص' if dt.hour < 12 else 'م'}"
+    return f"{dt:%d/%m/%Y} {h}:{dt:%M} {'ص' if dt.hour < 12 else 'م'}"
+
+
+def fmt_month(iso) -> str:
+    """An expiry month the way a person reads it: 2027-05 -> 05/2027 (owner 05/12)."""
+    s = str(iso or "")
+    return f"{s[5:7]}/{s[:4]}" if len(s) >= 7 and s[4] == "-" else s
 
 
 def get(db: Database, org_id: str) -> dict:
@@ -76,7 +86,8 @@ def label_size_ok(size) -> str:
     try:
         w, h = parse_size(size)
     except PrinterError as e:
-        raise ValidationFailed(str(e)) from e
+        log.exception("label size refused: %r", size)
+        raise ValidationFailed(msg("print.label_size_invalid")) from e
     return f"{w:g}x{h:g}"
 
 
@@ -245,7 +256,9 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
                 try:
                     qr.encode(t)
                 except qr.QRTooLong as e:
-                    raise ValidationFailed(str(e))
+                    log.exception("qr text too long: %d bytes", len(str(data[k]).encode("utf-8")))
+                    raise ValidationFailed(msg("print.qr_too_long").format(
+                        limit=qr.capacity(qr.MAX_VERSION), half=qr.capacity(qr.MAX_VERSION) // 2))
             new[k] = t
     for k in ("qr_caption", "qr2_caption"):
         if k in data:

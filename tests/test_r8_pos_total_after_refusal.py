@@ -34,7 +34,8 @@ const fs = require('fs');
   const after = await due();
   // the second F9 sells at the total now on the screen
   await p.keyboard.press('F9');
-  await p.waitForSelector('#posDone[disabled]', { timeout: 5000 }).catch(() => {});      // sold: a new, empty invoice
+  // sold: the panel of the finished sale (the button is disabled the moment a press starts, so it says nothing)
+  await p.waitForSelector('#saleDone', { timeout: 10000 }).catch(() => {});
   console.log(JSON.stringify({ shown, after, toast: await p.evaluate(() => document.querySelector('#toast').textContent) }));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

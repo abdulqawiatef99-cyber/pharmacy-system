@@ -22,6 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..catalog.normalize import pack_question
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
@@ -30,6 +31,19 @@ from . import cash, registers
 
 NEAR_EXPIRY_DAYS = 30
 KEEP_CHANGE_MAX = 5000            # «خليها رصيد للعميل»: 50 EGP at most, real change only
+# 0055 (owner 04/12/2026): the store an invoice takes its stock from. 'hospital' = the Hikma hospital's own store
+# (batches.owner='hospital', 0039), sold on the hospital's invoices only; chosen per invoice before its first line.
+STORES = ("pharmacy", "hospital")
+
+
+def store_of(sale) -> str:
+    """The invoice's store: 'pharmacy' unless it was set to the hospital's (a database before 0055 has none)."""
+    try:
+        return sale["stock_owner"] or "pharmacy"
+    except (KeyError, IndexError):
+        return "pharmacy"
+
+
 DEFAULT_RETURN_DAYS = 14         # owner 21/11 10:17: «مدة المرتجع 14 يوم»; Settings can change it
 
 
@@ -43,10 +57,10 @@ def _void_drawer_message(ctx: Context, already_out: int):
             raise
         details = dict(e.details)
         owed = already_out + int(details.get("amount") or 0)
-        message = (f"الخزينة مفيهاش نقدية كفاية علشان ترجّع {egp(owed)} ج للعميل. الأول حوّل المبلغ من الخزينة الرئيسية للخزينة"
-                   " (الخزينة الرئيسية والحسابات ← تحويل بين الحسابات)، أو اطلب ده من المدير، وبعدين ألغِ الفاتورة تاني.")
+        message = msg("sale.drawer_short").format(owed=egp(owed))
         if "balance" in details:
-            message += f" النقدية في الخزينة دلوقتي {egp(max(0, details['balance'] + already_out))} ج."
+            message = msg("sale.drawer_short_balance").format(
+                owed=egp(owed), balance=egp(max(0, details["balance"] + already_out)))
         raise Conflict(message, code="drawer_negative", details=details) from None
 
 
@@ -93,7 +107,8 @@ def equivalent_bp(discount: int, gross: int) -> int:
 
 
 def discount_denied(ctx: Context, discount_bp: int, label: str | None = None) -> Forbidden:
-    return Forbidden(f"الخصم المسموح لك {ctx.discount_limit_bp / 100:g}% فقط", code="approval_required",
+    return Forbidden(msg("sale.discount_limit").format(limit=f"{ctx.discount_limit_bp / 100:g}",
+                                                      asked=f"{discount_bp / 100:g}"), code="approval_required",
                      details={"permission": "discount", "label": label or f"خصم {discount_bp / 100:g}%",
                               "requested_bp": discount_bp, "limit_bp": ctx.discount_limit_bp})
 
@@ -168,7 +183,7 @@ def warnings_report(db: Database, ctx: Context, date_from: str, date_to: str) ->
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     rows = [dict(r) for r in db.all(
         "SELECT e.at, e.finding_code, e.message, e.reason, u.full_name by_name, s.id sale_id, s.sale_no, s.status"
         " FROM safety_events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN sales s ON s.id=e.context_id"
@@ -472,6 +487,14 @@ def cost_piasters(cost: Decimal) -> int:
     return int(cost.to_integral_value(ROUND_HALF_UP))
 
 
+
+def _parts_key(parts) -> list:
+    """The confirmed money parts of a return, compared by way, wallet and amount (order-free)."""
+    try:
+        return sorted((str(p.get("method")), p.get("channel_id") or "", int(p.get("amount") or 0)) for p in parts or [])
+    except (AttributeError, TypeError, ValueError):
+        raise ValidationFailed(msg("sale.return_parts_invalid")) from None
+
 class Sales:
     def __init__(self, db: Database, today: date | None = None):
         self.db = db
@@ -484,9 +507,9 @@ class Sales:
         from . import customers as cu
         ctx.require("customers.manage")
         if not name.strip():
-            raise ValidationFailed("اسم العميل مطلوب")
+            raise ValidationFailed(msg("customer.name_required"))
         if credit_limit < 0:
-            raise ValidationFailed("حد الآجل لا يكون بالسالب")
+            raise ValidationFailed(msg("sale.credit_limit_negative"))
         d = {"name": name.strip(), "phone": cu.clean_phone(phone), "notes": notes or None}
         for k in ("name_alt", "address1", "address2"):
             d[k] = str(more.get(k) or "").strip() or None
@@ -511,24 +534,25 @@ class Sales:
                          method: str = "cash", channel_id: str | None = None) -> int:
         ctx.require("customers.manage")
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
-            raise ValidationFailed("يجب أن يكون المبلغ أكبر من صفر")
+            raise ValidationFailed(msg("sale.amount_positive"))
         if method not in self.COLLECTION_METHODS:
-            raise ValidationFailed("طريقة الدفع غير صحيحة")
+            raise ValidationFailed(msg("sale.payment_method"))
         with self.db.transaction():
             if not self.db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
-                raise NotFound("العميل غير موجود")
+                raise NotFound(msg("sale.customer_not_found"))
             # under the write lock: two screens together cannot collect more than the customer owes
             owed = self.balance(ctx, customer_id)
             if amount > owed:
                 raise ValidationFailed(
-                    "المبلغ أكبر من المستحق على العميل" if owed > 0 else "لا يوجد مبلغ مستحق على هذا العميل",
+                    msg("sale.collect_over_due").format(due=egp(owed)) if owed > 0
+                    else msg("sale.collect_nothing_due"),
                     code="over_collection", details={"balance": owed, "amount": amount})
             ch = None
             if method != "cash" and channel_id:
                 ch = self.db.one("SELECT id, name FROM payment_channels WHERE id=? AND org_id=? AND kind=?",
                                  (channel_id, ctx.org_id, method))
                 if not ch:
-                    raise ValidationFailed("وسيلة الدفع غير موجودة")
+                    raise ValidationFailed(msg("sale.payment_channel_missing"))
             if method == "cash":
                 cash.record(self.db, ctx, amount, "customer_payment", customer_id, note)
             # how it was paid stays with the row (no column for it): a card collection has no drawer movement
@@ -550,10 +574,10 @@ class Sales:
     def create(self, ctx: Context, customer_id: str | None = None) -> str:
         ctx.require("sales.create")
         if not ctx.branch_id:
-            raise ValidationFailed("لا يوجد فرع محدد")
+            raise ValidationFailed(msg("sale.branch_required"))
         if customer_id and not self.db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?",
                                            (customer_id, ctx.org_id)):
-            raise NotFound("العميل غير موجود")
+            raise NotFound(msg("sale.customer_not_found"))
         sid = new_id()
         with self.db.transaction():
             self.db.execute("INSERT INTO sales (id, org_id, branch_id, customer_id, created_by)"
@@ -563,24 +587,27 @@ class Sales:
     def _draft(self, ctx: Context, sid: str) -> dict:
         s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
         if not s:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("sale.invoice_not_found"))
         if s["status"] != "draft":
-            raise Conflict("الفاتورة مكتملة أو ملغاة", code="not_draft")
+            raise Conflict(msg("sale.invoice_closed"), code="not_draft")
         # before any write: an open invoice is changed by whoever may open it (its seller, or sales.totals /
         # an approver). The check used to come only with the answer, after the change was already saved.
         self._may_view(ctx, dict(s))
         return dict(s)
 
-    def _stock_rows(self, ctx: Context, branch_id: str, item_id: str) -> list[dict]:
+    def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
         """Batches with stock, FEFO, each marked `expired` and `recalled` (a recall the pharmacy confirmed
         for this batch: status 'confirmed'; 'pending' and 'not_ours' do not hold the stock, and 'handled'
         holds only units of the lot that came in after it was handled: the same recalled lot received again
         by any way, a purchase, a return or a count, #324 S1). Compared at the ledger's millisecond precision,
         a receipt in the same millisecond as the decision counts as after it (the safe side). A batch owned
-        by the hospital (0039: E-Stock's store 2, owner 19/11) is never the pharmacy's to sell: left out."""
+        by the hospital (0039: E-Stock's store 2, owner 19/11) is never the pharmacy's to sell: left out. `owner`
+        'hospital' (0055, owner 04/12/2026): an invoice of the Hikma hospital's store takes its lots only."""
+        if owner not in STORES:
+            raise ValidationFailed(msg("sale.warehouse_unknown"))
         if not hasattr(self, "_owner_sql"):      # 0039 present? (a database before it has no batch owner)
             columns = {r["name"] for r in self.db.all("PRAGMA table_info(batches)")}
-            self._owner_sql = " AND coalesce(b.owner,'pharmacy')='pharmacy'" if "owner" in columns else ""
+            self._owner_sql = " AND coalesce(b.owner,'pharmacy')=?" if "owner" in columns else ""
             self._batch_order = ", b.created_at, b.price_variant, sb.batch_key" if "price_variant" in columns else ""
         recalled_lot = (
             " AND m.batch_id IN (SELECT rb.id FROM batches rb WHERE rb.org_id=sb.org_id AND rb.item_id=sb.item_id"
@@ -597,17 +624,20 @@ class Sales:
             "              AND sm.qty_delta>0 AND sm.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', m.decided_at))))) recalled"
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + self._owner_sql +
-            " ORDER BY b.expiry_date IS NULL, b.expiry_date" + self._batch_order, (ctx.org_id, branch_id, item_id))
+            " ORDER BY b.expiry_date IS NULL, b.expiry_date" + self._batch_order,
+            (ctx.org_id, branch_id, item_id, *((owner,) if self._owner_sql else ())))
+        if owner != "pharmacy" and not self._owner_sql:
+            return []                            # no hospital lots before 0039
         today = self.today.isoformat()
         return [{**dict(r), "expired": bool(r["expiry_date"] and r["expiry_date"] < today)} for r in rows]
 
-    def _sellable(self, ctx: Context, branch_id: str, item_id: str) -> list[dict]:
+    def _sellable(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
         """Batches with stock, FEFO; expired and recalled ones excluded (counted separately)."""
-        return [r for r in self._stock_rows(ctx, branch_id, item_id) if not r["expired"] and not r["recalled"]]
+        return [r for r in self._stock_rows(ctx, branch_id, item_id, owner) if not r["expired"] and not r["recalled"]]
 
-    def _held(self, ctx: Context, branch_id: str, item_id: str) -> tuple[int, int, int]:
+    def _held(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> tuple[int, int, int]:
         """(sellable, expired, recalled) base units; a batch both expired and recalled counts as expired."""
-        rows = self._stock_rows(ctx, branch_id, item_id)
+        rows = self._stock_rows(ctx, branch_id, item_id, owner)
         expired = sum(r["qty"] for r in rows if r["expired"])
         recalled = sum(r["qty"] for r in rows if r["recalled"] and not r["expired"])
         return sum(r["qty"] for r in rows) - expired - recalled, expired, recalled
@@ -620,12 +650,12 @@ class Sales:
     def _short(sellable: int, expired: int, recalled: int, item: dict | None = None) -> Conflict:
         # UX-27: in the item's boxes and strips («10 علبة + 1 شريط»), as the screen shows the stock
         words = (lambda q: qty_words(q, item)) if item else (lambda q: f"{q} وحدة")
-        msg = f"الكمية المتاحة للبيع {words(sellable)}"
+        note = msg("sale.stock_available").format(qty=words(sellable))
         if expired:
-            msg += f" (يوجد {words(expired)} منتهية الصلاحية لا تُباع)"
+            note += msg("sale.stock_expired").format(qty=words(expired))
         if recalled:
-            msg += f" (يوجد {words(recalled)} من تشغيلة عليها منشور سحب مؤكد لا تُباع)"
-        return Conflict(msg, code="insufficient_stock",
+            note += msg("sale.stock_recalled").format(qty=words(recalled))
+        return Conflict(note, code="insufficient_stock",
                         details={"available": sellable, "expired": expired, **({"recalled": recalled} if recalled else {})})
 
     def add_line(self, ctx: Context, sid: str, item_id: str, *, packs: int = 0, units: int = 0,
@@ -634,32 +664,37 @@ class Sales:
         double-clicked request with the same ref does not add a second line."""
         ctx.require("sales.create")
         if client_ref and (',' in client_ref or len(client_ref) > 64):
-            raise ValidationFailed("client_ref غير صحيح")
-        if client_ref and self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=?"
-                                      " AND instr(',' || client_ref || ',', ?) > 0", (sid, ctx.org_id, f",{client_ref},")):
-            return self.get(ctx, sid)
+            raise ValidationFailed(msg("sale.client_ref_invalid"))
         if packs < 0 or units < 0 or packs + units == 0:
-            raise ValidationFailed("الكمية غير صحيحة")
+            raise ValidationFailed(msg("sale.qty_invalid"))
         if discount_bp:
             if not 0 < discount_bp <= 10000:
-                raise ValidationFailed("نسبة الخصم غير صحيحة")
+                raise ValidationFailed(msg("sale.discount_pct_invalid"))
             if discount_bp > ctx.discount_limit_bp:
                 raise discount_denied(ctx, discount_bp)
         with self.db.transaction():
+            # M-001 v2: the repeat check runs inside the write transaction (it holds the write lock), so two
+            # requests with the same client_ref arriving together can never both add the line
+            if client_ref and self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=?"
+                                          " AND instr(',' || client_ref || ',', ?) > 0",
+                                          (sid, ctx.org_id, f",{client_ref},")):
+                return self.get(ctx, sid)
             s = self._draft(ctx, sid)
             losses = self._discount_losses(ctx, sid)
             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=? AND status='active'",
                                (item_id, ctx.org_id))
             if not item:
-                raise NotFound("الصنف غير موجود")
+                raise NotFound(msg("sale.item_not_found"))
             if item["hidden"] and not ctx.allowed("items.hidden"):
-                raise NotFound("الصنف غير موجود")
+                raise NotFound(msg("sale.item_not_found"))
             qty = packs * item["pack_size"] + units
             already = self.db.one("SELECT coalesce(sum(qty_base),0) q FROM sale_lines WHERE sale_id=?"
                                   " AND item_id=?", (sid, item_id))["q"]
-            sellable, expired, recalled = (10 ** 9, 0, 0) if item["is_service"] else self._held(ctx, s["branch_id"], item_id)
+            sellable, expired, recalled = (10 ** 9, 0, 0) if item["is_service"] else self._held(ctx, s["branch_id"], item_id, store_of(s))
             if already + qty > sellable:
                 raise self._short(sellable, expired, recalled, dict(item))
+            if store_of(s) == "hospital" and not item["is_service"]:      # its lots must have a cost (review F3)
+                self._plan(ctx, s, {"item_id": item_id, "qty_base": already + qty}, dict(item))
             # the same item again (scanned twice, quick button tapped twice) goes on its line, so whole
             # packs are priced as packs and not as loose units on separate lines
             # only into a line with the same discount (final review P2-3): units scanned without a discount never
@@ -704,7 +739,7 @@ class Sales:
             gone = self._tab_value(ctx, sid, line_id)
             n = self.db.execute("DELETE FROM sale_lines WHERE id=? AND sale_id=?", (line_id, sid)).rowcount
             if not n:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("sale.line_not_found"))
             self._audit_tab_loss(ctx, s, "sale.line_removed", gone)       # SEC8: a removed item leaves a trace
             # the same invoice discount is a bigger share of a smaller invoice: an approval given before no longer
             # counts; completion asks again when it passes the limit (review of update 1)
@@ -731,7 +766,7 @@ class Sales:
                      "unit_price": unit_price(pp, item["pack_size"]) if pp is not None else None,
                      "pack_price": pp, "pack_size": item["pack_size"], "price_source": "item"}]
         plan = []
-        for b in batches if batches is not None else self._sellable(ctx, s["branch_id"], line["item_id"]):
+        for b in batches if batches is not None else self._sellable(ctx, s["branch_id"], line["item_id"], store_of(s)):
             if need == 0:
                 break
             free = b["qty"] - (used.get((line["item_id"], b["batch_key"]), 0) if used is not None else 0)
@@ -740,6 +775,11 @@ class Sales:
                 continue
             if used is not None:
                 used[(line["item_id"], b["batch_key"])] = used.get((line["item_id"], b["batch_key"]), 0) + take
+            if store_of(s) == "hospital":
+                from ..inventory.hospital_store import lot_cost
+                if lot_cost(self.db, ctx.org_id, b["batch_key"] or None) is None:     # review F3/F4 on #620
+                    raise Conflict(msg("sale.hospital_batch_no_cost"),
+                                   code="hospital_lot_no_cost")
             pack_price = self._pack_price(b, item)
             plan.append({"batch_id": b["batch_key"] or None, "batch_no": b["batch_no"],
                          "expiry_date": b["expiry_date"], "qty": take,
@@ -748,7 +788,7 @@ class Sales:
                          "price_source": "batch" if b["public_price"] is not None else "item"})
             need -= take
         if need:
-            raise Conflict("الكمية لم تعد متاحة (ربما بيعت من شاشة أخرى)", code="insufficient_stock")
+            raise Conflict(msg("sale.stock_gone"), code="insufficient_stock")
         return plan
 
     def quote_items(self, ctx: Context, sid: str, items: list[dict]) -> None:
@@ -765,7 +805,7 @@ class Sales:
                 item.update(next_pack_price=public, next_unit_price=unit_price(public, size) if public is not None else None,
                             price_stock=[], available_qty=None)
                 continue
-            batches = self._sellable(ctx, sale["branch_id"], iid)
+            batches = self._sellable(ctx, sale["branch_id"], iid, store_of(sale))
             prices = {}
             for batch in batches:
                 price = self._pack_price(batch, item)
@@ -802,7 +842,7 @@ class Sales:
         ctx.require("sales.read")
         s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
         if not s:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("sale.invoice_not_found"))
         s = dict(s)
         self._may_view(ctx, s)
         lines = []
@@ -836,7 +876,7 @@ class Sales:
                          "mark": cat["mark"] if cat else None, "no_return": bool(cat["no_return"]) if cat else False}
             if s["status"] == "draft" and not item["is_service"] and ctx.can("inventory.read"):
                 # U2-12: what the shelf holds now (sellable units), shown plain on the line
-                l["item"]["stock"] = self._held(ctx, s["branch_id"], l["item_id"])[0]
+                l["item"]["stock"] = self._held(ctx, s["branch_id"], l["item_id"], store_of(s))[0]
             if s["status"] == "draft":
                 try:
                     plan = self._plan(ctx, s, l, item, used)
@@ -851,6 +891,13 @@ class Sales:
                     if not ctx.can("costs.read"):
                         a.pop("unit_cost", None)     # the average cost is not the cashier's to see (#324 X13)
             l["allocations"] = plan
+            if (s["status"] == "draft" and ctx.can("costs.read") and not item["is_service"]
+                    and l["item"].get("stock", 0) > item["pack_size"]):
+                # the lots behind the balance, nearest expiry first, when there is more than one pack: costs.read
+                # only (the cashier's screen is unchanged); `sells` marks the lots this line takes from
+                taking = {a.get("batch_id") for a in plan}
+                l["item"]["batches"] = [{"expiry_date": r["expiry_date"], "qty": r["qty"], "sells": (r["batch_key"] or None) in taking}
+                                        for r in self._sellable(ctx, s["branch_id"], l["item_id"], store_of(s))]
             if any(a.get("unit_price") is None for a in plan):
                 l["problem"] = "no_price"
             priced = [a for a in plan if a.get("unit_price") is not None]
@@ -876,6 +923,10 @@ class Sales:
         if s["status"] == "draft":
             add = invoice_discount_shares(s, lines)
             discount += add
+            if ctx.can("costs.read"):     # what the screen shows for the line, so it does no discount math itself
+                for l in lines:
+                    l["line_discount"] = l["discount"] - l["invoice_share"]
+                    l["line_discount_bp"] = equivalent_bp(l["line_discount"], l["gross"])
         from ..printing import settings as ps
         s["line_order"] = line_order(self.db, ctx.org_id)
         s["lines"] = sort_lines(lines, s["line_order"], ps.get(self.db, ctx.org_id).get("names", "en"))
@@ -896,6 +947,9 @@ class Sales:
         s["delivery"] = dict(d) if d else None
         from .attachments import listing as att_listing, transfer_state
         s["attachments"] = att_listing(self.db, ctx, sid)
+        # Codex P1 on #597: what came in by transfer, which is all that can go back
+        s["transfer_received"] = transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"] \
+            if s["paid_transfer"] else 0
         s["verified_wallet_offset"] = sum(
             p["verified"] for p in transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["offsets"].values()
         ) if s["paid_transfer"] else 0
@@ -914,6 +968,11 @@ class Sales:
         for payment in s["payments"]:
             if payment["method"] != "transfer":
                 payment.pop("channel_id")
+        if s["status"] == "completed":
+            # part 2 of simple returns (owner 04/12/2026): the screen is told how the money goes back, so it
+            # shows no list when the sale was paid one way and no wrong choice at all
+            from . import refunds as _refunds
+            s["refund_plan"] = _refunds.plan(self.db, ctx, s, rules=_refunds.rule_settings(self.db, ctx.org_id))
         if s["customer_id"]:
             from .customers import CODE_SQL
             c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, {CODE_SQL} estock_code"
@@ -934,6 +993,16 @@ class Sales:
         if s.get("contract_id"):
             k = self.db.one("SELECT id, name, discount_local_bp, discount_imported_bp FROM contracts WHERE id=?", (s["contract_id"],))
             s["contract"] = dict(k) if k else None
+        # 0055 (owner 04/12/2026): the store this invoice sells from; the hospital's choice is on screen only
+        # while the owner has the feature open, and the Hikma branch the customer is
+        s["stock_owner"] = store_of(s)
+        if s["status"] == "draft" or s["stock_owner"] == "hospital":
+            from ..inventory import hospital_store
+            from ..reports import hikma_claim
+            s["hospital_store_on"] = hospital_store.enabled(self.db, ctx.org_id)
+            s["hikma_branch"] = next((k for k, v in hikma_claim.settings(self.db, ctx.org_id).items()
+                                      if v["customer_id"] and v["customer_id"] == s.get("customer_id")),
+                                     None) if s["hospital_store_on"] and s.get("customer_id") else None
         return s
 
     @staticmethod
@@ -973,13 +1042,13 @@ class Sales:
         if self._reprice_contract(ctx, sid):
             # a contract stopped, changed or unlinked since the draft was priced: the draft now carries
             # today's terms and the cashier confirms the new total, as with any price that moved
-            raise Conflict("تغيّر خصم التعاقد على هذه الفاتورة، راجع الإجمالي الجديد ثم أتمم البيع",
+            raise Conflict(msg("sale.contract_discount_changed"),
                            code="price_changed", details={"reason": "contract"})
         if payments is None:          # older screens: three amounts
             payments = [{"method": m, "amount": a} for m, a in
                         (("cash", paid_cash), ("card", paid_card), ("credit", on_credit)) if a]
             if min(paid_cash, paid_card, on_credit) < 0:
-                raise ValidationFailed("مبالغ الدفع لا تكون بالسالب")
+                raise ValidationFailed(msg("sale.payment_negative"))
         offsets = [{**p, "exchange_offset": p["amount"]} for p in (_offsets or [])]
         fresh_payments = self._check_payments(ctx, payments)
         fresh_credit = sum(p["amount"] for p in fresh_payments if p["method"] == "credit")
@@ -995,11 +1064,11 @@ class Sales:
             ctx.require("sales.credit")
         delivery = preview["kind"] == "delivery"
         if preview["status"] != "draft":
-            raise Conflict("الفاتورة مكتملة أو ملغاة", code="not_draft")
+            raise Conflict(msg("sale.invoice_closed"), code="not_draft")
         if version is not None and preview["version"] != version:
-            raise Conflict("عُدّلت الفاتورة، حدّث الشاشة", code="stale_version")
+            raise Conflict(msg("sale.invoice_changed"), code="stale_version")
         if not preview["lines"]:
-            raise ValidationFailed("الفاتورة فارغة")
+            raise ValidationFailed(msg("sale.cart_empty"))
         # fixed discounts against the limit once more: a line removed or shortened after the discount was typed
         # makes the same EGP a bigger share (update 1); an approval given for it still counts
         for l in preview["lines"]:
@@ -1014,8 +1083,7 @@ class Sales:
             # completing would swallow the items silently (independent review on U2-0)
             left = preview["subtotal"] - sum(l["discount"] - l["invoice_share"] for l in preview["lines"])
             if preview["invoice_discount_amount"] > left:
-                raise ValidationFailed(f"خصم الفاتورة ({egp(preview['invoice_discount_amount'])} ج) بقى أكبر من قيمتها"
-                                       f" ({egp(left)} ج) بعد تعديل الأصناف: عدّل الخصم", code="discount_exceeds_value")
+                raise ValidationFailed(msg("sale.invoice_discount_over_value").format(discount=egp(preview["invoice_discount_amount"]), left=egp(left)), code="discount_exceeds_value")
         if preview["invoice_discount_amount"] or preview["invoice_discount_bp"]:
             own = own_discount(preview["lines"])
             bp = equivalent_bp(own, preview["subtotal"])
@@ -1025,14 +1093,14 @@ class Sales:
                 raise discount_denied(ctx, bp, label=f"خصم {egp(own)} ج على الفاتورة")
         bad = [l for l in preview["lines"] if l.get("problem")]
         if bad:
-            raise Conflict("توجد أصناف غير متاحة أو بدون سعر", code="line_problems",
+            raise Conflict(msg("sale.lines_unavailable"), code="line_problems",
                            details={"lines": [{"line_no": l["line_no"], "problem": l["problem"]} for l in bad]})
         # every store sale belongs to a shift, card, transfer or credit too: a sale with no shift appears in no
         # shift report, so its card and credit amounts escaped the close (final review P2-2)
         if not delivery:
             cash.require_open_shift(self.db, ctx, preview["branch_id"])
         if delivery and not (preview["delivery"] and (preview["delivery"]["address"] or preview["delivery"]["phone"])):
-            raise ValidationFailed("فاتورة التوصيل تحتاج إلى العنوان أو رقم الهاتف", code="delivery_details")
+            raise ValidationFailed(msg("sale.delivery_details"), code="delivery_details")
         # U2-14 (owner 22/11): card, wallet, transfer and credit are exact; only what is left for cash is rounded
         from .rounding import nearest, step
         cash_due = preview["total"] - paid_card - paid_transfer - on_credit
@@ -1044,66 +1112,75 @@ class Sales:
             from .rounding import check_manual, manual_limit
             # one cash payment only, as the screen offers it (review P2): a split, a card or credit part is exact
             if not round_cash or not paid_cash or paid_card or paid_transfer or on_credit:
-                raise ValidationFailed("التقريب اليدوي على الدفع النقدي لوحده بس", code="manual_rounding_no_cash")
+                raise ValidationFailed(msg("sale.manual_rounding_cash_only"), code="manual_rounding_no_cash")
             rounding = check_manual(manual_rounding, cash_due, manual_limit(self.db, ctx.org_id))
-        if paid_cash != cash_due + rounding or cash_due < 0:
-            raise ValidationFailed("مجموع الدفع لا يساوي إجمالي الفاتورة", code="payment_mismatch",
+        if cash_due < 0:                      # the card, the transfer or the credit alone is more than the invoice
+            raise ValidationFailed(msg("sale.payment_over_total").format(total=egp(preview["total"])),
+                                   code="payment_mismatch",
+                                   details={"total": preview["total"], "cash_due": 0,
+                                            "rounding": rounding, "cash_required": 0})
+        if paid_cash != cash_due + rounding:
+            raise ValidationFailed(msg("sale.payment_total_mismatch").format(
+                cash=egp(paid_cash), required=egp(cash_due + rounding)), code="payment_mismatch",
                                    details={"total": preview["total"], "cash_due": max(0, cash_due),
                                             "rounding": rounding, "cash_required": max(0, cash_due) + rounding})
         # «خليها رصيد للعميل» (U2-20 follow-up): the change the customer leaves, kept as his credit. The cash stays in
         # the drawer and his account is credited, in the same transaction as the sale
         if isinstance(change_to_credit, bool) or not isinstance(change_to_credit, int) or change_to_credit < 0:
-            raise ValidationFailed("الباقي غير صحيح")
+            raise ValidationFailed(msg("sale.change_invalid"))
         if change_to_credit:
             if not preview["customer_id"]:
-                raise ValidationFailed("الباقي يتساب رصيد لعميل متسجل بس: اختار العميل", code="customer_required")
+                raise ValidationFailed(msg("sale.keep_change_customer"), code="customer_required")
             if not paid_cash or delivery:
-                raise ValidationFailed("الباقي بيتساب رصيد من دفع نقدي في الصيدلية بس")
+                raise ValidationFailed(msg("sale.keep_change_cash_only"))
             # a real person only (owner 22/11): not the pharmacy's own account (E-Stock customer 1) and not a
             # contract customer (Hikma and the others), whose account is the contract's claim
             who = self.db.one("SELECT c.name, c.notes, c.contract_id, o.name org FROM customers c JOIN organizations o"
                               " ON o.id=c.org_id WHERE c.id=? AND c.org_id=?", (preview["customer_id"], ctx.org_id))
             if who["contract_id"] or preview.get("contract_id"):
-                raise ValidationFailed("عميل التعاقد مايتسابلوش باقي رصيد: حسابه مطالبة التعاقد", code="keep_change_contract")
+                raise ValidationFailed(msg("sale.keep_change_contract"), code="keep_change_contract")
             import re
             if (who["name"] or "").strip() == (who["org"] or "").strip() or re.search(
                     r"(^|؛ )كود إي ستوك: 1(؛|$)", who["notes"] or ""):
-                raise ValidationFailed("ده حساب الصيدلية نفسها: اختار العميل الحقيقي", code="keep_change_house")
+                raise ValidationFailed(msg("sale.keep_change_house"), code="keep_change_house")
             # only real change (review P1, OWNER_RULES): less than the cash paid and at most 50 EGP. Anything more
             # is an advance payment, which goes through the customer's account by the owner / a manager
             if change_to_credit > KEEP_CHANGE_MAX or change_to_credit >= paid_cash:
-                raise ValidationFailed(f"الباقي اللي يتساب رصيد لحد {egp(KEEP_CHANGE_MAX)} ج وأقل من المدفوع نقدي؛"
-                                       " أكتر من كده يبقى دفعة مقدمة من حساب العميل", code="keep_change_too_big")
+                raise ValidationFailed(msg("sale.keep_change_too_big").format(limit=egp(KEEP_CHANGE_MAX)), code="keep_change_too_big")
         if on_credit and not preview["customer_id"]:
-            raise ValidationFailed("البيع الآجل يحتاج تحديد العميل", code="customer_required")
+            raise ValidationFailed(msg("sale.credit_needs_customer"), code="customer_required")
         if fresh_credit:
             c = preview["customer"]
             if c["balance"] + on_credit > c["credit_limit"]:
-                raise Conflict("المبلغ يتجاوز حد الآجل للعميل", code="credit_limit",
+                raise Conflict(msg("sale.credit_limit"), code="credit_limit",
                                details={"balance": c["balance"], "limit": c["credit_limit"]})
         findings = self.safety_check(ctx, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
-            raise Conflict("تنبيهات سلامة دوائية تحتاج قرار قبل إتمام البيع", code="safety_unresolved",
+            raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",
                            details={"findings": [f.as_dict() for f in findings]})
         with self.db.transaction():
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
-                raise Conflict("عُدّلت الفاتورة أثناء الإتمام", code="stale_version")
+                raise Conflict(msg("sale.invoice_changed"), code="stale_version")
+            self._hospital_customer_check(ctx, s)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
             if self._reprice_contract(ctx, sid):
-                raise Conflict("تغيّر خصم التعاقد على هذه الفاتورة، راجع الإجمالي الجديد ثم أتمم البيع",
+                raise Conflict(msg("sale.contract_discount_changed"),
                                code="price_changed", details={"reason": "contract"})
             if fresh_credit:         # #143: again inside the write lock, so two cashiers cannot pass it together
                 c = self.db.one("SELECT credit_limit FROM customers WHERE id=? AND org_id=?",
                                 (s["customer_id"], ctx.org_id))
                 bal = self.balance(ctx, s["customer_id"])
                 if not c or bal + on_credit > c["credit_limit"]:
-                    raise Conflict("المبلغ يتجاوز حد الآجل للعميل", code="credit_limit",
+                    raise Conflict(msg("sale.credit_limit"), code="credit_limit",
                                    details={"balance": bal, "limit": c["credit_limit"] if c else 0})
             total = subtotal = discount = 0
             below_cost, at_cost = [], []
+            hospital = store_of(s) == "hospital"
+            if hospital:
+                from ..inventory.hospital_store import lot_cost as hospital_lot_cost
             for l in preview["lines"]:
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
@@ -1118,7 +1195,8 @@ class Sales:
                     self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, batch_id, qty_base,"
                                     " unit_price, unit_cost, pack_price, pack_size) VALUES (?,?,?,?,?,?,?,?)",
                                     (new_id(), l["id"], a["batch_id"], a["qty"], a["unit_price"],
-                                     cost_row["avg_cost"] if cost_row else None, a["pack_price"], a["pack_size"]))
+                                     (hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
+                                     or (cost_row["avg_cost"] if cost_row else None), a["pack_price"], a["pack_size"]))
                 gross = line_gross((a["qty"], a) for a in plan)
                 disc = discount_of(gross, l["discount_bp"])
                 fixed_part = min(l["discount_amount"], gross - disc)     # stored as applied: line_fixed adds up
@@ -1127,11 +1205,14 @@ class Sales:
                 # each line against the one the cashier confirmed: two price changes that cancel out keep the
                 # total but not the lines (#324 M2-07)
                 if (gross, disc) != (l["gross"], l["discount"]):
-                    raise Conflict("تغيّر السعر أثناء الإتمام، راجع الفاتورة", code="price_changed")
+                    raise Conflict(msg("sale.price_changed"), code="price_changed")
                 subtotal += gross
                 discount += disc
-                if disc and cost_row and cost_row["avg_cost"] is not None:
-                    cost = Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100   # avg_cost is EGP per base unit
+                line_cost = (self._hospital_cost(ctx, plan) if hospital else
+                             Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100      # avg_cost is EGP per base unit
+                             if cost_row and cost_row["avg_cost"] is not None else None)
+                if disc and line_cost is not None:
+                    cost = line_cost
                     if Decimal(net) < cost:
                         below_cost.append({"line_no": l["line_no"], "name": l["item"]["name"],
                                            "net": net, "cost": cost_piasters(cost)})
@@ -1144,7 +1225,7 @@ class Sales:
                 total += net
             if below_cost:
                 # U2-33, update 3 (owner: «امنعه أساساً»): refused for everyone, the owner included
-                raise Conflict("الخصم ينزل بالسعر عن التكلفة؛ البيع بخسارة ممنوع لأي حد. قلّل الخصم لحد سعر التكلفة",
+                raise Conflict(msg("sale.discount_below_cost"),
                                code="below_cost_refused",
                                details={"lines": [{"line_no": b["line_no"], "name": b["name"]} for b in below_cost]})
             cost_reason = str(cost_reason or "").strip()[:200] or None
@@ -1152,11 +1233,11 @@ class Sales:
                 # down to cost only, by the owner or a manager, with a written reason (U2-33)
                 ctx.require("sales.below_cost")
                 if not cost_reason or len(cost_reason) < 3:
-                    raise Conflict("الخصم بيوصّل الصنف لسعر التكلفة بالضبط: اكتب السبب", code="at_cost_reason",
+                    raise Conflict(msg("sale.discount_at_cost_reason"), code="at_cost_reason",
                                    details={"lines": [{"line_no": b["line_no"], "name": b["name"]} for b in at_cost]})
             total += s["delivery_fee"] or 0
             if total != preview["total"]:
-                raise Conflict("تغيّر السعر أثناء الإتمام، راجع الفاتورة", code="price_changed")
+                raise Conflict(msg("sale.price_changed"), code="price_changed")
             no = self._next_no(ctx, s["branch_id"], "sale")
             if delivery:              # the courier carries the cash until he hands it in
                 # B2: a delivery paid by card / InstaPay / wallet / credit has cash_due 0: the goods are on the road
@@ -1270,25 +1351,26 @@ class Sales:
         # an empty list is a sale worth nothing (100% discount, #324 M11): the total check below still refuses
         # it for any sale that costs something
         if not isinstance(payments, list) or len(payments) > 6:
-            raise ValidationFailed("طريقة الدفع غير صحيحة")
+            raise ValidationFailed(msg("sale.payment_method"))
         channels = {r["id"]: dict(r) for r in self.db.all(
             "SELECT * FROM payment_channels WHERE org_id=? AND is_active=1", (ctx.org_id,))}
         out = []
         for p in payments:
             if not isinstance(p, dict):
-                raise ValidationFailed("طريقة الدفع غير صحيحة")
+                raise ValidationFailed(msg("sale.payment_method"))
             m, amount, ch = p.get("method"), p.get("amount"), p.get("channel_id") or None
             # true is not 1 piaster (#324 M2-19)
             if m not in ("cash", "card", "transfer", "credit") or isinstance(amount, bool) \
                     or not isinstance(amount, int) or amount < 0:
-                raise ValidationFailed("طريقة الدفع غير صحيحة")
+                raise ValidationFailed(msg("sale.payment_method"))
             if amount == 0:
                 continue
             if m in ("card", "transfer"):
                 kinds = [c for c in channels.values() if c["kind"] == m]
                 if kinds and (ch not in channels or channels[ch]["kind"] != m):
-                    raise ValidationFailed("اختر " + ("الجهاز" if m == "card" else "المحفظة / طريقة التحويل"),
-                                           code="channel_required", details={"method": m})
+                    raise ValidationFailed(
+                        msg("sale.channel_card_required" if m == "card" else "sale.channel_wallet_required"),
+                        code="channel_required", details={"method": m})
                 if not kinds:
                     ch = None
             else:
@@ -1348,11 +1430,50 @@ class Sales:
         with self.db.transaction():
             s = self._draft(ctx, sid)
             if s["created_by"] != ctx.user_id:
-                raise Forbidden("هذه الفاتورة مفتوحة باسم شخص آخر")
+                raise Forbidden(msg("sale.invoice_open_by_other"))
             self._audit_tab_loss(ctx, s, "sale.tab_discarded", self._tab_value(ctx, sid))   # SEC8
             self.db.execute("UPDATE sales SET status='voided', voided_by=?, voided_at=?, void_reason=? WHERE id=?",
                             (ctx.user_id, _now(), "تبويب أُغلق قبل البيع", sid))
             self.db.execute("UPDATE sale_deliveries SET status='cancelled' WHERE sale_id=?", (sid,))
+
+    def _set_store(self, ctx: Context, s: dict, owner, branch) -> None:
+        """0055 (owner 04/12/2026): the invoice's store, before its first line. The hospital's store needs the
+        feature on and a Hikma branch: its customer becomes the invoice's customer (the claim is per customer)."""
+        from ..inventory import hospital_store
+        from ..reports import hikma_claim
+        if owner not in STORES:
+            raise ValidationFailed(msg("sale.warehouse_unknown"))
+        if owner == store_of(s):
+            if owner == "pharmacy" or not branch:
+                return
+        if self.db.one("SELECT 1 FROM sale_lines WHERE sale_id=? AND org_id=? LIMIT 1", (s["id"], ctx.org_id)):
+            raise Conflict(msg("sale.warehouse_change_with_items"), code="store_has_lines")
+        if owner == "hospital":
+            hospital_store.require_enabled(self.db, ctx)
+            st = hikma_claim.settings(self.db, ctx.org_id)
+            if branch not in st:
+                raise ValidationFailed(msg("sale.hospital_branch_choose"))
+            cid = st[branch]["customer_id"]
+            if not cid:
+                raise ValidationFailed(msg("sale.hospital_branch_no_customer"),
+                                       code="no_customer")
+            self.db.execute("UPDATE sales SET customer_id=? WHERE id=? AND org_id=?", (cid, s["id"], ctx.org_id))
+        self.db.execute("UPDATE sales SET stock_owner=? WHERE id=? AND org_id=?", (owner, s["id"], ctx.org_id))
+        audit.record(self.db, ctx, "sale.store", "sale", s["id"], before={"stock_owner": store_of(s)},
+                     after={"stock_owner": owner, "hikma_branch": branch if owner == "hospital" else None})
+
+    def _hospital_customer_check(self, ctx: Context, s: dict) -> None:
+        """An invoice of the hospital's store is sold to a Hikma branch only (owner 04/12/2026): the claim takes
+        the hospital's half from those customers' invoices; sold to anyone else, it would never be claimed."""
+        if store_of(s) != "hospital":
+            return
+        from ..inventory import hospital_store
+        from ..reports import hikma_claim
+        hospital_store.require_enabled(self.db, ctx)
+        ids = {v["customer_id"] for v in hikma_claim.settings(self.db, ctx.org_id).values() if v["customer_id"]}
+        if s["customer_id"] not in ids:
+            raise Conflict(msg("sale.hospital_customer_required"),
+                           code="hospital_customer")
 
     def set_details(self, ctx: Context, sid: str, data: dict) -> dict:
         """On an open invoice: customer, store/delivery, delivery address/phone/courier/fee."""
@@ -1363,13 +1484,15 @@ class Sales:
             if "customer_id" in data:
                 cid = data["customer_id"] or None
                 if cid and not self.db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id)):
-                    raise NotFound("العميل غير موجود")
+                    raise NotFound(msg("sale.customer_not_found"))
                 self.db.execute("UPDATE sales SET customer_id=? WHERE id=?", (cid, sid))
                 from . import contracts
                 contracts.apply(self.db, sid)
+            if "stock_owner" in data:
+                self._set_store(ctx, s, data["stock_owner"], data.get("hikma_branch"))
             if "kind" in data:
                 if data["kind"] not in ("store", "delivery"):
-                    raise ValidationFailed("نوع الفاتورة غير صحيح")
+                    raise ValidationFailed(msg("sale.invoice_type_invalid"))
                 self.db.execute("UPDATE sales SET kind=? WHERE id=?", (data["kind"], sid))
                 if data["kind"] == "delivery":
                     self.db.execute("INSERT OR IGNORE INTO sale_deliveries (sale_id, org_id) VALUES (?,?)",
@@ -1384,11 +1507,11 @@ class Sales:
             if isinstance(d, dict):
                 kind = self.db.one("SELECT kind FROM sales WHERE id=?", (sid,))["kind"]
                 if kind != "delivery":
-                    raise ValidationFailed("الفاتورة ليست توصيلًا")
+                    raise ValidationFailed(msg("sale.not_a_delivery"))
                 fee = d.get("fee", None)
                 if fee is not None:
                     if isinstance(fee, bool) or not isinstance(fee, int) or not 0 <= fee <= 100000:   # #324 M2-19
-                        raise ValidationFailed("رسوم التوصيل غير صحيحة")
+                        raise ValidationFailed(msg("sale.delivery_fee_invalid"))
                     self.db.execute("UPDATE sales SET delivery_fee=? WHERE id=?", (fee, sid))
                 for k in ("address", "phone", "courier"):
                     if k in d:
@@ -1406,12 +1529,12 @@ class Sales:
             s = self._draft(ctx, sid)
             l = self.db.one("SELECT * FROM sale_lines WHERE id=? AND sale_id=?", (line_id, sid))
             if not l:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("sale.line_not_found"))
             losses = self._discount_losses(ctx, sid)
             cut = None
             if qty_base is not None:
                 if not isinstance(qty_base, int) or qty_base <= 0:
-                    raise ValidationFailed("الكمية غير صحيحة")
+                    raise ValidationFailed(msg("sale.qty_invalid"))
                 if qty_base < l["qty_base"]:          # SEC8 review: a lowered quantity is audited like a removed line
                     cut = self._tab_value(ctx, sid, line_id)
                 # more units at a typed discount is a bigger discount: the person changing the quantity must be
@@ -1426,7 +1549,7 @@ class Sales:
                 others = self.db.one("SELECT coalesce(sum(qty_base),0) q FROM sale_lines WHERE sale_id=? AND"
                                      " item_id=? AND id<>?", (sid, l["item_id"], line_id))["q"]
                 svc = self.db.one("SELECT is_service FROM items WHERE id=?", (l["item_id"],))["is_service"]
-                sellable, expired, recalled = (10 ** 9, 0, 0) if svc else self._held(ctx, s["branch_id"], l["item_id"])
+                sellable, expired, recalled = (10 ** 9, 0, 0) if svc else self._held(ctx, s["branch_id"], l["item_id"], store_of(s))
                 item = self.db.one("SELECT pack_size, base_unit_name, pack_unit_name FROM items WHERE id=?",
                                    (l["item_id"],))
                 if others + qty_base > sellable:
@@ -1435,7 +1558,7 @@ class Sales:
                                 (qty_base, 1 if qty_base % item["pack_size"] else 0, line_id))
             if discount_bp is not None:
                 if not isinstance(discount_bp, int) or not 0 <= discount_bp <= 10000:
-                    raise ValidationFailed("نسبة الخصم غير صحيحة")
+                    raise ValidationFailed(msg("sale.discount_pct_invalid"))
                 if discount_bp > ctx.discount_limit_bp:
                     raise discount_denied(ctx, discount_bp)
                 self.db.execute("UPDATE sale_lines SET discount_bp=?, discount_amount=0, discount_source=NULL,"
@@ -1444,7 +1567,7 @@ class Sales:
                                  ctx.approver_id if discount_bp and discount_bp > ctx.max_discount_bp else None, line_id))
             if discount_amount is not None:
                 if isinstance(discount_amount, bool) or not isinstance(discount_amount, int) or discount_amount < 0:
-                    raise ValidationFailed("مبلغ الخصم غير صحيح")
+                    raise ValidationFailed(msg("sale.discount_amount_invalid"))
                 self.db.execute("UPDATE sale_lines SET discount_amount=?, discount_bp=0, discount_source=NULL,"
                                 " discount_by=?, discount_approved_by=NULL, discount_approved_bp=NULL WHERE id=?",
                                 (discount_amount, ctx.user_id if discount_amount else None, line_id))
@@ -1471,15 +1594,31 @@ class Sales:
             disc = l["discount"]
             if disc <= 0:
                 continue
-            c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
-                            (ctx.org_id, draft["branch_id"], l["item_id"]))
-            if not c or c["avg_cost"] is None:
-                continue
-            cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
+            if store_of(draft) == "hospital":       # the hospital's lots at their own cost (Codex on #620)
+                cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                if cost is None:
+                    continue
+            else:
+                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
+                                (ctx.org_id, draft["branch_id"], l["item_id"]))
+                if not c or c["avg_cost"] is None:
+                    continue
+                cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
             loss = min(Decimal(disc), cost - l["net"])
             if loss > 0:
                 out[l["id"]] = (loss, l, disc)
         return out
+
+    def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
+        """Exact piasters: the hospital lots' own cost of these allocations; None when any has no cost (unknown)."""
+        from ..inventory.hospital_store import lot_cost
+        total = Decimal(0)
+        for a in allocations:
+            c = lot_cost(self.db, ctx.org_id, a.get("batch_id"))
+            if c is None:
+                return None
+            total += Decimal(c) * a["qty"] * 100
+        return total if allocations else None
 
     def _check_below_cost(self, ctx: Context, sid: str, before: dict | None) -> None:
         """Refused when a change makes any line's discount go further under cost than it was (U2-33): typed, not
@@ -1491,16 +1630,15 @@ class Sales:
             if loss <= (before.get(lid) or (0,))[0]:
                 continue
             name = l["item"]["name"]
-            msg = (f"خصم التعاقد بينزّل {name} تحت التكلفة؛ ممنوع. بيعه من غير التعاقد أو شيل الصنف"
-                   if l.get("discount_source") == "contract" else
-                   f"الخصم ده يخلّي {name} تحت التكلفة؛ ممنوع لأي حد (أقل سعر مسموح هو سعر التكلفة)")
-            details = {"label": f"خصم تحت التكلفة على {name}", "line_id": lid}
+            note = msg("sale.line_below_cost_contract" if l.get("discount_source") == "contract"
+                       else "sale.line_below_cost").format(name=name)
+            details = {"label": msg("sale.below_cost_label").format(name=name), "line_id": lid}
             if ctx.can("costs.read"):
                 import math
                 most = max(0, disc - math.ceil(loss))          # the discount on this line that stays at cost
-                msg += f" (أقصى خصم على الصنف {egp(most)} ج)"
+                note += msg("sale.line_below_cost_max").format(amount=egp(most))
                 details["max_discount"] = most
-            raise ValidationFailed(msg, code="below_cost", details=details)
+            raise ValidationFailed(note, code="below_cost", details=details)
 
     def _check_fixed_discounts(self, ctx: Context, sid: str, line_id: str | None) -> None:
         """A fixed discount is held to the same limit as a percent: its share of the line's price (and the invoice
@@ -1511,8 +1649,8 @@ class Sales:
             if l["id"] != line_id or not l["discount_amount"]:
                 continue
             if l["discount_amount"] > l["gross"]:     # U2-0: a discount bigger than the line is impossible, not a warning
-                raise ValidationFailed(f"الخصم ({egp(l['discount_amount'])} ج) أكبر من قيمة الصنف ({egp(l['gross'])} ج):"
-                                       " قلّل الخصم الأول",
+                raise ValidationFailed(msg("sale.item_discount_exceeds",
+                                           discount=egp(l['discount_amount']), gross=egp(l['gross'])),
                                        code="discount_exceeds_value")
             fixed = l["discount"] - l["invoice_share"] - discount_of(l["gross"], l["discount_bp"])
             bp = equivalent_bp(fixed, l["gross"])
@@ -1524,8 +1662,9 @@ class Sales:
         if draft.get("invoice_discount_amount"):
             left = draft["subtotal"] - sum(l["discount"] - l["invoice_share"] for l in draft["lines"])
             if draft["invoice_discount_amount"] > left:     # U2-0: more than what is left to pay is impossible
-                raise ValidationFailed(f"خصم الفاتورة ({egp(draft['invoice_discount_amount'])} ج) أكبر من قيمتها"
-                                       f" ({egp(left)} ج): قلّل الخصم الأول", code="discount_exceeds_value")
+                raise ValidationFailed(msg("sale.invoice_discount_exceeds",
+                                           discount=egp(draft['invoice_discount_amount']), left=egp(left)),
+                                       code="discount_exceeds_value")
         if draft.get("invoice_discount_amount") or draft.get("invoice_discount_bp"):
             own = own_discount(draft["lines"])
             bp = equivalent_bp(own, draft["subtotal"])
@@ -1540,13 +1679,13 @@ class Sales:
         """One discount on the whole invoice, EGP (piasters) or percent, after the lines' own discounts; spread over
         the lines by the largest-remainder rule (`invoice_discount_shares`). 0 / 0 removes it."""
         ctx.require("sales.create")
-        for v, what in ((amount, "مبلغ"), (bp, "نسبة")):
+        for v, note in ((amount, msg("sale.discount_amount_invalid")), (bp, msg("sale.discount_pct_invalid"))):
             if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
-                raise ValidationFailed(f"{what} الخصم غير صحيح")
+                raise ValidationFailed(note)
         if bp is not None and bp > 10000:
-            raise ValidationFailed("نسبة الخصم غير صحيحة")
+            raise ValidationFailed(msg("sale.discount_pct_invalid"))
         if amount and bp:
-            raise ValidationFailed("الخصم على الفاتورة يا مبلغ يا نسبة")
+            raise ValidationFailed(msg("sale.discount_both"))
         amount, bp = amount or 0, bp or 0
         with self.db.transaction():
             s = self._draft(ctx, sid)
@@ -1566,15 +1705,16 @@ class Sales:
         """out -> delivered -> settled. 'settled' = the courier handed the cash: it enters the drawer now."""
         ctx.require("sales.create")
         if status not in ("delivered", "settled"):
-            raise ValidationFailed("الحالة غير صحيحة")
+            raise ValidationFailed(msg("sale.delivery_state_invalid"))
         with self.db.transaction():
-            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id FROM sale_deliveries d"
+            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by"
+                            " FROM sale_deliveries d"
                             " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?", (sid, ctx.org_id))
             if not d or d["sale_status"] != "completed":
-                raise NotFound("فاتورة التوصيل غير موجودة")
+                raise NotFound(msg("sale.delivery_not_found"))
             order = ["out", "delivered", "settled"]
             if d["status"] not in order or order.index(status) <= order.index(d["status"]):
-                raise Conflict("هذه الحالة سُجّلت من قبل", code="delivery_state")
+                raise Conflict(msg("sale.delivery_state_taken"), code="delivery_state")
             if status == "settled":
                 if not d["shift_id"]:
                     # B2 review P1: a sale in no shift yet joins the open one; with none open (a 0-cash delivery
@@ -1592,13 +1732,45 @@ class Sales:
             else:
                 self.db.execute("UPDATE sale_deliveries SET status='delivered', delivered_at=? WHERE sale_id=?",
                                 (_now(), sid))
-            audit.record(self.db, ctx, f"delivery.{status}", "sale", sid, after={"cash": d["cash_due"]})
+            # review full-2026-12-04 M-028, re-cut to keep the rule review #324 M3 set (any sales.create holder may
+            # settle another cashier's delivery): the settlement is no longer silent. The audit row names who
+            # settled and whose sale it was, and the owner is told when the two are not the same person, so the
+            # cash the courier handed can be accounted for after the fact.
+            by_another = bool(d["created_by"] and d["created_by"] != ctx.user_id)
+            audit.record(self.db, ctx, f"delivery.{status}", "sale", sid,
+                         after={"cash": d["cash_due"], "settled_by": ctx.user_id,
+                                "sale_created_by": d["created_by"], "settled_by_another": by_another})
+            if status == "settled" and by_another:
+                notify.emit(self.db, ctx, "delivery", "warning",
+                            f"تسليم فلوس توصيل فاتورة {d['sale_no']} — {egp(d['cash_due'])} ج",
+                            "سلّمها موظف غير اللي باع الفاتورة؛ راجع الخزينة قبل ما تقفل الشيفت.", "sale", sid)
         # committed: a cashier who may settle but not open another cashier's invoice still gets a success,
         # else the 403 released the retry key and the retry answered delivery_state (#324 M3)
         try:
             return self.get(ctx, sid)
         except Forbidden:
             return {"id": sid, "sale_no": d["sale_no"], "delivery": {"status": status}}
+
+    def _close_cashless_delivery(self, ctx: Context, sid: str, d) -> None:
+        """A delivery paid in full without cash (cash_due 0) closes with the return itself (owner 05/12/2026):
+        the customer is handing the goods back, so the order arrived and the courier carries nothing to hand
+        in. No cash moves, but the sale still has to land in a shift: a shift report counts the card / wallet
+        amount of the sales that belong to it, and a sale belonging to no shift is counted nowhere. So it joins
+        the open shift the way «وصل المبلغ إلى الخزينة» does, and with none open it waits for one exactly like
+        that path refuses (review P2)."""
+        shift = d["shift_id"] or cash.open_shift_id(self.db, ctx, d["branch_id"])
+        if not shift:
+            cash.require_open_shift(self.db, ctx, d["branch_id"])     # raises no_open_shift: nothing written
+        at = _now()
+        self.db.execute("UPDATE sale_deliveries SET status='settled', settled_at=?, settled_by=?,"
+                        " delivered_at=coalesce(delivered_at, ?) WHERE sale_id=? AND org_id=?",
+                        (at, ctx.user_id, at, sid, ctx.org_id))
+        if not d["shift_id"]:
+            self.db.execute("UPDATE sales SET shift_id=? WHERE id=? AND org_id=? AND shift_id IS NULL",
+                            (shift, sid, ctx.org_id))
+        audit.record(self.db, ctx, "delivery.settled", "sale", sid,
+                     before={"status": d["status"], "cash_due": d["cash_due"]},
+                     after={"status": "settled", "cash": 0, "closed_by": "return"})
 
     def open_deliveries(self, ctx: Context) -> list[dict]:
         ctx.require("sales.create")
@@ -1608,26 +1780,47 @@ class Sales:
             " AND d.status IN ('out','delivered') ORDER BY s.completed_at", (ctx.org_id, ctx.branch_id))]
 
     # ------------------------------------------------------------ returns / void
+    def refund_method_for(self, ctx: Context, sid: str, channel_id: str | None = None
+                          ) -> tuple[str | None, str | None]:
+        """The way the money goes back on this invoice, worked out here instead of on the screen (part 2 of
+        simple returns): one way paid -> that way; mixed -> the original tenders; nothing -> the plain reason."""
+        from . import refunds
+        s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
+        if not s:
+            raise NotFound(msg("sale.invoice_not_found"))
+        p = refunds.plan(self.db, ctx, s, rules=refunds.rule_settings(self.db, ctx.org_id))
+        method, channel = refunds.method_for(p)
+        if method is None:
+            raise Conflict(p["note"] or msg("sale.refund_no_method"), code="refund_no_method")
+        # a wallet the cashier picked is never thrown away (review of part 2, finding 4); and a channel only
+        # means anything for a wallet refund (finding 1)
+        return method, ((channel or channel_id) if method == "transfer" else None)
+
     def return_items(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
                      reason: str, give_back_change: bool = True, channel_id: str | None = None,
-                     _exchange: bool = False, _preview: bool = False, _exchange_sale_id: str | None = None) -> dict:
+                     _exchange: bool = False, _preview: bool = False, _exchange_sale_id: str | None = None,
+                     expected_refund: int | None = None, expected_change_back: int | None = None,
+                     expected_payments: list | None = None) -> dict:
         """lines: {sale_line_id: base_units_returned}. Stock goes back to the
         same batches it left from (latest-taken first)."""
         ctx.require("sales.return")
+        if refund_method in ("", "auto"):
+            # the one confirmation screen sends no choice when the sale was paid one way (part 2)
+            refund_method, channel_id = self.refund_method_for(ctx, sid, channel_id)
         if refund_method not in ("cash", "card", "credit", "transfer", "original"):
-            raise ValidationFailed("طريقة الاسترداد غير صحيحة")
+            raise ValidationFailed(msg("sale.refund_method_invalid"))
         if channel_id is not None and (refund_method != "transfer" or not isinstance(channel_id, str)):
-            raise ValidationFailed("اختار قناة التحويل الأصلية")
+            raise ValidationFailed(msg("sale.refund_wallet_original"))
         if not isinstance(reason, str) or len(reason.strip()) < 3:
-            raise ValidationFailed("اكتب سبب المرتجع")
+            raise ValidationFailed(msg("sale.return_reason"))
         if not isinstance(lines, dict) or not lines:      # a return of nothing is not a return
-            raise ValidationFailed("اختر الأصناف والكميات المرتجعة", code="empty_return")
+            raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         with self.db.transaction():
             s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
             if not s:
-                raise NotFound("الفاتورة غير موجودة")
+                raise NotFound(msg("sale.invoice_not_found"))
             if s["status"] != "completed":
-                raise Conflict("المرتجع يكون من فاتورة مكتملة فقط")
+                raise Conflict(msg("sale.return_only_completed"))
             if s["created_by"] != ctx.user_id:
                 ctx.require("sales.return_others")
             days = return_window_days(self.db, ctx.org_id)
@@ -1635,30 +1828,37 @@ class Sales:
             if age > days:
                 ctx.require("sales.return_late")
             if refund_method == "credit" and not s["customer_id"]:
-                raise ValidationFailed("الاسترداد على الحساب يحتاج عميل")
+                raise ValidationFailed(msg("sale.refund_account_needs_customer"))
             if s["kind"] == "delivery":
                 # the courier may still hold the money (or bring the goods back): a return before the settlement
                 # would refund, restock or reduce a debt for a sale whose outcome is not known yet
-                d = self.db.one("SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sid, ctx.org_id))
-                if not d or d["status"] != "settled":
-                    raise Conflict("لم تُسوَّ فاتورة التوصيل بعد؛ سجّل تسليم مبلغ التوصيل أولًا ثم أجرِ المرتجع",
+                # (owner 05/12/2026: only while he really holds CASH - an invoice paid in full without cash has
+                # nothing to hand in, so its return goes through and closes the delivery here)
+                from . import refunds
+                d = self.db.one("SELECT d.status, d.cash_due, s.shift_id, s.branch_id FROM sale_deliveries d"
+                                " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?",
+                                (sid, ctx.org_id))
+                if refunds.delivery_waits_for_cash(d):
+                    raise Conflict(msg("sale.delivery_not_settled").format(steps=refunds.DELIVERY_CASH_STEPS),
                                    code="delivery_not_settled")
+                if d["status"] != "settled":
+                    self._close_cashless_delivery(ctx, sid, d)
             refund = 0
             line_refunds: dict[str, int] = {}
             history: list[dict] | None = None
             restricted: list[str] = []
             for line_id, qty in lines.items():
                 if not isinstance(qty, int) or qty <= 0:
-                    raise ValidationFailed("كمية المرتجع غير صحيحة")
+                    raise ValidationFailed(msg("sale.return_qty_invalid"))
                 l = self.db.one("SELECT * FROM sale_lines WHERE id=? AND sale_id=?", (line_id, sid))
                 if not l:
-                    raise NotFound("السطر غير موجود في الفاتورة")
+                    raise NotFound(msg("sale.line_not_in_invoice"))
                 nr = self.db.one("SELECT c.name, i.name_en, i.name_ar FROM items i JOIN categories c ON c.id=i.category_id"
                                  " WHERE i.id=? AND c.no_return=1", (l["item_id"],))
                 if nr:
                     restricted.append(f"{nr['name_en'] or nr['name_ar']} ({nr['name']})")
                     if not ctx.allowed("sales.return_restricted"):
-                        raise Forbidden(f"هذا الصنف من قسم «{nr['name']}» ولا يُقبل إرجاعه ولا استبداله",
+                        raise Forbidden(msg("sale.return_restricted").format(section=nr["name"]),
                                         code="approval_required",
                                         details={"permission": "sales.return_restricted",
                                                  "label": f"مرتجع صنف من قسم «{nr['name']}»"})
@@ -1667,7 +1867,7 @@ class Sales:
                 is_service = bool(self.db.one("SELECT is_service FROM items WHERE id=?", (l["item_id"],))["is_service"])
                 remaining_returnable = sum(a["qty_base"] - a["returned_qty"] for a in allocs)
                 if qty > remaining_returnable:
-                    raise Conflict(f"أقصى كمية يمكن إرجاعها {remaining_returnable}", code="return_exceeds")
+                    raise Conflict(msg("sale.return_max_qty").format(qty=remaining_returnable), code="return_exceeds")
                 left = qty
                 kept = {a["id"]: a["qty_base"] - a["returned_qty"] for a in allocs}
                 fx = {"fixed": line_fixed(l)} if line_fixed(l) else {}     # sales before 0041: the call as before
@@ -1717,6 +1917,10 @@ class Sales:
                 left = max(0, s["total"] + s["rounding"] - (s["delivery_fee"] or 0) - paid_back)
                 new = left if emptied else min(refund, left)
                 rounding_back, refund = new - refund, new
+            if expected_refund is not None and refund != expected_refund:
+                # what the confirmation screen showed is what gets saved: anything else is read again (part 2)
+                raise Conflict(msg("sale.refund_changed_amount").format(before=egp(expected_refund), after=egp(refund)), code="refund_changed",
+                               details={"expected": expected_refund, "refund": refund})
             from ..finance import money
             from . import refunds
 
@@ -1757,14 +1961,13 @@ class Sales:
                     if channel_id is None and len(channels) == 1:
                         channel_id = channels[0]
                     if channel_id not in channels:
-                        raise Conflict("اختار المحفظة اللي اتدفعت بيها الفاتورة", code="refund_wallet_channel")
+                        raise Conflict(msg("sale.refund_wallet_paid_with"), code="refund_wallet_channel")
                     room = min(can, capacity["transfer", channel_id])
                     if refund > room:
-                        raise Conflict(f"المبلغ المتاح للرد للمحفظة الأصلية {egp(room)} ج",
+                        raise Conflict(msg("sale.refund_wallet_room").format(room=egp(room)),
                                        code="refund_exceeds_method", details={"max_transfer": room, "refund": refund})
                 if refund_method == "card" and max(0, by_card) < refund <= can:
-                    raise Conflict(f"الفاتورة دي ما اتدفعتش بالبطاقة بالمبلغ ده، فمينفعش يترد عليها"
-                                   f" (الحد الأقصى {egp(max(0, min(by_card, can)))} ج)",
+                    raise Conflict(msg("sale.refund_card_amount").format(max=egp(max(0, min(by_card, can)))),
                                    code="refund_exceeds_method", details={"max_card": max(0, min(by_card, can)), "refund": refund})
                 # also inside an exchange: the replacement would record this money as cash-paid, and its own return
                 # could then pay it out in cash (Codex P1 on #403), so card money never turns into cash without
@@ -1775,22 +1978,21 @@ class Sales:
                     if _preview:
                         ctx.require(permission)
                     elif not ctx.approver_id or permission not in ctx.approver_permissions:
-                        raise Forbidden("رد مبلغ البطاقة أو التحويل نقدًا يحتاج الرقم السري للمالك أو المدير وسبب مكتوب",
+                        raise Forbidden(msg("sale.cash_override_needs_approval"),
                                         code="approval_required", details={"permission": permission})
                 if refund > can:
                     how = "نقدًا" if refund_method == "cash" else "على البطاقة"
                     if unreceived:
-                        raise Conflict(f"تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد {how} (الحد الأقصى {egp(can)} ج)",
+                        raise Conflict(msg("sale.refund_transfer_unconfirmed").format(how=how, can=egp(can)),
                                        code="cash_refund_exceeds_paid",
                                        details={"max_cash": can, "refund": refund, "transfer_not_received": True})
-                    raise Conflict(f"هذا الجزء من الفاتورة كان آجلًا على حساب العميل فلا يُرد {how} (الحد الأقصى"
-                                   f" {egp(can)} ج)؛ أعد الباقي على حساب العميل",
+                    raise Conflict(msg("sale.credit_part_not_cash", how=how, can=egp(can)),
                                    code="cash_refund_exceeds_paid", details={"max_cash": can, "refund": refund})
             if (refund_method == "credit" and rules["refund_cap_mixed_credit"]
                     and refunds.has_multiple_tenders(self.db, ctx.org_id, s)):
                 limit = dict(refunds.original_capacity(self.db, ctx, s, 0, rules=rules))["credit", None]
                 if refund > limit:
-                    raise Conflict(f"المبلغ المتاح للرد على حساب العميل {egp(limit)} ج",
+                    raise Conflict(msg("sale.refund_credit_room").format(limit=egp(limit)),
                                    code="refund_exceeds_method", details={"max_credit": limit, "refund": refund})
 
             if refund_method in ("original", "card"):
@@ -1860,6 +2062,15 @@ class Sales:
                                                  (refund_method == "original" and s["paid_cash"])):
                 change_back = self._give_back_kept_change(
                     ctx, s, f"مرتجع فاتورة {s['sale_no']}: الباقي اللي اتساب رصيد رجع نقدي", kind="return")
+            if expected_change_back is not None and change_back != expected_change_back:
+                # the kept change handed back in cash is money too: it is confirmed on the same screen (part 2)
+                raise Conflict(msg("sale.change_changed").format(before=egp(expected_change_back), after=egp(change_back)), code="refund_changed",
+                               details={"expected_change_back": expected_change_back, "change_back": change_back})
+            if expected_payments is not None and _parts_key(payments) != _parts_key(expected_payments):
+                # where the money goes is what the cashier confirmed, not only how much (Codex on #601): another
+                # return on the same invoice in between can move the same total to another way
+                raise Conflict(msg("sale.refund_method_changed"), code="refund_changed",
+                               details={"expected_payments": expected_payments, "refund_payments": payments})
             wallet_parts = electronic.get(rid, [])
             audit.record(self.db, ctx, "sale.return", "sale", sid,
                          after={"return_id": rid, "refund": refund, "method": refund_method, "lines": lines,
@@ -1897,14 +2108,19 @@ class Sales:
         if term.isdigit() and len(term) <= 9:
             ids += [r["id"] for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND status='completed' AND sale_no=?"
                                                  " ORDER BY completed_at DESC LIMIT ?", (*args_base, int(term), limit))]
+        # M-022: both lookups start from the item or the customer (a handful of rows, by index) and only then
+        # read the sales; they used to start from every completed sale of the pharmacy and read every line of each
+        # (two sales completed at the same instant keep a fixed order: newest time, then highest id, so a limit never hides one by chance)
         ids += [r["id"] for r in self.db.all(
-            "SELECT DISTINCT s.id, s.completed_at FROM sales s JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id"
-            " WHERE s.org_id=? AND s.status='completed' AND (i.code=? OR i.id IN (SELECT item_id FROM item_barcodes"
-            " WHERE barcode=?)) ORDER BY s.completed_at DESC LIMIT ?", (ctx.org_id, term, term, limit))]
+            "SELECT s.id FROM sale_lines l JOIN sales s ON s.id=l.sale_id WHERE s.org_id=? AND s.status='completed'"
+            " AND l.item_id IN (SELECT id FROM items WHERE org_id=? AND code=? UNION"
+            " SELECT item_id FROM item_barcodes WHERE org_id=? AND barcode=?)"
+            " GROUP BY s.id ORDER BY s.completed_at DESC, s.id DESC LIMIT ?", (ctx.org_id, ctx.org_id, term, ctx.org_id, term, limit))]
         ids += [r["id"] for r in self.db.all(
-            "SELECT s.id FROM sales s JOIN customers c ON c.id=s.customer_id WHERE s.org_id=? AND s.status='completed'"
-            " AND (c.phone=? OR c.name LIKE ?) ORDER BY s.completed_at DESC LIMIT ?",
-            (ctx.org_id, term, f"%{term}%" if len(term) >= 3 else term, limit))]
+            "SELECT s.id FROM sales s WHERE s.org_id=? AND s.status='completed' AND s.customer_id IN"
+            " (SELECT id FROM customers WHERE org_id=? AND (phone=? OR name LIKE ?))"
+            " ORDER BY s.completed_at DESC, s.id DESC LIMIT ?",
+            (ctx.org_id, ctx.org_id, term, f"%{term}%" if len(term) >= 3 else term, limit))]
         days = return_window_days(self.db, ctx.org_id)
         out, seen = [], set()
         for sid in ids:
@@ -1930,6 +2146,26 @@ class Sales:
         return out
 
     # ------------------------------------------------------------ part 3 item 6a: return + replacement in one go
+    def return_quote(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
+                     channel_id: str | None = None) -> dict:
+        """What the one confirmation screen shows before saving (owner 04/12/2026, part 2 of simple returns):
+        the items going back to stock and where the money goes, worked out by running the whole return and
+        rolling it back, so nothing is written and the figures are the real ones."""
+        if self.db.conn.in_transaction:
+            raise RuntimeError("return_quote runs only at the top level")
+
+        class _Undo(Exception):
+            pass
+        try:
+            with self.db.transaction():
+                r = self.return_items(ctx, sid, lines, refund_method=refund_method, reason="معاينة المرتجع",
+                                      channel_id=channel_id, _preview=True)
+                raise _Undo(r)
+        except _Undo as u:
+            done = u.args[0]
+            return {"lines": lines, "refund": done["refund"], "payments": done["refund_payments"],
+                    "change_back": done.get("change_back", 0)}
+
     def return_value(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
                      new_sid: str | None = None, channel_id: str | None = None, quote: bool = False
                      ) -> int | tuple[int, int] | dict:
@@ -1977,12 +2213,12 @@ class Sales:
         ctx.require("sales.create")
         if pay_method not in ("cash", "card", "transfer", "credit") or refund_method not in (
                 "cash", "credit", "card", "transfer", "original"):
-            raise ValidationFailed("طريقة الدفع غير صحيحة")
+            raise ValidationFailed(msg("sale.payment_method"))
         if not isinstance(reason, str) or len(reason.strip()) < 3:
-            raise ValidationFailed("اكتب سبب الاستبدال")
+            raise ValidationFailed(msg("sale.exchange_reason_required"))
         reason = f"استبدال: {reason.strip()}"
         if sid == new_sid:
-            raise ValidationFailed("فاتورة الاستبدال لازم تكون فاتورة جديدة")
+            raise ValidationFailed(msg("sale.exchange_new_invoice"))
         if request_id:
             done = self.db.one("SELECT status, complete_request_id FROM sales WHERE id=? AND org_id=?",
                                (new_sid, ctx.org_id))
@@ -1993,18 +2229,18 @@ class Sales:
         with self.db.transaction():
             orig = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
             if not orig:
-                raise NotFound("الفاتورة غير موجودة")
+                raise NotFound(msg("sale.invoice_not_found"))
             if orig["status"] != "completed":
-                raise Conflict("المرتجع يكون من فاتورة مكتملة فقط")
+                raise Conflict(msg("sale.return_only_completed"))
             if orig["created_by"] != ctx.user_id:
                 ctx.require("sales.return_others")
             new = self._draft(ctx, new_sid)
             if new["branch_id"] != orig["branch_id"]:
-                raise ValidationFailed("الاستبدال بيكون في نفس الفرع اللي اتباعت منه الفاتورة", code="exchange_branch")
+                raise ValidationFailed(msg("sale.exchange_same_branch"), code="exchange_branch")
             if new["kind"] == "delivery":
-                raise ValidationFailed("الاستبدال بيكون في الصيدلية بس، مش توصيل", code="exchange_delivery")
+                raise ValidationFailed(msg("sale.exchange_pharmacy_only"), code="exchange_delivery")
             if orig["customer_id"] and new["customer_id"] and orig["customer_id"] != new["customer_id"]:
-                raise ValidationFailed("فاتورة الاستبدال لنفس عميل الفاتورة الأصلية", code="customer_mismatch")
+                raise ValidationFailed(msg("sale.exchange_same_customer"), code="customer_mismatch")
             if orig["customer_id"] and not new["customer_id"]:
                 self.db.execute("UPDATE sales SET customer_id=? WHERE id=? AND org_id=?",
                                 (orig["customer_id"], new_sid, ctx.org_id))
@@ -2019,11 +2255,11 @@ class Sales:
                 r_value = ret["refund"]
                 n_total = self.get(ctx, new_sid)["total"]
                 if expected_new_total is not None and n_total != expected_new_total:   # not what the screen showed
-                    raise Conflict("إجمالي فاتورة الاستبدال اتغير؛ راجع الأرقام", code="price_changed",
+                    raise Conflict(msg("sale.exchange_total_changed"), code="price_changed",
                                    details={"new_total": n_total})
                 refund_due = exchange_due(ret["refund_payments"], n_total)
                 if expected_refund_due is not None and refund_due != expected_refund_due:
-                    raise Conflict("توزيع مبلغ المرتجع اتغير؛ راجع الأرقام", code="refund_changed",
+                    raise Conflict(msg("sale.exchange_split_changed"), code="refund_changed",
                                    details={"refund_due": refund_due})
                 cash_back = sum(p["amount"] for p in refund_due if p["method"] == "cash")
                 from .attachments import transfer_state
@@ -2071,7 +2307,7 @@ class Sales:
                        "settled": {"pay": extra, "refund": max(0, r_value - n_total)}}
                 audit.record(self.db, ctx, "sale.exchange", "sale", new_sid, after=out)
         if repriced:
-            raise Conflict("تغيّر خصم التعاقد على فاتورة الاستبدال، راجع الإجمالي الجديد", code="price_changed",
+            raise Conflict(msg("sale.contract_discount_changed_exchange"), code="price_changed",
                            details={"reason": "contract"})
         return {**out, "sale": sale}
 
@@ -2082,7 +2318,7 @@ class Sales:
         root = self.db.one("SELECT coalesce(part_of,id) id FROM sale_returns WHERE id=? AND org_id=?",
                            (rid, ctx.org_id))
         if not root:
-            raise NotFound("المرتجع غير موجود")
+            raise NotFound(msg("sale.return_not_found"))
         rid = root["id"]
         r = dict(self.db.one("SELECT r.*, u.full_name by_name FROM sale_returns r LEFT JOIN users u ON u.id=r.created_by"
                              " WHERE r.id=? AND r.org_id=?", (rid, ctx.org_id)))
@@ -2105,26 +2341,30 @@ class Sales:
     def void(self, ctx: Context, sid: str, reason: str) -> dict:
         ctx.require("sales.void")
         if len((reason or "").strip()) < 5:
-            raise ValidationFailed("اكتب سبب الإلغاء")
+            raise ValidationFailed(msg("sale.void_reason_required"))
         with self.db.transaction():
             s = self.db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sid, ctx.org_id))
             if not s:
-                raise NotFound("الفاتورة غير موجودة")
+                raise NotFound(msg("sale.invoice_not_found"))
             if s["status"] == "draft":
                 self._audit_tab_loss(ctx, s, "sale.tab_discarded", self._tab_value(ctx, sid), reason)   # SEC8
                 self.db.execute("UPDATE sales SET status='voided', voided_by=?, voided_at=?, void_reason=?"
                                 " WHERE id=?", (ctx.user_id, _now(), reason, sid))
                 return self.get(ctx, sid)
             if s["status"] != "completed":
-                raise Conflict("الفاتورة ملغاة بالفعل")
+                raise Conflict(msg("sale.already_void"))
+            # owner 04/12 (hub #35): a delivery order the customer cancelled before it was delivered («out»: the goods
+            # are back in the pharmacy, no money came in) is cancelled on any day; every other sale same day only
+            courier_out = s["kind"] == "delivery" and (self.db.one(
+                "SELECT status FROM sale_deliveries WHERE sale_id=? AND org_id=?", (sid, ctx.org_id)) or {"status": None})["status"] == "out"
             lo, hi = local_day_bounds(local_today())
-            if not lo <= s["completed_at"] < hi:
-                raise Forbidden("إلغاء الفاتورة مسموح في نفس اليوم فقط؛ استخدم المرتجع", code="void_too_late")
+            if not courier_out and not lo <= s["completed_at"] < hi:
+                raise Forbidden(msg("sale.void_same_day"), code="void_too_late")
             # any return, not only one that refunded money: a line sold for nothing (100% discount) returns
             # with a refund of 0, and voiding after it would put the same units on the shelf a second time
             if s["returned_total"] or self.db.one("SELECT 1 FROM sale_returns WHERE sale_id=? AND org_id=?",
                                                   (sid, ctx.org_id)):
-                raise Conflict("الفاتورة عليها مرتجع؛ لا يمكن إلغاؤها")
+                raise Conflict(msg("sale.void_has_returns"))
             for a in self.db.all("SELECT a.*, l.item_id FROM sale_allocations a JOIN sale_lines l"
                                  " ON l.id=a.sale_line_id JOIN items i ON i.id=l.item_id WHERE l.sale_id=? AND i.is_service=0",
                                  (sid,)):
@@ -2153,7 +2393,14 @@ class Sales:
             self.db.execute("UPDATE sales SET status='voided', voided_by=?, voided_at=?, void_reason=?,"
                             " void_shift_id=?, void_register_recorded=?, version=version+1 WHERE id=?",
                             (ctx.user_id, _now(), reason, acting_shift, int(acting_shift is not None), sid))
-            audit.record(self.db, ctx, "sale.void", "sale", sid, after={"reason": reason})
+            after = {"reason": reason}
+            if courier_out:          # review A S1: a courier cancel is findable later, with what must go back by hand
+                from .attachments import transfer_state
+                after.update(courier_cancel=True, delivery_status="out", sale_day=s["completed_at"][:10],
+                             give_back_card=s["paid_card"] or 0,
+                             give_back_transfer=transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"]
+                             if s["paid_transfer"] else 0)
+            audit.record(self.db, ctx, "sale.void", "sale", sid, after=after)
             notify.emit(self.db, ctx, "void", "error", f"إلغاء فاتورة {s['sale_no']} — {egp(s['total'])} ج",
                         f"السبب: {reason.strip()}" + registers.alert_suffix(self.db, ctx, s["branch_id"]), "sale", sid)
         # Codex P1: the kept change paid back with the void, shown to the cashier on its own
@@ -2224,21 +2471,21 @@ class Sales:
             params.append(sale_no)
         elif date_from and date_to:
             if mine_only:
-                raise Forbidden("فواتير الأيام السابقة للمدير والمالك فقط", code="forbidden",
+                raise Forbidden(msg("sale.totals_managers_only"), code="forbidden",
                                 details={"permission": "sales.totals"})
             try:
                 d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
             except ValueError:
-                raise ValidationFailed("التاريخ غير صحيح")
+                raise ValidationFailed(msg("sale.date_invalid"))
             if d2 < d1:
-                raise ValidationFailed("تاريخ النهاية قبل البداية")
+                raise ValidationFailed(msg("money.period_invalid"))
             q += " AND s.completed_at>=? AND s.completed_at<?"
             params += [local_day_bounds(d1)[0], local_day_bounds(d2)[1]]
             limit = 5000
         else:
             d = date.fromisoformat(day) if day else local_today()
             if mine_only and d != local_today():
-                raise Forbidden("فواتير الأيام السابقة للمدير والمالك فقط", code="forbidden",
+                raise Forbidden(msg("sale.totals_managers_only"), code="forbidden",
                                 details={"permission": "sales.totals"})
             lo, hi = local_day_bounds(d)
             q += " AND s.completed_at>=? AND s.completed_at<?"
@@ -2250,7 +2497,7 @@ class Sales:
     def day_summary(self, ctx: Context, day: str | None = None) -> dict:
         ctx.require("sales.read")
         if not ctx.can("sales.totals"):
-            raise Forbidden("إجمالي المبيعات للمدير والمالك فقط", code="forbidden",
+            raise Forbidden(msg("sale.totals_managers_only"), code="forbidden",
                             details={"permission": "sales.totals"})
         d = date.fromisoformat(day) if day else local_today()
         lo, hi = local_day_bounds(d)

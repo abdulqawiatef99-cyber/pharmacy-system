@@ -37,6 +37,7 @@ PERMISSIONS: dict[str, str] = {
     "purchases.approve": "اعتماد فواتير الشراء وإضافتها للمخزون",
     "purchases.cancel": "إلغاء فاتورة شراء معتمدة",
     "purchases.return_bonus_part": "مرتجع جزئي لسطر شراء عليه بونص (بسبب مكتوب)",
+    "purchases.return_by_box": "مرتجع مورد بالعلبة",
     "inventory.read": "عرض المخزون",
     "inventory.adjust": "تسويات المخزون",
     "inventory.count": "تسجيل الجرد",
@@ -79,7 +80,7 @@ GROUPS: list[tuple[str, list[str]]] = [
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
-                         "purchases.cancel", "purchases.return_bonus_part", "items.read", "items.write", "items.add_duplicate", "items.price", "items.import", "items.no_return", "items.hidden",
+                         "purchases.cancel", "purchases.return_bonus_part", "purchases.return_by_box", "items.read", "items.write", "items.add_duplicate", "items.price", "items.import", "items.no_return", "items.hidden",
                          "items.groups", "suppliers.read", "suppliers.write", "suppliers.pay", "suppliers.pay_advance"]),
     ("المخزون", ["inventory.read", "inventory.count", "inventory.adjust"]),
     ("النقدية", ["cash.close", "cash.manage", "expenses.record", "expenses.approve", "balances.correct"]),
@@ -114,7 +115,7 @@ PIN_SESSION_PERMISSIONS = frozenset({
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-03-expiry-credit"
+ROLES_VERSION = "2026-12-06-return-by-box-credit"
 
 
 @dataclass(frozen=True)

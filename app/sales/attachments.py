@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -21,14 +22,14 @@ def _sniff(data: bytes) -> tuple[str, str]:
             return v
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp", ".webp"
-    raise ValidationFailed("يجب أن يكون الملف صورة (JPG / PNG / WEBP) أو PDF")
+    raise ValidationFailed(msg("attach.file_type"))
 
 
 def _sale(db: Database, ctx: Context, sale_id: str) -> dict:
     from .service import Sales
     s = db.one("SELECT * FROM sales WHERE id=? AND org_id=?", (sale_id, ctx.org_id))
     if not s:
-        raise NotFound("الفاتورة غير موجودة")
+        raise NotFound(msg("sale.invoice_not_found"))
     Sales._may_view(ctx, dict(s))
     return dict(s)
 
@@ -38,11 +39,11 @@ def attach(db: Database, upload_dir: Path, ctx: Context, sale_id: str, data: byt
     ctx.require("sales.create")
     s = _sale(db, ctx, sale_id)
     if s["status"] == "voided":
-        raise Conflict("الفاتورة ملغاة")
+        raise Conflict(msg("sale.invoice_void"))
     if not data:
-        raise ValidationFailed("الملف فارغ")
+        raise ValidationFailed(msg("attach.empty_file"))
     if len(data) > MAX_BYTES:
-        raise ValidationFailed("الصورة أكبر من 8 ميجا")
+        raise ValidationFailed(msg("attach.too_big"))
     mime, ext = _sniff(data)
     sha = hashlib.sha256(data).hexdigest()
     folder = upload_dir / ctx.org_id / "transfers"          # path never built from user input
@@ -58,7 +59,7 @@ def attach(db: Database, upload_dir: Path, ctx: Context, sale_id: str, data: byt
     with db.transaction():
         if db.one("SELECT 1 FROM sale_attachments a JOIN source_files f ON f.id=a.file_id WHERE a.sale_id=? AND f.sha256=?"
                   " AND a.org_id=?", (sale_id, sha, ctx.org_id)):
-            raise Conflict("هذه الصورة مسجلة مع هذه الفاتورة من قبل")
+            raise Conflict(msg("attach.already_attached"))
         other = db.one("SELECT s.id, s.sale_no FROM sale_attachments a JOIN source_files f ON f.id=a.file_id"
                        " JOIN sales s ON s.id=a.sale_id WHERE a.org_id=? AND f.sha256=? AND a.sale_id<>?"
                        " ORDER BY s.sale_no IS NULL, a.created_at LIMIT 1", (ctx.org_id, sha, sale_id))
@@ -91,12 +92,12 @@ def file(db: Database, upload_dir: Path, ctx: Context, att_id: str) -> tuple[byt
     r = db.one("SELECT a.sale_id, f.storage_path, f.mime_type, f.org_id FROM sale_attachments a JOIN source_files f"
                " ON f.id=a.file_id WHERE a.id=? AND a.org_id=?", (att_id, ctx.org_id))
     if not r:
-        raise NotFound("المرفق غير موجود")
+        raise NotFound(msg("attach.not_found"))
     _sale(db, ctx, r["sale_id"])
     # only the current upload folder, by the file's own name: a path saved elsewhere is never read (#324 X26)
     p = upload_dir / r["org_id"] / "transfers" / Path(r["storage_path"]).name
     if not p.exists():
-        raise NotFound("ملف الصورة غير موجود على هذا الجهاز")
+        raise NotFound(msg("attach.file_missing"))
     return p.read_bytes(), r["mime_type"]
 
 
@@ -107,14 +108,14 @@ def review(db: Database, ctx: Context, att_id: str, ok: bool, note: str | None =
     ctx.require("sales.totals")
     r = db.one("SELECT * FROM sale_attachments WHERE id=? AND org_id=?", (att_id, ctx.org_id))
     if not r:
-        raise NotFound("المرفق غير موجود")
+        raise NotFound(msg("attach.not_found"))
     note = (note or "").strip()[:200] or None
     if not ok and not note:
-        raise ValidationFailed("اكتب المشكلة (مثال: المبلغ لم يصل / المبلغ أقل)")
+        raise ValidationFailed(msg("attach.problem_required"))
     sale = db.one("SELECT sale_no, paid_transfer FROM sales WHERE id=? AND org_id=?", (r["sale_id"], ctx.org_id))
     if amount is not None:
         if not ok or isinstance(amount, bool) or not isinstance(amount, int) or not 0 < amount <= (sale["paid_transfer"] or 0):
-            raise ValidationFailed("اكتب المبلغ الذي وصل (أكبر من صفر ولا يزيد عن مبلغ التحويل)")
+            raise ValidationFailed(msg("attach.amount_invalid"))
     with db.transaction():
         db.execute("UPDATE sale_attachments SET review=?, review_note=?, confirmed_amount=?, reviewed_by=?,"
                    " reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
@@ -214,7 +215,7 @@ def transfers(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
-        raise ValidationFailed("اختر الفترة")
+        raise ValidationFailed(msg("sale.period_required"))
     rows = [dict(r) for r in db.all(
         "SELECT s.id, s.sale_no, s.completed_at, s.paid_transfer, s.total, s.status, u.full_name cashier,"
         " (SELECT group_concat(DISTINCT c.name) FROM sale_payments p JOIN payment_channels c ON c.id=p.channel_id"

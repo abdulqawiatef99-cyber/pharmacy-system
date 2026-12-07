@@ -23,7 +23,10 @@ PERSONAL = {"/api/me", "/api/me/prefs", "/api/me/pin", "/api/me/password", "/api
             "/api/settings/staff-ui",   # GET = only the signed-in person's own strip and hours (staff_ui.mine)
             # switches the input language of the cashier PC's own front window; no data, no session, this PC
             # only (tests/test_keyboard_layout.py covers who may call it)
-            "/api/system/keyboard-layout"}
+            "/api/system/keyboard-layout",
+            # opens the program's own window on this PC from a blocked tab (owner 04/12); no data, no session,
+            # this PC and the program's screen only, real installs only (tests/test_app_window_only.py)
+            "/api/system/open-window"}
 
 
 class TestPermissionSweep(APICase):

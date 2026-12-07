@@ -49,7 +49,8 @@ async function api(path) {
 
 class TestR22CappedExportsSaySo(unittest.TestCase):
     def test_the_file_and_the_print_carry_the_cap(self):
-        start = JS.index('const sub = () => `${stamp(R.from)} ← ${stamp(R.to)}`;')
+        # the anchor is the report's own subtitle line; it now reads day-first (owner 05/12), the assertions below are unchanged
+        start = JS.index('const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ← ${dayDmy(R.to)} ${hhmm(R.to)}`;')
         body = JS[start:JS.index("\nasync function ", start)]
         self.assertIn("R.truncated", body[:400])
         self.assertIn("pageText()", body[:400])               # the printout of one page says which page it is

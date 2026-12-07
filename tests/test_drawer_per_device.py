@@ -12,6 +12,7 @@ from app import config
 from app.api.app import create_app
 from app.catalog import service as catalog
 from app.core import accounts, notify
+from app.core.messages import msg
 from app.db import Database, MIGRATIONS_DIR
 from app.finance import money
 from app.purchasing.service import Purchasing
@@ -23,8 +24,7 @@ from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
 
 SETTINGS = "/api/settings/registers"
-UNBOUND = ("الجهاز ده مش مربوط بخزينة. المالك أو المدير يدخل على الجهاز ده بكلمة السر (مش الرقم السري)، "
-           "ويفتح «هذا الجهاز» من شاشة الشيفت، ويختار الخزينة ويضغط «اربط هذا الجهاز».")
+UNBOUND = msg("register.device_unbound")
 STAFF_PW = "Synthetic-Staff-830"
 
 

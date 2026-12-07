@@ -11,6 +11,7 @@ from PIL import Image
 
 from app.catalog import service as cat
 from app.core import accounts
+from app.core.messages import MESSAGES
 from app.core.errors import Forbidden, ValidationFailed
 from app.inventory import service as inv
 from app.printing import escpos, settings as rs
@@ -39,12 +40,13 @@ class TestSettingsAndJob(DBTestCase):
         self.assertEqual(rs.save(self.db, self.ctx, {"auto_receipt_min": 0})["auto_receipt_min"], 0)
 
     def test_time_format(self):
+        # the day reads day/month/year (owner 05/12); the clock keeps its 12/24-hour setting
         f = lambda h, m, t="12": rs.fmt_when(datetime(2026, 10, 30, h, m), t)  # noqa: E731
-        self.assertEqual(f(22, 6), "2026-10-30 10:06 م")
-        self.assertEqual(f(0, 5), "2026-10-30 12:05 ص")
-        self.assertEqual(f(12, 0), "2026-10-30 12:00 م")
-        self.assertEqual(f(11, 59), "2026-10-30 11:59 ص")
-        self.assertEqual(f(22, 6, "24"), "2026-10-30 22:06")
+        self.assertEqual(f(22, 6), "30/10/2026 10:06 م")
+        self.assertEqual(f(0, 5), "30/10/2026 12:05 ص")
+        self.assertEqual(f(12, 0), "30/10/2026 12:00 م")
+        self.assertEqual(f(11, 59), "30/10/2026 11:59 ص")
+        self.assertEqual(f(22, 6, "24"), "30/10/2026 22:06")
 
     def test_drawer_timing_and_copies(self):
         img = Image.new("L", (16, 8), 255)
@@ -166,7 +168,9 @@ class TestCheckoutDrawer(CheckoutCase):
             sid = self.draft()
             out = self.complete(sid, [{"method": "cash", "amount": 3000}], receipt=True)
         self.assertEqual((out["status"], out["devices"]["receipt"], out["devices"]["drawer"]), ("completed", "failed", "failed"))
-        self.assertIn("الطابعة مغلقة", out["devices"]["message"])
+        # slice two: the printer's own text goes to the log, the screen gets the sentence (M-064)
+        self.assertEqual(out["devices"]["message"], MESSAGES["print.receipt_failed"]["ar"])
+        self.assertNotIn("الطابعة مغلقة", out["devices"]["message"])
         self.assertEqual(self.db.one("SELECT count(*) FROM sales WHERE status='completed'")[0], 1)
         self.assertEqual((self.audits("cash.drawer_auto", "sent"), self.audits("cash.drawer_auto", "failed")), (0, 1))
         r = self.c.post(f"/api/print/receipt/{sid}", json={}, headers=H)     # the retry button
@@ -194,7 +198,9 @@ class TestCheckoutDrawer(CheckoutCase):
     def test_browser_printing_cannot_open_the_drawer_and_says_so(self):
         rs.save(self.db, self.ctx, {"receipt_target": "browser"})
         out = self.complete(self.draft(), [{"method": "cash", "amount": 3000}], receipt=True)
-        self.assertEqual(out["devices"], {"receipt": "browser", "drawer": "unsupported", "message": None})
+        dv = out["devices"]                      # the screen prints the page only because "browser" was chosen on purpose
+        self.assertEqual((dv["receipt"], dv["drawer"], dv["receipt_reason"], dv["browser_on_purpose"]),
+                         ("browser", "unsupported", "browser", True))
         self.assertEqual((self.sent, self.audits("cash.drawer_auto")), ([], 0))
 
 

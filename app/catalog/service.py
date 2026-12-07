@@ -6,6 +6,7 @@ from typing import Any
 
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id, row_to_dict
@@ -20,6 +21,10 @@ ITEM_FIELDS = ("code", "name_en", "name_ar", "active_ingredient", "strength", "d
 DUPLICATE_SCORE = 0.93
 ADD_DUPLICATE = "items.add_duplicate"
 
+# The field names the item form uses, so a refused number names a field the person can see.
+FIELD_NAMES = {"vat_bp": "الضريبة", "pack_size": "عدد الوحدات في العبوة", "public_price": "السعر",
+               "min_stock": "أقل رصيد", "max_stock": "أكبر رصيد"}
+
 
 # ---------------------------------------------------------------- suppliers
 def create_supplier(db: Database, ctx: Context, *, name: str, supplier_type: str = "other",
@@ -29,10 +34,10 @@ def create_supplier(db: Database, ctx: Context, *, name: str, supplier_type: str
     ctx.require("suppliers.write")
     name = (name or "").strip()
     if not name:
-        raise ValidationFailed("اسم المورد مطلوب")
+        raise ValidationFailed(msg("catalog.supplier_name_required"))
     for v in (base_discount_local_bp, base_discount_imported_bp):
         if v is not None and not 0 <= v <= 10000:
-            raise ValidationFailed("نسبة الخصم غير صحيحة")
+            raise ValidationFailed(msg("catalog.supplier_discount_invalid"))
     sid = new_id()
     with db.transaction():
         try:
@@ -43,8 +48,8 @@ def create_supplier(db: Database, ctx: Context, *, name: str, supplier_type: str
                         base_discount_local_bp, base_discount_imported_bp, payment_terms, phone))
         except sqlite3.IntegrityError as e:
             if "UNIQUE" in str(e):
-                raise Conflict("المورد موجود بالفعل") from e
-            raise ValidationFailed("بيانات المورد غير صحيحة") from e
+                raise Conflict(msg("catalog.supplier_exists")) from e
+            raise ValidationFailed(msg("catalog.supplier_invalid_data")) from e
         audit.record(db, ctx, "supplier.create", "supplier", sid, after={"name": name})
     return sid
 
@@ -64,7 +69,7 @@ def get_supplier(db: Database, ctx: Context, supplier_id: str) -> dict:
     ctx.require("suppliers.read")
     r = db.one("SELECT * FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id))
     if not r:
-        raise NotFound("المورد غير موجود")
+        raise NotFound(msg("catalog.supplier_not_found"))
     return dict(r)
 
 
@@ -83,6 +88,27 @@ def find_supplier_by_name(db: Database, org_id: str, raw: str | None) -> str | N
 
 
 # -------------------------------------------------------------------- items
+PRICE_MAX = 100_000_000          # piasters: 1,000,000 EGP is the highest public price of one item
+PRICE_CEILING_MESSAGE = "سعر الجمهور أكبر من 1,000,000 جنيه ومش مقبول. راجع السعر (ممكن يكون فيه صفر زيادة)"
+ZERO_PRICE_WARNING = "السعر صفر: الصنف هيتباع بسعر صفر لحد ما تحدد له سعر"
+
+
+NEGATIVE_PRICE_REFUSED = "سعر الجمهور لا يكون بالسالب. صحّح السعر"
+
+
+def check_public_price(price) -> None:
+    """Every writer of a public price goes through here: the item card, the new item, and a purchase invoice's
+    approval (which writes items.public_price). An impossible price is refused, never stored: above the ceiling or
+    negative. Zero is accepted exactly as before (owner 14:35: items with no price, samples); the card and the
+    new-item screen warn with ZERO_PRICE_WARNING."""
+    if price is None:
+        return
+    if price > PRICE_MAX:
+        raise ValidationFailed(PRICE_CEILING_MESSAGE, code="public_price_over_ceiling")
+    if price < 0:
+        raise ValidationFailed(NEGATIVE_PRICE_REFUSED, code="public_price_negative")
+
+
 def _clean_item(data: dict) -> dict:
     out = {k: data.get(k) for k in ITEM_FIELDS if k in data}
     for k in ("code", "name_en", "name_ar", "active_ingredient", "strength", "manufacturer",
@@ -98,7 +124,7 @@ def _clean_item(data: dict) -> dict:
             try:
                 out[k] = whole_number(out[k])
             except (TypeError, ValueError):
-                raise ValidationFailed(f"قيمة غير صحيحة في الحقل {k}")
+                raise ValidationFailed(msg("catalog.field_invalid", field=FIELD_NAMES.get(k, k)))
     for k in ("rx_required", "misuse_risk", "is_service", "hide_on_receipt", "hidden", "quick_pin"):
         if k in out:
             out[k] = int(bool(out[k]))
@@ -107,9 +133,10 @@ def _clean_item(data: dict) -> dict:
     if "sale_note" in out:
         out["sale_note"] = (str(out["sale_note"] or "").strip()[:200]) or None
     if out.get("pack_size") is not None and out["pack_size"] < 1:
-        raise ValidationFailed("عدد الوحدات في العبوة يجب أن يكون 1 أو أكثر")
+        raise ValidationFailed(msg("catalog.pack_size_invalid"))
     if out.get("public_price") is not None and out["public_price"] < 0:
-        raise ValidationFailed("السعر لا يكون بالسالب")
+        raise ValidationFailed(msg("catalog.price_negative"))
+    check_public_price(out.get("public_price"))
     return out
 
 
@@ -132,7 +159,7 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
         ctx.require("items.price")
     name = d.get("name_en") or d.get("name_ar")
     if not name:
-        raise ValidationFailed("اسم الصنف مطلوب (عربي أو إنجليزي)")
+        raise ValidationFailed(msg("catalog.item_name_required"))
     parsed = parse_name(name)
     d.setdefault("pack_size", 1)
     d["strength_norm"] = strength_norm(d.get("strength")) or parsed.strength
@@ -150,7 +177,7 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
     if not force:
         dups = find_duplicates(db, ctx, name)
         if dups:
-            raise Conflict("يوجد صنف مشابه جدًا، راجع قبل الإضافة", code="possible_duplicate",
+            raise Conflict(msg("catalog.possible_duplicate"), code="possible_duplicate",
                            details={"duplicates": dups})
     elif source != "import" and not ctx.allowed(ADD_DUPLICATE):
         # owner request 31: a person adds a look-alike item "anyway" only with the owner's or a manager's
@@ -158,7 +185,7 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
         dups = find_duplicates(db, ctx, name)
         if dups:
             names = "، ".join(d["label"] for d in dups)
-            raise Forbidden(f"الصنف ده شبه صنف متسجل: {names}. إضافته تاني محتاجة موافقة المالك أو المدير",
+            raise Forbidden(msg("catalog.duplicate_needs_approval").format(names=names),
                             code="approval_required",
                             details={"permission": ADD_DUPLICATE, "label": PERMISSIONS[ADD_DUPLICATE],
                                      "duplicates": dups})
@@ -172,13 +199,12 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
             db.execute(f"INSERT INTO items ({cols}) VALUES ({', '.join('?' * len(d))})",
                        tuple(d.values()))
         except sqlite3.IntegrityError as e:
-            msg = str(e)
-            if "dedupe_key" in msg:
-                raise Conflict("الصنف موجود بالفعل بنفس الاسم والتركيز والشكل والعبوة",
-                               code="duplicate_item") from e
-            if "code" in msg:
-                raise Conflict("الكود مستخدم لصنف آخر", code="duplicate_code") from e
-            raise ValidationFailed(f"بيانات الصنف غير صحيحة: {msg}") from e
+            detail = str(e)
+            if "dedupe_key" in detail:
+                raise Conflict(msg("catalog.item_exists"), code="duplicate_item") from e
+            if "code" in detail:
+                raise Conflict(msg("catalog.code_used"), code="duplicate_code") from e
+            raise ValidationFailed(msg("catalog.invalid_data")) from e
         for bc in barcodes or []:
             add_barcode(db, ctx, item_id, bc)
         if d.get("public_price") is not None:
@@ -193,7 +219,7 @@ def get_item(db: Database, ctx: Context, item_id: str) -> dict:
     ctx.require("items.read")
     r = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
     if not r:
-        raise NotFound("الصنف غير موجود")
+        raise NotFound(msg("catalog.item_not_found"))
     item = dict(r)
     item["pack_question"] = pack_question(item["dosage_form"], item["name_en"], item["name_ar"])
     item["barcodes"] = [b["barcode"] for b in db.all(
@@ -211,8 +237,7 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
             "SELECT 1 FROM stock_movements WHERE org_id=? AND item_id=? LIMIT 1", (ctx.org_id, item_id)):
         # stock is stored in base units computed with the old pack size; changing it
         # silently would mis-state quantities and unit prices
-        raise Conflict("لا يمكن تغيير عدد الوحدات في العبوة لصنف له حركات مخزون؛ صحح الرصيد بالجرد أولًا"
-                       " أو أنشئ صنفًا جديدًا", code="pack_size_locked")
+        raise Conflict(msg("catalog.pack_size_locked"), code="pack_size_locked")
     if "public_price" in d:
         if d["public_price"] == before.get("public_price"):
             del d["public_price"]
@@ -226,11 +251,11 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
             "SELECT 1 FROM stock_movements WHERE org_id=? AND item_id=? LIMIT 1", (ctx.org_id, item_id)):
         # a service sells with no batch, expiry, recall hold or stock movement, and its past sales would be
         # reversed without stock (#324 S17 / X10)
-        raise Conflict("الصنف ده ليه حركات مخزون؛ مايتحولش لخدمة. اعمل صنف خدمة جديد", code="service_has_stock")
+        raise Conflict(msg("catalog.has_stock"), code="service_has_stock")
     merged = {**before, **d}
     name = merged.get("name_en") or merged.get("name_ar")
     if not name:
-        raise ValidationFailed("اسم الصنف مطلوب")
+        raise ValidationFailed(msg("catalog.item_name_required"))
     if any(k in d for k in ("name_en", "name_ar", "strength", "dosage_form", "pack_size",
                             "manufacturer")):
         p = parse_name(name)
@@ -251,7 +276,7 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict) -> dict
             db.execute(f"UPDATE items SET {sets} WHERE id=? AND org_id=?",
                        (*d.values(), item_id, ctx.org_id))
         except sqlite3.IntegrityError as e:
-            raise Conflict("التعديل يجعل الصنف مكررًا مع صنف آخر") from e
+            raise Conflict(msg("catalog.item_duplicate_on_edit")) from e
         if "public_price" in d and d["public_price"] != before.get("public_price"):
             record_price(db, ctx, item_id, d["public_price"], before.get("public_price"), "manual")
             old = before.get("public_price")
@@ -276,16 +301,16 @@ def add_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> str:
     ctx.require("items.write")
     bc = normalize_barcode(barcode)
     if not bc or len(bc) < 6:
-        raise ValidationFailed("باركود غير صحيح")
+        raise ValidationFailed(msg("catalog.barcode_invalid"))
     with db.transaction():
         if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
-            raise NotFound("الصنف غير موجود")
+            raise NotFound(msg("catalog.item_not_found"))
         existing = db.one("SELECT item_id FROM item_barcodes WHERE org_id=? AND barcode=?",
                           (ctx.org_id, bc))
         if existing:
             if existing["item_id"] == item_id:
                 return bc
-            raise Conflict("الباركود مسجل على صنف آخر", code="barcode_taken",
+            raise Conflict(msg("catalog.barcode_taken"), code="barcode_taken",
                            details={"item_id": existing["item_id"]})
         db.execute("INSERT INTO item_barcodes (org_id, barcode, item_id) VALUES (?,?,?)",
                    (ctx.org_id, bc, item_id))
@@ -295,7 +320,7 @@ def add_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> str:
 
 
 def add_alias(db: Database, ctx: Context, item_id: str, raw: str, *, supplier_id: str | None = None,
-              source: str = "manual") -> None:
+              source: str = "manual", remap_needs_catalogue_right: bool = False) -> None:
     norm = normalize_text(raw)
     if not norm:
         return
@@ -304,6 +329,10 @@ def add_alias(db: Database, ctx: Context, item_id: str, raw: str, *, supplier_id
                           " AND alias_norm=?", (ctx.org_id, supplier_id or "", norm))
         if existing:
             if existing["item_id"] != item_id:
+                # re-pointing a spelling that already means another item sends every later invoice line to
+                # this item, so the purchase screen alone must not be enough for it (review full-2026-12-04, M-041)
+                if remap_needs_catalogue_right:
+                    ctx.require("items.write")
                 # a human re-mapped this spelling: newest confirmation wins, audited
                 db.execute("UPDATE item_aliases SET item_id=?, source=?, created_by=? WHERE org_id=?"
                            " AND supplier_key=? AND alias_norm=?",

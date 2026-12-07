@@ -89,7 +89,8 @@ class PurchaseScreenSendsWhatWasTyped(__import__("unittest").TestCase):
         if not node:
             self.skipTest("Node not available")
         fn = re.search(r"\nconst typedWhole = .*?\n", self.js).group(0)
-        code = fn + 'console.log(JSON.stringify(["", " ", "3", " 3 ", "2.5", "abc", "-1", "0", null, undefined, 4].map(typedWhole)));'
+        helpers = "".join(re.search(rf"\nconst {n} = .*?;\n", self.js, re.S).group(0) for n in ("AR_DIGIT", "ASCII_OF", "digits"))
+        code = helpers + fn + 'console.log(JSON.stringify(["", " ", "3", " 3 ", "2.5", "abc", "-1", "0", null, undefined, 4].map(typedWhole)));'
         r = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), [None, None, 3, 3, "2.5", "abc", -1, 0, None, None, 4])

@@ -2,6 +2,7 @@
 and the shortages list."""
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 
 from ..core import audit, notify
@@ -73,7 +74,13 @@ def account(db: Database, ctx: Context, sid: str) -> dict:
     out["invoices"] = [dict(r) for r in db.all(
         "SELECT id, invoice_no, invoice_date, status, computed_total, declared_total FROM purchase_invoices"
         " WHERE org_id=? AND supplier_id=? ORDER BY coalesce(invoice_date, created_at) DESC LIMIT 100", (ctx.org_id, sid))]
-    if ctx.can("suppliers.pay") or ctx.can("costs.read"):
+    money = ctx.can("suppliers.pay") or ctx.can("costs.read")
+    if not money:
+        # the invoice's cost is the supplier's price, the same thing the balance is hidden for (review M-039)
+        for inv in out["invoices"]:
+            inv.pop("computed_total", None)
+            inv.pop("declared_total", None)
+    if money:
         out["balance"] = balance(db, ctx.org_id, sid)
         out["ledger"] = [dict(r) for r in db.all(
             "SELECT l.amount, l.kind, l.note, l.created_at, l.ref_id, u.full_name by_name FROM supplier_ledger l"
@@ -209,7 +216,11 @@ def statement(db: Database, ctx: Context, sid: str, date_from: str, date_to: str
         run += r["amount"]
         lines.append({"day": r["day"], "kind": r["kind"], "amount": r["amount"], "balance": run, "invoice_no": r["invoice_no"],
                       "ref_id": r["ref_id"], "note": r["note"], "pay_method": r["pay_method"], "pay_ref": r["pay_ref"], "by": r["by_name"]})
-    tot = {k: sum(r["amount"] for r in period if r["kind"] == k) for k in ("opening", "purchase", "return", "payment", "adjustment")}
+    tot = {k: sum(r["amount"] for r in period if r["kind"] == k) for k in ("purchase", "return", "payment")}
+    # everything else is an adjustment on the account: an opening balance ('opening'), a recorded difference
+    # ('adjustment') and an early-payment discount ('discount'). The closing balance already counted all of
+    # them, so the adjustments line has to as well, or the statement does not add up (review 04/12, M-038).
+    adjustments = sum(r["amount"] for r in period if r["kind"] not in tot)
     by_method: dict[str, int] = {}
     for r in period:
         if r["kind"] == "payment":
@@ -217,7 +228,7 @@ def statement(db: Database, ctx: Context, sid: str, date_from: str, date_to: str
             by_method[k] = by_method.get(k, 0) - r["amount"]
     return {"supplier": dict(s), "from": lo, "to": hi, "opening": opening, "closing": run, "lines": lines,
             "purchases": tot["purchase"], "returns": -tot["return"], "payments": -tot["payment"],
-            "adjustments": tot["adjustment"] + tot["opening"], "invoices": sum(1 for r in period if r["kind"] == "purchase"),
+            "adjustments": adjustments, "invoices": sum(1 for r in period if r["kind"] == "purchase"),
             "by_method": [{"method": k, "label": PAY_METHODS.get(k, "غير مسجلة"), "amount": v} for k, v in by_method.items()]}
 
 
@@ -250,6 +261,60 @@ def statements(db: Database, ctx: Context, date_from: str, date_to: str, supplie
 
 
 # -------------------------------------------------------------------------- shortages
+# ------------------------------------------------------------------ the shortage book's own note (night 05/12, P3)
+# A shortage entry was a flag, a date and who pressed it: no note, no "how many", so the note lived in a WhatsApp
+# group and the quantity in somebody's head. Both now sit with the shortage, in org_settings (no database change,
+# ships through «تحديث»), and are printed with the list.
+SHORTAGE_NOTES_KEY = "shortage_notes"
+NOTE_MAX = 200
+QTY_MAX = 100000
+
+
+def _notes(db: Database, org_id: str) -> dict:
+    r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, SHORTAGE_NOTES_KEY))
+    try:
+        v = json.loads(r["value"]) if r else {}
+    except (TypeError, ValueError):
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) -> dict | None:
+    """What is written next to the shortage: a note and/or the quantity asked for. Empty note + no quantity
+    clears it. items.write, the same permission that marks an item short."""
+    ctx.require("items.write")
+    if note is not None and not isinstance(note, str):
+        raise ValidationFailed("الملاحظة لازم تكون نص")      # a list or a flag is a mistake, not a note
+    text = (note or "").strip()
+    if len(text) > NOTE_MAX:
+        raise ValidationFailed(f"الملاحظة أطول من {NOTE_MAX} حرف")
+    q = None
+    if isinstance(qty, str):
+        qty = qty.strip()                                   # «   » is an empty box, and clears like one
+    if qty not in (None, ""):
+        from ..core.numbers import whole_number
+        try:
+            q = whole_number(qty)
+        except (TypeError, ValueError):
+            raise ValidationFailed("الكمية لازم رقم صحيح")
+        if not 1 <= q <= QTY_MAX:
+            raise ValidationFailed("الكمية لازم من 1 لـ 100000")
+    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+        raise NotFound("الصنف غير موجود")
+    with db.transaction():
+        notes = _notes(db, ctx.org_id)
+        before = notes.get(item_id)
+        if not text and q is None:
+            notes.pop(item_id, None)
+        else:
+            notes[item_id] = {"note": text or None, "qty": q, "at": date.today().isoformat(), "by": ctx.user_id}
+        db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
+                   " DO UPDATE SET value=excluded.value",
+                   (ctx.org_id, SHORTAGE_NOTES_KEY, json.dumps(notes, ensure_ascii=False)))
+        audit.record(db, ctx, "item.shortage_note", "item", item_id, before=before, after=notes.get(item_id))
+    return notes.get(item_id)
+
+
 def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dict]:
     """Items to order: marked short by someone, at/below their reorder level, or sold out while
     they sold in the last 60 days."""
@@ -287,6 +352,15 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         d["suggest_base"] = max(0, (target or 0) - max(0, d["stock"]))
         out.append(d)
     _last_purchase(db, ctx, out, today)
+    notes, names = _notes(db, ctx.org_id), {}
+    for d in out:                                   # what was written on the shortage, next to it
+        n = notes.get(d["id"]) if isinstance(notes.get(d["id"]), dict) else {}
+        d["note"], d["asked_qty"], d["note_at"] = n.get("note"), n.get("qty"), n.get("at")
+        who = n.get("by")
+        if who and who not in names:
+            r = db.one("SELECT full_name FROM users WHERE id=?", (who,))
+            names[who] = r["full_name"] if r else None
+        d["note_by_name"] = names.get(who) if who else None
     return out
 
 
