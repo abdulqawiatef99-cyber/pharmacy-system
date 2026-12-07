@@ -2115,12 +2115,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]
             from ..sales.service import local_today as _today_local     # M-009: the sale's own filter
-            qty = {r["item_id"]: r["q"] for r in db.all(
-                f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+            day = _today_local().isoformat()
+            # stock_qty is what can be sold (an expired lot is refused at the till); on_hand_qty is what the
+            # pharmacy actually holds, expired lots included, so a balance never reads 0 while the expiry report
+            # shows units of the same item (LOKAPAM, 06/12). expired_qty is the part of on_hand that is past its date.
+            qty = {r["item_id"]: dict(r) for r in db.all(
+                f"SELECT sb.item_id,"
+                f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"
+                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x"
+                f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
-                f" AND coalesce(b.owner,'pharmacy')=? AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
+                f" AND coalesce(b.owner,'pharmacy')=?"
                 f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
-                (ctx.org_id, ctx.branch_id, store, _today_local().isoformat(), *ids))}
+                (day, day, ctx.org_id, ctx.branch_id, store, *ids))}
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
@@ -2128,7 +2135,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
-                r["stock_qty"] = qty.get(r["id"], 0)     # base units
+                got = qty.get(r["id"]) or {}
+                r["stock_qty"] = got.get("q") or 0                 # base units that can be sold
+                r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
+                r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock = 0
         if stock_first and rows and "stock_qty" in rows[0]:
