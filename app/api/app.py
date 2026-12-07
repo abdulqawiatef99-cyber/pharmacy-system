@@ -304,9 +304,12 @@ class RateLimiter:
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
                purchasing: Purchasing | None = None, *, auto_backup: bool = False) -> Starlette:
     s = settings or config_mod.load()
+    from ..core import backup as _backup
+    # a file the backup screen read and the owner did not restore is a whole copy of the pharmacy database: it
+    # goes at every start (review note 1)
+    _backup.clear_restore_candidates(Path(s.data_dir))
     if db is None:
         s.data_dir.mkdir(parents=True, exist_ok=True)
-        from ..core import backup as _backup
         _backup.finish_interrupted_restore(Path(s.db_path))   # a restore cut by a power loss: one whole set
         db = Database(s.db_path)
         db.migrate()
@@ -2093,8 +2096,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("backup.choose_file"))
         name = str(getattr(up, "filename", "") or "")
         s.data_dir.mkdir(parents=True, exist_ok=True)
-        target = s.data_dir / backup_mod.RESTORE_CANDIDATE
-        part = target.with_name(target.name + ".part")
+        part = s.data_dir / backup_mod.RESTORE_CANDIDATE_PART
         size, limit = 0, 4 * 1024 ** 3
         try:
             with open(part, "wb") as out:
@@ -2103,15 +2105,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     if size > limit:
                         raise ValidationFailed(msg("backup.file_too_large"))
                     out.write(chunk)
-            part.replace(target)
         except BaseException:
             part.unlink(missing_ok=True)
             raise
         finally:
             await up.close()
+        # the sha256 of the bytes just written becomes the file's own name, and the restore that follows asks for
+        # the file its token names: an upload in another tab writes its own candidate instead of replacing the
+        # bytes this screen showed (Codex P1-1: one fixed path made the token check a check-then-use)
+        token = await run_in_threadpool(backup_mod.archive_sha256, part)
+        target = backup_mod.restore_candidate_path(s.data_dir, token)
+        part.replace(target)
+        await run_in_threadpool(backup_mod.clear_restore_candidates, s.data_dir,
+                                keep_newer_than=backup_mod.RESTORE_CANDIDATE_KEEP)
         info = await run_in_threadpool(backup_mod.inspect_file, target)
         info["file_name"] = name or target.name
-        info["token"] = await run_in_threadpool(backup_mod.archive_sha256, target)
+        info["token"] = token
         # the screen reads Arabic, like every other line the owner sees (M-064)
         info["problems_ar"] = backup_mod.problems_ar(info["problems"][:3])
         info["warnings_ar"] = backup_mod.warnings_ar(info["warnings"][:5])
@@ -2134,9 +2143,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         word = str(b.get("confirm") or "").strip().casefold()
         if word not in {w.casefold() for w in backup_mod.RESTORE_WORDS}:
             raise ValidationFailed(msg("backup.confirm_word"), code="confirm_word")
-        candidate = s.data_dir / backup_mod.RESTORE_CANDIDATE
-        token = str(b.get("token") or "")
-        if len(token) != 64 or not candidate.is_file() \
+        token = str(b.get("token") or "").strip().lower()
+        # the token is the file's own name: this moves the bytes the owner read and typed the word for, and a
+        # candidate another tab wrote can never answer for this token (Codex P1-1)
+        candidate = (backup_mod.restore_candidate_path(s.data_dir, token)
+                     if backup_mod.is_restore_token(token) else None)
+        if candidate is None or not candidate.is_file() \
                 or await run_in_threadpool(backup_mod.archive_sha256, candidate) != token:
             raise Conflict(msg("backup.inspect_again"), code="restore_not_inspected")
         info = await run_in_threadpool(backup_mod.verify_archive, candidate)

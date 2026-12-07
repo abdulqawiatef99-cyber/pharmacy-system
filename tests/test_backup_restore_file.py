@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -23,6 +24,7 @@ from app.db import Database
 from tests.helpers import OWNER_PW, DBTestCase
 
 H = {"X-Requested-With": "pharm"}
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def sha(path: Path) -> str:
@@ -170,7 +172,8 @@ class TestTheWordIsTheOnlyWayIn(InspectCase):
     def test_the_file_it_showed_is_the_file_it_restores(self):
         info = self.inspect()
         self.assertEqual(info["token"], sha(self.archive))
-        self.assertTrue((self.tmp / "data" / backup.RESTORE_CANDIDATE).is_file())
+        self.assertTrue([p for p in (self.tmp / "data").iterdir() if info["token"] in p.name],
+                        "the file it read is not the file its token names")
         with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": "1"}), mock.patch("threading.Timer") as timer:
             r = self.c.post("/api/backup/restore", headers=H,
                             json={"token": "0" * 64, "confirm": "استرجاع"})
@@ -209,7 +212,86 @@ class TestTheWordIsTheOnlyWayIn(InspectCase):
         self.assertFalse(info["ok"])
         self.assertIsNone(info["token"])
         self.assertTrue(info["problems_ar"], "no Arabic reason for the owner")
-        self.assertFalse((self.tmp / "data" / backup.RESTORE_CANDIDATE).exists())
+        self.assertEqual(list((self.tmp / "data").glob("restore-candidate-*.zip")), [],
+                         "a file the restore would refuse was left where a later step could pick it up")
+
+
+class TestThePreviewDescribesOnePharmacy(InspectCase):
+    """Codex P1-2: the screen showed one pharmacy's name and counted every pharmacy in the file."""
+
+    def setUp(self):
+        super().setUp()
+        accounts.create_organization(self.db, name="صيدلية تانية", owner_username="owner2",
+                                     owner_full_name="Owner Two", owner_password=OWNER_PW)
+        other = self.db.one("SELECT id FROM organizations WHERE name=?", ("صيدلية تانية",))["id"]
+        ctx2 = accounts.resolve_session(self.db, accounts.login(self.db, "owner2", OWNER_PW)["token"])
+        cat.create_item(self.db, ctx2, {"name_en": "Other item", "pack_size": 1, "public_price": 1000})
+        branch2 = self.db.one("SELECT id FROM branches WHERE org_id=?", (other,))["id"]
+        with self.db.transaction():
+            self.db.execute("INSERT INTO sales (id, org_id, branch_id, sale_no, status, created_by, created_at,"
+                            " completed_at) VALUES (?,?,?,?,?,?,?,?)",
+                            ("sale-2", other, branch2, 1, "completed", ctx2.user_id,
+                             "2026-12-06T10:00:00Z", "2026-12-06T10:00:00Z"))
+        self.two = backup.create(self.db, self.up, self.tmp / "bk-two", tag="manual")
+
+    def test_the_figures_belong_to_the_pharmacy_whose_name_is_shown(self):
+        info = backup.inspect_file(self.two)
+        self.assertTrue(info["ok"], info["problems"])
+        self.assertEqual(info["pharmacy"], "صيدلية الاختبار")
+        self.assertEqual(info["items"], 2, "the item count is every pharmacy's in the file, not this one's")
+        self.assertTrue(str(info["last_sale_at"]).startswith("2026-12-05"), info["last_sale_at"])
+
+
+class TestOneCandidatePerToken(InspectCase):
+    """Codex P1-1: one fixed restore-candidate.zip meant a second upload replaced the bytes the owner had read."""
+
+    def test_the_candidate_file_carries_its_own_sha256(self):
+        token = backup.archive_sha256(self.archive)
+        path = backup.restore_candidate_path(self.tmp / "data", token)
+        self.assertIn(token, path.name)
+        self.assertNotEqual(path.name, backup.RESTORE_CANDIDATE_LEGACY)
+
+    def test_a_candidate_nobody_restored_is_removed(self):
+        folder = self.tmp / "data"
+        folder.mkdir(exist_ok=True)
+        legacy = folder / backup.RESTORE_CANDIDATE_LEGACY
+        legacy.write_bytes(b"old")
+        token = backup.archive_sha256(self.archive)
+        fresh = backup.restore_candidate_path(folder, token)
+        fresh.write_bytes(b"new")
+        self.assertEqual(backup.clear_restore_candidates(folder), 2)
+        self.assertFalse(legacy.exists() or fresh.exists())
+
+    def test_a_fresh_candidate_survives_while_an_old_one_goes(self):
+        folder = self.tmp / "data"
+        folder.mkdir(exist_ok=True)
+        old = backup.restore_candidate_path(folder, "a" * 64)
+        old.write_bytes(b"old")
+        os.utime(old, (0, 0))                       # read two hours ago, in another tab, and left
+        fresh = backup.restore_candidate_path(folder, "b" * 64)
+        fresh.write_bytes(b"new")
+        self.assertEqual(backup.clear_restore_candidates(folder, keep_newer_than=3600), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists(), "the file another tab just read was thrown away")
+
+
+class TestTheTypedWordInEnglishMode(unittest.TestCase):
+    """Codex P2: the English screen asked for «Restore» and the button only opened on the Arabic word."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node not available")
+    def test_the_button_opens_on_the_word_the_screen_asks_for(self):
+        js = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        start = js.index("const BK_WORDS")
+        end = js.index("\n", js.index("const bkWordOk")) + 1
+        script = js[start:end] + """
+const cases = [["استرجاع", true], ["Restore", true], ["  restore ", true], ["RESTORE", true],
+               ["", false], ["لا", false], ["restoree", false], ["استرجاع النسخة", false]];
+console.log(JSON.stringify(cases.map(([v, want]) => [v, want, bkWordOk(v)])));
+"""
+        r = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        for value, want, got in json.loads(r.stdout.strip().splitlines()[-1]):
+            self.assertEqual(want, got, f"{value!r} -> {got}")
 
 
 if __name__ == "__main__":

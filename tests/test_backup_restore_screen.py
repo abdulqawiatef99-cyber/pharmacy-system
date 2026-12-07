@@ -212,10 +212,6 @@ class TestHomeCardIsNotGreenWithoutAnOffDeviceCopy(_RestoreCase):
         self.assertIn("✓ نسخة احتياطية سليمة خارج الجهاز", on["text"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestAnUnauditedRestoreIsNotStaged(_RestoreCase):
     """F1: the file and the marker must not outlive a failed audit — the next start would restore over the data
     the screen had just told the owner was unchanged."""
@@ -259,3 +255,73 @@ class TestTheRestoreNoticeIsReadOnThisPcOnly(_RestoreCase):
         self.assertEqual(c.get("/api/backup/restore-result", headers=H).status_code, 403)
         r = c.post("/api/backup/restore-result", headers=H, json={"dismiss": "result"})
         self.assertEqual(r.status_code, 403)
+
+
+class TestTheConfirmedFileIsTheFileThatRestores(_RestoreCase):
+    """Codex P1-1: restore-candidate.zip was one fixed name, so an upload in another tab replaced the bytes the
+    owner had read between the token check and the move, and a file he never saw could be restored."""
+
+    def _client(self):
+        c = TestClient(self.app, base_url="http://127.0.0.1:8000")
+        c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        return c
+
+    def _inspect(self, c, name, data):
+        r = c.post("/api/backup/inspect", headers=H, files={"file": (name, data)})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_a_second_upload_cannot_stand_in_for_the_token_the_owner_confirmed(self):
+        c = self._client()
+        first = self._inspect(c, "first.zip", self.archive.read_bytes())
+        cat.create_item(self.db, self.ctx, {"name_en": "Later item", "pack_size": 1, "public_price": 1000})
+        other = backup.create(self.db, self.s.upload_dir, self.s.backup_dir, tag="manual2")
+        second = self._inspect(c, "second.zip", other.read_bytes())
+        self.assertNotEqual(first["token"], second["token"])
+        with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": "1"}), mock.patch("threading.Timer"):
+            r = c.post("/api/backup/restore", headers=H,
+                       json={"confirm": backup.RESTORE_WORDS[0], "token": first["token"]})
+        self.assertEqual(r.status_code, 200,
+                         f"the file the owner read no longer restores after another tab read one: {r.text}")
+        self.assertEqual(backup.archive_sha256(self.s.data_dir / "pending_restore.zip"), first["token"],
+                         "the restore moved a file the owner never read")
+
+    def test_a_token_with_no_file_behind_it_restores_nothing(self):
+        c = self._client()
+        with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": "1"}), mock.patch("threading.Timer") as timer:
+            r = c.post("/api/backup/restore", headers=H,
+                       json={"confirm": backup.RESTORE_WORDS[0], "token": "a" * 64})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error"]["code"], "restore_not_inspected")
+        self.assertFalse((self.s.data_dir / "pending_restore.zip").exists())
+        timer.assert_not_called()
+
+    def test_a_candidate_nobody_restored_goes_at_the_next_start(self):
+        stale = self.s.data_dir / "restore-candidate.zip"          # what v1 left behind after an inspect
+        stale.write_bytes(b"a whole copy of the database nobody asked for")
+        create_app(self.db, self.s)
+        self.assertFalse(stale.exists(), "a copy of the pharmacy database stayed in the data folder")
+
+
+class TestTheTypedWordInTheScreenLanguage(unittest.TestCase):
+    """Codex P2: English mode asked for «Restore» and the button only opened on the Arabic word."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node not available")
+    def test_the_button_opens_on_the_word_the_english_screen_asks_for(self):
+        js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        start = js.index("const BK_WORDS")
+        end = js.index("\n", js.index("const bkWordOk")) + 1
+        script = js[start:end] + """
+const cases = [["استرجاع", true], ["Restore", true], ["  restore ", true], ["RESTORE", true],
+               ["", false], ["لا", false], ["restoree", false], ["استرجاع النسخة", false]];
+console.log(JSON.stringify(cases.map(([v, want]) => [v, want, bkWordOk(v)])));
+"""
+        import subprocess
+        r = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        for value, want, got in json.loads(r.stdout.strip().splitlines()[-1]):
+            self.assertEqual(want, got, f"{value!r} -> {got}")
+
+
+if __name__ == "__main__":
+    unittest.main()

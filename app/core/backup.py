@@ -149,7 +149,15 @@ def restore_reason_ar(reason: str | None, code: int | str | None = None) -> str:
 
 
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
-RESTORE_CANDIDATE = "restore-candidate.zip"     # a file the backup screen read, waiting for the owner's typed word
+# A file the backup screen read, waiting for the owner's typed word. v1 kept it at one fixed name, so an
+# upload in another tab replaced the bytes this screen had already shown while the restore was checking the
+# token (Codex P1-1: check-then-use on one path). The sha256 is part of the name now: a second upload writes
+# its own file, and a restore asks for the file its own token names.
+RESTORE_CANDIDATE_LEGACY = "restore-candidate.zip"
+RESTORE_CANDIDATE_PREFIX = "restore-candidate-"
+RESTORE_CANDIDATE_SUFFIX = ".zip"
+RESTORE_CANDIDATE_PART = "restore-candidate-upload.part"
+RESTORE_CANDIDATE_KEEP = 3600.0        # a candidate this young survives an inspect: another tab may be on it
 RESTORE_RESULT = "restore-result.json"           # written by `manage.py restore` once it reopened and verified the data
 RESTORE_WORDS = ("استرجاع", "restore")         # the typed confirmation, in either screen language
 
@@ -175,6 +183,38 @@ def archive_sha256(archive: Path) -> str:
     """The sha256 of the backup file itself: the owner's confirmation on the first-run screen is bound to it,
     so a different file put in its place afterwards cannot ride on that confirmation."""
     return _sha256(Path(archive))
+
+
+def is_restore_token(token: str) -> bool:
+    """A confirmation token is the file's own sha256, in the shape the screen hands back."""
+    return len(token) == 64 and all(c in "0123456789abcdef" for c in token)
+
+
+def restore_candidate_path(data_dir, token: str) -> Path:
+    """The candidate file a token stands for: the sha256 is part of the name, so no other upload can write to the
+    path a restore will read, and the bytes at that path are the bytes the owner read (Codex P1-1)."""
+    return Path(data_dir) / f"{RESTORE_CANDIDATE_PREFIX}{token}{RESTORE_CANDIDATE_SUFFIX}"
+
+
+def clear_restore_candidates(data_dir, *, keep_newer_than: float = 0.0) -> int:
+    """Delete read-but-not-restored candidates: all of them at start-up, and after a new inspect only the ones
+    older than `keep_newer_than` seconds (a second tab that read its own file can still restore it). A candidate
+    is a whole copy of a pharmacy database, and one left behind when the owner read a file and did not go on is
+    a copy nobody needs on the disk (independent review 07/12, note 1)."""
+    folder = Path(data_dir)
+    if not folder.is_dir():
+        return 0
+    now, removed = time.time(), 0
+    for p in [folder / RESTORE_CANDIDATE_LEGACY, folder / RESTORE_CANDIDATE_PART,
+              *folder.glob(f"{RESTORE_CANDIDATE_PREFIX}*{RESTORE_CANDIDATE_SUFFIX}")]:
+        try:
+            if keep_newer_than and p.is_file() and now - p.stat().st_mtime < keep_newer_than:
+                continue
+            p.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def file_problems(db: Database) -> list[str]:
@@ -228,13 +268,19 @@ def _display(db: Database) -> dict:
     live database; a value that cannot be read is None, never an exception."""
     out = {"pharmacy": None, "items": None, "last_sale_at": None}
     try:
-        row = db.one("SELECT name FROM organizations LIMIT 1")
-        out["pharmacy"] = row["name"] if row else None
-        out["items"] = db.one("SELECT count(*) c FROM items")["c"]
-        row = db.one("SELECT max(completed_at) m FROM sales WHERE status='completed'")
+        row = db.one("SELECT id, name FROM organizations ORDER BY id LIMIT 1")
+        if row is None:
+            return out
+        org = row["id"]
+        out["pharmacy"] = row["name"]
+        # one pharmacy's name and one pharmacy's figures (Codex P1-2): a file that holds more than one pharmacy
+        # showed the first name and counted every pharmacy's items and last sale, so the screen described a
+        # pharmacy that does not exist. AGENTS.md: every query over pharmacy data filters by org_id.
+        out["items"] = db.one("SELECT count(*) c FROM items WHERE org_id=?", (org,))["c"]
+        row = db.one("SELECT max(completed_at) m FROM sales WHERE org_id=? AND status='completed'", (org,))
         last = row["m"] if row else None
         if not last:
-            row = db.one("SELECT max(created_at) m FROM sales")
+            row = db.one("SELECT max(created_at) m FROM sales WHERE org_id=?", (org,))
             last = row["m"] if row else None
         out["last_sale_at"] = last
     except sqlite3.Error:

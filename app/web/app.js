@@ -5469,7 +5469,9 @@ function renderBackup(b) {
 // connection is open: the safety copy of the current data, the staged check and the move are backup.restore's,
 // and a step that fails leaves the current database as it was. The file handed over is the one that was shown,
 // bound by its sha256.
-const BK_WORD = "استرجاع";
+const BK_WORDS = ["استرجاع", "restore"];   // the typed word in either screen language (Codex P2: English mode
+                                          // asked for «Restore» and the button stayed shut)
+const bkWordOk = (v) => BK_WORDS.includes(String(v || "").trim().toLowerCase());
 const BK_COUNT = [["items", "صنف"], ["sales", "فاتورة بيع"], ["purchase_invoices", "فاتورة شراء"], ["customers", "عميل"]];
 function rowCounts(c) {
   if (!c) return "";
@@ -5531,7 +5533,7 @@ function showRestoreFile(info) {
     <p class="row"><button class="btn danger" type="button" id="bkRestoreGo" disabled>استرجع النسخة</button></p>
   </div>`;
   const word = $("#bkRestoreWord"), go = $("#bkRestoreGo");
-  word.addEventListener("input", () => { go.disabled = word.value.trim() !== BK_WORD; });
+  word.addEventListener("input", () => { go.disabled = !bkWordOk(word.value); });
   go.addEventListener("click", async () => {
     go.disabled = true; go.textContent = "جارٍ الاسترجاع…";
     try {
