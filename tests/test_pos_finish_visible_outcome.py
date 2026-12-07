@@ -11,6 +11,8 @@ Two rules, checked here:
 
 Synthetic data only."""
 import json
+import subprocess
+import tempfile
 import time
 import unittest
 from datetime import date, timedelta
@@ -79,6 +81,44 @@ class FinishOutcomeSource(unittest.TestCase):
         self.assertIn("SALE?.id !== waited.id", comp)                 # checked again after the read
         self.assertIn("SALE?.id === waited.id && SALE.version === waited.version", comp)   # and when it runs
         self.assertIn("if (POS.again && !POS.againOk) POS.again = false;", comp)       # replay only after a refusal
+
+    def test_a_hung_request_times_out_instead_of_hanging_the_screen(self):
+        api = _slice("async function api(", "// One request per press")
+        self.assertIn("new AbortController()", api)
+        self.assertIn("signal: ctl.signal", api)
+        self.assertIn("setTimeout(() => ctl.abort(), wait)", api)     # the timer that actually fires
+        self.assertIn("clearTimeout(timer)", api)                     # cleared on every path, not left behind
+        self.assertIn("if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);", api)
+        self.assertIn('err.code = "timeout"', JS)
+        self.assertIn("const wait = apiWait(method, apiPath);", api)
+
+    def test_the_budgets_cover_the_work_that_really_takes_time(self):
+        # the mapping itself, run: a path missing from a pattern, or a budget changed, shows up here
+        code = _slice("const API_FAST_MS", "// quiet403:")
+        self.assertIn("function apiWait(method, apiPath)", code)
+        cases = [
+            ("GET", "/api/sales/12/devices", 10000),          # the panel's poll: an answer not here in 10 s is not coming
+            ("GET", "/api/sales", 30000),                     # an ordinary call at the counter
+            ("POST", "/api/sales", 30000),
+            ("GET", "/api/system/update", 30000),             # the update status is a plain read
+            ("GET", "/api/reports/daily", 180000),            # a report over a period
+            ("POST", "/api/print/labels", 180000),            # printing on a printer
+            ("POST", "/api/purchases/import", 180000),
+            ("POST", "/api/hospital-store/import", 180000),
+            ("POST", "/api/counts/c9/approve", 180000),       # approving a count rewrites the stock
+            ("GET", "/api/contracts/c7/report", 180000),      # a contract's report over a period, not under /api/reports
+            ("POST", "/api/items/i1/pack-fix", 30000),        # one item's own lots: an ordinary write, not slow work
+            ("POST", "/api/setup/restore", 900000),           # a restore can be gigabytes
+            ("POST", "/api/settings/device-restore/apply", 900000),
+            ("POST", "/api/system/update", 900000),           # an update downloads and installs a package
+        ]
+        script = code + "\nconst CASES = " + json.dumps([[m, p] for m, p, _ in cases]) + ";\n" \
+                 "console.log(JSON.stringify(CASES.map(([m, p]) => apiWait(m, p))));\n"
+        path = Path(tempfile.mkdtemp()) / "budgets.js"
+        path.write_text(script, encoding="utf-8")
+        out = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [ms for _, _, ms in cases])
 
     def test_a_late_printer_answer_never_lands_on_another_sale(self):
         panel = _slice("function saleDoneClose()", "// what the panel says about the receipt")
@@ -849,3 +889,88 @@ class SplitTenderLabel(APICase):
         out = run_node(self, SCRIPT_SPLIT_LABEL, "owner", OWNER_PW, "6221043010412")
         self.assertIn("كاش", out["split"], out)            # the split box is cash only, and says so
         self.assertNotIn("كاش", out["single"], out)        # the single cash box is unchanged
+
+
+SCRIPT_DEVICES_HANG = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, code] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // the sale is saved and the device read never answers at all: the panel must say the answer is missing instead of
+  // waiting on it for good (a request with no reply used to hang the await, so the 60 s loop never even ran)
+  let deviceCalls = 0;
+  await p.route('**/devices', () => { deviceCalls += 1; return new Promise(() => {}); });
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('#posQ');
+  await p.keyboard.press('Escape');                      // the first-run tour: out of the way, as a cashier does
+  await p.locator('#posQ').focus();
+  await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');
+  await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
+  const t0 = Date.now();
+  await p.locator('#posDone').click();
+  await p.waitForSelector('#saleDone', { timeout: 15000 });
+  const ready = await p.waitForFunction(() => {
+    const t = document.querySelector('#saleDoneRcpt')?.textContent || '';
+    return t.includes('مفيش معلومات عن الطباعة');
+  }, null, { timeout: 16000 }).then(() => true).catch(() => false);
+  const at = Date.now() - t0;
+  const rcpt = await p.evaluate(() => (document.querySelector('#saleDoneRcpt')?.textContent || '').trim());
+  console.log(JSON.stringify({ deviceCalls, ready, at, rcpt }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+@needs_browser
+class DeviceReadHangs(APICase):
+    def test_a_device_read_that_never_answers_does_not_leave_the_panel_waiting(self):
+        _item_with_stock(self, "Device Hang Item", "6221043010419")
+        _open_shift(self)
+        out = run_node(self, SCRIPT_DEVICES_HANG, "owner", OWNER_PW, "6221043010419")
+        self.assertGreaterEqual(out["deviceCalls"], 1, out)                 # the read was really attempted
+        self.assertTrue(out["ready"], out)                                  # the line changed on its own
+        self.assertIn("مفيش معلومات عن الطباعة", out["rcpt"], out)          # to the honest state
+        self.assertNotIn("جاري", out["rcpt"], out)                          # not «… جاري تجهيز الإيصال» for good
+        self.assertLess(out["at"], 20000, out)                              # and it gave up inside its own budget
+
+
+SCRIPT_DEVICES_SLOW = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, code] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // a device answer that takes six seconds is an answer: the panel must show what it says, not the missing-answer line
+  await p.route('**/devices', async (route) => {
+    await new Promise((r) => setTimeout(r, 6000));
+    const r = await route.fetch();
+    let j = {}; try { j = await r.json(); } catch { /* not json */ }
+    if (j && j.devices) j.devices = { ...j.devices, receipt: 'sent', drawer: 'sent' };
+    await route.fulfill({ response: r, body: JSON.stringify(j) });
+  });
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('#posQ');
+  await p.keyboard.press('Escape');
+  await p.locator('#posQ').focus();
+  await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');
+  await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
+  await p.locator('#posDone').click();
+  await p.waitForSelector('#saleDone', { timeout: 15000 });
+  const ready = await p.waitForFunction(() => {
+    const t = document.querySelector('#saleDoneRcpt')?.textContent || '';
+    return t.includes('الإيصال اتبعت للطابعة') || t.includes('مفيش معلومات');
+  }, null, { timeout: 20000 }).then(() => true).catch(() => false);
+  const rcpt = await p.evaluate(() => (document.querySelector('#saleDoneRcpt')?.textContent || '').trim());
+  console.log(JSON.stringify({ ready, rcpt }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class DeviceReadSlowButAnswers(APICase):
+    def test_a_slow_device_answer_is_not_cut_by_the_poll_budget(self):
+        _item_with_stock(self, "Device Slow Item", "6221043010421")
+        _open_shift(self)
+        out = run_node(self, SCRIPT_DEVICES_SLOW, "owner", OWNER_PW, "6221043010421")
+        self.assertTrue(out["ready"], out)
+        self.assertIn("الإيصال اتبعت للطابعة", out["rcpt"], out)   # the printer's own answer, six seconds in
+        self.assertNotIn("مفيش معلومات", out["rcpt"], out)         # not treated as a missing answer

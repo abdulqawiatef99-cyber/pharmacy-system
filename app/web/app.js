@@ -448,10 +448,40 @@ function onThisScreen() {
   return () => id === navigation && hash === routeHash();
 }
 
+// A request that never answers must not hang the screen: the till talks to its own server, so a normal call answers
+// in milliseconds. The slow ones do real work on the server (a report over a period, a backup, an import, printing
+// on a printer, a purchase plan) and keep a long budget. A restore or an update moves a whole database or package
+// through the server and can be gigabytes, so it gets the longest one. The finished-sale panel's device read is
+// polled inside its own 60 s budget, so it gives up sooner: an answer that is not here in 10 s is not coming, and
+// the panel says so instead of staying on «… جاري تجهيز الإيصال» (Codex P2 on #674, reviewer 07/12).
+const API_FAST_MS = 10000, API_TIMEOUT_MS = 30000, API_SLOW_MS = 180000, API_RESTORE_MS = 900000;
+const FAST_API = /^\/api\/sales\/[^/]+\/devices$/;
+// long work on the server: a report over a period (the daily reports, and a contract's own report), a backup, an
+// import, printing, an export, a purchase plan, approving a stock count
+const SLOW_API = /^\/api\/(reports|backup|imports|print|export|procurement)(\/|$)|^\/api\/(purchases|hospital-store)\/import$|^\/api\/counts\/[^/]+\/approve$|^\/api\/contracts\/[^/]+\/report$/;
+// moving a whole database or package through the server: minutes, and a restore can be gigabytes
+const LONG_API = /^\/api\/(setup\/restore|settings\/device-restore\/(preview|apply))$/;
+const UPDATE_API = /^\/api\/system\/update$/;            // POST prepares and installs an update; GET is just the status
+function apiWait(method, apiPath) {
+  if (FAST_API.test(apiPath)) return API_FAST_MS;
+  if (LONG_API.test(apiPath) || (UPDATE_API.test(apiPath) && method !== "GET")) return API_RESTORE_MS;
+  if (SLOW_API.test(apiPath)) return API_SLOW_MS;
+  return API_TIMEOUT_MS;
+}
+// A call the server never answered. The screen says so and the cashier can press again; a write may have landed, so
+// it keeps its Idempotency-Key for the retry, like an unanswered save over a dropped connection (UNSURE).
+function apiTimeout(wait, sig, opts) {
+  if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
+  const err = new Error(`الخادم مبيردّش — الطلب اتلغى بعد ${Math.round(wait / 1000)} ثانية. جرّب تاني`);
+  err.code = "timeout";
+  return err;
+}
+
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
 async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, _approvals = 0, _key = null, _asked = [] } = {}) {
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
+  const wait = apiWait(method, apiPath);
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
@@ -465,15 +495,20 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   // A write approval uses the same operation key as the request and its retries.
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
   Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
-  let r, data;
+  let r, data, ctl = null, timer = null;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
   try {
     for (let attempt = 0; ; attempt++) {
       // Leave the abandoned view suspended, including its catch/final render paths.
       if (!current()) return new Promise(() => {});
-      try { r = await fetch(path, opts); break; }
+      ctl = new AbortController();
+      timer = setTimeout(() => ctl.abort(), wait);
+      try { r = await fetch(path, { ...opts, signal: ctl.signal }); break; }
       catch (netErr) {
+        clearTimeout(timer);
         if (!current()) return new Promise(() => {});
+        // the server never answered: say so now, not after three tries of the same silence
+        if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);
         if (method === "GET" && attempt >= 1) throw new Error("لا يوجد اتصال بالخادم");
         if (attempt >= 2) {
           if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
@@ -482,13 +517,14 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
         await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
       }
     }
-    data = await r.json().catch(() => ({}));
+    // an answer that started and never finished is cut by the same signal
+    data = await r.json().catch((e) => { if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts); return {}; });
     if (!current() || (range && RANGE_SEQ[range.id] !== range.seq)) return new Promise(() => {});   // a newer period was chosen
     // an answer came: the outcome is known, unless the server itself says the first attempt is unconfirmed
     if (sig && data?.error?.code !== "idempotency_unconfirmed") UNSURE.delete(sig);
     // An acknowledged partial return can be followed by another of the same quantity.
     if (sig && r.ok && /^\/api\/sales\/[^/]+\/return$/.test(apiPath)) ONCE_SENT.delete(sig);
-  } finally { API.busy--; API.last = Date.now(); }
+  } finally { clearTimeout(timer); API.busy--; API.last = Date.now(); }
   // one approval per distinct permission the action needs (a late restricted return of someone else's
   // invoice needs four), each added to the same token; a permission asked twice means it was not granted
   const perm = data?.error?.details?.permission;
@@ -8489,7 +8525,11 @@ async function finishSale(findings, sid) {
       showSaleDone(summary);          // after the redraw, so it sits on the screen the cashier is looking at
       app.inert = false;
       $("#posQ")?.focus();
-      showCheckoutDevices(done, shown).catch(() => checkoutDeviceNotice(done, "unknown", "unknown"));
+      // a device read that failed or timed out is not «… جاري تجهيز الإيصال»: the panel says the answer is missing
+      showCheckoutDevices(done, shown).catch(() => {
+        saleDoneReceipt("مفيش معلومات عن الطباعة — اضغط «اطبع الإيصال» لو العميل عايزه", done.id);
+        checkoutDeviceNotice(done, "unknown", "unknown");
+      });
     }
   } catch (er) {
     POS.againOk = er.code !== "safety_unresolved";   // the completion itself was refused: the waiting press may replay
