@@ -2439,6 +2439,7 @@ window.I18N_EN = {
 "إلغاء فاتورة شراء معتمدة": "Cancel an approved purchase invoice",
 "مرتجع جزئي لسطر شراء عليه بونص (بسبب مكتوب)": "Partial return of a purchase line that has a bonus (with a written reason)",
 "مرتجع مورد بالعلبة": "Supplier return by the box",
+"مرتجع للمورد من غير فاتورة بقيمة أعلى من التكلفة (بسبب مكتوب)": "Supplier return with no invoice above the cost (with a written reason)",
 "استلام صنف صلاحيته أقل من 3 شهور (بسبب مكتوب)": "Receive an item with less than 3 months to expiry (with a written reason)",
 "عرض المخزون": "View stock",
 "تسويات المخزون": "Stock adjustments",
