@@ -20,7 +20,7 @@ class TestOpeningFloat(Base):
     def _close_a_shift_leaving(self, left=5000):
         self.cd.open(self.ctx, left)                    # the first shift: nothing to compare with
         # a5291c3 (#677) needs a written reason when a close leaves less than the owner's float target
-        self.cd.close(self.ctx, left, float_left=left, note="فكة أقل من المستهدف — تجربة")
+        self.cd.close(self.ctx, left, float_left=left, note="فكة أقل من المستهدف — تجربة", float_ack=True)
 
     def _after(self, sid):
         row = self.db.one("SELECT after_json FROM audit_log WHERE action='cash.shift_open' AND entity_id=?", (sid,))
@@ -63,7 +63,7 @@ class TestOpeningFloatScreen(APICase):
     def _close_a_shift_leaving(self, left=5000):
         cd = CashDrawer(self.db)
         cd.open(self.ctx, left)
-        cd.close(self.ctx, left, float_left=left, note="فكة أقل من المستهدف — تجربة")
+        cd.close(self.ctx, left, float_left=left, note="فكة أقل من المستهدف — تجربة", float_ack=True)
 
     def test_the_open_response_carries_the_warning(self):
         self._close_a_shift_leaving()

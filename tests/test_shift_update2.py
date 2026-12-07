@@ -46,12 +46,12 @@ class TestFloatTarget(SalesCase):
         sp = st.split_for({"10000": 1, "5000": 1}, st.get_target(self.db, self.ctx.org_id), 12000)
         self.assertFalse(sp["exact"])
         cd = CashDrawer(self.db)
-        r = cd.close(self.ctx, denominations={"10000": 1, "5000": 1, "2000": 3}, note="عدّ تجربة", float_left=16000)
+        r = cd.close(self.ctx, denominations={"10000": 1, "5000": 1, "2000": 3}, note="عدّ تجربة", float_left=16000, float_ack=True)
         self.assertEqual(r["float_split"]["keep"], {"10000": 1, "2000": 3})
 
     def test_close_records_the_notes_kept(self):
         cd = CashDrawer(self.db)
-        r = cd.close(self.ctx, denominations={"10000": 5, "5000": 1}, note="عدّ تجربة", float_left=30000)
+        r = cd.close(self.ctx, denominations={"10000": 5, "5000": 1}, note="عدّ تجربة", float_left=30000, float_ack=True)
         self.assertEqual(r["float_left"], 30000)
         self.assertEqual(r["float_split"]["keep"], {"10000": 3})
 
@@ -113,7 +113,7 @@ class TestApi(PlanCase):
         sp = self.call("POST", "/api/cash/float-preview", json={"denominations": {"10000": 4, "100": 3}})
         self.assertEqual(sp["keep"], {"10000": 3, "100": 3})
         self.call("POST", "/api/cash/float-preview", 422, json={"denominations": {"100": -1}})
-        r = self.call("POST", "/api/cash/close", json={"denominations": {"10000": 4}, "note": "فرق تجربة",
+        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 4}, "note": "فرق تجربة",
                                                        "float_left": 30000, "handover": False})
         self.call("GET", f"/api/cash/shifts/{r['id']}/hunt")
         page = self.c.get(f"/shift-report/{r['id']}", headers={"X-Requested-With": "pharm"}).text
@@ -136,6 +136,9 @@ const { chromium } = require('playwright');
   const out = { split: await p.textContent('#shSplit'), fl: await p.inputValue('#shClose input[name=fl]') };
   await p.fill('#shClose input[name=note]', 'فرق تجربة');
   await p.click('#shClose button.big');
+  await p.waitForSelector('#floatWhy[open]');          // a short float asks for the confirmation first (owner 07/12)
+  out.floatWhy = await p.locator('#floatWhy').innerText();
+  await p.locator('#floatWhy button[value=ok]').click();
   await p.waitForSelector('#shNew');
   await p.click('#shNew');
   await p.waitForSelector('#shOpen');
@@ -159,6 +162,9 @@ class TestNewShiftButton(PlanCase):
         self.assertIn("سيب في الخزينة", out["split"])
         self.assertEqual(out["prefill"], "300.00")
         self.assertEqual(out["dialog"], "هيفضل في الخزينة 300.00 ج، ويتحوّل للخزينة الرئيسية 200.00 ج. تكمّل التقفيل؟")  # QA-31
+        # the confirmation the owner's rule asks for names both numbers: what is short and what the next shift needs
+        self.assertIn("850.00", out["floatWhy"], out)
+        self.assertIn("1150.00", out["floatWhy"], out)
 
 
 class TestCodexRound1(PlanCase):
@@ -181,7 +187,7 @@ class TestHuntKeepsLaterVoids(SalesCase):
         self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=self.ack_all(sid))
         cd = CashDrawer(self.db)
         shift = cd.summary(self.ctx)["id"]
-        cd.close(self.ctx, counted_cash=0, note="عدّ تجربة", float_left=0)
+        cd.close(self.ctx, counted_cash=0, note="عدّ تجربة", float_left=0, float_ack=True)
         cd.open(self.ctx, d["total"])
         self.s.void(self.ctx, sid, "غلط في الفاتورة")
         with self.db.transaction():
