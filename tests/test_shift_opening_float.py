@@ -26,6 +26,16 @@ class TestOpeningFloat(Base):
         row = self.db.one("SELECT after_json FROM audit_log WHERE action='cash.shift_open' AND entity_id=?", (sid,))
         return json.loads(row["after_json"])
 
+    def test_the_last_float_is_not_read_without_the_right_to_open_a_shift(self):
+        # Codex P1 on #691: the service method checks the right itself, not only the route that calls open()
+        from dataclasses import replace
+        from app.core.errors import Forbidden
+        self._close_a_shift_leaving(5000)
+        no_right = replace(self.ctx, role_code="viewer", permissions=frozenset(p for p in self.ctx.permissions
+                                                                                if p != "sales.create"))
+        with self.assertRaises(Forbidden):
+            self.cd.opening_warning(no_right, 4000)
+
     def test_a_drawer_with_no_closed_shift_has_nothing_to_compare(self):
         self.assertIsNone(self.cd.opening_warning(self.ctx, 12345))
 

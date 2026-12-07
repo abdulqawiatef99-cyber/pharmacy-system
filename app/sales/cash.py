@@ -247,6 +247,7 @@ class CashDrawer:
         """review a-money 1 (soft): the float the last closed shift of this drawer left, when the typed opening
         balance differs from it. Nothing is refused: the shift still opens, the gap is audited, the owner is
         notified and the screen warns. None when there is no closed shift before or the two figures agree."""
+        ctx.require("sales.create")            # the same right open() asks for: the last float is cash information
         register = registers.require_current(self.db, ctx)
         last = self.db.one("SELECT float_left, counted_cash FROM cash_shifts WHERE org_id=? AND branch_id=?"
                            " AND register_id=? AND status='closed' ORDER BY closed_at DESC LIMIT 1",
