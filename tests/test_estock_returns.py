@@ -91,7 +91,7 @@ class TestReturn(_Base):
             self.ret({"2": 1}, ctx=other)
 
     def test_a_cash_part_needs_an_open_shift(self):
-        CashDrawer(self.db).close(self.ctx, 0, note="آخر اليوم")
+        CashDrawer(self.db).close(self.ctx, 0, note="آخر اليوم", float_ack=True)
         with self.assertRaises(Conflict):
             self.ret({"2": 7})                                # 5.00 of it would come from the drawer
         self.assertEqual(self.ledger(), [])                   # nothing written

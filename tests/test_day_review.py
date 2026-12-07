@@ -12,7 +12,7 @@ class TestDayReview(SalesCase):
         d = self.s.add_line(self.ctx, sid, self.pan, units=2)
         self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=self.ack_all(sid))
         self.s.return_items(self.ctx, sid, {d["lines"][0]["id"]: 1}, refund_method="cash", reason="test")
-        CashDrawer(self.db).close(self.ctx, counted_cash=0, note="عدّ تجربة", float_left=0)
+        CashDrawer(self.db).close(self.ctx, counted_cash=0, note="عدّ تجربة", float_left=0, float_ack=True)
         r = day_review(self.db, self.ctx, today())
         refund = r["returns"]["by_method"]["cash"]["total"]
         self.assertEqual(r["sales"]["n"], 1)

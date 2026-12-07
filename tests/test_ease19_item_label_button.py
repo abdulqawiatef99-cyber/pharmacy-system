@@ -50,6 +50,23 @@ class TestItemLabelButton(unittest.TestCase):
         card = slice_from('$("#lbGo")?.addEventListener', "  });")
         self.assertIn("lblSaid(id, n);", card)                    # the item card's own label print
 
+    # Codex P2 on #695: the number was written once, when the line was drawn, so a count set afterwards (the invoice
+    # labels dialog, the item card) left the button reading «1» while its press printed 30.
+    def test_every_button_on_the_screen_follows_the_stored_count(self):
+        paint = slice_from("const lblPaint = () =>", "const lblSaid")
+        self.assertIn('document.querySelectorAll("[data-lbl-item]")', paint)
+        self.assertIn("n.textContent = lblCount(b.dataset.lblItem);", paint)
+
+    def test_a_count_set_from_any_place_repaints_the_buttons(self):
+        said = slice_from("const lblSaid = (id, n)", "// data-lbl-item")
+        self.assertIn("lblPaint();", said)                        # the buttons follow the number where it is stored
+        dialog = slice_from('const pick = [...d.querySelectorAll("[data-i]")]', "d.close();")
+        self.assertIn("lblSaid(x.id, x.count)", dialog)           # the invoice labels dialog
+        card = slice_from('$("#lbGo")?.addEventListener', "  });")
+        self.assertIn("lblSaid(id, n);", card)                    # the item card's own label print
+        btn = slice_from("const printItemLabel = (id)", "\n")
+        self.assertIn(".then(lblPaint)", btn)                     # and the button's own press
+
     def test_the_label_has_english(self):
         en = (ROOT / "app/web/i18n-en.js").read_text(encoding="utf-8")
         self.assertIn('"ملصق":', en)

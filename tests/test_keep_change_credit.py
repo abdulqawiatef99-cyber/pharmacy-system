@@ -215,7 +215,7 @@ class TestKeepChangeCodexP2(SalesCase):
         self.s.update_line(self.ctx, sid, d["lines"][0]["id"], discount_amount=10)     # 18.90 -> 19.00
         self.s.complete(self.ctx, sid, paid_cash=1900, safety_decisions=self.ack_all(sid), change_to_credit=100)
         a = cd.summary(self.ctx)
-        cd.close(self.ctx, counted_cash=a["expected_cash"], note="عدّ تجربة", float_left=a["expected_cash"])
+        cd.close(self.ctx, counted_cash=a["expected_cash"], note="عدّ تجربة", float_left=a["expected_cash"], float_ack=True)
         cd.open(self.ctx, a["expected_cash"])
         self.s.void(self.ctx, sid, reason="غلط في الفاتورة")                          # two void movements
         b = cd.summary(self.ctx)

@@ -138,7 +138,7 @@ class TestR18ShiftRowMatchesTheSlip(Base):
         self.cd.open(self.ctx, 10000)
         s = self.sell(units=2)
         self.cd.movement(self.ctx, 5000, "deposit", "إيداع فكة")
-        first = self.cd.close(self.ctx, 19000, note="فكة ناقصة")
+        first = self.cd.close(self.ctx, 19000, note="فكة ناقصة", float_ack=True)
         self.cd.open(self.ctx, 19000)
         self.s.void(self.ctx, s["id"], "خطأ في الفاتورة")
         day = local_today().isoformat()

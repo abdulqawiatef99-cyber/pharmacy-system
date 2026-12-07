@@ -27,7 +27,7 @@ class TestOwnerReports(Base):
         self.s.return_items(self.ctx, self.a["id"], {self.a["lines"][0]["id"]: 1}, refund_method="cash", reason="مش محتاجه")
         v = self.sell(units=2)
         self.s.void(self.ctx, v["id"], "غلط في الفاتورة")
-        self.cd.close(self.ctx, counted_cash=10000 + 4000 + 3600 - 2000 - 500, note="ناقص خمسة")   # 5.00 short
+        self.cd.close(self.ctx, counted_cash=10000 + 4000 + 3600 - 2000 - 500, note="ناقص خمسة", float_ack=True)   # 5.00 short
 
     def test_customers_staff_returns_discounts_shifts(self):
         c = owner.customer_sales(self.db, self.ctx, D, D)
