@@ -1252,7 +1252,11 @@ function tourPlace() {
       && (x.hasAttribute("data-xl") || /Excel|تصدير|استخراج|تنزيل/i.test(x.textContent || "")))
     .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0 && k.bottom > 0 && k.top < H && k.right > 0 && k.left < W);
   const hits = (tp, lf, list) => list.filter((k) => !(lf + bw <= k.left || k.right <= lf || tp + bh <= k.top || k.bottom <= tp)).length;
-  const free = (tp, lf) => hits(tp, lf, keep) === 0;
+  // the counter's own controls are never covered either: «إتمام البيع» and the payment bar (owner, night 06/12: a
+  // press on the button landed on the tour and the sale did not finish)
+  const counter = [...document.querySelectorAll("#posDone, .pos-bar, #posConfirm, #posCart")]
+    .filter(tourVisible).map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0);
+  const free = (tp, lf) => hits(tp, lf, keep) === 0 && hits(tp, lf, counter) === 0;
   const tries = [];
   if (t.bottom + gap + bh <= H - 8) tries.push([t.bottom + gap, "up"]);                    // under the control, arrow up
   if (t.top - gap - bh >= 8) tries.push([t.top - gap - bh, "down"]);                        // over it, arrow down
@@ -7384,7 +7388,9 @@ document.addEventListener("keydown", async (e) => {
   const k = (e.ctrlKey ? "Ctrl+" : "") + e.key, typing = e.target.matches?.("input, select, textarea") && e.target.id !== "posQ";
   const go = (fn) => { e.preventDefault(); Promise.resolve().then(fn).catch((er) => toast(er.message, true)); };
   const act = posAction(k);
-  if (POS.completing) { if (act) e.preventDefault(); return; }
+  // a finish key pressed while the last press is still working is kept (POS.again), not swallowed: the refusal's
+  // reload used to eat it and the sale never completed
+  if (POS.completing) { if (act) e.preventDefault(); if (act === "done" && !e.repeat) POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   if (act === "search") return go(() => { POS_SEL = -1; posMark(); $("#posQ")?.focus(); $("#posQ")?.select(); });
   if (act === "item_card") {
     const id = e.target.closest?.("#posCart tr")?.querySelector("[data-rm]")?.dataset.rm;
@@ -7494,7 +7500,7 @@ function pendingPosAdds(sid) {
 function trackPosAdd(work) {
   const sid = SALE.id;
   const pending = work.catch((er) => {
-    if (SALE?.id === sid) toast(er.message, true);
+    if (SALE?.id === sid) { toast(er.message, true); POS.addFail = er.message; }   // kept for the finish press (D1)
     return false;
   }).finally(() => {
     POS.adding.delete(pending);
@@ -7534,6 +7540,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   const update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { item_id: item.id, packs, units, client_ref: newKey() } });
   if (SALE?.id !== sid || !$("#posCart") || update.version < SALE.version) return;
   SALE = update;
+  saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const added = SALE.lines.find((l) => l.item_id === item.id);
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
     toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
@@ -7858,7 +7865,7 @@ function renderSide() {
       <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
       <div class="pos-tender">
         ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
-        ${!POS.split && POS.method === "cash" ? `<label class="f mt">العميل دفع <input id="payGiven" type="number" step="0.01" min="0" class="big" placeholder="${money(dueNow(s))}" ${s.lines.length ? "" : 'disabled title="ضيف صنف الأول"'} autocomplete="off"></label>
+        ${(!POS.split && POS.method === "cash") || (POS.split && cashDueNow(s) > 0) ? `<label class="f mt">${POS.split ? "العميل دفع كاش" : "العميل دفع"} <input id="payGiven" type="number" step="0.01" min="0" class="big" placeholder="${money(cashDueNow(s))}" ${s.lines.length ? "" : 'disabled title="ضيف صنف الأول"'} autocomplete="off"></label>
           <div class="sum ok" id="changeBox" hidden><span>الباقي للعميل</span><b id="changeV"></b></div>` : ""}
       </div>
       <button type="button" class="btn small secondary" id="posDetailsToggle" aria-controls="posDetails" aria-expanded="${!!POS.details}">تفاصيل الفاتورة</button>
@@ -7972,9 +7979,9 @@ function renderSide() {
     else complete();
   });
   $("#payGiven")?.addEventListener("input", (e) => {
-    const g = toPiasters(e.target.value), ch = g - dueNow(s);
-    $("#changeBox").hidden = !(g >= dueNow(s)); $("#changeV").textContent = money(ch);
-    if ($("#keepBox")) $("#keepBox").hidden = !(g > dueNow(s) && g - dueNow(s) <= 5000);   // real change only (50 EGP)
+    const g = toPiasters(e.target.value), ch = g - cashDueNow(s);          // a split payment: the cash part only
+    $("#changeBox").hidden = !(g >= cashDueNow(s)); $("#changeV").textContent = money(ch);
+    if ($("#keepBox")) $("#keepBox").hidden = !(g > cashDueNow(s) && g - cashDueNow(s) <= 5000);   // real change only (50 EGP)
     $("#noChange").hidden = !(ch > 0);
     $("#noChangeRes").innerHTML = "";
     if (!$("#noChange").hidden && !POS.noCoinsAsked) {          // the hint: from the last close, once per invoice
@@ -8125,6 +8132,11 @@ function dueNow(s) {
   if (manual != null) return s.total + manual;
   return POS.method === "cash" ? s.total + roundNear(s.total, s.rounding_step || 0) : s.total;
 }
+// what the customer hands over in cash: the whole invoice for one cash payment, the cash part of a split payment
+// (the card part never becomes change — the panel said «مفيش» for every split sale, manager/Codex 06/12)
+function cashDueNow(s) {
+  return POS.split ? POS.parts.filter((p) => p.method === "cash").reduce((t, p) => t + (p.amount || 0), 0) : dueNow(s);
+}
 function currentPayments() {
   if (POS.split) return POS.parts.filter((p) => p.amount > 0).map((p) => ({ method: p.method, amount: p.amount, channel_id: p.channel_id || null }));
   return [{ method: POS.method, amount: dueNow(SALE), channel_id: ["card", "transfer"].includes(POS.method) ? ($("#posSide [data-ch]")?.value || POS.channel) : null }];
@@ -8133,8 +8145,21 @@ function currentPayments() {
 // a discount still being typed (line or invoice): saved before completion like a delivery field (Codex #400)
 const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");
 async function complete(findings = null) {
-  if (POS.completing || !SALE || !$("#posDone")) return;
+  if (!SALE || !$("#posDone")) return;
+  // A press while the last one is still working is kept, not thrown away. A refusal reloads the invoice and the
+  // cashier's second press used to land inside that reload and vanish: the sale then never completed, and the
+  // screen looked like a button that stopped working (manager, 06/12).
+  if (POS.completing) { POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   POS.completing = true;
+  POS.again = false;
+  // Only a completion the server itself refused (or that failed on the way) may be pressed again for the cashier.
+  // Every other way out of this press (an item that was not added, an edit that was not saved, a customer to
+  // choose, a finding to answer) asks the cashier to look first, so the waiting press is dropped there (Codex P1
+  // #674, rounds 3 and 4): a list of the paths that may replay, not of the ones that may not.
+  POS.againOk = false;
+  const btn = $("#posDone");
+  // a second press sees that it is working: a button that looks dead is what the owner pressed twice (night 06/12)
+  if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
   const sid = SALE.id;
   try {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
@@ -8144,13 +8169,46 @@ async function complete(findings = null) {
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
     const added = await Promise.all(pendingPosAdds(sid));
-    if (added.includes(false) || SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) return;
+    // a scan that never reached the invoice used to end the press with nothing on screen at all
+    if (added.includes(false)) {          // the reason the scan gave stays in the sentence (D1)
+      const why = String(POS.addFail || "صنف لم يُضف للفاتورة").replace(/[\s.،,]+$/u, "");   // a reason with its own full stop
+      POS.addFail = null;
+      POS.again = false;                  // the invoice is not what the cashier pressed on: a fresh press, never a replay (Codex P1 #674)
+      toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
+      return;
+    }
+    if (SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) { POS.again = false; return; }
     while (await finishSale(findings, sid)) { /* retry with the reason the cashier entered */ }
   } catch (er) { toast(er.message, true); }
   finally {
     app.inert = false;
     POS.completing = false;
+    const b = $("#posDone");                       // the same button, unless the screen was redrawn meanwhile
+    if (b && b === btn) { b.disabled = SALE ? !(SALE.lines.length || pendingPosAdds(SALE.id).length) : false; b.removeAttribute("aria-busy"); }
     if (!document.activeElement?.closest(".pos") && !$("dialog[open]")) $("#posQ")?.focus();
+    // the press that waited: honoured only if the server still has the invoice the cashier pressed on. The copy on
+    // the screen can be the one from before the refusal (the reload after it failed, or never ran), and replaying
+    // onto it sent the old total and left the cashier on «المدفوع لا يساوي المطلوب» with no way forward (reviewer,
+    // 06/12). So the invoice is read again here, and a read that fails is never replayed.
+    if (POS.again && !POS.againOk) POS.again = false;
+    if (POS.again) {
+      const waited = POS.again; POS.again = false;
+      // the press belongs to the invoice it was made on: once that invoice is sold (or the screen moved to another
+      // draft) it is dropped, never replayed onto the next invoice — that sold a second draft unasked (Codex P1 #674)
+      if (SALE && $("#posDone") && waited.id != null && SALE.id === waited.id) {
+        let now = null;
+        try { now = await api(`/api/sales/${waited.id}`); } catch { now = null; }
+        if (SALE?.id !== waited.id) { /* the cashier moved to another invoice while the invoice was being read */ }
+        else if (!now) toast("راجع الفاتورة واضغط إتمام البيع تاني", true);
+        else if (now.id !== waited.id || now.status !== "draft") { /* already sold or another invoice: nothing to replay */ }
+        else if (now.version !== waited.version || now.total !== waited.total) {   // a price move does not bump the version
+          SALE = now; renderCart(); renderSide();      // the new total on the screen, so the next press sells it
+          toast("الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني", true);
+        } else setTimeout(() => {          // checked again when it runs: the screen must still be on that same invoice
+          if (SALE?.id === waited.id && SALE.version === waited.version && SALE.total === waited.total && !POS.completing) complete();
+        }, 0);
+      }
+    }
   }
 }
 
@@ -8201,23 +8259,33 @@ async function finishSale(findings, sid) {
   SALE.request_id = SALE.request_id || newKey();
   // «خليها رصيد للعميل»: the change he leaves is his credit, so no receipt says it is still due (Codex P2 on #424)
   const keepIt = !!$("#keepChange")?.checked && given > cashPart, shown = keepIt ? cashPart : given;
+  // read before the request: completing the sale frees the payment choice, and with it the split parts
+  const changeDue = POS.split ? cashPart : dueNow(SALE);   // the change is the cash part's: 60 card + 50 cash on 100 hands back 10
   try {
     const done = await api(`/api/sales/${sid}/complete`, { method: "POST",
       body: { payments, safety_decisions: decisions, version: SALE.version, request_id: SALE.request_id, cash_given: given, keep_change: keepIt,
               ...(posManual(SALE) != null ? { manual_rounding: posManual(SALE) } : {}),
               cost_reason: SALE.cost_reason || null, receipt: receiptWanted(SALE, RCFG, POS.rcpt[sid]), defer_devices: true } });
     delete POS.rcpt[sid]; POS.noCoinsAsked = false; posPayFree(sid);
+    // what the panel keeps: read before the invoice is cleared from the screen
+    // the change on the panel is the cash part's: 100 paid 60 card + 50 cash hands back 10, not 50 - 100
+    const summary = { id: done.id, no: done.sale_no, total: SALE.total, given: shown, due: changeDue };
     try { sessionStorage.setItem("posLast", JSON.stringify({ id: done.id, no: done.sale_no })); } catch { /* this tab only */ }
     toast(`✓ تم البيع — فاتورة رقم ${done.sale_no}${done.kind === "delivery" ? (done.delivery?.cash_due ? ` (توصيل: ${money(done.delivery.cash_due)} ج نقدي مع مندوب التوصيل حتى يسلّمها)` : " (توصيل: مدفوعة من غير نقدي، مفيش فلوس مع المندوب)") : ""}`);
     if (SALE?.id === sid) SALE = null;
     try {
       if (location.hash.startsWith("#/pos")) await viewPos(true, sid);
+    } catch {
+      // the sale is saved; a screen that did not redraw must not be reported as a failed sale
+      toast("تم البيع، لكن الشاشة لم تتحدث — افتح شاشة البيع من جديد", "warn", 8000);
     } finally {
+      showSaleDone(summary);          // after the redraw, so it sits on the screen the cashier is looking at
       app.inert = false;
       $("#posQ")?.focus();
       showCheckoutDevices(done, shown).catch(() => checkoutDeviceNotice(done, "unknown", "unknown"));
     }
   } catch (er) {
+    POS.againOk = er.code !== "safety_unresolved";   // the completion itself was refused: the waiting press may replay
     toast(er.message, true);
     app.inert = false;
     if (SALE?.id !== sid || !$("#posDone")) return;
@@ -8241,6 +8309,49 @@ async function finishSale(findings, sid) {
   }
 }
 
+// ------------------------------------------------------------------ the finished sale, kept on the screen
+// Owner (night 06/12): «إتمام البيع» sometimes closed the screen with no confirmation and no receipt. A saved sale
+// now ends on a panel that stays until the cashier moves on: the invoice number, the total, the change and what
+// the printer and the drawer actually answered, with the receipt one press away. The toast alone lasts three
+// seconds and the screen redraws to a new empty invoice, which is what looked like a close with nothing in it.
+function saleDoneClose() { $("#saleDone")?.remove(); }
+function saleDoneReceipt(text, saleId) {
+  const at = $("#saleDoneRcpt"), box = at?.closest("#saleDone");
+  if (!at) return;
+  if (saleId && box && box.dataset.sale !== saleId) return;   // a late answer for another sale never lands here (D2)
+  at.textContent = text;
+}
+function showSaleDone(sale) {
+  saleDoneClose();
+  const box = document.createElement("div");
+  box.id = "saleDone"; box.className = "panel sale-done noprint"; box.dataset.sale = sale.id;
+  box.setAttribute("role", "status"); box.setAttribute("aria-live", "polite");
+  const change = sale.given > 0 && sale.due != null ? sale.given - sale.due : 0;
+  box.innerHTML = `<p class="sale-done-t">✓ تم البيع — فاتورة رقم <b>${esc(sale.no)}</b></p>
+    <p class="muted small">الإجمالي ${money(sale.total)} ج${sale.given > 0 ? ` · دفع ${money(sale.given)} ج` : ""}${change > 0 ? ` · الباقي ${money(change)} ج` : ""}</p>
+    <p class="small" id="saleDoneRcpt">… جاري تجهيز الإيصال</p>
+    <div class="row"><button type="button" class="btn" id="saleDonePrint">🧾 اطبع الإيصال</button>
+      <button type="button" class="btn secondary" id="saleDoneNew">فاتورة جديدة</button>
+      <button type="button" class="link" id="saleDoneX">إغلاق</button></div>`;
+  const at = $("#posCart") || $("#app");
+  if (at) at.parentNode.insertBefore(box, at); else document.body.append(box);
+  // printing v2: the receipt goes to the printer; a page is only the dialog's choice, never opened here
+  $("#saleDonePrint").addEventListener("click", () => printDoc("receipt", sale.id, { given: sale.given }));
+  $("#saleDoneNew").addEventListener("click", () => { saleDoneClose(); $("#posQ")?.focus(); });
+  $("#saleDoneX").addEventListener("click", saleDoneClose);
+  return box;
+}
+// what the panel says about the receipt: the printer's own answer, never a guess. "browser" is only the owner's
+// own choice when the server says so: with no printer set up the answer is "browser" too, and a green tick there
+// would tell the cashier the receipt went somewhere when nothing opened (reviewer, 06/12)
+function receiptLine(receipt, drawer, browserOnPurpose) {
+  const r = receipt === "sent" ? "✓ الإيصال اتبعت للطابعة"
+    : receipt === "browser" ? (browserOnPurpose ? "✓ الإيصال فتح للطباعة من المتصفح" : "⚠ الطابعة غير مضبوطة — اضغط «اطبع الإيصال»")
+    : receipt === "failed" ? "⚠ الإيصال لم يُطبع — اضغط «اطبع الإيصال»" : "مفيش إيصال مطلوب لهذه الفاتورة — تقدر تطبعه من هنا";
+  const d = drawer === "sent" ? " · الدرج اتفتح" : drawer === "failed" ? " · افتح الدرج بـ F8 أو بالمفتاح" : "";
+  return r + d;
+}
+
 const checkoutPrinted = new Set();
 // The sale's receipt did not go to a printer (none set, or the printer refused): once per sale, ask instead of
 // opening a page. "browser" chosen on purpose in the settings is the owner's own choice, so that one prints the page.
@@ -8261,12 +8372,21 @@ async function showCheckoutDevices(sale, given) {
       if (!dv) await new Promise((resolve) => setTimeout(resolve, 300));
     }
   }
-  if (!dv && !sale.devices_pending) return;
-  offerReceiptPage(sale.id, dv, given);
+  // no device answer at all used to end here with nothing said — and after a 60 s poll that never got one it fell
+  // through to «مفيش إيصال مطلوب», telling a cashier who asked for a receipt that he never asked (D5)
+  if (!dv) {                       // say what is missing for the receipt, and still report the drawer's own result
+    saleDoneReceipt("مفيش معلومات عن الطباعة — اضغط «اطبع الإيصال» لو العميل عايزه", sale.id);
+    checkoutDeviceNotice(sale, "unknown", "unknown");
+    return;
+  }
+  offerReceiptPage(sale.id, dv, given);          // printing v2's path: ask instead of opening a page
+  saleDoneReceipt(receiptLine(dv?.receipt, dv?.drawer, dv?.browser_on_purpose), sale.id);
   checkoutDeviceNotice(sale, dv?.receipt || "unknown", dv?.drawer || "unknown", dv?.message);
 }
 
 function checkoutDeviceNotice(sale, receipt, drawer, message) {
+  // every caller of this runs with the panel already on screen (showSaleDone comes first), so a drawer line gated
+  // on the panel being absent is dead code — and it was the only warning that the drawer would not open (D4)
   const warn = [];
   if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — لم تُفتح صفحة طباعة، فاطبع الفاتورة من المتصفح أو أعد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
