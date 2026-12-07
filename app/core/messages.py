@@ -1341,3 +1341,29 @@ MESSAGES.update({
         "en": "The counted amount is not valid: write zero or more in the counted amount field, then save",
     },
 })
+MESSAGES.update({
+    "catalog.stock_price_mode": {
+        "ar": "اختر طريقة تسعير الرصيد الحالي",
+        "en": "Choose how to price the current stock",
+    },
+    "catalog.stock_price_batches": {
+        "ar": "اختر من التشغيلات المعروضة",
+        "en": "Choose from the batches shown",
+    },
+    "catalog.reprice_not_found": {
+        "ar": "هذا التعديل غير موجود",
+        "en": "This price change was not found",
+    },
+    "catalog.reprice_already_reverted": {
+        "ar": "تم التراجع عن هذا التعديل من قبل",
+        "en": "This price change was already reverted",
+    },
+    "catalog.stock_price_required": {
+        "ar": "الصنف له رصيد حالي: اختر هل يتغير سعره مع سعر الجمهور قبل الحفظ",
+        "en": "This item has stock on the shelf: choose whether its price follows the public price before saving",
+    },
+    "catalog.reprice_not_latest": {
+        "ar": "التراجع متاح لآخر تعديل سعر فقط",
+        "en": "Only the latest price change can be reverted",
+    },
+})
