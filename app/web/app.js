@@ -1283,17 +1283,45 @@ function tourPlace() {
   // press on the button landed on the tour and the sale did not finish)
   const counter = [...document.querySelectorAll("#posDone, .pos-bar, #posConfirm, #posCart")]
     .filter(tourVisible).map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0);
-  const free = (tp, lf) => hits(tp, lf, keep) === 0 && hits(tp, lf, counter) === 0;
+  // the top bar's own controls are never under the tour's buttons (owner, 07/12: on a wrapped top bar the tour's ✕
+  // sat on «خروج» and a press meant to sign out closed the tour instead — the logout test timed out on the tour):
+  // the nav, the search box, «؟», «ملاحظة», the account link and «خروج». What takes a press is a button of the
+  // bubble (its body is pointer-events: none), so only the buttons are kept off the bar — the anchored place stays.
+  // a link inside the closed «المزيد» menu is in the markup but not on the screen: it is not a control the person
+  // can press, and its box must not push the bubble around (it moved 6 of 13 steps on 1366/1280 before this)
+  const topctl = [...document.querySelectorAll("#topbar a, #topbar button, #topbar summary, #topbar input")]
+    .filter((x) => !el.contains(x) && !x.contains(el) && tourVisible(x)
+      && (!x.checkVisibility || x.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })))
+    .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0);
+  const bb = bub.getBoundingClientRect();
+  const btns = [...bub.querySelectorAll("button")].map((x) => x.getBoundingClientRect());
+  // a control is in the way when the bubble's button box overlaps it at all: a press anywhere on the control can
+  // land on the bubble's ✕ (on 1080x720 the ✕ sat inside «حسابي» while the middle of «حسابي» was clear of it, so
+  // measuring the middle said "free" and the press was still refused) — so compare the boxes
+  const hitsBtn = (tp, lf, list) => list.some((c) => btns.some((k) =>
+    k.left - bb.left + lf < c.right && c.left < k.right - bb.left + lf
+    && k.top - bb.top + tp < c.bottom && c.top < k.bottom - bb.top + tp));
+  const free = (tp, lf) => hits(tp, lf, keep) === 0 && hits(tp, lf, counter) === 0 && !hitsBtn(tp, lf, topctl);
   const tries = [];
   if (t.bottom + gap + bh <= H - 8) tries.push([t.bottom + gap, "up"]);                    // under the control, arrow up
   if (t.top - gap - bh >= 8) tries.push([t.top - gap - bh, "down"]);                        // over it, arrow down
+  // a wrapped top bar (two rows: the bar's controls are beside and under each other): the bubble goes under the
+  // whole bar with its arrow up, before it gives up its own control. On the small windows that means the bubble
+  // drops below the bar on the early steps too, which is the price of never sitting on a control a person presses
+  const head = $("#topbar");                                                                // a wrapped top bar: under the whole bar, arrow up
+  const hb = head && tourVisible(head) ? head.getBoundingClientRect().bottom + gap : null;
+  if (hb && hb + bh <= H - 8) tries.push([hb, "up"]);
   tries.push([Math.max(8, H - bh - 8), "none"], [8, "none"]);                                // bottom, then top of the window
   const other = left < W / 2 ? Math.max(8, W - bw - 8) : 8;
   const places = [...tries.map(([tp, sd]) => [tp, left, sd]), ...tries.map(([tp]) => [tp, other, "none"])];
   const mid = Math.max(8, Math.round((H - bh) / 2));                                        // and the middle of the window, either side
   places.push([mid, left, "none"], [mid, other, "none"]);
   const ok = places.filter(([tp, lf]) => free(tp, lf));
-  let [top, lf, side] = ok.map((pl) => [hits(pl[0], pl[1], ctl), pl]).sort((x, y) => x[0] - y[0])[0]?.[1] || places[0];
+  // nowhere free (a narrow screen full of controls): the place covering the fewest bar and typing controls wins,
+  // never the anchored one by default, so the bubble does not sit on the top bar when it has a choice
+  let [top, lf, side] = ok.map((pl) => [hits(pl[0], pl[1], ctl), pl]).sort((x, y) => x[0] - y[0])[0]?.[1]
+    || places.map((pl) => [(hitsBtn(pl[0], pl[1], topctl) ? 3 : 0) + hits(pl[0], pl[1], keep) + hits(pl[0], pl[1], counter), pl])
+      .sort((x, y) => x[0] - y[0])[0][1];
   left = lf;
   Object.assign(bub.style, { top: `${top}px`, left: `${left}px` });
   bub.dataset.side = side;
