@@ -2907,6 +2907,10 @@ function openPurchaseLineCard(row) {
       await waitForPurchaseSave(invoice.id);
       if (current()) refreshPurchaseItem(item);
     },
+    onPriceSaved: async (item) => {
+      await waitForPurchaseSave(invoice.id);
+      if (current() && item?.id) refreshPurchaseItem(item);
+    },
     restore,
   });
 }
@@ -3325,6 +3329,121 @@ async function viewItems() {
   load();
 }
 
+// ------------------------------------------------------------------ one field for the public price
+// Owner 06/12/2026 (item 20): the public price changes from the item card, from the sale screen and from the purchase
+// screen with one field and one save. The question the purchase invoice asks about the stock already on the shelf
+// comes with it, and «كل الرصيد» is what he expects, so it is the default. The permission (items.price) and the audit
+// are the server's; no price rule (discount, margin, minimum) is touched here.
+// review 06/12/2026 on v7: the same three choices, in the same words, as the purchase dialog
+// (PURCHASE_PRICE_MODES), with «all stock» first because it is the owner's default
+const QP_MODES = { all: PURCHASE_PRICE_MODES.all, keep: PURCHASE_PRICE_MODES.keep,
+                   per_batch: PURCHASE_PRICE_MODES.per_batch };
+// review 06/12/2026 on v5: the card shows this branch's batches, but a repricing covers every branch, so the
+// question lists what a repricing would touch (c.reprice_stock).
+// review 07/12/2026 on v9: no fallback to this branch's batches. While the owner's switch is off the card carries no
+// reprice_stock, and the fallback made the screen ask a question the server then dropped: the till kept selling at
+// the old price while the card said the new one. The card always carries the list while the switch is on (an empty
+// list hides the block), and while it is off nothing asks.
+const qpStock = (c) => (c.reprice_stock || []).map((b) => ({ batch_id: b.id || null, batch_no: b.batch_no,
+  expiry_date: b.expiry_date, qty: b.qty, public_price: b.public_price }));
+// A price saved from the item form or from the procurement price box asks the same question the inline block asks,
+// so no screen reprices the stock without being asked and told (review of the first version, 06/12).
+function askStockPrice(itemId, newPrice) {
+  return api(`/api/items/${encodeURIComponent(itemId)}/card`).then((c) => {
+    const stock = qpStock(c);
+    if (!stock.length || c.public_price === newPrice) return undefined;
+    const pack = { pack_size: c.pack_size };
+    const d = document.createElement("dialog");
+    d.innerHTML = `<form method="dialog"><h2>سعر الرصيد الحالي</h2>
+      <p>السعر اتغير من ${money(c.public_price)} لـ ${money(newPrice)}: الرصيد الموجود (${esc(fmtStock(stock.reduce((n, b) => n + b.qty, 0), c))}) هيتسعّر إزاي؟</p>
+      ${newPrice === 0 ? `<p class="err">السعر صفر: الرصيد كله هيتباع بصفر لحد ما تحدد له سعر.</p>` : ""}
+      <label class="f"><select data-sp-mode>${Object.entries(QP_MODES).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+      <div data-sp-batches hidden>${stock.map((b) => `<label class="chk"><input type="checkbox" value="${esc(b.batch_id || "")}">
+        ${esc(b.batch_no || (b.batch_id ? "تشغيلة بدون رقم" : "رصيد من غير تشغيلة"))} · ${esc(b.expiry_date || "—")}
+        · ${esc(fmtStock(b.qty, pack))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} ← ${money(newPrice)} ج</label>`).join("")}</div>
+      <div class="row"><button class="btn" value="save">حفظ السعر</button>
+        <button class="btn secondary" value="cancel">رجوع</button></div></form>`;
+    const mode = $("[data-sp-mode]", d), box = $("[data-sp-batches]", d);
+    mode.addEventListener("change", () => { box.hidden = mode.value !== "per_batch"; });
+    app.appendChild(d);
+    return new Promise((resolve) => {
+      d.addEventListener("close", () => {
+        const chosen = [...box.querySelectorAll("input:checked")].map((x) => x.value);
+        resolve(d.returnValue === "save" ? { mode: mode.value, batches: mode.value === "per_batch" ? chosen : [] } : null);
+        d.remove();
+      }, { once: true });
+      d.showModal();
+    });
+  });
+}
+
+function quickPriceHtml(c) {
+  if (c.is_service || !canW() || !ME.permissions.includes("items.price")) return "";
+  const last = c.last_reprice;
+  return `<form class="row qprice" data-qprice novalidate>
+    <label class="f">سعر الجمهور للعبوة (ج)<input name="qp" type="number" step="0.01" min="0" autocomplete="off" value="${c.public_price != null ? money(c.public_price) : ""}"></label>
+    <button class="btn" data-qp-save>حفظ السعر</button>
+    <div class="grow" data-qp-stock hidden></div><span class="muted" data-qp-msg role="status"></span>
+    ${last ? `<span class="muted small">آخر تعديل غيّر سعر ${last.count} تشغيلة <button type="button" class="btn small secondary" data-qp-undo="${esc(last.reprice_id)}">رجوع</button></span>` : ""}</form>`;
+}
+function mountQuickPrice(root, c, after) {
+  const form = $("[data-qprice]", root);
+  if (!form) return;
+  const stock = qpStock(c), box = $("[data-qp-stock]", form), msg = $("[data-qp-msg]", form), save = $("[data-qp-save]", form);
+  const say = (m, err) => { msg.textContent = m; msg.className = err ? "err" : "muted"; };
+  const drawStock = () => {
+    const target = exactPiasters(form.qp.value);
+    if (!stock.length || target == null || target === c.public_price) { box.hidden = true; box.innerHTML = ""; return; }
+    // review 06/12/2026 on v7: a batch row shows where its price goes («69 ← 75»), not the price it sells at now,
+    // and the rows follow the field: the chosen mode and the ticks survive a redraw.
+    const mode = $("[data-qp-mode]", box)?.value || "all";
+    const keep = new Set([...box.querySelectorAll("input:checked")].map((x) => x.value));
+    box.hidden = false;
+    box.innerHTML = `<label class="f">الرصيد الحالي (${esc(fmtStock(stock.reduce((n, b) => n + b.qty, 0), c))})
+        <select data-qp-mode>${Object.entries(QP_MODES).map(([k, t]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <div data-qp-batches ${mode === "per_batch" ? "" : "hidden"}>${stock.map((b) => `<label class="chk"><input type="checkbox" value="${esc(b.batch_id || "")}" ${keep.has(b.batch_id || "") ? "checked" : ""}>
+        ${esc(b.batch_no || (b.batch_id ? "تشغيلة بدون رقم" : "رصيد من غير تشغيلة"))} · ${esc(b.expiry_date || "—")}
+        · ${esc(fmtStock(b.qty, c))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} ← ${money(target)} ج</label>`).join("")}</div>`;
+    $("[data-qp-mode]", box).addEventListener("change", (e) => { $("[data-qp-batches]", box).hidden = e.target.value !== "per_batch"; });
+  };
+  form.qp.addEventListener("input", drawStock);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    const text = form.qp.value.trim(), price = exactPiasters(text);
+    if (text === "" || price == null || price < 0) { say("اكتب السعر رقم بقرشين بالكتير", true); return; }
+    if (price === c.public_price) { say("ده نفس السعر الحالي"); return; }
+    if (price === 0 && stock.length && !confirm(`السعر صفر: الرصيد الحالي (${stock.length} تشغيلة) هيتسعّر صفر، والصنف هيتباع بصفر لحد ما تحدد له سعر. تكمل؟`)) return;
+    const body = { public_price: price };
+    if (stock.length) {
+      const mode = $("[data-qp-mode]", box)?.value || "all";
+      body.stock_price = { mode, batches: mode === "per_batch" ? [...box.querySelectorAll("input:checked")].map((x) => x.value) : [] };
+    }
+    save.disabled = true;
+    try {
+      const saved = await api(`/api/items/${encodeURIComponent(c.id)}`, { method: "PATCH", body });
+      const n = (saved.stock_reprice?.changed || []).filter((x) => !x.pinned).length;   // pins are not repriced
+      if (saved.warning) { say(saved.warning, true); toast(saved.warning, "warn", 8000); }   // a zero price is told, not silent
+      else toast(n ? `اتحفظ السعر · اتغيّر سعر ${n} تشغيلة` : "اتحفظ السعر");
+      await after?.(saved);
+    } catch (err) { say(err.message, true); }
+    finally { save.disabled = false; }
+  });
+  $("[data-qp-undo]", form)?.addEventListener("click", async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const r = await api(`/api/items/${encodeURIComponent(c.id)}/price-revert`, { method: "POST", body: { reprice_id: b.dataset.qpUndo } });
+      // review 06/12/2026 on v7: the card may have been priced again from another path since; the batches came
+      // back but the card did not, and the person has to be told instead of hearing that everything is back.
+      const said = r.skipped?.length ? `رجّعنا ${r.restored.length} تشغيلة، و${r.skipped.length} اتغير سعرها بعد كده فاتسابت`
+                                     : `رجّعنا السعر القديم لـ ${r.restored.length} تشغيلة`;
+      toast(r.card_changed_since ? `${said} · سعر الجمهور اتغير بعده من مسار تاني فمش رجع — راجعه` : said,
+            r.card_changed_since ? "warn" : false, r.card_changed_since ? 9000 : 0);
+      await after?.(null);
+    } catch (err) { say(err.message, true); b.disabled = false; }
+  });
+}
+
 // ------------------------------------------------------------------ item card
 const packs = (q, it) => (it.pack_size > 1 ? fmtStock(q, it) : `${q} ${esc(unitName(it))}`);
 async function viewItem(id) {
@@ -3356,6 +3475,7 @@ async function viewItem(id) {
     ${c.avg_cost_pack != null ? `<div>متوسط التكلفة<b>${money(c.avg_cost_pack)} ج</b><span class="badge ${c.margin_pct >= 0 ? "b-ok" : "b-err"}">ربح ${c.margin_pct}%</span></div>` : ""}
     <div>المكان<b>${esc(c.location || "—")}</b></div>
   </div>
+  ${quickPriceHtml(c) ? `<section class="panel">${quickPriceHtml(c)}</section>` : ""}
   <div class="grid2 mt">
     <section class="panel"><h2>الوحدات والبيع</h2>
       <div class="totals"><div>العبوة<b>${esc(c.pack_unit_name === "pack" ? "علبة" : c.pack_unit_name)}</b></div>
@@ -3376,7 +3496,7 @@ async function viewItem(id) {
       ${c.suppliers ? `<h2 class="mt">الموردون وآخر أسعار الشراء</h2><table><thead><tr><th>المورد</th><th>آخر مرة</th><th>الخصم</th><th>سعر الشراء</th></tr></thead><tbody>
         ${c.suppliers.map((sp, i) => `<tr${i === 0 && c.suppliers.length > 1 ? ` class="best"` : ""}><td>${esc(sp.supplier)}${i === 0 && c.suppliers.length > 1 ? ` <span class="badge b-ok">✓ الأرخص</span>` : ""}</td>
           <td>${esc(sp.last_date || "")}</td><td>${sp.discount_bp != null ? pct(sp.discount_bp) + "%" : "—"}</td><td>${money(sp.unit_net_price)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا يوجد شراء مسجل بعد</td></tr>`}</tbody></table>` : ""}
-      ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayOf(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} ← ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
+      ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayOf(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} ← ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : h.source === "revert" ? "رجوع" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
     </section></div>
   ${c.is_service ? "" : `<div id="altBox"></div>`}
   ${ME.permissions.includes("inventory.adjust") && c.batches ? `<section class="panel" id="adjBox"><h2>تسوية الرصيد (تصفير، تالف، منتهي، مفقود…)</h2>
@@ -3472,6 +3592,7 @@ async function viewItem(id) {
           r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
+  mountQuickPrice(app, c, () => viewItem(id));
   $("#lbGo")?.addEventListener("click", () => printLabels([[id, Math.min(500, Math.max(1, +$("#lbN").value || 1))]]));
   $("#shortBtn")?.addEventListener("click", async () => {
     try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: !c.shortage_at } }); viewItem(id); }
@@ -3596,7 +3717,7 @@ async function showNewItemCard(query, onCreated, scanned = null) {
   (digits || !q ? form.elements.name_en : (latin ? form.elements.name_ar : form.elements.name_en)).focus();
 }
 
-function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCreate, onSaved, restore } = {}) {
+function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCreate, onSaved, onPriceSaved, restore } = {}) {
   if ($("dialog[open]")) return;
   const focused = document.activeElement, current = onThisScreen();
   const d = document.createElement("dialog");
@@ -3643,7 +3764,14 @@ function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCrea
     box.innerHTML = '<p role="status">بنعرض كارت الصنف…</p>';
     const item = await api(path(itemId));
     if (!d.open) return;
-    box.innerHTML = invoiceCardDetails(item) + (canW() ? '<button type="button" class="btn mt" data-card-edit>تعديل</button>' : "");
+    box.innerHTML = quickPriceHtml(item) + invoiceCardDetails(item) + (canW() ? '<button type="button" class="btn mt" data-card-edit>تعديل</button>' : "");
+    // Codex on #676 (07/12/2026): «رجوع» hands back null, and `item` is the card as it was before the revert — the
+    // line kept the price the revert had just taken back. Read the card again, after the change, and hand that on.
+    mountQuickPrice(box, item, async (saved) => {
+      const after = saved || await api(path(itemId));
+      await onPriceSaved?.(after);
+      if (d.open) await show(itemId);
+    });
     $("[data-card-edit]", box)?.addEventListener("click", () => run(async () => {
       const cats = await loadCats(true);
       if (!d.open) return;
@@ -3870,6 +3998,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     if (id && (data.dosage_form || "") === (it.dosage_form || "")) delete data.dosage_form;
     perform(async () => {
       let iid = id, saved = it, warn = "";
+      if (id && data.public_price !== undefined && data.public_price !== it.public_price) {
+        const choice = await askStockPrice(id, data.public_price);
+        if (choice === null) return;                       // «رجوع» in the question: nothing is saved
+        if (choice) data.stock_price = choice;
+      }
       if (id && (!modal || Object.keys(data).length)) {
         saved = await api(`/api/items/${id}`, { method: "PATCH", body: data });
         if (saved?.warning) warn = saved.warning;
@@ -6908,8 +7041,13 @@ async function viewProcurement() {
     if (d) { delete p[d.dataset.id]; PR_PRICES.set(p); drawPrices(); return; }
     if (!s) return;
     try {
-      await api(`/api/items/${encodeURIComponent(s.dataset.id)}`, { method: "PATCH", body: { public_price: p[s.dataset.id].price } });
-      delete p[s.dataset.id]; PR_PRICES.set(p); toast("اتحدّث السعر"); load().catch(() => {});
+      const row = p[s.dataset.id];
+      const choice = await askStockPrice(s.dataset.id, row.price);
+      if (choice === null) return;
+      const body = { public_price: row.price, ...(choice ? { stock_price: choice } : {}) };
+      const saved = await api(`/api/items/${encodeURIComponent(s.dataset.id)}`, { method: "PATCH", body });
+      delete p[s.dataset.id]; PR_PRICES.set(p);
+      toast(saved?.warning || "اتحدّث السعر", saved?.warning ? "warn" : false, saved?.warning ? 8000 : 0); load().catch(() => {});
     } catch (er) { toast(er.message, true); }
   });
   $("#prOrderClear").addEventListener("click", () => { PR_ORDER.set({}); $("#prMsg").innerHTML = ""; draw(); });
@@ -7433,6 +7571,7 @@ function posInvoiceCard(line) {
   const attr = ["data-pos-card", "data-disc", "data-damt", "data-qp", "data-qu", "data-plus", "data-minus", "data-rm"]
     .find((name) => active.hasAttribute(name));
   showInvoiceItemCard(line.item_id, {
+    onPriceSaved: async () => { if (SALE?.id === sid) { SALE = await api(`/api/sales/${sid}`); renderCart(); renderSide(); } },
     restore: async () => {
       await POS.saving;
       await Promise.allSettled(pendingPosAdds(sid));
@@ -10820,6 +10959,10 @@ async function viewUsers() {
     <form id="retWin" class="row"><label class="f">عدد الأيام <input class="narrow" type="number" min="0" max="365" name="days" value="${sales.return_window_days}"></label>
     <button class="btn small secondary">احفظ</button></form>
     <p class="muted">بعد هذه المدة يحتاج المرتجع إلى المالك (أو من منحه المالك هذه الصلاحية "مرتجع بعد مدة المرتجع").</p></section>
+  ${ME.permissions.includes("settings.manage") ? `<section class="panel"><h2>سعر الجمهور والرصيد الموجود</h2>
+    <label class="chk"><input type="checkbox" id="spOn"> تطبيق السعر الجديد على الرصيد الموجود (مقفول افتراضيًا)</label>
+    <p class="muted">لما يكون مقفول، تغيير سعر الجمهور بيغيّر سعر الكارت بس، ومن غير سؤال عن الرصيد.</p>
+    <button class="btn small secondary" id="spSave">احفظ</button></section>` : ""}
   ${ME.user.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
     <form id="refundRules">
       <label class="f">توزيع مرتجع الدفع المختلط<select name="allocation">
@@ -10847,6 +10990,22 @@ async function viewUsers() {
     try { await api(`/api/roles/${b.dataset.rsave}/discount`, { method: "POST", body: { max_discount_bp: toBp(v) ?? 0 } }); toast("تم الحفظ"); }
     catch (err) { toast(err.message, true); }
   }));
+  const spOn = $("#spOn");
+  if (spOn) {
+    api("/api/settings/stock-price").then((v) => { spOn.checked = !!v.stock_reprice; }).catch(() => {});
+    $("#spSave").addEventListener("click", async () => {
+      // review 07/12/2026 on v9: switching it off leaves the batches it already priced where they are, and «رجوع»
+      // stays possible, but the person flipping it must be told, not discover it from the shelf.
+      // review on v10: the number is read here, when it is about to be closed, not when the page was opened.
+      if (!spOn.checked) {
+        const v = await api("/api/settings/stock-price").catch(() => null);
+        const repriced = v ? v.repriced_items || 0 : 0;
+        if (repriced && !confirm(`فيه ${repriced} صنف اتغيّر رصيدهم بالميزة دي. القفل بيوقف السؤال الجديد بس، والرجوع هيفضل ممكن من الكارت. تقفل؟`)) return;
+      }
+      try { await api("/api/settings/stock-price", { method: "PUT", body: { stock_reprice: spOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
   $("#retWin").addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await api("/api/settings/sales", { method: "PUT", body: { return_window_days: +e.target.days.value } }); toast("تم الحفظ"); }

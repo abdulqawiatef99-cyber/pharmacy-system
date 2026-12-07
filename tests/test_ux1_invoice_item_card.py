@@ -154,6 +154,11 @@ const { chromium } = require('playwright');
   await card.locator('[name="base_unit_name"]').fill('شريط');
   await card.locator('[name="public_price"]').fill('41');
   await card.getByRole('button', {name:'احفظ', exact:true}).click();
+  // owner 06/12: a changed public price now asks about the stock on hand before it saves; keep the batches as they are
+  const stockQ = p.locator('dialog[open] [data-sp-mode]');
+  await stockQ.waitFor({timeout: 5000});
+  await stockQ.selectOption('keep');
+  await p.locator('dialog[open] button', {hasText:'حفظ السعر'}).click();
   await card.waitFor({state:'hidden'});
   await line.getByText('Synthetic Counter Renamed', {exact:false}).waitFor();
   await check(price.evaluate(el => el === document.activeElement), 'edited line focus');
@@ -234,12 +239,45 @@ const { chromium } = require('playwright');
 """
 
 
+GATE_OFF = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, invoice] = process.argv.slice(1);
+""" + LOGIN + r"""
+  p.setDefaultTimeout(5000);
+  const out = { asked: 0, patched: [], price: 0 };
+  p.on('request', (r) => { if (r.method() === 'PATCH' && r.url().includes('/api/items/')) out.patched.push(r.postData()); });
+  await p.goto(base + '/#/purchases/' + invoice);
+  const card = p.getByRole('dialog', { name: 'كارت الصنف', exact: true });
+  const price = p.locator('table.lines tbody tr').nth(0).locator('[data-field="public_price"]');
+  await price.click();
+  await p.keyboard.press('F3');
+  await card.getByText('Synthetic Counter Item').waitFor();
+  await card.getByRole('button', { name: 'تعديل', exact: true }).click();
+  await card.locator('[name="public_price"]').fill('43');
+  await card.getByRole('button', { name: 'احفظ', exact: true }).click();
+  await card.waitFor({ state: 'hidden' });
+  await p.waitForTimeout(800);
+  out.asked = await p.locator('dialog[open] [data-sp-mode]').count();
+  out.price = await p.evaluate(async () => (await (await fetch('/api/items?q=UX1-TEST',
+    { headers: { 'X-Requested-With': 'pharm' } })).json()).items?.[0]?.public_price || 0);
+  console.log(JSON.stringify(out)); await b.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
 @needs_browser
+
 class TestInvoiceItemCard(APICase):
     barcode = "2000007190016"
 
     def setUp(self):
         super().setUp()
+        # owner 07/12/2026: the question about the stock on the shelf ships off behind his switch; this screen test is
+        # about that question, so it opens the switch the way he opens it
+        with self.db.transaction():
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'stock_reprice', '1')"
+                            " ON CONFLICT(org_id, key) DO UPDATE SET value='1'", (self.ctx.org_id,))
         self.it = cat.create_item(self.db, self.ctx, {"name_en": "Synthetic Counter Item", "pack_size": 2,
                                                       "public_price": 4000, "code": "UX1-TEST"})
         cat.add_barcode(self.db, self.ctx, self.it, self.barcode)
@@ -282,6 +320,21 @@ class TestInvoiceItemCard(APICase):
         self.assertEqual(out["options"], ["keep", "all", "per_batch"])
         self.assertEqual(out["hash"], f"#/purchases/{draft}")
         self.assertEqual(self.purch.get(self.ctx, draft)["invoice"]["status"], "draft")
+
+
+    def test_with_the_switch_off_the_purchase_screen_asks_nothing_and_sends_nothing(self):
+        # v10 review: the three screens were measured by hand with the switch off; this is the purchase invoice's own
+        # path, and it had no coverage
+        with self.db.transaction():
+            self.db.execute("UPDATE org_settings SET value='0' WHERE org_id=? AND key='stock_reprice'",
+                            (self.ctx.org_id,))
+        draft = self.draft("UX1-OFF")
+        self.add(draft, {"item_id": self.it, "qty": 1, "public_price": 4000, "discount_bp": 2500,
+                         "batch_no": "UX1-OFF"})
+        out = run_node(self, GATE_OFF, "owner", OWNER_PW, draft)
+        self.assertEqual(out["asked"], 0, out)
+        self.assertFalse([b for b in out["patched"] if "stock_price" in (b or "")], out)
+        self.assertTrue([b for b in out["patched"] if "4300" in (b or "")], out)   # the card price did move
 
     def test_sale_key_and_button_open_the_same_permission_filtered_card(self):
         second = "2000007190030"

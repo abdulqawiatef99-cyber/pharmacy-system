@@ -174,6 +174,12 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
         # owner 04/12/2026: the Hikma hospital's store shown on its own line, never added to the pharmacy's
         from ..inventory import hospital_store
         out["hospital_qty"] = hospital_store.item_qty(db, ctx, item_id)
+    from .service import stock_reprice_on
+    if ctx.can("items.price") and stock_reprice_on(db, ctx.org_id):
+        # review 06/12/2026 on v5: the batches above are this branch's, but a repricing covers every branch. The
+        # person who may change the price is asked about exactly what it would touch, not about this branch alone.
+        from .service import stock_price_batches
+        out["reprice_stock"] = stock_price_batches(db, ctx, item_id)
     months = _months_back(today or date.today(), 12)
     sold = {r["ym"]: r["q"] for r in db.all(
         "SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
@@ -219,6 +225,19 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     out["price_history"] = [dict(r) for r in db.all(
         "SELECT public_price, previous_price, source, observed_at FROM item_price_history WHERE org_id=? AND item_id=?"
         " ORDER BY observed_at DESC LIMIT 5", (ctx.org_id, item_id))]
+    if ctx.can("items.price"):
+        # owner 06/12/2026: the last change of the stock price, so the card can offer «رجوع» (audit has the rest).
+        # review 07/12/2026 on v9: this one is not behind the switch — a repricing that was done can be taken back at
+        # any time, even after the switch is closed.
+        last = db.one("SELECT json_extract(after_json,'$.reprice_id') rid, json_extract(after_json,'$.mode') mode,"
+                      " (SELECT count(*) FROM json_each(audit_log.after_json,'$.batches') je"
+                      "  WHERE coalesce(json_extract(je.value,'$.pinned'),0)=0) n, at FROM audit_log WHERE org_id=?"
+                      " AND action='item.stock_reprice' AND entity_id=? ORDER BY seq DESC LIMIT 1",
+                      (ctx.org_id, item_id))
+        if last and not db.one(
+                "SELECT 1 FROM audit_log WHERE org_id=? AND action='item.stock_reprice_revert' AND entity_id=?"
+                " AND json_extract(after_json,'$.reprice_id')=?", (ctx.org_id, item_id, last["rid"])):
+            out["last_reprice"] = {"reprice_id": last["rid"], "mode": last["mode"], "count": last["n"], "at": last["at"]}
     return out
 
 

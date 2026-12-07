@@ -1399,6 +1399,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         elif action == "shortage-note":
             from ..procurement import suppliers as sup
             return J({"note": sup.set_shortage_note(db, ctx, iid, b.get("note"), b.get("qty"))})
+        elif action == "price-revert":
+            return J(await run_in_threadpool(catalog.revert_stock_reprice, db, ctx, iid, str(b.get("reprice_id") or "")))
         elif action == "category":
             item_card.set_category(db, ctx, [iid], b.get("category_id") or None)
         elif action == "barcode":
@@ -2191,9 +2193,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
         changes = await body(req)
-        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
+        stock_price = None
+        if isinstance(changes, dict):
+            changes = dict(changes)
+            stock_price = changes.pop("stock_price", None)
+        # review 06/12/2026 on v5: a missing answer is not «all». The owner's «all» stays the default of the
+        # question the screen asks; a screen that never asked may not reprice the shelf unseen. update_item asks
+        # for the answer itself, after the permission and the validation (review on v7).
+        saved = await run_in_threadpool(lambda: catalog.update_item(db, ctx, req.path_params["id"], changes,
+                                                                    stock_price, require_answer=True))
         if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
-            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
+            n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
+            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
+                     + (f" — و{n} من الرصيد الحالي اتسعّر صفر كمان" if n else "")}
         return J(saved)
 
     @handler
@@ -2348,6 +2360,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(entry_settings.save(db, ctx, await body(req)))
         return J(entry_settings.get(db, ctx.org_id))
+
+    @handler
+    async def stock_price_settings(req):
+        # owner 07/12/2026: moving the new price onto the stock already on the shelf is money, so it ships off and
+        # he opens it after trying it. Off = the program's behaviour before the feature, exactly.
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            return J(catalog.save_stock_reprice(db, ctx, await body(req)))
+        return J(catalog.stock_reprice_setting(db, ctx.org_id))
 
     @handler
     async def purchase_approve(req):
@@ -4221,6 +4243,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
+        Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),
