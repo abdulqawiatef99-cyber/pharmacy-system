@@ -4211,4 +4211,5 @@ window.I18N_EN = {
 "عدد العلب غير صحيح": "The number of packs is not valid",
 "الكمية بالعلبة والوحدة مش متطابقين": "The quantity in packs and in units do not match",
 "مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية": "There is no purchase invoice from this supplier for the chosen stock: choose the supplier who delivered it",
+  "الخادم مبيردّش — الطلب اتلغى بعد 0 ثانية. جرّب تاني": "The server is not answering — the request was cancelled after 0 seconds. Try again",
 };
