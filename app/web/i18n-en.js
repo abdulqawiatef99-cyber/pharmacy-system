@@ -675,6 +675,7 @@ window.I18N_EN = {
 "سُجّل — بانتظار الموافقة": "Recorded — waiting for approval",
 "اتسجل — مستني الموافقة": "Recorded — waiting for approval",
 "تم التسليم": "Delivered",
+"ملصق": "Labels",
 "اتسلمت": "Received",
 "شوهدت": "Seen",
 "اتشافت": "Seen",

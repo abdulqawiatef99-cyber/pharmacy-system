@@ -1567,6 +1567,12 @@ function gsMount() {
   $("#gsBox")?.addEventListener("mousedown", (e) => e.preventDefault());   // a click keeps the box until it opens
   $("#gsBox")?.addEventListener("click", (e) => { const a = e.target.closest("a"); if (a) { e.preventDefault(); gsGo(a.getAttribute("href")); } });
   document.addEventListener("click", (e) => { if (!e.target.closest?.("#gsWrap")) gsClose(); });
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-lbl-item]");
+  if (!b) return;
+  e.preventDefault();
+  printItemLabel(b.dataset.lblItem);
+});
   window.addEventListener("hashchange", () => { if (!ME || GS.uid !== ME.user?.id) gsReset(); });
 }
 function gsGo(href) {
@@ -2296,6 +2302,29 @@ function renderInvoice(keepPicker = true) {
 // time they were bought (remembered on this PC); counts editable; Enter never prints; one confirm with the totals.
 const LBL_KEY = "lblItems";
 const lblRemembered = () => { try { return new Set(JSON.parse(localStorage.getItem(LBL_KEY) || "[]")); } catch { return new Set(); } };
+// Owner 07/12 (ease report, item 19-3): one «ملصق» button per item — in the quick-add results of a purchase invoice and
+// on every invoice line — printing the count that item was last printed with (1 the first time). The count lives on
+// this PC beside the remembered tick above: no endpoint, no setting on the server, nothing to migrate.
+const LBL_COUNT_KEY = "lblCounts";
+const lblCounts = () => { try { return JSON.parse(localStorage.getItem(LBL_COUNT_KEY) || "{}") || {}; } catch { return {}; } };
+const lblCount = (id) => { const n = +lblCounts()[id]; return n > 0 ? Math.min(500, n) : 1; };
+// Codex P2 on #695: the number on a «ملصق» button was written once, when the line was drawn, so a count changed
+// afterwards from the invoice labels dialog (or from the item card) left the button reading «1» while its press
+// printed 30. Every button on the screen is repainted from the stored count wherever that count changes.
+const lblPaint = () => {
+  for (const b of document.querySelectorAll("[data-lbl-item]")) {
+    const n = b.querySelector("b");
+    if (n) n.textContent = lblCount(b.dataset.lblItem);
+  }
+};
+const lblSaid = (id, n) => {
+  const m = lblCounts(); m[id] = Math.max(1, Math.min(500, parseInt(n, 10) || 1));
+  try { localStorage.setItem(LBL_COUNT_KEY, JSON.stringify(m)); } catch { /* this PC only */ }
+  lblPaint();                                                 // the buttons follow the number from any place it is set
+};
+// data-lbl-item, not data-label: the invoice cells already carry data-label for the narrow-screen layout
+const labelBtn = (id) => `<button type="button" class="btn small secondary" data-lbl-item="${esc(id)}" title="اطبع ملصق باركود">ملصق <b>${lblCount(id)}</b></button>`;
+const printItemLabel = (id) => printLabels([[id, lblCount(id)]]).then(lblPaint).catch((er) => toast(er.message, true));
 function purchaseLabels(cur) {
   const seen = new Set(), rows = [];
   for (const l of cur.lines || []) {
@@ -2328,6 +2357,7 @@ function purchaseLabels(cur) {
     if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
     if (!confirm(`هتطبع ${n} ملصق لـ ${pick.length} صنف؟`)) return;
     const keep = lblRemembered(); rows.forEach((r2) => keep.delete(r2.id)); pick.forEach((x) => keep.add(x.id));
+    pick.forEach((x) => lblSaid(x.id, x.count));
     try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
     d.close();
     // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406)
@@ -2472,7 +2502,7 @@ function bindQuickAdd() {
       return;
     }
     $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
-      class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
+      class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
@@ -2750,7 +2780,7 @@ function renderLine(l) {
     <td data-label="التشغيلة">${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</td>
     <td data-label="الصلاحية">${fieldInput(l, "expiry_date", l.expiry_precision === "month" && l.expiry_date
       ? l.expiry_date.slice(5, 7) + "/" + l.expiry_date.slice(0, 4) : l.expiry_date || "", { type: "text" })}</td>
-    <td>${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
+    <td>${l.item_id ? labelBtn(l.item_id) : ""}${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
       ${l.item_id && l.qty > 1 ? `<button class="btn small secondary" data-split="${esc(l.id)}" title="جزء من الكمية بصلاحية تانية">+ صلاحية</button>` : ""}` : ""}</td>
   </tr>`;
 }
@@ -3721,7 +3751,11 @@ async function viewItem(id) {
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
   mountQuickPrice(app, c, () => viewItem(id));
-  $("#lbGo")?.addEventListener("click", () => printLabels([[id, Math.min(500, Math.max(1, +$("#lbN").value || 1))]]));
+  $("#lbGo")?.addEventListener("click", () => {
+    const n = Math.min(500, Math.max(1, +$("#lbN").value || 1));
+    lblSaid(id, n);
+    printLabels([[id, n]]);
+  });
   $("#shortBtn")?.addEventListener("click", async () => {
     try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: !c.shortage_at } }); viewItem(id); }
     catch (err) { toast(err.message, true); }
