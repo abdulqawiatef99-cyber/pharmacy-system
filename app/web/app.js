@@ -497,8 +497,13 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; location.hash = "#/login"; }
-    const err = new Error(data?.error?.message || "خطأ في الاتصال");
-    err.code = data?.error?.code; err.details = data?.error?.details;
+    // The server did answer (r.status); only the body was not the error the screen knows how to read.
+    // Saying «خطأ في الاتصال» here claimed a connection problem the program never had (a failed print after a
+    // successful shift close, 06/12): a red toast next to «تم إغلاق الشيفت» for a request that did not close anything.
+    const err = new Error(data?.error?.message || `رد غير مفهوم من البرنامج (كود ${r.status})`);
+    // the code is kept so the screen can tell a print that failed from a real refusal (a 404 «المرتجع غير موجود»
+    // is not a printer problem); only a body it could not read gets the marker
+    err.code = data?.error?.code || "unreadable_response"; err.details = data?.error?.details;
     throw err;
   }
   return data;
@@ -539,8 +544,12 @@ async function printDoc(kind, id, { given = 0, modal = false } = {}) {
     return "printer";
   } catch (er) {
     if (er.code === "no_printer" && er.details?.browser_on_purpose) { printInFrame(pageUrl); return "page"; }   // the owner's choice
-    if (er.code === "no_printer" || er.code === "print_failed") {
-      printChoiceDialog({ message: er.message, noPrinter: er.code === "no_printer", pageUrl, modal, retry: () => printDoc(kind, id, { given, modal }) });
+    // A print that failed, and a request whose answer could not be read, are both «nothing was printed»: the
+    // dialog names the reason and offers the page. Anything else is a real refusal (no such return, no permission)
+    // and stays the red toast it always was — a retry button would never work for it.
+    if (["no_printer", "print_failed", "unreadable_response"].includes(er.code)) {
+      printChoiceDialog({ message: er.message, noPrinter: er.code === "no_printer", pageUrl, modal,
+                          retry: () => printDoc(kind, id, { given, modal }) });
       return "asked";
     }
     toast(er.message, true);
