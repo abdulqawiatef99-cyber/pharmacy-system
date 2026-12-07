@@ -120,6 +120,13 @@ class FinishOutcomeSource(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), [ms for _, _, ms in cases])
 
+    def test_a_failed_device_read_replaces_the_preparing_line(self):
+        dev = _slice("async function showCheckoutDevices(sale, given) {", "function checkoutDeviceNotice(")
+        # the poll is guarded: a read that fails is "no answer", and the line below already says so
+        self.assertIn("try {", dev[:dev.index("while (!dv && Date.now() < end)")])
+        self.assertIn("catch { dv = null; }", dev)
+        self.assertLess(dev.index("catch { dv = null; }"), dev.index('saleDoneReceipt("مفيش معلومات عن الطباعة'))
+
     def test_a_late_printer_answer_never_lands_on_another_sale(self):
         panel = _slice("function saleDoneClose()", "// what the panel says about the receipt")
         self.assertIn("box.dataset.sale = sale.id", panel)          # the panel knows which sale it is
@@ -974,3 +981,55 @@ class DeviceReadSlowButAnswers(APICase):
         self.assertTrue(out["ready"], out)
         self.assertIn("الإيصال اتبعت للطابعة", out["rcpt"], out)   # the printer's own answer, six seconds in
         self.assertNotIn("مفيش معلومات", out["rcpt"], out)         # not treated as a missing answer
+
+
+SCRIPT_DEVICES_FAIL = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, code] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // the sale is saved, and every device read fails: the panel must not stay on «… جاري تجهيز الإيصال» (Codex P2 #674)
+  let calls = 0;
+  await p.route('**/devices', (route) => {
+    calls += 1;
+    return route.fulfill({ status: 500, contentType: 'application/json',
+                           body: JSON.stringify({ error: { code: 'internal_error', message: 'Synthetic device failure' } }) });
+  });
+  await p.goto(base + '/#/pos');
+  await p.waitForSelector('#posQ');
+  await p.keyboard.press('Escape');                      // the first-run tour: out of the way, as a cashier does
+  await p.locator('#posQ').focus();
+  await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');
+  await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
+  await p.locator('#posDone').click();
+  await p.waitForSelector('#saleDone', { timeout: 15000 });
+  const first = await p.evaluate(() => ({
+    rcpt: (document.querySelector('#saleDoneRcpt')?.textContent || '').trim(),
+    toast: (document.querySelector('#toast')?.textContent || '').trim(),
+    panel: (document.querySelector('#saleDone')?.innerText || '').replace(/\s+/g, ' ').trim(),
+  }));
+  await p.waitForTimeout(6000);                          // the toast is still up; the panel is what the cashier keeps
+  const later = await p.evaluate(() => ({
+    rcpt: (document.querySelector('#saleDoneRcpt')?.textContent || '').trim(),
+    still: !!document.querySelector('#saleDone'),
+  }));
+  console.log(JSON.stringify({ calls, first, later }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class DeviceReadFails(APICase):
+    def test_a_failed_device_read_never_leaves_the_panel_preparing_the_receipt(self):
+        _item_with_stock(self, "Device Fail Item", "6221043010418")
+        _open_shift(self)
+        out = run_node(self, SCRIPT_DEVICES_FAIL, "owner", OWNER_PW, "6221043010418")
+        self.assertGreaterEqual(out["calls"], 1, out)                  # the device read was actually attempted
+        self.assertIn("تم البيع", out["first"]["panel"], out)          # the sale is saved and the panel says so
+        self.assertIn("مفيش معلومات عن الطباعة", out["first"]["rcpt"], out)   # the line says the answer is missing
+        self.assertNotIn("جاري", out["first"]["rcpt"], out)            # not «… جاري تجهيز الإيصال» forever
+        self.assertIn("غير متاحة", out["first"]["toast"], out)         # and the cashier is told the outcome is unknown
+        self.assertTrue(out["later"]["still"], out)                    # the panel is still on the screen
+        self.assertIn("مفيش معلومات عن الطباعة", out["later"]["rcpt"], out)   # with the same, true line
+        self.assertNotIn("جاري", out["later"]["rcpt"], out)
