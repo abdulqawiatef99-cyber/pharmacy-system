@@ -9028,7 +9028,24 @@ async function viewShift(opts = {}) {
       if (countKey() !== key) { toast("تغيّر العدد أثناء التأكيد: راجع الأرقام واضغط «إغلاق الشيفت» مرة أخرى", true); return; }
       if (lastSplit && !confirm(`هيفضل في الخزينة ${money(lastSplit.float_left)} ج، ويتحوّل للخزينة الرئيسية ${money(lastSplit.to_treasury)} ج. تكمّل التقفيل؟`)) return;
     }
-    const f = e.target, body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    const f = e.target;
+    // The owner's rule (07/12): the confirmation is its own question, asked before the close is sent, and a note
+    // already written for another reason never stands in for it. The preview answers whether the float comes up
+    // short, so the dialog opens first — and a cashier who says no sends nothing at all.
+    let floatAck = false;
+    if (Object.keys(den).length) {
+      const own = (keeps || f.ho.checked) ? toPiasters(f.fl.value) : null;
+      const pv = await api("/api/cash/float-preview", { method: "POST", body: { denominations: den, shift_id: sh.id,
+        ...(own != null ? { float_left: own } : {}) } }).catch(() => null);
+      if (pv && pv.short > 0) {
+        const why = await askFloatReason({ short: pv.short, target: pv.target }, f.note.value || "");
+        if (!why) return;                                   // no confirmation: no close
+        f.note.value = why;
+        floatAck = true;
+      }
+    }
+    const body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    if (floatAck) body.float_ack = true;
     if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
     const sendClose = async (b) => {
       const r = await api("/api/cash/close", { method: "POST", body: b });
@@ -9046,11 +9063,14 @@ async function viewShift(opts = {}) {
     try {
       await sendClose(body);
     } catch (err) {
-      // a close that leaves the next shift short of the float is refused until somebody says why: the dialog asks
-      // for the reason and the SAME close goes again with it. Nothing was saved on the refused attempt (no status,
-      // no money), so the retry is the first close, not a second one
-      if (err.code === "float_short_needs_reason") {
-        const why = await askFloatReason(err.details);
+      // A close that leaves the next shift short of the float asks twice, and the owner's rule (07/12) is that the
+      // confirmation and the reason are two things: the note the cashier already wrote for another reason (a
+      // counting difference, say) never stands in for the confirmation. float_short_needs_ack is the confirmation
+      // and it keeps that note; float_short_needs_reason is the words, when there are none. Either way the SAME
+      // close goes again with both. Nothing was saved on the refused attempt (no status, no money), so the retry is
+      // the first close, not a second one.
+      if (err.code === "float_short_needs_ack" || err.code === "float_short_needs_reason") {
+        const why = await askFloatReason(err.details, err.code === "float_short_needs_ack" ? body.note : "");
         if (!why) return;
         try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
         return;
@@ -9061,19 +9081,23 @@ async function viewShift(opts = {}) {
   });
 }
 
-// The float for the next shift came up short of the owner's target: the close does not pass until the reason is
-// written (three characters at least, the same rule a cash movement's reason has). The dialog collects it and the
-// caller sends the same close again with it as the note, so the reason lands on the shift, the report and the paper.
-function askFloatReason(details) {
+// The float for the next shift came up short of the owner's target: the close asks once for the confirmation and
+// once for the reason (three characters at least, the same rule a cash movement's reason has). `given` is the note
+// the cashier already wrote: it is shown, kept, and sent back as the reason, so the confirmation never quietly
+// replaces words that were already there. The caller sends the same close again with the answer, so the reason
+// lands on the shift, the report and the paper.
+function askFloatReason(details, given) {
   let dlg = $("#floatWhy");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "floatWhy"; document.body.append(dlg); }
   dlg.returnValue = "";
-  dlg.innerHTML = `<form method="dialog" class="approve"><h2>الفكة للشيفت الجاي ناقصة</h2>
+  const kept = (given || "").trim();
+  dlg.innerHTML = `<form method="dialog" class="approve"><h2>${kept ? "تأكيد الفكة الناقصة" : "الفكة للشيفت الجاي ناقصة"}</h2>
     <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p>
-    <label>سبب النقص<input name="why" minlength="3" maxlength="120" required></label>
+    <label>${kept ? "سبب النقص — زي ما كتبته" : "سبب النقص"}<input name="why" minlength="3" maxlength="120" required></label>
     <p class="muted" data-err>اكتب 3 حروف على الأقل</p>
-    <div class="row"><button class="btn" value="ok">متابعة التقفيل</button>
+    <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+  if (kept) dlg.querySelector("[name=why]").value = kept;
   dlg.showModal();
   dlg.querySelector("[name=why]").focus();
   return new Promise((done) => {

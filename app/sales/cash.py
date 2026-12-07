@@ -379,7 +379,14 @@ class CashDrawer:
             # least, the rule a cash movement's reason already has — and float_ack only records that the warning was
             # seen. A difference is asked about first (it is about the money counted), then the float. Nothing has
             # changed yet at either point (no status, no money), so the same close is sent again with the reason.
+            # The owner's rule (07/12): the confirmation and the reason are two things, and a note already written
+            # for another reason (a counting difference, say) is no substitute for the confirmation. A close that
+            # leaves the next shift short asks first, whatever the note says; the words come after it. Neither one
+            # changes anything on its own: both refusals land before the status, the money or the audit row.
             float_reason = (note or "").strip()
+            if float_short and not float_ack:
+                raise Conflict(msg("cash.float_short_needs_ack"), code="float_short_needs_ack",
+                               details={"short": float_short, "target": wanted_float})
             if float_short and len(float_reason) < 3:
                 raise Conflict(msg("cash.float_short_needs_reason"), code="float_short_needs_reason",
                                details={"short": float_short, "target": wanted_float})

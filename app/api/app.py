@@ -3519,6 +3519,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         registers.require_current(db, ctx)
         b = await body(req)
         total, clean = count_total(b.get("denominations") or {})
+        target = shift_tools.get_target(db, ctx.org_id)          # the owner's float target: what the dialog names
         fl = b.get("float_left")
         if fl is not None:              # the closer typed his own float: show the notes for that amount (Codex P2)
             try:
@@ -3535,8 +3536,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          (sid, ctx.org_id, ctx.branch_id)) if sid else None
             wanted = min(row["opening_cash"] if row else 0, total)
             fl = shift_tools.default_float(clean, wanted, total)
-            return J({**shift_tools.split_for(clean, shift_tools.get_target(db, ctx.org_id), fl), "wanted": wanted})
-        return J(shift_tools.split_for(clean, shift_tools.get_target(db, ctx.org_id), fl))
+            return J({**shift_tools.split_for(clean, target, fl), "wanted": wanted, "target": sum(target.values())})
+        return J({**shift_tools.split_for(clean, target, fl), "target": sum(target.values())})
 
     @handler
     async def cash_hunt(req):

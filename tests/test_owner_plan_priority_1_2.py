@@ -200,10 +200,10 @@ class TestPriority1(PlanCase):
         cur = self.call("GET", "/api/cash/current")
         self.assertEqual(cur["expected_cash"], 10000 + 4000 - 2000)
         self.assertEqual(cur["card_total"], 4000)
-        r = self.call("POST", "/api/cash/close", 422, json={"counted_cash": 11900})              # 1.00 short, no reason
+        r = self.call("POST", "/api/cash/close", 422, json={"float_ack": True, "counted_cash": 11900})              # 1.00 short, no reason
         self.assertIn("error", r)
         self.assertEqual(self.call("GET", "/api/cash/current")["expected_cash"], 12000)          # still open
-        closed = self.call("POST", "/api/cash/close", json={"denominations": {"10000": 1, "1000": 1, "500": 1, "100": 4},
+        closed = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1, "1000": 1, "500": 1, "100": 4},
                                                             "note": "نقص جنيه فكة"})
         self.assertEqual((closed["status"], closed["expected_cash"], closed["counted_cash"], closed["difference"]),
                          ("closed", 12000, 11900, -100))
