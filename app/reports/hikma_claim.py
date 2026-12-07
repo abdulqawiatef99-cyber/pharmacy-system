@@ -202,6 +202,42 @@ def saved_claim(db: Database, org: str, branch: str, date_from: str, date_to: st
     return db.one(sql + " ORDER BY date_from, created_at LIMIT 1", tuple(args))
 
 
+def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | None, sales: list[str],
+                     before: str) -> list[tuple[list[str], str, list[str]]]:
+    """The invoices these returns belong to, grouped by the claim that carried them: each group is that claim's own
+    invoices and the moment its period ended, so the reversal of a return is measured on the whole claim it was
+    issued in (P2 on v4). Returns from invoices no claim carried (sold before the first one was issued) stay in one
+    group of their own, measured to the start of the period, the way they were.
+
+    Every group is (the invoices to measure, the moment to measure them at, the returned ones among them)."""
+    from ..sales.service import local_day_bounds
+    if not sales:
+        return []
+    marks = ",".join("?" * len(sales))
+    days = {r["id"]: (r["completed_at"] or "")[:10] for r in db.all(
+        f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({marks})", (org, *sales))}
+    claims = [dict(r) for r in db.all(
+        "SELECT date_from, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
+        " AND (customer_id=? OR customer_id IS NULL) ORDER BY date_from", (org, branch, customer_id))]
+    groups: list[tuple[list[str], str, list[str]]] = []
+    left = list(sales)
+    for c in claims:
+        mine = [s for s in left if c["date_from"] <= days.get(s, "") <= c["date_to"]]
+        if not mine:
+            continue
+        lo = local_day_bounds(date.fromisoformat(c["date_from"]))[0]
+        hi = local_day_bounds(date.fromisoformat(c["date_to"]))[1]
+        # the claim carried every invoice of the period, not only the ones that were returned later
+        carried = [r["id"] for r in db.all(
+            "SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
+            " AND completed_at>=? AND completed_at<?", (org, customer_id, lo, hi))]
+        groups.append((carried, hi, mine))
+        left = [s for s in left if s not in mine]
+    if left:
+        groups.append((left, before, left))
+    return groups
+
+
 def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str, note: str = "",
           regen: str | None = None, expected: str = "") -> dict:
     """Record the claim as issued for the branch and the period, with the figures it showed.
@@ -246,7 +282,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             audit.record(db, ctx, "hikma_claim.correct", "hikma_claim", regen,
                          before=_row_figures(before),
                          after=_audit_figures(r, note))
-            row = dict(db.one("SELECT * FROM hikma_claims WHERE id=?", (regen,)))
+            row = dict(db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (regen, ctx.org_id)))
         else:
             again = saved_claim(db, ctx.org_id, branch, r["from"], r["to"])   # two screens at once: one of them wins
             if again:
@@ -261,7 +297,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                        (rid, ctx.org_id, branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(db)))
             audit.record(db, ctx, "hikma_claim.issue", "hikma_claim", rid,
                          after=_audit_figures(r, note) | {"branch": branch})
-            row = dict(db.one("SELECT * FROM hikma_claims WHERE id=?", (rid,)))
+            row = dict(db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (rid, ctx.org_id)))
     return {"claim": r, "saved": row}
 
 
@@ -401,8 +437,9 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             " WHERE org_id=? AND sale_id=? GROUP BY 1", (org, sid))}
         for after in hist.get(sid, []):
             if after["returned_at"] < hi:
-                replay.append((after, consumed, totals.get(after.get("return_id"), 0)))
-    for after, consumed, ret_total in replay:
+                replay.append((sid, after, consumed, totals.get(after.get("return_id"), 0)))
+    taken_by_sale: dict[str, dict[str, list]] = {}
+    for sid, after, consumed, ret_total in replay:
         r = in_period.get(after.get("return_id"))
         lines, refunds = after.get("lines") or {}, after.get("line_refunds") or {}
         per_line = []
@@ -451,6 +488,9 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                 for owner, (v, cost, _) in booked.items():
                     pv[owner][0] += v
                     pv[owner][1] += cost
+                    one = taken_by_sale.setdefault(sid, {}).setdefault(owner, [0, Decimal(0)])
+                    one[0] += v
+                    one[1] += cost
         if r is not None:
             back_rows.append({"sale_no": r["sale_no"], "sold_at": r["completed_at"], "returned_at": r["created_at"], "value": r["total"]})
     back_v = sum(v for v, _ in pv.values())
@@ -459,13 +499,27 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # The earlier period's returns come off as the difference between the claim's total before them and after them,
     # each side rounded once (M-109). That reverses the liability the earlier claim carried for those units exactly;
     # rounding the returns on their own would deduct a piastre the earlier claim never took.
-    opening = {owner: [0, Decimal(0)] for owner in OWNERS}
-    for row in _lines(db, org, prior_sales, lo):
-        opening[row["owner"]][0] += row["value"]
-        opening[row["owner"]][1] += row["cost"]
-    before = {owner: (value, _p(cost)) for owner, (value, cost) in opening.items()}
-    after = {owner: (before[owner][0] - pv[owner][0], _p(opening[owner][1] - pv[owner][1])) for owner in OWNERS}
-    back_due = _total(before) - _total(after)
+    # The units of a return were carried by the claim that included their invoice, and that claim rounded the
+    # hospital's half once on its whole total. The reversal is measured the same way: that whole claim as it stood at
+    # the end of its period, then the same claim with the returned units taken out, each side rounded once, and the
+    # difference deducted. Measured on the returned invoice alone, the claim's one rounding could land on another
+    # piastre and the reversal would not be the exact negative of what that claim charged for those units (P2 on v4):
+    # the earlier claim less this reversal has to be that claim without them, to the piastre.
+    back_due = 0
+    for group_sales, group_end, returned in _reversal_groups(db, org, branch, cid, prior_sales, lo):
+        opening = {owner: [0, Decimal(0)] for owner in OWNERS}
+        for row in _lines(db, org, group_sales, group_end):
+            opening[row["owner"]][0] += row["value"]
+            opening[row["owner"]][1] += row["cost"]
+        taken = {owner: [0, Decimal(0)] for owner in OWNERS}
+        for sid in returned:
+            for owner, (v, cost) in taken_by_sale.get(sid, {}).items():
+                taken[owner][0] += v
+                taken[owner][1] += cost
+        before = {owner: (value, _p(cost)) for owner, (value, cost) in opening.items()}
+        after = {owner: (before[owner][0] - taken[owner][0], _p(opening[owner][1] - taken[owner][1]))
+                 for owner in OWNERS}
+        back_due += _total(before) - _total(after)
     # The two stores' halves are carried exact and the claim's total is rounded once; the rounded half is then shared
     # out between the stores by largest remainder, so each store is within a piastre of its exact half and the two
     # dues add up to that one total (M-109).

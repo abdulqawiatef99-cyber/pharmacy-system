@@ -226,6 +226,77 @@ class TestIssuedClaim(Base):
         self.assertEqual(after["note"], "فاتورة اتضافت بعد الإصدار")
 
 
+class TestV5On48178ec(Base):
+    """The two P1/P2 Codex found after v4 was applied (48178ec): the claim row was read back by its id alone, and a
+    return was reversed on the invoice it came from instead of on the whole claim that carried it. Every test here
+    fails on 48178ec."""
+
+    def setUp(self):
+        super().setUp()
+        self.on()
+        # the hospital's own store: one unit at cost 12.05, sold at 30.00 a pack (15.00 a strip) -> margin 2.95 (odd)
+        self.load(units=1, cost="12.05", price=3000)
+
+    def sell_both(self):
+        """One invoice of the hospital's stock and one of the pharmacy's: margins 2.95 and 3.23."""
+        sid = self.s.create(self.ctx, self.cust)
+        self.s.set_details(self.ctx, sid, {"stock_owner": "hospital", "hikma_branch": "shibin"})
+        d = self.s.add_line(self.ctx, sid, self.pan, units=1)
+        ho = self.s.complete(self.ctx, sid, on_credit=d["total"], safety_decisions=self.ack_all(sid))
+        sid = self.s.create(self.ctx, self.cust)
+        d = self.s.add_line(self.ctx, sid, self.pan, units=1)
+        ph = self.s.complete(self.ctx, sid, on_credit=d["total"], safety_decisions=self.ack_all(sid))
+        return ph, ho
+
+    def period(self, days=7):
+        t = date.fromisoformat(today())
+        return (t - timedelta(days=days)).isoformat(), t.isoformat()
+
+    def issue(self, d1, d2, branch="shibin", regen=None, **kw):
+        r = hk.claim(self.db, self.ctx, branch, d1, d2, regen=regen)
+        return hk.issue(self.db, self.ctx, branch, d1, d2, regen=regen, expected=r["fingerprint"], **kw)
+
+    def test_a_return_is_reversed_on_the_whole_claim_it_was_issued_in(self):
+        """P2 on v4: the reversal was measured on the returned invoice alone, so the earlier claim's one rounding could
+        land on another piastre. January's claim here carries both stores' invoices and is 18.86; without the returned
+        pharmacy invoice it is 1.47 (the hospital's 2.95 margin less its half), so the reversal has to be 17.39 and
+        January less the reversal has to be 1.47 exactly. Reversing the invoice on its own gives 17.38 (19.00 less
+        half of 3.23), which leaves the hospital's store a piastre the earlier claim never charged it."""
+        ph, ho = self.sell_both()
+        with self.db.transaction():
+            for d in (ph, ho):
+                self.db.execute("UPDATE sales SET completed_at='2026-01-10T10:00:00.000000Z' WHERE id=?", (d["id"],))
+        jan = hk.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31")
+        self.assertEqual(jan["due"], 1886)
+        self.issue("2026-01-01", "2026-01-31")
+        self.s.return_items(self.ctx, ph["id"], {ph["lines"][0]["id"]: 1}, refund_method="credit", reason="test")
+        now = hk.claim(self.db, self.ctx, "shibin", today(), today())
+        self.assertEqual(now["previous_returns"]["due"], 1739)
+        self.assertEqual(jan["due"] - now["previous_returns"]["due"], 147)
+
+    def test_the_claim_is_read_back_inside_its_org(self):
+        """P1 on v4: the row was read back after the write by its id alone, without the org filter every query
+        touching pharmacy data carries (AGENTS.md). It is the same row only while ids never repeat, so the save is
+        run and the statements it reads the claim back with are checked."""
+        from unittest.mock import patch
+        seen: list[str] = []
+        real = self.db.one
+
+        def spy(sql, params=()):
+            seen.append(sql)
+            return real(sql, params)
+
+        d1, d2 = self.period()
+        with patch.object(self.db, "one", side_effect=spy):
+            first = self.issue(d1, d2)
+            again = self.issue(d1, d2, regen=first["saved"]["id"], note="اتصلحت")
+        reads = [s for s in seen if "FROM hikma_claims" in s and " id=?" in s]
+        self.assertGreaterEqual(len(reads), 2)           # the issue reads it back, and so does the correction
+        for sql in reads:
+            self.assertIn("org_id=?", sql)
+        self.assertEqual(again["saved"]["id"], first["saved"]["id"])
+
+
 from tests.test_owner_plan_priority_1_2 import PlanCase          # noqa: E402
 
 
