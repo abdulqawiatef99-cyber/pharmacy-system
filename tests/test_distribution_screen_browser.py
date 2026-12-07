@@ -17,6 +17,14 @@ from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
 
 PW = "Staff-Pass-2026"
+MON = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def en_day(iso):
+    """The day the way an English reader reads it, the shape enDay() writes: 2026-09-10 -> "10 Sep 2026".
+    Read from the report's own dates, never written by hand: the window moves with the day the test runs."""
+    return f"{iso[8:10]} {MON[int(iso[5:7]) - 1]} {iso[:4]}"
+
 
 SCREEN = r"""
 const { chromium } = require('playwright');
@@ -55,6 +63,8 @@ const { chromium } = require('playwright');
   await p.waitForSelector('#distOut table', { timeout: 15000 });
   await p.waitForTimeout(800);
   const out = {};
+  const rep = await p.evaluate(async () => (await fetch('/api/reports/distribution')).json());   // the days the screen was drawn with
+  out.from = rep.from; out.to = rep.to; out.cutoff = rep.expiry_cutoff;
   out.head = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut thead th')).map((x) => x.innerText.trim()));
   out.first = await p.evaluate(() => document.querySelector('#distOut tbody tr td').innerText.trim());
   out.sub = await p.evaluate(() => document.querySelector('#distSub').innerText);
@@ -74,6 +84,43 @@ const { chromium } = require('playwright');
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
+
+EN_LATE = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, hold] = process.argv.slice(1);
+""" + LOGIN + r"""
+  // the dictionary is held back: the screen is drawn before it arrives, then the page is translated after it,
+  // which is the order the owner saw on 08/12 (the screen is reached without a page load, as he reaches it)
+  await p.evaluate((ms) => {
+    const append = Element.prototype.append;
+    Element.prototype.append = function (...nodes) {
+      const late = nodes.filter((n) => n && n.tagName === 'SCRIPT' && /i18n-en\.js/.test(n.src || ''));
+      if (!late.length) return append.apply(this, nodes);
+      const first = nodes.filter((n) => !late.includes(n));
+      if (first.length) append.apply(this, first);
+      setTimeout(() => late.forEach((n) => append.call(this, n)), ms);
+    };
+  }, +hold);
+  await p.evaluate(async () => fetch('/api/me/prefs', { method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ lang: 'en' }) }));
+  await p.goto(base + '/#/distribution');
+  await p.waitForSelector('#distOut table', { timeout: 15000 });
+  await p.waitForTimeout(3000);                      // the dictionary lands now, and the screen is translated after it
+  const out = {};
+  out.sub = await p.evaluate(() => document.querySelector('#distSub').innerText);
+  out.lang = await p.evaluate(() => document.documentElement.lang);
+  const rep = await p.evaluate(async () => (await fetch('/api/reports/distribution')).json());
+  out.from = rep.from; out.to = rep.to; out.cutoff = rep.expiry_cutoff;
+  await p.evaluate(() => { window.print = () => {}; });
+  await p.click('#distPv');
+  await p.waitForTimeout(300);
+  out.print = await p.evaluate(() => document.querySelector('#printArea').innerText.replace(/\s+/g, ' '));
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
 
 NO_COST = r"""const { chromium } = require('playwright');
 (async () => {
@@ -187,13 +234,29 @@ class TestTheScreen(DistScreen):
         self.assertIn("Printed", r["print"])                  # and the printed page's header too
         self.assertNotIn("طُبع", r["print"])
         self.assertEqual(r["printDir"], "ltr")
+        rng = f"{en_day(r['from'])} to {en_day(r['to'])}"        # read from the report: the window moves with the day
+        self.assertIn(rng, r["sub"])
+        self.assertNotIn("/", r["print"])
         self.assertEqual(r["print"].count("Distribution table"), 1)   # the title once, not once in the header and
-        self.assertEqual(r["print"].count("09 Sep 2026"), 1)         # once in the copied panel (review v2)
+        self.assertEqual(r["print"].count(rng), 1)                   # once in the copied panel (review v2)
         # every word of the screen is translated, not only the headings: an untranslated key would leave Arabic
         for arabic in ("الشكل الدوائي", "قيمة المخزون", "بدون بيع ٩٠ يوم", "قرب الانتهاء", "نواقص ٩٠ يوم",
                        "قراءة فقط", "النسبة من المبيعات", "جدول التوزيع", "بدون شكل دوائي"):
             self.assertNotIn(arabic, r["text"])
         self.assertIn("Distribution table", r["text"])
+
+    def test_the_dates_read_in_english_when_the_language_lands_after_the_screen(self):
+        # owner 08/12: on a page whose dictionary arrives late, the line under the title kept the Arabic shape
+        # (from 10/09/2026 to 08/12/2026) on an English screen. The dictionary is held back here, so the order
+        # of the two is the same on every run.
+        r = run_node(self, EN_LATE, "owner", OWNER_PW, "1500")
+        rng = f"{en_day(r['from'])} to {en_day(r['to'])}"
+        self.assertEqual(r["lang"], "en")
+        self.assertIn(rng, r["sub"])
+        self.assertNotIn("/", r["sub"])
+        self.assertIn(f"before {en_day(r['cutoff'])}", r["sub"])
+        self.assertIn(rng, r["print"])                                # and the paper reads the same as the screen
+        self.assertNotIn("/", r["print"])
 
     def test_the_excel_button_hands_a_real_file(self):
         from openpyxl import load_workbook
