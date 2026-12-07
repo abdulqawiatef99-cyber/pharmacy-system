@@ -946,6 +946,46 @@ MESSAGES.update({
         "ar": "لا توجد مساحة كافية لملف النسخة الاحتياطية: {detail}. أفرغ مساحة على القرص ثم أعد المحاولة",
         "en": "There is not enough space for the backup file: {detail}. Free space on the disk, then try again",
     },
+    "backup.restore_local_only": {
+        "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
+        "en": "A restore runs on the pharmacy's own PC only",
+    },
+    "backup.choose_file": {
+        "ar": "اختر ملف النسخة الاحتياطية",
+        "en": "Choose the backup file",
+    },
+    "backup.file_too_large": {
+        "ar": "ملف النسخة الاحتياطية أكبر من 4 جيجا",
+        "en": "The backup file is larger than 4 GB",
+    },
+    "backup.restore_install_only": {
+        "ar": "الاسترجاع من هنا يعمل في النسخة المثبتة فقط. استخدم الأمر restore",
+        "en": "Restoring from here works in the installed copy only. Use the restore command",
+    },
+    "backup.confirm_word": {
+        "ar": "اكتب كلمة التأكيد كما هي مكتوبة على الشاشة؛ لم يتغير شيء",
+        "en": "Type the confirmation word exactly as it is written on the screen; nothing was changed",
+    },
+    "backup.inspect_again": {
+        "ar": "افحص ملف النسخة مرة أخرى قبل الاسترجاع",
+        "en": "Inspect the backup file again before restoring",
+    },
+    "backup.file_unsound": {
+        "ar": "ملف النسخة الاحتياطية غير سليم: {detail}",
+        "en": "The backup file is not sound: {detail}",
+    },
+    "backup.confirm_not_saved": {
+        "ar": "لم نتمكن من حفظ تأكيدك على القرص؛ لم يتغير شيء. حاول مرة أخرى",
+        "en": "Your confirmation could not be saved to disk; nothing was changed. Try again",
+    },
+    "backup.stage_failed": {
+        "ar": "تعذّر تجهيز ملف الاسترجاع: {detail}",
+        "en": "The restore file could not be prepared: {detail}",
+    },
+    "backup.bad_action": {
+        "ar": "أمر غير معروف",
+        "en": "Unknown action",
+    },
     "backup.restore_warnings": {
         "ar": "هذه النسخة بها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات مقروءة، وستُرجع كما هي. راجع التحذيرات ثم أكّد الموافقة",
         "en": "This backup has a stock balance difference or a broken audit log. The file itself is sound and the data readable, and it will be restored as it is. Check the warnings, then confirm",
