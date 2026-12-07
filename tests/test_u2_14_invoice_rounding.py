@@ -341,7 +341,7 @@ class TestCodexOn415(Rounded):
         a, _ = self.sale()
         self.pay(a, paid_cash=1900)                                      # +0.10 in shift A
         sa = self.cd.summary(self.ctx)
-        self.cd.close(self.ctx, counted_cash=sa["expected_cash"], note="عدّ تجربة", float_left=sa["expected_cash"])
+        self.cd.close(self.ctx, counted_cash=sa["expected_cash"], note="عدّ تجربة", float_left=sa["expected_cash"], float_ack=True)
         sa = sa["id"]
         self.cd.open(self.ctx, self.db.one("SELECT counted_cash c FROM cash_shifts WHERE id=?", (sa,))["c"])
         self.s.void(self.ctx, a, reason="غلط في الفاتورة")               # voided in shift B, same day

@@ -33,7 +33,7 @@ class TestDrawerOutflow(ExchangeCase):
     def empty_next_shift(self, customer=None, **pay):
         self.drawer = CashDrawer(self.db)
         sid = self.sell(self.a, 1, customer=customer, **pay)
-        self.drawer.close(self.ctx, denominations={"1000": 1} if not pay else {}, float_left=0, note="فكة ناقصة")
+        self.drawer.close(self.ctx, denominations={"1000": 1} if not pay else {}, float_left=0, note="فكة ناقصة", float_ack=True)
         self.drawer.open(self.ctx, 0)
         return sid
 
@@ -181,7 +181,7 @@ class TestShiftClose(DBTestCase):
         self.assertFalse(self.db.one("SELECT 1 FROM money_movements WHERE org_id=?", (self.ctx.org_id,)))
         self.assertEqual(self.db.one("SELECT count(*) FROM audit_log")[0], before)
         result = drawer.close(self.ctx, denominations={"5000": 1, "2000": 2, "1000": 1},
-                              float_left=2000, shift_id=shift, note="فكة ناقصة")
+                              float_left=2000, shift_id=shift, note="فكة ناقصة", float_ack=True)
         self.assertEqual(result["float_split"], {"keep": {"2000": 1},
                                                  "move": {"5000": 1, "2000": 1, "1000": 1}, "float_left": 2000})
         self.assertEqual(self.db.one("SELECT amount FROM money_movements WHERE ref_id=?", (shift,))[0], 8000)
@@ -195,14 +195,14 @@ class TestShiftCloseDefaultFloat(DBTestCase):
     def test_untyped_float_leaves_what_the_notes_can_make(self):
         drawer = CashDrawer(self.db)
         shift = drawer.open(self.ctx, 7500)
-        result = drawer.close(self.ctx, denominations={"5000": 2}, shift_id=shift, note="فرق تجربة")  # two 50s
+        result = drawer.close(self.ctx, denominations={"5000": 2}, shift_id=shift, note="فرق تجربة", float_ack=True)  # two 50s
         self.assertEqual(result["float_split"]["float_left"], 5000)                    # 75 cannot be made: 50 stays
         self.assertEqual(self.db.one("SELECT amount FROM money_movements WHERE ref_id=?", (shift,))[0], 5000)
 
     def test_untyped_float_with_no_note_small_enough_moves_everything(self):
         drawer = CashDrawer(self.db)
         shift = drawer.open(self.ctx, 2000)
-        result = drawer.close(self.ctx, denominations={"5000": 1}, shift_id=shift, note="فرق تجربة")
+        result = drawer.close(self.ctx, denominations={"5000": 1}, shift_id=shift, note="فرق تجربة", float_ack=True)
         self.assertEqual(result["float_split"]["float_left"], 0)
         self.assertEqual(self.db.one("SELECT amount FROM money_movements WHERE ref_id=?", (shift,))[0], 5000)
 
