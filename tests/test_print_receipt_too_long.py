@@ -36,6 +36,13 @@ class ReceiptCase(DBTestCase):
         s.complete(self.ctx, self.sid, paid_cash=line["total"],
                    safety_decisions={i: "x" for i in range(len(found))})
         rs.save(self.db, self.ctx, {"receipt_target": "tcp:127.0.0.1:9100"})
+        if not escpos.shaping_available():
+            # Windows CI has no raqm: render_receipt would refuse before the printer path under test is reached,
+            # so a plain 400-dot picture stands in for the receipt there (Linux keeps the real drawing).
+            from PIL import Image
+            p = mock.patch.object(escpos, "render_receipt", side_effect=lambda *a, **k: Image.new("1", (escpos.DOTS_80MM, 400), 1))
+            p.start()
+            self.addCleanup(p.stop)
 
     def audits(self, action, outcome):
         return self.db.one("SELECT count(*) FROM audit_log WHERE action=? AND json_extract(after_json,'$.outcome')=?",

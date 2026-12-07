@@ -41,6 +41,16 @@ def picture(rows: int) -> Image.Image:
     return img
 
 
+def tall_without_raqm(rows: int):
+    """Windows CI has no raqm, so render_receipt refuses before the length is ever checked. Where it is missing,
+    a plain picture of `rows` dots stands in for the receipt (the length check is under test, not the Arabic
+    drawing); where raqm is present the real receipt is drawn."""
+    from contextlib import nullcontext
+    if escpos.shaping_available():
+        return nullcontext()
+    return mock.patch.object(escpos, "render_receipt", side_effect=lambda *a, **k: Image.new("1", (escpos.DOTS_80MM, rows), 1))
+
+
 class TestRasterBands(unittest.TestCase):
     def test_a_tall_picture_goes_out_in_short_commands(self):
         img = picture(3000)
@@ -63,6 +73,7 @@ class TestRasterBands(unittest.TestCase):
         one = escpos.raster_bytes(img)
         self.assertEqual(banded, one[8:])                              # same dots, same order
 
+    @unittest.skipUnless(escpos.shaping_available(), "The Arabic receipt needs libraqm (missing on Windows CI)")
     def test_a_normal_receipt_is_still_one_command(self):
         img = escpos.render_receipt([("title", "صيدلية تجربة", ""), ("row", "بانادول", "40.00")])
         job = escpos.receipt_job(img)
@@ -111,6 +122,7 @@ class TestLongShiftReport(DocCase):
         img = escpos.render_receipt(rows, escpos.DOTS_80MM, template=cfg.get("template", "detailed"))
         return img.height
 
+    @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
     def test_the_detail_lines_are_counted_not_printed(self):
         cfg = rs.get(self.db, self.ctx.org_id)
         rows = docs.shift_rows("صيدلية تجربة", self.long_report(), cfg)
@@ -131,6 +143,7 @@ class TestLongShiftReport(DocCase):
         self.assertEqual(aggregate(capped), aggregate(whole))
         self.assertIn(("row", "آجل", "12345.00"), capped)
 
+    @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
     def test_the_printer_gets_short_commands(self):
         from app.sales.cash import CashDrawer
         r = self.long_report()
@@ -151,7 +164,7 @@ class TestLongShiftReport(DocCase):
         from app.sales.cash import CashDrawer
         r = self.long_report()
         with mock.patch.object(CashDrawer, "report", lambda *a, **k: r), \
-                mock.patch.object(escpos, "MAX_JOB_ROWS", 500):
+                mock.patch.object(escpos, "MAX_JOB_ROWS", 500), tall_without_raqm(1000):
             self.printer()
             with self.assertRaises(PrintFailed) as e:
                 docs.print_shift_report(self.db, self.ctx, "shift-1")
