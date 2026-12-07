@@ -3701,12 +3701,13 @@ async function viewItem(id) {
         ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
         <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
         <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>رقم الفاتورة</th><th>البيان</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>الرصيد قبل</th><th>الرصيد بعد</th><th>بواسطة</th></tr></thead><tbody>
-        ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}</td>
+        ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}${r.store === "hospital" ? ` <span class="badge b-info">مخزن المستشفى</span>` : ""}</td>
           <td>${r.doc_no ? `<bdi dir="ltr">${esc(r.doc_no)}</bdi>` : `<span class="muted">—</span>`}</td><td>${esc(r.statement || "")}</td>
           <td>${esc(r.batch_no || "")}</td><td>${expTxt(r) ? `<bdi dir="ltr">${esc(expTxt(r))}</bdi>` : ""}</td>
           <td>${r.qty_delta > 0 ? "+" : ""}${esc(q(r.qty_delta))}</td><td>${esc(q(r.balance_before))}</td><td>${esc(q(r.balance))}</td><td>${esc(r.by_name || "")}</td></tr>`).join("")
           || `<tr><td colspan="10" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>
         <p class="mt"><b>رصيد الصنف لحد <bdi dir="ltr">${esc(dmyDay(mv.to))}</bdi>: ${esc(q(mv.closing))}</b></p>
+        ${mv.hospital && (mv.hospital.rows || mv.hospital.closing) ? `<p class="mt"><b>مخزن المستشفى: ${esc(q(mv.hospital.closing))}</b><span class="muted"> رصيد مخزن مستشفى الحكمة آخر المدة لوحده، ومش داخل في رصيد الصيدلية فوق. الحركات المعلمة «مخزن المستشفى» ليها رصيدها لوحدها.</span></p>` : ""}
         ${mv.filter ? `<p class="muted">الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.</p>` : ""}`;
     };
     const fillTypes = () => {
@@ -3749,7 +3750,7 @@ async function viewItem(id) {
     });
     wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: rangeText(mv.from, mv.to), el: $("#mvRep"), sheets: [
       { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
-        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.label,
+        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
           r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }

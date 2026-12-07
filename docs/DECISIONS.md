@@ -292,3 +292,26 @@ strictest answer, but it turns a return the supplier has already agreed to into 
 person then hands the stock back without recording it, which is worse than a capped credit he can explain.
 **Rollback:** one line — the last line of `_value_cap` in app/procurement/returns.py returns 0 instead of the public
 price per unit, and the no-cost case goes back to the rejected alternative above.
+
+## ADR-025 The item card's movement report counts the pharmacy's stock alone; the hospital's store gets its own line (owner 07/12/2026)
+**Context.** The card's «الرصيد» counts the pharmacy's lots only (`coalesce(b.owner,'pharmacy')='pharmacy'` in
+`app/catalog/card.py`), but the movement report under it filtered by branch alone. Since the hospital's store is a
+branch's lots owned by the hospital (0039/0045) and its opening load is posted as `movement_type='opening'` /
+`ref_type='hospital_opening'`, the same item read «الرصيد 5 علبة» above and «الرصيد آخر المدة 7 علبة + 2 وحدة»
+below: the hospital's 2 units were added into the pharmacy's «رصيد افتتاحي» and closing balance (third QA round,
+07/12/2026, item with HK-QA-R2-1 lots).
+**Decision.** Every movement stays in the list — nothing is hidden — but a movement that belongs to the hospital's
+store is marked «مخزن المستشفى» in its الحركة cell and carries the hospital's own running balance. «رصيد أول المدة»,
+the per-type totals and «الرصيد آخر المدة» are the pharmacy's alone and match the card's «الرصيد». The hospital's
+closing balance for the same period has its own line under the table, so the information is never lost. A movement
+belongs to the hospital when its lot does or when it is the hospital's own opening load; a movement with no lot is
+the pharmacy's. Display and reads only: no migration, no new column on `stock_movements`, no write of any kind.
+**Consequences.** The two numbers on one screen finally agree, and the hospital's stock stays visible where a person
+looks for it. The totals row and the closing line no longer include the hospital, so a reader who used to add every
+row by hand now sees the hospital's own line instead. Any future store (a third owner) needs the same treatment,
+not a silent filter.
+**Rejected:** filtering the hospital's movements out of the list — the movement history would stop being the whole
+history, and the owner asked for a visible line, not a silent exception. Also rejected: a `store_id` column on
+`stock_movements` — a schema change and a backfill to answer a display question.
+**Rollback:** `_hospital_move` in `app/catalog/card.py` returning `0` puts every movement back into the pharmacy's
+balances; the row mark and the hospital line then show nothing.
