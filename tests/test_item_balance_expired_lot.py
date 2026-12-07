@@ -1,5 +1,5 @@
-"""LOKAPAM 50MG CREAM, 06/12/2026: the items screen showed balance 0 while the bottom strip said «6 تشغيلات منتهية
-وبها رصيد» and the expiry report showed batch B2611593, expired 2026-11, 4 units, 500.00.
+"""An item whose only stock is one expired lot, an invented example: the items screen showed balance 0 while the
+bottom strip said there were expired packs with stock, and the expiry report listed that lot with its units.
 
 The batch really did carry its 4 units: a written-off lot has no stock_balances row left, so the expiry report (and
 the strip) could not see it. What was wrong was the balance on the items screen: it showed only what can be sold
@@ -20,7 +20,7 @@ class TestExpiredLot(PlanCase):
         super().setUp()
         self.past = (local_today() - timedelta(days=30)).isoformat()
         with self.db.transaction():
-            self.batch = inv.get_or_create_batch(self.db, self.ctx, self.pan, "B2611593", self.past)
+            self.batch = inv.get_or_create_batch(self.db, self.ctx, self.pan, "LOT-EXPIRED-1", self.past)
             inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=4, batch_id=self.batch,
                               movement_type="purchase", unit_cost=Decimal("125"))
 
@@ -32,7 +32,7 @@ class TestExpiredLot(PlanCase):
         r = self.row()
         self.assertEqual((r["stock_qty"], r["expired_qty"], r["on_hand_qty"]), (20, 4, 24))   # 20 sellable + 4 expired
         stock = self.call("GET", "/api/reports/stock")
-        lot = next(x for x in stock["expiring"] if x["batch_no"] == "B2611593")
+        lot = next(x for x in stock["expiring"] if x["batch_no"] == "LOT-EXPIRED-1")
         self.assertEqual(lot["qty"], 4)
         # the balance and the report now say the same thing about the same lot
         self.assertEqual(r["expired_qty"], lot["qty"])
