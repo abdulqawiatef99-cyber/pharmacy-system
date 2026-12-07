@@ -3668,7 +3668,8 @@ async function viewItem(id) {
       <button class="btn small">سجّل</button>${ME.permissions.includes("purchases.approve") ? ` <a class="btn small secondary" href="#/supplier-returns/new?item=${esc(id)}">مرتجع للمورد</a>` : ""}</form>
     <p class="muted">يُسجَّل المنتهي والتالف "إعدام". تُسجَّل كل تسوية بسببها واسمك، وتظهر في تقرير خسائر المخزون.</p></section>` : ""}
   ${ME.permissions.includes("inventory.read") ? `<section class="panel" id="mvRep"><div class="row between"><h2>حركة الصنف لفترة</h2>${reportTools("mv")}</div>${rangeBar("mvRange")}
-    <div class="row noprint"><label class="f grow">نوع الحركة <select id="mvTypeSel"><option value="">كل الأنواع</option></select></label></div>
+    <div class="row noprint"><label class="f grow">نوع الحركة <select id="mvTypeSel"><option value="">كل الأنواع</option></select></label>
+      <label class="f grow">الفرع <select id="mvScopeSel"><option value="all">كل الفروع</option><option value="branch">الفرع الحالي</option></select></label></div>
     <div id="mvBox"></div><div id="mvEs"></div></section>` : ""}`;
   document.querySelectorAll(".bars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
   if ($("#altBox")) altPanel(id, $("#altBox"));
@@ -3693,7 +3694,7 @@ async function viewItem(id) {
     }
   });
   if ($("#mvRep")) {
-    let mv = null, mvType = "", lastFrom = null, lastTo = null;
+    let mv = null, mvType = "", mvScope = "", lastFrom = null, lastTo = null;
     const q = (n) => `${n < 0 ? "−" : ""}${fmtStock(Math.abs(n), { pack_size: c.pack_size, base_unit_name: c.base_unit_name }) || 0}`;
     const expTxt = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);
     const drawMoves = () => {
@@ -3708,6 +3709,7 @@ async function viewItem(id) {
           || `<tr><td colspan="10" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>
         <p class="mt"><b>رصيد الصنف لحد <bdi dir="ltr">${esc(dmyDay(mv.to))}</bdi>: ${esc(q(mv.closing))}</b></p>
         ${mv.hospital && (mv.hospital.rows || mv.hospital.closing) ? `<p class="mt"><b>مخزن المستشفى: ${esc(q(mv.hospital.closing))}</b><span class="muted"> رصيد مخزن مستشفى الحكمة آخر المدة لوحده، ومش داخل في رصيد الصيدلية فوق. الحركات المعلمة «مخزن المستشفى» ليها رصيدها لوحدها.</span></p>` : ""}
+        ${mv.scope === "all" && mv.branches > 1 ? `<p class="muted">التقرير ده بيجمع كل الفروع، والكارت فوق للفرع الحالي. اختار «الفرع الحالي» عشان الأرقام تطابق الكارت.</p>` : ""}
         ${mv.filter ? `<p class="muted">الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.</p>` : ""}`;
     };
     const fillTypes = () => {
@@ -3715,6 +3717,14 @@ async function viewItem(id) {
       if (!sel) return;
       sel.innerHTML = `<option value="">كل الأنواع</option>` + mv.types.map((t) => `<option value="${esc(t.type)}">${esc(t.label)} (${t.count})</option>`).join("");
       sel.value = mv.filter || "";
+    };
+    // owner 08/12/2026 (review P2 on #704): the card above counts this branch's stock; «الفرع الحالي» reads the
+    // report the same way. «كل الفروع» is what the report always showed, so it stays the one the screen opens on.
+    const fillScope = () => {
+      const sel = $("#mvScopeSel");
+      if (!sel) return;
+      sel.innerHTML = `<option value="all">كل الفروع</option><option value="branch">الفرع الحالي${mv.branch_name ? ` — ${esc(mv.branch_name)}` : ""}</option>`;
+      sel.value = mv.scope || "all";
     };
     // E-Stock's old movements: read only, never mixed into the balances above (owner request و)
     const drawEstock = async () => {
@@ -3739,8 +3749,8 @@ async function viewItem(id) {
     };
     const loadMoves = async (f, t) => {
       lastFrom = f; lastTo = t;
-      mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}${mvType ? `&type=${encodeURIComponent(mvType)}` : ""}`);
-      fillTypes(); drawMoves();
+      mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}${mvType ? `&type=${encodeURIComponent(mvType)}` : ""}${mvScope ? `&scope=${encodeURIComponent(mvScope)}` : ""}`);
+      fillTypes(); fillScope(); drawMoves();
       drawEstock().catch(() => {});
     };
     wireRange("mvRange", (f, t) => { loadMoves(f, t).catch((err) => toast(err.message, true)); });
@@ -3748,7 +3758,11 @@ async function viewItem(id) {
       mvType = $("#mvTypeSel").value;
       if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
     });
-    wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: rangeText(mv.from, mv.to), el: $("#mvRep"), sheets: [
+    $("#mvScopeSel")?.addEventListener("change", () => {
+      mvScope = $("#mvScopeSel").value;
+      if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
+    });
+    wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: `${rangeText(mv.from, mv.to)} · ${mv.scope === "branch" ? "الفرع الحالي" : "كل الفروع"}`, el: $("#mvRep"), sheets: [
       { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
         rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
           r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],

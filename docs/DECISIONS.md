@@ -315,3 +315,16 @@ history, and the owner asked for a visible line, not a silent exception. Also re
 `stock_movements` — a schema change and a backfill to answer a display question.
 **Rollback:** `_hospital_move` in `app/catalog/card.py` returning `0` puts every movement back into the pharmacy's
 balances; the row mark and the hospital line then show nothing.
+
+**Amendment — which branches the report reads (owner 08/12/2026, review P2 on #704).** The card's «الرصيد» counts
+this branch's stock, but `movements` read every branch of the pharmacy. With one branch the two numbers agree; with a
+second branch the report's «رصيد أول المدة» and «الرصيد آخر المدة» would add the other branch in and stop matching the
+card, and its running balance would belong to no single store. The report now takes a `scope`: «all» — every branch,
+and **the default, the number the report has always shown**, so no number on an existing install moves — and
+«branch» — this branch alone, the same stock the card counts. The screen offers both under «الفرع» and, only on an
+install with more than one branch, says under the table that the view adds every branch up and how to read the card's
+own number. **Known limit, kept on purpose:** the default view is still every branch and its rows name no branch, so
+on a multi-branch install a person reconciles with the card by switching to «الفرع الحالي». Display and reads only:
+no stock, money or movement is written, and every money and stock rule is untouched. Revisit when a second branch is
+opened, or when the owner wants the branch view as the default: then `scope="all"` in `movements` and
+`value="all"` on the screen's `#mvScopeSel` each become `branch`.
