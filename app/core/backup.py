@@ -25,6 +25,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -196,6 +197,15 @@ def restore_candidate_path(data_dir, token: str) -> Path:
     return Path(data_dir) / f"{RESTORE_CANDIDATE_PREFIX}{token}{RESTORE_CANDIDATE_SUFFIX}"
 
 
+def restore_upload_path(data_dir) -> Path:
+    """The part file of ONE request: a name of its own, never a name shared with another upload. v2 wrote every
+    upload into one fixed part file, so two inspects at once (two tabs, a retry) wrote the same path: the first
+    request hashed bytes the second one had just put there and moved them under the first token, and the second
+    request then found no file at all (Codex P1 on v2). The random name keeps the move into the candidate a
+    rename on the same disk."""
+    return Path(data_dir) / f"{RESTORE_CANDIDATE_PART}.{uuid.uuid4().hex}"
+
+
 def clear_restore_candidates(data_dir, *, keep_newer_than: float = 0.0) -> int:
     """Delete read-but-not-restored candidates: all of them at start-up, and after a new inspect only the ones
     older than `keep_newer_than` seconds (a second tab that read its own file can still restore it). A candidate
@@ -205,7 +215,8 @@ def clear_restore_candidates(data_dir, *, keep_newer_than: float = 0.0) -> int:
     if not folder.is_dir():
         return 0
     now, removed = time.time(), 0
-    for p in [folder / RESTORE_CANDIDATE_LEGACY, folder / RESTORE_CANDIDATE_PART,
+    for p in [folder / RESTORE_CANDIDATE_LEGACY,
+              *folder.glob(f"{RESTORE_CANDIDATE_PART}*"),          # a part file of a request that never finished
               *folder.glob(f"{RESTORE_CANDIDATE_PREFIX}*{RESTORE_CANDIDATE_SUFFIX}")]:
         try:
             if keep_newer_than and p.is_file() and now - p.stat().st_mtime < keep_newer_than:
@@ -277,12 +288,11 @@ def _display(db: Database) -> dict:
         # showed the first name and counted every pharmacy's items and last sale, so the screen described a
         # pharmacy that does not exist. AGENTS.md: every query over pharmacy data filters by org_id.
         out["items"] = db.one("SELECT count(*) c FROM items WHERE org_id=?", (org,))["c"]
+        # the last COMPLETED sale, and nothing else: a draft or a voided invoice is not a sale that happened, so
+        # falling back to any invoice's created_at put a date on the screen for a pharmacy that had not sold
+        # anything yet (Codex P2 on v2). No completed sale is an empty answer, never a date that reads like one
         row = db.one("SELECT max(completed_at) m FROM sales WHERE org_id=? AND status='completed'", (org,))
-        last = row["m"] if row else None
-        if not last:
-            row = db.one("SELECT max(created_at) m FROM sales WHERE org_id=?", (org,))
-            last = row["m"] if row else None
-        out["last_sale_at"] = last
+        out["last_sale_at"] = row["m"] if row else None
     except sqlite3.Error:
         pass
     return out

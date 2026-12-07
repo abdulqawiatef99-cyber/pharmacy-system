@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -273,6 +274,107 @@ class TestOneCandidatePerToken(InspectCase):
         self.assertEqual(backup.clear_restore_candidates(folder, keep_newer_than=3600), 1)
         self.assertFalse(old.exists())
         self.assertTrue(fresh.exists(), "the file another tab just read was thrown away")
+
+
+class TestTwoInspectsAtOnce(InspectCase):
+    """Codex P1 on v2: both requests wrote one part file, so one token could carry the other's bytes and the
+    second read found no file at all."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "data").mkdir(exist_ok=True)
+        self.s = replace(config.load(), upload_dir=self.up, data_dir=self.tmp / "data",
+                         backup_dir=self.tmp / "bk")
+        self.app = create_app(self.db, self.s)
+        with self.db.transaction():                     # a second file with other bytes and the same shape
+            self.db.execute("UPDATE items SET public_price=public_price+100")
+        self.other = backup.create(self.db, self.up, self.tmp / "bk2", tag="manual")
+
+    def client(self):
+        c = TestClient(self.app, base_url="http://127.0.0.1:8000", raise_server_exceptions=False)
+        c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        return c
+
+    def test_each_request_writes_its_own_part_file(self):
+        a = backup.restore_upload_path(self.tmp / "data")
+        b = backup.restore_upload_path(self.tmp / "data")
+        self.assertNotEqual(a, b, "two requests would write the same part file")
+        self.assertTrue(a.name.startswith(backup.RESTORE_CANDIDATE_PART))
+        self.assertEqual(a.parent, self.tmp / "data")     # the move into the candidate stays a rename
+
+    def test_two_inspects_at_once_never_take_each_other_s_bytes(self):
+        """The interleaving Codex hit: the first request has not hashed yet when the second writes. The order is
+        held with a barrier, so it is the same on every run."""
+        real, lock = backup.archive_sha256, threading.Lock()
+        first_in, second_in, order = threading.Event(), threading.Event(), []
+
+        def held(archive):
+            with lock:
+                order.append(Path(archive).name)
+                n = len(order)
+            if n == 1:
+                first_in.set()
+                second_in.wait(10)          # the second request writes and hashes before this one does
+            else:
+                second_in.set()
+            return real(archive)
+
+        out = {}
+
+        def post(key, payload):
+            r = self.client().post("/api/backup/inspect", headers=H, files={"file": ("backup.zip", payload)})
+            out[key] = (r.status_code, r.json() if r.status_code == 200 else r.text)
+
+        with mock.patch.object(backup, "archive_sha256", held):
+            a = threading.Thread(target=post, args=("a", self.archive.read_bytes()))
+            a.start()
+            self.assertTrue(first_in.wait(10), "the first inspect never reached its hash")
+            b = threading.Thread(target=post, args=("b", self.other.read_bytes()))
+            b.start()
+            a.join(20)
+            b.join(20)
+        self.assertEqual({k: v[0] for k, v in out.items()}, {"a": 200, "b": 200}, out)
+        ta, tb = out["a"][1]["token"], out["b"][1]["token"]
+        self.assertNotEqual(ta, tb, "one token answered for the other file's bytes")
+        self.assertEqual(ta, sha(self.archive))            # the token is the bytes that were sent
+        self.assertEqual(tb, sha(self.other))
+        for token in (ta, tb):                             # and each candidate holds exactly those bytes
+            self.assertEqual(sha(backup.restore_candidate_path(self.tmp / "data", token)), token)
+        self.assertEqual(list((self.tmp / "data").glob(backup.RESTORE_CANDIDATE_PART + "*")), [],
+                         "a part file was left behind")
+
+    def test_a_part_file_left_by_a_dead_request_is_cleared(self):
+        folder = self.tmp / "data"
+        stale = backup.restore_upload_path(folder)
+        stale.write_bytes(b"half an upload")
+        self.assertGreaterEqual(backup.clear_restore_candidates(folder), 1)
+        self.assertFalse(stale.exists(), "a part file of a request that never finished stays on the disk")
+
+
+class TestTheLastSaleIsACompletedOne(InspectCase):
+    """Codex P2 on v2: with no completed sale the screen took the newest invoice of any status, so a draft or a
+    voided invoice put a date on the screen as if the pharmacy had sold something that day."""
+
+    def insert_sale(self, sid, status, created, completed=None, sale_no=9):
+        branch = self.db.one("SELECT id FROM branches WHERE org_id=?", (self.ctx.org_id,))["id"]
+        with self.db.transaction():
+            self.db.execute("INSERT INTO sales (id, org_id, branch_id, sale_no, status, created_by, created_at,"
+                            " completed_at) VALUES (?,?,?,?,?,?,?,?)",
+                            (sid, self.ctx.org_id, branch, sale_no, status, self.ctx.user_id, created, completed))
+
+    def test_a_draft_or_voided_invoice_is_not_a_last_sale(self):
+        with self.db.transaction():
+            self.db.execute("DELETE FROM sales")
+        self.insert_sale("sale-draft", "draft", "2026-12-06T10:00:00Z")
+        self.insert_sale("sale-void", "voided", "2026-12-06T11:00:00Z", sale_no=10)
+        info = backup.inspect_file(backup.create(self.db, self.up, self.tmp / "bk-draft", tag="manual"))
+        self.assertTrue(info["ok"], info["problems"])
+        self.assertIsNone(info["last_sale_at"], "a date on the screen for a pharmacy that sold nothing")
+
+    def test_a_completed_sale_wins_over_a_newer_draft(self):
+        self.insert_sale("sale-draft", "draft", "2026-12-06T10:00:00Z")
+        info = backup.inspect_file(backup.create(self.db, self.up, self.tmp / "bk-mixed", tag="manual"))
+        self.assertTrue(info["last_sale_at"].startswith("2026-12-05"), info["last_sale_at"])
 
 
 class TestTheTypedWordInEnglishMode(unittest.TestCase):

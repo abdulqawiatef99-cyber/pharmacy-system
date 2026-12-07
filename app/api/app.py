@@ -2079,8 +2079,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def backup_inspect(req):
         """Read a backup file and answer what is inside it: its own date, its size, the pharmacy name, the item
         count and the last sale. The ZIP only; the live database is never opened, so a wrong file costs nothing.
-        The file is kept as restore-candidate.zip, named by its sha256 in the answer, so the restore that
-        follows needs no second upload and cannot be pointed at other bytes."""
+        The file is kept under a name that carries its own sha256, so the restore that follows needs no second
+        upload and cannot be pointed at other bytes."""
         from ..core import backup as backup_mod
         _restore_screen_guards(req)
         if "multipart/form-data" not in req.headers.get("content-type", ""):
@@ -2096,7 +2096,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("backup.choose_file"))
         name = str(getattr(up, "filename", "") or "")
         s.data_dir.mkdir(parents=True, exist_ok=True)
-        part = s.data_dir / backup_mod.RESTORE_CANDIDATE_PART
+        part = backup_mod.restore_upload_path(s.data_dir)     # this request's own part file, never a shared one
         size, limit = 0, 4 * 1024 ** 3
         try:
             with open(part, "wb") as out:
@@ -2105,17 +2105,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     if size > limit:
                         raise ValidationFailed(msg("backup.file_too_large"))
                     out.write(chunk)
-        except BaseException:
-            part.unlink(missing_ok=True)
-            raise
+            # the sha256 of the bytes just written becomes the file's own name, and the restore that follows asks
+            # for the file its token names: an upload in another tab writes its own candidate instead of replacing
+            # the bytes this screen showed (Codex P1-1: one fixed path made the token check a check-then-use).
+            # Two inspects at once do not touch one path either: each request writes, hashes and moves its own part
+            # file, so the bytes hashed are exactly the bytes moved, and neither request can empty the other's
+            # file (Codex P1 on v2)
+            token = await run_in_threadpool(backup_mod.archive_sha256, part)
+            target = backup_mod.restore_candidate_path(s.data_dir, token)
+            part.replace(target)
         finally:
             await up.close()
-        # the sha256 of the bytes just written becomes the file's own name, and the restore that follows asks for
-        # the file its token names: an upload in another tab writes its own candidate instead of replacing the
-        # bytes this screen showed (Codex P1-1: one fixed path made the token check a check-then-use)
-        token = await run_in_threadpool(backup_mod.archive_sha256, part)
-        target = backup_mod.restore_candidate_path(s.data_dir, token)
-        part.replace(target)
+            part.unlink(missing_ok=True)      # a part file never outlives its request: success, refusal or a crash
         await run_in_threadpool(backup_mod.clear_restore_candidates, s.data_dir,
                                 keep_newer_than=backup_mod.RESTORE_CANDIDATE_KEEP)
         info = await run_in_threadpool(backup_mod.inspect_file, target)
@@ -3399,12 +3400,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_open(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"))
+        opening = _int(b.get("opening_cash"), "opening_cash")
+        # review a-money 1 (soft): a balance that differs from the float the drawer was left with is recorded and
+        # warned about, never refused; the screen shows it and the owner is notified
+        warn = await run_in_threadpool(CashDrawer(db).opening_warning, ctx, opening)
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening)
+        extra = {"opening_warning": warn} if warn else {}
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
                                (sid, ctx.org_id))
-            return J({**dict(s), "blind": True}, status_code=201)
-        return J(await off_loop(CashDrawer(db).summary, ctx, sid), status_code=201)
+            return J({**dict(s), "blind": True, **extra}, status_code=201)
+        return J({**await off_loop(CashDrawer(db).summary, ctx, sid), **extra}, status_code=201)
 
     @handler
     async def cash_current(req):

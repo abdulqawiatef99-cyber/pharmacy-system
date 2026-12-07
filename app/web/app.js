@@ -138,6 +138,11 @@ const I18N_FULL_TEXT = [
   [/مبيعات ([\d.,]+) · مرتجع ([\d.,]+)/g, "Sales $1 · Refunds $2"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
+  // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
+  [/⚠ الشيفت فتح بأكثر من الفكة المتبقية بـ([\d.,]+) ج \(الفكة المتبقية ([\d.,]+) ج\)\. الفرق مسجّل في الأوديت ووصل إشعار للمالك/g,
+    "⚠ Shift opened with more than the float left, by $1 EGP (the float left is $2 EGP). The gap is in the audit and the owner was notified"],
+  [/⚠ الشيفت فتح بأقل من الفكة المتبقية بـ([\d.,]+) ج \(الفكة المتبقية ([\d.,]+) ج\)\. الفرق مسجّل في الأوديت ووصل إشعار للمالك/g,
+    "⚠ Shift opened with less than the float left, by $1 EGP (the float left is $2 EGP). The gap is in the audit and the owner was notified"],
   // the box return's own sentences: numbers inside, so a full-text pattern, never a key written with 0s (review 06/12)
   [/من فاتورة المورد: ([\d.,]+) علبة(?: \+ ([\d.,]+) وحدة)?(?: · العلبة ([\d.,]+) ج)?/g,
     (m, boxes, extra, price) => `From the supplier's invoice: ${boxes} packs${extra ? ` + ${extra} units` : ""}${price ? ` · Pack ${price} EGP` : ""}`],
@@ -9019,7 +9024,17 @@ async function viewShift(opts = {}) {
     wireHunt();
     $("#shOpen").addEventListener("submit", async (e) => {
       e.preventDefault();
-      try { await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0 } }); toast("✓ تم فتح الشيفت"); viewShift(); }
+      try {
+        const r = await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0 } }), w = r.opening_warning;
+        if (w) {
+          const d = money(Math.abs(w.difference)), f = money(w.float_left);
+          toast(w.difference < 0
+            ? `⚠ الشيفت فتح بأقل من الفكة المتبقية بـ${d} ج (الفكة المتبقية ${f} ج). الفرق مسجّل في الأوديت ووصل إشعار للمالك`
+            : `⚠ الشيفت فتح بأكثر من الفكة المتبقية بـ${d} ج (الفكة المتبقية ${f} ج). الفرق مسجّل في الأوديت ووصل إشعار للمالك`, "warn", 8000);
+        }
+        else toast("✓ تم فتح الشيفت");
+        viewShift();
+      }
       catch (err) { toast(err.message, true); }
     });
     return;
