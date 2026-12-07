@@ -88,8 +88,9 @@ def helpers_js():
     start = js.index("const MONTHS_AR = ")
     end = js.index('if (typeof document !== "undefined") {', start)
     esc = 'const esc = (v) => String(v ?? "");\n'   # a pass-through: this file's values carry no markup characters
+    is_en_at = js.index("const isEn = ")
     return (esc + js[ascii_at:js.index("\n", ascii_at)] + "\n" + js[digits_at:js.index("\n", digits_at)] + "\n"
-            + js[range_at:js.index("\n", range_at)] + "\n" + js[start:end])
+            + js[is_en_at:js.index("\n", is_en_at)] + "\n" + js[range_at:js.index("\n", range_at)] + "\n" + js[start:end])
 
 
 @unittest.skipUnless(shutil.which("node"), "Node not available")
@@ -123,6 +124,11 @@ class TestTheFieldItself(unittest.TestCase):
         # a range that carries a time is left as it is, never cut down to a day
         self.assertEqual(self.run_js('rangeText("2026-12-05T10:00:00Z", "2026-12-05T12:00:00Z")'),
                          ["من 2026-12-05T10:00:00Z إلى 2026-12-05T12:00:00Z"])
+
+    def test_a_report_header_reads_the_language_on_screen(self):
+        # the same two days in English: no "from 01/12/2026 to 05/12/2026" on an English page (owner 08/12)
+        self.assertEqual(self.run_js('rangeText("2026-12-01", "2026-12-05", true), rangeText("2026-12-05", "2026-12-05", true)'),
+                         ["01 Dec 2026 to 05 Dec 2026", "05 Dec 2026"])
 
     def test_a_pasted_iso_date_is_read_as_a_date(self):
         self.assertEqual(self.run_js('dmyTyping("2026-11-26"), dmyTyping("  2026-11-26 ")'),
