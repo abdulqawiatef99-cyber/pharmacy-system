@@ -269,3 +269,26 @@ the same night with the words of whoever closed. The close screen asks for one e
 where the next shift will be short. **Rejected:** refusing the close outright («نمنع»). It stops the pharmacy from
 closing at all when the change is simply not there — the drawer has to be closed and the shift has to end — and it
 teaches the person at the counter to work around the program instead of saying what happened.
+
+## ADR-024 A return with no purchase invoice is capped at the item's cost, or its public price when there is no cost (owner 07/12/2026)
+**Context.** A supplier return with no purchase invoice behind it had nothing to price it against: the unit value
+the screen proposes could be typed over, and every figure it writes moves the supplier's balance, so one extra zero
+turned a 15 EGP unit into a 1,000 EGP credit with no question asked (app/procurement/returns.py:271-276 on
+a5291c3). The average cost answers that whenever the item has one. The case that stayed open was the item with no
+cost at all — opening stock with no cost typed, an item created by hand — where any figure at all was accepted.
+**Decision.** The cap for a return with no invoice behind it is the item's average cost per unit (or the lot cost
+the screen proposes, when that is higher). For an item with no cost at all the cap is the item's public price per
+unit: the lot's own price, or the untracked stock's price, else the item's public price, divided by the pack size.
+Above the cap the return is not refused: it goes the same road as any over-cost return — a written reason, the
+`purchases.return_over_cost` permission on the person who approves, an audit row naming the approver, and a
+notification to the owner. That permission is granted to the owner by default only, so no installed pharmacy
+hands a new money permission to its managers on an update. The owner can grant it to anyone he chooses, a
+manager included, and it is clearest granted to him as a person rather than by editing the manager role: the
+next ROLES_VERSION bump rewrites the system roles of every installed pharmacy and would take it back. At or below the cap nothing is asked and nothing is written beyond the usual audit row.
+**Consequences.** A damaged pack can still go back to the supplier for what the shelf would have sold it for, which
+is the most the pharmacy can honestly claim without an invoice, and the owner hears about it the same night when
+someone goes above that. **Rejected:** a zero cap — refusing any credit for an item with no cost. It reads as the
+strictest answer, but it turns a return the supplier has already agreed to into a dead end at the counter, and the
+person then hands the stock back without recording it, which is worse than a capped credit he can explain.
+**Rollback:** one line — the last line of `_value_cap` in app/procurement/returns.py returns 0 instead of the public
+price per unit, and the no-cost case goes back to the rejected alternative above.
