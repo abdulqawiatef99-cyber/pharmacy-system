@@ -540,8 +540,8 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; location.hash = "#/login"; }
     // The server did answer (r.status); only the body was not the error the screen knows how to read.
-    // Saying «خطأ في الاتصال» here claimed a connection problem the program never had (a failed print after a
-    // successful shift close, 06/12): a red toast next to «تم إغلاق الشيفت» for a request that did not close anything.
+    // Saying «خطأ في الاتصال» here claimed a connection problem the program never had: a print that failed after a
+    // close that had already saved put a red toast next to «تم إغلاق الشيفت» for a request that closed nothing.
     const err = new Error(data?.error?.message || `رد غير مفهوم من البرنامج (كود ${r.status})`);
     // the code is kept so the screen can tell a print that failed from a real refusal (a 404 «المرتجع غير موجود»
     // is not a printer problem); only a body it could not read gets the marker

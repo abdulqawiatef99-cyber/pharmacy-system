@@ -165,7 +165,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch, item_id))]
         # what can be sold: not the hospital's lots, not expired ones (review M-009); and what is held in all,
-        # expired lots included, so the card's balance agrees with the expiry report (LOKAPAM, 06/12)
+        # expired lots included, so the card's balance agrees with the expiry report
         from ..sales.service import local_today
         q = db.one(
             "SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0) q,"

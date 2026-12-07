@@ -2118,7 +2118,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             day = _today_local().isoformat()
             # stock_qty is what can be sold (an expired lot is refused at the till); on_hand_qty is what the
             # pharmacy actually holds, expired lots included, so a balance never reads 0 while the expiry report
-            # shows units of the same item (LOKAPAM, 06/12). expired_qty is the part of on_hand that is past its date.
+            # shows units of the same item. expired_qty is the part of on_hand that is past its date.
             qty = {r["item_id"]: dict(r) for r in db.all(
                 f"SELECT sb.item_id,"
                 f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"

@@ -123,7 +123,7 @@ const r = await printDoc("return", "nope"); console.log(JSON.stringify({ r, fram
         self.assertEqual(out, {"r": "error", "frames": [], "dialogs": 0, "toasts": [["المرتجع غير موجود", True]]})
 
     def test_an_answer_that_could_not_be_read_is_a_print_that_did_not_happen(self):
-        # the 06/12 close: the print answered with a body the screen could not read, and the close stood
+        # a close whose print answered with a body the screen could not read: the close stood
         out = run("""answer = () => { const e = new Error("رد غير مفهوم من البرنامج (كود 502)");
   e.code = "unreadable_response"; return Promise.reject(e); };
 const r = await printDoc("shift", "S1"); console.log(JSON.stringify({ r, frames, dialogs: dialogs.length, toasts,
