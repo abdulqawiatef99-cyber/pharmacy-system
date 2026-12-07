@@ -76,6 +76,21 @@ class ReturnWithoutInvoiceCap(APICase):
         # inside the box price, in whole piasters: 3 x 333 = 999 goes through with nothing written
         self.assertEqual(self.ret(self.staff, 333, qty=3, item=item)["total"], 999)
 
+    def test_a_cost_that_is_not_a_whole_piaster_is_not_rounded_up(self):
+        # Codex P1 on #690 (v3): 3.335 EGP a unit is 333.5 piasters. Rounding the cap up to 334 let two units go back
+        # worth 668 where the two cost 667 — no written reason and nobody's approval.
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Half piaster cost", "pack_size": 1, "public_price": 500})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=4, movement_type="opening",
+                              unit_cost=Decimal("3.335"))
+        with self.assertRaises(AppError) as e:
+            self.ret(self.staff, 334, qty=2, item=item)                     # 2 x 334 = 668, the two cost 667
+        self.assertEqual(e.exception.code, "reason_required")
+        self.assertEqual(e.exception.details["cap"], 333)                   # never the rounded-up 334
+        self.assertFalse(self.db.one("SELECT 1 FROM supplier_returns WHERE supplier_id=?", (self.sup,)))
+        self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, item, None), 4)
+        self.assertEqual(self.ret(self.staff, 333, qty=2, item=item)["total"], 666)      # inside the cost
+
     def test_no_cost_at_all_caps_at_the_public_price_per_unit(self):
         item = cat.create_item(self.db, self.ctx, {"name_en": "No cost item", "pack_size": 4, "public_price": 2000})
         with self.db.transaction():

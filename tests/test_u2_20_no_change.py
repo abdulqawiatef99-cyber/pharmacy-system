@@ -59,7 +59,7 @@ class TestNoChange(Base):
     def test_no_coins_hint_from_last_close(self):
         self.cd.open(self.ctx, 0)
         self.assertFalse(change_fill.suggestions(self.db, self.ctx, 0)["no_pound_coins"])
-        self.cd.close(self.ctx, 5000, denominations={"5000": 1}, note="تجربة")
+        self.cd.close(self.ctx, 5000, denominations={"5000": 1}, note="تجربة", float_ack=True)
         self.assertTrue(change_fill.suggestions(self.db, self.ctx, 0)["no_pound_coins"])
 
 

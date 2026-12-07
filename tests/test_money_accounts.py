@@ -31,7 +31,7 @@ class MoneyCase(Base):
     def close_shift(self, ctx=None, counted=None, float_left=None, note=None, **kw):
         """The wired close (phase 2): cash.close moves counted minus the float in the same transaction."""
         ctx = ctx or self.ctx
-        sid = self.cd.close(ctx, counted, note=note or "تقفيل تجربة", float_left=float_left, **kw)["id"]
+        sid = self.cd.close(ctx, counted, note=note or "تقفيل تجربة", float_left=float_left, **kw, float_ack=True)["id"]
         return money.shift_close_transfer(self.db, ctx, sid)          # replay: reads what the close did
 
 
@@ -521,39 +521,39 @@ class TestShiftCloseHandover(MoneyCase):
         self.assertTrue(money.drawer_balance(self.db, self.ctx)["open"])          # nothing closed
         with self.assertRaises(ValidationFailed):
             self.cd.close(self.a, 14000, float_left=10000, handover=False, note="فكة ناقصة")    # a cashier never keeps it
-        self.cd.close(self.approved_by(self.a, self.m), 14000, handover=True, note="فكة ناقصة")
+        self.cd.close(self.approved_by(self.a, self.m), 14000, handover=True, note="فكة ناقصة", float_ack=True)
         mv = money.movements(self.db, self.ctx, account_id=self.t)["rows"][0]
         self.assertEqual((mv["kind"], mv["amount"], mv["meta"]["received_by"]), ("shift_close", 4000, self.m.user_id))
 
     def test_owner_keeps_his_own_shift_without_a_pin_and_picks_the_account(self):
         self.cd.open(self.ctx, 10000)
         self.sell(units=2)
-        self.cd.close(self.ctx, 14000, float_left=2000, to_account=self.bank, note="فكة ناقصة")
+        self.cd.close(self.ctx, 14000, float_left=2000, to_account=self.bank, note="فكة ناقصة", float_ack=True)
         self.assertEqual((self.bal(self.bank), self.bal(self.t)), (12000, 0))
         self.assertEqual(money.drawer_balance(self.db, self.ctx)["balance"], 2000)
 
     def test_a_cashier_closing_alone_leaves_all_the_cash_for_the_next_shift(self):
         self.cd.open(self.ctx, 10000)
         self.sell(units=2)
-        r = self.cd.close(self.a, 14000, note="فكة ناقصة")                       # nobody received it: nothing moves, no PIN
+        r = self.cd.close(self.a, 14000, note="فكة ناقصة", float_ack=True)                       # nobody received it: nothing moves, no PIN
         self.assertEqual((self.bal(self.t), money.drawer_balance(self.db, self.ctx)["balance"]), (0, 14000))
 
     def test_nothing_moved_needs_no_pin_and_the_owner_can_turn_the_pin_off(self):
         self.cd.open(self.ctx, 10000)
-        self.cd.close(self.a, 10000, handover=True, note="فكة ناقصة")            # all of it stays as the float
+        self.cd.close(self.a, 10000, handover=True, note="فكة ناقصة", float_ack=True)            # all of it stays as the float
         self.cd.open(self.ctx, 10000)
         self.sell(units=2)
         with self.db.transaction():
             self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'shift_handover_pin', '0')",
                             (self.ctx.org_id,))
-        self.cd.close(self.a, 14000, handover=True, note="فكة ناقصة")
+        self.cd.close(self.a, 14000, handover=True, note="فكة ناقصة", float_ack=True)
         self.assertEqual(self.bal(self.t), 4000)
 
     def test_a_refused_target_account_closes_nothing(self):
         self.cd.open(self.ctx, 10000)
         self.sell(units=2)
         with self.assertRaises(NotFound):
-            self.cd.close(self.ctx, 14000, to_account="nope", note="فكة ناقصة")
+            self.cd.close(self.ctx, 14000, to_account="nope", note="فكة ناقصة", float_ack=True)
         self.assertTrue(money.drawer_balance(self.db, self.ctx)["open"])
 class TestCodexReview342b(MoneyCase):
     """#342 Codex (second pass, P2): settings.manage without cash.see_expected is refused BEFORE anything is

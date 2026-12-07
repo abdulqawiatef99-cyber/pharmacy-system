@@ -208,7 +208,7 @@ class TestM3DeliverySettledByAnotherCashier(_TwoUsers):
 
 class TestM4M5ShiftClose(_TwoUsers):
     def _close(self, c, key, counted):
-        return c.post("/api/cash/close", json={"counted_cash": counted, "note": "عد تجربة"},
+        return c.post("/api/cash/close", json={"float_ack": True, "counted_cash": counted, "note": "عد تجربة"},
                       headers={**H, "Idempotency-Key": key})
 
     def test_m5_close_without_sales_read_succeeds_and_retry_never_closes_the_next_shift(self):

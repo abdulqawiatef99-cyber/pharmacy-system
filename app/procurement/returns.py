@@ -70,26 +70,27 @@ def _unit_value(db: Database, ctx: Context, item_id: str, batch_id: str | None, 
 
 
 def _value_cap(db: Database, ctx: Context, item_id: str, batch_id: str | None,
-               cost: Decimal | None) -> tuple[int, tuple[int, int] | None]:
-    """What a return with no purchase invoice may credit without approval (review c12): the item's average cost
-    per unit (or the lot cost the screen proposes, when higher); with no cost at all, its public price per unit.
-    Answers the whole-piaster figure to show, and, when the shelf price is the cap, the box it was read off as
-    (price, pack size), so the caller compares `value × pack size ≤ box price` in whole piasters instead of
-    against a rounded-up share of the box: a 1,001-piaster box of 3 is 333.67 a unit, and rounding that up to
-    334 let three units go back worth 1,002 — a piaster more than the supplier sells the box for — with no
-    reason and nobody's approval (Codex P1 on #690)."""
+               cost: Decimal | None) -> tuple[int, Decimal | tuple[int, int]]:
+    """What a return with no purchase invoice may credit without approval (review c12): the item's average cost per
+    unit (or the lot cost the screen proposes, when higher); with no cost at all, its public price per unit.
+
+    Answers the whole-piaster figure to show and the exact bound it was read off, and the caller compares with the
+    bound, never with the figure: rounding a bound up hands out an allowance that is not there. A cost of 333.5
+    piasters a unit is not a cap of 334 — two units would credit 668 where the two cost 667 — and a 1,001-piaster box
+    of 3 is not 334 a unit, because three of those credit 1,002 for a box that sells at 1,001 (Codex P1 on #690)."""
     avg = avg_cost(db, ctx.org_id, ctx.branch_id, item_id)
     costs = [c for c in (cost, avg * 100 if avg is not None else None) if c is not None]     # piasters per unit
     if costs:
-        return _half_up(max(costs)), None
+        exact = max(costs)                      # a Decimal: half a piaster a unit is a real bound, not a rounding
+        return int(exact), exact                # floor for the message, the exact figure for the comparison
     # the sale's shelf price: the lot's own price, or the untracked stock's, else the item's (sales _pack_price)
     r = db.one("SELECT i.pack_size, coalesce(CASE WHEN ? IS NULL THEN i.untracked_public_price ELSE b.public_price END,"
                " i.public_price) price FROM items i LEFT JOIN batches b ON b.id=? AND b.org_id=i.org_id"
                " WHERE i.id=? AND i.org_id=?", (batch_id, batch_id, item_id, ctx.org_id))
     if not r or r["price"] is None:
-        return 0, None
+        return 0, (0, 1)
     ps = r["pack_size"] or 1
-    return int(r["price"]) // ps, (int(r["price"]), ps)      # floor: the figure shown never claims more than there is
+    return int(r["price"]) // ps, (int(r["price"]), ps)
 
 
 def _pieces(qty: int, value: int) -> list[tuple[int, int]]:
@@ -300,10 +301,9 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
                            code="return_supplier_mismatch")
         if not at_cost:
-            cap, box = _value_cap(db, ctx, item_id, batch_id, cost)
-            # the shelf price is held to `value × pack size ≤ box price`, whole piasters on both sides, so the
-            # comparison never rounds a share of a box up into an allowance the box does not have
-            if (value * box[1] > box[0]) if box else (value > cap):
+            cap, bound = _value_cap(db, ctx, item_id, batch_id, cost)
+            # the bound is held exactly: whole piasters against a box, the cost per unit as it is (never rounded up)
+            if (value * bound[1] > bound[0]) if isinstance(bound, tuple) else (Decimal(value) > bound):
                 # review c12: no invoice to cap the credit, so above the item's cost is a rare exception
                 # (owner / manager on the screen, with the reason written in the note), like an advance payment
                 name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?",

@@ -89,7 +89,7 @@ class TestCashlessDeliveryReturn(V2):
 
     def test_the_sale_joins_the_open_shift_when_it_had_none(self):
         # like «وصل المبلغ إلى الخزينة»: a card delivery sold with no shift still reaches one (review P1)
-        self.cd.close(self.ctx, self.cd.summary(self.ctx)["expected_cash"], note="فكة ناقصة")
+        self.cd.close(self.ctx, self.cd.summary(self.ctx)["expected_cash"], note="فكة ناقصة", float_ack=True)
         r = self.delivery([{"method": "card", "amount": 5000, "channel_id": self.visa}])
         sid, line = r["id"], r["lines"][0]["id"]
         self.assertIsNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (sid,))["shift_id"])
