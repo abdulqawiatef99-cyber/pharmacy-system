@@ -21,6 +21,7 @@ from openpyxl import load_workbook
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.errors import Forbidden
 from app.inventory import service as inv
 from app.reports import distribution as dist
 from app.reports import service as rep
@@ -243,38 +244,24 @@ class TestDeadNearExpiryAndMissing(DistBase):
         self.assertEqual((tab["no_cost_items"], tab["stock_value"]), (1, 0))
 
 
-class TestTheCostPermission(DistBase):
-    def test_a_person_without_the_cost_permission_gets_no_cost_and_no_value(self):
+class TestTheCostPermissionIsRequired(DistBase):
+    """review P1 (v3): the whole report is for whoever may see costs, not the cost columns only. Hiding a column
+    while the numbers behind it are still computed and still travel in the answer is not a permission."""
+
+    def test_a_manager_without_the_cost_permission_is_refused_the_answer(self):
         self.item("COSTED TAB", "tab", pack=1, qty=5, cost="9")
         people.add_user(self.db, self.ctx, username="mgr1", full_name="M", password=PW, role_code="manager")
         mgr = self.login("mgr1", PW)
-        d = dist.distribution(self.db, mgr)
-        self.assertFalse(d["costs"])
-        keys = set()
+        with self.assertRaises(Forbidden):
+            dist.distribution(self.db, mgr)
+        self.assertTrue(dist.distribution(self.db, self.ctx)["rows"])      # the owner still reads it
 
-        def walk(x):
-            if isinstance(x, dict):
-                keys.update(x)
-                for v in x.values():
-                    walk(v)
-            elif isinstance(x, list):
-                for v in x:
-                    walk(v)
-        walk(d)                                     # review P2-2: nowhere in the answer, not only in the totals
-        for secret in ("stock_value", "dead_value", "no_cost_items", "cost", "avg_cost"):
-            self.assertNotIn(secret, keys)
-        self.assertEqual(self.row(d, "tab")["units"], 5)      # the shelf itself is not a secret
-
-    def test_the_excel_file_of_a_person_without_the_cost_permission_has_no_cost_column(self):
+    def test_the_excel_file_of_a_manager_without_the_cost_permission_is_refused(self):
         self.item("COSTED TAB", "tab", pack=1, qty=5, cost="9")
         people.add_user(self.db, self.ctx, username="mgr2", full_name="M", password=PW, role_code="manager")
         mgr = self.login("mgr2", PW)
-        wb = load_workbook(io.BytesIO(dist.workbook(self.db, mgr)))
-        for name in wb.sheetnames:
-            heads = [c.value for row in wb[name].iter_rows() for c in row if c.value]
-            self.assertNotIn("قيمة المخزون", heads, name)
-            self.assertNotIn("تكلفة الوحدة", heads, name)
-            self.assertNotIn("بدون بيع ٩٠ يوم — القيمة", heads, name)
+        with self.assertRaises(Forbidden):
+            dist.workbook(self.db, mgr)
         owner = load_workbook(io.BytesIO(dist.workbook(self.db, self.ctx)))
         self.assertIn("قيمة المخزون", [c.value for row in owner["الملخص"].iter_rows() for c in row])
 
@@ -293,6 +280,19 @@ class TestTheExcelFile(DistBase):
         self.assertEqual((data[head.index("قرب الانتهاء — تشغيلات")], data[head.index("منتهية — تشغيلات")]), (1, 1))
         items_head = [c.value for c in wb["الأصناف"][4]]
         self.assertIn("منتهية — تشغيلات", items_head)
+
+    def test_the_english_items_sheet_writes_its_dates_in_english_too(self):
+        # review v4 P1-2: the format the sheet asks for has to survive into export.py, not just the date value
+        self.item("FMT TAB", "tab", qty=1, expiry_days=90)
+        en = load_workbook(io.BytesIO(dist.workbook(self.db, self.ctx, "en")))
+        head = [c.value for c in en["Items"][4]]
+        cell = [c for c in en["Items"][5]][head.index("Nearest expiry")]
+        self.assertEqual(cell.number_format, "dd mmm yyyy")
+        self.assertIsNotNone(cell.value)
+        ar = load_workbook(io.BytesIO(dist.workbook(self.db, self.ctx)))
+        head_ar = [c.value for c in ar["الأصناف"][4]]
+        cell_ar = [c for c in ar["الأصناف"][5]][head_ar.index("أقرب صلاحية")]
+        self.assertEqual(cell_ar.number_format, "dd/mm/yyyy")
 
     def test_an_arabic_file_reads_right_to_left_and_an_english_one_left_to_right(self):
         # review P2-5
@@ -315,6 +315,55 @@ class TestTheExcelFile(DistBase):
         self.assertIn("No sale in 90 days — items", head)
         self.assertIn("Short in 90 days — items", head)
         self.assertIn("Expired — lots", head)
+
+
+class TestTheV3Review(DistBase):
+    """The independent review of v3 on app/reports/distribution.py: round once, count packs, fill the date
+    column, and name the forms in the file's own language."""
+
+    def test_a_forms_value_is_rounded_once_and_not_item_by_item(self):
+        # two items at 10.005 a unit, one unit each: 1000.5 + 1000.5 = 2001 piasters, not 1001 + 1001 = 2002
+        self.item("HALF A TAB", "tab", pack=1, qty=1, cost="10.005")
+        self.item("HALF B TAB", "tab", pack=1, qty=1, cost="10.005")
+        d = dist.distribution(self.db, self.ctx)
+        self.assertEqual(self.row(d, "tab")["stock_value"], 2001)
+        self.assertEqual(d["totals"]["stock_value"], 2001)
+
+    def test_the_shelf_is_counted_in_packs_beside_the_units(self):
+        self.item("BOX OF 12", "tab", pack=12, qty=24)      # two boxes
+        self.item("SINGLE", "tab", pack=1, qty=5)           # five
+        d = dist.distribution(self.db, self.ctx)
+        self.assertEqual((self.row(d, "tab")["units"], self.row(d, "tab")["packs"]), (29, 7))
+        self.assertEqual(d["totals"]["packs"], 7)
+
+    def test_the_items_sheet_has_the_nearest_expiry_date(self):
+        day = (date.fromisoformat(today()) + timedelta(days=90)).isoformat()
+        self.item("DATED TAB", "tab", qty=1, expiry_days=90)
+        wb = load_workbook(io.BytesIO(dist.workbook(self.db, self.ctx)))
+        head = [c.value for c in wb["الأصناف"][4]]
+        row = [c.value for c in wb["الأصناف"][5]]
+        self.assertEqual(str(row[head.index("أقرب صلاحية")])[:10], day)
+
+    def test_the_english_summary_sheet_names_the_forms_in_english(self):
+        self.item("EN TAB", "tab", qty=1)
+        self.item("EN FORM", None, qty=1)
+        wb = load_workbook(io.BytesIO(dist.workbook(self.db, self.ctx, "en")))
+        rows = [[c.value for c in r] for r in wb["Summary"].iter_rows()]
+        head = next(r for r in rows if r and r[0] == "Dosage form")
+        names = [r[0] for r in rows[rows.index(head) + 1:] if r and r[0]]
+        self.assertIn("Tablets", names)
+        self.assertIn("No dosage form", names)
+        for arabic in ("أقراص", "بدون شكل دوائي"):
+            self.assertNotIn(arabic, names)
+
+    def test_the_shares_add_up_to_exactly_the_whole(self):
+        # three equal forms: rounding each alone gives 33.33 + 33.33 + 33.33 = 99.99, not 100
+        for n, form in (("A", "tab"), ("B", "cap"), ("C", "cream")):
+            it = self.item(f"{n} TAB", form, pack=1, price=3000, qty=5, cost="5")
+            self.sell(it, 1)
+        d = dist.distribution(self.db, self.ctx)
+        self.assertEqual(sum(r["sold_bp"] for r in d["rows"]), 10000)
+        self.assertEqual(sorted(r["sold_bp"] for r in d["rows"]), [3333, 3333, 3334])
 
 
 class TestNothingIsWrittenAndNothingPrivateLeaks(DistBase):
@@ -373,6 +422,12 @@ class TestTheApi(APICase):
     def test_whoever_may_not_see_the_branch_totals_is_refused(self):
         people.add_user(self.db, self.ctx, username="asst1", full_name="A", password=PW, role_code="assistant")
         self.http_login("asst1", PW)
+        self.assertEqual(self.c.get("/api/reports/distribution", headers=H).status_code, 403)
+        self.assertEqual(self.c.get("/api/reports/distribution.xlsx", headers=H).status_code, 403)
+
+    def test_a_manager_without_the_cost_permission_is_refused(self):
+        people.add_user(self.db, self.ctx, username="mgr5", full_name="M", password=PW, role_code="manager")
+        self.http_login("mgr5", PW)
         self.assertEqual(self.c.get("/api/reports/distribution", headers=H).status_code, 403)
         self.assertEqual(self.c.get("/api/reports/distribution.xlsx", headers=H).status_code, 403)
 

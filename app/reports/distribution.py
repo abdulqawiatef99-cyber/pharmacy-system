@@ -16,12 +16,16 @@ Definitions, so two people reading the report read the same thing:
 - missing: sold in the window and stock zero or below.
 - near expiry: lots with stock whose expiry is before today + the owner's months (6 by default). A lot that has
   already expired is counted apart (`expired_lots`), not left out of the picture.
-- stock value: each item at its average cost, rounded once per item, and a form's figure is the sum of its items,
-  so the items sheet adds up to the summary row exactly. An item with no recorded cost (or 0.00) is counted in
-  `no_cost_items` instead of being valued at zero without a word (owner 05/12/2026 18:32).
+- stock value: the shelf at its average cost, added up exactly and rounded once per form, the way the stock
+  value panel rounds a section; the items sheet still shows each item rounded, so it can differ from its form's
+  row by a piastre or two. An item with no recorded cost (or 0.00) is counted in `no_cost_items` instead of being
+  valued at zero without a word (owner 05/12/2026 18:32).
+- packs: base units ÷ the item's pack size, summed per form and shown to two decimals (a broken pack is a
+  fraction: 25 units of a 12-pack is 2.08 boxes).
+- share of sales: rounded so the forms add up to exactly 100%, never 99.99%.
 
-Cost and stock value are only worked out for whoever may see costs (`costs.read`). Without it the keys are not in
-the answer at all, so no screen, print or Excel file can leak them.
+This is the owner's report and it needs `costs.read`: the answer and the file are refused without it, not merely
+stripped of their cost columns (review v3).
 
 Nothing here writes, and no customer, patient or invoice number is read: the report is about items and lots.
 """
@@ -39,6 +43,7 @@ from .service import _ALLOCATIONS, _RETURNED, _SOLD, expiry_cutoff
 DAYS = 90
 NO_FORM_AR = "بدون شكل دوائي"
 NO_FORM_EN = "No dosage form"
+TOTAL_AR = "الإجمالي"
 
 # dosage form code -> the word the owner reads. The codes are `app/catalog/normalize.py`'s own.
 FORMS_AR = {
@@ -116,6 +121,16 @@ def _sold_per_item(db: Database, ctx: Context, lo: str, hi: str) -> dict[str, di
     return out
 
 
+def _packs(units: int, pack_size) -> Decimal:
+    """The shelf in the packs the owner buys and sells: base units ÷ the item's pack size. A pack size of nothing
+    (or a bad one) counts as one base unit per pack, so a loose item is still counted."""
+    try:
+        size = Decimal(str(pack_size or 1))
+    except (ArithmeticError, ValueError):
+        size = Decimal(1)
+    return Decimal(units) / (size if size > 0 else Decimal(1))
+
+
 def _share_bp(value: int, total: int) -> int:
     """`value` as a share of `total` in basis points, half up; 0 when nothing sold."""
     if total <= 0:
@@ -123,12 +138,29 @@ def _share_bp(value: int, total: int) -> int:
     return int((Decimal(value) * 10000 / total).quantize(Decimal("1"), ROUND_HALF_UP))
 
 
+def _shares(rows: list[dict], total: int) -> None:
+    """Give each row its share of the whole in basis points, rounded so the rows add up to exactly 10000. Rounding
+    each row on its own leaves 99.99% on the screen when three forms split the money evenly (review v2), so the
+    last basis points go to the rows with the largest remainder."""
+    if total <= 0:
+        for r in rows:
+            r["sold_bp"] = 0
+        return
+    exact = [Decimal(r["sold_value"]) * 10000 / total for r in rows]
+    bp = [int(x) for x in exact]                     # floor: a share is never negative
+    left = 10000 - sum(bp)
+    order = sorted(range(len(rows)), key=lambda i: exact[i] - bp[i], reverse=True)
+    for i in order[:max(0, left)]:
+        bp[i] += 1
+    for r, v in zip(rows, bp):
+        r["sold_bp"] = v
+
+
 def _collect(db: Database, ctx: Context, today: date, months: int, days: int) -> dict:
     org, branch = ctx.org_id, ctx.branch_id
     cutoff = expiry_cutoff(today, months)
     first = today - timedelta(days=days - 1)
     lo, hi = local_day_bounds(first)[0], local_day_bounds(today)[1]
-    costs = ctx.can("costs.read")
     seen_hidden = ctx.can("items.hidden")
 
     stock = {r["item_id"]: dict(r) for r in db.all(
@@ -154,10 +186,8 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
              if i["status"] == "active" or (stock.get(i["id"], {}).get("qty") or 0) != 0
              or sold.get(i["id"], {}).get("qty")]
 
-    cost: dict[str, Decimal] = {}
-    if costs:
-        cost = {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(
-            "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (org, branch))}
+    cost: dict[str, Decimal] = {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(
+        "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (org, branch))}
 
     groups: dict[str | None, dict] = {}
     rows: list[dict] = []
@@ -165,114 +195,131 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
     def group(form: str | None) -> dict:
         return groups.setdefault(form, {
             "form": form, "items": 0, "units": 0, "sold_qty": 0, "sold_value": 0, "dead_items": 0,
-            "near_lots": 0, "expired_lots": 0, "missing_items": 0,
-            **({"stock_value": 0, "dead_value": 0, "no_cost_items": 0} if costs else {})})
+            "near_lots": 0, "expired_lots": 0, "missing_items": 0, "no_cost_items": 0,
+            "packs": Decimal(0), "stock_piasters": Decimal(0), "dead_piasters": Decimal(0)})
 
     for it in items:
         st = stock.get(it["id"], {})
         qty = int(st.get("qty") or 0)
         c = cost.get(it["id"])
         # an item with no cost, or the 0.00 the E-Stock import stores for a zero-cost line, is not valued at zero
-        priced = bool(cost) and bool(c) and qty > 0
-        value = cost_piasters(c * qty * 100) if priced else 0
+        priced = bool(c) and qty > 0
+        exact = (c * qty * 100) if priced else Decimal(0)     # piasters, exact: rounded once per form below
         s = sold.get(it["id"], {"qty": 0, "revenue": 0})
         dead = qty > 0 and not s["qty"]
         missing = bool(s["qty"]) and qty <= 0
         g = group(it["dosage_form"] or None)
         g["items"] += 1
         g["units"] += qty
+        g["packs"] += _packs(qty, it["pack_size"])
         g["sold_qty"] += s["qty"]
         g["sold_value"] += s["revenue"]
         g["dead_items"] += int(dead)
         g["missing_items"] += int(missing)
         g["near_lots"] += int(st.get("near_lots") or 0)
         g["expired_lots"] += int(st.get("expired_lots") or 0)
-        if costs:
-            g["stock_value"] += value
-            g["dead_value"] += value if dead else 0
-            g["no_cost_items"] += int(qty > 0 and not priced)
+        g["stock_piasters"] += exact
+        g["dead_piasters"] += exact if dead else 0
+        g["no_cost_items"] += int(qty > 0 and not priced)
         rows.append({
             "code": it["code"], "name": it["name_ar"] or it["name_en"] or "", "name_en": it["name_en"] or "",
-            "form": it["dosage_form"] or None, "units": qty, "price": it["public_price"],
+            "form": it["dosage_form"] or None, "units": qty, "packs": _packs(qty, it["pack_size"]),
+            "price": it["public_price"],
             "sold_qty": s["qty"], "sold_value": s["revenue"], "dead": dead, "missing": missing,
             "near_lots": int(st.get("near_lots") or 0), "expired_lots": int(st.get("expired_lots") or 0),
             "nearest_expiry": st.get("nearest"),
-            **({"cost": cost_piasters(c * 100), "stock_value": value} if (costs and c) else
-               ({"cost": None, "stock_value": 0} if costs else {})),
+            "cost": cost_piasters(c * 100) if c else None, "stock_value": cost_piasters(exact),
         })
 
     total_sold = sum(g["sold_value"] for g in groups.values())
     out_rows = []
     for form, g in groups.items():
-        out_rows.append({**g, "label": form_label(form), "sold_bp": _share_bp(g["sold_value"], total_sold)})
+        out_rows.append({
+            "form": form, "items": g["items"], "units": g["units"],
+            "packs": float(g["packs"].quantize(Decimal("0.01"), ROUND_HALF_UP)),
+            "sold_qty": g["sold_qty"], "sold_value": g["sold_value"],
+            "dead_items": g["dead_items"], "near_lots": g["near_lots"],
+            "expired_lots": g["expired_lots"], "missing_items": g["missing_items"],
+            "no_cost_items": g["no_cost_items"],
+            "stock_value": cost_piasters(g["stock_piasters"]),
+            "dead_value": cost_piasters(g["dead_piasters"]),
+            "label": form_label(form)})
     # the forms by the money they took, and the items with no form always last, on their own row
     out_rows.sort(key=lambda r: (r["form"] is None, -r["sold_value"], r["label"]))
-    totals = {"items": 0, "units": 0, "sold_qty": 0, "sold_value": 0, "dead_items": 0, "near_lots": 0,
-              "expired_lots": 0, "missing_items": 0,
-              **({"stock_value": 0, "dead_value": 0, "no_cost_items": 0} if costs else {})}
+    _shares(out_rows, total_sold)
+    totals = {"items": 0, "units": 0, "packs": 0.0, "sold_qty": 0, "sold_value": 0, "dead_items": 0,
+              "near_lots": 0, "expired_lots": 0, "missing_items": 0, "no_cost_items": 0,
+              "stock_value": 0, "dead_value": 0}
     for g in out_rows:
         for k in totals:
             totals[k] += g[k]
+    totals["packs"] = float(Decimal(str(totals["packs"])).quantize(Decimal("0.01"), ROUND_HALF_UP))
     totals["sold_bp"] = 10000 if total_sold else 0
-    totals["label"] = "الإجمالي"
+    totals["label"] = TOTAL_AR
     rows.sort(key=lambda r: (r["name"], r["code"] or ""))
-    return {"rows": out_rows, "totals": totals, "items": rows, "costs": costs,
+    return {"rows": out_rows, "totals": totals, "items": rows,
             "from": first.isoformat(), "to": today.isoformat(), "days": days, "months": months,
             "expiry_cutoff": cutoff.isoformat(), "items_checked": len(items)}
 
 
 def distribution(db: Database, ctx: Context, *, today: date | None = None, months: int | None = None,
                  days: int = DAYS) -> dict:
-    """The screen's answer: a row per dosage form and the totals. Needs the stock and the sales totals of the
-    branch; the cost columns only for `costs.read`."""
+    """The screen's answer: a row per dosage form and the totals. It is the owner's report, so it needs
+    `costs.read` like the file does: without it the whole answer is refused, not just its cost columns
+    (review v3)."""
     ctx.require("inventory.read")
     ctx.require("sales.totals")
+    ctx.require("costs.read")
     today = today or local_today()
     if months is None:
         from ..core import staff_ui
         months = staff_ui.get(db, ctx.org_id)["expiry_months"]
     d = _collect(db, ctx, today, months, days)
-    return {k: d[k] for k in ("from", "to", "days", "months", "expiry_cutoff", "costs", "rows", "totals",
+    return {k: d[k] for k in ("from", "to", "days", "months", "expiry_cutoff", "rows", "totals",
                               "items_checked")}
 
 
 SUMMARY_COLS = {
-    "ar": [("الشكل الدوائي", "text", "label", False), ("الأصناف", "int", "items", False),
-           ("الوحدات في المخزون", "int", "units", False), ("قيمة المخزون", "money", "stock_value", True),
-           ("مبيعات ٩٠ يوم — الكمية", "int", "sold_qty", False),
-           ("مبيعات ٩٠ يوم — القيمة", "money", "sold_value", False),
-           ("النسبة من المبيعات %", "num", "sold_pct", False),
-           ("بدون بيع ٩٠ يوم — أصناف", "int", "dead_items", False),
-           ("بدون بيع ٩٠ يوم — القيمة", "money", "dead_value", True),
-           ("قرب الانتهاء — تشغيلات", "int", "near_lots", False),
-           ("منتهية — تشغيلات", "int", "expired_lots", False),
-           ("نواقص ٩٠ يوم — أصناف", "int", "missing_items", False)],
-    "en": [("Dosage form", "text", "label", False), ("Items", "int", "items", False),
-           ("Units on the shelf", "int", "units", False), ("Stock value", "money", "stock_value", True),
-           ("Sold in 90 days — units", "int", "sold_qty", False),
-           ("Sold in 90 days — value", "money", "sold_value", False),
-           ("Share of sales %", "num", "sold_pct", False),
-           ("No sale in 90 days — items", "int", "dead_items", False),
-           ("No sale in 90 days — value", "money", "dead_value", True),
-           ("Near expiry — lots", "int", "near_lots", False),
-           ("Expired — lots", "int", "expired_lots", False),
-           ("Short in 90 days — items", "int", "missing_items", False)],
+    "ar": [("الشكل الدوائي", "text", "label"), ("الأصناف", "int", "items"),
+           ("الوحدات في المخزون", "int", "units"), ("العلب في المخزون", "num", "packs"),
+           ("قيمة المخزون", "money", "stock_value"),
+           ("مبيعات ٩٠ يوم — الكمية", "int", "sold_qty"),
+           ("مبيعات ٩٠ يوم — القيمة", "money", "sold_value"),
+           ("النسبة من المبيعات %", "num", "sold_pct"),
+           ("بدون بيع ٩٠ يوم — أصناف", "int", "dead_items"),
+           ("بدون بيع ٩٠ يوم — القيمة", "money", "dead_value"),
+           ("قرب الانتهاء — تشغيلات", "int", "near_lots"),
+           ("منتهية — تشغيلات", "int", "expired_lots"),
+           ("نواقص ٩٠ يوم — أصناف", "int", "missing_items")],
+    "en": [("Dosage form", "text", "label"), ("Items", "int", "items"),
+           ("Units on the shelf", "int", "units"), ("Packs on the shelf", "num", "packs"),
+           ("Stock value", "money", "stock_value"),
+           ("Sold in 90 days — units", "int", "sold_qty"),
+           ("Sold in 90 days — value", "money", "sold_value"),
+           ("Share of sales %", "num", "sold_pct"),
+           ("No sale in 90 days — items", "int", "dead_items"),
+           ("No sale in 90 days — value", "money", "dead_value"),
+           ("Near expiry — lots", "int", "near_lots"),
+           ("Expired — lots", "int", "expired_lots"),
+           ("Short in 90 days — items", "int", "missing_items")],
 }
 ITEM_COLS = {
-    "ar": [("الكود", "text", "code", False), ("الصنف", "text", "name", False),
-           ("الشكل الدوائي", "text", "form", False), ("الرصيد (وحدات)", "int", "units", False),
-           ("سعر الجمهور", "money", "price", False), ("تكلفة الوحدة", "money", "cost", True),
-           ("قيمة المخزون", "money", "stock_value", True), ("مبيعات ٩٠ يوم — الكمية", "int", "sold_qty", False),
-           ("مبيعات ٩٠ يوم — القيمة", "money", "sold_value", False),
-           ("قرب الانتهاء — تشغيلات", "int", "near_lots", False), ("منتهية — تشغيلات", "int", "expired_lots", False),
-           ("أقرب صلاحية", "date", "nearest", False)],
-    "en": [("Code", "text", "code", False), ("Item", "text", "name", False),
-           ("Dosage form", "text", "form", False), ("Stock (units)", "int", "units", False),
-           ("Public price", "money", "price", False), ("Unit cost", "money", "cost", True),
-           ("Stock value", "money", "stock_value", True), ("Sold in 90 days — units", "int", "sold_qty", False),
-           ("Sold in 90 days — value", "money", "sold_value", False),
-           ("Near expiry — lots", "int", "near_lots", False), ("Expired — lots", "int", "expired_lots", False),
-           ("Nearest expiry", "date", "nearest", False)],
+    "ar": [("الكود", "text", "code"), ("الصنف", "text", "name"),
+           ("الشكل الدوائي", "text", "form"), ("الرصيد (وحدات)", "int", "units"),
+           ("الرصيد (علب)", "num", "packs"),
+           ("سعر الجمهور", "money", "price"), ("تكلفة الوحدة", "money", "cost"),
+           ("قيمة المخزون", "money", "stock_value"), ("مبيعات ٩٠ يوم — الكمية", "int", "sold_qty"),
+           ("مبيعات ٩٠ يوم — القيمة", "money", "sold_value"),
+           ("قرب الانتهاء — تشغيلات", "int", "near_lots"), ("منتهية — تشغيلات", "int", "expired_lots"),
+           ("أقرب صلاحية", "date", "nearest_expiry")],
+    "en": [("Code", "text", "code"), ("Item", "text", "name"),
+           ("Dosage form", "text", "form"), ("Stock (units)", "int", "units"),
+           ("Stock (packs)", "num", "packs"),
+           ("Public price", "money", "price"), ("Unit cost", "money", "cost"),
+           ("Stock value", "money", "stock_value"), ("Sold in 90 days — units", "int", "sold_qty"),
+           ("Sold in 90 days — value", "money", "sold_value"),
+           ("Near expiry — lots", "int", "near_lots"), ("Expired — lots", "int", "expired_lots"),
+           ("Nearest expiry", "date", "nearest_expiry")],
 }
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -291,6 +338,9 @@ def _value(row: dict, key: str, lang: str = "ar"):
         return row["sold_bp"] / 100
     if key == "form":
         return form_label(row.get("form"), lang)
+    if key == "label":                      # the summary sheet's form column, in the file's own language
+        return ("Total" if lang == "en" else TOTAL_AR) if row.get("label") == TOTAL_AR \
+            else form_label(row.get("form"), lang)
     if key == "name" and lang == "en" and row.get("name_en"):
         return row["name_en"]
     return row.get(key, "")
@@ -298,12 +348,14 @@ def _value(row: dict, key: str, lang: str = "ar"):
 
 def workbook(db: Database, ctx: Context, lang: str = "ar", *, today: date | None = None,
              months: int | None = None, days: int = DAYS) -> bytes:
-    """The Excel file: the summary sheet and the items sheet. The items sheet is built here, from the same
-    permission the screen has, so a person without `costs.read` gets a file with no cost and no value column.
-    An English file is left-to-right and an Arabic one right-to-left (review P2-5)."""
+    """The Excel file: the summary sheet and the items sheet. It is the same report as the screen and needs the
+    same permission: without `costs.read` the file is refused, not stripped of its cost columns (review v3).
+    An English file is left-to-right, writes its days as 07 Dec 2026 and names the forms in English (review P2-5,
+    P2-4)."""
     from .export import xlsx
     ctx.require("inventory.read")
     ctx.require("sales.totals")
+    ctx.require("costs.read")
     lang = "en" if lang == "en" else "ar"
     today = today or local_today()
     if months is None:
@@ -311,25 +363,26 @@ def workbook(db: Database, ctx: Context, lang: str = "ar", *, today: date | None
         months = staff_ui.get(db, ctx.org_id)["expiry_months"]
     d = _collect(db, ctx, today, months, days)
     org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))
-    costs = d["costs"]
 
     def sheet(cols, rows, name, total=None):
-        keep = [c for c in cols if costs or not c[3]]        # the cost columns are dropped, not blanked
+        day_format = {"format": "dd mmm yyyy"} if lang == "en" else {}
         return {"name": name, "rtl": lang != "en",
-                "columns": [{"label": c[0], "type": c[1]} for c in keep],
-                "rows": [[_value(r, c[2], lang) for c in keep] for r in rows],
-                **({"total": [_value(total, c[2], lang) for c in keep]} if total else {})}
+                "columns": [{"label": c[0], "type": c[1], **(day_format if c[1] == "date" else {})}
+                            for c in cols],
+                "rows": [[_value(r, c[2], lang) for c in cols] for r in rows],
+                **({"total": [_value(total, c[2], lang) for c in cols]} if total else {})}
 
-    total = {**d["totals"], "label": "Total" if lang == "en" else d["totals"]["label"]}
     title = f"{org['name']} — " + ("Distribution table" if lang == "en" else "جدول التوزيع")
     if lang == "en":
         subtitle = (f"{_dmy(d['from'], lang)} to {_dmy(d['to'], lang)}"
-                    f" — near expiry before {_dmy(d['expiry_cutoff'], lang)}")
+                    f" — near expiry before {_dmy(d['expiry_cutoff'], lang)}"
+                    " — the pharmacy's own store only")
     else:
-        subtitle = f"من {_dmy(d['from'])} إلى {_dmy(d['to'])} — قرب الانتهاء قبل {_dmy(d['expiry_cutoff'])}"
+        subtitle = (f"من {_dmy(d['from'])} إلى {_dmy(d['to'])} — قرب الانتهاء قبل {_dmy(d['expiry_cutoff'])}"
+                    " — مخزن الصيدلية بس")
     return xlsx({
         "title": title, "subtitle": subtitle,
         "sheets": [
-            sheet(SUMMARY_COLS[lang], d["rows"], "Summary" if lang == "en" else "الملخص", total),
+            sheet(SUMMARY_COLS[lang], d["rows"], "Summary" if lang == "en" else "الملخص", d["totals"]),
             sheet(ITEM_COLS[lang], d["items"], "Items" if lang == "en" else "الأصناف"),
         ]})

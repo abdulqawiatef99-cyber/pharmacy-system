@@ -80,11 +80,11 @@ NO_COST = r"""const { chromium } = require('playwright');
   const [base, user, pw] = process.argv.slice(1);
 """ + LOGIN + r"""
   await p.goto(base + '/#/distribution');
-  await p.waitForSelector('#distOut table', { timeout: 15000 });
-  await p.waitForTimeout(600);
+  await p.waitForTimeout(1500);                     // the answer is refused: nothing to wait for but the refusal
   const out = {};
-  out.head = await p.evaluate(() => Array.from(document.querySelectorAll('#distOut thead th')).map((x) => x.innerText.trim()));
-  out.cells = await p.evaluate(() => document.querySelector('#distOut tbody tr').children.length);
+  out.table = await p.evaluate(() => !!document.querySelector('#distOut table'));
+  out.link = await p.evaluate(() => !!document.querySelector('a[href="#/distribution"]'));
+  out.text = await p.evaluate(() => document.querySelector('#distOut').innerText.replace(/\s+/g, ' '));
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -134,14 +134,16 @@ class TestTheScreen(DistScreen):
     def test_one_row_per_form_the_formless_row_and_the_totals(self):
         shot = os.environ.get("DIST_SHOT") or ""
         r = run_node(self, SCREEN, "owner", OWNER_PW, shot)
-        self.assertEqual(r["head"][:4], ["الشكل الدوائي", "الأصناف", "الوحدات في المخزون", "قيمة المخزون"])
-        self.assertEqual(r["head"][7:], ["بدون بيع ٩٠ يوم", "بدون بيع ٩٠ يوم — القيمة", "قرب الانتهاء", "نواقص ٩٠ يوم"])
+        self.assertEqual(r["head"][:5], ["الشكل الدوائي", "الأصناف", "الوحدات في المخزون", "العلب في المخزون",
+                                        "قيمة المخزون"])
+        self.assertEqual(r["head"][8:], ["بدون بيع ٩٠ يوم", "بدون بيع ٩٠ يوم — القيمة", "قرب الانتهاء", "نواقص ٩٠ يوم"])
         self.assertTrue(r["num"])                              # every count cell is a number cell (review P2-8)
         self.assertEqual([row[0] for row in r["rows"]], ["أقراص", "كبسولات", "بدون شكل دوائي"])
         self.assertEqual(r["rows"][0][1], "2")                # the tab: the API case's own Panadol and this test's item
         self.assertEqual(r["rows"][2][1], "1")                 # the formless item, on its own row
         self.assertEqual(r["total"][1], "4")                   # items in the totals row
         self.assertIn("قرب الانتهاء", r["sub"])
+        self.assertIn("مخزن الصيدلية بس", r["sub"])      # review v4: the store is in the title line, not the notes only
         self.assertTrue(r["notes"])
         self.assertEqual(r["excel"], "/api/reports/distribution.xlsx")
 
@@ -156,9 +158,13 @@ class TestTheScreen(DistScreen):
         # review P2-4: an English page reads its dates, not 07/12 which an English reader takes as 12 July
         self.assertRegex(r["sub"], r"\d{2} [A-Z][a-z]{2} \d{4} to \d{2} [A-Z][a-z]{2} \d{4}")
         self.assertNotIn("/", r["sub"])
+        self.assertIn("pharmacy's own store only", r["sub"])
+        self.assertIn("pharmacy's own store only", r["print"])
         self.assertIn("Printed", r["print"])                  # and the printed page's header too
         self.assertNotIn("طُبع", r["print"])
         self.assertEqual(r["printDir"], "ltr")
+        self.assertEqual(r["print"].count("Distribution table"), 1)   # the title once, not once in the header and
+        self.assertEqual(r["print"].count("09 Sep 2026"), 1)         # once in the copied panel (review v2)
         # every word of the screen is translated, not only the headings: an untranslated key would leave Arabic
         for arabic in ("الشكل الدوائي", "قيمة المخزون", "بدون بيع ٩٠ يوم", "قرب الانتهاء", "نواقص ٩٠ يوم",
                        "قراءة فقط", "النسبة من المبيعات", "جدول التوزيع", "بدون شكل دوائي"):
@@ -173,9 +179,10 @@ class TestTheScreen(DistScreen):
         wb = load_workbook(out)
         self.assertEqual(wb.sheetnames, ["الملخص", "الأصناف"])
 
-    def test_a_person_without_the_cost_permission_sees_no_cost_column(self):
+    def test_a_manager_without_the_cost_permission_cannot_open_the_report_at_all(self):
+        # review v3: the report needs costs.read, so a manager is refused the answer, not shown it without costs
         people.add_user(self.db, self.ctx, username="mgr9", full_name="M", password=PW, role_code="manager")
         r = run_node(self, NO_COST, "mgr9", PW)
-        self.assertNotIn("قيمة المخزون", r["head"])
-        self.assertNotIn("بدون بيع ٩٠ يوم — القيمة", r["head"])
-        self.assertEqual(r["cells"], 9)                        # the two cost cells are not drawn at all
+        self.assertFalse(r["table"])                          # no report drawn at all
+        self.assertFalse(r["link"])                           # and no link to it on the screen
+        self.assertNotIn("الشكل الدوائي", r["text"])
