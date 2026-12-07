@@ -202,19 +202,53 @@ def saved_claim(db: Database, org: str, branch: str, date_from: str, date_to: st
     return db.one(sql + " ORDER BY date_from, created_at LIMIT 1", tuple(args))
 
 
+def _measured_from(db: Database, org: str, branch: str, customer_id: str | None, upto: str,
+                   exclude: str | None = None) -> str | None:
+    """The moment this customer's returns were last measured at: the end of the latest issued claim of the same
+    branch and customer whose period ends at or before this one's. A return that fell inside a period already issued
+    was reversed by that claim, so the next claim has to measure its reversal from where that one stopped, not from
+    the end of the original claim again - measuring it again from there reverses those units a second time, a piastre
+    at a time (P1 on v5).
+
+    The customer filter is `_reversal_groups`'s own: the branch can carry claims of two Hikma customers (the branch's
+    customer was changed and changed back), and one customer's claim is not a measurement of the other's returns -
+    letting it be one moved the other's reversal by a piastre (P2 on v6).
+
+    `exclude` leaves out the claim a regeneration is correcting: its own old days are not a measurement that has to
+    be kept."""
+    from ..sales.service import local_day_bounds
+    best = None
+    for r in db.all("SELECT id, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
+                    " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id)):
+        if exclude and r["id"] == exclude:
+            continue
+        end = local_day_bounds(date.fromisoformat(r["date_to"]))[1]
+        if end <= upto and (best is None or end > best):
+            best = end
+    return best
+
+
 def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | None, sales: list[str],
-                     before: str) -> list[tuple[list[str], str, list[str]]]:
+                     before: str, measured: str | None = None) -> list[tuple[list[str], str, list[str]]]:
     """The invoices these returns belong to, grouped by the claim that carried them: each group is that claim's own
-    invoices and the moment its period ended, so the reversal of a return is measured on the whole claim it was
+    invoices and the moment its reversal is measured at, so the reversal is measured on the whole claim it was
     issued in (P2 on v4). Returns from invoices no claim carried (sold before the first one was issued) stay in one
     group of their own, measured to the start of the period, the way they were.
+
+    `measured` (P1 on v5) is the last moment an issued claim of this branch already reversed returns at: a group is
+    measured from there when that is later than the claim's own end, so the units one claim already reversed are not
+    reversed again by the next one.
 
     Every group is (the invoices to measure, the moment to measure them at, the returned ones among them)."""
     from ..sales.service import local_day_bounds
     if not sales:
         return []
     marks = ",".join("?" * len(sales))
-    days = {r["id"]: (r["completed_at"] or "")[:10] for r in db.all(
+    # P2 on v5: an invoice belongs to the claim in whose days it was completed, and a claim's days are the pharmacy's
+    # local days (Africa/Cairo) while `completed_at` is stored in UTC. Matching the two by their date strings read the
+    # UTC day, so an invoice completed at 00:30 local on the claim's first day was stored on the UTC day before it and
+    # fell outside the claim that had charged it.
+    stamps = {r["id"]: r["completed_at"] or "" for r in db.all(
         f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({marks})", (org, *sales))}
     claims = [dict(r) for r in db.all(
         "SELECT date_from, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
@@ -222,19 +256,19 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     groups: list[tuple[list[str], str, list[str]]] = []
     left = list(sales)
     for c in claims:
-        mine = [s for s in left if c["date_from"] <= days.get(s, "") <= c["date_to"]]
-        if not mine:
-            continue
         lo = local_day_bounds(date.fromisoformat(c["date_from"]))[0]
         hi = local_day_bounds(date.fromisoformat(c["date_to"]))[1]
+        mine = [s for s in left if lo <= stamps.get(s, "") < hi]
+        if not mine:
+            continue
         # the claim carried every invoice of the period, not only the ones that were returned later
         carried = [r["id"] for r in db.all(
             "SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
             " AND completed_at>=? AND completed_at<?", (org, customer_id, lo, hi))]
-        groups.append((carried, hi, mine))
+        groups.append((carried, max(hi, measured or ""), mine))
         left = [s for s in left if s not in mine]
     if left:
-        groups.append((left, before, left))
+        groups.append((left, max(before, measured or ""), left))
     return groups
 
 
@@ -261,7 +295,8 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
                        "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
                        "previous_returns": {"value": r["previous_returns"]["value"],
-                                            "due": r["previous_returns"]["due"]}}, ensure_ascii=False)
+                                            "due": r["previous_returns"]["due"],
+                                            "reversed": r["previous_returns"]["reversed"]}}, ensure_ascii=False)
     figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
                r["invoices"], note or None, snap)
     with db.transaction():
@@ -505,10 +540,14 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # difference deducted. Measured on the returned invoice alone, the claim's one rounding could land on another
     # piastre and the reversal would not be the exact negative of what that claim charged for those units (P2 on v4):
     # the earlier claim less this reversal has to be that claim without them, to the piastre.
+    # A claim's reversal starts where the last issued claim's stopped (`_measured_from`): the units a claim already
+    # reversed came off that claim's due, and measuring the next reversal from the claim's own end again would take
+    # them off a second time (P1 on v5).
     back_due = 0
-    for group_sales, group_end, returned in _reversal_groups(db, org, branch, cid, prior_sales, lo):
+    measured = _measured_from(db, org, branch, cid, hi, exclude=regen)
+    for group_sales, start, returned in _reversal_groups(db, org, branch, cid, prior_sales, lo, measured):
         opening = {owner: [0, Decimal(0)] for owner in OWNERS}
-        for row in _lines(db, org, group_sales, group_end):
+        for row in _lines(db, org, group_sales, start):
             opening[row["owner"]][0] += row["value"]
             opening[row["owner"]][1] += row["cost"]
         taken = {owner: [0, Decimal(0)] for owner in OWNERS}
@@ -553,7 +592,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     return {"branch": branch, "title": st["title"], "customer_id": cid, "from": d1.isoformat(), "to": d2.isoformat(),
             "pharmacy": out["pharmacy"], "hospital": out["hospital"],
             "previous_returns": {"rows": back, "value": back_v, "cost": back_c, "due": back_due,
-                                 "by_owner": {owner: pv[owner][0] for owner in OWNERS}},
+                                 "by_owner": {owner: pv[owner][0] for owner in OWNERS},
+                                 "reversed": sorted(in_period)},
             "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "note", "created_at")} if issued else None,
             "fingerprint": _fingerprint({"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv,
                                          "total": due, "advance": adv, "invoices": len(sales),
