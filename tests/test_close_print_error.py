@@ -1,4 +1,4 @@
-"""Shift close, 06/12/2026: «تم إغلاق الشيفت / ✓ الخزينة مطابقة» on the screen, and a red «خطأ في الاتصال» under it.
+"""An invented shift close: «تم إغلاق الشيفت / ✓ الخزينة مطابقة» on the screen, and a red «خطأ في الاتصال» under it.
 
 The shift had closed and saved. The only request after it is the closing report's print, and the program answered
 that failure with a connection error: the server HAD answered, with a status the screen could not read as one of its
