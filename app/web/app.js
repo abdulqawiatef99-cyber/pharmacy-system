@@ -8642,10 +8642,13 @@ async function showCheckoutDevices(sale, given) {
   let dv = sale.devices;
   if (sale.devices_pending) {
     const end = Date.now() + 60000;
-    while (!dv && Date.now() < end) {
-      ({ devices: dv } = await api(`/api/sales/${sale.id}/devices`));
-      if (!dv) await new Promise((resolve) => setTimeout(resolve, 300));
-    }
+    try {
+      while (!dv && Date.now() < end) {
+        ({ devices: dv } = await api(`/api/sales/${sale.id}/devices`));
+        if (!dv) await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    } catch { dv = null; }        // a device read that failed is an answer we do not have: the line below says so,
+                                  // instead of leaving «… جاري تجهيز الإيصال» on the panel for good (Codex P2 #674)
   }
   // no device answer at all used to end here with nothing said — and after a 60 s poll that never got one it fell
   // through to «مفيش إيصال مطلوب», telling a cashier who asked for a receipt that he never asked (D5)
