@@ -65,7 +65,7 @@ class TestShift(Base):
         self.assertEqual((sm["card_total"], sm["credit_total"]), (4000, 4000))
         with self.assertRaises(ValidationFailed):                    # difference needs a reason
             self.cd.close(self.ctx, sm["expected_cash"] - 100)
-        r = self.cd.close(self.ctx, sm["expected_cash"] - 100, "نقص 1 جنيه فكة")
+        r = self.cd.close(self.ctx, sm["expected_cash"] - 100, "نقص 1 جنيه فكة", float_ack=True)
         self.assertEqual((r["status"], r["difference"]), ("closed", -100))
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
 
@@ -81,7 +81,7 @@ class TestShift(Base):
             self.cd.movement(actx, 100, "payout", "سحب")
         # assistant closes "count only": never sees the expected amount, no note demanded
         self.assertNotIn("expected_cash", self.cd.summary(actx))
-        r = self.cd.close(actx, 0)
+        r = self.cd.close(actx, 0, note="فكة ناقصة", float_ack=True)
         self.assertLess(r["difference"], 0)            # after his count is saved, the closer sees the result
         owner_view = self.cd.summary(self.ctx, r["id"])
         self.assertLess(owner_view["difference"], 0)

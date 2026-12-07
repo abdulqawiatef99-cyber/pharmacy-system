@@ -133,6 +133,12 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         keep = (r.get("float_split") or {}).get("keep") or {}
         out.extend(("row", f"{int(d) / 100:g} × {n}", m(int(d) * n)) for d, n in sorted(keep.items(), key=lambda kv: -int(kv[0])))
         out.append(("row", "اتحوّل للخزينة الرئيسية", m((r["counted_cash"] or 0) - fl)))
+        if r.get("float_short"):
+            out.append(("row", "⚠ الفكة للشيفت الجاي ناقصة", m(r["float_short"])))
+            if r.get("float_target"):
+                out.append(("row", "الفكة المطلوبة للشيفت الجاي", m(r["float_target"])))
+            if r.get("float_reason"):
+                out.append(("row", "سبب النقص", r["float_reason"]))
     if r.get("close_note"):
         out.append(("small", f"ملاحظة: {r['close_note']}", ""))
     out.extend([("rule", "", ""), ("row", "فتح الدرج مع البيع النقدي", str(r["drawer_auto_count"])),

@@ -113,7 +113,9 @@ class TestAuthenticationPolicy(APICase):
         people.add_user(self.db, self.ctx, username="staff-fixture", full_name="Staff fixture",
                         password="Fixture-Pass-2026", role_code="assistant")
         self.http_login("staff-fixture", "Fixture-Pass-2026")
-        payload = {"item": {"name_en": "Synthetic Approval Item"}}
+        # 0059: an item needs a public price, and the assistant may not set one, so the fixture item is a
+        # service — the named exception. This test is about the approval replay, not about the catalog rules.
+        payload = {"item": {"name_en": "Synthetic Approval Item", "is_service": 1}}
         path = "/api/items"
         key = {"Idempotency-Key": "catalog-fixture-operation"}
         approved = approval_headers(self.c, self.ctx.user_id, "5791", "items.write", path, "POST",

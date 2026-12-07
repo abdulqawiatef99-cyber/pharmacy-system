@@ -94,17 +94,17 @@ class TestM2_03CashReceivedBelowTheCashPart(ApiBase):
 class TestM2_06OldCountScreen(ApiBase):
     def test_a_count_for_a_closed_shift_never_closes_the_next(self):
         a = self.cd.open(self.ctx, 0)
-        self.cd.close(self.ctx, 0)
+        self.cd.close(self.ctx, 0, note="فكة ناقصة", float_ack=True)
         b = self.cd.open(self.ctx, 5000)
-        r = self.post("/api/cash/close", {"counted_cash": 5000, "shift_id": a}, "c-1")
+        r = self.post("/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 5000, "shift_id": a, "float_ack": True}, "c-1")
         self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "shift_changed"), r.text)
         self.assertEqual(self.db.one("SELECT status FROM cash_shifts WHERE id=?", (b,))["status"], "open")
-        r = self.post("/api/cash/close", {"counted_cash": 5000, "shift_id": b}, "c-2")
+        r = self.post("/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 5000, "shift_id": b, "float_ack": True}, "c-2")
         self.assertEqual(r.status_code, 200, r.text)
 
     def test_the_service_checks_it_inside_the_close(self):
         a = self.cd.open(self.ctx, 0)
-        self.cd.close(self.ctx, 0)
+        self.cd.close(self.ctx, 0, note="فكة ناقصة", float_ack=True)
         self.cd.open(self.ctx, 0)
         with self.assertRaises(Conflict) as e:
             self.cd.close(self.ctx, 0, shift_id=a)
@@ -188,7 +188,7 @@ class TestM2_19MalformedMoneyInputs(ApiBase):
         r = self.post("/api/cash/close", {"note": "عد الخزينة"}, "m-2")          # no count at all
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(self.db.one("SELECT count(*) n FROM cash_shifts WHERE status='open'")["n"], 1)
-        r = self.post("/api/cash/close", {"counted_cash": 30000}, "m-3")
+        r = self.post("/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 30000, "float_ack": True}, "m-3")
         self.assertEqual(r.status_code, 200, r.text)
 
     def test_true_is_not_an_amount(self):
@@ -251,7 +251,7 @@ class TestM2_26OpenerWithoutTheSummary(ApiBase):
         self.assertEqual((r.json()["status"], r.json()["opening_cash"]), ("open", 10000))
         self.assertNotIn("cash_by_kind", r.json())
         self.login_as("owner", OWNER_PW)
-        r = self.post("/api/cash/close", {"counted_cash": 10000}, "o-2")
+        r = self.post("/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "float_ack": True}, "o-2")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("cash_by_kind", self.post("/api/cash/open", {"opening_cash": 0}, "o-3").json())
 

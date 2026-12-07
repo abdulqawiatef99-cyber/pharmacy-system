@@ -96,6 +96,13 @@ def _owner_column(db: Database) -> bool:
     return any(r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)"))
 
 
+def _ever_used_column(db: Database) -> bool:
+    """0059's column. A database older than the candidate's migrations — the 0036 upgrade rehearsal imports a
+    whole E-Stock move before the installer runs — has no `ever_used`, and the ledger write must not crash there;
+    migration 0059's backfill marks those items once it is applied."""
+    return any(r["name"] == "ever_used" for r in db.all("PRAGMA table_info(items)"))
+
+
 def _variant_column(db: Database) -> bool:
     """0045 applied? Same reason as _owner_column, and one more: the E-Stock import runs on a database that is
     still at an older schema and only upgrades after it, so get_or_create_batch must work without the column
@@ -157,6 +164,12 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
                " VALUES (?,?,?,?,?) ON CONFLICT(org_id, branch_id, item_id, batch_key)"
                " DO UPDATE SET qty = qty + excluded.qty",
                (ctx.org_id, branch_id, item_id, batch_id or "", qty_delta))
+    # 0059 (owner 06/12/2026): «الأكواد المستخدمة تظهر بلون أخضر». An item is used once it has a balance, a
+    # sale or a purchase — and every one of those is a movement in this ledger, the only writer of both tables,
+    # so the first movement marks it and nothing has to be read again on the search. One update by primary key,
+    # and only while it is still 0.
+    if _ever_used_column(db):
+        db.execute("UPDATE items SET ever_used=1 WHERE id=? AND org_id=? AND ever_used=0", (item_id, ctx.org_id))
 
     if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal") \
             and not _hospital_lot(db, ctx.org_id, batch_id):     # the hospital's cost is its lot's own (0039)

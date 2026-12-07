@@ -243,6 +243,22 @@ class CashDrawer:
     def __init__(self, db: Database):
         self.db = db
 
+    def opening_warning(self, ctx: Context, opening_cash: int) -> dict | None:
+        """review a-money 1 (soft): the float the last closed shift of this drawer left, when the typed opening
+        balance differs from it. Nothing is refused: the shift still opens, the gap is audited, the owner is
+        notified and the screen warns. None when there is no closed shift before or the two figures agree."""
+        ctx.require("sales.create")            # the same right open() asks for: the last float is cash information
+        register = registers.require_current(self.db, ctx)
+        last = self.db.one("SELECT float_left, counted_cash FROM cash_shifts WHERE org_id=? AND branch_id=?"
+                           " AND register_id=? AND status='closed' ORDER BY closed_at DESC LIMIT 1",
+                           (ctx.org_id, ctx.branch_id, register["id"]))
+        if last is None:
+            return None
+        left = last["float_left"] if last["float_left"] is not None else (last["counted_cash"] or 0)
+        if opening_cash == left:
+            return None
+        return {"float_left": left, "opening_cash": opening_cash, "difference": opening_cash - left}
+
     def open(self, ctx: Context, opening_cash: int) -> str:
         ctx.require("sales.create")
         if not isinstance(opening_cash, int) or opening_cash < 0:
@@ -251,11 +267,22 @@ class CashDrawer:
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
                 raise Conflict(msg("cash.shift_already_open"), code="shift_already_open")
+            warn = self.opening_warning(ctx, opening_cash)
             sid = new_id()
             self.db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, register_id, opening_cash, opened_by, opened_at)"
                             " VALUES (?,?,?,?,?,?,?)", (sid, ctx.org_id, ctx.branch_id, register["id"], opening_cash,
                                                         ctx.user_id, _now()))
-            audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after={"opening_cash": opening_cash})
+            after = {"opening_cash": opening_cash}
+            if warn:
+                after.update({"float_left": warn["float_left"], "difference": warn["difference"]})
+            audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after=after)
+            if warn:      # the gap used to vanish into the new shift's "expected"; now the owner hears about it
+                notify.emit(self.db, ctx, "cash.opening_difference", "warning",
+                            f"شيفت فتح {'بأكثر من' if warn['difference'] > 0 else 'بأقل من'} الفكة المتبقية"
+                            f" بـ{abs(warn['difference']) / 100:,.2f} ج",
+                            f"الفكة اللي الشيفت السابق سابها {warn['float_left'] / 100:,.2f} ج، ورصيد البداية المكتوب "
+                            f"{opening_cash / 100:,.2f} ج. الفرق {warn['difference'] / 100:,.2f} ج مسجّل في الأوديت.",
+                            "cash_shift", sid)
         return sid
 
     def summary(self, ctx: Context, shift_id: str | None = None) -> dict:
@@ -321,7 +348,8 @@ class CashDrawer:
 
     def close(self, ctx: Context, counted_cash: int | None = None, note: str | None = None,
               denominations: dict | None = None, shift_id: str | None = None, *, float_left: int | None = None,
-              to_account: str | None = None, handover: bool | None = None) -> dict:
+              to_account: str | None = None, handover: bool | None = None,
+              float_ack: bool | None = None) -> dict:
         """Close the open shift. Like E-Stock's «تقفيل درج الكاشير»: the counted cash minus the float left for
         the next shift (default: this shift's opening cash) moves to a money account (default the main
         treasury) in the same transaction (F105). When the money is handed to another person, he confirms
@@ -357,12 +385,38 @@ class CashDrawer:
                 if split.get("exact") is False:
                     raise ValidationFailed(msg("cash.denoms_float_mismatch"),
                                            code="float_split_impossible", details={"float_left": left})
+            # The owner's float target is what the next shift needs to give change, and it is measured against the
+            # float that was ACTUALLY left — after the notes decided it, never before: the count above may not be
+            # able to make the opening float, and the close then leaves less than the closer typed (an invented
+            # example, not a real shift: the notes counted could not make the opening float, the gap was read off the
+            # earlier number, so a shortfall was recorded as 0 and the owner heard nothing). A close that
+            # leaves less is not silently accepted: the gap is named on the shift, in the closing report and in the
+            # owner's notifications. Money is unchanged: what moves to the treasury is still the counted cash less
+            # the float actually left.
+            wanted_float = sum(shift_tools.get_target(self.db, ctx.org_id).values())
+            float_short = max(0, wanted_float - left)
             receiver = self._receiver(ctx, counted_cash - left, handover)
             expected = self._expected(sid)
             diff = counted_cash - expected
             if diff and ctx.can("cash.see_expected") and len((note or "").strip()) < 3:
                 raise ValidationFailed("يوجد فرق في الخزينة؛ اكتب سببه قبل الإغلاق", code="difference_note_required",
                                        details={"expected": expected, "difference": diff})
+            # A close that leaves the next shift short does not pass on its own either: the owner's rule is a
+            # confirmation AND a written reason, so the reason is what lets the close through — three characters at
+            # least, the rule a cash movement's reason already has — and float_ack only records that the warning was
+            # seen. A difference is asked about first (it is about the money counted), then the float. Nothing has
+            # changed yet at either point (no status, no money), so the same close is sent again with the reason.
+            # The owner's rule (07/12): the confirmation and the reason are two things, and a note already written
+            # for another reason (a counting difference, say) is no substitute for the confirmation. A close that
+            # leaves the next shift short asks first, whatever the note says; the words come after it. Neither one
+            # changes anything on its own: both refusals land before the status, the money or the audit row.
+            float_reason = (note or "").strip()
+            if float_short and not float_ack:
+                raise Conflict(msg("cash.float_short_needs_ack"), code="float_short_needs_ack",
+                               details={"short": float_short, "target": wanted_float})
+            if float_short and len(float_reason) < 3:
+                raise Conflict(msg("cash.float_short_needs_reason"), code="float_short_needs_reason",
+                               details={"short": float_short, "target": wanted_float})
             self.db.execute("UPDATE cash_shifts SET status='closed', expected_cash=?, counted_cash=?, difference=?,"
                             " close_note=?, closed_by=?, closed_at=?, counted_detail=? WHERE id=?",
                             (expected, counted_cash, diff, note, ctx.user_id, _now(),
@@ -373,6 +427,16 @@ class CashDrawer:
             if split is not None:
                 audit.record(self.db, ctx, "cash.float_split", "cash_shift", sid,
                              after={"keep": split["keep"], "move": split["move"], "float_left": left})
+            if float_short:
+                audit.record(self.db, ctx, "cash.float_short", "cash_shift", sid,
+                             after={"short": float_short, "target": wanted_float, "float_left": left,
+                                    "counted": counted_cash, "reason": float_reason,
+                                    "ack": bool(float_ack)})
+            if float_short:
+                notify.emit(self.db, ctx, "cash_float_short", "warning",
+                            f"الفكة ناقصة {float_short / 100:,.2f} ج عن المطلوب",
+                            f"إغلاق الشيفت: فضل في الخزينة {left / 100:,.2f} ج والمطلوب {wanted_float / 100:,.2f} ج"
+                            + (f" · {note.strip()}" if (note or "").strip() else ""), "cash_shift", sid)
             if diff:
                 who = self.db.one("SELECT full_name FROM users WHERE id=?", (ctx.user_id,))["full_name"]
                 notify.emit(self.db, ctx, "cash_difference", "error" if diff < 0 else "warning",
@@ -414,7 +478,11 @@ class CashDrawer:
                         " WHERE id=? AND org_id=?", (shift_id, ctx.org_id))
         if not s or s["status"] != "closed" or s["closed_by"] != ctx.user_id:
             raise NotFound(msg("cash.shift_not_found"))
-        return {k: s[k] for k in ("id", "status", "expected_cash", "counted_cash", "difference", "float_left")}
+        from . import shift_tools
+        return {**{k: s[k] for k in ("id", "status", "expected_cash", "counted_cash", "difference", "float_left")},
+                "float_short": shift_tools.float_short(self.db, ctx.org_id, shift_id),
+                "float_target": shift_tools.float_target(self.db, ctx.org_id, shift_id),
+                "float_reason": shift_tools.float_reason(self.db, ctx.org_id, shift_id)}
 
     def report(self, ctx: Context, shift_id: str) -> dict:
         """Closing report. The person who closed sees the result (shortage / surplus) only after

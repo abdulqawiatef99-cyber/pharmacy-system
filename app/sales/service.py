@@ -1093,6 +1093,11 @@ class Sales:
                 raise discount_denied(ctx, bp, label=f"خصم {egp(own)} ج على الفاتورة")
         bad = [l for l in preview["lines"] if l.get("problem")]
         if bad:
+            # 0059: an item with no public price has its own sentence, so the cashier is told what to do about it.
+            # v6: the key is written out at its call site — msg() never takes a key built at run time.
+            if all(l["problem"] == "no_price" for l in bad):
+                raise Conflict(msg("sale.lines_no_price"), code="line_problems",
+                               details={"lines": [{"line_no": l["line_no"], "problem": l["problem"]} for l in bad]})
             raise Conflict(msg("sale.lines_unavailable"), code="line_problems",
                            details={"lines": [{"line_no": l["line_no"], "problem": l["problem"]} for l in bad]})
         # every store sale belongs to a shift, card, transfer or credit too: a sale with no shift appears in no

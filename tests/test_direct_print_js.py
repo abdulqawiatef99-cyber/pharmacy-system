@@ -116,9 +116,21 @@ const r = await printDoc("{kind}", "X1"); console.log(JSON.stringify({{ r, frame
             self.assertEqual(out, {"r": "page", "frames": [page + "X1"], "dialogs": 0}, kind)
 
     def test_other_errors_are_a_red_toast_not_a_page(self):
+        # a real refusal (no such return, no permission) is not a printer problem: it stays the red toast, and the
+        # print dialog with its «أعد المحاولة» would only fail again
         out = run("""answer = fail("not_found", "المرتجع غير موجود");
 const r = await printDoc("return", "nope"); console.log(JSON.stringify({ r, frames, dialogs: dialogs.length, toasts }));""")
         self.assertEqual(out, {"r": "error", "frames": [], "dialogs": 0, "toasts": [["المرتجع غير موجود", True]]})
+
+    def test_an_answer_that_could_not_be_read_is_a_print_that_did_not_happen(self):
+        # a close whose print answered with a body the screen could not read: the close stood
+        out = run("""answer = () => { const e = new Error("رد غير مفهوم من البرنامج (كود 502)");
+  e.code = "unreadable_response"; return Promise.reject(e); };
+const r = await printDoc("shift", "S1"); console.log(JSON.stringify({ r, frames, dialogs: dialogs.length, toasts,
+  html: dialogs[0]?.innerHTML || "" }));""")
+        self.assertEqual((out["r"], out["frames"], out["dialogs"], out["toasts"]), ("asked", [], 1, []))
+        self.assertIn("رد غير مفهوم", out["html"])
+        self.assertIn('value="retry"', out["html"])
 
     def test_the_cash_given_reaches_the_printer_for_a_sale_receipt_retry(self):
         out = run("""await printDoc("receipt", "X1", { given: 5000 }); console.log(JSON.stringify(calls));""")

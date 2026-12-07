@@ -33,6 +33,7 @@
 | الشراء والأصناف | `purchases.return_bonus_part` | مرتجع جزئي لسطر شراء عليه بونص (بسبب مكتوب) | ✓ |  |  |  |
 | الشراء والأصناف | `purchases.return_by_box` | مرتجع مورد بالعلبة | ✓ |  |  |  |
 <!-- ملاحظة: جملة الوصف العربي للصلاحية دي مكانها صف «المشتريات» في جدول المراجعة تحت، مش خانة الوصف هنا: tests/test_permissions_doc.py بيثبّت الخانة دي على نص PERMISSIONS بالحرف، فأي جملة زيادة هنا تفشّل التست. متتنقلش. -->
+| الشراء والأصناف | `purchases.return_over_cost` | مرتجع للمورد من غير فاتورة بقيمة أعلى من التكلفة (بسبب مكتوب) | ✓ | |  |  |
 | الشراء والأصناف | `items.read` | عرض الأصناف | ✓ | ✓ | ✓ | ✓ |
 | الشراء والأصناف | `items.write` | إضافة وتعديل الأصناف | ✓ | ✓ | ✓ |  |
 | الشراء والأصناف | `items.add_duplicate` | إضافة صنف شبه صنف متسجل (صنف مكرر) | ✓ | ✓ |  |  |
@@ -63,7 +64,7 @@
 | الإدارة | `settings.manage` | الإعدادات والنسخ الاحتياطي والتحديث | ✓ |  |  |  |
 | الإدارة | `payroll.manage` | الحضور والرواتب والسلف | ✓ |  |  |  |
 
-الإجمالي: 53 صلاحية.
+الإجمالي: 54 صلاحية.
 
 ## مراجعة مع مجموعات إي ستوك الـ 12 (مرجع بس، مش قاعدة)
 
@@ -73,7 +74,7 @@
 | الأصناف | `items.read`، `items.write`، `items.add_duplicate`، `items.price`، `items.import`، `items.hidden` | سعر الجمهور منفصل عن تعديل الصنف |
 | المخازن | `inventory.read`، `inventory.count`، `inventory.adjust` | الجرد منفصل عن التسوية |
 | الموردين | `suppliers.read`، `suppliers.write`، `suppliers.pay`، `suppliers.pay_advance` | |
-| المشتريات | `purchases.read`، `purchases.create`، `purchases.edit`، `purchases.approve`، `purchases.cancel`، `purchases.return_bonus_part`، `purchases.return_by_box` | الاعتماد بس هو اللي بيحرّك المخزون؛ ومرتجع المورد بالعلبة بيرجّع سطر فاتورة الشراء بالعلبة بدل الوحدة، وللمالك بس |
+| المشتريات | `purchases.read`، `purchases.create`، `purchases.edit`، `purchases.approve`، `purchases.cancel`، `purchases.return_bonus_part`، `purchases.return_by_box`، `purchases.return_over_cost` | الاعتماد بس هو اللي بيحرّك المخزون؛ ومرتجع المورد بالعلبة بيرجّع سطر فاتورة الشراء بالعلبة بدل الوحدة، وللمالك بس؛ وفوق التكلفة من غير فاتورة بيحتاج سبب مكتوب وموافقة |
 | العملاء | `customers.manage`، `contracts.manage` | |
 | المبيعات | `sales.create`، `sales.read`، `sales.totals`، `sales.below_cost`، `sales.void`، `sales.return*` | المرتجع 4 صلاحيات (بنفسه، فاتورة غيره، بعد المدة، أصناف لا ترتجع) |
 | الحسابات اليومية | `cash.close`، `cash.manage`، `cash.see_expected`، `expenses.record`، `expenses.approve` | قفل الشيفت أعمى لو `cash.see_expected` مقفولة |

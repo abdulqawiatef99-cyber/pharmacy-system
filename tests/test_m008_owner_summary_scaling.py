@@ -22,7 +22,7 @@ class TestOwnerSummaryScaling(DBTestCase):
 
     def test_summary_scales_and_lists_first_15_sold_out_items(self):
         CashDrawer(self.db).open(self.ctx, 0)
-        CashDrawer(self.db).close(self.ctx, 0)
+        CashDrawer(self.db).close(self.ctx, 0, note="تقفيل تجربة", float_ack=True)
         sid = self.db.one("SELECT id FROM cash_shifts WHERE org_id=? ORDER BY rowid DESC", (self.ctx.org_id,))["id"]
         now = accounts.iso(accounts.utcnow())
         times, done = {}, 0

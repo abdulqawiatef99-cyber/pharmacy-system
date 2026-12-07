@@ -304,9 +304,12 @@ class RateLimiter:
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
                purchasing: Purchasing | None = None, *, auto_backup: bool = False) -> Starlette:
     s = settings or config_mod.load()
+    from ..core import backup as _backup
+    # a file the backup screen read and the owner did not restore is a whole copy of the pharmacy database: it
+    # goes at every start (review note 1)
+    _backup.clear_restore_candidates(Path(s.data_dir))
     if db is None:
         s.data_dir.mkdir(parents=True, exist_ok=True)
-        from ..core import backup as _backup
         _backup.finish_interrupted_restore(Path(s.db_path))   # a restore cut by a power loss: one whole set
         db = Database(s.db_path)
         db.migrate()
@@ -730,6 +733,35 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.headers.get("x-requested-with") != "pharm":
             raise Forbidden("طلب غير موثّق", code="csrf")
 
+    def restore_report() -> dict | None:
+        """What the last restore did: written by `manage.py restore` after it reopened the restored database and
+        counted its rows, so the owner reads on the home screen what he actually got back, not a claim."""
+        from ..core import backup as backup_mod
+        try:
+            r = json.loads((s.data_dir / backup_mod.RESTORE_RESULT).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return r if isinstance(r, dict) else None
+
+    def restore_failure() -> dict | None:
+        """A restore the launcher refused (or could not run), with its reason in Arabic: the backup screen shows
+        it after the restart, so a refused restore is not silent."""
+        from ..core import backup as backup_mod
+        try:
+            payload = json.loads((s.data_dir / "restore_failed.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        payload["reason_ar"] = backup_mod.restore_reason_ar(payload.get("reason"), payload.get("code"))
+        return payload
+
+    def _restore_file(which: str) -> str | None:
+        """The file behind a dismiss command: the result of the last restore, or the reason it was refused."""
+        from ..core import backup as backup_mod
+        return {backup_mod.RESTORE_RESULT: backup_mod.RESTORE_RESULT,
+                "result": backup_mod.RESTORE_RESULT, "failure": "restore_failed.json"}.get(which)
+
     @handler
     async def setup_status(req):
         needed = _setup_needed()
@@ -932,14 +964,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import backup as backup_mod
         _own_screen_only(req)
         if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
-            raise Forbidden("الاسترجاع يتم من جهاز الصيدلية نفسه فقط")
+            raise Forbidden(msg("backup.restore_local_only"))
         if not _setup_needed():
-            raise Conflict("البرنامج به بيانات بالفعل؛ الاسترجاع من هنا لأول تشغيل فقط", code="already_setup")
+            raise Conflict("البرنامج به بيانات بالفعل؛ الاسترجاع صار من «البرنامج والنسخ الاحتياطي»، وهذه الشاشة لأول تشغيل فقط",
+                           code="already_setup")
         if os.environ.get("PHARM_LAUNCHER") != "1":
-            raise ValidationFailed("الاسترجاع من هنا يعمل في النسخة المثبتة فقط. استخدم الأمر restore")
+            raise ValidationFailed(msg("backup.restore_install_only"))
         # a backup of a real pharmacy is far above the normal upload limit: stream it to disk
         if "multipart/form-data" not in req.headers.get("content-type", ""):
-            raise ValidationFailed("اختر ملف النسخة الاحتياطية")
+            raise ValidationFailed(msg("backup.choose_file"))
         # the form is spooled whole before the 4 GiB check below: refuse a bigger or unsized body first (#324 X18)
         _length_guard(req, 4 * 1024 ** 3 + 1024 * 1024, required=True)
         # the file is spooled in TEMP, then written as pending_restore.zip: refuse before either when a disk has
@@ -952,7 +985,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         up = form.get("file")
         accepted = str(form.get("accept_warnings") or "").strip().lower() in ("1", "true", "yes", "on")
         if up is None or not hasattr(up, "read"):
-            raise ValidationFailed("اختر ملف النسخة الاحتياطية")
+            raise ValidationFailed(msg("backup.choose_file"))
         s.data_dir.mkdir(parents=True, exist_ok=True)
         pending = s.data_dir / "pending_restore.zip"
         size, limit = 0, 4 * 1024 ** 3
@@ -961,7 +994,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 while chunk := await up.read(1024 * 1024):
                     size += len(chunk)
                     if size > limit:
-                        raise ValidationFailed("ملف النسخة الاحتياطية أكبر من 4 جيجا")
+                        raise ValidationFailed(msg("backup.file_too_large"))
                     out.write(chunk)
         except ValidationFailed:
             pending.unlink(missing_ok=True)
@@ -1399,6 +1432,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         elif action == "shortage-note":
             from ..procurement import suppliers as sup
             return J({"note": sup.set_shortage_note(db, ctx, iid, b.get("note"), b.get("qty"))})
+        elif action == "price-revert":
+            return J(await run_in_threadpool(catalog.revert_stock_reprice, db, ctx, iid, str(b.get("reprice_id") or "")))
         elif action == "category":
             item_card.set_category(db, ctx, [iid], b.get("category_id") or None)
         elif action == "barcode":
@@ -1705,7 +1740,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     def backup_health() -> dict:
         """The last good automatic backup and whether it is late: red when the last run failed, or the last good
-        one (a run that found no changes counts) is older than two intervals."""
+        one (a run that found no changes counts) is older than two intervals. `green` is the home card's own
+        question (walk 06/12, defect 3): a verified copy off this device, inside a sane age, as well."""
         from datetime import datetime, timedelta
         st, cfg = autob.state(), autob.settings()
         interval = int(cfg.get("interval_min") or 60)
@@ -1720,10 +1756,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 good = d
         failed = st.get("last_ok") is False
         late = good is not None and datetime.now() - good > timedelta(minutes=2 * interval)
+        card = autob.owner_card()
         return {"last_good_at": good.isoformat(timespec="seconds") if good else None, "ok": st.get("last_ok"),
                 "failed": failed, "late": late, "warn": failed or late, "interval_min": interval,
                 "last_fail_at": st.get("last_fail_at"), "last_error": st.get("last_error") if failed else None,
-                "offsite_error": st.get("offsite_error")}
+                "offsite_error": st.get("offsite_error"), **card}
 
     @handler
     async def day_health_view(req):
@@ -1751,6 +1788,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             st = autob.state()
             out["backup"] = {"last_at": st.get("last_at"), "ok": st.get("last_ok"), "offsite_error": st.get("offsite_error"),
                              **backup_health()}
+            out["restore_result"] = restore_report()      # after a restore: what came back, counted
         return J(out)
 
     @handler
@@ -2009,7 +2047,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             autob.update_settings(ctx, await body(req))
-        return J(autob.status(ctx))
+        out = autob.status(ctx)
+        out["last_restore"] = restore_report()        # what the last restore reopened and counted
+        out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
+        return J(out)
 
     @handler
     async def backup_run(req):
@@ -2019,6 +2060,147 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not st.get("last_ok"):
             raise Conflict(f"النسخة فشلت: {st.get('last_error')}", code="backup_failed")
         return J(autob.status(ctx))
+
+    # --- restore from the backup screen (walk 06/12, defects 1 and 2) ---------------------------------------
+    # The owner had no restore in the program: the only one sat on the first-run screen, which opens while a
+    # pharmacy is running. These two steps are the whole flow: read the file and show what is inside it, then
+    # take the owner's typed word and hand the file to the launcher, which runs the restore before the program
+    # opens (no database connection is open then: the safety copy, the swap and the verification live in
+    # app/core/backup.restore and manage.py restore, unchanged).
+    def _restore_screen_guards(req) -> None:
+        """A restore replaces this PC's data: only from this PC, only from the program's own screen, only for
+        whoever may change the program's settings."""
+        ctx_of(req).require("settings.manage")
+        _own_screen_only(req)
+        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise Forbidden(msg("backup.restore_local_only"))
+
+    @handler
+    async def backup_inspect(req):
+        """Read a backup file and answer what is inside it: its own date, its size, the pharmacy name, the item
+        count and the last sale. The ZIP only; the live database is never opened, so a wrong file costs nothing.
+        The file is kept under a name that carries its own sha256, so the restore that follows needs no second
+        upload and cannot be pointed at other bytes."""
+        from ..core import backup as backup_mod
+        _restore_screen_guards(req)
+        if "multipart/form-data" not in req.headers.get("content-type", ""):
+            raise ValidationFailed(msg("backup.choose_file"))
+        _length_guard(req, 4 * 1024 ** 3 + 1024 * 1024, required=True)
+        n = int(req.headers["content-length"])
+        short = backup_mod.space_shortfall([(Path(tempfile.gettempdir()), n), (s.data_dir, n)])
+        if short:
+            raise ValidationFailed(msg("backup.no_space").format(detail=short), code="no_space")
+        form = await req.form(max_files=1, max_fields=3)
+        up = form.get("file")
+        if up is None or not hasattr(up, "read"):
+            raise ValidationFailed(msg("backup.choose_file"))
+        name = str(getattr(up, "filename", "") or "")
+        s.data_dir.mkdir(parents=True, exist_ok=True)
+        part = backup_mod.restore_upload_path(s.data_dir)     # this request's own part file, never a shared one
+        size, limit = 0, 4 * 1024 ** 3
+        try:
+            with open(part, "wb") as out:
+                while chunk := await up.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValidationFailed(msg("backup.file_too_large"))
+                    out.write(chunk)
+            # the sha256 of the bytes just written becomes the file's own name, and the restore that follows asks
+            # for the file its token names: an upload in another tab writes its own candidate instead of replacing
+            # the bytes this screen showed (Codex P1-1: one fixed path made the token check a check-then-use).
+            # Two inspects at once do not touch one path either: each request writes, hashes and moves its own part
+            # file, so the bytes hashed are exactly the bytes moved, and neither request can empty the other's
+            # file (Codex P1 on v2)
+            token = await run_in_threadpool(backup_mod.archive_sha256, part)
+            target = backup_mod.restore_candidate_path(s.data_dir, token)
+            part.replace(target)
+        finally:
+            await up.close()
+            part.unlink(missing_ok=True)      # a part file never outlives its request: success, refusal or a crash
+        await run_in_threadpool(backup_mod.clear_restore_candidates, s.data_dir,
+                                keep_newer_than=backup_mod.RESTORE_CANDIDATE_KEEP)
+        info = await run_in_threadpool(backup_mod.inspect_file, target)
+        info["file_name"] = name or target.name
+        info["token"] = token
+        # the screen reads Arabic, like every other line the owner sees (M-064)
+        info["problems_ar"] = backup_mod.problems_ar(info["problems"][:3])
+        info["warnings_ar"] = backup_mod.warnings_ar(info["warnings"][:5])
+        if not info["ok"]:
+            # a file the restore would refuse is not left where a later step could pick it up
+            target.unlink(missing_ok=True)
+            info["token"] = None
+        return J(info)
+
+    @handler
+    async def backup_restore(req):
+        """The typed confirmation, then the hand-off. Nothing here replaces anything: the file becomes
+        pending_restore.zip, the program restarts, and the launcher runs manage.py restore (safety copy, staged
+        verification, atomic swap). If any of that fails, the current database is left as it is."""
+        from ..core import backup as backup_mod
+        _restore_screen_guards(req)
+        if os.environ.get("PHARM_LAUNCHER") != "1":
+            raise ValidationFailed(msg("backup.restore_install_only"))
+        b = await body(req)
+        word = str(b.get("confirm") or "").strip().casefold()
+        if word not in {w.casefold() for w in backup_mod.RESTORE_WORDS}:
+            raise ValidationFailed(msg("backup.confirm_word"), code="confirm_word")
+        token = str(b.get("token") or "").strip().lower()
+        # the token is the file's own name: this moves the bytes the owner read and typed the word for, and a
+        # candidate another tab wrote can never answer for this token (Codex P1-1)
+        candidate = (backup_mod.restore_candidate_path(s.data_dir, token)
+                     if backup_mod.is_restore_token(token) else None)
+        if candidate is None or not candidate.is_file() \
+                or await run_in_threadpool(backup_mod.archive_sha256, candidate) != token:
+            raise Conflict(msg("backup.inspect_again"), code="restore_not_inspected")
+        info = await run_in_threadpool(backup_mod.verify_archive, candidate)
+        hard, warned = backup_mod.blocking(info), backup_mod.warnings_of(info)
+        if hard:
+            raise ValidationFailed(msg("backup.file_unsound").format(
+                detail="؛ ".join(backup_mod.problems_ar(info["problems"][:3]))))
+        if warned and not bool(b.get("accept_warnings")):
+            raise Conflict(msg("backup.restore_warnings"), code="restore_warnings",
+                           details={"warnings": backup_mod.warnings_ar(warned[:5])})
+        pending = s.data_dir / "pending_restore.zip"
+        marker = s.data_dir / backup_mod.RESTORE_ACCEPTED
+        try:
+            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
+                              encoding="utf-8")
+        except OSError:
+            log.exception("the restore confirmation marker could not be written")
+            raise ValidationFailed(msg("backup.confirm_not_saved")) from None
+        try:
+            candidate.replace(pending)
+        except OSError as e:
+            marker.unlink(missing_ok=True)          # a go-ahead without its file would accept the next one
+            raise ValidationFailed(msg("backup.stage_failed").format(detail=str(e))) from e
+        try:
+            with db.transaction():
+                audit.record(db, ctx_of(req), "system.restore", "system", None,
+                             after={"backup_at": info.get("created_at"), "bytes": info.get("bytes"),
+                                    "items": (info.get("counts") or {}).get("items"),
+                                    "warnings": len(warned)})
+        except Exception:      # an unaudited restore does not run: the two files go, so the next start is normal
+            log.exception("the restore request could not be recorded in the audit log; nothing was staged")
+            marker.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+            raise
+        threading.Timer(1.0, lambda: os._exit(75)).start()
+        return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
+
+    @handler
+    async def backup_restore_result(req):
+        """What the last restore did (written by manage.py restore after it reopened the new database), and why
+        a restore was refused (written by the launcher). POST {dismiss: 'result'|'failure'} clears it once read."""
+        ctx_of(req).require("settings.manage")
+        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise Forbidden(msg("backup.restore_local_only"))   # same device rule as the restore itself
+        if req.method == "POST":
+            which = str((await body(req)).get("dismiss") or "")
+            name = _restore_file(which)
+            if name is None:
+                raise ValidationFailed(msg("backup.bad_action"), code="bad_action")
+            (s.data_dir / name).unlink(missing_ok=True)
+        return J({"result": restore_report(), "failure": restore_failure()})
 
     @handler
     async def sales_settings(req):
@@ -2113,12 +2295,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if rows and ctx.can("inventory.read") and ctx.branch_id:
             ids = [r["id"] for r in rows]
             from ..sales.service import local_today as _today_local     # M-009: the sale's own filter
-            qty = {r["item_id"]: r["q"] for r in db.all(
-                f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+            day = _today_local().isoformat()
+            # stock_qty is what can be sold (an expired lot is refused at the till); on_hand_qty is what the
+            # pharmacy actually holds, expired lots included, so a balance never reads 0 while the expiry report
+            # shows units of the same item. expired_qty is the part of on_hand that is past its date.
+            qty = {r["item_id"]: dict(r) for r in db.all(
+                f"SELECT sb.item_id,"
+                f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"
+                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x"
+                f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
-                f" AND coalesce(b.owner,'pharmacy')=? AND (b.expiry_date IS NULL OR b.expiry_date>=?)"
+                f" AND coalesce(b.owner,'pharmacy')=?"
                 f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
-                (ctx.org_id, ctx.branch_id, store, _today_local().isoformat(), *ids))}
+                (day, day, ctx.org_id, ctx.branch_id, store, *ids))}
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
@@ -2126,7 +2315,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
-                r["stock_qty"] = qty.get(r["id"], 0)     # base units
+                got = qty.get(r["id"]) or {}
+                r["stock_qty"] = got.get("q") or 0                 # base units that can be sold
+                r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
+                r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock = 0
         if stock_first and rows and "stock_qty" in rows[0]:
@@ -2149,13 +2341,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def items_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        # 0059 (owner 06/12/2026 22:23, and the screen walk 22:39): the same rule on every screen a person uses to
+        # create an item — the items screen, the new-item card and the card inside a purchase invoice. The only way
+        # out is the person's own «الصنف بدون سعر» tick or a service; the E-Stock import and an item built from a
+        # purchase line are service paths, not this door.
+        source = "manual"
 
         def create():
             # UX-28: the group (section) of a new item is saved with it, so a refused group (unknown, or a
             # no-return one without the owner's right) refuses the whole item, never leaves it half made
+            # 0059 v6: and it is refused before the item is built at all, so the answer is the section's (404/403),
+            # never a price refusal that comes later in create_item (reviewer's pharmacist case).
+            if b.get("category_id"):
+                item_card.require_category_for_new(db, ctx, str(b["category_id"]))
+
             def make():
                 return catalog.create_item(db, ctx, b.get("item") or {}, barcodes=b.get("barcodes") or [],
-                                           force=bool(b.get("force")))
+                                           force=bool(b.get("force")), source=source, price_required=True)
             if b.get("category_id"):
                 with db.transaction():
                     iid = make()
@@ -2181,9 +2383,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
         changes = await body(req)
-        saved = await run_in_threadpool(catalog.update_item, db, ctx, req.path_params["id"], changes)
+        stock_price = None
+        if isinstance(changes, dict):
+            changes = dict(changes)
+            stock_price = changes.pop("stock_price", None)
+        # review 06/12/2026 on v5: a missing answer is not «all». The owner's «all» stays the default of the
+        # question the screen asks; a screen that never asked may not reprice the shelf unseen. update_item asks
+        # for the answer itself, after the permission and the validation (review on v7).
+        saved = await run_in_threadpool(lambda: catalog.update_item(db, ctx, req.path_params["id"], changes,
+                                                                    stock_price, require_answer=True))
         if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
-            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING}
+            n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
+            saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
+                     + (f" — و{n} من الرصيد الحالي اتسعّر صفر كمان" if n else "")}
         return J(saved)
 
     @handler
@@ -2338,6 +2550,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(entry_settings.save(db, ctx, await body(req)))
         return J(entry_settings.get(db, ctx.org_id))
+
+    @handler
+    async def stock_price_settings(req):
+        # owner 07/12/2026: moving the new price onto the stock already on the shelf is money, so it ships off and
+        # he opens it after trying it. Off = the program's behaviour before the feature, exactly.
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            return J(catalog.save_stock_reprice(db, ctx, await body(req)))
+        return J(catalog.stock_reprice_setting(db, ctx.org_id))
 
     @handler
     async def purchase_approve(req):
@@ -3178,12 +3400,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_open(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, _int(b.get("opening_cash"), "opening_cash"))
+        opening = _int(b.get("opening_cash"), "opening_cash")
+        # review a-money 1 (soft): a balance that differs from the float the drawer was left with is recorded and
+        # warned about, never refused; the screen shows it and the owner is notified
+        warn = await run_in_threadpool(CashDrawer(db).opening_warning, ctx, opening)
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening)
+        extra = {"opening_warning": warn} if warn else {}
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
                                (sid, ctx.org_id))
-            return J({**dict(s), "blind": True}, status_code=201)
-        return J(await off_loop(CashDrawer(db).summary, ctx, sid), status_code=201)
+            return J({**dict(s), "blind": True, **extra}, status_code=201)
+        return J({**await off_loop(CashDrawer(db).summary, ctx, sid), **extra}, status_code=201)
 
     @handler
     async def cash_current(req):
@@ -3230,7 +3457,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
-                "handover": b["handover"] if isinstance(b.get("handover"), bool) else None}
+                "handover": b["handover"] if isinstance(b.get("handover"), bool) else None,
+                "float_ack": b["float_ack"] if isinstance(b.get("float_ack"), bool) else None}
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
@@ -3476,6 +3704,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         registers.require_current(db, ctx)
         b = await body(req)
         total, clean = count_total(b.get("denominations") or {})
+        target = shift_tools.get_target(db, ctx.org_id)          # the owner's float target: what the dialog names
         fl = b.get("float_left")
         if fl is not None:              # the closer typed his own float: show the notes for that amount (Codex P2)
             try:
@@ -3492,8 +3721,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          (sid, ctx.org_id, ctx.branch_id)) if sid else None
             wanted = min(row["opening_cash"] if row else 0, total)
             fl = shift_tools.default_float(clean, wanted, total)
-            return J({**shift_tools.split_for(clean, shift_tools.get_target(db, ctx.org_id), fl), "wanted": wanted})
-        return J(shift_tools.split_for(clean, shift_tools.get_target(db, ctx.org_id), fl))
+            return J({**shift_tools.split_for(clean, target, fl), "wanted": wanted, "target": sum(target.values())})
+        return J({**shift_tools.split_for(clean, target, fl), "target": sum(target.values())})
 
     @handler
     async def cash_hunt(req):
@@ -3551,8 +3780,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         fl = r.get("float_left")
         kept = ""
         if r["status"] == "closed" and fl is not None:
+            # the page is the paper the owner keeps when there is no printer: a close that left
+            # the drawer short of the change the next shift needs says so here too, with what was wanted
+            short = ""
+            if r.get("float_short"):
+                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                         f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
+                if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
+                    short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
             kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr></table>")
+                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
+                    f"{short}</table>")
         hint = ""
         if r["status"] == "closed" and diff:
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
@@ -4147,6 +4385,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/staff", staff_sheet, methods=["GET", "POST"]),
         Route("/api/backup", backup_status, methods=["GET", "PUT"]),
         Route("/api/backup/run", backup_run, methods=["POST"]),
+        Route("/api/backup/inspect", backup_inspect, methods=["POST"]),
+        Route("/api/backup/restore", backup_restore, methods=["POST"]),
+        Route("/api/backup/restore-result", backup_restore_result, methods=["GET", "POST"]),
         Route("/api/backup/health", backup_health_view),
         Route("/api/health/day", day_health_view),
         Route("/api/search", unified_search),
@@ -4211,6 +4452,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
+        Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),

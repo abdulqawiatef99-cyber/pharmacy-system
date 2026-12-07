@@ -323,6 +323,36 @@ def cmd_restore(a, s):
         print("restored and verified.")
     else:
         print("restored and verified. previous data saved in:", r["pre_restore_backup"])
+    _write_restore_result(a, s, r)
+
+
+def _write_restore_result(a, s, r: dict) -> None:
+    """What the program shows after it restarts (walk 06/12, defect 1): the row counts of the database that is
+    now in place, read by reopening it, plus where the safety copy of the old one is. Best effort: a restore
+    that succeeded must not report a failure because a small file could not be written."""
+    import json
+    from app.core import backup
+    counts = {}
+    shown = {}
+    try:
+        db = Database(s.db_path)
+        try:
+            counts = backup._counts(db)
+            shown = backup._display(db)
+        finally:
+            db.close()
+    except Exception:                       # noqa: BLE001 - the restore itself already verified the data
+        shown = {}
+    payload = {"at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "file": Path(a.archive).name,
+               "pre_restore": r.get("pre_restore_backup"), "pre_restore_kind": r.get("pre_restore_kind"),
+               "counts": counts, "pharmacy": (shown or {}).get("pharmacy"),
+               "last_sale_at": (shown or {}).get("last_sale_at"),
+               "missing_attachments": len(r.get("missing_attachments") or [])}
+    try:
+        (Path(s.data_dir) / backup.RESTORE_RESULT).write_text(json.dumps(payload, ensure_ascii=False),
+                                                             encoding="utf-8")
+    except OSError:
+        print("WARNING: the restore result could not be written for the screen (data is restored).")
 
 
 def cmd_selftest(a, s):

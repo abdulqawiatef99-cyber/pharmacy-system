@@ -12,7 +12,7 @@ class TestClosedShiftAndReturnGuards(Base):
         sale = self.sell()                                                       # 40.00 cash
         self.ret = self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 1}, refund_method="cash",
                                        reason="مرتجع تجربة")["return_id"]
-        self.cd.close(self.ctx, 10000 + 4000 - 2000)
+        self.cd.close(self.ctx, 10000 + 4000 - 2000, note="فكة ناقصة", float_ack=True)
 
     def refused(self, sql, args=()):
         with self.assertRaises(sqlite3.DatabaseError):
@@ -53,5 +53,5 @@ class TestClosedShiftAndReturnGuards(Base):
             self.db.execute("UPDATE cash_shifts SET close_note='تجربة' WHERE id=?", (self.sh,))
             self.db.execute("UPDATE sale_returns SET reason='سبب تاني' WHERE id=?", (self.ret,))
         sh2 = self.cd.open(self.ctx, 10000)
-        self.cd.close(self.ctx, 10000)
+        self.cd.close(self.ctx, 10000, note="فكة ناقصة", float_ack=True)
         self.assertEqual(self.db.one("SELECT status FROM cash_shifts WHERE id=?", (sh2,))["status"], "closed")

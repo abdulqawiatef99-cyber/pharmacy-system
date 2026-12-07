@@ -616,6 +616,34 @@ class AutoBackup:
             out["offsite_error"] = st.get("offsite_error")
         return out
 
+    def owner_card(self) -> dict:
+        """The home screen's backup card (walk 06/12, defect 3): green only when a verified backup is off this
+        device and inside a sane age. A green card over a PC whose only copies sit next to the database was the
+        false reassurance the owner saw while the real warning was buried in the system screen.
+
+        `reasons` names what is missing, worst first, and the screen writes the line from it: `no_offsite` (no
+        folder set), `offsite_error` (the copy to it failed), `offsite_stale` (older than OFFSITE_STALE_DAYS),
+        plus every reason health() found for the backups on this PC (failed, never, stale, ...).
+        """
+        h = self.health(detail=True)
+        cfg, st = self.settings(), self.state()
+        folder = str(cfg.get("offsite_dir") or "").strip()
+        off = self._when(st.get("offsite_at"))
+        offsite_ok = bool(folder and off and not st.get("offsite_error")
+                          and datetime.now() - off <= timedelta(days=OFFSITE_STALE_DAYS))
+        reasons = list(h["reasons"])
+        if not folder:
+            reasons.append("no_offsite")
+        elif not offsite_ok:
+            reasons.append("offsite_error" if st.get("offsite_error") else "offsite_stale")
+        reasons = list(dict.fromkeys(reasons))          # health() already names a late off-device copy; once is enough
+        green = bool(h["ok"] and offsite_ok)
+        return {"green": green,
+                "level": "ok" if green else ("error" if (not h["ok"] and h["level"] == "error") else "warning"),
+                "reasons": reasons, "last_backup_at": h["last_good_at"],
+                "offsite_set": bool(folder), "offsite_at": st.get("offsite_at") if folder else None,
+                "offsite_ok": offsite_ok}
+
     def _ensure_threads(self) -> None:
         """Start again whichever of the two threads is not running. Called by the watchdog, and by every
         read of the summary: no single thread's death can stop the backups unnoticed."""

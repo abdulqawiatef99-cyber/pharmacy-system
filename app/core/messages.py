@@ -108,6 +108,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد أصناف غير متاحة أو بدون سعر: افتح السطر وحدّد الكمية أو السعر ثم أتمم البيع",
         "en": "Some items are unavailable or have no price: open the line, set the quantity or the price, then complete the sale",
     },
+    "sale.lines_no_price": {
+        "ar": "الفاتورة فيها صنف بدون سعر جمهور: اطلب من المالك أو المدير أن يكتب سعره في بطاقة الصنف (أو في سطر فاتورة الشراء)، ثم أتمم البيع. الصنف الذي يُباع مجانًا يُكتب سعره صفرًا",
+        "en": "The invoice has an item with no public price: ask the owner or a manager to set its price on the item card (or on the purchase invoice line), then complete the sale. An item given away free is saved with a price of zero",
+    },
     "sale.price_changed": {
         "ar": "تغيّر السعر أثناء الإتمام: راجع الفاتورة ثم أتمم البيع",
         "en": "A price changed while completing: check the invoice, then complete the sale",
@@ -402,6 +406,14 @@ MESSAGES.update({
     "cash.float_too_large": {
         "ar": "الفكة التي تبقى في الخزينة أكبر من المبلغ المعدود: قلّل الفكة أو راجع العدّ",
         "en": "The float kept in the drawer is larger than the counted amount: reduce the float or check the count",
+    },
+    "cash.float_short_needs_reason": {
+        "ar": "الفكة للشيفت الجاي ناقصة؛ اكتب سبب النقص قبل الإغلاق",
+        "en": "The float for the next shift is short: write the reason for the shortfall before closing",
+    },
+    "cash.float_short_needs_ack": {
+        "ar": "الفكة للشيفت الجاي ناقصة؛ أكّد إنك شفت النقص قبل الإغلاق",
+        "en": "The float for the next shift is short: confirm you saw the shortfall before closing",
     },
     "cash.denoms_float_mismatch": {
         "ar": "الفئات المعدودة لا تكوّن الفكة التي تبقى في الخزينة: اختر مبلغًا من هذه الفئات، أو بدّل الفئات وعدّها مرة أخرى قبل الإغلاق",
@@ -938,6 +950,46 @@ MESSAGES.update({
         "ar": "لا توجد مساحة كافية لملف النسخة الاحتياطية: {detail}. أفرغ مساحة على القرص ثم أعد المحاولة",
         "en": "There is not enough space for the backup file: {detail}. Free space on the disk, then try again",
     },
+    "backup.restore_local_only": {
+        "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
+        "en": "A restore runs on the pharmacy's own PC only",
+    },
+    "backup.choose_file": {
+        "ar": "اختر ملف النسخة الاحتياطية",
+        "en": "Choose the backup file",
+    },
+    "backup.file_too_large": {
+        "ar": "ملف النسخة الاحتياطية أكبر من 4 جيجا",
+        "en": "The backup file is larger than 4 GB",
+    },
+    "backup.restore_install_only": {
+        "ar": "الاسترجاع من هنا يعمل في النسخة المثبتة فقط. استخدم الأمر restore",
+        "en": "Restoring from here works in the installed copy only. Use the restore command",
+    },
+    "backup.confirm_word": {
+        "ar": "اكتب كلمة التأكيد كما هي مكتوبة على الشاشة؛ لم يتغير شيء",
+        "en": "Type the confirmation word exactly as it is written on the screen; nothing was changed",
+    },
+    "backup.inspect_again": {
+        "ar": "افحص ملف النسخة مرة أخرى قبل الاسترجاع",
+        "en": "Inspect the backup file again before restoring",
+    },
+    "backup.file_unsound": {
+        "ar": "ملف النسخة الاحتياطية غير سليم: {detail}",
+        "en": "The backup file is not sound: {detail}",
+    },
+    "backup.confirm_not_saved": {
+        "ar": "لم نتمكن من حفظ تأكيدك على القرص؛ لم يتغير شيء. حاول مرة أخرى",
+        "en": "Your confirmation could not be saved to disk; nothing was changed. Try again",
+    },
+    "backup.stage_failed": {
+        "ar": "تعذّر تجهيز ملف الاسترجاع: {detail}",
+        "en": "The restore file could not be prepared: {detail}",
+    },
+    "backup.bad_action": {
+        "ar": "أمر غير معروف",
+        "en": "Unknown action",
+    },
     "backup.restore_warnings": {
         "ar": "هذه النسخة بها فرق رصيد في المخزون أو سجل مراجعة مكسور. الملف نفسه سليم والبيانات مقروءة، وستُرجع كما هي. راجع التحذيرات ثم أكّد الموافقة",
         "en": "This backup has a stock balance difference or a broken audit log. The file itself is sound and the data readable, and it will be restored as it is. Check the warnings, then confirm",
@@ -1176,6 +1228,18 @@ MESSAGES.update({
         "ar": "الكود مستخدم لصنف آخر: اكتب كودًا مختلفًا، أو امسح الكود واترك الباركود يعرّف الصنف",
         "en": "The code is already used by another item: write a different code, or clear it and let the barcode identify the item",
     },
+    "catalog.price_required": {
+        "ar": "لا يُحفظ الصنف بدون سعر جمهور: اكتب سعر الجمهور للعبوة، أو اختر «الصنف بدون سعر» إن لم يكن له سعر (عينة أو هدية)، أو اختر له «خدمة»",
+        "en": "An item is not saved without a public price: write the pack's public price, or choose 'Item has no price' if it has none (a sample or a gift), or choose 'Service' for it",
+    },
+    "catalog.price_permission_required": {
+        "ar": "لا يُحفظ الصنف بدون سعر جمهور: محتاج صلاحية تعديل السعر لكتابته، أو اجعله خدمة إن كان بلا سعر",
+        "en": "An item is not saved without a public price: you need the price-editing permission to write it, or make it a service if it has no price",
+    },
+    "catalog.no_price_with_price": {
+        "ar": "«الصنف بدون سعر» لا يُجمع مع سعر: امسح السعر أو أزل العلامة، ثم احفظ",
+        "en": "'Item has no price' cannot be combined with a price: clear the price or remove the tick, then save",
+    },
     "catalog.item_duplicate_on_edit": {
         "ar": "هذا التعديل يجعل الصنف مكررًا مع صنف آخر: غيّر الاسم أو التركيز أو العبوة، أو عدّل الصنف الآخر من «الأصناف»",
         "en": "This change makes the item a duplicate of another one: change the name, strength or pack, or edit the other item on the Items screen",
@@ -1323,5 +1387,31 @@ MESSAGES.update({
     "money.count_invalid": {
         "ar": "المبلغ المعدود غير صحيح: اكتب مبلغًا صفرًا أو أكبر في خانة «المبلغ المعدود» ثم احفظ",
         "en": "The counted amount is not valid: write zero or more in the counted amount field, then save",
+    },
+})
+MESSAGES.update({
+    "catalog.stock_price_mode": {
+        "ar": "اختر طريقة تسعير الرصيد الحالي",
+        "en": "Choose how to price the current stock",
+    },
+    "catalog.stock_price_batches": {
+        "ar": "اختر من التشغيلات المعروضة",
+        "en": "Choose from the batches shown",
+    },
+    "catalog.reprice_not_found": {
+        "ar": "هذا التعديل غير موجود",
+        "en": "This price change was not found",
+    },
+    "catalog.reprice_already_reverted": {
+        "ar": "تم التراجع عن هذا التعديل من قبل",
+        "en": "This price change was already reverted",
+    },
+    "catalog.stock_price_required": {
+        "ar": "الصنف له رصيد حالي: اختر هل يتغير سعره مع سعر الجمهور قبل الحفظ",
+        "en": "This item has stock on the shelf: choose whether its price follows the public price before saving",
+    },
+    "catalog.reprice_not_latest": {
+        "ar": "التراجع متاح لآخر تعديل سعر فقط",
+        "en": "Only the latest price change can be reverted",
     },
 })

@@ -54,7 +54,7 @@ class TestDay(Base):
         s.customer_payment(ctx, self.cust, 1500)
         self.expected_cash = 10000 + 4000 + 1000 + 3600 + 3600 + 5000 - 2000 - 500 + 1500
         self.summary_before_close = self.cd.summary(ctx)
-        self.cd.close(ctx, counted_cash=self.expected_cash, note="")
+        self.cd.close(ctx, counted_cash=self.expected_cash, note="تقفيل تجربة", float_ack=True)
 
     def test_every_report_agrees(self):
         self.assertEqual(self.summary_before_close["expected_cash"], self.expected_cash)
