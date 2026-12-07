@@ -17,7 +17,7 @@ class TestOwnerSummary(SalesCase):
         sid = self.s.create(self.ctx)
         d = self.s.add_line(self.ctx, sid, self.pan, units=13)           # sells it out
         self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=self.ack_all(sid))
-        cd.close(self.ctx, counted_cash=50000 + d["total"] - 100, note="عدّ تجربة", float_left=0)
+        cd.close(self.ctx, counted_cash=50000 + d["total"] - 100, note="عدّ تجربة", float_left=0, float_ack=True)
         r = shift_summary(self.db, self.ctx, shift)
         self.assertIn("1 فاتورة", r["text"])
         self.assertIn("عجز 1.00 ج", r["text"])
@@ -32,7 +32,7 @@ class TestCodexOn422(TestOwnerSummary):
         sid = self.s.create(self.ctx)
         d = self.s.add_line(self.ctx, sid, self.pan, units=13)
         self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=self.ack_all(sid))
-        CashDrawer(self.db).close(self.ctx, counted_cash=50000 + d["total"], note="عدّ تجربة", float_left=0)
+        CashDrawer(self.db).close(self.ctx, counted_cash=50000 + d["total"], note="عدّ تجربة", float_left=0, float_ack=True)
         with self.db.transaction():
             self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (self.pan,))
         staff = replace(self.ctx, permissions=self.ctx.permissions - {"items.hidden"})

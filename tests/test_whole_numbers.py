@@ -28,9 +28,9 @@ class WholeNumbers(PlanCase):
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})
         for bad in ({"10000": 1.5}, {"10000": "1.5"}, {"10000": True}, {"10000": -1}, {"333": 1}):
             with self.subTest(bad=bad):
-                self.call("POST", "/api/cash/close", 422, json={"denominations": bad, "note": "تجربة"})
+                self.call("POST", "/api/cash/close", 422, json={"float_ack": True, "denominations": bad, "note": "تجربة"})
         self.assertIn("expected_cash", self.call("GET", "/api/cash/current"))   # the shift is still open
-        r = self.call("POST", "/api/cash/close", json={"denominations": {"10000": 1}, "note": "تجربة"})
+        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1}, "note": "تجربة"})
         self.assertEqual((r["counted_cash"], r["difference"]), (10000, 0))
 
     def test_work_days_must_be_whole(self):
@@ -88,4 +88,4 @@ class WholeNumberRange(PlanCase):
             with self.subTest(bad=bad):
                 self.call("POST", "/api/cash/open", 422, json={"opening_cash": bad})
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})
-        self.call("POST", "/api/cash/close", 422, json={"note": "فكة ناقصة", "counted_cash": 10**21})
+        self.call("POST", "/api/cash/close", 422, json={"float_ack": True, "note": "فكة ناقصة", "counted_cash": 10**21})

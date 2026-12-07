@@ -373,7 +373,7 @@ class Generator:
                 self.clock.set_local(day, h1, 0)
             drawer.close(who, drawer._expected(self.db.one(
                 "SELECT id FROM cash_shifts WHERE status='open' AND org_id=?", (who.org_id,))["id"]),
-                note="تقفيل تجربة")
+                note="تقفيل تجربة", float_ack=True)
         # ledgers: customers pay on Saturdays, suppliers at the start of the month
         self.clock.set_local(day, 23, 59, 40)
         if day.weekday() == 5:
