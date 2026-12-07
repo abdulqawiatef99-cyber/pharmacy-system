@@ -1196,11 +1196,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def distribution_xlsx(req):
         """«جدول التوزيع» as an Excel file, built on the server from the same permission as the screen: the items
-        sheet of a 30,000-item catalogue is too big to send to the screen and back (QA-29)."""
+        sheet of a 30,000-item catalogue is too big to send to the screen and back (QA-29).
+
+        The language is the person's own screen language when the link does not say one: a screen switched to
+        English after it was drawn still hands over an English file, so the link is never the only word on it
+        (the CI run that turned red on d97aaa0 caught exactly that race)."""
         from urllib.parse import quote
+        from ..core import people
         from ..reports import distribution as dist
-        data = await off_loop(dist.workbook, db, ctx_of(req), req.query_params.get("lang") or "ar")
-        name = "جدول التوزيع.xlsx" if (req.query_params.get("lang") or "ar") != "en" else "distribution-table.xlsx"
+        ctx = ctx_of(req)
+        lang = req.query_params.get("lang") or people.get_prefs(db, ctx.user_id).get("lang") or "ar"
+        data = await off_loop(dist.workbook, db, ctx, lang)
+        name = "distribution-table.xlsx" if lang == "en" else "جدول التوزيع.xlsx"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=distribution.xlsx; filename*=UTF-8''{quote(name)}",
                                  "Cache-Control": "no-store"})

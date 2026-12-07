@@ -228,6 +228,7 @@ async function setLanguage(lang) {
   I18N.on = true; h.lang = "en"; h.dir = "ltr";
   trNode(document.body); document.title = trString(document.title) ?? document.title;
   staffUi(true);                      // the strips are counted sentences: they re-render in this language
+  document.dispatchEvent(new Event("pharm:lang"));   // a screen carrying the language in a link refreshes it here
   if (!I18N.obs) {
     I18N.obs = new MutationObserver((muts) => {
       if (!I18N.on) return;
@@ -7031,8 +7032,12 @@ async function viewDistribution() {
   const noCost = data.totals.no_cost_items
     ? `<p class="muted small">${data.totals.no_cost_items} <span>صنف برصيد من غير تكلفة متسجلة — مش محسوبين صفر ولا داخلين في قيمة المخزون.</span></p>` : "";
   $("#distOut").insertAdjacentHTML("beforeend", `<p class="muted small">${notes.map((n) => `<span>${esc(n)}</span>`).join(" ")}</p>${noCost}`);
-  const file = `/api/reports/distribution.xlsx${I18N.on ? "?lang=en" : ""}`;
-  $("#distXl").href = file;
+  const xlFile = () => `/api/reports/distribution.xlsx${I18N.on ? "?lang=en" : ""}`;
+  const xl = $("#distXl");
+  xl.href = xlFile();                    // right-click and "open in new tab" keep working
+  xl.addEventListener("click", () => { xl.href = xlFile(); });   // the link is the screen's language at the click,
+  // not at the drawing: a language switched afterwards used to leave an Arabic file behind an English screen
+  document.addEventListener("pharm:lang", () => { xl.href = xlFile(); }, { once: true });   // Arabic reloads the page
   $("#distPv").addEventListener("click", () => printPreview($("#distRep"), I18N.on ? "Distribution table" : "جدول التوزيع", sub));
 }
 

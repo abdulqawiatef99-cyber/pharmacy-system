@@ -106,6 +106,30 @@ const { chromium } = require('playwright');
 """
 
 
+SWITCH = r"""const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, out] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const prefs = (lang) => p.evaluate(async (l) => { await fetch('/api/me/prefs', { method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ lang: l }) }); }, lang);
+  await p.goto(base + '/#/distribution');
+  await p.waitForSelector('#distOut table', { timeout: 15000 });
+  const out1 = {};
+  const [d1] = await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('#distXl')]);
+  out1.first = d1.url();
+  await prefs('en');                    // the language changes after the screen was drawn, and the page is not reloaded
+  const [d2] = await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('#distXl')]);
+  out1.second = d2.url();
+  await d2.saveAs(out);
+  await prefs('ar');
+  const [d3] = await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('#distXl')]);
+  out1.third = d3.url();
+  console.log(JSON.stringify(out1));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
 class DistScreen(APICase):
     def setUp(self):
         super().setUp()
@@ -178,6 +202,16 @@ class TestTheScreen(DistScreen):
         self.assertEqual(r["name"], "جدول التوزيع.xlsx")
         wb = load_workbook(out)
         self.assertEqual(wb.sheetnames, ["الملخص", "الأصناف"])
+
+    def test_the_file_follows_the_language_even_when_it_changes_after_the_screen_was_drawn(self):
+        # the CI run that turned red on d97aaa0: an English screen handed over an Arabic sheet, because the link
+        # was decided when the screen was drawn. No waiting on timers: each step clicks and reads the real file.
+        from openpyxl import load_workbook
+        out = str(self.tmp / "switched.xlsx")
+        r = run_node(self, SWITCH, "owner", OWNER_PW, out)
+        self.assertNotIn("lang=", r["first"])                 # drawn in Arabic: the plain link
+        self.assertEqual(load_workbook(out).sheetnames, ["Summary", "Items"])   # switched to English: English file
+        self.assertNotIn("lang=", r["third"])                 # and back to Arabic
 
     def test_a_manager_without_the_cost_permission_cannot_open_the_report_at_all(self):
         # review v3: the report needs costs.read, so a manager is refused the answer, not shown it without costs
