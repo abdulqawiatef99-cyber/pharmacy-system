@@ -1421,9 +1421,23 @@ new MutationObserver(addTourBtn).observe(app, { childList: true });
 // ------------------------------------------------------------------ F36 guided tour — END
 // top bar: the pharmacy's chosen screens first, in its order; the rest stay under "المزيد"
 let NAV_ORDER = null;
+// Owner 07/12 (ease report, item 19-2): the Hikma claim is asked for every month, so it gets its own entry in
+// «المزيد» at the first level instead of being reachable only from «التقارير». The bar's own links are markup; this is
+// where the program decides what sits in the bar and what stays under «المزيد», so the entry is added here — once,
+// and only for a person who may open the claim.
+const NAV_MORE_EXTRA = [["hikma-claim", "مطالبة الحكمة"]];
 function applyNav() {
   const nav = $("#topbar nav"), more = $("#navMore"), menu = $("#navMore .menu");
   if (!nav || !more) return;
+  for (const [k, label] of NAV_MORE_EXTRA) {
+    let a = menu.querySelector(`a[data-nav="${k}"]`);
+    if (!a) {
+      a = document.createElement("a");
+      a.href = `#/${k}`; a.dataset.nav = k; a.id = `nav${k}`; a.textContent = label;
+      menu.append(a);
+    }
+    a.hidden = !canScreen(k);
+  }
   const all = [...nav.querySelectorAll("a[data-nav]")];
   NAV_ORDER ||= all.map((a) => a.dataset.nav);
   const byKey = Object.fromEntries(all.map((a) => [a.dataset.nav, a]));
@@ -6550,6 +6564,9 @@ async function viewHikmaClaim() {
   $("#hkGo").addEventListener("click", () => load().catch((er) => toast(er.message, true)));
   $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
   $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
+  // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
+  // already showed — so the link in «المزيد» lands on a figure and not on a form waiting for «اعرض».
+  load().catch((er) => toast(er.message, true));
 }
 
 // ------------------------------------------------------------------ dispensing notes (U2-21)
