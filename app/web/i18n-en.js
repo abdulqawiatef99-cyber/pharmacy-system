@@ -4362,4 +4362,11 @@ window.I18N_EN = {
 "الأصناف اللي من غير شكل دوائي ليها صف لوحدها في الآخر.": "Items with no dosage form get their own row at the end.",
 "المنتهية صلاحيتها بتتعد لوحدها في عمود، مش مع قرب الانتهاء.": "Already expired lots are counted in a column of their own, apart from near expiry.",
 "التقرير كله يحتاج صلاحية التكلفة: الشاشة والملف بيترفضوا من غيرها.": "The whole report needs the cost permission: the screen and the Excel file are refused without it.",
+"التالي الذي لم يُجرد بعد": "Next item not counted yet",
+"أصناف الجرد": "Items in this count",
+"تم جرده": "Counted",
+"لم يُجرد": "Not counted",
+"تم جرد كل الأصناف": "Every item was counted",
+"تعذر تحميل قائمة الأصناف": "Could not load the item list",
+"لا توجد أصناف في نطاق هذا الجرد": "No items in this count's scope",
 };
