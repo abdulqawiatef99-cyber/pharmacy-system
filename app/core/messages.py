@@ -348,6 +348,39 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "فاتورة مخزن المستشفى تكون على عميل مستشفى الحكمة (شبين أو ميت خلف): اختر العميل من خانة العميل",
         "en": "A hospital-store invoice is for the Nour El Hekma customer (Shebin or Mit Khalaf): choose the customer in the customer box",
     },
+    # ---- مطالبة مستشفى نور الحكمة (M-109)
+    "hikma.claim_issued": {
+        "ar": "مطالبة هذه الفترة سُجلت من قبل (من {start} إلى {end} بإجمالي {total} ج): لا تُنتج مرة أخرى من تلقاء نفسها. اكتب سبب إعادة التوليد ثم اضغط «إعادة توليد المطالبة»، حتى لا تُخصم مرتجعاتها مرتين",
+        "en": "This period's claim was already issued ({start} to {end}, total {total} EGP): it is not produced again by itself. Write the reason and press «Regenerate the claim», so its returns are not deducted twice",
+    },
+    "hikma.claim_earlier_than_issued": {
+        "ar": "مطالبة الفترة من {asked_start} إلى {asked_end} أقدم من آخر مطالبة مسجلة للفرع، وأول مطالبة مسجلة بعدها من {start} إلى {end}: أعد توليد هذه المطالبة من بداية الفترة المطلوبة واكتب السبب",
+        "en": "The claim for {asked_start} to {asked_end} is earlier than the last claim issued for the branch; the first claim issued after it runs {start} to {end}: regenerate that claim from the start of the requested period, and write the reason",
+    },
+    "hikma.claim_regen_reason": {
+        "ar": "اكتب سبب إعادة توليد مطالبة سُجلت من قبل (٣ حروف على الأقل)",
+        "en": "Write the reason for regenerating a claim that was already issued (at least 3 characters)",
+    },
+    "hikma.claim_regen_other": {
+        "ar": "المطالبة المسجلة هذه لفترة أخرى (من {start} إلى {end}): إعادة التوليد تكون لنفس أيام المطالبة المسجلة، أو سجّل مطالبة جديدة للفترة المطلوبة",
+        "en": "That issued claim is for another period ({start} to {end}): a regeneration corrects the issued claim's own days, or record a new claim for the period you want",
+    },
+    "hikma.claim_regen_overlap": {
+        "ar": "التواريخ الجديدة تتقاطع مع مطالبة مسجلة أخرى (من {start} إلى {end}): كل مطالبة مسجلة لها أيامها وحدها. اختر فترة لا تتقاطع معها، أو سجّل مطالبة منفصلة لهذه الأيام",
+        "en": "The new dates touch another issued claim ({start} to {end}): each issued claim keeps its own days. Choose a period that does not touch it, or record a separate claim for those days",
+    },
+    "hikma.claim_changed": {
+        "ar": "أرقام المطالبة اتغيرت بعد ما عرضتها (الإجمالي الآن {now} ج): اعرضها مرة أخرى وراجعها، ثم سجّلها",
+        "en": "The claim's figures changed after you looked at it (the total is now {now} EGP): show it again, check it, then record it",
+    },
+    "hikma.claim_fingerprint": {
+        "ar": "اعرض المطالبة أولًا ثم سجّلها من نفس الشاشة",
+        "en": "Show the claim first, then record it from the same screen",
+    },
+    "hikma.claim_not_found": {
+        "ar": "المطالبة المسجلة غير موجودة: أعد فتح الشاشة واختر الفترة مرة أخرى",
+        "en": "The issued claim was not found: reopen the screen and choose the period again",
+    },
     "sale.drawer_short": {
         "ar": "النقدية في الخزينة لا تكفي لإرجاع {owed} ج للعميل. حوّل المبلغ من الخزينة الرئيسية إلى الخزينة (الخزينة الرئيسية والحسابات ← تحويل بين الحسابات)، أو اطلبه من المدير، ثم ألغِ الفاتورة مرة أخرى.",
         "en": "The drawer does not hold enough cash to give {owed} EGP back to the customer. Move the amount from the main safe to the drawer (Main safe and accounts → Transfer between accounts), or ask the manager, then void the invoice again.",

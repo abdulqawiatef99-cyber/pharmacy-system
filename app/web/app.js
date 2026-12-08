@@ -2010,7 +2010,7 @@ async function viewPurchases() {
     finally { select.disabled = false; }
   });
   if (entrySetting) bindPurchaseEntrySettings();
-  let rows = list, sub = "", totals = null, capped = false;   // QA-29: totals of every match come from the server
+  let rows = list, totals = null, capped = false;   // QA-29: totals of every match come from the server
   const puSorted = (xs) => {
     const k = PU_SORT.k; if (!k) return xs;
     const val = (i) => (k === "total" ? amt(i) ?? 0 : k === "serial_no" ? i.serial_no ?? 0 : String(i[k] ?? ""));
@@ -2064,12 +2064,12 @@ async function viewPurchases() {
     qs.set("totals", "1");
     const got = await api(`/api/purchases?${qs}`);
     if (n !== lseq) return;                            // a late answer never replaces a newer choice (review P2)
-    rows = got.rows; totals = got.totals; capped = got.capped; sub = rangeText(f, t); asked = a; drawList();
+    rows = got.rows; totals = got.totals; capped = got.capped; asked = a; drawList();
   };
   const getRange = wireRange("puRange", (f, t) => loadList(f, t).catch((e) => toast(e.message, true)));
   ["#puSup", "#puSt"].forEach((id) => $(id).addEventListener("change", () => loadList(...getRange()).catch((e) => toast(e.message, true))));
   $("#puOrd").addEventListener("change", () => { PU_SORT = { k: null, desc: true }; loadList(...getRange()).catch((e) => toast(e.message, true)); });   // request 36: the server's order, not an older column click
-  wireTools("pur", () => ({ title: "فواتير الشراء", subtitle: sub + ($("#puSup").value ? ` — ${$("#puSup").selectedOptions[0].text}` : ""), el: $("#puRep"), sheets: [
+  wireTools("pur", () => ({ title: "فواتير الشراء", subtitle: rangeText(asked?.f, asked?.t) + ($("#puSup").value ? ` — ${$("#puSup").selectedOptions[0].text}` : ""), el: $("#puRep"), sheets: [
     { name: "فواتير الشراء", columns: [N("مسلسل"), Tx("المورد"), Tx("رقم فاتورة المورد"), Dt("تاريخ فاتورة المورد"), Mo("تاريخ الإدخال على السيستم"), N("الأصناف"), M("الإجمالي"), Tx("الحالة")],
       rows: visiblePurchases().map((i) => [i.serial_no ?? "", i.supplier_name || "", i.invoice_no || "", i.invoice_date || "", i.created_at, i.lines, amt(i), STATUS[i.status][0]]) }] }));
   $("#puQ").addEventListener("input", drawList);
@@ -3668,7 +3668,8 @@ async function viewItem(id) {
       <button class="btn small">سجّل</button>${ME.permissions.includes("purchases.approve") ? ` <a class="btn small secondary" href="#/supplier-returns/new?item=${esc(id)}">مرتجع للمورد</a>` : ""}</form>
     <p class="muted">يُسجَّل المنتهي والتالف "إعدام". تُسجَّل كل تسوية بسببها واسمك، وتظهر في تقرير خسائر المخزون.</p></section>` : ""}
   ${ME.permissions.includes("inventory.read") ? `<section class="panel" id="mvRep"><div class="row between"><h2>حركة الصنف لفترة</h2>${reportTools("mv")}</div>${rangeBar("mvRange")}
-    <div class="row noprint"><label class="f grow">نوع الحركة <select id="mvTypeSel"><option value="">كل الأنواع</option></select></label></div>
+    <div class="row noprint"><label class="f grow">نوع الحركة <select id="mvTypeSel"><option value="">كل الأنواع</option></select></label>
+      <label class="f grow">الفرع <select id="mvScopeSel"><option value="all">كل الفروع</option><option value="branch">الفرع الحالي</option></select></label></div>
     <div id="mvBox"></div><div id="mvEs"></div></section>` : ""}`;
   document.querySelectorAll(".bars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
   if ($("#altBox")) altPanel(id, $("#altBox"));
@@ -3693,7 +3694,7 @@ async function viewItem(id) {
     }
   });
   if ($("#mvRep")) {
-    let mv = null, mvType = "", lastFrom = null, lastTo = null;
+    let mv = null, mvType = "", mvScope = "", lastFrom = null, lastTo = null;
     const q = (n) => `${n < 0 ? "−" : ""}${fmtStock(Math.abs(n), { pack_size: c.pack_size, base_unit_name: c.base_unit_name }) || 0}`;
     const expTxt = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);
     const drawMoves = () => {
@@ -3708,6 +3709,7 @@ async function viewItem(id) {
           || `<tr><td colspan="10" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>
         <p class="mt"><b>رصيد الصنف لحد <bdi dir="ltr">${esc(dmyDay(mv.to))}</bdi>: ${esc(q(mv.closing))}</b></p>
         ${mv.hospital && (mv.hospital.rows || mv.hospital.closing) ? `<p class="mt"><b>مخزن المستشفى: ${esc(q(mv.hospital.closing))}</b><span class="muted"> رصيد مخزن مستشفى الحكمة آخر المدة لوحده، ومش داخل في رصيد الصيدلية فوق. الحركات المعلمة «مخزن المستشفى» ليها رصيدها لوحدها.</span></p>` : ""}
+        ${mv.scope === "all" && mv.branches > 1 ? `<p class="muted">التقرير ده بيجمع كل الفروع، والكارت فوق للفرع الحالي. اختار «الفرع الحالي» عشان الأرقام تطابق الكارت.</p>` : ""}
         ${mv.filter ? `<p class="muted">الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.</p>` : ""}`;
     };
     const fillTypes = () => {
@@ -3715,6 +3717,14 @@ async function viewItem(id) {
       if (!sel) return;
       sel.innerHTML = `<option value="">كل الأنواع</option>` + mv.types.map((t) => `<option value="${esc(t.type)}">${esc(t.label)} (${t.count})</option>`).join("");
       sel.value = mv.filter || "";
+    };
+    // manager 08/12/2026 (review P2 on #704): the card above counts this branch's stock; «الفرع الحالي» reads the
+    // report the same way. «كل الفروع» is what the report always showed, so it stays the one the screen opens on.
+    const fillScope = () => {
+      const sel = $("#mvScopeSel");
+      if (!sel) return;
+      sel.innerHTML = `<option value="all">كل الفروع</option><option value="branch">الفرع الحالي${mv.branch_name ? ` — ${esc(mv.branch_name)}` : ""}</option>`;
+      sel.value = mv.scope || "all";
     };
     // E-Stock's old movements: read only, never mixed into the balances above (owner request و)
     const drawEstock = async () => {
@@ -3739,8 +3749,8 @@ async function viewItem(id) {
     };
     const loadMoves = async (f, t) => {
       lastFrom = f; lastTo = t;
-      mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}${mvType ? `&type=${encodeURIComponent(mvType)}` : ""}`);
-      fillTypes(); drawMoves();
+      mv = await api(`/api/items/${id}/movements?from=${f}&to=${t}${mvType ? `&type=${encodeURIComponent(mvType)}` : ""}${mvScope ? `&scope=${encodeURIComponent(mvScope)}` : ""}`);
+      fillTypes(); fillScope(); drawMoves();
       drawEstock().catch(() => {});
     };
     wireRange("mvRange", (f, t) => { loadMoves(f, t).catch((err) => toast(err.message, true)); });
@@ -3748,7 +3758,11 @@ async function viewItem(id) {
       mvType = $("#mvTypeSel").value;
       if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
     });
-    wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: rangeText(mv.from, mv.to), el: $("#mvRep"), sheets: [
+    $("#mvScopeSel")?.addEventListener("change", () => {
+      mvScope = $("#mvScopeSel").value;
+      if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
+    });
+    wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: `${rangeText(mv.from, mv.to)} · ${mv.scope === "branch" ? "الفرع الحالي" : "كل الفروع"}`, el: $("#mvRep"), sheets: [
       { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
         rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
           r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
@@ -5708,7 +5722,6 @@ const enDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ""))
   ? `${String(v).slice(8, 10)} ${MON3[+String(v).slice(5, 7) - 1]} ${String(v).slice(0, 4)}` : v);
 const enStamp = (d) => `${String(d.getDate()).padStart(2, "0")} ${MON3[d.getMonth()]} ${d.getFullYear()}`
   + ` ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-const dmyRange = (f, t) => (!f && !t ? "" : f === t ? `يوم ${dmy(f)}` : `من ${dmy(f)} إلى ${dmy(t)}`);
 const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
 // the field's own three parts as ISO: no dialect and no guessing, and a day that does not exist in that month
 // (31/02) gives "" so nothing wrong is ever sent
@@ -6143,12 +6156,17 @@ async function viewSalesSimple() {
   <section class="panel" id="sRep"><div class="row between"><h2 id="sTitle"></h2>${reportTools("sales-list")}</div>
     <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الوقت</th><th>العميل</th><th>الأصناف</th>
     <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><p id="sSum"></p></section>`;
-  let rows = [], sub = "";
+  let rows = [], askedQ = null;                      // the question the rows answer: the title is built from it, not stored
+  const subOf = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(localDay())}`);
+  // the day line on the paper and in the Excel file is the day the rows were asked for, not the day the
+  // button was pressed: a list left open past midnight printed yesterday's invoices under today's date (P2)
+  const docSub = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(q.day || localDay())}`);
   const load = async (f, t) => {
     const no = $("#sNo").value.trim();
-    rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${localDay()}`}`);
-    sub = no ? `فاتورة رقم ${no}` : all ? dmyRange(f, t) : `اليوم ${dmy(localDay())}`;
-    $("#sTitle").textContent = sub;
+    const day = localDay();                          // the day this answer belongs to, kept with the answer
+    rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${day}`}`);
+    askedQ = { no, f, t, day };
+    $("#sTitle").innerHTML = no || !all ? esc(subOf(askedQ)) : subSpan(f, t);
     $("#sBody").innerHTML = rows.map((r) => `<tr class="clickable" data-id="${r.id}"><td><b>${r.sale_no ?? ""}</b></td>
       <td>${esc(dayDmy(r.completed_at))}</td><td>${hhmm(r.completed_at)}</td><td>${esc(r.customer || "—")}</td><td>${r.lines}</td><td><b>${money(r.total)}</b></td>
       <td>${money(r.paid_cash)} / ${money(r.paid_card)} / ${money(r.paid_transfer || 0)} / ${money(r.on_credit)}</td><td>${r.returned_total ? money(r.returned_total) : ""}</td>
@@ -6159,7 +6177,7 @@ async function viewSalesSimple() {
     $("#sSum").innerHTML = rows.length ? `<b>${ok.length} فاتورة — ${money(tot)} ج${ret ? ` · مرتجع ${money(ret)} · الصافي ${money(tot - ret)} ج` : ""}</b>` : "";
     $("#sBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/sales/${tr.dataset.id}`; }));
   };
-  wireTools("sales-list", () => ({ title: "فواتير البيع", subtitle: sub, el: $("#sRep"), sheets: [
+  wireTools("sales-list", () => ({ title: "فواتير البيع", subtitle: askedQ ? docSub(askedQ) : "", el: $("#sRep"), sheets: [
     { name: "الفواتير", columns: [N("رقم"), Mo("الوقت"), Tx("العميل"), N("الأصناف"), M("الإجمالي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), M("مرتجع"), Tx("الحالة")],
       rows: rows.map((r) => [r.sale_no, r.completed_at, r.customer || "", r.lines, r.total, r.paid_cash, r.paid_card, r.paid_transfer || 0, r.on_credit, r.returned_total || 0, r.status === "voided" ? "ملغاة" : "مكتملة"]) }] }));
   if (all) {
@@ -6670,12 +6688,12 @@ async function viewHikmaClaim() {
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
     <div class="row"><label class="f">الفرع <select id="hkB"><option value="shibin">شبين</option><option value="mitkhalaf">ميت خلف</option></select></label>
       <label class="f">من <input type="date" id="hkF" value="${first}"></label><label class="f">إلى <input type="date" id="hkT" value="${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}"></label>
-      <button class="btn" id="hkGo">اعرض</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
+      <button class="btn" id="hkGo">اعرض</button><button class="btn" id="hkSave" disabled>سجّل المطالبة</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
     <details id="hkSet"><summary>عميل كل فرع والدفعة المقدمة</summary><div id="hkSetBox" class="muted">…</div></details>
     <div id="hkOut"></div></section>`;
-  let R = null;
+  let R = null, REGEN = null, WHY = "";
   // review P1: the owner picks each branch's customer (E-Stock codes 50 / 10 are only the default) and the advance
   const drawSet = async () => {
     const st = await api("/api/settings/hikma-claim");
@@ -6703,12 +6721,51 @@ async function viewHikmaClaim() {
   const sec = (title, part, dueLabel) => `<h2>${title}</h2>${part.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th><th>الربح</th><th>%</th></tr></thead><tbody>${rowsOf(part)}</tbody>
     <tfoot><tr><th>الإجمالي (${part.lines.length} صنف)</th><th></th><th class="num">${money(part.value)}</th><th class="num">${money(part.cost)}</th><th class="num">${money(part.margin)}</th><th></th></tr></tfoot></table>
     <p>نصيب المستشفى من الربح ${money(part.hospital_half)} · <b>${dueLabel} ${money(part.due)}</b></p>` : `<p class="muted">مفيش</p>`}`;
-  const load = async () => {
-    R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${$("#hkF").value}&to=${$("#hkT").value}`);
+  // M-109: a period that was issued is not produced again by itself — the returns a claim deducted would be
+  // deducted twice. The block is the server's (hikma_claims); the screen asks for the reason and regenerates on
+  // purpose, and the reason is kept with the claim.
+  const blocked = (er) => {
+    const d = er.details || {};
+    // P3 on v3: the message named the issued claim's dates while the regeneration writes the form's dates, so it
+    // says here that the dates will change.
+    const want = [$("#hkF").value, $("#hkT").value];
+    const moved = (want[0] && want[1] && (want[0] !== d.from || want[1] !== d.to))
+      ? `<p class="muted small">التواريخ هتتغير لـ ${esc(want[0])} → ${esc(want[1])} بدل ${esc(d.from || "")} → ${esc(d.to || "")}.</p>` : "";
+    $("#hkOut").innerHTML = `<h2>الفترة دي اتسجلت قبل كده</h2>
+      <p class="t-warn">مطالبة من ${esc(d.from || "")} إلى ${esc(d.to || "")} بإجمالي ${money(d.total || 0)} ج مسجلة${d.note ? ` — سبب آخر تعديل: ${esc(d.note)}` : ""}. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.</p>
+      ${moved}
+      <label class="f">سبب إعادة التوليد <input id="hkWhy" maxlength="300" value="${esc(WHY)}"></label>
+      <p class="t-warn small" id="hkWhyErr" hidden>اكتب سبب إعادة التوليد (٣ حروف على الأقل)</p>
+      <button class="btn" id="hkRegen">إعادة توليد المطالبة</button>
+      <p class="muted small">إعادة التوليد بتستبدل أرقام المطالبة المسجلة، والسبب بيتسجل في سجل التغييرات.</p>`;
+    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = true;
+    $("#hkRegen").addEventListener("click", () => withBusy($("#hkRegen"), async () => {
+      WHY = $("#hkWhy").value.trim();
+      const short = WHY.length < 3;        // the server asks for three characters: the screen says the same, in place
+      $("#hkWhyErr").hidden = !short;
+      if (short) return $("#hkWhy").focus();
+      try { await load(d.claim_id); toast("المطالبة اتولدت تاني — راجع الأرقام واحفظها"); }
+      catch (e2) { toast(e2.message, true); }
+    }));
+  };
+  // Codex P2 on M-109 (the issue order): a claim for a period before the last one issued for the branch is refused,
+  // and the message names that claim's period and the period to use instead. It stays on the screen where the
+  // figures would be, not in a toast that fades before it is read.
+  const refused = (er) => {
+    $("#hkOut").innerHTML = `<h2>هذه الفترة أقدم من آخر مطالبة مسجلة</h2><p class="t-warn">${esc(er.message)}</p>`;
+    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = true;
+  };
+  const load = async (regen = null) => {
+    REGEN = regen || null;
+    R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${$("#hkF").value}&to=${$("#hkT").value}`
+      + (regen ? `&regen=${encodeURIComponent(regen)}` : ""));
     const a = R.account;
+    $("#hkSave").disabled = false;
+    $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(R.from)} إلى ${esc(R.to)} (${R.invoices} فاتورة)</h2>
+      ${R.saved ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>` : ""}
       ${R.no_cost_lines ? `<p class="t-err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر. راجعها قبل ما تبعت المطالبة.</p>` : ""}
-      <p class="muted small">المطالبة صافية من أي مرتجع لحد النهارده. لو طلعت مطالبة فترة قديمة تاني، مرتجعاتها اللي اتخصمت في فترة بعدها هتتخصم مرتين.</p>
+      <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
       ${sec("مخزن الصيدلية", R.pharmacy, "المطلوب")}${sec("مخزن مستشفيات الحكمة", R.hospital, "نصيبنا")}
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
       <div class="totals"><div>إجمالي مستحقات الفترة<b>${money(R.due)}</b></div><div>− الدفعة المقدمة<b>${money(R.advance)}</b></div>
@@ -6731,7 +6788,20 @@ async function viewHikmaClaim() {
     sh.push({ name: "الملخص", columns: [Tx("البند"), M("المبلغ")], rows: sum });
     return sh;
   };
-  $("#hkGo").addEventListener("click", () => load().catch((er) => toast(er.message, true)));
+  $("#hkGo").addEventListener("click", () => withBusy($("#hkGo"), async () => {
+    WHY = "";
+    try { await load(); } catch (er) { if (er.code === "claim_issued") return blocked(er); if (er.code === "claim_earlier_than_issued") return refused(er); toast(er.message, true); }
+  }));
+  $("#hkSave").addEventListener("click", () => withBusy($("#hkSave"), async () => {
+    try {
+      const r = await api("/api/reports/hikma-claim/issue", { method: "POST", body: {
+        branch: $("#hkB").value, from: $("#hkF").value, to: $("#hkT").value, note: WHY, regen: REGEN,
+        expected: R.fingerprint } });
+      R = r.claim; REGEN = r.saved.id;
+      toast("✓ المطالبة اتسجلت");
+      await load(REGEN);
+    } catch (er) { toast(er.message, true); }
+  }));
   $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
   $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
   // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
@@ -6739,7 +6809,12 @@ async function viewHikmaClaim() {
   // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
   // toast the moment the link is opened — on a pharmacy whose branch customer is not picked yet that was the first
   // thing the person saw. «اعرض» still says it loudly when he asks for the report himself.
-  load().catch((er) => { const o = $("#hkOut"); if (o) o.innerHTML = `<p class="muted">${esc(er.message)}</p>`; });
+  // P2 on v3: on a period already issued this read left a grey line and «سجّل المطالبة» disabled, with no way to
+  // regenerate except pressing «اعرض»; it goes through the same block handler as «اعرض» now.
+  load().catch((er) => {
+    if (er.code === "claim_issued") return blocked(er);
+    const o = $("#hkOut"); if (o) o.innerHTML = `<p class="muted">${esc(er.message)}</p>`;
+  });
 }
 
 // ------------------------------------------------------------------ dispensing notes (U2-21)
@@ -7010,7 +7085,7 @@ async function viewDistribution() {
   // an English screen reads its dates, not 07/12 which reads as 12 July there (review P2-4). The line under the
   // title is built from the language that is on when it is drawn, and drawn again when the language arrives
   // after the screen: the dictionary can load later than the first draw, and a line drawn in Arabic and
-  // translated afterwards kept 10/09/2026 on an English screen (owner 08/12). The printed page takes the same
+  // translated afterwards kept 10/09/2026 on an English screen (manager 08/12). The printed page takes the same
   // text at the click, so the screen and the paper never disagree.
   const subEl = $("#distSub");
   const subParts = () => {
@@ -9477,7 +9552,7 @@ async function viewMoney() {
   });
   const load = async () => {
     sum = await api(`/api/money/summary?from=${range[0]}&to=${range[1]}&by=${by}`);
-    $("#mSumBox").innerHTML = `<p><b>${esc(rangeText(sum.from, sum.to))}</b> — الدخل: ${money(sum.total_in)} ج · الخرج: ${money(sum.total_out)} ج</p>
+    $("#mSumBox").innerHTML = `<p><b>${subSpan(sum.from, sum.to)}</b> — الدخل: ${money(sum.total_in)} ج · الخرج: ${money(sum.total_out)} ج</p>
       ${sum.periods.map((p) => `<div class="panel sub"><div class="row between"><h3>${esc(p.period)}</h3><span>الدخل: <b class="ok">${money(p.in)}</b> · الخرج: <b>${money(p.out)}</b> · الصافي: <b>${money(p.net)}</b></span></div>
         <table><thead><tr><th>البيان</th><th>دخل</th><th>خرج</th></tr></thead><tbody>
         ${p.by_kind.map((k) => `<tr class="${k.flow ? "" : "muted"}"><td>${esc(k.label)}${k.flow ? "" : " <small>(بين أماكن الصيدلية أو رصيد قديم، مش دخل ولا مصروف)</small>"}</td><td class="num">${k.in ? money(k.in) : ""}</td><td class="num">${k.out ? money(k.out) : ""}</td></tr>`).join("")}</tbody></table>
@@ -9946,7 +10021,7 @@ async function viewSuppliers() {
     const load = async (f, t) => {
       st = await api(`/api/suppliers/statements?from=${f}&to=${t}${$("#stType").value ? `&type=${$("#stType").value}` : ""}`);
       const T = st.totals;
-      $("#stBox").innerHTML = `<p><b>${esc(rangeText(st.from, st.to))}</b></p><div class="tablewrap"><table><thead><tr><th>المورد</th><th>النوع</th><th>رصيد أول المدة</th><th>مسحوبات (${T.invoices} فاتورة)</th><th>مرتجع</th><th>المدفوع</th><th>تسويات</th><th>رصيد آخر المدة</th></tr></thead><tbody>
+      $("#stBox").innerHTML = `<p><b>${subSpan(st.from, st.to)}</b></p><div class="tablewrap"><table><thead><tr><th>المورد</th><th>النوع</th><th>رصيد أول المدة</th><th>مسحوبات (${T.invoices} فاتورة)</th><th>مرتجع</th><th>المدفوع</th><th>تسويات</th><th>رصيد آخر المدة</th></tr></thead><tbody>
         ${st.rows.map((r) => `<tr class="clickable" data-sgo="${esc(r.supplier_id)}"><td><b>${esc(r.name)}</b></td><td>${esc(SUP_TYPE[r.type] || "—")}</td><td class="num">${money(r.opening)}</td>
           <td class="num">${money(r.purchases)} <small class="muted">(${r.invoices})</small></td><td class="num">${money(r.returns)}</td><td class="num ok">${money(r.payments)}</td>
           <td class="num">${r.adjustments ? money(r.adjustments) : ""}</td><td class="num"><b>${money(r.closing)}</b></td></tr>`).join("") || `<tr><td colspan="8" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody>
@@ -10655,7 +10730,7 @@ async function viewExpenses(period) {
     <p class="muted">${ME.role === "owner" ? "مصروفاتك تُعتمد مباشرة." : `ينتظر المصروف موافقة ${canA ? "المالك إذا كان أكبر من " + money(r.manager_limit) + " ج" : "المدير أو المالك"} قبل احتسابه.`}</p></form>
   ${canA && pending.length ? `<section class="panel"><h2>⚠ بانتظار موافقتك (${pending.length})</h2>${exTable(pending, true)}</section>` : ""}
   ${canA ? `<section class="panel" id="scBox"></section>` : ""}
-  <section class="panel" id="exRep"><div class="row between"><h2>المصروفات — ${esc(rangeText(pf, pt))}</h2>${reportTools("exp")}</div>
+  <section class="panel" id="exRep"><div class="row between"><h2>المصروفات — ${subSpan(pf, pt)}</h2>${reportTools("exp")}</div>
     <div class="row between noprint"><div id="exRangeBox"></div>${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</div>
     ${exTable(r.expenses, false)}
     <p><b>الإجمالي المعتمد: ${money(r.totals ? r.totals.approved : r.expenses.filter((e) => e.status === "approved").reduce((a, e) => a + e.amount, 0))} ج</b></p>
@@ -10755,8 +10830,8 @@ async function viewProfit() {
   app.innerHTML = `<section class="panel"><h1>الربح</h1>${rangeBar("prRange")}</section><div id="prBox"></div>`;
   wireRange("prRange", async (f, t) => {
     try {
-      const r = await api(`/api/reports/profit?from=${f}&to=${t}`), sub = rangeText(f, t);
-      $("#prBox").innerHTML = `<section class="panel" id="prRep"><div class="row between"><h2>${esc(sub)}</h2>${reportTools("profit")}</div><div class="totals">
+      const r = await api(`/api/reports/profit?from=${f}&to=${t}`);
+      $("#prBox").innerHTML = `<section class="panel" id="prRep"><div class="row between"><h2>${subSpan(r.from, r.to)}</h2>${reportTools("profit")}</div><div class="totals">
         <div>المبيعات (بعد المرتجع)<b>${money(r.revenue)}</b><span>${r.invoices} فاتورة · خصومات ${money(r.discount)}${r.claim_discounts ? ` · خصم المطالبات: ${money(r.claim_discounts)}` : ""}</span></div>
         <div>تكلفة البضاعة المباعة<b>${money(r.cost)}</b></div>
         <div class="${r.gross_profit >= 0 ? "t-ok" : "t-err"}">مجمل الربح<b>${money(r.gross_profit)}</b>${r.gross_margin_pct != null ? `<span>${r.gross_margin_pct}%</span>` : ""}</div>
@@ -10769,7 +10844,7 @@ async function viewProfit() {
         ${r.delivery_fees ? `<p class="muted">رسوم توصيل: ${money(r.delivery_fees)} ج (محسوبة في مجمل الربح)</p>` : ""}
         <h2 class="mt">المصروفات حسب البند</h2><table><tbody>${r.expenses.map((e) => `<tr><td>${esc(e.category)}</td><td class="num">${money(e.amount)}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table>
         <p class="muted">الرواتب المصروفة من شاشة الرواتب تُسجَّل هنا مصروفًا "رواتب وأجور".</p></section>`;
-      wireTools("profit", () => ({ title: "تقرير الربح", subtitle: sub, el: $("#prRep"), sheets: [
+      wireTools("profit", () => ({ title: "تقرير الربح", subtitle: rangeText(r.from, r.to), el: $("#prRep"), sheets: [
         { name: "الملخص", columns: [Tx("البيان"), M("المبلغ")], rows: [["المبيعات بعد المرتجع", r.revenue], ["الخصومات", r.discount], ["تكلفة البضاعة", r.cost],
           ["مجمل الربح", r.gross_profit], ["المصروفات المعتمدة", r.expenses_total], ["خصومات مكتسبة من الموردين", r.supplier_discounts || 0],
           ["خصم المطالبات", r.claim_discounts || 0], ["صافي الربح", r.net_profit], ["رسوم التوصيل", r.delivery_fees || 0]] },
@@ -10934,7 +11009,18 @@ function wireTools(key, spec) {
 }
 const M = (label) => ({ label, type: "money" }), N = (label) => ({ label, type: "int" }), Tx = (label) => ({ label }), Dt = (label) => ({ label, type: "date" }),
   Mo = (label) => ({ label, type: "moment" });   // a recorded moment: the export writes it, the row sends the stored value
-const rangeText = (f, t) => (f === t ? `يوم ${dmyDay(f)}` : `من ${dmyDay(f)} إلى ${dmyDay(t)}`);   // a report header reads day-first, like the screen
+// a report's period line in the language on screen at this moment: «من 01/12/2026 إلى 05/12/2026» or
+// "01 Dec 2026 to 05 Dec 2026". Every header, printed page and Excel file takes it from here at the moment it is
+// used, never stored: a line kept from an earlier draw keeps the earlier language (manager 08/12).
+const rangeText = (f, t, en = isEn()) => (!f && !t ? "" : en ? (f === t ? enDay(f) : `${enDay(f)} to ${enDay(t)}`) : (f === t ? `يوم ${dmyDay(f)}` : `من ${dmyDay(f)} إلى ${dmyDay(t)}`));
+// a period line written into the page: the span carries the two days, so the line is built again in the language
+// that landed after the draw (setLanguage sends pharm:lang) - a line drawn in Arabic and translated afterwards
+// kept 10/09/2026 on an English page
+const subSpan = (f, t) => (f && t ? `<span data-sub="${esc(f)}|${esc(t)}">${esc(rangeText(f, t))}</span>` : "");
+function refreshSubs(root = document) {
+  root.querySelectorAll("[data-sub]").forEach((el) => { const [f, t] = el.dataset.sub.split("|"); el.textContent = rangeText(f, t); });
+}
+document.addEventListener("pharm:lang", () => refreshSubs());
 
 // ------------------------------------------------------------------ owner reports (من تاريخ لتاريخ)
 const Pc = (label) => ({ label, type: "num" });
@@ -11114,7 +11200,7 @@ async function viewOwnerReports() {
       const r = await api(`/api/reports/owner/${cur}?from=${F}&to=${T}`);
       if (rep.key !== cur) return;
       R = r;
-      $("#orBox").innerHTML = `<h2><span>${rep.title}</span> — <span>${esc(rangeText(r.from, r.to))}</span></h2>${r.truncated ? `<p class="badge b-warn">⚠ أول 5000 سطر فقط — قلّل الفترة</p>` : ""}${rep.html(r)}`;
+      $("#orBox").innerHTML = `<h2><span>${rep.title}</span> — <span>${subSpan(r.from, r.to)}</span></h2>${r.truncated ? `<p class="badge b-warn">⚠ أول 5000 سطر فقط — قلّل الفترة</p>` : ""}${rep.html(r)}`;
     } catch (err) { $("#orBox").innerHTML = ""; toast(err.message, true); }
   };
   document.querySelectorAll("[data-or]").forEach((b) => b.addEventListener("click", () => {
@@ -11135,8 +11221,8 @@ async function viewReports() {
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
   const sales = async (f, t) => {
     const r = await api(`/api/reports/sales?from=${f}&to=${t}`);
-    const maxH = Math.max(1, ...r.by_hour.map((x) => x.total)), sub = rangeText(r.from, r.to);
-    $("#rSales").innerHTML = `<section class="panel" id="rSalesBox"><div class="row between"><h2>المبيعات — ${esc(sub)}</h2>${reportTools("sales")}</div>
+    const maxH = Math.max(1, ...r.by_hour.map((x) => x.total));
+    $("#rSales").innerHTML = `<section class="panel" id="rSalesBox"><div class="row between"><h2>المبيعات — ${subSpan(r.from, r.to)}</h2>${reportTools("sales")}</div>
     <div class="totals"><div>الفواتير<b>${r.totals.n}</b></div><div>المبيعات<b>${money(r.totals.total)}</b></div>
       <div>المرتجع<b>${money(r.totals.returns)}</b></div><div>الخصومات<b>${money(r.totals.discount)}</b></div>${r.totals.rounding ? `<div>تقريب النقدي (مش مبيعات)<b>${money(r.totals.rounding)}</b></div>` : ""}</div>
     <div class="grid2 mt"><section class="panel"><h2>يوم بيوم</h2>
@@ -11148,7 +11234,7 @@ async function viewReports() {
       ${r.top_items.map((x) => `<tr><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, it(x)))}</td><td class="num">${money(x.revenue)}</td>${can("costs.read") ? `<td class="num">${x.profit != null ? money(x.profit) : "—"}</td>` : ""}</tr>`).join("") || `<tr><td colspan="4" class="muted">لا يوجد</td></tr>`}</tbody></table></section></section>`;
     document.querySelectorAll(".hbars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
     estockReportBelow($("#rSalesBox"), r.from, r.to, r.totals.total).catch(() => {});   // U4: same basis, before returns
-    wireTools("sales", () => ({ title: "تقرير المبيعات", subtitle: sub, el: $("#rSalesBox"), sheets: [
+    wireTools("sales", () => ({ title: "تقرير المبيعات", subtitle: rangeText(r.from, r.to), el: $("#rSalesBox"), sheets: [
       { name: "يوم بيوم", columns: [Dt("اليوم"), N("فواتير"), M("الإجمالي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), M("مرتجع"), M("تقريب النقدي")],
         rows: r.daily.map((d) => [d.day, d.n, d.total, d.cash, d.card, d.transfer, d.credit, d.returns, d.rounding || 0]),
         total: ["الإجمالي", r.totals.n, r.totals.total, null, null, null, null, r.totals.returns, r.totals.rounding || 0] },

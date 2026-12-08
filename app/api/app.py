@@ -1444,7 +1444,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def item_moves(req):
         qp = req.query_params
         return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", ""),
-                                     qp.get("type")))
+                                     qp.get("type"), scope=qp.get("scope") or "all"))
 
     @handler
     async def item_action(req):
@@ -3628,7 +3628,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def hikma_claim_api(req):
         from ..reports import hikma_claim as hk
         ctx, q = ctx_of(req), req.query_params
-        return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or ""))
+        return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or "",
+                                q.get("regen") or None))
+
+    @handler
+    async def hikma_claim_issue_api(req):
+        """Record the claim as issued (or correct an issued one with `regen` + the reason in `note`)."""
+        from ..reports import hikma_claim as hk
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(hk.issue, db, ctx, str(b.get("branch") or ""), str(b.get("from") or ""),
+                                         str(b.get("to") or ""), str(b.get("note") or ""), b.get("regen") or None,
+                                         str(b.get("expected") or "")))
 
     @handler
     async def hospital_store_settings_api(req):
@@ -4592,6 +4603,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/slow-requests", slow_requests),
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
+        Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
