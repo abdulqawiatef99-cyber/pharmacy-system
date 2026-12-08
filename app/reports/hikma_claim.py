@@ -11,11 +11,15 @@ their own line («يُخصم: مرتجعات عن مطالبات سابقة»). 
 An issued claim (`issue`) is kept, and the same days — or any day overlapping them — are refused until the owner
 regenerates it on purpose with a written reason, so an old period's returns are never deducted twice (M-109).
 Claims are issued oldest period first, per branch and customer: a claim whose period starts before the last issued
-claim of that branch and customer ends is refused (owner, 8/12/2026). The message names the skipped period and the
-route that works — the first claim issued after the gap, regenerated with its period widened over the gap — because
-widening the last claim would swallow the ones between. A period's reversal of an earlier period's returns is measured
-from the end of the claim issued before it, so issuing the periods out of order measured the same units against the
-wrong claim and left the later period neither refused nor corrected (Codex P2 on M-109).
+claim of that branch and customer ends is refused, and the message names the skipped period (manager, 8/12/2026).
+The route that works — the first claim issued after the gap, regenerated with its period widened from the day after the
+claim before the gap, so the whole uncovered stretch is covered and no day of it is left unclaimable — is the guard
+review's (P2, 12:53), not the brief's: it is not the last issued claim, because widening that one would swallow the
+claims between it and the gap (Codex P2 on #711). A period's reversal of an earlier period's returns is measured from
+the end of the claim issued before it, so issuing the periods out of order measured the same units against the wrong
+claim and left the later period neither refused nor corrected (Codex P2 on M-109). The message never names a route the
+rules refuse: when the widening would run past the three-month limit of one claim, it says so and names no route,
+because that regeneration cannot be accepted.
 
 Read only, except `issue`. Owner / anyone with costs.read (the internal copy shows the cost). Money is integer
 piastres; cost is summed in Decimal and rounded half up once per figure, and the claim's half-margin is rounded once.
@@ -26,7 +30,7 @@ import hashlib
 import json
 import math
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit
@@ -38,6 +42,7 @@ from ..db import Database, new_id
 KEY = "hikma_claim"
 BRANCHES = {"shibin": ("مستشفى نور الحكمة – فرع شبين", 50), "mitkhalaf": ("مستشفى نور الحكمة – فرع ميت خلف", 10)}
 DEFAULT_ADVANCE = 1_000_000            # 10,000.00 EGP
+_MAX_PERIOD_DAYS = 92                  # one claim covers at most three months (the period check below)
 OWNERS = ("pharmacy", "hospital")
 
 
@@ -193,23 +198,41 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str) -> list[dict]:
     return out
 
 
-def saved_claim(db: Database, org: str, branch: str, date_from: str, date_to: str,
+def saved_claim(db: Database, org: str, branch: str, date_from: str, date_to: str, customer_id: str | None,
                 exclude: str | None = None) -> dict | None:
-    """The claim already issued for this branch that shares a day with the period, if any. Two issued claims of one
-    branch never overlap, so a return that one of them deducted can never be deducted by a second one.
+    """The claim already issued for this branch and customer that shares a day with the period, if any. Two issued
+    claims of one branch and customer never overlap, so a return that one of them deducted can never be deducted by a
+    second one.
+
+    The customer filter is the guard's and the measurement's own (P3 on v11): a branch whose customer was changed
+    kept the old customer's claims in the overlap check, so the new customer's claim for the same days was refused as
+    `claim_issued` naming a row that is not its own.
 
     `exclude` leaves one row out: the claim a regeneration is correcting is not the claim in its own way, and every
-    other row of the branch is, so a correction cannot widen its days over a second issued claim (P1 on v3)."""
-    sql = "SELECT * FROM hikma_claims WHERE org_id=? AND branch=? AND date_from<=? AND date_to>=?"
-    args: list = [org, branch, date_to, date_from]
+    other row of the branch and customer is, so a correction cannot widen its days over a second issued claim (P1 on
+    v3)."""
+    sql = ("SELECT * FROM hikma_claims WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)"
+           " AND date_from<=? AND date_to>=?")
+    args: list = [org, branch, customer_id, date_to, date_from]
     if exclude:
         sql += " AND id<>?"
         args.append(exclude)
     return db.one(sql + " ORDER BY date_from, created_at LIMIT 1", tuple(args))
 
 
+def previous_issued(db: Database, org: str, branch: str, customer_id: str | None, before: str) -> dict | None:
+    """The claim issued for this customer whose period ends last before `before`: the claim that ends just before the
+    uncovered stretch a refused period belongs to. P3 on v11: a request for only part of that stretch (15-28 February
+    with March issued) must be widened from the day after this claim's end, not from the requested start, or the days
+    between them belong to no claim and can never be claimed."""
+    row = db.one("SELECT * FROM hikma_claims WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)"
+                 " AND date_to<? ORDER BY date_to DESC, date_from DESC, created_at DESC LIMIT 1",
+                 (org, branch, customer_id, before))
+    return dict(row) if row else None
+
+
 def last_issued(db: Database, org: str, branch: str, customer_id: str | None) -> dict | None:
-    """The claim the branch issued last for this customer: the one whose period ends latest. Owner, 8/12/2026: a
+    """The claim the branch issued last for this customer: the one whose period ends latest. Manager, 8/12/2026: a
     claim for a period earlier than this one is refused, so a branch's periods are issued oldest first.
 
     The customer filter is `_measured_from`'s own: a branch whose customer was changed measures nothing against the
@@ -338,7 +361,8 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             before = db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (regen, ctx.org_id))
             if not before:
                 raise NotFound(msg("hikma.claim_not_found"))
-            other = saved_claim(db, ctx.org_id, branch, r["from"], r["to"], exclude=regen)   # issued meanwhile?
+            other = saved_claim(db, ctx.org_id, branch, r["from"], r["to"], r["customer_id"],
+                                exclude=regen)   # issued meanwhile?
             if other:
                 raise Conflict(msg("hikma.claim_regen_overlap", start=other["date_from"], end=other["date_to"]),
                                code="claim_regen_overlap",
@@ -353,7 +377,8 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                          after=_audit_figures(r, note))
             row = dict(db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (regen, ctx.org_id)))
         else:
-            again = saved_claim(db, ctx.org_id, branch, r["from"], r["to"])   # two screens at once: one of them wins
+            # two screens at once: one of them wins
+            again = saved_claim(db, ctx.org_id, branch, r["from"], r["to"], r["customer_id"])
             if again:
                 raise Conflict(msg("hikma.claim_issued", start=again["date_from"], end=again["date_to"],
                                    total=f"{again['total'] / 100:,.2f}"), code="claim_issued",
@@ -417,13 +442,15 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
         raise ValidationFailed("اختر الفترة")
-    if d2 < d1 or (d2 - d1).days > 92:
+    if d2 < d1 or (d2 - d1).days > _MAX_PERIOD_DAYS:
         raise ValidationFailed("الفترة من يوم لـ 3 شهور")
     org = ctx.org_id
-    # M-109: a period that shares a day with a claim already issued for this branch is not produced again by itself:
-    # its returns were deducted by the issued claim, and producing it again would deduct them a second time. The one
-    # way through is the owner's explicit regeneration (`regen` = the issued claim's id, with a written reason).
-    issued = saved_claim(db, org, branch, d1.isoformat(), d2.isoformat())
+    st = settings(db, org)[branch]
+    cid = st["customer_id"]      # read before the overlap checks: they are scoped by it, like the guard (P3 on v11)
+    # M-109: a period that shares a day with a claim already issued for this branch and customer is not produced again
+    # by itself: its returns were deducted by the issued claim, and producing it again would deduct them a second time.
+    # The one way through is the owner's explicit regeneration (`regen` = the issued claim's id, with a written reason).
+    issued = saved_claim(db, org, branch, d1.isoformat(), d2.isoformat(), cid)
     if regen and (not issued or issued["id"] != regen):
         # A regeneration names the claim it corrects: the one issued for these very days of this branch. Anything
         # else would write one period's figures into another period's row (M1 on v1), so it is refused here rather
@@ -448,18 +475,16 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         # P1 on v3: the regeneration wrote the form's dates onto its row without looking at the branch's other issued
         # claims, so a claim could be widened over a second one and the days they shared could deduct a return
         # twice. The row being corrected is left out of the check; any other row the new days touch refuses it.
-        other = saved_claim(db, org, branch, d1.isoformat(), d2.isoformat(), exclude=regen)
+        other = saved_claim(db, org, branch, d1.isoformat(), d2.isoformat(), cid, exclude=regen)
         if other:
             raise Conflict(msg("hikma.claim_regen_overlap", start=other["date_from"], end=other["date_to"]),
                            code="claim_regen_overlap",
                            details={"claim_id": other["id"], "from": other["date_from"], "to": other["date_to"],
                                     "total": other["total"], "note": other["note"]})
-    st = settings(db, org)[branch]
-    cid = st["customer_id"]
     if not cid:
         raise ValidationFailed("اختار عميل الفرع ده الأول (مفيش عميل بكود إي ستوك المتفق عليه)", code="no_customer")
     if not regen:
-        # Owner 08/12/2026: issuing a claim for a period earlier than the last issued claim of the branch and
+        # Manager 08/12/2026: issuing a claim for a period earlier than the last issued claim of the branch and
         # customer is refused. A period's reversal of an earlier period's returns is measured from the end of the
         # claim issued before it (`_measured_from`), so a period issued out of order measured its reversal against a
         # claim the missing period's own reversal was not yet taken off: February issued after March reversed the
@@ -477,11 +502,33 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             # One always exists here: `last` ends after d1 and shares no day with the request (that is refused
             # above), so it starts after d1; `last` is the fallback that keeps the refusal itself unchanged.
             named = first_after(db, org, branch, cid, d1.isoformat()) or last
+            # The widening starts the day after the claim that ends just before the gap, not at the requested start:
+            # a request for part of the gap (15-28 February, with March issued) widened from the 15th would leave
+            # 1-14 February in no claim, and no later request can cover them (P3 on v11). With no claim before the
+            # gap, the requested start is the first day of it.
+            prev = previous_issued(db, org, branch, cid, d1.isoformat())
+            widen_from = (date.fromisoformat(prev["date_to"]) + timedelta(days=1)).isoformat() if prev \
+                else d1.isoformat()
+            # A regeneration is a claim too, and one claim covers at most `_MAX_PERIOD_DAYS` days, so a widening that
+            # starts before the named claim's end minus the limit cannot be accepted. The message must never name a
+            # route the rules refuse: saying it would send the owner to a screen that can only refuse him again. The
+            # earliest start a widening of `named` can have is that day; the days before it cannot be covered by any
+            # claim at all, because every new period starts before the last issued one ends (Codex P2 at :481 on #711).
+            earliest = (date.fromisoformat(named["date_to"]) - timedelta(days=_MAX_PERIOD_DAYS)).isoformat()
+            if widen_from < earliest:
+                raise Conflict(msg("hikma.claim_earlier_than_issued_too_long", asked_start=d1.isoformat(),
+                                   asked_end=d2.isoformat(), start=named["date_from"], end=named["date_to"],
+                                   widen_from=widen_from, earliest=earliest),
+                               code="claim_earlier_than_issued",
+                               details={"claim_id": named["id"], "from": named["date_from"], "to": named["date_to"],
+                                        "total": named["total"], "note": named["note"], "widen_from": widen_from,
+                                        "earliest_start": earliest, "widen_too_long": True})
             raise Conflict(msg("hikma.claim_earlier_than_issued", asked_start=d1.isoformat(),
-                               asked_end=d2.isoformat(), start=named["date_from"], end=named["date_to"]),
+                               asked_end=d2.isoformat(), start=named["date_from"], end=named["date_to"],
+                               widen_from=widen_from),
                            code="claim_earlier_than_issued",
                            details={"claim_id": named["id"], "from": named["date_from"], "to": named["date_to"],
-                                    "total": named["total"], "note": named["note"]})
+                                    "total": named["total"], "note": named["note"], "widen_from": widen_from})
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
     sales = [r["id"] for r in db.all("SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
                                      " AND completed_at>=? AND completed_at<?", (org, cid, lo, hi))]

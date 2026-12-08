@@ -5,14 +5,20 @@ issuing March before February's left February's reversal out of March, and when 
 was neither a refusal nor an update: both claims measured their reversal against the January claim, and the two took
 34.76 of a 36.24 claim that should have left 1.47, so the hospital was left owing a piastre it was never charged.
 
-Owner's decision (8/12/2026): issuing a claim for a period earlier than the last already-issued claim is rejected,
+Manager's decision (8/12/2026): issuing a claim for a period earlier than the last already-issued claim is rejected,
 with a clear message that names the period and says what to do. Codex P2 on #711: the claim the message points at is
 the FIRST one issued after the gap, not the last — widening the last one back would swallow the claims in between.
 
-On the base commit b512ba5 eleven of the thirteen fail (every test that expects the refusal) and the two that pass
-there are the regression proofs (the oldest-first order, and regenerating an earlier claim). On the #711 head, v10,
-four fail: the two shape tests and the HTTP test, which is the fix, and the wording assertion in
-`test_the_refusal_names_the_skipped_period_and_the_route_that_works`, whose sentence changed. Synthetic data only.
+On the base commit b512ba5 sixteen of the eighteen fail (every test that expects the refusal) and the two that pass
+there are the regression proofs: the oldest-first order, and regenerating an earlier claim. On the #711 head plus v11
+(7dc5fee2) six fail, and each is one
+of the two P3 fixes on v11: the message sent the owner to widen from the requested start instead of the day after the
+claim before the gap (`test_a_request_for_part_of_the_gap_is_widened_from_the_day_after_the_previous_claim` and the
+wording assertion in `test_the_refusal_names_the_skipped_period_and_the_route_that_works`), the new `widen_from` the
+plainest shape now carries (`test_a_period_before_the_first_claim_is_widened_from_the_day_it_asks_for`), and the
+overlap check that was still branch-scoped, so B's March was refused as A's
+(`test_the_overlap_refusal_is_scoped_by_customer_too`); and the two 92-day tests, whose message that names an
+impossible route did not exist yet. Synthetic data only.
 """
 import json
 
@@ -63,7 +69,7 @@ class TestIssueOrder(ReversalCase):
         self.assertEqual(self.db.all("SELECT id FROM hikma_claims WHERE date_from='2026-02-01'"), [])
 
     def test_the_refusal_names_the_skipped_period_and_the_route_that_works(self):
-        """The owner's words: a clear message that names the period and says what to do. It names the period he asked
+        """The manager's brief: a clear message that names the period and says what to do. It names the period he asked
         for and the claim to widen, and points at the route that can actually be taken — a regeneration of that claim
         from the skipped period's start — not at a claim for a period after the last one, which is not what he wants."""
         self.january()
@@ -74,8 +80,39 @@ class TestIssueOrder(ReversalCase):
         text = e.exception.message
         self.assertIn("من 2026-02-01 إلى 2026-02-28", text)               # the period he asked for
         self.assertIn("من 2026-03-01 إلى 2026-03-31", text)               # the claim issued after it
-        self.assertIn("أعد توليد هذه المطالبة من بداية الفترة المطلوبة", text)   # what to do, and how
+        self.assertIn("أعد توليد هذه المطالبة من 2026-02-01 واكتب السبب", text)   # what to do, from where
         self.assertEqual((e.exception.details["from"], e.exception.details["to"]), ("2026-03-01", "2026-03-31"))
+
+    def test_a_request_for_part_of_the_gap_is_widened_from_the_day_after_the_previous_claim(self):
+        """P3 on v11: January and March issued, 15-28 February asked for. The message sent the owner to widen March
+        from the requested start — 15 February — which leaves 1-14 February in no claim and unclaimable for good,
+        because every later request for those days meets the same guard. It names 1 February, the day after January
+        ends, and the route widened from there covers the whole uncovered stretch."""
+        self.january()
+        self.sell(units=1, at="2026-03-05T10:00:00.000000Z")
+        mar = self.issue("2026-03-01", "2026-03-31")["saved"]
+        with self.assertRaises(Conflict) as e:
+            self.issue("2026-02-15", "2026-02-28")
+        text = e.exception.message
+        self.assertIn("من 2026-02-15 إلى 2026-02-28", text)               # the period he asked for
+        self.assertIn("من 2026-03-01 إلى 2026-03-31", text)               # the claim he widens
+        self.assertIn("أعد توليد هذه المطالبة من 2026-02-01 واكتب السبب", text)   # not from 15 February
+        self.assertNotIn("من 2026-02-15 واكتب السبب", text)
+        self.assertEqual(e.exception.details["widen_from"], "2026-02-01")
+        got = self.issue("2026-02-01", "2026-03-31", regen=mar["id"], note="توسيع مطالبة مارس على كل فبراير")
+        self.assertEqual(got["saved"]["id"], mar["id"])
+        self.assertEqual((got["saved"]["date_from"], got["saved"]["date_to"]), ("2026-02-01", "2026-03-31"))
+        jan = self.db.one("SELECT date_to FROM hikma_claims WHERE date_from='2026-01-01'")
+        self.assertEqual(jan["date_to"], "2026-01-31")                   # no day between the two is left out
+
+    def test_a_period_before_the_first_claim_is_widened_from_the_day_it_asks_for(self):
+        """No claim ends before the gap: there is no earlier day to cover, so the widening starts at the requested
+        start itself."""
+        self.january()
+        with self.assertRaises(Conflict) as e:
+            self.issue("2025-12-01", "2025-12-31")
+        self.assertEqual(e.exception.details["widen_from"], "2025-12-01")
+        self.assertIn("أعد توليد هذه المطالبة من 2025-12-01 واكتب السبب", e.exception.message)
 
     def test_the_message_names_the_first_claim_after_the_gap_not_the_last(self):
         """P2 on #711: January, March and April issued, February asked for. The refusal named April — the latest-ending
@@ -175,6 +212,71 @@ class TestIssueOrder(ReversalCase):
         hk.save_settings(self.db, self.ctx, "shibin", other, hk.DEFAULT_ADVANCE)
         got = self.issue("2026-02-01", "2026-02-28")                     # B has no earlier claim to come after
         self.assertEqual(got["saved"]["customer_id"], other)
+
+    def test_the_overlap_refusal_is_scoped_by_customer_too(self):
+        """P3 on v11: `saved_claim` read the branch's rows without the customer, and it runs before the guard, so
+        after a switch the old customer's claims blocked the new customer's claim with `claim_issued` naming a row
+        that is not its own. A has January and March; the branch switches to B; B's February goes through, and so does
+        B's March, which shares its days with A's March; back on A, February is still refused."""
+        self.january()
+        self.issue("2026-03-01", "2026-03-31")
+        first = self.db.one("SELECT customer_id FROM hikma_claims WHERE date_from='2026-01-01'")["customer_id"]
+        other = new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO customers (id, org_id, name, credit_limit, notes) VALUES (?,?,?,?,?)",
+                            (other, self.ctx.org_id, "مستشفى تجربة شبين (عميل تاني)", 10_000_000, "كود إي ستوك: 50"))
+        hk.save_settings(self.db, self.ctx, "shibin", other, hk.DEFAULT_ADVANCE)
+        feb = self.issue("2026-02-01", "2026-02-28")["saved"]
+        self.assertEqual(feb["customer_id"], other)
+        mar = self.issue("2026-03-01", "2026-03-31")["saved"]           # A's March is another customer's row
+        self.assertEqual(mar["customer_id"], other)
+        self.assertEqual(len(self.db.all("SELECT id FROM hikma_claims WHERE date_from='2026-03-01'")), 2)
+        hk.save_settings(self.db, self.ctx, "shibin", first, hk.DEFAULT_ADVANCE)
+        with self.assertRaises(Conflict) as e:                           # A's own February, still refused
+            self.issue("2026-02-01", "2026-02-28")
+        self.assertEqual(e.exception.code, "claim_earlier_than_issued")
+        self.assertEqual(e.exception.details["claim_id"],
+                         self.db.one("SELECT id FROM hikma_claims WHERE date_from='2026-03-01'"
+                                     " AND customer_id=?", (first,))["id"])
+
+    def test_a_widening_past_the_three_month_limit_is_not_named_as_the_route(self):
+        """Codex P2 at :481 on #711: April issued and December asked for. The message sent the owner to widen April
+        back to December, and the period check refuses a claim longer than three months, so the route it named could
+        never be saved. The message now says the widening is too long, names the earliest start the limit allows, and
+        says plainly that the days before it cannot be covered by a claim at all."""
+        self.sell(units=1, at="2026-04-05T10:00:00.000000Z")
+        self.issue("2026-04-01", "2026-04-30")
+        with self.assertRaises(Conflict) as e:
+            self.issue("2025-12-01", "2025-12-31")
+        self.assertEqual(e.exception.code, "claim_earlier_than_issued")
+        text = e.exception.message
+        self.assertIn("من 2026-04-01 إلى 2026-04-30", text)              # the claim it would widen
+        self.assertIn("يتجاوز الحد الأقصى", text)                        # too long, said plainly
+        self.assertNotIn("أعد توليد هذه المطالبة من 2025-12-01", text)   # and not named as the route
+        self.assertEqual(e.exception.details["widen_from"], "2025-12-01")
+        self.assertEqual(e.exception.details["earliest_start"], "2026-01-28")
+        self.assertTrue(e.exception.details["widen_too_long"])
+        self.assertIn("2026-01-28", text)                                # the longest widening there is
+        self.assertEqual(self.db.all("SELECT id FROM hikma_claims WHERE date_from='2025-12-01'"), [])
+
+    def test_a_widening_within_the_limit_still_names_the_route(self):
+        """The same shape with the gap inside the three months: April issued and February asked for, then the boundary
+        itself — a widening of exactly 92 days is still named and still saves, one day more is not named."""
+        self.sell(units=1, at="2026-04-05T10:00:00.000000Z")
+        apr = self.issue("2026-04-01", "2026-04-30")["saved"]
+        with self.assertRaises(Conflict) as e:
+            self.issue("2026-02-01", "2026-02-28")
+        self.assertIn("أعد توليد هذه المطالبة من 2026-02-01 واكتب السبب", e.exception.message)
+        self.assertNotIn("widen_too_long", e.exception.details)
+        got = self.issue("2026-02-01", "2026-04-30", regen=apr["id"], note="توسيع مطالبة أبريل على فبراير ومارس")
+        self.assertEqual((got["saved"]["date_from"], got["saved"]["date_to"]), ("2026-02-01", "2026-04-30"))
+        with self.assertRaises(Conflict) as e:                            # exactly 92 days: still a route
+            self.issue("2026-01-28", "2026-01-31")
+        self.assertIn("أعد توليد هذه المطالبة من 2026-01-28 واكتب السبب", e.exception.message)
+        with self.assertRaises(Conflict) as e:                            # one day more: no route
+            self.issue("2026-01-27", "2026-01-31")
+        self.assertIn("يتجاوز الحد الأقصى", e.exception.message)
+        self.assertNotIn("أعد توليد هذه المطالبة من 2026-01-27", e.exception.message)
 
     def test_the_oldest_first_order_still_works_and_leaves_the_claim_whole(self):
         """The guard must not narrow the order that was always right: January, February, March still go through, and

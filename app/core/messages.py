@@ -354,8 +354,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "This period's claim was already issued ({start} to {end}, total {total} EGP): it is not produced again by itself. Write the reason and press «Regenerate the claim», so its returns are not deducted twice",
     },
     "hikma.claim_earlier_than_issued": {
-        "ar": "مطالبة الفترة من {asked_start} إلى {asked_end} أقدم من آخر مطالبة مسجلة للفرع، وأول مطالبة مسجلة بعدها من {start} إلى {end}: أعد توليد هذه المطالبة من بداية الفترة المطلوبة واكتب السبب",
-        "en": "The claim for {asked_start} to {asked_end} is earlier than the last claim issued for the branch; the first claim issued after it runs {start} to {end}: regenerate that claim from the start of the requested period, and write the reason",
+        "ar": "مطالبة الفترة من {asked_start} إلى {asked_end} أقدم من آخر مطالبة مسجلة للفرع، وأول مطالبة مسجلة بعدها من {start} إلى {end}: أعد توليد هذه المطالبة من {widen_from} واكتب السبب",
+        "en": "The claim for {asked_start} to {asked_end} is earlier than the last claim issued for the branch; the first claim issued after it runs {start} to {end}: regenerate that claim from {widen_from}, and write the reason",
+    },
+    "hikma.claim_earlier_than_issued_too_long": {
+        "ar": "مطالبة الفترة من {asked_start} إلى {asked_end} أقدم من آخر مطالبة مسجلة للفرع، وأول مطالبة مسجلة بعدها من {start} إلى {end}: توسيع هذه المطالبة لتبدأ من {widen_from} يتجاوز الحد الأقصى للمطالبة الواحدة (٣ شهور)، فالتوسيع غير ممكن. أطول توسيع ممكن يبدأ من {earliest}، والفترة السابقة له لا يمكن تغطيتها بمطالبة، والمطالبات التالية تُسجل بالترتيب من الأقدم للأحدث",
+        "en": "The claim for {asked_start} to {asked_end} is earlier than the last claim issued for the branch; the first claim issued after it runs {start} to {end}: widening that claim to start at {widen_from} goes past the limit of one claim (three months), so that widening is not possible. The longest widening allowed starts at {earliest}; the period before it cannot be covered by any claim, and the next claims are recorded oldest first",
     },
     "hikma.claim_regen_reason": {
         "ar": "اكتب سبب إعادة توليد مطالبة سُجلت من قبل (٣ حروف على الأقل)",
