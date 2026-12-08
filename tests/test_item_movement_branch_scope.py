@@ -1,4 +1,4 @@
-"""Review P2 on #704 (owner 08/12/2026): the item card's movement report can read this branch alone.
+"""Review P2 on #704 (manager 08/12/2026): the item card's movement report can read this branch alone.
 
 The card's «الرصيد» counts this branch's lots, while the report under it read every branch of the pharmacy
 (`branch_id IN (SELECT id FROM branches ...)` in `app/catalog/card.py`). With one branch the two numbers agree;

@@ -3718,7 +3718,7 @@ async function viewItem(id) {
       sel.innerHTML = `<option value="">كل الأنواع</option>` + mv.types.map((t) => `<option value="${esc(t.type)}">${esc(t.label)} (${t.count})</option>`).join("");
       sel.value = mv.filter || "";
     };
-    // owner 08/12/2026 (review P2 on #704): the card above counts this branch's stock; «الفرع الحالي» reads the
+    // manager 08/12/2026 (review P2 on #704): the card above counts this branch's stock; «الفرع الحالي» reads the
     // report the same way. «كل الفروع» is what the report always showed, so it stays the one the screen opens on.
     const fillScope = () => {
       const sel = $("#mvScopeSel");

@@ -318,7 +318,7 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     المدة» are the pharmacy's alone — the same number as the card's «الرصيد» — and the hospital's closing
     balance has its own line under the table.
 
-    Which branches it reads (owner 08/12/2026, review P2 on #704): «all» is every branch of the pharmacy — the
+    Which branches it reads (manager 08/12/2026, review P2 on #704): «all» is every branch of the pharmacy — the
     number this report has always shown — and «branch» is this branch alone, the same stock the card's «الرصيد»
     counts. The default stays «all», so no number on an existing install moves. Display only: nothing here writes
     stock or a movement."""
@@ -340,7 +340,7 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         raise ValidationFailed("نطاق التقرير غير معروف")
     # every branch of the pharmacy, spelled out so the (org, branch, item) index is used instead of reading all movements
     branches = "branch_id IN (SELECT id FROM branches WHERE org_id=?)"
-    # this branch alone reads the card's own stock (owner 08/12/2026, review P2 on #704). The default is every
+    # this branch alone reads the card's own stock (manager 08/12/2026, review P2 on #704). The default is every
     # branch, the number this report has always shown, so the switch never moves a number by itself; an install
     # with no branch at all has nothing to filter and reads every branch.
     if scope == "branch" and ctx.branch_id:
@@ -400,7 +400,7 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     here = db.one("SELECT name FROM branches WHERE id=? AND org_id=?", (ctx.branch_id, ctx.org_id)) if ctx.branch_id else None
     return {"item": dict(it), "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": bal,
             "rows": shown, "filter": move_type,
-            # which branches these numbers read, and what the switch offers (owner 08/12/2026, review P2 on #704)
+            # which branches these numbers read, and what the switch offers (manager 08/12/2026, review P2 on #704)
             "scope": scope, "branch_name": here["name"] if here else None,
             "branches": db.one("SELECT count(*) n FROM branches WHERE org_id=? AND is_active=1", (ctx.org_id,))["n"],
             # the hospital's own store for the same period, so the information is never lost (owner 07/12/2026)

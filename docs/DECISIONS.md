@@ -316,7 +316,7 @@ history, and the owner asked for a visible line, not a silent exception. Also re
 **Rollback:** `_hospital_move` in `app/catalog/card.py` returning `0` puts every movement back into the pharmacy's
 balances; the row mark and the hospital line then show nothing.
 
-**Amendment — which branches the report reads (owner 08/12/2026, review P2 on #704).** The card's «الرصيد» counts
+**Amendment — which branches the report reads (manager 08/12/2026, review P2 on #704).** The card's «الرصيد» counts
 this branch's stock, but `movements` read every branch of the pharmacy. With one branch the two numbers agree; with a
 second branch the report's «رصيد أول المدة» and «الرصيد آخر المدة» would add the other branch in and stop matching the
 card, and its running balance would belong to no single store. The report now takes a `scope`: «all» — every branch,
