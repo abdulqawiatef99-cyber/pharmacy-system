@@ -11,10 +11,11 @@ their own line («يُخصم: مرتجعات عن مطالبات سابقة»). 
 An issued claim (`issue`) is kept, and the same days — or any day overlapping them — are refused until the owner
 regenerates it on purpose with a written reason, so an old period's returns are never deducted twice (M-109).
 Claims are issued oldest period first, per branch and customer: a claim whose period starts before the last issued
-claim of that branch and customer ends is refused (owner, 8/12/2026), and the message names the skipped period and the
-route that works — regenerating the later claim with its period widened over it. A period's reversal of an earlier
-period's returns is measured from the end of the claim issued before it, so issuing the periods out of order measured
-the same units against the wrong claim and left the later period neither refused nor corrected (Codex P2 on M-109).
+claim of that branch and customer ends is refused (owner, 8/12/2026). The message names the skipped period and the
+route that works — the first claim issued after the gap, regenerated with its period widened over the gap — because
+widening the last claim would swallow the ones between. A period's reversal of an earlier period's returns is measured
+from the end of the claim issued before it, so issuing the periods out of order measured the same units against the
+wrong claim and left the later period neither refused nor corrected (Codex P2 on M-109).
 
 Read only, except `issue`. Owner / anyone with costs.read (the internal copy shows the cost). Money is integer
 piastres; cost is summed in Decimal and rounded half up once per figure, and the claim's half-margin is rounded once.
@@ -217,6 +218,16 @@ def last_issued(db: Database, org: str, branch: str, customer_id: str | None) ->
     had no claim at all for the reversal to be measured against (P2 on v9)."""
     row = db.one("SELECT * FROM hikma_claims WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)"
                  " ORDER BY date_to DESC, date_from DESC, created_at DESC LIMIT 1", (org, branch, customer_id))
+    return dict(row) if row else None
+
+
+def first_after(db: Database, org: str, branch: str, customer_id: str | None, after: str) -> dict | None:
+    """The first claim the branch issued for this customer after `after`: the one whose period starts earliest among
+    those that start after it. Codex P2 on #711: this is the claim the refusal points at, not the last issued one -
+    widening the last one back over a skipped period would swallow every claim between it and the gap, and those are
+    already issued. Widening this one gives a single claim for the gap and itself, with the later claims untouched."""
+    row = db.one("SELECT * FROM hikma_claims WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)"
+                 " AND date_from>? ORDER BY date_from, created_at LIMIT 1", (org, branch, customer_id, after))
     return dict(row) if row else None
 
 
@@ -455,17 +466,22 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         # same January units from the January claim again, and the two claims took 34.76 of a 36.24 claim that should
         # have left 1.47, so the hospital was left owing a piastre it was never charged (Codex P2 on M-109).
         #
-        # The message names the skipped period and the route that really works: a regeneration may widen the later
-        # claim's own period back over the skipped one (`saved_claim` still finds the row being corrected, and any
-        # other issued row the new days would touch refuses it), so the owner is not sent to a period that cannot
-        # exist. Correcting an issued claim's own days (`regen`) is not a new period and is not refused here.
+        # The message names the skipped period and the route that really works: the first claim issued after the gap,
+        # regenerated with its own period widened back over the skipped one (`saved_claim` still finds the row being
+        # corrected, and any other issued row the new days would touch refuses it), so the owner is not sent to a
+        # period that cannot exist. It is not the last issued claim: widening that one would swallow the claims
+        # between it and the gap, which are already issued (Codex P2 on #711). Correcting an issued claim's own days
+        # (`regen`) is not a new period and is not refused here.
         last = last_issued(db, org, branch, cid)
         if last and d1.isoformat() < last["date_to"]:
+            # One always exists here: `last` ends after d1 and shares no day with the request (that is refused
+            # above), so it starts after d1; `last` is the fallback that keeps the refusal itself unchanged.
+            named = first_after(db, org, branch, cid, d1.isoformat()) or last
             raise Conflict(msg("hikma.claim_earlier_than_issued", asked_start=d1.isoformat(),
-                               asked_end=d2.isoformat(), start=last["date_from"], end=last["date_to"]),
+                               asked_end=d2.isoformat(), start=named["date_from"], end=named["date_to"]),
                            code="claim_earlier_than_issued",
-                           details={"claim_id": last["id"], "from": last["date_from"], "to": last["date_to"],
-                                    "total": last["total"], "note": last["note"]})
+                           details={"claim_id": named["id"], "from": named["date_from"], "to": named["date_to"],
+                                    "total": named["total"], "note": named["note"]})
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
     sales = [r["id"] for r in db.all("SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
                                      " AND completed_at>=? AND completed_at<?", (org, cid, lo, hi))]
