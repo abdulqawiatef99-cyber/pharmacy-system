@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass, field as dc_field
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
@@ -33,6 +34,13 @@ REPEAT_SECONDS = 2
 COUNT_REASON_ABOVE = 10000       # base units: a counted quantity above this needs a written reason
 COUNT_HARD_MAX = 100000          # base units: above this the entry is refused, with or without a reason
 COUNT_BIG_DIFFERENCE = 10000     # base units: a counted figure this far from the system's needs a confirmation
+# the pre-approval check's own gate for «فرق كبير»: the same rule the screen asks about before the one press that
+# posts the adjustment (ADR-021) — one line worth 100.00 EGP, or a full pack / 20 base units of a line with no pack.
+# The check only names the line; the question and the approval rules stay exactly where they are. These two
+# numbers and COUNT_LARGE_LINE / COUNT_LARGE_UNITS in app/web/app.js are the same rule and MUST change together
+# (ADR-021 is the record of the rule itself).
+CHECK_LARGE_LINE_PIASTERS = 10000
+CHECK_LARGE_UNITS = 20
 # the pharmacy's own lots (a hospital-owned lot is not ours: #520/#547); with "LEFT JOIN batches b"
 PHARMACY_OWNED = inventory.PHARMACY_OWNED
 
@@ -62,6 +70,61 @@ def _now() -> str:
 
 def _too_big(qty: int) -> str:
     return f"الكمية {qty:,} أكتر من 100,000 وحدة ومش مقبولة في الجرد. راجع الرقم (ممكن يكون فيه صفر زيادة)"
+
+
+# How each code the pre-approval check reports gets fixed, and where on the screen (الطلب: كل مشكلة بسطرها وفين
+# تتحل). The code is the same one the approval refuses with, so one problem reads one word in both
+# places. A code with no line here still shows the server's own message with a general «راجع السطر» fix.
+CHECK_FIXES = {
+    "surplus_requires_batch": ("أعد عدّ الصنف بالتشغيلة اللي على الرف بدل السطر اللي من غير تشغيلة",
+                               "شاشة الجرد ← أعد عدّه"),
+    "mixed_levels": ("اختار طريقة واحدة: بالتشغيلة أو من غيرها، مش الاتنين", "شاشة الجرد ← أعد عدّه"),
+    "negative_after_sales": ("أعد عدّ السطر: اللي اتباع بعد العدّ أكبر من اللي عدّيته", "شاشة الجرد ← أعد عدّه"),
+    "moved_between_counts": ("أعد عدّ السطر: اتباع أو اتحرك بين العدّتين", "شاشة الجرد ← أعد عدّه"),
+    "adjusted_since_count": ("أعد عدّ السطر: رصيده اتعدّل بعد ما اتعدّ", "شاشة الجرد ← أعد عدّه"),
+    "count_qty_over_ceiling": ("صحّح رقم المكان اللي فيه الزيادة", "شاشة الجرد ← أعد عدّه"),
+    "count_reason_required": ("اكتب سبب الكمية الكبيرة", "شاشة الجرد ← أعد عدّه واكتب السبب"),
+    "shortage_reason_required": ("اختار سبب العجز للسطر", "تقرير الجرد ← عمود السبب"),
+    "reason_not_allowed": ("اختار سبب يسمح بالحركة دي (زيادة أو عجز)", "تقرير الجرد ← عمود السبب"),
+    "unknown_reason": ("اختار سبب من القايمة", "تقرير الجرد ← عمود السبب"),
+    "expired_exceeds_expired_stock": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه", "تقرير الجرد ← عمود السبب"),
+    "insufficient_stock": ("الكمية أكبر من الرصيد المسجل: أعد العدّ", "شاشة الجرد ← أعد عدّه"),
+    "shortage_exceeds_stock": ("الكمية أكبر من الرصيد المسجل: أعد العدّ", "شاشة الجرد ← أعد عدّه"),
+    "session_closed": ("الجرد اتقفل أو اتلغى: افتح جرد جديد", "شاشة الجرد"),
+    "zero_reason_required": ("اختار سبب تصفير الأصناف اللي ماتجردتش", "تقرير الجرد ← قايمة الأصناف اللي ماتجردتش"),
+    "zero_reason_not_allowed": ("اختار سبب تصفير يسمح بالنقص", "تقرير الجرد ← قايمة الأصناف اللي ماتجردتش"),
+    "zero_note_required": ("اكتب ملاحظة للتصفير (5 حروف على الأقل)", "تقرير الجرد ← نافذة التصفير"),
+    "zero_flag_invalid": ("اختار «اتركها كما هي» أو سبب تصفير", "تقرير الجرد"),
+    "uncounted_list_required": ("افتح تقرير الفروق تاني قبل التصفير", "تقرير الجرد"),
+    "uncounted_changed": ("افتح تقرير الفروق تاني قبل التصفير: الرصيد اتغيّر", "تقرير الجرد"),
+    "missing_location": ("اكتب مكان السطر، أو امسحه وعدّه في مكانه", "شاشة الجرد ← خانة المكان"),
+    "uncosted_line": ("سجّل تكلفة الوحدة للصنف", "فاتورة شراء للصنف ← تكلفة الوحدة"),
+    "large_difference": ("راجع العدّ والفرق قبل ما تعتمد", "تقرير الجرد ← السطر"),
+    "values_hidden": ("اطلب من المالك يفتح لك صلاحية عرض التكلفة", "المستخدمون ← الصلاحيات"),
+}
+
+
+@dataclass
+class CheckIssue:
+    """One line of the pre-approval check. level 'error' is a line today's approval refuses; 'warning' is a
+    line it accepts that would still leave the money or the shelf unclear. The check only reports: it posts
+    nothing and no approval rule reads it."""
+
+    level: str
+    code: str
+    message: str
+    item_id: str | None = None
+    batch_key: str = ""
+    label: str | None = None
+    batch_no: str | None = None
+    expiry_date: str | None = None
+    places: list = dc_field(default_factory=list)
+    difference: int | None = None
+    fix: str = ""
+    fix_where: str = ""
+
+    def as_dict(self) -> dict:
+        return dict(self.__dict__)
 
 
 class Counting:
@@ -625,7 +688,7 @@ class Counting:
                                     "level": "batch" if e["batch_key"] else "item"})
             r["counted"] += e["qty"]
             r.setdefault("_entries", []).append(e["id"])
-            r.setdefault("_places", []).append((e["location"] or "بدون مكان", e["qty"]))
+            r.setdefault("_places", []).append((e["location"] or "", e["qty"]))   # "" is the line with no place
             r["seq"] = min(r["seq"], e["ledger_seq"])
             r["last_seq"] = max(r["last_seq"], e["ledger_seq"])
         # an item counted both by batch and at item level is ambiguous
@@ -726,7 +789,7 @@ class Counting:
             own = (item_id, bk) not in hospital
             total = item_counted[item_id] if own else r["counted"]
             shown = (item_places[item_id] if own else r.get("_places")) or []
-            places = "، ".join(f"«{p}» {q:,}" for p, q in shown)
+            places = "، ".join(f"«{p or 'بدون مكان'}» {q:,}" for p, q in shown)
             where = f" ({places})" if len(shown) > 1 else ""
             if total > COUNT_HARD_MAX:
                 self._problem(r, "count_qty_over_ceiling",
@@ -737,6 +800,9 @@ class Counting:
                 self._problem(r, "count_reason_required",
                               f"«{r['label']}»: الإجمالي المجرود {total:,} وحدة{where} كبير ومفيش سبب"
                               " مكتوب له. اعد عدّ المكان اللي فيه الرقم الغلط واكتب السبب قبل الاعتماد")
+            # the places a line was counted in, kept for the pre-approval check (owner 08/12/2026, request ج-2):
+            # «""» is the line counted with no place, and it is what the check has to see
+            r["places"] = [{"location": p, "qty": q} for p, q in (r.get("_places") or [])]
             r.pop("_entries", None)
             r.pop("_places", None)
             r.pop("last_seq")
@@ -792,6 +858,171 @@ class Counting:
                             "uncosted_lines": sum(1 for r in posted if not r.get("cost_known")),
                             "values_visible": visible}}
 
+    def _refusals(self, ctx: Context, s: dict, v: dict, *, zero_uncounted: bool = False,
+                  reason: str | None = None, reasons: dict | None = None, shortage_reason: str | None = None,
+                  zero_reason: str | None = None, uncounted_item_ids: list[str] | None = None,
+                  uncounted_confirmation: str | None = None) -> list[dict]:
+        """Every refusal approve() would raise for this count, in the same order and with the same codes, as a
+        list instead of an exception. The one place both the approval and the pre-approval check read, so the
+        two can never disagree (independent review 08/12/2026: an «expired» reason on a shortage bigger than the
+        expired stock was refused by the approval and not by the check). Reads only; it posts nothing."""
+        from . import adjust
+        out: list[dict] = []
+
+        def add(kind: str, code: str, message: str, r: dict | None = None, group: str | None = None,
+                tag: str | None = None) -> None:
+            # code is what approve() raises, unchanged; tag is the check's own name for the same refusal, so the
+            # screen can say where it is fixed without inventing a second error code
+            item = {"kind": kind, "code": code, "message": message, "group": group, "tag": tag or code}
+            if r is not None:
+                item.update(item_id=r["item_id"], batch_key=r["batch_key"] or "", label=r.get("label"),
+                            batch_no=r.get("batch_no"), expiry_date=r.get("expiry_date"),
+                            places=[p["location"] for p in r.get("places") or []],
+                            difference=r.get("difference"))
+            out.append(item)
+
+        # 1. what approve() checks before it touches anything
+        if zero_uncounted is not True and zero_uncounted is not False:
+            add("validation", "validation_failed", "قيمة تصفير الأصناف غير المجرودة غير صحيحة", tag="zero_flag_invalid")
+        if zero_uncounted and len((reason or "").strip()) < 5:
+            add("validation", "validation_failed", "تصفير الأصناف غير المجرودة يحتاج إلى سبب مكتوب", tag="zero_note_required")
+        if zero_uncounted and not isinstance(uncounted_item_ids, list):
+            add("validation", "uncounted_list_required", "قائمة الأصناف غير المجرودة المعروضة مطلوبة للتصفير")
+        reasons = reasons if isinstance(reasons, dict) else {}
+        for code in [shortage_reason, zero_reason, *reasons.values()]:
+            if code is not None and code not in adjust.REASONS:
+                add("validation", "validation_failed", "سبب غير معروف", tag="unknown_reason")
+        if zero_uncounted:
+            if zero_reason is None:
+                add("validation", "zero_reason_required", "اختر سبب تصفير الأصناف اللي ماتجردتش")
+            else:
+                try:
+                    adjust.check_reason(zero_reason, reason, False)
+                except ValidationFailed as e:
+                    add("validation", "validation_failed", e.message, tag="zero_reason_not_allowed")
+        if s["status"] != "open":
+            add("conflict", "session_closed", "الجرد مغلق")
+        # 2. the counted lines: a problem first (the approval refuses them as one group), then the revision of
+        # what was not counted, then each line's own reason and the stock its removal would take
+        for r in v["lines"]:
+            if r.get("problem"):
+                add("conflict", r["problem"], r.get("problem_message") or "", r, "problems")
+        if zero_uncounted and isinstance(uncounted_item_ids, list) and (
+                uncounted_confirmation != v["uncounted_confirmation"]
+                or {u["item_id"] for u in v["uncounted_with_stock"]} != {str(x) for x in uncounted_item_ids}):
+            add("conflict", "uncounted_changed",
+                "رصيد الأصناف اللي لم تُجرد اتغيّر أو التقرير قديم؛ اعرض الفروق تاني قبل التصفير")
+        for r in v["lines"]:
+            if r.get("skipped") or r.get("problem") or not r["difference"]:
+                continue
+            name = f"«{r.get('label') or r['item_id']}»"
+            why = reasons.get(f"{r['item_id']}|{r['batch_key'] or ''}") or \
+                ("found" if r["difference"] > 0 else shortage_reason)
+            if why is None:
+                add("validation", "shortage_reason_required", f"{name}: اختر سبب العجز", r)
+                continue
+            if why not in adjust.REASONS:      # an unknown code was already reported once, above
+                continue
+            try:
+                adjust.check_reason(why, "تسوية جرد" if why == "other" else None, r["difference"] > 0)
+            except ValidationFailed as e:
+                add("validation", "validation_failed", e.message, r, tag="reason_not_allowed")
+                continue
+            if r["difference"] < 0:
+                # the removal the approval posts: take() asks this same question, from the same function
+                try:
+                    adjust.plan_take(self.db, ctx, r["item_id"], -r["difference"],
+                                     batch_id=r["batch_key"] or None, reason=why, branch_id=s["branch_id"],
+                                     pharmacy_only=not r["batch_key"])
+                except Conflict as e:
+                    if e.code == "insufficient_stock":     # the same words and code _post_adjust refuses with
+                        add("conflict", "shortage_exceeds_stock", "العجز أكبر من الرصيد المسجل", r)
+                    else:
+                        add("conflict", e.code, f"{name}: {e.message}", r)
+        return out
+
+    def precheck(self, ctx: Context, sid: str, *, reasons: dict | None = None, shortage_reason: str | None = None,
+                 zero_uncounted: bool = False, reason: str | None = None, zero_reason: str | None = None,
+                 uncounted_item_ids: list[str] | None = None,
+                 uncounted_confirmation: str | None = None) -> dict:
+        """What stops the approval, and what would leave its money or its shelf unclear, one line at a time,
+        before the money step (owner 08/12/2026, request ج).
+
+        Reads only: it posts nothing, decides nothing and changes no approval rule — approve() stays the only
+        judge. Its 'blocking' list is built by the very function approve() refuses from, so a count the check
+        calls approvable is a count the approval accepts (barring a race between the two). Everything else is a
+        'warning' the approval accepts today and a person should still see before the one press. The arguments
+        are what the approver has chosen on the screen so far."""
+        ctx.require("inventory.adjust")
+        s = self._session(ctx, sid)
+        with self.db.read_snapshot():
+            v = self._variances(ctx, sid)
+        refusals = self._refusals(ctx, s, v, zero_uncounted=zero_uncounted, reason=reason, reasons=reasons,
+                                  shortage_reason=shortage_reason, zero_reason=zero_reason,
+                                  uncounted_item_ids=uncounted_item_ids,
+                                  uncounted_confirmation=uncounted_confirmation)
+        blocking: list[CheckIssue] = []
+        for f in refusals:
+            fix, where = CHECK_FIXES.get(f["tag"], ("راجع السطر قبل الاعتماد", "تقرير الجرد"))
+            blocking.append(CheckIssue(level="error", code=f["code"], message=f["message"],
+                                       item_id=f.get("item_id"), batch_key=f.get("batch_key", ""),
+                                       label=f.get("label"), batch_no=f.get("batch_no"),
+                                       expiry_date=f.get("expiry_date"), places=f.get("places") or [],
+                                       difference=f.get("difference"), fix=fix, fix_where=where))
+        lines = v["lines"]
+        warnings: list[CheckIssue] = []
+
+        def note(r: dict, code: str, message: str) -> None:
+            fix, where = CHECK_FIXES.get(code, ("راجع السطر قبل الاعتماد", "تقرير الجرد"))
+            warnings.append(CheckIssue(level="warning", code=code, message=message, item_id=r["item_id"],
+                                       batch_key=r["batch_key"] or "", label=r.get("label"),
+                                       batch_no=r.get("batch_no"), expiry_date=r.get("expiry_date"),
+                                       places=[p["location"] for p in r.get("places") or []],
+                                       difference=r.get("difference"), fix=fix, fix_where=where))
+
+        # the places this item was counted in, the line with no place left out (request ج-2)
+        placed: dict[str, set] = {}
+        for r in lines:
+            for p in r.get("places") or []:
+                if p["location"]:
+                    placed.setdefault(r["item_id"], set()).add(p["location"])
+        for r in lines:
+            if r.get("skipped"):
+                continue
+            name = f"«{r.get('label') or r['item_id']}»"
+            if any(not p["location"] for p in r.get("places") or []) and placed.get(r["item_id"]):
+                where = "، ".join(f"«{p}»" for p in sorted(placed[r["item_id"]]))
+                note(r, "missing_location",
+                     f"{name}: السطر ده مسجّل من غير مكان، ونفس الصنف متسجّل في {where}. حدّد مكان السطر قبل الاعتماد")
+            if r["difference"] and not r.get("cost_known"):
+                note(r, "uncosted_line",
+                     f"{name}: مفيش تكلفة مسجّلة للصنف، فالفرق ({r['difference']:+,} وحدة) مش داخل في قيمة التسوية"
+                     " — الفلوس هتطلع أقل من الحقيقة")
+            if r["difference"]:
+                pack = max(1, int(r.get("pack_size") or 1))
+                money_big = (r.get("value_piasters") is not None
+                             and abs(r["value_piasters"]) >= CHECK_LARGE_LINE_PIASTERS)
+                units_big = abs(r["difference"]) >= (pack if pack > 1 else CHECK_LARGE_UNITS)
+                if money_big or units_big:
+                    # integer piasters to «جنيه.قرش» by // and %: no float on money (AGENTS.md, Codex P1 on 718)
+                    big_p = abs(r["value_piasters"]) if r.get("value_piasters") is not None else None
+                    worth = f"، قيمته {big_p // 100:,}.{big_p % 100:02d} ج" if big_p is not None else ""
+                    note(r, "large_difference",
+                         f"{name}: الفرق {r['difference']:+,} وحدة{worth} — كبير، راجع العدّ"
+                         " (هيتأكد منه مرة كمان قبل الاعتماد)")
+        if not ctx.can("costs.read"):
+            warnings.append(CheckIssue(level="warning", code="values_hidden",
+                                       message="قيمة التسويات مش ظاهرة لك: الاعتماد هيحصل من غير ما تشوف الفلوس",
+                                       fix=CHECK_FIXES["values_hidden"][0],
+                                       fix_where=CHECK_FIXES["values_hidden"][1]))
+        return {"session": {"id": s["id"], "title": s["title"], "status": s["status"]},
+                "can_approve": not blocking,
+                "blocking": [i.as_dict() for i in blocking],
+                "warnings": [i.as_dict() for i in warnings],
+                "summary": {"blocking": len(blocking), "warnings": len(warnings), "lines": len(lines),
+                            "uncounted_items": len(v["uncounted_with_stock"]),
+                            "values_visible": ctx.can("costs.read")}}
+
     def approve(self, ctx: Context, sid: str, *, zero_uncounted: bool = False,
                 reason: str | None = None, reasons: dict | None = None,
                 shortage_reason: str | None = None, zero_reason: str | None = None,
@@ -801,38 +1032,27 @@ class Counting:
         zero_uncounted requires the list and stock revision from the approver's preview."""
         from . import adjust
         ctx.require("inventory.adjust")
-        if zero_uncounted is not True and zero_uncounted is not False:
-            raise ValidationFailed("قيمة تصفير الأصناف غير المجرودة غير صحيحة")
-        if zero_uncounted and len((reason or "").strip()) < 5:
-            raise ValidationFailed("تصفير الأصناف غير المجرودة يحتاج إلى سبب مكتوب")
-        if zero_uncounted and not isinstance(uncounted_item_ids, list):
-            raise ValidationFailed("قائمة الأصناف غير المجرودة المعروضة مطلوبة للتصفير", code="uncounted_list_required")
         reasons = reasons or {}
-        for code in [shortage_reason, zero_reason, *reasons.values()]:
-            if code is not None and code not in adjust.REASONS:
-                raise ValidationFailed("سبب غير معروف")
-        # owner 28/11 (review b-stock 3): the shortage reason starts empty and is chosen; nothing is "lost" by
-        # default. Zeroing what was not counted is a shortage too: its reason is checked like any other (b-stock 6)
-        if zero_uncounted:
-            if zero_reason is None:
-                raise ValidationFailed("اختر سبب تصفير الأصناف اللي ماتجردتش", code="zero_reason_required")
-            adjust.check_reason(zero_reason, reason, False)
         with self.db.transaction():
             s = self._session(ctx, sid, open_only=True)
             v = self.variances(ctx, sid)
-            bad = [r for r in v["lines"] if r.get("problem")]
-            if bad:
-                messages = [r["problem_message"] for r in bad if r.get("problem_message")]
-                msg = "توجد أصناف تحتاج إلى مراجعة قبل الاعتماد"
-                if messages:
-                    msg = "لا يمكن اعتماد الجرد: " + messages[0]
-                raise Conflict(msg, code="count_problems",
-                               details={"lines": bad})
-            if zero_uncounted and (
-                    uncounted_confirmation != v["uncounted_confirmation"]
-                    or {u["item_id"] for u in v["uncounted_with_stock"]} != {str(x) for x in uncounted_item_ids}):
-                raise Conflict("رصيد الأصناف اللي لم تُجرد اتغيّر أو التقرير قديم؛ اعرض الفروق تاني قبل التصفير",
-                               code="uncounted_changed")
+            refusals = self._refusals(ctx, s, v, zero_uncounted=zero_uncounted, reason=reason, reasons=reasons,
+                                      shortage_reason=shortage_reason, zero_reason=zero_reason,
+                                      uncounted_item_ids=uncounted_item_ids,
+                                      uncounted_confirmation=uncounted_confirmation)
+            if refusals:
+                first = refusals[0]
+                if first["group"] == "problems":
+                    # الطلب: فحص المشاكل قبل خطوة الفلوس. The refusal itself keeps its old words; the screen's
+                    # check is what lists every line with its fix.
+                    bad = [r for r in v["lines"] if r.get("problem")]
+                    messages = [r["problem_message"] for r in bad if r.get("problem_message")]
+                    msg = "توجد أصناف تحتاج إلى مراجعة قبل الاعتماد"
+                    if messages:
+                        msg = "لا يمكن اعتماد الجرد: " + messages[0]
+                    raise Conflict(msg, code="count_problems", details={"lines": bad})
+                error = Conflict if first["kind"] == "conflict" else ValidationFailed
+                raise error(first["message"], code=first["code"])
             posted = 0
             loss_lines = loss_units = loss_value = 0
             loss_nocost = 0
@@ -844,11 +1064,8 @@ class Counting:
                 diff = r["difference"]
                 if diff == 0:
                     continue
+                # the reason of every line was checked by _refusals, above: one place, one rule
                 why = reasons.get(f"{r['item_id']}|{r['batch_key'] or ''}") or ("found" if diff > 0 else shortage_reason)
-                if why is None:
-                    raise ValidationFailed(f"«{r.get('label') or r['item_id']}»: اختر سبب العجز",
-                                           code="shortage_reason_required")
-                adjust.check_reason(why, "تسوية جرد" if why == "other" else None, diff > 0)
                 # request (أ): an increase the counter booked on a lot posts on that lot, not on the bare shelf
                 lot = (r.get("surplus_batch") or {}).get("id") if diff > 0 else None
                 value = self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or lot or None, diff, sid, why)

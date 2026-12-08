@@ -328,3 +328,40 @@ on a multi-branch install a person reconciles with the card by switching to «ا
 no stock, money or movement is written, and every money and stock rule is untouched. Revisit when a second branch is
 opened, or when the owner wants the branch view as the default: then `scope="all"` in `movements` and
 `value="all"` on the screen's `#mvScopeSel` each become `branch`.
+
+## ADR-026 The count says what stops its approval, line by line, before the money step (owner 08/12/2026, request ج)
+**Context.** Approving a count is the one press that writes stock off. What stopped it was a single vague
+sentence («توجد أصناف تحتاج إلى مراجعة قبل الاعتماد») or, with problems, the first line's message only; a line
+counted with no place, a line with no recorded cost (its value silently left out of the adjustment total) and a
+large difference were not named anywhere before the press, and the owner asked for one check that says
+everything that will stop the approval or make its money wrong, each problem on its own line with where it is
+fixed.
+**Decision.** `Counting.precheck` (POST `/api/counts/{id}/precheck`) reports two lists before the approval:
+`blocking` — exactly the lines today's `approve()` refuses (a line `problem`, a shortage with no chosen reason, a
+reason the approval would reject) — and `warnings` — lines it accepts today that still leave the money or the
+shelf unclear: a line counted with no place while the same item was counted in one (request ج-2), a line with a
+difference and no recorded cost, a difference at the ADR-021 gate (100 EGP on the line, or a full pack / 20 base
+units), and the approver not being allowed to see the values at all. Each item carries its code, its line
+(item + lot), the server's own message, `fix` and `fix_where`. The count screen prints both lists above the
+approve button, re-runs the check when a reason is chosen, and disables the button only while `blocking` is
+non-empty. The approval's own refusals keep their words and their codes exactly as they were: this is a check
+added in front of the money step, not new wording for anything.
+**One rule, two readers (v2, independent review 08/12/2026).** The blocking list is not a second copy of the
+approval's rules: `Counting._refusals` returns every refusal `approve()` would raise (same order, same codes) as a
+list, and `approve()` raises the first of that same list — with the code and the message it has always raised (a refusal
+the approval has no code for is reported under `validation_failed`, its default); a shortage's stock question is asked by
+`adjust.plan_take`, the function `take()` itself posts from. The review found the first version disagreeing with
+the approval on one case — a shortage whose chosen reason is «منتهي الصلاحية» while the expired stock is smaller
+than the shortage: `approve()` refused it (`expired_exceeds_expired_stock`) and the check called it approvable.
+The session blocks (a closed count, a zeroing without its reason or note, an out-of-date uncounted list) and a
+reason the approval rejects on any line, surplus included, are reported the same way.
+**Consequences.** A person sees the whole list instead of one sentence, and a line with no place or no cost is
+visible before the press rather than after the money moved. No approval rule, no money rule and no stock rule
+changes: the check reads only (`variances` under one read snapshot), posts nothing, writes no audit row, and
+`approve()` stays the only judge. A check that fails to load leaves the button enabled, so a screen bug can
+never lock a count.
+**Rejected:** making the warnings block (it would change today's approval rules and refuse counts the owner
+approves now, e.g. an item whose cost was never recorded). Also rejected: a second copy of the blocking rules in
+the screen — the screen prints the server's list, so the two cannot drift.
+**Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
+route restores the previous screen, and `approve()` is untouched.
