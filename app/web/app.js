@@ -167,6 +167,7 @@ const I18N_PATTERNS = [
   [new RegExp(`\\(أقصى خصم لك ${NUM}%\\)`, "g"), "(your maximum discount $1%)"],
   [new RegExp(`${NUM}\\s*(?:صنف|أصناف)(?![\\u0600-\\u06FF])`, "g"), "$1 items"],
   [new RegExp(`· رصيد ${NUM}`, "g"), "· stock $1"],            // a lot's stock on the count line: the number is real
+  [new RegExp(`· سعر الجمهور ${NUM}`, "g"), "· public price $1"], // the two lots of one batch number: told apart by price
   [new RegExp(`${NUM}\\s*(?:شهر|شهور)(?![\\u0600-\\u06FF])`, "g"), "$1 months"],
   [new RegExp(`${NUM}\\s*(?:ساعة|ساعات)(?![\\u0600-\\u06FF])`, "g"), "$1 hours"],
   [new RegExp(`${NUM}\\s*دقيقة`, "g"), "$1 min"],
@@ -4917,7 +4918,10 @@ function countLotPicker(l) {
   const opts = (l.batch_choices || []).map((b) => {
     const lot = countLotText({ batch_no: b.batch_no, expiry_date: b.expiry_date, expiry_precision: b.expiry_precision });
     const mark = b.recalled ? " · مسحوبة" : b.expired ? " · منتهية" : "";
-    return `<option value="${esc(b.id)}">${esc(lot || "بدون رقم")}${mark} · رصيد ${b.qty}</option>`;
+    // review 715 (P2): two lots of one batch number and one expiry, at two public prices, read the same on the list;
+    // where that happens the public price is printed beside the lot, so the counter picks by the price on the box.
+    const price = b.same_lot ? ` · سعر الجمهور ${b.public_price == null ? "بدون سعر" : money(b.public_price) + " ج"}` : "";
+    return `<option value="${esc(b.id)}">${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
   }).join("");
   return `<div class="row"><select data-lot="${esc(l.item_id)}" class="noprint"><option value="">اختر التشغيلة التي عليها الزيادة</option>${opts}</select>
     <button class="btn small secondary noprint" type="button" data-lotgo="${esc(l.item_id)}">الزيادة على التشغيلة</button></div>
