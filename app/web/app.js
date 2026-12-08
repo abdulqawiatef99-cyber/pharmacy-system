@@ -4763,7 +4763,7 @@ async function viewCountSession(id) {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
       const box = $("#cntVarBox");
       box.className = "";
-      box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
+      box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
         <div>عجز (وحدات)<b>${v.summary.shortage_units}</b></div><div>زيادة (وحدات)<b>${v.summary.excess_units}</b></div>
         <div>أصناف لم تُجرد ولها رصيد<b>${v.summary.uncounted_items}</b></div></div>
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
@@ -4772,10 +4772,30 @@ async function viewCountSession(id) {
           <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
-          <button class="btn" id="cntApprove">اعتماد التسويات</button></div>`;
+          <button class="btn" id="cntApprove" disabled>اعتماد التسويات</button></div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
         { name: "الجرد", columns: [Tx("الصنف"), Tx("التشغيلة / الصلاحية"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
           rows: v.lines.map((l) => [l.label, countLotText(l), l.system_qty, l.counted, l.moves_after_count, l.difference, l.value ?? "", l.problem || ""]) }] }));
+      // (ج) the pre-approval check (owner 08/12/2026): what stops the approval and what leaves the money
+      // unclear, one line at a time, before the press. The server lists it and keeps every approval rule; this
+      // screen only prints it and keeps the button honest — the same lines that stop the approval stop it here.
+      // The reason the approver picks is part of the check, so a change of reason re-runs it.
+      let PRE = null;
+      const refreshPrecheck = async () => {
+        const reasons = {};
+        box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
+        const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
+        PRE = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
+          zero_uncounted: zero, zero_reason: zero ? z.slice(5) : null,
+          uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
+        if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
+        const btn = $("#cntApprove");
+        if (btn) btn.disabled = !!(PRE && PRE.blocking.length);   // a check that failed to load never locks the button
+      };
+      box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
+      $("#cntWhy")?.addEventListener("change", refreshPrecheck);
+      $("#cntZero")?.addEventListener("change", refreshPrecheck);
+      refreshPrecheck();
       $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
@@ -4792,7 +4812,7 @@ async function viewCountSession(id) {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
             uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } });
           toast("تم اعتماد الجرد"); location.hash = "#/counts";
-        } catch (err) { toast(err.message, true); }
+        } catch (err) { toast(err.message, true); if (err.code === "count_problems") refreshPrecheck(); }
       });
     } catch (err) { toast(err.message, true); }
   });
@@ -4851,6 +4871,8 @@ function countDiffCell(l) {
 // every line: its money (100 EGP or more) or its shelf (one full pack, or 20 units for an item with no pack) — either
 // one opens the question, so a whole box off a cheap fast mover is never waved through for being cheap. Plus the whole
 // adjustment at 1,000 EGP. The gate lives in this screen only; the approval path and the server's rules are untouched.
+// The first two numbers MUST change together with CHECK_LARGE_LINE_PIASTERS / CHECK_LARGE_UNITS in
+// app/inventory/counting.py (the pre-approval check names the same lines) — ADR-021 is the rule itself.
 const COUNT_LARGE_LINE = 10000;        // piasters: one line's difference worth 100.00 EGP
 const COUNT_LARGE_ALL = 100000;        // piasters: the whole adjustment worth 1,000.00 EGP
 const COUNT_LARGE_UNITS = 20;          // base units: one shelf pack, for an item with no pack
@@ -4894,6 +4916,28 @@ function countLineStatus(l, R) {
 // the lines that still need a shortage reason before approving: a line the server skipped never does
 function countNeedsReason(lines, reasons) {
   return lines.filter((l) => l.difference < 0 && !l.problem && !countSkipped(l) && !reasons[`${l.item_id}|${l.batch_key || ""}`]);
+}
+// (ج) the pre-approval check's panel: every line that stops the approval, then every note on the money or the
+// shelf, each with its own line and where it is fixed. The list comes from the server (Counting.precheck) and
+// this only prints it: nothing here decides what blocks — the approval keeps its own rules.
+function countPrecheckHtml(p) {
+  const s = p.summary || {};
+  // Arabic counting on this panel: 1 مشكلة / 2 مشكلتين / 3 مشاكل — the same rule counting.py uses for its refusal
+  const plural = (n, one, two, many) => (n === 1 ? one : n === 2 ? two : `${n} ${many}`);
+  // one problem, on its own line, with where it is fixed. The server's message already names the item, so the
+  // name is not printed a second time; the lot is, because a line is an item AND a lot.
+  const one = (i, cls) => `<li class="${cls}">${i.batch_no || i.expiry_date ? `<span class="muted small">تشغيلة <bdi>${esc(countLotText(i))}</bdi> · </span>` : ""}${esc(i.message || countProblemLabel(i.code))}
+    <div class="muted small">فين تتحل: ${esc(i.fix)} <span>(${esc(i.fix_where)})</span></div></li>`;
+  const head = p.blocking.length
+    ? plural(p.blocking.length, "مشكلة واحدة تمنع الاعتماد", "مشكلتين تمنعان الاعتماد", "مشاكل تمنع الاعتماد")
+    : "مفيش مشاكل تمنع الاعتماد";
+  return `<div class="panel"><h2>فحص ما قبل الاعتماد</h2>
+    <p class="${p.blocking.length ? "t-err" : "t-ok"}"><b>${head}</b></p>
+    ${p.blocking.length ? `<ul class="issues">${p.blocking.map((i) => one(i, "err")).join("")}</ul>` : ""}
+    ${p.warnings.length ? `<h3 class="mt">${plural(p.warnings.length, "ملاحظة واحدة على الفلوس والرصيد", "ملاحظتين على الفلوس والرصيد", "ملاحظات على الفلوس والرصيد")}</h3>
+      <ul class="issues">${p.warnings.map((i) => one(i, "warn")).join("")}</ul>` : ""}
+    ${s.uncounted_items ? `<p class="muted small">${s.uncounted_items} صنف له رصيد ولسه ماتجردش: هيتساب زي ما هو إلا لو اخترت سبب التصفير.</p>` : ""}
+  </div>`;
 }
 
 // ------------------------------------------------------------------ program / update

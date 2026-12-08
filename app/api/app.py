@@ -2922,6 +2922,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(report)
 
     @handler
+    async def counts_precheck(req):
+        """The pre-approval check (owner 08/12/2026): what stops the approval and what would leave its money or
+        its shelf unclear, one line at a time, before the money step. Reads only — approve() keeps every rule."""
+        ctx = ctx_of(req)
+        b = await body(req)
+        reasons = b.get("reasons") if isinstance(b.get("reasons"), dict) else None
+        ids = b.get("uncounted_item_ids")
+        confirmation = b.get("uncounted_confirmation")
+        if isinstance(ids, list) and ids and isinstance(ids[0], str):
+            item_id, separator, revision = ids[0].partition(":")     # the same revision echo approve() takes
+            if separator:
+                ids = [item_id, *ids[1:]]
+                if confirmation is None:
+                    confirmation = revision
+        return J(await off_loop(counting.precheck, ctx, req.path_params["id"], reasons=reasons,
+                                shortage_reason=b.get("shortage_reason") or None,
+                                zero_uncounted=b.get("zero_uncounted", False), reason=b.get("reason"),
+                                zero_reason=b.get("zero_reason") or None, uncounted_item_ids=ids,
+                                uncounted_confirmation=confirmation))
+
+    @handler
     async def counts_approve(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
@@ -4635,6 +4656,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/counts", counts_create, methods=["POST"]),
         Route("/api/counts/{id}/entries", counts_entry, methods=["POST"]),
         Route("/api/counts/{id}/variances", counts_variances),
+        Route("/api/counts/{id}/precheck", counts_precheck, methods=["POST"]),
         Route("/api/counts/{id}/items", counts_items),
         Route("/api/counts/{id}/approve", counts_approve, methods=["POST"]),
         Route("/api/counts/{id}/cancel", counts_cancel, methods=["POST"]),
