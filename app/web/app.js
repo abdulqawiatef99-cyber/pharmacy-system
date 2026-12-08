@@ -136,6 +136,8 @@ const I18N_FULL_TEXT = [
     "The price changed from $1 to $2. Reprice the current stock ($3)?"],
   [/سعر الجمهور اتغير من ([\d.,]+) لـ ([\d.,]+)/g, "The public price changed from $1 to $2"],
   [/مبيعات ([\d.,]+) · مرتجع ([\d.,]+)/g, "Sales $1 · Refunds $2"],
+  // the count screen's own confirmation: the lot number is a name, not a figure, so a pattern and not a key with 0
+  [/تم: الزيادة تتسجل على تشغيلة (\S+) عند اعتماد الجرد/g, "Done: the increase is booked on batch $1 when the count is approved"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
@@ -164,6 +166,8 @@ const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*(?:علبة|علب)(?![\\u0600-\\u06FF])`, "g"), "$1 packs"],
   [new RegExp(`\\(أقصى خصم لك ${NUM}%\\)`, "g"), "(your maximum discount $1%)"],
   [new RegExp(`${NUM}\\s*(?:صنف|أصناف)(?![\\u0600-\\u06FF])`, "g"), "$1 items"],
+  [new RegExp(`· رصيد ${NUM}`, "g"), "· stock $1"],            // a lot's stock on the count line: the number is real
+  [new RegExp(`· سعر الجمهور ${NUM}`, "g"), "· public price $1"], // the two lots of one batch number: told apart by price
   [new RegExp(`${NUM}\\s*(?:شهر|شهور)(?![\\u0600-\\u06FF])`, "g"), "$1 months"],
   [new RegExp(`${NUM}\\s*(?:ساعة|ساعات)(?![\\u0600-\\u06FF])`, "g"), "$1 hours"],
   [new RegExp(`${NUM}\\s*دقيقة`, "g"), "$1 min"],
@@ -4758,7 +4762,7 @@ async function viewCountSession(id) {
       tick();
     } catch { toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
   });
-  $("#cntVar")?.addEventListener("click", async () => {
+  const showVariances = async () => {
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
       const box = $("#cntVarBox");
@@ -4794,8 +4798,22 @@ async function viewCountSession(id) {
           toast("تم اعتماد الجرد"); location.hash = "#/counts";
         } catch (err) { toast(err.message, true); }
       });
+      // request (أ) (owner 08/12/2026): the increase of an item-level line is booked on a lot of the same item picked
+      // here, on the line itself, and the report comes back with the lot written beside it
+      box.querySelectorAll("[data-lotgo]").forEach((btn) => btn.addEventListener("click", async () => {
+        const sel = box.querySelector(`select[data-lot="${btn.dataset.lotgo}"]`);
+        const batchId = sel?.value || "";
+        if (!batchId) { toast("اختر التشغيلة التي عليها الزيادة أولاً", true); sel?.focus(); return; }
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/counts/${id}/lines/batch`, { method: "POST", body: { item_id: btn.dataset.lotgo, batch_id: batchId } });
+          toast(`تم: الزيادة تتسجل على تشغيلة ${r.batch_no || ""} عند اعتماد الجرد`);
+          await showVariances();
+        } catch (err) { btn.disabled = false; toast(err.message, true); }
+      }));
     } catch (err) { toast(err.message, true); }
-  });
+  };
+  $("#cntVar")?.addEventListener("click", showVariances);
 }
 
 // ------------------------------------------------------------------ stock reasons (أسباب تغيير الرصيد)
@@ -4887,9 +4905,27 @@ function countLargeMessage(big, s) {
 }
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
+  // request (أ): an increase on an item with an expired or withdrawn lot is fixed on the line itself
+  if (l.problem === "surplus_requires_batch") return countLotPicker(l);
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
+  if (l.surplus_batch && l.difference > 0) return `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
+}
+// request (أ) (owner 08/12/2026): the lot the increase of a counted line is booked on, chosen on the line: the item's
+// own lots with the expired and the withdrawn ones marked, so nobody has to find a batch number by hand.
+function countLotPicker(l) {
+  const opts = (l.batch_choices || []).map((b) => {
+    const lot = countLotText({ batch_no: b.batch_no, expiry_date: b.expiry_date, expiry_precision: b.expiry_precision });
+    const mark = b.recalled ? " · مسحوبة" : b.expired ? " · منتهية" : "";
+    // review 715 (P2): two lots of one batch number and one expiry, at two public prices, read the same on the list;
+    // where that happens the public price is printed beside the lot, so the counter picks by the price on the box.
+    const price = b.same_lot ? ` · سعر الجمهور ${b.public_price == null ? "بدون سعر" : money(b.public_price) + " ج"}` : "";
+    return `<option value="${esc(b.id)}">${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
+  }).join("");
+  return `<div class="row"><select data-lot="${esc(l.item_id)}" class="noprint"><option value="">اختر التشغيلة التي عليها الزيادة</option>${opts}</select>
+    <button class="btn small secondary noprint" type="button" data-lotgo="${esc(l.item_id)}">الزيادة على التشغيلة</button></div>
+    <div class="muted small">توجد تشغيلة منتهية أو مسحوبة: الزيادة تتسجل على تشغيلة من نفس الصنف</div>`;
 }
 // the lines that still need a shortage reason before approving: a line the server skipped never does
 function countNeedsReason(lines, reasons) {

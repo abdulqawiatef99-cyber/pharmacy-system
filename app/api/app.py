@@ -2911,6 +2911,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
+    async def counts_line_batch(req):
+        """Request (أ): the lot an item-level increase is booked on, picked on the count screen."""
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(counting.assign_surplus_batch, ctx, req.path_params["id"],
+                                         item_id=str(b.get("item_id") or ""),
+                                         batch_id=str(b.get("batch_id") or "")))
+
+    @handler
     async def counts_variances(req):
         report = await off_loop(counting.variances, ctx_of(req), req.path_params["id"])
         # The count screen echoes these IDs from the report it is displaying. Carry the
@@ -4634,6 +4643,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/counts/daily-pick", counts_daily_pick),
         Route("/api/counts", counts_create, methods=["POST"]),
         Route("/api/counts/{id}/entries", counts_entry, methods=["POST"]),
+        Route("/api/counts/{id}/lines/batch", counts_line_batch, methods=["POST"]),
         Route("/api/counts/{id}/variances", counts_variances),
         Route("/api/counts/{id}/items", counts_items),
         Route("/api/counts/{id}/approve", counts_approve, methods=["POST"]),
