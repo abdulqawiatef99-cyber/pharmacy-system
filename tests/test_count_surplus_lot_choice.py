@@ -315,3 +315,97 @@ class TestTheEndpoint(APICase):
         self.post(f"/api/counts/{sid}/entries", {"item_id": self.pan, "qty": 24})
         r = self.post(f"/api/counts/{sid}/lines/batch", {"item_id": self.pan, "batch_id": self.new_lot})
         self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "hospital_batch"))
+
+
+class TestTheChoiceIsThisPharmacys(SurplusLotCase):
+    """Review of 715 (P1): the read of the line's lot choice and the change of it carried no org_id, so a row of
+    another pharmacy that shares the session and the item would be read as this pharmacy's choice and changed in its
+    place (AGENTS.md: every query touching pharmacy data filters by org_id). Both statements carry it now."""
+
+    def capture(self, call):
+        seen, real_one, real_execute = [], self.db.one, self.db.execute
+
+        def one(sql, *a, **k):
+            seen.append(("read", sql, a[0] if a else ()))
+            return real_one(sql, *a, **k)
+
+        def execute(sql, *a, **k):
+            seen.append(("write", sql, a[0] if a else ()))
+            return real_execute(sql, *a, **k)
+
+        self.db.one, self.db.execute = one, execute
+        try:
+            call()
+        finally:
+            self.db.one, self.db.execute = real_one, real_execute
+        return [s for s in seen if "count_line_batches" in s[1]]
+
+    def test_the_read_of_the_choice_carries_the_org(self):
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.cnt.record(self.actx, sid, item_id=self.item, qty=24)
+        touched = self.capture(lambda: self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item,
+                                                                    batch_id=self.new_lot))
+        read = [t for t in touched if t[0] == "read"]
+        self.assertEqual(len(read), 1, [t[1] for t in touched])
+        self.assertIn("org_id=?", read[0][1])
+        self.assertIn(self.ctx.org_id, read[0][2])
+
+    def test_the_change_of_an_existing_choice_carries_the_org(self):
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.cnt.record(self.actx, sid, item_id=self.item, qty=24)
+        self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.new_lot)
+        touched = self.capture(lambda: self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item,
+                                                                    batch_id=self.old_lot))
+        write = [t for t in touched if t[0] == "write"]
+        self.assertEqual(len(write), 1, [t[1] for t in touched])
+        self.assertIn("org_id=?", write[0][1])              # the change names the pharmacy as well as the row
+        self.assertIn(self.ctx.org_id, write[0][2])
+
+
+class TestTwoLotsOfOneBatchNumber(SurplusLotCase):
+    """Review of 715 (P2): one batch number and one expiry can be two lots at two public prices (0045's price
+    variant), and the list showed two choices that read the same. Each choice carries its public price and a flag
+    saying another choice reads like it, and the screen prints the price beside those two."""
+
+    def setUp(self):
+        super().setUp()
+        later = (date.today() + timedelta(days=400)).isoformat()
+        with self.db.transaction():
+            self.cheap = inv.get_or_create_batch(self.db, self.ctx, self.item, "DUP1", later, public_price=1200)
+            self.dear = inv.get_or_create_batch(self.db, self.ctx, self.item, "DUP1", later, public_price=1500)
+
+    def test_the_two_lots_are_told_apart_by_their_public_price(self):
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.cnt.record(self.actx, sid, item_id=self.item, qty=24)
+        choices = self.line(sid, self.item)["batch_choices"]
+        dup = [c for c in choices if c["batch_no"] == "DUP1"]
+        self.assertEqual(len(dup), 2)                              # both lots of that number are offered
+        self.assertEqual(sorted(c["public_price"] for c in dup), [1200, 1500])
+        self.assertTrue(all(c["same_lot"] for c in dup))            # and both are marked as reading alike
+        single = [c for c in choices if c["batch_no"] == "NEW1"][0]
+        self.assertFalse(single["same_lot"])                        # a lot on its own reads as it did
+
+
+class TestTheScreenPrintsTheTwoPrices(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node not available")
+    def test_two_lots_of_one_batch_number_are_printed_at_their_prices(self):
+        script = ("const esc = (s) => String(s ?? \"\").replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\");\n"
+                  "const money = (p) => (p == null ? \"\" : (p / 100).toFixed(2));\n"
+                  + _js_function("countLotText") + "\n" + _js_function("countLotPicker") + "\n"
+                  + "const line = {item_id: 'i1', problem: 'surplus_requires_batch', batch_choices: [\n"
+                  + "  {id: 'b1', batch_no: 'DUP1', expiry_date: '2028-01-01', expiry_precision: 'day', qty: 10,"
+                  + " expired: false, recalled: false, public_price: 1200, same_lot: true},\n"
+                  + "  {id: 'b2', batch_no: 'DUP1', expiry_date: '2028-01-01', expiry_precision: 'day', qty: 10,"
+                  + " expired: false, recalled: false, public_price: 1500, same_lot: true},\n"
+                  + "  {id: 'b3', batch_no: 'NEW1', expiry_date: '2028-01-01', expiry_precision: 'day', qty: 10,"
+                  + " expired: false, recalled: false, public_price: 1500, same_lot: false}]};\n"
+                  + "console.log(JSON.stringify(countLotPicker(line)));")
+        r = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-1000:])
+        html = json.loads(r.stdout)
+        self.assertIn("سعر الجمهور 12.00 ج", html)                  # the cheap lot says its own price
+        self.assertIn("سعر الجمهور 15.00 ج", html)                  # and the dear one says the other
+        self.assertEqual(html.count("سعر الجمهور"), 2)              # only the two that read alike are marked
+        single = html[html.index("b3") - 40:]
+        self.assertNotIn("سعر الجمهور", single)                     # a lot on its own prints as it did
+        self.assertEqual(html.count("<option"), 4)                 # the empty choice and the three lots

@@ -574,7 +574,7 @@ class Counting:
         the line can say which lot is which instead of asking for a batch number the person has to find."""
         from ..sales.service import local_today
         rows = self.db.all(
-            "SELECT b.id, b.batch_no, b.expiry_date, b.expiry_precision,"
+            "SELECT b.id, b.batch_no, b.expiry_date, b.expiry_precision, b.public_price,"
             " coalesce((SELECT sum(sb.qty) FROM stock_balances sb WHERE sb.org_id=b.org_id"
             "  AND sb.branch_id=? AND sb.item_id=b.item_id AND sb.batch_key=b.id),0) qty,"
             " CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN 1 ELSE 0 END expired,"
@@ -583,9 +583,20 @@ class Counting:
             " FROM batches b WHERE b.org_id=? AND b.item_id=?" + PHARMACY_OWNED +
             " ORDER BY b.expiry_date IS NULL, b.expiry_date, b.batch_no",
             (branch_id, local_today().isoformat(), org_id, item_id))
-        return [{"id": r["id"], "batch_no": r["batch_no"], "expiry_date": r["expiry_date"],
-                 "expiry_precision": r["expiry_precision"], "qty": r["qty"],
-                 "expired": bool(r["expired"]), "recalled": bool(r["recalled"])} for r in rows]
+        choices = [{"id": r["id"], "batch_no": r["batch_no"], "expiry_date": r["expiry_date"],
+                    "expiry_precision": r["expiry_precision"], "qty": r["qty"],
+                    "public_price": r["public_price"],
+                    "expired": bool(r["expired"]), "recalled": bool(r["recalled"])} for r in rows]
+        # review 715 (P2): one batch number and one expiry can be two lots at two public prices (0045's price
+        # variant), and two choices that read the same are a choice the counter cannot make. The flag says so, so
+        # the screen prints the public price beside those two and only those, and the rest of the list reads as it did.
+        same: dict[tuple, int] = {}
+        for c in choices:
+            key = (c["batch_no"], c["expiry_date"])
+            same[key] = same.get(key, 0) + 1
+        for c in choices:
+            c["same_lot"] = same[(c["batch_no"], c["expiry_date"])] > 1
+        return choices
 
     def _large_entry_reasons(self, org_id: str, sid: str) -> dict[str, str]:
         """The written reason of each counted entry above the threshold, as the recording step logged it. The entry
@@ -631,10 +642,14 @@ class Counting:
                                " AND batch_key='' AND superseded_by IS NULL", (ctx.org_id, sid, item_id)):
                 raise ValidationFailed("الصنف ده متسجلش في الجرد من غير تشغيلة، فمفيش زيادة تتسجل على تشغيلة."
                                        " سجّله من شاشة العدّ الأول", code="no_item_level_line")
+            # review 715 (P1): the read and the change carry the pharmacy's org like every other statement over the
+            # program's data (AGENTS.md): a row of another pharmacy is neither read as this line's choice nor
+            # changed in its place.
             row = self.db.one("SELECT id FROM count_line_batches WHERE org_id=? AND session_id=? AND item_id=?",
                               (ctx.org_id, sid, item_id))
             if row:                                     # a second choice replaces the first
-                self.db.execute("UPDATE count_line_batches SET batch_key=?, chosen_by=?, chosen_at=? WHERE id=? AND org_id=?",
+                self.db.execute("UPDATE count_line_batches SET batch_key=?, chosen_by=?, chosen_at=?"
+                                " WHERE id=? AND org_id=?",
                                 (batch_id, ctx.user_id, _now(), row["id"], ctx.org_id))
             else:
                 self.db.execute("INSERT INTO count_line_batches (id, org_id, session_id, item_id, batch_key,"
