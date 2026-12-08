@@ -155,6 +155,11 @@ const I18N_FULL_TEXT = [
   [/^· العلبة ([\d.,]+) ج$/g, (m, price) => `· Pack ${price} EGP`],
   // the unit choice of a box return: «علبة 20» is a pack of 20 units (the number is the item's pack size)
   [/^علبة ([\d.,]+)$/g, (m, n) => `Pack of ${n}`],
+  // the count screen's counter («تم جرد 12 من 379»): the numbers are inside the sentence, so a full-text
+  // pattern, never a key written with 0s — that key would not match at run time
+  [/تم جرد ([\d.,]+) من ([\d.,]+)/g, "Counted $1 of $2"],
+  // the list's own «اعرض أكتر (200 من 379)»: the page's own size inside the sentence, so a full-text pattern too
+  [/اعرض أكتر \(([\d.,]+) من ([\d.,]+)\)/g, "Show more ($1 of $2)"],
 ];
 const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*فواتير|${NUM}\\s*فاتورة`, "g"), (m, a, b) => `${a || b} invoices`],
@@ -4594,12 +4599,12 @@ async function viewCounts() {
 }
 
 let COUNT_ITEM = null;
+let COUNT_SCOPE = null;          // {items, total, counted, remaining, has_more}: the count's list, a page at a time
+const COUNT_PAGE = 200;          // rows per page of that list (the server caps it at 500)
 
 async function viewCountSession(id) {
   const canManage = ME.permissions.includes("inventory.adjust");
-  setTimeout(() => api(`/api/counts/${id}/items`).then(({ items }) => {     // the items this count covers
-    if ($("#cntScope") && items.length) $("#cntScope").textContent = "الأصناف المطلوب جردها: " + items.map((x) => x.name + (x.location ? ` (${x.location})` : "")).join("، ");
-  }).catch(() => {}), 0);
+  COUNT_ITEM = null; COUNT_SCOPE = null;
   app.innerHTML = `
   <section class="panel">
     <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
@@ -4608,11 +4613,18 @@ async function viewCountSession(id) {
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>
-    <div id="cntScope" class="muted small"></div>
+    <div class="row between mt">
+      <span id="cntProg" class="badge b-info" hidden></span>
+      <button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>
+    </div>
     <video id="cntVideo" playsinline hidden class="scanvideo"></video>
     <div id="cntPick"></div>
     <div id="cntItem" class="mt"></div>
   </section>
+  <section class="panel"><h2>أصناف الجرد</h2>
+    <div class="cnt-list"><table><thead><tr><th>الصنف</th><th>الموقع</th><th>الحالة</th></tr></thead>
+      <tbody id="cntList"><tr><td colspan="3" class="muted">جارٍ التحميل…</td></tr></tbody></table></div>
+    <p><button class="btn secondary small" id="cntMore" type="button" hidden></button></p></section>
   ${canManage ? `<section class="panel"><div class="row between"><h2>الفروق</h2>
     <button class="btn secondary" id="cntVar">تحديث الفروق</button></div><div id="cntVarBox" class="muted">اضغط «تحديث الفروق» لعرضها</div></section>` : ""}`;
   $("#cntCancel")?.addEventListener("click", (e) => {
@@ -4670,6 +4682,90 @@ async function viewCountSession(id) {
     });
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
   };
+  // The count's own list and its counter, a page at a time: every item of the scope with what was counted of it,
+  // and «تم جرد X من Y» over the whole scope. The counter is a server aggregate and the rows come in pages, so
+  // opening the screen on 30,000 items costs what 379 costs (review P2: one answer holding every row was 932 KB
+  // and 440 ms of drawing at 3,001 items). The old screen had no list at all above 50 items.
+  const setProg = () => {
+    const el = $("#cntProg");
+    if (el && COUNT_SCOPE) el.textContent = `تم جرد ${COUNT_SCOPE.counted} من ${COUNT_SCOPE.total}`;
+  };
+  const paintMore = () => {                       // «اعرض أكتر» says how much of the scope is on the page
+    const more = $("#cntMore");
+    if (!more || !COUNT_SCOPE) return;
+    more.hidden = !COUNT_SCOPE.has_more;         // nothing left: the button goes, never «(379 من 379)»
+    more.textContent = COUNT_SCOPE.has_more
+      ? `اعرض أكتر (${COUNT_SCOPE.items.length} من ${COUNT_SCOPE.total})` : "اعرض أكتر";
+  };
+  const rowHtml = (it, i) => `<tr class="clickable${it.counted ? " counted" : ""}" data-ci="${i}">
+      <td>${itemHtml(it)}</td><td>${esc(it.location || "—")}</td>
+      <td>${it.counted ? "تم جرده" : "لم يُجرد"}</td></tr>`;
+  const paintRows = (from) => {
+    const box = $("#cntList");
+    if (!box || !COUNT_SCOPE) return;
+    if (!from) box.innerHTML = COUNT_SCOPE.items.length ? ""
+      : `<tr><td colspan="3" class="muted">لا توجد أصناف في نطاق هذا الجرد</td></tr>`;
+    if (COUNT_SCOPE.items.length) box.insertAdjacentHTML("beforeend",
+      COUNT_SCOPE.items.slice(from).map((it, k) => rowHtml(it, from + k)).join(""));
+    paintMore();
+  };
+  const setCounter = (p) => {                     // the counter is the server's, never counted up locally
+    if (!COUNT_SCOPE) return;
+    COUNT_SCOPE.total = p.total; COUNT_SCOPE.counted = p.counted; COUNT_SCOPE.remaining = p.remaining;
+    setProg();
+    if ($("#cntProg")) $("#cntProg").hidden = false;
+    const next = $("#cntNext");
+    if (next) next.hidden = !p.remaining;
+  };
+  const loadScope = async (more) => {
+    const offset = more && COUNT_SCOPE ? COUNT_SCOPE.items.length : 0;
+    const had = offset;
+    const p = await api(`/api/counts/${id}/items?offset=${offset}&limit=${COUNT_PAGE}`);
+    if (more && COUNT_SCOPE) {
+      COUNT_SCOPE.items = COUNT_SCOPE.items.concat(p.items);
+      COUNT_SCOPE.has_more = p.has_more;      // the last page's own answer turns the button off (review v3)
+    } else COUNT_SCOPE = { ...p, items: p.items.slice() };
+    setCounter(COUNT_SCOPE);
+    paintRows(had);
+  };
+  // after a saved entry: its row if it is on the page, and the counter from the server — so a recount of an item
+  // on a page that is not loaded cannot make the counter lie
+  const markCounted = (itemId) => {
+    if (!COUNT_SCOPE) return;
+    const i = COUNT_SCOPE.items.findIndex((x) => x.id === itemId);
+    if (i >= 0 && !COUNT_SCOPE.items[i].counted) {
+      COUNT_SCOPE.items[i].counted = true;
+      const tr = $(`#cntList tr[data-ci="${i}"]`);
+      if (tr) { tr.classList.add("counted"); const c = tr.lastElementChild; if (c) c.textContent = "تم جرده"; }
+    }
+    api(`/api/counts/${id}/items?offset=0&limit=1`).then(setCounter).catch(() => {});
+  };
+  loadScope(false).catch(() => {
+    if ($("#cntList")) $("#cntList").innerHTML = `<tr><td colspan="3" class="muted">تعذر تحميل قائمة الأصناف</td></tr>`;
+  });
+  // a row picks that item, the same way the search does
+  $("#cntList")?.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-ci]");
+    if (!tr || !COUNT_SCOPE) return;
+    chooseItem(COUNT_SCOPE.items[+tr.dataset.ci]);
+    $("#cntItem")?.scrollIntoView({ block: "nearest" });
+  });
+  $("#cntMore")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try { await loadScope(true); } catch (err) { toast(err.message, true); }
+  }));
+  // «التالي الذي لم يُجرد بعد»: the first item of the scope with no entry yet, in the list's own order (server)
+  $("#cntNext")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try {
+      const r = await api(`/api/counts/${id}/next`);
+      setCounter(r);
+      if (!r.item) {                    // someone else counted the rest: the button goes and the rows say so
+        loadScope(false).catch(() => {});
+        return toast("تم جرد كل الأصناف");
+      }
+      chooseItem(r.item);
+      $("#cntItem")?.scrollIntoView({ block: "nearest" });
+    } catch (err) { toast(err.message, true); }
+  }));
   // ADR-021: the two boxes are what is typed, the base units are what the stocktake stores (the model is unchanged)
   const typedCount = () => {
     const ps = Math.max(1, COUNT_ITEM?.pack_size || 1);
@@ -4690,6 +4786,7 @@ async function viewCountSession(id) {
       // the running total after an «إضافة», not only the number typed, and in boxes + units as it was typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${fmtStock(r.qty ?? qty, COUNT_ITEM) || (r.qty ?? qty)}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
+      markCounted(COUNT_ITEM.id);         // the list row and the «جُرد X من Y» counter follow the saved entry
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }

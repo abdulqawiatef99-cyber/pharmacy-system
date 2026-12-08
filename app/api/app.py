@@ -2775,20 +2775,25 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_items(req):
-        """The items an items-scope count covers, by name (Codex P2 on #418: the daily count's picks stay visible)."""
+        """One page of the items the count covers, with whether each was counted, plus the counter over the
+        whole scope («جُرد X من Y»). Paged from the server: a full count of 30,000 items answers the first page
+        in the time 379 takes, instead of one 9 MB answer that freezes the screen (review P2). The old answer
+        had no list at all above 50 items, so the list vanished exactly where it was needed."""
         ctx = ctx_of(req)
         ctx.require("inventory.count")
-        s = db.one("SELECT scope, scope_filter FROM count_sessions WHERE id=? AND org_id=?", (req.path_params["id"], ctx.org_id))
-        if not s:
-            raise NotFound("الجرد غير موجود")
-        ids = (json.loads(s["scope_filter"] or "{}").get("item_ids") or []) if s["scope"] == "items" else []
-        names = []
-        for k in range(0, len(ids), 500):
-            part = ids[k:k + 500]
-            hide = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"     # Codex P1 on #418
-            names += [dict(r) for r in db.all(f"SELECT id, coalesce(name_en, name_ar) name, location FROM items"
-                                              f" WHERE org_id=? AND id IN ({','.join('?' * len(part))}){hide}", (ctx.org_id, *part))]
-        return J({"items": names if len(ids) <= 50 else []})
+        try:
+            offset = int(req.query_params.get("offset") or 0)
+            limit = int(req.query_params.get("limit") or counting.PAGE)
+        except (TypeError, ValueError):
+            raise ValidationFailed("رقم الصفحة غير صحيح")
+        return J(await off_loop(counting.progress, ctx, req.path_params["id"], offset=offset, limit=limit))
+
+    @handler
+    async def counts_next(req):
+        """The first item of the scope not counted yet: the screen's «التالي الذي لم يُجرد بعد» button."""
+        ctx = ctx_of(req)
+        ctx.require("inventory.count")
+        return J(await off_loop(counting.next_uncounted, ctx, req.path_params["id"]))
 
     @handler
     async def safety_rule_create(req):
@@ -4636,6 +4641,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/counts/{id}/entries", counts_entry, methods=["POST"]),
         Route("/api/counts/{id}/variances", counts_variances),
         Route("/api/counts/{id}/items", counts_items),
+        Route("/api/counts/{id}/next", counts_next),
         Route("/api/counts/{id}/approve", counts_approve, methods=["POST"]),
         Route("/api/counts/{id}/cancel", counts_cancel, methods=["POST"]),
         Route("/api/recalls/extract", recall_extract, methods=["POST"]),

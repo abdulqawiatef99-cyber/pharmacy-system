@@ -173,6 +173,140 @@ class Counting:
             return (item.get("location") or "") in f["locations"]
         return True
 
+    # the columns the counting screen reads an item with: the same fields the item search gives it, so a
+    # person moved to an item by «التالي» gets the boxes and the unit names exactly as if he had searched it
+    SCOPE_COLUMNS = ("i.id, coalesce(i.name_en, i.name_ar) name, i.name_en, i.name_ar, i.strength_norm,"
+                     " i.dosage_form, i.pack_size, i.base_unit_name, i.pack_unit_name,"
+                     " coalesce(i.is_service,0) is_service, coalesce(i.location,'') location")
+    # the shelf's own order: the place, then the name — the way the cashier walks the count, and the order
+    # «التالي» follows (one order for the list, the counter and the button, so they can never disagree)
+    SCOPE_ORDER = " ORDER BY coalesce(i.location,''), coalesce(i.name_en, i.name_ar)"
+    # one page of the list: enough rows to fill the screen, small enough to answer in milliseconds. A full count
+    # of 30,000 items is 150 pages of 200, never one 9 MB answer that freezes the screen (review P2 on this patch)
+    PAGE = 200
+    PAGE_MAX = 500
+    # an item of the scope with no live entry yet: the one «التالي» goes to
+    SCOPE_NOT_COUNTED = (" AND NOT EXISTS (SELECT 1 FROM count_entries e WHERE e.org_id=i.org_id"
+                        " AND e.session_id=? AND e.item_id=i.id AND e.superseded_by IS NULL)")
+
+    def _scope_where(self, ctx: Context, s: dict) -> tuple[str, tuple]:
+        """The condition that limits `items i` to this count's scope, org_id aside (the caller writes that):
+        a place count takes the active items of those places, a full count every active item. An items-scope
+        count has no condition here: its ids are asked for by name (see _scope_ids)."""
+        hide = "" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"     # Codex P1 on #418
+        if s["scope"] == "location":
+            places = [x.strip() for x in (s["scope_filter"].get("locations") or []) if x.strip()]
+            if not places:
+                return " AND 1=0", ()
+            return (f" AND i.status='active' AND coalesce(i.location,'') IN ({','.join('?' * len(places))})"
+                    f"{hide}", tuple(places))
+        return f" AND i.status='active'{hide}", ()
+
+    def _scope_ids(self, s: dict) -> list[str]:
+        return list(dict.fromkeys(s["scope_filter"].get("item_ids") or []))
+
+    def _hidden_rule(self, ctx: Context) -> str:
+        return "" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"     # Codex P1 on #418
+
+    def _scope_rows(self, ctx: Context, s: dict, *, offset: int = 0, limit: int | None = None) -> list[dict]:
+        """One page of the items this count covers, in SCOPE_ORDER (the whole scope when no limit is given).
+        An items-scope count keeps the items it was made over whatever their status — the same set record()
+        accepts; a place or full count takes the active items, as the variance report does."""
+        if s["scope"] == "items":
+            # the scope's ids as a JSON array read by json_each: one query, one ORDER BY, one page. Reading them
+            # in IN(...) chunks and sorting 30,000 rows in Python for every page cost 1.3 s a page at 30,000
+            # items (review P2 on this patch). The IN (SELECT ...) shape is the one the planner answers with the
+            # items index; a JOIN json_each is O(scope²) — 52 s for one count at 30,000 — so never that.
+            sql = (f"SELECT {self.SCOPE_COLUMNS} FROM items i WHERE i.org_id=?"
+                   f" AND i.id IN (SELECT value FROM json_each(?)){self._hidden_rule(ctx)}{self.SCOPE_ORDER}")
+            args: tuple = (ctx.org_id, json.dumps(self._scope_ids(s)))
+            if limit is not None:
+                sql += " LIMIT ? OFFSET ?"
+                args += (limit, offset)
+            return [dict(r) for r in self.db.all(sql, args)]
+        where, params = self._scope_where(ctx, s)
+        sql = f"SELECT {self.SCOPE_COLUMNS} FROM items i WHERE i.org_id=?{where}{self.SCOPE_ORDER}"
+        args: tuple = (ctx.org_id, *params)
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            args += (limit, offset)
+        return [dict(r) for r in self.db.all(sql, args)]
+
+    def _scope_counts(self, ctx: Context, s: dict, sid: str) -> tuple[int, int]:
+        """(total, counted) over the whole scope, as counts and never as rows: the «جُرد X من Y» counter stays
+        instant whatever the count's size (a full count of 30,000 items is one scan, not 30,000 rows)."""
+        if s["scope"] == "items":
+            ids, hide = json.dumps(self._scope_ids(s)), self._hidden_rule(ctx)
+            total = self.db.one(f"SELECT count(*) n FROM items i WHERE i.org_id=?"
+                                f" AND i.id IN (SELECT value FROM json_each(?)){hide}",
+                                (ctx.org_id, ids))["n"]
+            # the entries are the counted set (record() refuses an item outside the scope), and they are far
+            # fewer than the scope, so asking them keeps the counter instant at 30,000 items; the item join is
+            # the list's own condition, and DISTINCT because one item counted in two batches is still one item
+            done = self.db.one(f"SELECT count(DISTINCT e.item_id) n FROM count_entries e JOIN items i"
+                               f" ON i.id=e.item_id AND i.org_id=e.org_id"
+                               f" WHERE e.org_id=? AND e.session_id=? AND e.superseded_by IS NULL"
+                               f" AND e.item_id IN (SELECT value FROM json_each(?)){hide}",
+                               (ctx.org_id, sid, ids))["n"]
+            return int(total), int(done)
+        where, params = self._scope_where(ctx, s)
+        total = self.db.one(f"SELECT count(*) n FROM items i WHERE i.org_id=?{where}", (ctx.org_id, *params))["n"]
+        done = self.db.one(f"SELECT count(*) n FROM items i WHERE i.org_id=?{where}{self.SCOPE_NOT_COUNTED}",
+                           (ctx.org_id, *params, sid))["n"]
+        return int(total), int(total) - int(done)
+
+    def _counted_items(self, ctx: Context, sid: str) -> dict[str, int]:
+        """The items with a live entry in this count, and the quantity each one holds (superseded entries are
+        the history of a recount, not a second count)."""
+        return {r["item_id"]: int(r["q"]) for r in self.db.all(
+            "SELECT item_id, sum(qty) q FROM count_entries WHERE org_id=? AND session_id=?"
+            " AND superseded_by IS NULL GROUP BY item_id", (ctx.org_id, sid))}
+
+    def progress(self, ctx: Context, sid: str, *, offset: int = 0, limit: int = PAGE) -> dict:
+        """One page of the count's own list, with the counter over the whole scope: how many items the count
+        covers and how many of them were counted. The old answer had no list at all above 50 items; this one
+        lists them all, a page at a time, and the counter is an aggregate, so opening the screen on 30,000
+        items costs what 379 costs."""
+        ctx.require("inventory.count")
+        limit = max(1, min(int(limit), self.PAGE_MAX))
+        offset = max(0, int(offset))
+        with self.db.read_snapshot():
+            s = self._session(ctx, sid)
+            counted = self._counted_items(ctx, sid)
+            total, done = self._scope_counts(ctx, s, sid)
+            rows = self._scope_rows(ctx, s, offset=offset, limit=limit)
+        for r in rows:
+            r["counted"] = r["id"] in counted
+            r["counted_qty"] = counted.get(r["id"], 0)
+        return {"items": rows, "total": total, "counted": done, "remaining": total - done,
+                "offset": offset, "limit": limit, "has_more": offset + len(rows) < total}
+
+    def next_uncounted(self, ctx: Context, sid: str) -> dict:
+        """The first item of the scope with no live entry yet, in the list's own order: «التالي الذي لم يُجرد
+        بعد». Read with one LIMIT 1 per query, never the whole scope, so the button answers the same at 379
+        items and at 30,000 — and it finds an item beyond the page the screen has loaded. item is None when the
+        whole scope was counted."""
+        ctx.require("inventory.count")
+        with self.db.read_snapshot():
+            s = self._session(ctx, sid)
+            total, done = self._scope_counts(ctx, s, sid)
+            if s["scope"] == "items":
+                row = self.db.one(f"SELECT {self.SCOPE_COLUMNS} FROM items i"
+                                  f" WHERE i.org_id=? AND i.id IN (SELECT value FROM json_each(?))"
+                                  f"{self._hidden_rule(ctx)}{self.SCOPE_NOT_COUNTED}"
+                                  f"{self.SCOPE_ORDER} LIMIT 1",
+                                  (ctx.org_id, json.dumps(self._scope_ids(s)), sid))
+                item = dict(row) if row else None
+            else:
+                where, params = self._scope_where(ctx, s)
+                row = self.db.one(f"SELECT {self.SCOPE_COLUMNS} FROM items i WHERE i.org_id=?{where}"
+                                  f"{self.SCOPE_NOT_COUNTED}{self.SCOPE_ORDER} LIMIT 1",
+                                  (ctx.org_id, *params, sid))
+                item = dict(row) if row else None
+        if item is not None:
+            item.update(counted=False, counted_qty=0)
+        return {"item": item, "total": total, "counted": done, "remaining": total - done}
+
     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
                location: str = "", mode: str = "set", recount: bool = False,
                device: str | None = None, confirm_repeat: bool = False, reason: str | None = None,
