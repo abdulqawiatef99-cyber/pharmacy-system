@@ -6144,10 +6144,14 @@ async function viewSalesSimple() {
     <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><p id="sSum"></p></section>`;
   let rows = [], askedQ = null;                      // the question the rows answer: the title is built from it, not stored
   const subOf = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(localDay())}`);
+  // the day line on the paper and in the Excel file is the day the rows were asked for, not the day the
+  // button was pressed: a list left open past midnight printed yesterday's invoices under today's date (P2)
+  const docSub = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(q.day || localDay())}`);
   const load = async (f, t) => {
     const no = $("#sNo").value.trim();
-    rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${localDay()}`}`);
-    askedQ = { no, f, t };
+    const day = localDay();                          // the day this answer belongs to, kept with the answer
+    rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${day}`}`);
+    askedQ = { no, f, t, day };
     $("#sTitle").innerHTML = no || !all ? esc(subOf(askedQ)) : subSpan(f, t);
     $("#sBody").innerHTML = rows.map((r) => `<tr class="clickable" data-id="${r.id}"><td><b>${r.sale_no ?? ""}</b></td>
       <td>${esc(dayDmy(r.completed_at))}</td><td>${hhmm(r.completed_at)}</td><td>${esc(r.customer || "—")}</td><td>${r.lines}</td><td><b>${money(r.total)}</b></td>
@@ -6159,7 +6163,7 @@ async function viewSalesSimple() {
     $("#sSum").innerHTML = rows.length ? `<b>${ok.length} فاتورة — ${money(tot)} ج${ret ? ` · مرتجع ${money(ret)} · الصافي ${money(tot - ret)} ج` : ""}</b>` : "";
     $("#sBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/sales/${tr.dataset.id}`; }));
   };
-  wireTools("sales-list", () => ({ title: "فواتير البيع", subtitle: askedQ ? subOf(askedQ) : "", el: $("#sRep"), sheets: [
+  wireTools("sales-list", () => ({ title: "فواتير البيع", subtitle: askedQ ? docSub(askedQ) : "", el: $("#sRep"), sheets: [
     { name: "الفواتير", columns: [N("رقم"), Mo("الوقت"), Tx("العميل"), N("الأصناف"), M("الإجمالي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), M("مرتجع"), Tx("الحالة")],
       rows: rows.map((r) => [r.sale_no, r.completed_at, r.customer || "", r.lines, r.total, r.paid_cash, r.paid_card, r.paid_transfer || 0, r.on_credit, r.returned_total || 0, r.status === "voided" ? "ملغاة" : "مكتملة"]) }] }));
   if (all) {
