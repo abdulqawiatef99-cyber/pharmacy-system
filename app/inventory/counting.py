@@ -989,8 +989,9 @@ class Counting:
                              and abs(r["value_piasters"]) >= CHECK_LARGE_LINE_PIASTERS)
                 units_big = abs(r["difference"]) >= (pack if pack > 1 else CHECK_LARGE_UNITS)
                 if money_big or units_big:
-                    worth = (f"، قيمته {abs(r['value_piasters']) / 100:,.2f} ج"
-                             if r.get("value_piasters") is not None else "")
+                    # integer piasters to «جنيه.قرش» by // and %: no float on money (AGENTS.md, Codex P1 on 718)
+                    big_p = abs(r["value_piasters"]) if r.get("value_piasters") is not None else None
+                    worth = f"، قيمته {big_p // 100:,}.{big_p % 100:02d} ج" if big_p is not None else ""
                     note(r, "large_difference",
                          f"{name}: الفرق {r['difference']:+,} وحدة{worth} — كبير، راجع العدّ"
                          " (هيتأكد منه مرة كمان قبل الاعتماد)")
