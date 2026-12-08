@@ -397,7 +397,7 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         if r["store"] == "hospital":
             continue                     # the pharmacy's totals only; the hospital has its own line below
         by[r["movement_type"]] = by.get(r["movement_type"], 0) + r["qty_delta"]
-    here = db.one("SELECT name FROM branches WHERE id=?", (ctx.branch_id,)) if ctx.branch_id else None
+    here = db.one("SELECT name FROM branches WHERE id=? AND org_id=?", (ctx.branch_id, ctx.org_id)) if ctx.branch_id else None
     return {"item": dict(it), "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": bal,
             "rows": shown, "filter": move_type,
             # which branches these numbers read, and what the switch offers (owner 08/12/2026, review P2 on #704)

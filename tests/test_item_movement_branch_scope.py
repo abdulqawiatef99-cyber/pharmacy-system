@@ -92,6 +92,18 @@ class TestThisBranchAloneIsTheCard(Base):
         name = self.db.one("SELECT name FROM branches WHERE id=?", (self.ctx.branch_id,))["name"]
         self.assertEqual(self.moves()["branch_name"], name)
 
+    def test_the_branch_name_never_comes_from_another_pharmacy(self):
+        # Codex P1 on #710: the name is read inside this pharmacy's own organization, like every other read here
+        from dataclasses import replace
+        foreign_org, foreign_branch = new_id(), new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO organizations (id, org_type, name) VALUES (?, 'pharmacy', 'Other pharmacy')",
+                            (foreign_org,))
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES (?,?,?)",
+                            (foreign_branch, foreign_org, "فرع صيدلية تانية"))
+        m = card.movements(self.db, replace(self.ctx, branch_id=foreign_branch), self.pan, today(), today())
+        self.assertIsNone(m["branch_name"])
+
     def test_an_install_with_no_branch_reads_every_branch(self):
         from dataclasses import replace
         m = card.movements(self.db, replace(self.ctx, branch_id=None), self.pan, today(), today(), scope="branch")
