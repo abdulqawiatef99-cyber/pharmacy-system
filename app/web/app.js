@@ -4815,8 +4815,10 @@ async function viewCountSession(id) {
     if (!saved) return;
     if (saved.search) q.value = saved.search;
     if (saved.item_id) {
-      const found = await findItems(saved.search || "").catch(() => null);
-      const it = found?.items?.find((x) => x.id === saved.item_id);
+      const found = saved.search ? await findItems(saved.search).catch(() => null) : null;
+      // an item picked from the count's list or by «التالي» has no search text: it comes back by its own id
+      const it = found?.items?.find((x) => x.id === saved.item_id)
+        || await api(`/api/items/${encodeURIComponent(saved.item_id)}`).catch(() => null);
       if (it) chooseItem(it);
       // a «ملوش رصيد» line comes back as one: the same batch and the same expiry, not a bare quantity
       if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
