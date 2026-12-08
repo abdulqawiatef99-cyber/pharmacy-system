@@ -41,6 +41,16 @@ def picture(rows: int) -> Image.Image:
     return img
 
 
+def tall_without_raqm(rows: int):
+    """Windows CI has no raqm, so render_receipt refuses before the length is ever checked. Where it is missing,
+    a plain picture of `rows` dots stands in for the receipt (the length check is under test, not the Arabic
+    drawing); where raqm is present the real receipt is drawn."""
+    from contextlib import nullcontext
+    if escpos.shaping_available():
+        return nullcontext()
+    return mock.patch.object(escpos, "render_receipt", side_effect=lambda *a, **k: Image.new("1", (escpos.DOTS_80MM, rows), 1))
+
+
 class TestRasterBands(unittest.TestCase):
     def test_a_tall_picture_goes_out_in_short_commands(self):
         img = picture(3000)
@@ -64,7 +74,9 @@ class TestRasterBands(unittest.TestCase):
         self.assertEqual(banded, one[8:])                              # same dots, same order
 
     def test_a_normal_receipt_is_still_one_command(self):
-        img = escpos.render_receipt([("title", "صيدلية تجربة", ""), ("row", "بانادول", "40.00")])
+        # the real two-line receipt where raqm is there; a picture of a short receipt's height where it is not
+        img = (escpos.render_receipt([("title", "صيدلية تجربة", ""), ("row", "بانادول", "40.00")])
+               if escpos.shaping_available() else picture(300))
         job = escpos.receipt_job(img)
         body = job[len(escpos.INIT):-len(b"\n\n\n" + escpos.CUT)]
         cmds = commands(body)
@@ -117,6 +129,11 @@ class TestLongShiftReport(DocCase):
         t = "\n".join(f"{a} {b}" for _, a, b in rows)
         self.assertIn("و 175 فاتورة آجلة كمان (الكشف كامل على الشاشة)", t)
         self.assertIn("و 80 فتح للخزينة من غير بيع كمان (الكشف كامل على الشاشة)", t)
+
+    @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
+    def test_the_summarised_report_fits_on_the_paper(self):
+        cfg = rs.get(self.db, self.ctx.org_id)
+        rows = docs.shift_rows("صيدلية تجربة", self.long_report(), cfg)
         self.assertLessEqual(self.printed_height(rows), escpos.MAX_JOB_ROWS)
 
     def test_no_money_figure_changes(self):
@@ -134,7 +151,7 @@ class TestLongShiftReport(DocCase):
     def test_the_printer_gets_short_commands(self):
         from app.sales.cash import CashDrawer
         r = self.long_report()
-        with mock.patch.object(CashDrawer, "report", lambda *a, **k: r):
+        with mock.patch.object(CashDrawer, "report", lambda *a, **k: r), tall_without_raqm(3000):
             self.printer()
             docs.print_shift_report(self.db, self.ctx, "shift-1")
         self.assertEqual(len(self.sent), 1)
@@ -151,7 +168,7 @@ class TestLongShiftReport(DocCase):
         from app.sales.cash import CashDrawer
         r = self.long_report()
         with mock.patch.object(CashDrawer, "report", lambda *a, **k: r), \
-                mock.patch.object(escpos, "MAX_JOB_ROWS", 500):
+                mock.patch.object(escpos, "MAX_JOB_ROWS", 500), tall_without_raqm(1000):
             self.printer()
             with self.assertRaises(PrintFailed) as e:
                 docs.print_shift_report(self.db, self.ctx, "shift-1")
