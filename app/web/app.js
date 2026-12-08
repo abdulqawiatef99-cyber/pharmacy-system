@@ -6670,12 +6670,12 @@ async function viewHikmaClaim() {
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
     <div class="row"><label class="f">الفرع <select id="hkB"><option value="shibin">شبين</option><option value="mitkhalaf">ميت خلف</option></select></label>
       <label class="f">من <input type="date" id="hkF" value="${first}"></label><label class="f">إلى <input type="date" id="hkT" value="${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}"></label>
-      <button class="btn" id="hkGo">اعرض</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
+      <button class="btn" id="hkGo">اعرض</button><button class="btn" id="hkSave" disabled>سجّل المطالبة</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
     <details id="hkSet"><summary>عميل كل فرع والدفعة المقدمة</summary><div id="hkSetBox" class="muted">…</div></details>
     <div id="hkOut"></div></section>`;
-  let R = null;
+  let R = null, REGEN = null, WHY = "";
   // review P1: the owner picks each branch's customer (E-Stock codes 50 / 10 are only the default) and the advance
   const drawSet = async () => {
     const st = await api("/api/settings/hikma-claim");
@@ -6703,12 +6703,44 @@ async function viewHikmaClaim() {
   const sec = (title, part, dueLabel) => `<h2>${title}</h2>${part.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th><th>الربح</th><th>%</th></tr></thead><tbody>${rowsOf(part)}</tbody>
     <tfoot><tr><th>الإجمالي (${part.lines.length} صنف)</th><th></th><th class="num">${money(part.value)}</th><th class="num">${money(part.cost)}</th><th class="num">${money(part.margin)}</th><th></th></tr></tfoot></table>
     <p>نصيب المستشفى من الربح ${money(part.hospital_half)} · <b>${dueLabel} ${money(part.due)}</b></p>` : `<p class="muted">مفيش</p>`}`;
-  const load = async () => {
-    R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${$("#hkF").value}&to=${$("#hkT").value}`);
+  // M-109: a period that was issued is not produced again by itself — the returns a claim deducted would be
+  // deducted twice. The block is the server's (hikma_claims); the screen asks for the reason and regenerates on
+  // purpose, and the reason is kept with the claim.
+  const blocked = (er) => {
+    const d = er.details || {};
+    // P3 on v3: the message named the issued claim's dates while the regeneration writes the form's dates, so it
+    // says here that the dates will change.
+    const want = [$("#hkF").value, $("#hkT").value];
+    const moved = (want[0] && want[1] && (want[0] !== d.from || want[1] !== d.to))
+      ? `<p class="muted small">التواريخ هتتغير لـ ${esc(want[0])} → ${esc(want[1])} بدل ${esc(d.from || "")} → ${esc(d.to || "")}.</p>` : "";
+    $("#hkOut").innerHTML = `<h2>الفترة دي اتسجلت قبل كده</h2>
+      <p class="t-warn">مطالبة من ${esc(d.from || "")} إلى ${esc(d.to || "")} بإجمالي ${money(d.total || 0)} ج مسجلة${d.note ? ` — سبب آخر تعديل: ${esc(d.note)}` : ""}. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.</p>
+      ${moved}
+      <label class="f">سبب إعادة التوليد <input id="hkWhy" maxlength="300" value="${esc(WHY)}"></label>
+      <p class="t-warn small" id="hkWhyErr" hidden>اكتب سبب إعادة التوليد (٣ حروف على الأقل)</p>
+      <button class="btn" id="hkRegen">إعادة توليد المطالبة</button>
+      <p class="muted small">إعادة التوليد بتستبدل أرقام المطالبة المسجلة، والسبب بيتسجل في سجل التغييرات.</p>`;
+    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = true;
+    $("#hkRegen").addEventListener("click", () => withBusy($("#hkRegen"), async () => {
+      WHY = $("#hkWhy").value.trim();
+      const short = WHY.length < 3;        // the server asks for three characters: the screen says the same, in place
+      $("#hkWhyErr").hidden = !short;
+      if (short) return $("#hkWhy").focus();
+      try { await load(d.claim_id); toast("المطالبة اتولدت تاني — راجع الأرقام واحفظها"); }
+      catch (e2) { toast(e2.message, true); }
+    }));
+  };
+  const load = async (regen = null) => {
+    REGEN = regen || null;
+    R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${$("#hkF").value}&to=${$("#hkT").value}`
+      + (regen ? `&regen=${encodeURIComponent(regen)}` : ""));
     const a = R.account;
+    $("#hkSave").disabled = false;
+    $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(R.from)} إلى ${esc(R.to)} (${R.invoices} فاتورة)</h2>
+      ${R.saved ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>` : ""}
       ${R.no_cost_lines ? `<p class="t-err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر. راجعها قبل ما تبعت المطالبة.</p>` : ""}
-      <p class="muted small">المطالبة صافية من أي مرتجع لحد النهارده. لو طلعت مطالبة فترة قديمة تاني، مرتجعاتها اللي اتخصمت في فترة بعدها هتتخصم مرتين.</p>
+      <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
       ${sec("مخزن الصيدلية", R.pharmacy, "المطلوب")}${sec("مخزن مستشفيات الحكمة", R.hospital, "نصيبنا")}
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
       <div class="totals"><div>إجمالي مستحقات الفترة<b>${money(R.due)}</b></div><div>− الدفعة المقدمة<b>${money(R.advance)}</b></div>
@@ -6731,7 +6763,20 @@ async function viewHikmaClaim() {
     sh.push({ name: "الملخص", columns: [Tx("البند"), M("المبلغ")], rows: sum });
     return sh;
   };
-  $("#hkGo").addEventListener("click", () => load().catch((er) => toast(er.message, true)));
+  $("#hkGo").addEventListener("click", () => withBusy($("#hkGo"), async () => {
+    WHY = "";
+    try { await load(); } catch (er) { if (er.code === "claim_issued") return blocked(er); toast(er.message, true); }
+  }));
+  $("#hkSave").addEventListener("click", () => withBusy($("#hkSave"), async () => {
+    try {
+      const r = await api("/api/reports/hikma-claim/issue", { method: "POST", body: {
+        branch: $("#hkB").value, from: $("#hkF").value, to: $("#hkT").value, note: WHY, regen: REGEN,
+        expected: R.fingerprint } });
+      R = r.claim; REGEN = r.saved.id;
+      toast("✓ المطالبة اتسجلت");
+      await load(REGEN);
+    } catch (er) { toast(er.message, true); }
+  }));
   $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
   $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
   // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
@@ -6739,7 +6784,12 @@ async function viewHikmaClaim() {
   // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
   // toast the moment the link is opened — on a pharmacy whose branch customer is not picked yet that was the first
   // thing the person saw. «اعرض» still says it loudly when he asks for the report himself.
-  load().catch((er) => { const o = $("#hkOut"); if (o) o.innerHTML = `<p class="muted">${esc(er.message)}</p>`; });
+  // P2 on v3: on a period already issued this read left a grey line and «سجّل المطالبة» disabled, with no way to
+  // regenerate except pressing «اعرض»; it goes through the same block handler as «اعرض» now.
+  load().catch((er) => {
+    if (er.code === "claim_issued") return blocked(er);
+    const o = $("#hkOut"); if (o) o.innerHTML = `<p class="muted">${esc(er.message)}</p>`;
+  });
 }
 
 // ------------------------------------------------------------------ dispensing notes (U2-21)
