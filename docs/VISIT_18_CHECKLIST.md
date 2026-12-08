@@ -11,7 +11,7 @@ Any failure = its own `launch-critical` Issue.
 Checked against `develop` on 17/11/2026 (night session B): screen names, messages and the behaviour changes of
 16/11 below are today's. Status from `docs/HANDOFF.md` (17/11 00:30): test 1 (#98) and test 2 (driver labels +
 scanner) of the day script passed on the cashier PC on 16/11 (#18); the steps stay here as the record.
-The #19 trial day has its own section: «#19 trial day — Heikal PC».
+The #19 trial day has its own section: «#19 trial day — الكاشير الرئيسي `desktop-gqgl6uf`».
 
 ## Day script 14/11 — the 3 pharmacy PC tests (run in this order)
 Written by the N2 night session, 13/11. One table per test: **Owner** = the owner by hand, **Claude** = the day chat
@@ -118,7 +118,7 @@ Not covered (owner's eyes or hands): B0, B3, B4, B10–B12, L0, L1, L4, L5.
 | V0.2 | ✅ Done 11/11: artifact upload still blocked by the quota, so PR #129 delivers manual builds as the pre-release `installer-review`; run [43018407392](https://github.com/abdulqawiatef99-cyber/pharmacy-system/actions/runs/43018407392) green | Claude | exe sha256 `ec7de5ff…0934` in the release notes |
 | V0.3 | `develop` must not move between that build and the visit, except the one docs change kept for step B9 | Claude | The installed build is older than `develop` only at B9 |
 
-## Pharmacy PC `desktop-5jvh3qd` (real devices; any time that suits the owner — open or closed, no fixed rule — with the owner watching the screen; E-Stock stays the live cashier and is never closed or covered full-screen)
+## الكاشير الفرعي `desktop-5jvh3qd` (real devices; any time that suits the owner — open or closed, no fixed rule — with the owner watching the screen; E-Stock stays the live cashier and is never closed or covered full-screen)
 | # | Step | Who | Expected |
 |---|---|---|---|
 | B0 | `hostname` | Claude | `DESKTOP-5JVH3QD`; anything else: stop |
@@ -150,25 +150,23 @@ Not covered (owner's eyes or hands): B0, B3, B4, B10–B12, L0, L1, L4, L5.
 | L3 | #116: dry run on a complete E-Stock stock export, including a single-store export | Claude | Accepted as before (checks the grand-total line is there in a single-store file) |
 | L4 | #114 return form on a credit sale and a card sale | Owner | «طريقة الاسترداد» defaults: credit → «على حساب العميل», card only → «بطاقة», cash → «نقدًا من الخزينة» |
 | L5 | #107: Settings shows channel develop; update button after the same docs merge as B13 | Owner | Same as B13 |
-| L6 | #19 dry run of [DAY19_SCRIPT.md](DAY19_SCRIPT.md) (optional; the trial day itself runs on the Heikal PC, section below) | Owner | The end-of-day figures match the script |
+| L6 | #19 historical record only: the trial ran on 17/11/2026 using that day’s test setup. Do not run synthetic transactions on the current main cashier. | — | Historical results are in the script |
 
-## #19 trial day — Heikal PC `desktop-gqgl6uf` (test machine, synthetic data only; its own E-Stock data is never touched)
-Owner's script: [DAY19_SCRIPT.md](DAY19_SCRIPT.md); the steps only his hands can do (printer, drawer, scanner):
-[DAY19_OWNER_HANDS.md](DAY19_OWNER_HANDS.md). Both were walked on the real screens on 17/11; `tests/test_day19_script.py`
-keeps every quoted screen text and every figure true.
+## #19 trial day — historical record from 17/11/2026
+The trial ran on the test setup in use that day. The steps and results below preserve that historical record, not a current procedure. The main cashier `desktop-gqgl6uf` now holds real pharmacy data; no synthetic test transactions may run on it. The owner’s hands-only steps from that historical trial are in [DAY19_OWNER_HANDS.md](DAY19_OWNER_HANDS.md). `tests/test_day19_script.py` keeps the quoted screen text and figures true.
 | # | Step | Who | Expected |
 |---|---|---|---|
 | T0 | `hostname` | Claude | `DESKTOP-GQGL6UF` (any letter case); anything else: stop |
-| T1 | The database is the trial one: no real items, customers or sales; `r = await visit.pre()` | Claude | Backup PASS; counts noted on #19 |
-| T2 | Hands list rows 1–4 (printer chosen and saved, test page, drawer) | Owner | As the list says; a missing device is written down, not a failure of the program |
-| T3 | Script «قبل اليوم» (the two trial items), then hands row 5 (a barcode on «صنف تجربة أ»), then steps 1–11, with hands rows 6–11 inside steps 3, 4, 5 and 7 | Owner | Each «المفروض تشوف» cell |
-| T4 | `(await visit.day19()).md` before step 12 | Claude | Every row PASS (no `D-close` row yet) |
-| T5 | Script step 12 (count 170.50 with a note) and hands row 12 | Owner | «عجز» 0.16; shift report printed |
+| T1 | The database was the trial one: no real items, customers or sales; `r = await visit.pre()` was run | Claude | Backup PASS; counts noted on #19 |
+| T2 | Hands rows 1–4 were done by hand (printer chosen and saved, test page, drawer) | Owner | As the list says; a missing device was written down, not a failure of the program |
+| T3 | The script's «قبل اليوم» ran (the two trial items), then hands row 5 (a barcode on «صنف تجربة أ»), then steps 1–11, with hands rows 6–11 inside steps 3, 4, 5 and 7 | Owner | Each «المفروض تشوف» cell |
+| T4 | `(await visit.day19()).md` was taken before step 12 | Claude | Every row PASS (no `D-close` row yet) |
+| T5 | Script step 12 was counted (170.50 with a note) and hands row 12 was done | Owner | «عجز» 0.16; shift report printed |
 | T6 | `(await visit.day19()).md` again | Claude | Every row PASS, `D-close` included |
-| T7 | Optional: the recall check under «بعد المطابقة» in the script | Owner | «منشور سحب مؤكد لا تُباع» |
+| T7 | Optional that day: the recall check under «بعد المطابقة» in the script was run | Owner | «منشور سحب مؤكد لا تُباع» |
 Not on this day: `visit.flows()`, `visit.print("sale")` (they add sales and break T4/T6). A row that fails: photo, stop
 at that step, its own Issue.
 
 ## After the visit
 Every line marked pass / fail with evidence on #18; failures = new Issues; `HANDOFF.md` next steps
-updated; then #19 ([DAY19_SCRIPT.md](DAY19_SCRIPT.md)) and #20.
+updated. #19 ran on 17/11/2026 and its record is [DAY19_SCRIPT.md](DAY19_SCRIPT.md); #20 is a separate item.

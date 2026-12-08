@@ -25,7 +25,7 @@ from GitHub before relying on it.
   purchasing, Arabic messages), returns part 2 #601, Hikma hospital store #620 (migration 0055), the release
   blockers #590-#593, the signed-release end-to-end test #598, #605 (own window only on the pharmacy PCs), #622 (launcher says when
   the program cannot start), and the rules reset (`OWNER_RULES.md`).
-- The program has been the pharmacy's live cashier since 21/11 (`docs/STATUS.md`). The Heikal PC becomes the
+- The program has been the pharmacy's live cashier since 21/11 (`docs/STATUS.md`). The الكاشير الرئيسي `desktop-gqgl6uf` becomes the
   main PC on move day; the steps are in the manager's project file `claude/heikal-move-coordination.md` (not in
   this repo).
 
