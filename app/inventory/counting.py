@@ -360,6 +360,36 @@ class Counting:
         else:
             r["problem_message"] = message
 
+    def _has_expired_or_recalled_lot(self, org_id: str, item_id: str) -> bool:
+        """Does the item have a lot of ours that is past its date or withdrawn? An increase with no lot on such an
+        item may not be posted on the shelf untracked, so the line has to name its lot first.
+        The pharmacy's own lots only, as the hand adjustment already does (adjust.adjust, #461/#472): a hospital-owned
+        lot is not sellable stock of ours and does not force a lot."""
+        from ..sales.service import local_today
+        return self.db.one(
+            "SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
+            " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
+            " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
+            + PHARMACY_OWNED + " LIMIT 1", (org_id, item_id, local_today().isoformat())) is not None
+
+    def _lot_choices(self, org_id: str, branch_id: str, item_id: str) -> list[dict]:
+        """The item's own lots the counter can book an increase on, the expired and the withdrawn ones marked, so
+        the line can say which lot is which instead of asking for a batch number the person has to find."""
+        from ..sales.service import local_today
+        rows = self.db.all(
+            "SELECT b.id, b.batch_no, b.expiry_date, b.expiry_precision,"
+            " coalesce((SELECT sum(sb.qty) FROM stock_balances sb WHERE sb.org_id=b.org_id"
+            "  AND sb.branch_id=? AND sb.item_id=b.item_id AND sb.batch_key=b.id),0) qty,"
+            " CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN 1 ELSE 0 END expired,"
+            " CASE WHEN EXISTS (SELECT 1 FROM recall_matches m WHERE m.org_id=b.org_id AND m.batch_id=b.id"
+            "  AND m.status IN ('confirmed','handled')) THEN 1 ELSE 0 END recalled"
+            " FROM batches b WHERE b.org_id=? AND b.item_id=?" + PHARMACY_OWNED +
+            " ORDER BY b.expiry_date IS NULL, b.expiry_date, b.batch_no",
+            (branch_id, local_today().isoformat(), org_id, item_id))
+        return [{"id": r["id"], "batch_no": r["batch_no"], "expiry_date": r["expiry_date"],
+                 "expiry_precision": r["expiry_precision"], "qty": r["qty"],
+                 "expired": bool(r["expired"]), "recalled": bool(r["recalled"])} for r in rows]
+
     def _large_entry_reasons(self, org_id: str, sid: str) -> dict[str, str]:
         """The written reason of each counted entry above the threshold, as the recording step logged it. The entry
         row has no reason column (this patch adds no migration), so its audit row is the record."""
@@ -379,6 +409,45 @@ class Counting:
         with self.db.read_snapshot():
             return self._variances(ctx, sid)
 
+    def assign_surplus_batch(self, ctx: Context, sid: str, *, item_id: str, batch_id: str) -> dict:
+        """Request (أ) (owner 08/12/2026): the lot an item-level line's increase is booked on, picked by the counter
+        on the count screen. The line stays the count of the shelf; only the surplus goes to this lot when the count
+        is approved, so the item's total matches what was counted and the lot is the one really on the shelf.
+
+        A lot of the pharmacy only (a hospital-owned lot is not ours to add stock to), and only for an item that was
+        counted without a lot in this session: there is no surplus line to book otherwise."""
+        ctx.require("inventory.adjust")
+        batch_id = (batch_id or "").strip()
+        if not batch_id:
+            raise ValidationFailed("اختر التشغيلة التي عليها الزيادة أولاً", code="batch_required")
+        with self.db.transaction():
+            self._session(ctx, sid, open_only=True)
+            lot = self.db.one("SELECT id, batch_no, expiry_date, expiry_precision, coalesce(owner,'pharmacy') owner"
+                              " FROM batches WHERE id=? AND org_id=? AND item_id=?",
+                              (batch_id, ctx.org_id, item_id))
+            if not lot:
+                raise NotFound("التشغيلة دي مش بتاعة الصنف ده")
+            if lot["owner"] != "pharmacy":
+                raise Conflict("التشغيلة دي ملك المستشفى، والزيادة تتسجل على تشغيلة من بضاعة الصيدلية",
+                               code="hospital_batch")
+            if not self.db.one("SELECT 1 FROM count_entries WHERE org_id=? AND session_id=? AND item_id=?"
+                               " AND batch_key='' AND superseded_by IS NULL", (ctx.org_id, sid, item_id)):
+                raise ValidationFailed("الصنف ده متسجلش في الجرد من غير تشغيلة، فمفيش زيادة تتسجل على تشغيلة."
+                                       " سجّله من شاشة العدّ الأول", code="no_item_level_line")
+            row = self.db.one("SELECT id FROM count_line_batches WHERE session_id=? AND item_id=?", (sid, item_id))
+            if row:                                     # a second choice replaces the first
+                self.db.execute("UPDATE count_line_batches SET batch_key=?, chosen_by=?, chosen_at=? WHERE id=?",
+                                (batch_id, ctx.user_id, _now(), row["id"]))
+            else:
+                self.db.execute("INSERT INTO count_line_batches (id, org_id, session_id, item_id, batch_key,"
+                                " chosen_by, chosen_at) VALUES (?,?,?,?,?,?,?)",
+                                (new_id(), ctx.org_id, sid, item_id, batch_id, ctx.user_id, _now()))
+            audit.record(self.db, ctx, "count.surplus_batch", "count_session", sid,
+                         after={"item_id": item_id, "batch_id": batch_id, "batch_no": lot["batch_no"],
+                                "expiry_date": lot["expiry_date"]})
+        return {"item_id": item_id, "batch_id": batch_id, "batch_no": lot["batch_no"],
+                "expiry_date": lot["expiry_date"], "expiry_precision": lot["expiry_precision"]}
+
     def _variances(self, ctx: Context, sid: str) -> dict:
         from ..sales.service import local_today
 
@@ -386,6 +455,18 @@ class Counting:
         entries = [dict(e) for e in self.db.all(
             "SELECT * FROM count_entries WHERE org_id=? AND session_id=? AND superseded_by IS NULL",
             (ctx.org_id, sid))]
+        # request (أ): the lot the counter picked for an item-level increase, one row per session and item
+        assigned: dict[str, dict] = {}
+        for a in self.db.all("SELECT item_id, batch_key FROM count_line_batches WHERE org_id=? AND session_id=?",
+                             (ctx.org_id, sid)):
+            # read again here, with the same ownership rule as the choice: a lot that stopped being the pharmacy's
+            # between the choice and the approval must not take an increase, so the line asks for a lot again
+            lot = self.db.one("SELECT id, batch_no, expiry_date, expiry_precision FROM batches b"
+                              " WHERE b.id=? AND b.org_id=?" + PHARMACY_OWNED, (a["batch_key"], ctx.org_id))
+            if lot:                     # the lot a line is booked on, as the screen prints it beside the line
+                assigned[a["item_id"]] = {"id": lot["id"], "batch_no": lot["batch_no"],
+                                           "expiry_date": lot["expiry_date"],
+                                           "expiry_precision": lot["expiry_precision"]}
         rows: dict[tuple, dict] = {}
         for e in entries:
             k = (e["item_id"], e["batch_key"])
@@ -463,14 +544,21 @@ class Counting:
             # beside the bare base-unit figure, never the number alone. The stored model stays base units (no migration).
             r.update(pack_size=item_row["pack_size"] or 1, base_unit_name=item_row["base_unit_name"],
                      pack_unit_name=item_row["pack_unit_name"], is_service=bool(item_row["is_service"]))
-            if not bk and r["difference"] > 0 and self.db.one(
-                    "SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
-                    " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
-                    " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
-                    " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
-                self._problem(r, "surplus_requires_batch",
-                              f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة؛"
-                              " ألغِ الجرد ده وأعد العدّ بالتشغيلة الفعلية قبل الاعتماد")
+            if not bk and r["difference"] > 0 and self._has_expired_or_recalled_lot(ctx.org_id, item_id):
+                # request (أ) (owner 08/12/2026): the increase is booked on a lot the counter picks on this screen.
+                # The old message («ألغِ الجرد … أعد العدّ بالتشغيلة») named a path the count screen did not have:
+                # it sent no batch, so the whole count could never be approved.
+                chosen = assigned.get(item_id)
+                if chosen:
+                    r["surplus_batch"] = chosen
+                    r["batch_no"], r["expiry_date"], r["expiry_precision"] = (
+                        chosen["batch_no"], chosen["expiry_date"], chosen["expiry_precision"])
+                else:
+                    r["batch_choices"] = self._lot_choices(ctx.org_id, s["branch_id"], item_id)
+                    self._problem(r, "surplus_requires_batch",
+                                  f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة، والزيادة لازم تتسجل على تشغيلة."
+                                  " في سطر الصنف تحت «الزيادة على تشغيلة» اختر التشغيلة التي الزيادة عليها،"
+                                  " وبعدها اعتمد الجرد")
             if expected_now < 0:
                 self._problem(r, "negative_after_sales")
             if r["last_seq"] > r["seq"] and self._moved_between(ctx, s["branch_id"], item_id, bk or None,
@@ -611,7 +699,9 @@ class Counting:
                     raise ValidationFailed(f"«{r.get('label') or r['item_id']}»: اختر سبب العجز",
                                            code="shortage_reason_required")
                 adjust.check_reason(why, "تسوية جرد" if why == "other" else None, diff > 0)
-                value = self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or None, diff, sid, why)
+                # request (أ): an increase the counter booked on a lot posts on that lot, not on the bare shelf
+                lot = (r.get("surplus_batch") or {}).get("id") if diff > 0 else None
+                value = self._post_adjust(ctx, s, r["item_id"], r["batch_key"] or lot or None, diff, sid, why)
                 posted += 1
                 if diff < 0:
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units - diff, loss_value + value
@@ -647,6 +737,12 @@ class Counting:
             report = {"summary": v["summary"], "adjustment_lines": posted,
                       "zero_uncounted": zero_uncounted, "reason": reason, "shortage_reason": shortage_reason,
                       "zero_reason": zero_reason if zero_uncounted else None, "line_reasons": reasons or None,
+                      # request (أ): which lot each booked increase went to, kept with the approved count
+                      "surplus_lots": [{"item_id": r["item_id"], "label": r["label"],
+                                        "batch_no": r["surplus_batch"]["batch_no"],
+                                        "expiry_date": r["surplus_batch"]["expiry_date"]}
+                                       for r in v["lines"]
+                                       if r.get("surplus_batch") and r["difference"] > 0 and not r.get("skipped")] or None,
                       "skipped_hospital_lines": skipped_hospital}
             if skipped_hospital:
                 report["skipped_hospital_message"] = "تم تخطي تشغيلات ملك المستشفى (لم يتغير رصيدها): " + \
