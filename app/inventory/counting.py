@@ -892,12 +892,14 @@ class Counting:
         for code in [shortage_reason, zero_reason, *reasons.values()]:
             if code is not None and code not in adjust.REASONS:
                 add("validation", "validation_failed", "سبب غير معروف", tag="unknown_reason")
+        zero_ok = False        # a zeroing reason approve() accepts: the one it would post the removal with
         if zero_uncounted:
             if zero_reason is None:
                 add("validation", "zero_reason_required", "اختر سبب تصفير الأصناف اللي ماتجردتش")
             else:
                 try:
                     adjust.check_reason(zero_reason, reason, False)
+                    zero_ok = True
                 except ValidationFailed as e:
                     add("validation", "validation_failed", e.message, tag="zero_reason_not_allowed")
         if s["status"] != "open":
@@ -939,6 +941,27 @@ class Counting:
                         add("conflict", "shortage_exceeds_stock", "العجز أكبر من الرصيد المسجل", r)
                     else:
                         add("conflict", e.code, f"{name}: {e.message}", r)
+        # 3. zeroing what was not counted: the approval asks plan_take this same question when it posts that
+        # removal, so a count the check calls approvable is a count the approval accepts. An «expired» reason on
+        # more than the expired stock was refused by the approval (409) after the check had said nothing was wrong.
+        if zero_uncounted and zero_ok and isinstance(uncounted_item_ids, list) and (
+                uncounted_confirmation == v["uncounted_confirmation"]
+                and {u["item_id"] for u in v["uncounted_with_stock"]} == {str(x) for x in uncounted_item_ids}):
+            for u in v["uncounted_with_stock"]:
+                qty = int(u["system_qty"])         # what the approval removes: the item's whole pharmacy stock
+                if qty <= 0:                       # a negative balance is an increase, and an increase takes no lot
+                    continue
+                line = {"item_id": u["item_id"], "batch_key": "", "label": u["label"], "places": []}
+                try:
+                    adjust.plan_take(self.db, ctx, u["item_id"], qty, batch_id=None, reason=zero_reason,
+                                     branch_id=s["branch_id"], pharmacy_only=True)
+                except Conflict as e:
+                    if e.code == "expired_exceeds_expired_stock":   # the same words _post_adjust refuses with
+                        name = self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=? AND org_id=?",
+                                           (u["item_id"], ctx.org_id))
+                        add("conflict", e.code, f"«{name['n'] if name else u['item_id']}»: {e.message}", line)
+                    else:                                          # the same code _post_adjust refuses with
+                        add("conflict", "shortage_exceeds_stock", "العجز أكبر من الرصيد المسجل", line)
         return out
 
     def precheck(self, ctx: Context, sid: str, *, reasons: dict | None = None, shortage_reason: str | None = None,
