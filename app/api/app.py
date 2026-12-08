@@ -1189,6 +1189,30 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                 limit=_qlimit(req, 200, 1_000_000)))
 
     @handler
+    async def distribution_report(req):
+        from ..reports import distribution as dist
+        return J(await off_loop(dist.distribution, db, ctx_of(req)))
+
+    @handler
+    async def distribution_xlsx(req):
+        """«جدول التوزيع» as an Excel file, built on the server from the same permission as the screen: the items
+        sheet of a 30,000-item catalogue is too big to send to the screen and back (QA-29).
+
+        The language is the person's own screen language when the link does not say one: a screen switched to
+        English after it was drawn still hands over an English file, so the link is never the only word on it
+        (the CI run that turned red on d97aaa0 caught exactly that race)."""
+        from urllib.parse import quote
+        from ..core import people
+        from ..reports import distribution as dist
+        ctx = ctx_of(req)
+        lang = req.query_params.get("lang") or people.get_prefs(db, ctx.user_id).get("lang") or "ar"
+        data = await off_loop(dist.workbook, db, ctx, lang)
+        name = "distribution-table.xlsx" if lang == "en" else "جدول التوزيع.xlsx"
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename=distribution.xlsx; filename*=UTF-8''{quote(name)}",
+                                 "Cache-Control": "no-store"})
+
+    @handler
     async def item_pack_preview(req):
         from ..catalog import repack
         return J(repack.preview(db, ctx_of(req), req.path_params["id"],
@@ -4399,6 +4423,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/reports/distribution", distribution_report),
+        Route("/api/reports/distribution.xlsx", distribution_xlsx),
         Route("/api/items/{id}/branch-stock", item_branch_stock),
         Route("/api/items/{id}/movements", item_moves),
         Route("/api/audit", audit_list),
