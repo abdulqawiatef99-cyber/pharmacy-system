@@ -126,7 +126,7 @@ class TestTheFieldItself(unittest.TestCase):
                          ["من 2026-12-05T10:00:00Z إلى 2026-12-05T12:00:00Z"])
 
     def test_a_report_header_reads_the_language_on_screen(self):
-        # the same two days in English: no "from 01/12/2026 to 05/12/2026" on an English page (owner 08/12)
+        # the same two days in English: no "from 01/12/2026 to 05/12/2026" on an English page (manager 08/12)
         self.assertEqual(self.run_js('rangeText("2026-12-01", "2026-12-05", true), rangeText("2026-12-05", "2026-12-05", true)'),
                          ["01 Dec 2026 to 05 Dec 2026", "05 Dec 2026"])
 

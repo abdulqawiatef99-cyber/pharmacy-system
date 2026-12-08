@@ -91,7 +91,7 @@ const { chromium } = require('playwright');
   const [base, user, pw, hold] = process.argv.slice(1);
 """ + LOGIN + r"""
   // the dictionary is held back: the screen is drawn before it arrives, then the page is translated after it,
-  // which is the order the owner saw on 08/12 (the screen is reached without a page load, as he reaches it)
+  // which is the order that produced the wrong line on 08/12 (the screen is reached without a page load)
   await p.evaluate((ms) => {
     const append = Element.prototype.append;
     Element.prototype.append = function (...nodes) {
@@ -246,7 +246,7 @@ class TestTheScreen(DistScreen):
         self.assertIn("Distribution table", r["text"])
 
     def test_the_dates_read_in_english_when_the_language_lands_after_the_screen(self):
-        # owner 08/12: on a page whose dictionary arrives late, the line under the title kept the Arabic shape
+        # manager 08/12: on a page whose dictionary arrives late, the line under the title kept the Arabic shape
         # (from 10/09/2026 to 08/12/2026) on an English screen. The dictionary is held back here, so the order
         # of the two is the same on every run.
         r = run_node(self, EN_LATE, "owner", OWNER_PW, "1500")

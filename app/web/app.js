@@ -7010,7 +7010,7 @@ async function viewDistribution() {
   // an English screen reads its dates, not 07/12 which reads as 12 July there (review P2-4). The line under the
   // title is built from the language that is on when it is drawn, and drawn again when the language arrives
   // after the screen: the dictionary can load later than the first draw, and a line drawn in Arabic and
-  // translated afterwards kept 10/09/2026 on an English screen (owner 08/12). The printed page takes the same
+  // translated afterwards kept 10/09/2026 on an English screen (manager 08/12). The printed page takes the same
   // text at the click, so the screen and the paper never disagree.
   const subEl = $("#distSub");
   const subParts = () => {
@@ -10936,7 +10936,7 @@ const M = (label) => ({ label, type: "money" }), N = (label) => ({ label, type: 
   Mo = (label) => ({ label, type: "moment" });   // a recorded moment: the export writes it, the row sends the stored value
 // a report's period line in the language on screen at this moment: «من 01/12/2026 إلى 05/12/2026» or
 // "01 Dec 2026 to 05 Dec 2026". Every header, printed page and Excel file takes it from here at the moment it is
-// used, never stored: a line kept from an earlier draw keeps the earlier language (owner 08/12).
+// used, never stored: a line kept from an earlier draw keeps the earlier language (manager 08/12).
 const rangeText = (f, t, en = isEn()) => (!f && !t ? "" : en ? (f === t ? enDay(f) : `${enDay(f)} to ${enDay(t)}`) : (f === t ? `يوم ${dmyDay(f)}` : `من ${dmyDay(f)} إلى ${dmyDay(t)}`));
 // a period line written into the page: the span carries the two days, so the line is built again in the language
 // that landed after the draw (setLanguage sends pharm:lang) - a line drawn in Arabic and translated afterwards

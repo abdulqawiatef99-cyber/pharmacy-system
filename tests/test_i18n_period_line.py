@@ -1,5 +1,5 @@
 """The period line of a report in English: «من 01/12/2026 إلى 05/12/2026» must never reach an English screen as
-"from 01/12/2026 to 05/12/2026" (owner 08/12). One builder (rangeText) decides the language at the moment the line
+"from 01/12/2026 to 05/12/2026" (manager 08/12). One builder (rangeText) decides the language at the moment the line
 is used, never at the draw; a line written into the page carries data-sub, so it is built again when the English
 dictionary lands after the screen.
 
@@ -138,7 +138,7 @@ const { chromium } = require('playwright');
   const [base, user, pw, hold] = process.argv.slice(1);
 """ + LOGIN + r"""
   // the dictionary is held back: the screen is drawn before it arrives, then the page is translated after it,
-  // which is the order the owner saw on 08/12
+  // which is the order that produced the wrong line on 08/12
   await p.evaluate((ms) => {
     const append = Element.prototype.append;
     Element.prototype.append = function (...nodes) {
