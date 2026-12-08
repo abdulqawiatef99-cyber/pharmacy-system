@@ -4871,7 +4871,7 @@ async function viewCountSession(id) {
           <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
           <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
-          ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
+          ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label><label class="f">ملاحظة التصفير (5 حروف على الأقل) <input id="cntZeroNote" type="text" maxlength="200"></label>` : ""}
           <button class="btn" id="cntApprove" disabled>اعتماد التسويات</button></div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
         { name: "الجرد", columns: [Tx("الصنف"), Tx("التشغيلة / الصلاحية"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
@@ -4885,8 +4885,9 @@ async function viewCountSession(id) {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
         const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
+        const zeroNote = zero ? ($("#cntZeroNote")?.value || "").trim() : "";
         PRE = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
-          zero_uncounted: zero, zero_reason: zero ? z.slice(5) : null,
+          zero_uncounted: zero, reason: zeroNote || null, zero_reason: zero ? z.slice(5) : null,
           uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
         if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
         const btn = $("#cntApprove");
@@ -4895,6 +4896,7 @@ async function viewCountSession(id) {
       box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
       $("#cntZero")?.addEventListener("change", refreshPrecheck);
+      $("#cntZeroNote")?.addEventListener("input", refreshPrecheck);
       refreshPrecheck();
       $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
@@ -4903,7 +4905,7 @@ async function viewCountSession(id) {
         const short = countNeedsReason(v.lines, reasons);
         if (short.length && !$("#cntWhy").value) { toast("اختر سبب العجز (لكل الأصناف أو لكل صنف)", true); $("#cntWhy").focus(); return; }
         let reason = null;
-        if (zero) { reason = prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
+        if (zero) { reason = ($("#cntZeroNote")?.value || "").trim() || prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
         // ADR-021: a large adjustment is shown in money and asked about once, before the one press that posts it
         const big = countLargeAdjustment(v);
         if (big.large && !confirm(countLargeMessage(big, v.summary))) return;

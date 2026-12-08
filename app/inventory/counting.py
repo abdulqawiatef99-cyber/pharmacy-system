@@ -631,10 +631,11 @@ class Counting:
                                " AND batch_key='' AND superseded_by IS NULL", (ctx.org_id, sid, item_id)):
                 raise ValidationFailed("الصنف ده متسجلش في الجرد من غير تشغيلة، فمفيش زيادة تتسجل على تشغيلة."
                                        " سجّله من شاشة العدّ الأول", code="no_item_level_line")
-            row = self.db.one("SELECT id FROM count_line_batches WHERE session_id=? AND item_id=?", (sid, item_id))
+            row = self.db.one("SELECT id FROM count_line_batches WHERE org_id=? AND session_id=? AND item_id=?",
+                              (ctx.org_id, sid, item_id))
             if row:                                     # a second choice replaces the first
-                self.db.execute("UPDATE count_line_batches SET batch_key=?, chosen_by=?, chosen_at=? WHERE id=?",
-                                (batch_id, ctx.user_id, _now(), row["id"]))
+                self.db.execute("UPDATE count_line_batches SET batch_key=?, chosen_by=?, chosen_at=? WHERE id=? AND org_id=?",
+                                (batch_id, ctx.user_id, _now(), row["id"], ctx.org_id))
             else:
                 self.db.execute("INSERT INTO count_line_batches (id, org_id, session_id, item_id, batch_key,"
                                 " chosen_by, chosen_at) VALUES (?,?,?,?,?,?,?)",

@@ -2607,6 +2607,7 @@ window.I18N_EN = {
 "اقتراح": "Suggest",
 "اقترح": "Suggest",
 "الأصناف التي لم تُجرد": "Items not counted",
+"ملاحظة التصفير (5 حروف على الأقل)": "Zeroing note (at least 5 characters)",
 "الأصناف اللي ماتجردتش": "Items not counted",
 "الأقرب صلاحية الأول": "nearest expiry first",
 "الإجمالي المخصوم من حساب المورد:": "Total deducted from the supplier's account:",
