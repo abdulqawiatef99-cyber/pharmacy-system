@@ -304,7 +304,7 @@ def _movement_doc(r: dict, reason_label) -> tuple[str | None, str]:
 
 
 def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to: str,
-              move_type: str | None = None) -> dict:
+              move_type: str | None = None, *, scope: str = "all") -> dict:
     """Everything that moved this item in a period: balance at the start, each movement with its
     invoice / count and who did it, and the balance at the end (in base units).
 
@@ -316,7 +316,12 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     The hospital's store is shown, never added in (owner 07/12/2026): its movements stay in the list, marked
     «مخزن المستشفى» and carrying the hospital's own running balance, while «رصيد أول المدة» and «الرصيد آخر
     المدة» are the pharmacy's alone — the same number as the card's «الرصيد» — and the hospital's closing
-    balance has its own line under the table. Display only: nothing here writes stock or a movement."""
+    balance has its own line under the table.
+
+    Which branches it reads (manager 08/12/2026, review P2 on #704): «all» is every branch of the pharmacy — the
+    number this report has always shown — and «branch» is this branch alone, the same stock the card's «الرصيد»
+    counts. The default stays «all», so no number on an existing install moves. Display only: nothing here writes
+    stock or a movement."""
     from ..inventory.adjust import label as reason_label
     from ..sales.service import local_day_bounds
     ctx.require("inventory.read")
@@ -330,13 +335,23 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     if d2 < d1:
         raise ValidationFailed("تاريخ النهاية قبل البداية")
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
+    scope = (scope or "all").strip() or "all"
+    if scope not in ("all", "branch"):
+        raise ValidationFailed("نطاق التقرير غير معروف")
     # every branch of the pharmacy, spelled out so the (org, branch, item) index is used instead of reading all movements
     branches = "branch_id IN (SELECT id FROM branches WHERE org_id=?)"
+    # this branch alone reads the card's own stock (manager 08/12/2026, review P2 on #704). The default is every
+    # branch, the number this report has always shown, so the switch never moves a number by itself; an install
+    # with no branch at all has nothing to filter and reads every branch.
+    if scope == "branch" and ctx.branch_id:
+        where, where_p = "m.branch_id=?", (ctx.branch_id,)
+    else:
+        scope, where, where_p = "all", f"m.{branches}", (ctx.org_id,)
     hospital = _hospital_move("m")
     start = db.one(f"SELECT coalesce(sum(CASE WHEN {hospital} THEN 0 ELSE m.qty_delta END),0) q,"
                    f" coalesce(sum(CASE WHEN {hospital} THEN m.qty_delta ELSE 0 END),0) h"
-                   f" FROM stock_movements m WHERE m.org_id=? AND m.{branches} AND m.item_id=? AND m.created_at<?",
-                   (ctx.org_id, ctx.org_id, item_id, lo))
+                   f" FROM stock_movements m WHERE m.org_id=? AND {where} AND m.item_id=? AND m.created_at<?",
+                   (ctx.org_id, *where_p, item_id, lo))
     opening, hospital_opening = start["q"], start["h"]
     move_type = (move_type or "").strip() or None
     if move_type and move_type not in MOVE_LABELS:
@@ -353,8 +368,9 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         " LEFT JOIN count_sessions cs ON cs.id=m.ref_id AND m.ref_type='count_session'"
         " LEFT JOIN supplier_returns sr ON sr.id=m.ref_id AND m.ref_type='supplier_return'"
         " LEFT JOIN suppliers sp2 ON sp2.id=sr.supplier_id"
-        f" WHERE m.org_id=? AND m.{branches} AND m.item_id=? AND m.created_at>=? AND m.created_at<? ORDER BY m.created_at, m.rowid",
-        (ctx.org_id, ctx.org_id, item_id, lo, hi))
+        f" WHERE m.org_id=? AND {where} AND m.item_id=? AND m.created_at>=? AND m.created_at<?"
+        " ORDER BY m.created_at, m.rowid",
+        (ctx.org_id, *where_p, item_id, lo, hi))
     bal, hbal, out = opening, hospital_opening, []
     for r in rows:
         d = dict(r)
@@ -381,8 +397,12 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         if r["store"] == "hospital":
             continue                     # the pharmacy's totals only; the hospital has its own line below
         by[r["movement_type"]] = by.get(r["movement_type"], 0) + r["qty_delta"]
+    here = db.one("SELECT name FROM branches WHERE id=? AND org_id=?", (ctx.branch_id, ctx.org_id)) if ctx.branch_id else None
     return {"item": dict(it), "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": bal,
             "rows": shown, "filter": move_type,
+            # which branches these numbers read, and what the switch offers (manager 08/12/2026, review P2 on #704)
+            "scope": scope, "branch_name": here["name"] if here else None,
+            "branches": db.one("SELECT count(*) n FROM branches WHERE org_id=? AND is_active=1", (ctx.org_id,))["n"],
             # the hospital's own store for the same period, so the information is never lost (owner 07/12/2026)
             "hospital": {"opening": hospital_opening, "closing": hbal, "moved": hbal - hospital_opening,
                          "rows": sum(1 for r in out if r["store"] == "hospital")},

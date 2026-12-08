@@ -1444,7 +1444,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def item_moves(req):
         qp = req.query_params
         return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", ""),
-                                     qp.get("type")))
+                                     qp.get("type"), scope=qp.get("scope") or "all"))
 
     @handler
     async def item_action(req):
