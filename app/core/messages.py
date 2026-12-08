@@ -1110,6 +1110,10 @@ MESSAGES.update({
         "ar": "الإيصال لم يطبع: الفاتورة محفوظة. راجع الطابعة (التشغيل، الورق، الاتصال) من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»، أو اطبع الفاتورة من المتصفح، ثم أعد المحاولة",
         "en": "The receipt did not print: the invoice is saved. Check the printer (power, paper, connection) in Program and backup → Receipt printer and drawer, or print the invoice from the browser, then try again",
     },
+    "print.receipt_too_long": {
+        "ar": "الإيصال أطول من الحد المسموح للطابعة ({length} متر، والحد {limit} متر): الفاتورة محفوظة، اطبعها من صفحة الفاتورة على الشاشة",
+        "en": "The receipt is longer than the printer can be given ({length} m, the limit {limit} m): the invoice is saved, print it from the invoice page on the screen",
+    },
     "print.checkout_devices_failed": {
         "ar": "تعذر تجهيز الطباعة أو فتح الدرج: الفاتورة محفوظة. راجع «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج» ثم أعد المحاولة",
         "en": "The printing or the drawer could not be prepared: the invoice is saved. Check the printer and the drawer in Program and backup → Receipt printer and drawer, then try again",

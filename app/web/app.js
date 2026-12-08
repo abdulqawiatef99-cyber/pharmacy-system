@@ -3701,12 +3701,13 @@ async function viewItem(id) {
         ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
         <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
         <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>رقم الفاتورة</th><th>البيان</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>الرصيد قبل</th><th>الرصيد بعد</th><th>بواسطة</th></tr></thead><tbody>
-        ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}</td>
+        ${mv.rows.map((r) => `<tr><td>${esc(dayOf(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}${r.store === "hospital" ? ` <span class="badge b-info">مخزن المستشفى</span>` : ""}</td>
           <td>${r.doc_no ? `<bdi dir="ltr">${esc(r.doc_no)}</bdi>` : `<span class="muted">—</span>`}</td><td>${esc(r.statement || "")}</td>
           <td>${esc(r.batch_no || "")}</td><td>${expTxt(r) ? `<bdi dir="ltr">${esc(expTxt(r))}</bdi>` : ""}</td>
           <td>${r.qty_delta > 0 ? "+" : ""}${esc(q(r.qty_delta))}</td><td>${esc(q(r.balance_before))}</td><td>${esc(q(r.balance))}</td><td>${esc(r.by_name || "")}</td></tr>`).join("")
           || `<tr><td colspan="10" class="muted">لا توجد حركة في هذه الفترة</td></tr>`}</tbody></table></div>
         <p class="mt"><b>رصيد الصنف لحد <bdi dir="ltr">${esc(dmyDay(mv.to))}</bdi>: ${esc(q(mv.closing))}</b></p>
+        ${mv.hospital && (mv.hospital.rows || mv.hospital.closing) ? `<p class="mt"><b>مخزن المستشفى: ${esc(q(mv.hospital.closing))}</b><span class="muted"> رصيد مخزن مستشفى الحكمة آخر المدة لوحده، ومش داخل في رصيد الصيدلية فوق. الحركات المعلمة «مخزن المستشفى» ليها رصيدها لوحدها.</span></p>` : ""}
         ${mv.filter ? `<p class="muted">الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.</p>` : ""}`;
     };
     const fillTypes = () => {
@@ -3749,7 +3750,7 @@ async function viewItem(id) {
     });
     wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: rangeText(mv.from, mv.to), el: $("#mvRep"), sheets: [
       { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
-        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.label,
+        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
           r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
@@ -7056,12 +7057,27 @@ async function viewDistribution() {
   let data;
   try { data = await api("/api/reports/distribution"); } catch (er) { $("#distOut").textContent = er.message; return; }
   const pct = (bp) => `${(bp / 100).toFixed(1)}%`;
-  // an English screen reads its dates, not 07/12 which reads as 12 July there (review P2-4)
-  const day = (iso) => (I18N.on ? enDay(iso) : dmyDay(iso));
-  const range = I18N.on ? `${day(data.from)} to ${day(data.to)}` : rangeText(data.from, data.to);
-  const store = I18N.on ? " — the pharmacy's own store only" : " — مخزن الصيدلية بس";
-  const sub = `${range} — ${I18N.on ? "near expiry before" : "قرب الانتهاء: تشغيلات صلاحيتها قبل"} ${day(data.expiry_cutoff)}${store}`;
-  $("#distSub").innerHTML = `<span>${esc(range)}</span> — <span>قرب الانتهاء: تشغيلات صلاحيتها قبل</span> <bdi dir="ltr">${esc(day(data.expiry_cutoff))}</bdi><span> — مخزن الصيدلية بس</span>`;
+  // an English screen reads its dates, not 07/12 which reads as 12 July there (review P2-4). The line under the
+  // title is built from the language that is on when it is drawn, and drawn again when the language arrives
+  // after the screen: the dictionary can load later than the first draw, and a line drawn in Arabic and
+  // translated afterwards kept 10/09/2026 on an English screen (owner 08/12). The printed page takes the same
+  // text at the click, so the screen and the paper never disagree.
+  const subEl = $("#distSub");
+  const subParts = () => {
+    const en = I18N.on, day = en ? enDay : dmyDay;
+    return { range: en ? `${day(data.from)} to ${day(data.to)}` : rangeText(data.from, data.to),
+      expiry: en ? "Near expiry: lots ending before" : "قرب الانتهاء: تشغيلات صلاحيتها قبل",
+      cutoff: day(data.expiry_cutoff),
+      store: en ? " — the pharmacy's own store only" : " — مخزن الصيدلية بس" };
+  };
+  const drawSub = () => {
+    if (!subEl || $("#distSub") !== subEl) return;      // another screen is on now: its own line, not this one
+    const p = subParts();
+    subEl.innerHTML = `<span>${esc(p.range)}</span> — <span>${esc(p.expiry)}</span> <bdi dir="ltr">${esc(p.cutoff)}</bdi><span>${esc(p.store)}</span>`;
+  };
+  const subText = () => { const p = subParts(); return `${p.range} — ${p.expiry} ${p.cutoff}${p.store}`; };
+  document.addEventListener("pharm:lang", drawSub);    // the dictionary landed after this screen was drawn
+  drawSub();
   const line = (r, bold) => `<tr>${bold ? "<td><b>" : "<td>"}${esc(r.label)}${bold ? "</b>" : ""}</td><td class="num">${r.items}</td><td class="num">${r.units}</td>
     <td class="num">${r.packs}</td>
     <td class="num">${money(r.stock_value)}</td><td class="num">${r.sold_qty}</td><td class="num">${money(r.sold_value)}</td>
@@ -7088,7 +7104,7 @@ async function viewDistribution() {
   xl.addEventListener("click", () => { xl.href = xlFile(); });   // the link is the screen's language at the click,
   // not at the drawing: a language switched afterwards used to leave an Arabic file behind an English screen
   document.addEventListener("pharm:lang", () => { xl.href = xlFile(); }, { once: true });   // Arabic reloads the page
-  $("#distPv").addEventListener("click", () => printPreview($("#distRep"), I18N.on ? "Distribution table" : "جدول التوزيع", sub));
+  $("#distPv").addEventListener("click", () => printPreview($("#distRep"), I18N.on ? "Distribution table" : "جدول التوزيع", subText()));
 }
 
 // ------------------------------------------------------------------ procurement

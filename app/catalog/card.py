@@ -261,6 +261,17 @@ MOVE_LABELS = {"purchase": "شراء", "purchase_reversal": "إلغاء شراء
                "transfer_in": "تحويل وارد", "transfer_out": "تحويل صادر", "damage": "تالف / إعدام"}
 
 
+def _hospital_move(alias: str) -> str:
+    """SQL for «this movement belongs to the Hikma hospital's store, not the pharmacy's» (owner 07/12/2026).
+
+    A movement belongs to the hospital when its lot does (batches.owner='hospital', 0039/0045) or when it is the
+    hospital's own opening load (ref_type='hospital_opening'). A movement with no lot of its own is the pharmacy's.
+    The card's «الرصيد» counts the pharmacy's lots only, so the movement report's balances must count the same ones;
+    otherwise the same item reads 5 packs above and 7 packs below."""
+    return (f"(coalesce({alias}.ref_type,'')='hospital_opening' OR EXISTS (SELECT 1 FROM batches hb"
+            f" WHERE hb.id={alias}.batch_id AND hb.org_id={alias}.org_id AND hb.owner='hospital'))")
+
+
 def _movement_doc(r: dict, reason_label) -> tuple[str | None, str]:
     """The document behind one movement: its number (رقم الفاتورة) and the statement that belongs in «البيان».
 
@@ -300,7 +311,12 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     Reads like E-Stock's item movement (owner request و): one signed quantity, the balance before and after
     every movement, the invoice number in its own column, and a movement-type filter. The filter runs after
     every balance is computed, so a filtered row still shows the balance it really left behind; the totals
-    follow what is shown, and the closing balance stays the item's balance at the end of the period."""
+    follow what is shown, and the closing balance stays the item's balance at the end of the period.
+
+    The hospital's store is shown, never added in (owner 07/12/2026): its movements stay in the list, marked
+    «مخزن المستشفى» and carrying the hospital's own running balance, while «رصيد أول المدة» and «الرصيد آخر
+    المدة» are the pharmacy's alone — the same number as the card's «الرصيد» — and the hospital's closing
+    balance has its own line under the table. Display only: nothing here writes stock or a movement."""
     from ..inventory.adjust import label as reason_label
     from ..sales.service import local_day_bounds
     ctx.require("inventory.read")
@@ -316,8 +332,12 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
     # every branch of the pharmacy, spelled out so the (org, branch, item) index is used instead of reading all movements
     branches = "branch_id IN (SELECT id FROM branches WHERE org_id=?)"
-    opening = db.one(f"SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND {branches} AND item_id=?"
-                     " AND created_at<?", (ctx.org_id, ctx.org_id, item_id, lo))["q"]
+    hospital = _hospital_move("m")
+    start = db.one(f"SELECT coalesce(sum(CASE WHEN {hospital} THEN 0 ELSE m.qty_delta END),0) q,"
+                   f" coalesce(sum(CASE WHEN {hospital} THEN m.qty_delta ELSE 0 END),0) h"
+                   f" FROM stock_movements m WHERE m.org_id=? AND m.{branches} AND m.item_id=? AND m.created_at<?",
+                   (ctx.org_id, ctx.org_id, item_id, lo))
+    opening, hospital_opening = start["q"], start["h"]
     move_type = (move_type or "").strip() or None
     if move_type and move_type not in MOVE_LABELS:
         raise ValidationFailed("نوع الحركة غير معروف")
@@ -325,7 +345,7 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         "SELECT m.created_at, m.movement_type, m.qty_delta, m.ref_type, m.ref_id, m.note, m.reason,"
         " b.batch_no, b.expiry_date, b.expiry_precision, u.full_name by_name, s.sale_no, p.invoice_no,"
         " sp.name supplier, cs.title count_title, sr.return_no supplier_return_no,"
-        " sp2.name supplier_return_supplier FROM stock_movements m"
+        f" sp2.name supplier_return_supplier, {hospital} hospital FROM stock_movements m"
         " LEFT JOIN batches b ON b.id=m.batch_id LEFT JOIN users u ON u.id=m.created_by"
         " LEFT JOIN sales s ON s.id=m.ref_id AND m.movement_type IN ('sale','sale_return')"
         " LEFT JOIN purchase_invoices p ON p.id=m.ref_id AND m.movement_type IN ('purchase','purchase_reversal')"
@@ -335,12 +355,21 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         " LEFT JOIN suppliers sp2 ON sp2.id=sr.supplier_id"
         f" WHERE m.org_id=? AND m.{branches} AND m.item_id=? AND m.created_at>=? AND m.created_at<? ORDER BY m.created_at, m.rowid",
         (ctx.org_id, ctx.org_id, item_id, lo, hi))
-    bal, out = opening, []
+    bal, hbal, out = opening, hospital_opening, []
     for r in rows:
         d = dict(r)
-        d["balance_before"] = bal                       # the balance this movement started from
-        bal += r["qty_delta"]
-        d["label"], d["balance"] = MOVE_LABELS.get(r["movement_type"], r["movement_type"]), bal
+        d.pop("hospital", None)
+        if r["hospital"]:
+            # the hospital's own store: its own running balance, never the pharmacy's (owner 07/12/2026)
+            d["store"] = "hospital"
+            d["balance_before"], hbal = hbal, hbal + r["qty_delta"]
+            d["balance"] = hbal
+        else:
+            d["store"] = "pharmacy"
+            d["balance_before"] = bal                   # the balance this movement started from
+            bal += r["qty_delta"]
+            d["balance"] = bal
+        d["label"] = MOVE_LABELS.get(r["movement_type"], r["movement_type"])
         d["doc_no"], d["statement"] = _movement_doc(d, reason_label)
         out.append(d)
     counts: dict[str, int] = {}
@@ -349,9 +378,14 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     shown = [r for r in out if not move_type or r["movement_type"] == move_type]
     by = {}
     for r in shown:
+        if r["store"] == "hospital":
+            continue                     # the pharmacy's totals only; the hospital has its own line below
         by[r["movement_type"]] = by.get(r["movement_type"], 0) + r["qty_delta"]
     return {"item": dict(it), "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": bal,
             "rows": shown, "filter": move_type,
+            # the hospital's own store for the same period, so the information is never lost (owner 07/12/2026)
+            "hospital": {"opening": hospital_opening, "closing": hbal, "moved": hbal - hospital_opening,
+                         "rows": sum(1 for r in out if r["store"] == "hospital")},
             "types": [{"type": k, "label": MOVE_LABELS.get(k, k), "count": n} for k, n in counts.items()],
             "totals": [{"type": k, "label": MOVE_LABELS.get(k, k), "qty": v} for k, v in by.items()]}
 

@@ -4249,6 +4249,7 @@ window.I18N_EN = {
 "رصيد الصنف لحد": "Item balance up to",
 "رصيد الصنف لحد 0": "Item balance up to 0",
 "الفلتر بيخفي صفوف بس: الرصيد قبل وبعد محسوبين على كل حركات الفترة.": "The filter only hides rows: balance before and after cover every movement in the period.",
+"رصيد مخزن مستشفى الحكمة آخر المدة لوحده، ومش داخل في رصيد الصيدلية فوق. الحركات المعلمة «مخزن المستشفى» ليها رصيدها لوحدها.": "The Hikma hospital store's closing balance on its own, not included in the pharmacy's balance above. Rows marked «Hospital stock» carry their own balance.",
 "إي ستوك ماسجلش الرصيد قبل وبعد ولا الموظف لكل حركة، فالكمية هنا زي ما هي في إي ستوك.": "E-Stock recorded no balance before/after and no employee per movement, so the quantity here is exactly E-Stock's.",
 "الكمية (زي إي ستوك)": "Quantity (as in E-Stock)",
 "حركات إي ستوك القديمة (قبل تشغيل البرنامج) — للاطلاع، مش داخلة في الرصيد": "Old E-Stock movements (before the program) — for reference, not counted in the balance",
