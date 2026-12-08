@@ -6730,6 +6730,13 @@ async function viewHikmaClaim() {
       catch (e2) { toast(e2.message, true); }
     }));
   };
+  // Codex P2 on M-109 (the issue order): a claim for a period before the last one issued for the branch is refused,
+  // and the message names that claim's period and the period to use instead. It stays on the screen where the
+  // figures would be, not in a toast that fades before it is read.
+  const refused = (er) => {
+    $("#hkOut").innerHTML = `<h2>هذه الفترة أقدم من آخر مطالبة مسجلة</h2><p class="t-warn">${esc(er.message)}</p>`;
+    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = true;
+  };
   const load = async (regen = null) => {
     REGEN = regen || null;
     R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${$("#hkF").value}&to=${$("#hkT").value}`
@@ -6765,7 +6772,7 @@ async function viewHikmaClaim() {
   };
   $("#hkGo").addEventListener("click", () => withBusy($("#hkGo"), async () => {
     WHY = "";
-    try { await load(); } catch (er) { if (er.code === "claim_issued") return blocked(er); toast(er.message, true); }
+    try { await load(); } catch (er) { if (er.code === "claim_issued") return blocked(er); if (er.code === "claim_earlier_than_issued") return refused(er); toast(er.message, true); }
   }));
   $("#hkSave").addEventListener("click", () => withBusy($("#hkSave"), async () => {
     try {

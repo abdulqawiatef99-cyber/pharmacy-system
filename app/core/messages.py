@@ -353,6 +353,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "مطالبة هذه الفترة سُجلت من قبل (من {start} إلى {end} بإجمالي {total} ج): لا تُنتج مرة أخرى من تلقاء نفسها. اكتب سبب إعادة التوليد ثم اضغط «إعادة توليد المطالبة»، حتى لا تُخصم مرتجعاتها مرتين",
         "en": "This period's claim was already issued ({start} to {end}, total {total} EGP): it is not produced again by itself. Write the reason and press «Regenerate the claim», so its returns are not deducted twice",
     },
+    "hikma.claim_earlier_than_issued": {
+        "ar": "مطالبة الفترة من {asked_start} إلى {asked_end} أقدم من آخر مطالبة مسجلة للفرع (من {start} إلى {end}): أعد توليد المطالبة المسجلة من بداية الفترة المطلوبة واكتب السبب",
+        "en": "The claim for {asked_start} to {asked_end} is earlier than the last claim issued for the branch ({start} to {end}): regenerate the issued claim from the start of the requested period, and write the reason",
+    },
     "hikma.claim_regen_reason": {
         "ar": "اكتب سبب إعادة توليد مطالبة سُجلت من قبل (٣ حروف على الأقل)",
         "en": "Write the reason for regenerating a claim that was already issued (at least 3 characters)",

@@ -10,6 +10,11 @@ Returns made inside the period for sales of an earlier period are taken off on
 their own line («يُخصم: مرتجعات عن مطالبات سابقة»). The totals are reconciled with the customer's account.
 An issued claim (`issue`) is kept, and the same days — or any day overlapping them — are refused until the owner
 regenerates it on purpose with a written reason, so an old period's returns are never deducted twice (M-109).
+Claims are issued oldest period first, per branch and customer: a claim whose period starts before the last issued
+claim of that branch and customer ends is refused (owner, 8/12/2026), and the message names the skipped period and the
+route that works — regenerating the later claim with its period widened over it. A period's reversal of an earlier
+period's returns is measured from the end of the claim issued before it, so issuing the periods out of order measured
+the same units against the wrong claim and left the later period neither refused nor corrected (Codex P2 on M-109).
 
 Read only, except `issue`. Owner / anyone with costs.read (the internal copy shows the cost). Money is integer
 piastres; cost is summed in Decimal and rounded half up once per figure, and the claim's half-margin is rounded once.
@@ -200,6 +205,19 @@ def saved_claim(db: Database, org: str, branch: str, date_from: str, date_to: st
         sql += " AND id<>?"
         args.append(exclude)
     return db.one(sql + " ORDER BY date_from, created_at LIMIT 1", tuple(args))
+
+
+def last_issued(db: Database, org: str, branch: str, customer_id: str | None) -> dict | None:
+    """The claim the branch issued last for this customer: the one whose period ends latest. Owner, 8/12/2026: a
+    claim for a period earlier than this one is refused, so a branch's periods are issued oldest first.
+
+    The customer filter is `_measured_from`'s own: a branch whose customer was changed measures nothing against the
+    old customer's claims, so the old customer's last period is not an order the new customer's periods come after.
+    Without it, a branch switched from customer A to B refused B's February because A had a March claim, though B
+    had no claim at all for the reversal to be measured against (P2 on v9)."""
+    row = db.one("SELECT * FROM hikma_claims WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)"
+                 " ORDER BY date_to DESC, date_from DESC, created_at DESC LIMIT 1", (org, branch, customer_id))
+    return dict(row) if row else None
 
 
 def _measured_from(db: Database, org: str, branch: str, customer_id: str | None, upto: str,
@@ -429,6 +447,25 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     cid = st["customer_id"]
     if not cid:
         raise ValidationFailed("اختار عميل الفرع ده الأول (مفيش عميل بكود إي ستوك المتفق عليه)", code="no_customer")
+    if not regen:
+        # Owner 08/12/2026: issuing a claim for a period earlier than the last issued claim of the branch and
+        # customer is refused. A period's reversal of an earlier period's returns is measured from the end of the
+        # claim issued before it (`_measured_from`), so a period issued out of order measured its reversal against a
+        # claim the missing period's own reversal was not yet taken off: February issued after March reversed the
+        # same January units from the January claim again, and the two claims took 34.76 of a 36.24 claim that should
+        # have left 1.47, so the hospital was left owing a piastre it was never charged (Codex P2 on M-109).
+        #
+        # The message names the skipped period and the route that really works: a regeneration may widen the later
+        # claim's own period back over the skipped one (`saved_claim` still finds the row being corrected, and any
+        # other issued row the new days would touch refuses it), so the owner is not sent to a period that cannot
+        # exist. Correcting an issued claim's own days (`regen`) is not a new period and is not refused here.
+        last = last_issued(db, org, branch, cid)
+        if last and d1.isoformat() < last["date_to"]:
+            raise Conflict(msg("hikma.claim_earlier_than_issued", asked_start=d1.isoformat(),
+                               asked_end=d2.isoformat(), start=last["date_from"], end=last["date_to"]),
+                           code="claim_earlier_than_issued",
+                           details={"claim_id": last["id"], "from": last["date_from"], "to": last["date_to"],
+                                    "total": last["total"], "note": last["note"]})
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
     sales = [r["id"] for r in db.all("SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
                                      " AND completed_at>=? AND completed_at<?", (org, cid, lo, hi))]
