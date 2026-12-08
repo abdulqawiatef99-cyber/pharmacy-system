@@ -283,23 +283,28 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     ctx.require("costs.read")
     ctx.require("sales.totals")
     ctx.require("settings.manage")           # recording a claim is a write, not a report read
-    r = claim(db, ctx, branch, date_from, date_to, regen=regen)
     note = str(note or "").strip()[:300]
-    if regen and len(note) < 3:              # a reason, not a keystroke
-        raise ValidationFailed(msg("hikma.claim_regen_reason"))
-    if not expected:
-        raise ValidationFailed(msg("hikma.claim_fingerprint"))
-    if expected != r["fingerprint"]:
-        raise Conflict(msg("hikma.claim_changed", now=f"{r['total'] / 100:,.2f}"), code="claim_changed",
-                       details={"fingerprint": r["fingerprint"], "total": r["total"]})
-    snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
-                       "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
-                       "previous_returns": {"value": r["previous_returns"]["value"],
-                                            "due": r["previous_returns"]["due"],
-                                            "reversed": r["previous_returns"]["reversed"]}}, ensure_ascii=False)
-    figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
-               r["invoices"], note or None, snap)
     with db.transaction():
+        # The figures are read and the fingerprint checked inside the write transaction, the one that takes the write
+        # lock (BEGIN IMMEDIATE), not before it: a sale or a return that landed between the calculation and the save
+        # used to be left out of a claim recorded with the fingerprint of a moment that had already passed, so the
+        # row kept figures the screen never showed (P2 on v7). Inside the transaction nothing can post between the two.
+        # The refusals keep the order they had: what the claim itself refuses, then the reason, then the fingerprint.
+        r = claim(db, ctx, branch, date_from, date_to, regen=regen)
+        if regen and len(note) < 3:          # a reason, not a keystroke
+            raise ValidationFailed(msg("hikma.claim_regen_reason"))
+        if not expected:
+            raise ValidationFailed(msg("hikma.claim_fingerprint"))
+        if expected != r["fingerprint"]:
+            raise Conflict(msg("hikma.claim_changed", now=f"{r['total'] / 100:,.2f}"), code="claim_changed",
+                           details={"fingerprint": r["fingerprint"], "total": r["total"]})
+        snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
+                           "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
+                           "previous_returns": {"value": r["previous_returns"]["value"],
+                                                "due": r["previous_returns"]["due"],
+                                                "reversed": r["previous_returns"]["reversed"]}}, ensure_ascii=False)
+        figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
+                   r["invoices"], note or None, snap)
         if regen:
             before = db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (regen, ctx.org_id))
             if not before:
