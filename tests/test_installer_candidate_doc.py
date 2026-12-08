@@ -18,7 +18,7 @@ class TestInstallerCandidateDoc(unittest.TestCase):
             self.assertIn(pr, self.t)
 
     def test_the_device_checklist_has_the_six_checks(self):
-        sec = self.t[self.t.index("## 3. Heikal PC test checklist"):self.t.index("## 4.")]
+        sec = self.t[self.t.index("## 3. الكاشير الرئيسي `desktop-gqgl6uf` test checklist"):self.t.index("## 4.")]
         self.assertEqual(len(re.findall(r"^\d\. \*\*", sec, re.M)), 6)
         for what in ("pre-migrate", "update", "REHEARSAL", "RECONCILIATION OK", "treasury", "restore"):
             self.assertIn(what, sec)

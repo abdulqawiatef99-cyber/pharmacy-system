@@ -136,6 +136,8 @@ const I18N_FULL_TEXT = [
     "The price changed from $1 to $2. Reprice the current stock ($3)?"],
   [/سعر الجمهور اتغير من ([\d.,]+) لـ ([\d.,]+)/g, "The public price changed from $1 to $2"],
   [/مبيعات ([\d.,]+) · مرتجع ([\d.,]+)/g, "Sales $1 · Refunds $2"],
+  // the count screen's own confirmation: the lot number is a name, not a figure, so a pattern and not a key with 0
+  [/تم: الزيادة تتسجل على تشغيلة (\S+) عند اعتماد الجرد/g, "Done: the increase is booked on batch $1 when the count is approved"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
@@ -155,6 +157,11 @@ const I18N_FULL_TEXT = [
   [/^· العلبة ([\d.,]+) ج$/g, (m, price) => `· Pack ${price} EGP`],
   // the unit choice of a box return: «علبة 20» is a pack of 20 units (the number is the item's pack size)
   [/^علبة ([\d.,]+)$/g, (m, n) => `Pack of ${n}`],
+  // the count screen's counter («تم جرد 12 من 379»): the numbers are inside the sentence, so a full-text
+  // pattern, never a key written with 0s — that key would not match at run time
+  [/تم جرد ([\d.,]+) من ([\d.,]+)/g, "Counted $1 of $2"],
+  // the list's own «اعرض أكتر (200 من 379)»: the page's own size inside the sentence, so a full-text pattern too
+  [/اعرض أكتر \(([\d.,]+) من ([\d.,]+)\)/g, "Show more ($1 of $2)"],
 ];
 const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*فواتير|${NUM}\\s*فاتورة`, "g"), (m, a, b) => `${a || b} invoices`],
@@ -164,6 +171,8 @@ const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*(?:علبة|علب)(?![\\u0600-\\u06FF])`, "g"), "$1 packs"],
   [new RegExp(`\\(أقصى خصم لك ${NUM}%\\)`, "g"), "(your maximum discount $1%)"],
   [new RegExp(`${NUM}\\s*(?:صنف|أصناف)(?![\\u0600-\\u06FF])`, "g"), "$1 items"],
+  [new RegExp(`· رصيد ${NUM}`, "g"), "· stock $1"],            // a lot's stock on the count line: the number is real
+  [new RegExp(`· سعر الجمهور ${NUM}`, "g"), "· public price $1"], // the two lots of one batch number: told apart by price
   [new RegExp(`${NUM}\\s*(?:شهر|شهور)(?![\\u0600-\\u06FF])`, "g"), "$1 months"],
   [new RegExp(`${NUM}\\s*(?:ساعة|ساعات)(?![\\u0600-\\u06FF])`, "g"), "$1 hours"],
   [new RegExp(`${NUM}\\s*دقيقة`, "g"), "$1 min"],
@@ -4594,12 +4603,12 @@ async function viewCounts() {
 }
 
 let COUNT_ITEM = null;
+let COUNT_SCOPE = null;          // {items, total, counted, remaining, has_more}: the count's list, a page at a time
+const COUNT_PAGE = 200;          // rows per page of that list (the server caps it at 500)
 
 async function viewCountSession(id) {
   const canManage = ME.permissions.includes("inventory.adjust");
-  setTimeout(() => api(`/api/counts/${id}/items`).then(({ items }) => {     // the items this count covers
-    if ($("#cntScope") && items.length) $("#cntScope").textContent = "الأصناف المطلوب جردها: " + items.map((x) => x.name + (x.location ? ` (${x.location})` : "")).join("، ");
-  }).catch(() => {}), 0);
+  COUNT_ITEM = null; COUNT_SCOPE = null;
   app.innerHTML = `
   <section class="panel">
     <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
@@ -4608,11 +4617,18 @@ async function viewCountSession(id) {
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>
-    <div id="cntScope" class="muted small"></div>
+    <div class="row between mt">
+      <span id="cntProg" class="badge b-info" hidden></span>
+      <button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>
+    </div>
     <video id="cntVideo" playsinline hidden class="scanvideo"></video>
     <div id="cntPick"></div>
     <div id="cntItem" class="mt"></div>
   </section>
+  <section class="panel"><h2>أصناف الجرد</h2>
+    <div class="cnt-list"><table><thead><tr><th>الصنف</th><th>الموقع</th><th>الحالة</th></tr></thead>
+      <tbody id="cntList"><tr><td colspan="3" class="muted">جارٍ التحميل…</td></tr></tbody></table></div>
+    <p><button class="btn secondary small" id="cntMore" type="button" hidden></button></p></section>
   ${canManage ? `<section class="panel"><div class="row between"><h2>الفروق</h2>
     <button class="btn secondary" id="cntVar">تحديث الفروق</button></div><div id="cntVarBox" class="muted">اضغط «تحديث الفروق» لعرضها</div></section>` : ""}`;
   $("#cntCancel")?.addEventListener("click", (e) => {
@@ -4670,6 +4686,90 @@ async function viewCountSession(id) {
     });
     $("#cntQty").addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
   };
+  // The count's own list and its counter, a page at a time: every item of the scope with what was counted of it,
+  // and «تم جرد X من Y» over the whole scope. The counter is a server aggregate and the rows come in pages, so
+  // opening the screen on 30,000 items costs what 379 costs (review P2: one answer holding every row was 932 KB
+  // and 440 ms of drawing at 3,001 items). The old screen had no list at all above 50 items.
+  const setProg = () => {
+    const el = $("#cntProg");
+    if (el && COUNT_SCOPE) el.textContent = `تم جرد ${COUNT_SCOPE.counted} من ${COUNT_SCOPE.total}`;
+  };
+  const paintMore = () => {                       // «اعرض أكتر» says how much of the scope is on the page
+    const more = $("#cntMore");
+    if (!more || !COUNT_SCOPE) return;
+    more.hidden = !COUNT_SCOPE.has_more;         // nothing left: the button goes, never «(379 من 379)»
+    more.textContent = COUNT_SCOPE.has_more
+      ? `اعرض أكتر (${COUNT_SCOPE.items.length} من ${COUNT_SCOPE.total})` : "اعرض أكتر";
+  };
+  const rowHtml = (it, i) => `<tr class="clickable${it.counted ? " counted" : ""}" data-ci="${i}">
+      <td>${itemHtml(it)}</td><td>${esc(it.location || "—")}</td>
+      <td>${it.counted ? "تم جرده" : "لم يُجرد"}</td></tr>`;
+  const paintRows = (from) => {
+    const box = $("#cntList");
+    if (!box || !COUNT_SCOPE) return;
+    if (!from) box.innerHTML = COUNT_SCOPE.items.length ? ""
+      : `<tr><td colspan="3" class="muted">لا توجد أصناف في نطاق هذا الجرد</td></tr>`;
+    if (COUNT_SCOPE.items.length) box.insertAdjacentHTML("beforeend",
+      COUNT_SCOPE.items.slice(from).map((it, k) => rowHtml(it, from + k)).join(""));
+    paintMore();
+  };
+  const setCounter = (p) => {                     // the counter is the server's, never counted up locally
+    if (!COUNT_SCOPE) return;
+    COUNT_SCOPE.total = p.total; COUNT_SCOPE.counted = p.counted; COUNT_SCOPE.remaining = p.remaining;
+    setProg();
+    if ($("#cntProg")) $("#cntProg").hidden = false;
+    const next = $("#cntNext");
+    if (next) next.hidden = !p.remaining;
+  };
+  const loadScope = async (more) => {
+    const offset = more && COUNT_SCOPE ? COUNT_SCOPE.items.length : 0;
+    const had = offset;
+    const p = await api(`/api/counts/${id}/items?offset=${offset}&limit=${COUNT_PAGE}`);
+    if (more && COUNT_SCOPE) {
+      COUNT_SCOPE.items = COUNT_SCOPE.items.concat(p.items);
+      COUNT_SCOPE.has_more = p.has_more;      // the last page's own answer turns the button off (review v3)
+    } else COUNT_SCOPE = { ...p, items: p.items.slice() };
+    setCounter(COUNT_SCOPE);
+    paintRows(had);
+  };
+  // after a saved entry: its row if it is on the page, and the counter from the server — so a recount of an item
+  // on a page that is not loaded cannot make the counter lie
+  const markCounted = (itemId) => {
+    if (!COUNT_SCOPE) return;
+    const i = COUNT_SCOPE.items.findIndex((x) => x.id === itemId);
+    if (i >= 0 && !COUNT_SCOPE.items[i].counted) {
+      COUNT_SCOPE.items[i].counted = true;
+      const tr = $(`#cntList tr[data-ci="${i}"]`);
+      if (tr) { tr.classList.add("counted"); const c = tr.lastElementChild; if (c) c.textContent = "تم جرده"; }
+    }
+    api(`/api/counts/${id}/items?offset=0&limit=1`).then(setCounter).catch(() => {});
+  };
+  loadScope(false).catch(() => {
+    if ($("#cntList")) $("#cntList").innerHTML = `<tr><td colspan="3" class="muted">تعذر تحميل قائمة الأصناف</td></tr>`;
+  });
+  // a row picks that item, the same way the search does
+  $("#cntList")?.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-ci]");
+    if (!tr || !COUNT_SCOPE) return;
+    chooseItem(COUNT_SCOPE.items[+tr.dataset.ci]);
+    $("#cntItem")?.scrollIntoView({ block: "nearest" });
+  });
+  $("#cntMore")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try { await loadScope(true); } catch (err) { toast(err.message, true); }
+  }));
+  // «التالي الذي لم يُجرد بعد»: the first item of the scope with no entry yet, in the list's own order (server)
+  $("#cntNext")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try {
+      const r = await api(`/api/counts/${id}/next`);
+      setCounter(r);
+      if (!r.item) {                    // someone else counted the rest: the button goes and the rows say so
+        loadScope(false).catch(() => {});
+        return toast("تم جرد كل الأصناف");
+      }
+      chooseItem(r.item);
+      $("#cntItem")?.scrollIntoView({ block: "nearest" });
+    } catch (err) { toast(err.message, true); }
+  }));
   // ADR-021: the two boxes are what is typed, the base units are what the stocktake stores (the model is unchanged)
   const typedCount = () => {
     const ps = Math.max(1, COUNT_ITEM?.pack_size || 1);
@@ -4690,6 +4790,7 @@ async function viewCountSession(id) {
       // the running total after an «إضافة», not only the number typed, and in boxes + units as it was typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${fmtStock(r.qty ?? qty, COUNT_ITEM) || (r.qty ?? qty)}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
+      markCounted(COUNT_ITEM.id);         // the list row and the «جُرد X من Y» counter follow the saved entry
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
@@ -4718,8 +4819,10 @@ async function viewCountSession(id) {
     if (!saved) return;
     if (saved.search) q.value = saved.search;
     if (saved.item_id) {
-      const found = await findItems(saved.search || "").catch(() => null);
-      const it = found?.items?.find((x) => x.id === saved.item_id);
+      const found = saved.search ? await findItems(saved.search).catch(() => null) : null;
+      // an item picked from the count's list or by «التالي» has no search text: it comes back by its own id
+      const it = found?.items?.find((x) => x.id === saved.item_id)
+        || await api(`/api/items/${encodeURIComponent(saved.item_id)}`).catch(() => null);
       if (it) chooseItem(it);
       // a «ملوش رصيد» line comes back as one: the same batch and the same expiry, not a bare quantity
       if (it && saved.found) { enterFound(); $("#cntBatch").value = saved.batch || ""; $("#cntExp").value = saved.exp || ""; }
@@ -4758,12 +4861,12 @@ async function viewCountSession(id) {
       tick();
     } catch { toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
   });
-  $("#cntVar")?.addEventListener("click", async () => {
+  const showVariances = async () => {
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
       const box = $("#cntVarBox");
       box.className = "";
-      box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
+      box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
         <div>عجز (وحدات)<b>${v.summary.shortage_units}</b></div><div>زيادة (وحدات)<b>${v.summary.excess_units}</b></div>
         <div>أصناف لم تُجرد ولها رصيد<b>${v.summary.uncounted_items}</b></div></div>
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
@@ -4771,11 +4874,33 @@ async function viewCountSession(id) {
           <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
           <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
-          ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label>` : ""}
-          <button class="btn" id="cntApprove">اعتماد التسويات</button></div>`;
+          ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label><label class="f">ملاحظة التصفير (5 حروف على الأقل) <input id="cntZeroNote" type="text" maxlength="200"></label>` : ""}
+          <button class="btn" id="cntApprove" disabled>اعتماد التسويات</button></div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
         { name: "الجرد", columns: [Tx("الصنف"), Tx("التشغيلة / الصلاحية"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
           rows: v.lines.map((l) => [l.label, countLotText(l), l.system_qty, l.counted, l.moves_after_count, l.difference, l.value ?? "", l.problem || ""]) }] }));
+      // (ج) the pre-approval check (owner 08/12/2026): what stops the approval and what leaves the money
+      // unclear, one line at a time, before the press. The server lists it and keeps every approval rule; this
+      // screen only prints it and keeps the button honest — the same lines that stop the approval stop it here.
+      // The reason the approver picks is part of the check, so a change of reason re-runs it.
+      let PRE = null;
+      const refreshPrecheck = async () => {
+        const reasons = {};
+        box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
+        const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
+        const zeroNote = zero ? ($("#cntZeroNote")?.value || "").trim() : "";
+        PRE = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
+          zero_uncounted: zero, reason: zeroNote || null, zero_reason: zero ? z.slice(5) : null,
+          uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
+        if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
+        const btn = $("#cntApprove");
+        if (btn) btn.disabled = !!(PRE && PRE.blocking.length);   // a check that failed to load never locks the button
+      };
+      box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
+      $("#cntWhy")?.addEventListener("change", refreshPrecheck);
+      $("#cntZero")?.addEventListener("change", refreshPrecheck);
+      $("#cntZeroNote")?.addEventListener("input", refreshPrecheck);
+      refreshPrecheck();
       $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
@@ -4783,7 +4908,7 @@ async function viewCountSession(id) {
         const short = countNeedsReason(v.lines, reasons);
         if (short.length && !$("#cntWhy").value) { toast("اختر سبب العجز (لكل الأصناف أو لكل صنف)", true); $("#cntWhy").focus(); return; }
         let reason = null;
-        if (zero) { reason = prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
+        if (zero) { reason = ($("#cntZeroNote")?.value || "").trim() || prompt(`سيُصفَّر ${v.summary.uncounted_items} صنف لم يُجرد. اكتب ملاحظة (5 حروف على الأقل):`); if (!reason) return; }
         // ADR-021: a large adjustment is shown in money and asked about once, before the one press that posts it
         const big = countLargeAdjustment(v);
         if (big.large && !confirm(countLargeMessage(big, v.summary))) return;
@@ -4792,10 +4917,24 @@ async function viewCountSession(id) {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
             uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } });
           toast("تم اعتماد الجرد"); location.hash = "#/counts";
-        } catch (err) { toast(err.message, true); }
+        } catch (err) { toast(err.message, true); if (err.code === "count_problems") refreshPrecheck(); }
       });
+      // request (أ) (owner 08/12/2026): the increase of an item-level line is booked on a lot of the same item picked
+      // here, on the line itself, and the report comes back with the lot written beside it
+      box.querySelectorAll("[data-lotgo]").forEach((btn) => btn.addEventListener("click", async () => {
+        const sel = box.querySelector(`select[data-lot="${btn.dataset.lotgo}"]`);
+        const batchId = sel?.value || "";
+        if (!batchId) { toast("اختر التشغيلة التي عليها الزيادة أولاً", true); sel?.focus(); return; }
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/counts/${id}/lines/batch`, { method: "POST", body: { item_id: btn.dataset.lotgo, batch_id: batchId } });
+          toast(`تم: الزيادة تتسجل على تشغيلة ${r.batch_no || ""} عند اعتماد الجرد`);
+          await showVariances();
+        } catch (err) { btn.disabled = false; toast(err.message, true); }
+      }));
     } catch (err) { toast(err.message, true); }
-  });
+  };
+  $("#cntVar")?.addEventListener("click", showVariances);
 }
 
 // ------------------------------------------------------------------ stock reasons (أسباب تغيير الرصيد)
@@ -4851,6 +4990,8 @@ function countDiffCell(l) {
 // every line: its money (100 EGP or more) or its shelf (one full pack, or 20 units for an item with no pack) — either
 // one opens the question, so a whole box off a cheap fast mover is never waved through for being cheap. Plus the whole
 // adjustment at 1,000 EGP. The gate lives in this screen only; the approval path and the server's rules are untouched.
+// The first two numbers MUST change together with CHECK_LARGE_LINE_PIASTERS / CHECK_LARGE_UNITS in
+// app/inventory/counting.py (the pre-approval check names the same lines) — ADR-021 is the rule itself.
 const COUNT_LARGE_LINE = 10000;        // piasters: one line's difference worth 100.00 EGP
 const COUNT_LARGE_ALL = 100000;        // piasters: the whole adjustment worth 1,000.00 EGP
 const COUNT_LARGE_UNITS = 20;          // base units: one shelf pack, for an item with no pack
@@ -4887,13 +5028,53 @@ function countLargeMessage(big, s) {
 }
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
+  // request (أ): an increase on an item with an expired or withdrawn lot is fixed on the line itself
+  if (l.problem === "surplus_requires_batch") return countLotPicker(l);
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
+  if (l.surplus_batch && l.difference > 0) return `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
+}
+// request (أ) (owner 08/12/2026): the lot the increase of a counted line is booked on, chosen on the line: the item's
+// own lots with the expired and the withdrawn ones marked, so nobody has to find a batch number by hand.
+function countLotPicker(l) {
+  const opts = (l.batch_choices || []).map((b) => {
+    const lot = countLotText({ batch_no: b.batch_no, expiry_date: b.expiry_date, expiry_precision: b.expiry_precision });
+    const mark = b.recalled ? " · مسحوبة" : b.expired ? " · منتهية" : "";
+    // review 715 (P2): two lots of one batch number and one expiry, at two public prices, read the same on the list;
+    // where that happens the public price is printed beside the lot, so the counter picks by the price on the box.
+    const price = b.same_lot ? ` · سعر الجمهور ${b.public_price == null ? "بدون سعر" : money(b.public_price) + " ج"}` : "";
+    return `<option value="${esc(b.id)}">${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
+  }).join("");
+  return `<div class="row"><select data-lot="${esc(l.item_id)}" class="noprint"><option value="">اختر التشغيلة التي عليها الزيادة</option>${opts}</select>
+    <button class="btn small secondary noprint" type="button" data-lotgo="${esc(l.item_id)}">الزيادة على التشغيلة</button></div>
+    <div class="muted small">توجد تشغيلة منتهية أو مسحوبة: الزيادة تتسجل على تشغيلة من نفس الصنف</div>`;
 }
 // the lines that still need a shortage reason before approving: a line the server skipped never does
 function countNeedsReason(lines, reasons) {
   return lines.filter((l) => l.difference < 0 && !l.problem && !countSkipped(l) && !reasons[`${l.item_id}|${l.batch_key || ""}`]);
+}
+// (ج) the pre-approval check's panel: every line that stops the approval, then every note on the money or the
+// shelf, each with its own line and where it is fixed. The list comes from the server (Counting.precheck) and
+// this only prints it: nothing here decides what blocks — the approval keeps its own rules.
+function countPrecheckHtml(p) {
+  const s = p.summary || {};
+  // Arabic counting on this panel: 1 مشكلة / 2 مشكلتين / 3 مشاكل — the same rule counting.py uses for its refusal
+  const plural = (n, one, two, many) => (n === 1 ? one : n === 2 ? two : `${n} ${many}`);
+  // one problem, on its own line, with where it is fixed. The server's message already names the item, so the
+  // name is not printed a second time; the lot is, because a line is an item AND a lot.
+  const one = (i, cls) => `<li class="${cls}">${i.batch_no || i.expiry_date ? `<span class="muted small">تشغيلة <bdi>${esc(countLotText(i))}</bdi> · </span>` : ""}${esc(i.message || countProblemLabel(i.code))}
+    <div class="muted small">فين تتحل: ${esc(i.fix)} <span>(${esc(i.fix_where)})</span></div></li>`;
+  const head = p.blocking.length
+    ? plural(p.blocking.length, "مشكلة واحدة تمنع الاعتماد", "مشكلتين تمنعان الاعتماد", "مشاكل تمنع الاعتماد")
+    : "مفيش مشاكل تمنع الاعتماد";
+  return `<div class="panel"><h2>فحص ما قبل الاعتماد</h2>
+    <p class="${p.blocking.length ? "t-err" : "t-ok"}"><b>${head}</b></p>
+    ${p.blocking.length ? `<ul class="issues">${p.blocking.map((i) => one(i, "err")).join("")}</ul>` : ""}
+    ${p.warnings.length ? `<h3 class="mt">${plural(p.warnings.length, "ملاحظة واحدة على الفلوس والرصيد", "ملاحظتين على الفلوس والرصيد", "ملاحظات على الفلوس والرصيد")}</h3>
+      <ul class="issues">${p.warnings.map((i) => one(i, "warn")).join("")}</ul>` : ""}
+    ${s.uncounted_items ? `<p class="muted small">${s.uncounted_items} صنف له رصيد ولسه ماتجردش: هيتساب زي ما هو إلا لو اخترت سبب التصفير.</p>` : ""}
+  </div>`;
 }
 
 // ------------------------------------------------------------------ program / update
@@ -8796,7 +8977,7 @@ function renderFindings(findings) {
       ${needs(f) ? `<input class="mt" data-dec="${i}" placeholder="${f.requires === "acknowledge" ? "ملاحظة (اختياري) ثم تأكيد" : "اكتب سبب الاستمرار (يُسجَّل باسمك)"}" autocomplete="off">` : ""}</div>`).join("") || "<p>لا توجد تنبيهات</p>"}
     <button class="btn mt" id="posConfirm">تأكيد وإتمام البيع</button></div>`;
   $("#posConfirm").addEventListener("click", () => complete(findings));
-  // Heikal PC 17/11 (S1): the panel opens under the cart; on a short window «إتمام البيع» seemed to do nothing.
+  // الكاشير الرئيسي `desktop-gqgl6uf` 17/11 (S1): the panel opens under the cart; on a short window «إتمام البيع» seemed to do nothing.
   // Bring it into view and put the cursor where the cashier must act (first reason box, else the confirm button).
   $("#posSafety").scrollIntoView({ block: "center" });
   ($("#posSafety [data-dec]") || $("#posConfirm")).focus({ preventScroll: true });
