@@ -3847,6 +3847,7 @@ window.I18N_EN = {
 "سجّل المطالبة": "Issue the claim",
 "حدّث المطالبة": "Update the claim",
 "الفترة دي اتسجلت قبل كده": "This period was already issued",
+"هذه الفترة أقدم من آخر مطالبة مسجلة": "This period is earlier than the last issued claim",
 "مطالبة من 0 إلى 0 بإجمالي 0 ج مسجلة0. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.": "A claim from 0 to 0 for 0 EGP is issued0. It is not produced again by itself, so its returns are not deducted twice.",
 "سبب إعادة التوليد": "Reason for regenerating",
 "إعادة توليد المطالبة": "Regenerate the claim",
