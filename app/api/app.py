@@ -40,6 +40,7 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
+from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
@@ -3334,8 +3335,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_consumption(req):
         ctx = ctx_of(req)
         data, name, fields = await _upload(req)
-        return J(import_consumption(db, ctx, data, name, period_start=str(fields.get("period_start", "")),
-                                    period_end=str(fields.get("period_end", "")),
+        return J(import_consumption(db, ctx, data, name,
+                                    period_start=read_day_required(str(fields.get("period_start", "")),
+                                                                    required_message="تاريخ بداية الفترة مطلوب"),
+                                    period_end=read_day_required(str(fields.get("period_end", "")),
+                                                                  required_message="تاريخ نهاية الفترة مطلوب"),
                                     qty_unit=fields.get("qty_unit") or "pack",
                                     dry_run=fields.get("apply") != "1"))
 
