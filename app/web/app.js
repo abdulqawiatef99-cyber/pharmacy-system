@@ -4868,7 +4868,9 @@ async function viewCountSession(id) {
       tick();
     } catch { toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
   });
+  let zeroNoteTimer = null;
   const showVariances = async () => {
+    clearTimeout(zeroNoteTimer);
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
       // the lot list a line was offered stays with the line after a lot is picked (see countKeepLotChoices)
@@ -4914,7 +4916,6 @@ async function viewCountSession(id) {
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
       $("#cntZero")?.addEventListener("change", refreshPrecheck);
       // the note is typed letter by letter: the check is sent once the typing pauses (300 ms), not on every letter
-      let zeroNoteTimer = null;
       $("#cntZeroNote")?.addEventListener("input", () => { clearTimeout(zeroNoteTimer); zeroNoteTimer = setTimeout(refreshPrecheck, 300); });
       refreshPrecheck();
       $("#cntApprove").addEventListener("click", async () => {
