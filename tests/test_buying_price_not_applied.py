@@ -20,6 +20,10 @@ class TestPriceNotAppliedIsSaid(PurchaseBase):
                                            "discount_bp": 2000, "batch_no": "B9", "expiry_date": EXP}, None)
         return inv_id
 
+    def item_price(self):
+        return self.db.one("SELECT public_price FROM items WHERE id=? AND org_id=?",
+                           (self.item, self.ctx.org_id))["public_price"]
+
     def told(self, inv_id):
         return [dict(r) for r in self.db.all(
             "SELECT kind, severity, title, body FROM notifications WHERE org_id=? AND entity_id=?"
@@ -29,8 +33,7 @@ class TestPriceNotAppliedIsSaid(PurchaseBase):
         inv_id = self.invoice(1200)                                   # the item card says 10.00
         pharmacist = replace(self.ctx, permissions=self.ctx.permissions - {"items.price"})
         self.p.approve(pharmacist, inv_id, None)
-        item = self.db.one("SELECT public_price FROM items WHERE id=?", (self.item,))
-        self.assertEqual(item["public_price"], 1000)                  # unchanged behaviour: the price is not applied
+        self.assertEqual(self.item_price(), 1000)                  # unchanged behaviour: the price is not applied
         told = self.told(inv_id)
         self.assertEqual(len(told), 1)
         self.assertEqual(told[0]["severity"], "warning")
@@ -44,5 +47,5 @@ class TestPriceNotAppliedIsSaid(PurchaseBase):
         self.assertEqual(self.told(same), [])
         new = self.invoice(1200)
         self.p.approve(self.ctx, new, None)                           # the owner: the price is applied, as before
-        self.assertEqual(self.db.one("SELECT public_price FROM items WHERE id=?", (self.item,))["public_price"], 1200)
+        self.assertEqual(self.item_price(), 1200)
         self.assertEqual(self.told(new), [])

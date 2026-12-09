@@ -1303,8 +1303,9 @@ class Purchasing:
                         and l["public_price"] != item["public_price"]:
                     # ...ignored, but never silently: the boxes go on the shelf at the old price while their cost is
                     # the new one, so whoever may change the price is told which items and which figures
+                    was, stated = item["public_price"], l["public_price"]      # whole piastres, never through a float
                     prices_not_applied[item["id"]] = (f"{item['name_en'] or item['name_ar']}: "
-                                                      f"{item['public_price'] / 100:,.2f} ← {l['public_price'] / 100:,.2f}")
+                                                      f"{was // 100:,}.{was % 100:02d} ← {stated // 100:,}.{stated % 100:02d}")
                 # No receipt price (no authority, or a net-price-only line): the boxes go to today's catalog price,
                 # never to an older priced lot or an older-priced untracked balance (Codex P1 on #451 + review).
                 if price is None and item["public_price"] is not None and self.db.one(
