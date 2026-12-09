@@ -662,6 +662,40 @@ def _label_score(db: Database, org_id: str, item_id: str, raw_name: str) -> floa
     return max(name_similarity(q, p) for p in it.parsed)
 
 
+def direct_link(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
+                raw_barcode: str | None = None, supplier_id: str | None = None) -> tuple[str, str] | None:
+    """(method, item_id) of the first exact link match_line would take (barcode, supplier code, alias), or None.
+    Three indexed lookups: cheap enough to ask again under the write lock (M-021)."""
+    bc = normalize_barcode(raw_barcode)
+    if bc:
+        r = db.one("SELECT b.item_id FROM item_barcodes b JOIN items i ON i.id=b.item_id"
+                   " WHERE b.org_id=? AND b.barcode=? AND i.status='active'", (org_id, bc))
+        if r:
+            return "barcode", r["item_id"]
+    if raw_code and supplier_id:
+        r = db.one("SELECT c.item_id FROM supplier_item_codes c JOIN items i ON i.id=c.item_id"
+                   " WHERE c.org_id=? AND c.supplier_id=? AND c.code=? AND i.status='active'",
+                   (org_id, supplier_id, str(raw_code).strip()))
+        if r:
+            return "supplier_code", r["item_id"]
+    norm = normalize_text(raw_name)
+    if norm:
+        r = db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
+                   " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
+                   " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1",
+                   (org_id, norm, supplier_id or ""))
+        if r:
+            return "alias", r["item_id"]
+    return None
+
+
+def catalog_version(db: Database, org_id: str) -> str:
+    """What a name match reads: every active item's names, strength, form and pack count (`_version`).
+    Asked before the write lock and again under it: an answer worked out before any of these changed is not
+    the answer the catalog gives now, so it is worked out again (M-021 v3)."""
+    return _version(db, org_id)
+
+
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
                raw_barcode: str | None = None, supplier_id: str | None = None,
                limit: int = 5) -> MatchResult:
