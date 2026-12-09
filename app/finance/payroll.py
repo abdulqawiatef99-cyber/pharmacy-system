@@ -11,6 +11,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit
+from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -162,7 +163,7 @@ def fix_attendance(db: Database, ctx: Context, uid: str, day: str, check_in: str
     _member(db, ctx, uid)
     from datetime import datetime, timezone
     try:
-        d = date.fromisoformat(day)
+        d = date.fromisoformat(read_day_required(day, message="اليوم أو الساعة غير صحيحة"))
         to_utc = lambda hm: datetime.combine(d, datetime.strptime(hm, "%H:%M").time()).astimezone().astimezone(timezone.utc)  # noqa: E731
         t_in = to_utc(check_in)
         t_out = to_utc(check_out) if check_out else None

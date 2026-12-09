@@ -21,6 +21,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from ..core import audit
+from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -150,11 +151,7 @@ def _check(db: Database, ctx: Context, lines: list, ref: str) -> list[dict]:
         units = x.get("units")
         if isinstance(units, bool) or not isinstance(units, int) or not 0 < units <= 10 ** 7:
             raise ValidationFailed(f"سطر {n}: الكمية لازم تكون عدد صحيح أكبر من صفر")
-        exp = x.get("expiry_date")
-        try:
-            exp = date.fromisoformat(exp).isoformat()
-        except (TypeError, ValueError):
-            raise ValidationFailed(f"سطر {n}: تاريخ الصلاحية مطلوب وصحيح")
+        exp = read_day_required(x.get("expiry_date"), message=f"سطر {n}: تاريخ الصلاحية مطلوب وصحيح")
         pack_cost = x.get("pack_cost")
         if pack_cost is not None:       # the screen: a box's purchase price in piastres, split exactly here
             if isinstance(pack_cost, bool) or not isinstance(pack_cost, int) or pack_cost < 0:
