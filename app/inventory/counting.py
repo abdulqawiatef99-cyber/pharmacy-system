@@ -336,7 +336,11 @@ class Counting:
         """One page of the count's own list, with the counter over the whole scope: how many items the count
         covers and how many of them were counted. The old answer had no list at all above 50 items; this one
         lists them all, a page at a time, and the counter is an aggregate, so opening the screen on 30,000
-        items costs what 379 costs."""
+        items costs what 379 costs.
+
+        It also carries the count's own status (review closed-report P2-3): the screen reads it here, with the
+        first page it needs anyway, so a closed count draws no entry form instead of drawing one that refuses
+        every save with «الجرد مغلق»."""
         ctx.require("inventory.count")
         limit = max(1, min(int(limit), self.PAGE_MAX))
         offset = max(0, int(offset))
@@ -349,7 +353,8 @@ class Counting:
             r["counted"] = r["id"] in counted
             r["counted_qty"] = counted.get(r["id"], 0)
         return {"items": rows, "total": total, "counted": done, "remaining": total - done,
-                "offset": offset, "limit": limit, "has_more": offset + len(rows) < total}
+                "offset": offset, "limit": limit, "has_more": offset + len(rows) < total,
+                "status": s["status"]}
 
     def next_uncounted(self, ctx: Context, sid: str) -> dict:
         """The first item of the scope with no live entry yet, in the list's own order: «التالي الذي لم يُجرد

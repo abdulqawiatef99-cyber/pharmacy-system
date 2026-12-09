@@ -160,6 +160,9 @@ const I18N_FULL_TEXT = [
   // the count screen's counter («تم جرد 12 من 379»): the numbers are inside the sentence, so a full-text
   // pattern, never a key written with 0s — that key would not match at run time
   [/تم جرد ([\d.,]+) من ([\d.,]+)/g, "Counted $1 of $2"],
+  // the count screen's failed read: the reason after the colon is a sentence of its own, so the line is a pattern and
+  // the reason is translated by its own key — a key written with 0s never matched the text at run time (review v4)
+  [/^تعذر قراءة حالة الجرد:(?: (.+))?$/g, (m, why) => `Could not read the count's state${why ? `: ${trString(why) || why}` : ""}`],
   // the list's own «اعرض أكتر (200 من 379)»: the page's own size inside the sentence, so a full-text pattern too
   [/اعرض أكتر \(([\d.,]+) من ([\d.,]+)\)/g, "Show more ($1 of $2)"],
 ];
@@ -4643,20 +4646,45 @@ let COUNT_ITEM = null;
 let COUNT_SCOPE = null;          // {items, total, counted, remaining, has_more}: the count's list, a page at a time
 const COUNT_PAGE = 200;          // rows per page of that list (the server caps it at 500)
 
-async function viewCountSession(id) {
+async function viewCountSession(id, knownPage = null) {
   const canManage = ME.permissions.includes("inventory.adjust");
   COUNT_ITEM = null; COUNT_SCOPE = null;
+  // review closed-report P2-3: a closed count (approved or cancelled) takes no entries, and neither does a count
+  // whose state could not be read: the form, «حفظ» and «إلغاء الجرد» are drawn only for a count known to be open.
+  // Its own status comes with the first page of its list, the page the list needs anyway, before anything is drawn.
+  // Codex P2 on this read: it is an await, so its answer can land after the cashier went to another count. The screen
+  // this view was opened for is remembered before the request, and a view that is no longer the one in front draws
+  // nothing at all: not its form, not its list, and nothing that would record on the count it left.
+  const current = onThisScreen();
+  // a page the screen has already read (the read that failed and the second one that answered) is the page it draws
+  // from: the same screen is drawn again from that answer, never «حالة الجرد غير معروفة» with a list under it
+  let firstPage = knownPage, readError = null;
+  if (!firstPage) {
+    try { firstPage = await api(`/api/counts/${id}/items?offset=0&limit=${COUNT_PAGE}`); }
+    catch (err) { readError = err; }
+    if (!current()) return;
+  }
+  const status = firstPage ? firstPage.status : "";
+  const closed = status !== "" && status !== "open";
+  const entry = !!firstPage && !closed;          // the entry form belongs to a count known to be open
+  // no answer is not «open»: the screen says what went wrong and offers the read again, and draws no form
+  const noEntryNote = closed
+    ? (status === "approved"
+      ? `<p class="badge b-warn">هذا الجرد معتمد ومقفول. الشاشة للعرض فقط، ولا يوجد تسجيل ولا إلغاء.</p>`
+      : `<p class="badge b-warn">هذا الجرد ملغي ومقفول. الشاشة للعرض فقط، ولا يوجد تسجيل ولا إلغاء.</p>`)
+    : `<p class="badge b-err">تعذر قراءة حالة الجرد: ${esc(readError?.message || "")}</p>
+      <p><button class="btn secondary small" id="cntRetry" type="button">إعادة المحاولة</button></p>`;
   app.innerHTML = `
   <section class="panel">
-    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
-    <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
+    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
+    ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
-    </div>
+    </div>` : noEntryNote}
     <div class="row between mt">
       <span id="cntProg" class="badge b-info" hidden></span>
-      <button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>
+      ${entry ? `<button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>` : ""}
     </div>
     <video id="cntVideo" playsinline hidden class="scanvideo"></video>
     <div id="cntPick"></div>
@@ -4675,6 +4703,8 @@ async function viewCountSession(id) {
       catch (err) { toast(err.message, true); if (err.code === "session_closed") location.hash = "#/counts"; }
     });
   });
+  // the state could not be read: the same page again, and the screen draws itself from its answer
+  $("#cntRetry")?.addEventListener("click", () => viewCountSession(id));
   const q = $("#cntQ");
   let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
   // «ملوش رصيد» is one state of the line, whether he pressed the button now or the screen came back with it:
@@ -4685,6 +4715,8 @@ async function viewCountSession(id) {
     $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
   };
   const chooseItem = (it) => {
+    // review P2-3: no form on a closed count, and none while its state is unknown
+    if (!entry) return toast(closed ? "الجرد مقفول: لا يوجد تسجيل فيه" : "حالة الجرد غير معروفة: اضغط «إعادة المحاولة»", true);
     foundMode = false;
     COUNT_ITEM = it;
     const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;   // ADR-021: same pair as a sale line
@@ -4768,6 +4800,7 @@ async function viewCountSession(id) {
     } else COUNT_SCOPE = { ...p, items: p.items.slice() };
     setCounter(COUNT_SCOPE);
     paintRows(had);
+    return p;                                   // the answer itself, for the screen that has to be drawn again from it
   };
   // after a saved entry: its row if it is on the page, and the counter from the server — so a recount of an item
   // on a page that is not loaded cannot make the counter lie
@@ -4781,7 +4814,11 @@ async function viewCountSession(id) {
     }
     api(`/api/counts/${id}/items?offset=0&limit=1`).then(setCounter).catch(() => {});
   };
-  loadScope(false).catch(() => {
+  // the page read above to know the count's state is the one drawn here: the screen asks for it once, not twice
+  if (firstPage) { COUNT_SCOPE = { ...firstPage, items: firstPage.items.slice() }; setCounter(COUNT_SCOPE); paintRows(0); }
+  // the read the screen could not make answered on its own: the screen is drawn again from that answer, so the line
+  // about the count's state, the form and the list are one answer's, and the retry is not the only way out of it
+  else loadScope(false).then((p) => { if (p && current()) viewCountSession(id, p); }).catch(() => {
     if ($("#cntList")) $("#cntList").innerHTML = `<tr><td colspan="3" class="muted">تعذر تحميل قائمة الأصناف</td></tr>`;
   });
   // a row picks that item, the same way the search does
@@ -4855,12 +4892,12 @@ async function viewCountSession(id) {
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
-  q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookup(); } });
+  q?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookup(); } });
   // (د) the same open session comes back with the item and the numbers still as text; the variances box and
   // «تصفير الرصيد» are never filled in for him, and no quantity is ever saved by coming back
   const restore = screenRestoreFor("counts", `#/counts/${id}`);
   const applyCount = async (saved) => {
-    if (!saved) return;
+    if (!saved || !entry) return;
     if (saved.search) q.value = saved.search;
     if (saved.item_id) {
       const found = saved.search ? await findItems(saved.search).catch(() => null) : null;
@@ -4881,7 +4918,7 @@ async function viewCountSession(id) {
   applyCount(restore?.state);
   SCREEN_CAPTURE = () => ({
     kind: "counts", hash: `#/counts/${id}`, state: {
-      sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
+      sessionId: id, search: q?.value || "", item_id: COUNT_ITEM?.id || "",
       qty: $("#cntQty")?.value || "", qtyP: $("#cntQtyP")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
       found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
