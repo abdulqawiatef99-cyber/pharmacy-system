@@ -56,6 +56,16 @@ class TestDrawerAmountCeiling(DBTestCase):
         self.assertEqual(self.db.one("SELECT status FROM cash_shifts WHERE id=?", (sid,))["status"], "open")
         self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action='cash.shift_close'"))
 
+    def test_counted_cash_true_or_false_closes_nothing(self):
+        sid = self.cd.open(self.ctx, 0)
+        for value in (True, False):                                  # true is not 1 piaster, false is not an empty drawer
+            with self.assertRaises(ValidationFailed):
+                self.cd.close(self.ctx, counted_cash=value, float_left=0, handover=False, float_ack=True,
+                              note="تجربة قفل")
+        self.assertEqual(self.db.one("SELECT status FROM cash_shifts WHERE id=?", (sid,))["status"], "open")
+        self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action IN ('cash.shift_close','money.shift_close')"))
+        self.assertIsNone(self.db.one("SELECT 1 FROM money_movements WHERE kind='shift_close'"))
+
 
 if __name__ == "__main__":
     import unittest
