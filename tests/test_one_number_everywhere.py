@@ -90,6 +90,14 @@ class TestTheAmountBoxesKeepPlainDigits(unittest.TestCase):
                 bad.append((n, tail[max(0, m.start() - 40):m.start() + 40]))
         self.assertEqual(bad, [])
 
+    def test_no_script_fills_a_box_with_a_grouped_amount(self):
+        """The boxes a script fills after the screen is drawn (`.value = ...`) are number boxes too: the purchase
+        public price (#qaPrice), what the customer paid (#payGiven), the float left at shift close and the float
+        targets. Filled with money() they went blank from 1,000 up (manager review 10/12)."""
+        bad = [(n, ln.strip()[:120]) for n, ln in enumerate(self.src.splitlines(), 1)
+               if re.search(r"\.value\s*=[^;]*(?<![A-Za-z_])money\(", ln)]
+        self.assertEqual(bad, [])
+
     def test_the_plain_formatter_exists_for_them(self):
         self.assertIn("const moneyInput = (p) =>", self.src)
         self.assertGreaterEqual(len(re.findall(r'type="number"[^>]*moneyInput\(', self.src)), 8)

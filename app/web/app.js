@@ -2503,7 +2503,7 @@ function bindQuickAdd() {
     picker.dataset.qaItem = it.id;
     $("#qaRes").innerHTML = "";
     q.value = itemText(it);
-    price.value = money(it.public_price);
+    price.value = moneyInput(it.public_price);
     showPicked(it);
     suggestDiscount(it);
     entryFields()[0]?.focus();
@@ -9015,7 +9015,7 @@ function renderSide() {
         const it = r.items.find((i) => i.id === x.dataset.cf);
         if (!it) return;
         addItem({ id: it.id }, 1, 0).then(() => {      // the customer's money stays typed: the new change shows
-          const g = $("#payGiven"); if (g) { g.value = money(given); g.dispatchEvent(new Event("input")); }
+          const g = $("#payGiven"); if (g) { g.value = moneyInput(given); g.dispatchEvent(new Event("input")); }
         });
       }));
     } catch (er) { toast(er.message, true); }
@@ -9637,14 +9637,14 @@ async function viewShift(opts = {}) {
         : `<b>سيب في الخزينة:</b> ${list(sp.keep)} = ${money(sp.float_left)} ج<br><b>حوّل للخزينة الرئيسية:</b> ${list(sp.move)} = ${money(sp.to_treasury)} ج${sp.short ? `<br>⚠ الفكة ناقصة ${money(sp.short)} ج عن المطلوب` : ""}`;
       if (sp.wanted != null && sp.float_left < sp.wanted)
         out.innerHTML += `<br>⚠ الفئات اللي عدّيتها ما تعملش فكة ${money(sp.wanted)} ج بالضبط، فهيفضل في الخزينة ${money(sp.float_left)} ج بس`;
-      const f = $("#shClose"); if (f && f.fl && !f.fl.dataset.touched) f.fl.value = money(sp.float_left);
+      const f = $("#shClose"); if (f && f.fl && !f.fl.dataset.touched) f.fl.value = moneyInput(sp.float_left);
     } catch { out.innerHTML = ""; }
   }
   $("#shClose")?.fl?.addEventListener("input", (e) => { e.target.dataset.touched = "1"; splitSoon(); });
   $("#shClose")?.ho?.addEventListener("change", splitSoon);
   if ($("#shTargetF")) {
     const tf = $("#shTargetF"), sum = () => { let t = 0; tf.querySelectorAll("[data-t]").forEach((i) => { t += toPiasters(i.value) || 0; }); $("#shTargetSum").textContent = `الإجمالي ${money(t)} ج`; };
-    api("/api/cash/float-target").then((t) => { tf.querySelectorAll("[data-t]").forEach((i) => { i.value = money(t[i.dataset.t] || 0); }); sum(); }).catch(() => {});
+    api("/api/cash/float-target").then((t) => { tf.querySelectorAll("[data-t]").forEach((i) => { i.value = moneyInput(t[i.dataset.t] || 0); }); sum(); }).catch(() => {});
     tf.addEventListener("input", sum);
     tf.addEventListener("submit", async (e) => {
       e.preventDefault();
