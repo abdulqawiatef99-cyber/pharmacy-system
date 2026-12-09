@@ -213,6 +213,15 @@ def handover_pin_on(db: Database, org_id: str) -> bool:
 
 # Egyptian notes and coins, in piasters
 DENOMINATIONS = [20000, 10000, 5000, 2000, 1000, 500, 100, 50, 25]
+# The most one drawer entry can be: 1,000,000 EGP, the ceiling a public price (catalog.service.PRICE_MAX) and the
+# cash a customer hands over already have. No drawer holds more, so a bigger number is a typing accident (a
+# barcode read into the amount box opened a shift with 6,221,234,567,890.00 EGP) and is refused.
+DRAWER_MAX = 100_000_000
+
+
+def _too_large() -> ValidationFailed:
+    return ValidationFailed(msg("cash.amount_too_large").format(limit=f"{DRAWER_MAX // 100:,}"),
+                            code="amount_too_large", details={"limit": DRAWER_MAX})
 
 
 def count_total(detail: dict) -> tuple[int, dict]:
@@ -266,8 +275,10 @@ class CashDrawer:
 
     def open(self, ctx: Context, opening_cash: int) -> str:
         ctx.require("sales.create")
-        if not isinstance(opening_cash, int) or opening_cash < 0:
-            raise ValidationFailed(msg("cash.opening_invalid"))
+        if isinstance(opening_cash, bool) or not isinstance(opening_cash, int) or opening_cash < 0:
+            raise ValidationFailed(msg("cash.opening_invalid"))      # true is not 1 piaster
+        if opening_cash > DRAWER_MAX:
+            raise _too_large()
         with self.db.transaction():
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
@@ -333,6 +344,8 @@ class CashDrawer:
         ctx.require("cash.manage")
         if kind not in ("payout", "deposit") or type(amount) is not int or amount <= 0:
             raise ValidationFailed(msg("cash.movement_invalid"))
+        if amount > DRAWER_MAX:
+            raise _too_large()
         if len((note or "").strip()) < 3:
             raise ValidationFailed("اكتب سبب الحركة")
         with self.db.transaction():
@@ -374,8 +387,10 @@ class CashDrawer:
         detail = None
         if denominations is not None:
             counted_cash, detail = count_total(denominations)
-        if not isinstance(counted_cash, int) or counted_cash < 0:
+        if isinstance(counted_cash, bool) or not isinstance(counted_cash, int) or counted_cash < 0:
             raise ValidationFailed(msg("cash.counted_invalid"))
+        if counted_cash > DRAWER_MAX:
+            raise _too_large()
         from ..finance import money
         from . import shift_tools
         with self.db.transaction():
