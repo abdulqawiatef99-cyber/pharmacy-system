@@ -43,6 +43,11 @@ KEY = "hikma_claim"
 BRANCHES = {"shibin": ("مستشفى نور الحكمة – فرع شبين", 50), "mitkhalaf": ("مستشفى نور الحكمة – فرع ميت خلف", 10)}
 DEFAULT_ADVANCE = 1_000_000            # 10,000.00 EGP
 _MAX_PERIOD_DAYS = 92                  # one claim covers at most three months (the period check below)
+
+
+def _dmy(d: date) -> str:
+    """A day as the owner reads it: 30/11/2026, the same shape as every date on the screens."""
+    return f"{d.day:02d}/{d.month:02d}/{d.year}"
 OWNERS = ("pharmacy", "hospital")
 
 
@@ -484,8 +489,11 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
         raise ValidationFailed("اختر الفترة")
-    if d2 < d1 or (d2 - d1).days > _MAX_PERIOD_DAYS:
-        raise ValidationFailed("الفترة من يوم لـ 3 شهور")
+    if d2 < d1:
+        raise ValidationFailed(f"الفترة من {_dmy(d1)} لـ {_dmy(d2)}: تاريخ البداية بعد تاريخ النهاية. اقلب التاريخين")
+    if (d2 - d1).days > _MAX_PERIOD_DAYS:
+        raise ValidationFailed(f"الفترة من {_dmy(d1)} لـ {_dmy(d2)} أطول من الحد الأقصى: المطالبة الواحدة من يوم"
+                               f" لـ 3 شهور ({_MAX_PERIOD_DAYS} يوم). قلّل الفترة")
     org = ctx.org_id
     st = settings(db, org)[branch]
     cid = st["customer_id"]      # read before the overlap checks: they are scoped by it, like the guard (P3 on v11)
