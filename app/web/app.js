@@ -4871,8 +4871,6 @@ async function viewCountSession(id) {
   const showVariances = async () => {
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
-      // the lot list a line was offered stays with the line after a lot is picked (see countKeepLotChoices)
-      countKeepLotChoices(v.lines, id);
       const box = $("#cntVarBox");
       box.className = "";
       box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
@@ -5041,19 +5039,6 @@ function countLargeMessage(big, s) {
   if (s.uncosted_lines) out.push("وفي سطور بدون تكلفة مسجلة مش داخلة في القيمة");
   out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
   return out.join("\n");
-}
-// owner 09/12/2026: the lot picked for an increase stays changeable up to the approval. The server sends a line's
-// `batch_choices` only while no lot is chosen, and this report reads itself again after every choice, so the list
-// went away with the choice and the lot could not be changed any more. The list the screen was offered is kept per
-// count and item and put back on the line, which draws it with the chosen lot selected.
-const COUNT_LOT_CHOICES = new Map();          // `${session id}|${item id}` -> the choices the line was offered
-function countKeepLotChoices(lines, sessionId) {
-  (lines || []).forEach((l) => {
-    const key = `${sessionId}|${l.item_id}`;
-    if (l.batch_choices) COUNT_LOT_CHOICES.set(key, l.batch_choices);
-    else if (COUNT_LOT_CHOICES.has(key)) l.batch_choices = COUNT_LOT_CHOICES.get(key);
-  });
-  return lines;
 }
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
