@@ -124,6 +124,16 @@ def _legacy_refund(before, kept) -> int:
             - kept_value(allocs, {a["id"]: q for q, a in kept}, *args, price=alloc_gross, fixed=fixed))
 
 
+def _no_cost(unit_cost) -> bool:
+    """No cost on record for these units: nothing stored, or a stored zero. The cost is kept as text, and
+    "0.000000" (an item moved in without a purchase price, a hospital lot loaded at 0) is not an empty value, so
+    it used to pass as a real cost: the line was billed on a full margin with no «من غير تكلفة» warning."""
+    try:
+        return not unit_cost or Decimal(str(unit_cost)) <= 0
+    except ArithmeticError:
+        return True
+
+
 def settings(db: Database, org_id: str) -> dict:
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, KEY))
     try:
@@ -194,7 +204,7 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str) -> list[dict]:
                     continue
                 out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
                             "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
-                            "no_cost": any(not a["unit_cost"] for _, a in owned)})
+                            "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
     return out
 
 

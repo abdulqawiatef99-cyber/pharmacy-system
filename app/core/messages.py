@@ -432,6 +432,10 @@ MESSAGES.update({
         "ar": "أُغلق الشيفت أو تغيّر أثناء العدّ: حدّث الشاشة وعدّ الخزينة من جديد",
         "en": "The shift was closed or changed during the count: refresh the screen and count the drawer again",
     },
+    "cash.amount_too_large": {
+        "ar": "المبلغ أكبر من {limit} ج، وهو أكبر مما تحمله أي خزينة: راجع الرقم (قد يكون باركود قُرئ في خانة المبلغ) ثم اكتبه من جديد",
+        "en": "The amount is more than {limit} EGP, more than any drawer holds: check the number (a barcode may have been read into the amount box) and enter it again",
+    },
     "cash.counted_invalid": {
         "ar": "المبلغ المعدود غير صحيح: اكتب المبلغ بالقرش",
         "en": "The counted amount is not valid: enter the amount in piastres",
