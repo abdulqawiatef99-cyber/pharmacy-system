@@ -247,12 +247,12 @@ def render_receipt(lines: list[ReceiptRow], width: int = DOTS_80MM, font_path: s
 
 
 def qr_block(width: int, text: str, caption: str = "", font_path: str | None = None,
-             max_w: int | None = None) -> Image.Image:
+             max_w: int | None = None, module: int | None = None) -> Image.Image:
     """A QR code with its caption under it (F27), so the customer knows what scanning it does."""
     from . import qr
     m = qr.encode(text)
     target = 168 if width >= DOTS_80MM else 136          # ~21 / 17 mm at 203 dpi
-    module = max(2, min(6, target // (len(m) + 8)))
+    module = module or max(2, min(6, target // (len(m) + 8)))
     q = qr.image(m, module=module, quiet=4)
     if not caption:
         return q
@@ -308,6 +308,42 @@ def receipt_footer_qr(width: int, text: str, caption: str = "", font_path: str |
     img = Image.new("L", (width, b.height + 12), 255)
     img.paste(b, ((width - b.width) // 2, 6))
     return img
+
+
+QR_ROW_MODULE = 4         # dots per module of a small code in the row: 0.5 mm, a code of about 2 cm
+QR_ROW_MIN_MODULE = 3     # below 0.375 mm a phone camera stops reading thermal paper reliably
+
+
+def qr_row_layout(width: int, sides: list[int]) -> tuple[int, int]:
+    """How the small codes share the paper: (codes per row, dots per module). `sides` are the codes' sizes in
+    modules without the quiet zone. All of them side by side when each column still holds its code with the
+    full quiet zone at a readable module; otherwise fewer per row (58 mm paper, or a long link)."""
+    per_row = len(sides)
+    while per_row > 1 and (width - 16) // per_row // (max(sides) + 8) < QR_ROW_MIN_MODULE:
+        per_row -= 1
+    return per_row, min(QR_ROW_MODULE, (width - 16) // per_row // (max(sides) + 8))
+
+
+def receipt_footer_qr_row(width: int, codes: list[tuple[str, str]], font_path: str | None = None) -> Image.Image | None:
+    """Up to three small codes side by side, each with its caption under it (owner 09/12). The first one
+    sits on the right (Arabic reads right to left). No code gives no image."""
+    from . import qr
+    codes = [(text, cap) for text, cap in codes if text][:3]
+    if not codes:
+        return None
+    per_row, module = qr_row_layout(width, [len(qr.encode(text, mask=0)) for text, _ in codes])
+    bands = []
+    for i in range(0, len(codes), per_row):
+        chunk = codes[i:i + per_row]
+        col = (width - 16) // per_row
+        blocks = [qr_block(width, text, cap, font_path, max_w=col, module=module) for text, cap in chunk]
+        tall = max(b.height for b in blocks)
+        band = Image.new("L", (width, tall + 12), 255)
+        right = (width + col * len(chunk)) // 2            # a short last row stays centred
+        for j, b in enumerate(blocks):                     # bottoms level, so the captions sit on one line
+            band.paste(b, (right - (j + 1) * col + (col - b.width) // 2, 6 + tall - b.height))
+        bands.append(band)
+    return stack(*bands)
 
 
 def stack(*parts: Image.Image | None) -> Image.Image:

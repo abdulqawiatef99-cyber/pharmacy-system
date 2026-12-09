@@ -4920,14 +4920,18 @@ async function viewCountSession(id, knownPage = null) {
     applyScreenScroll({ win: saved.scroll?.win || 0 });
   };
   applyCount(restore?.state);
-  SCREEN_CAPTURE = () => ({
+  // Codex P3 on v4: a screen that did not learn the count's state (its first read failed) writes nothing back. It
+  // draws no form, so what it would save is an empty line over the item, the quantity, the place and the lot the cashier
+  // typed, and the menu would then hand him that empty line. The memory stays as it was, for the draw that knows the
+  // count is open, which takes it once and clears it.
+  SCREEN_CAPTURE = firstPage ? () => ({
     kind: "counts", hash: `#/counts/${id}`, state: {
       sessionId: id, search: q?.value || "", item_id: COUNT_ITEM?.id || "",
       qty: $("#cntQty")?.value || "", qtyP: $("#cntQtyP")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
       found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
     },
-  });
+  }) : null;
   $("#cntCam")?.addEventListener("click", async () => {
     const video = $("#cntVideo");
     try {
