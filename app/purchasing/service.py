@@ -237,6 +237,25 @@ class Purchasing:
                 raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
                                code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
+        rows = []
+        # M-021: catalog matching is a read; resolve every line before the write transaction is opened so
+        # the lock covers only the inserts, the totals and the audit row (needs app/catalog/matching.py
+        # confirmed read-only - see the proposal).
+        for n, l in enumerate(ex.lines, start=1):
+            row = {
+                "id": new_id(), "invoice_id": inv_id, "org_id": ctx.org_id, "line_no": n,
+                "raw_name": l.raw_name, "raw_code": l.raw_code, "raw_barcode": l.raw_barcode,
+                "qty": l.qty, "bonus_qty": l.bonus_qty or 0,
+                "public_price": to_piasters(l.public_price),
+                "discount_bp": pct_to_bp(l.discount_pct),
+                "unit_net_price": to_piasters(l.unit_net_price),
+                "tax_amount": to_piasters(l.tax_amount), "line_total": to_piasters(l.line_total),
+                "batch_no": l.batch_no, "expiry_date": l.expiry_date,
+                "expiry_precision": l.expiry_precision,
+                "field_sources": _db_keys(l.sources), "field_confidence": _db_keys(l.confidence),
+            }
+            self._apply_match(ctx, row, supplier_id)
+            rows.append(row)
         with self.db.transaction():
             if file_id:
                 # asked again under the write lock: two uploads of one file both passed the check in
@@ -264,20 +283,7 @@ class Purchasing:
                  ex.invoice_date, kind, file_id, ex.method, ex.model, to_piasters(ex.declared_total),
                  to_piasters(ex.extra_discount) or 0, to_piasters(ex.extra_tax) or 0,
                  json.dumps(ex.to_json(), ensure_ascii=False), ctx.user_id, serial))
-            for n, l in enumerate(ex.lines, start=1):
-                row = {
-                    "id": new_id(), "invoice_id": inv_id, "org_id": ctx.org_id, "line_no": n,
-                    "raw_name": l.raw_name, "raw_code": l.raw_code, "raw_barcode": l.raw_barcode,
-                    "qty": l.qty, "bonus_qty": l.bonus_qty or 0,
-                    "public_price": to_piasters(l.public_price),
-                    "discount_bp": pct_to_bp(l.discount_pct),
-                    "unit_net_price": to_piasters(l.unit_net_price),
-                    "tax_amount": to_piasters(l.tax_amount), "line_total": to_piasters(l.line_total),
-                    "batch_no": l.batch_no, "expiry_date": l.expiry_date,
-                    "expiry_precision": l.expiry_precision,
-                    "field_sources": _db_keys(l.sources), "field_confidence": _db_keys(l.confidence),
-                }
-                self._apply_match(ctx, row, supplier_id)
+            for row in rows:
                 validation.derive_line(row)
                 self._insert_line(row)
             self._refresh_totals(ctx, inv_id)
