@@ -5471,7 +5471,7 @@ function smartUpdateHtml(u) {
       ${u.waiting ? `<p class="muted">مستني: ${esc(u.waiting)}</p>` : ""}
       <p class="muted">البرنامج هيقفل ويفتح لوحده (دقيقة تقريبًا)، ومش هيحصل وانت بتبيع.</p>
       <button class="btn secondary" id="updCancel">ماتحدّثش دلوقتي</button>
-      <p class="small muted">هنلغي التحديث اللي مستني. تقدر تحدّث في أي وقت من نفس الزرار.</p>`;
+      <p class="small muted">هنلغي التحديث اللي مستني. تقدر تحدّث في أي وقت من نفس الزر.</p>`;
   }
   if (!u.enabled || !u.available) return last;
   const notes = (u.notes || []).length ? `<ul>${u.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : `<p class="muted">تحسينات وتصليحات صغيرة.</p>`;

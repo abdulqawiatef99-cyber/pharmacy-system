@@ -11,7 +11,7 @@ GLOSSARY = os.path.join(os.path.dirname(__file__), "..", "docs", "GLOSSARY.md")
 
 OLD = "إلغاء الميعاد"
 NEW = "ماتحدّثش دلوقتي"
-EXPLAIN = "هنلغي التحديث اللي مستني. تقدر تحدّث في أي وقت من نفس الزرار."
+EXPLAIN = "هنلغي التحديث اللي مستني. تقدر تحدّث في أي وقت من نفس الزر."
 
 
 class TestTheCancelUpdateButtonSaysWhatItDoes(unittest.TestCase):
