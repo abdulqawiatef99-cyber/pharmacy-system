@@ -132,15 +132,16 @@ class TestTheAppBuildsItsBudgetsOnDisk(APICase):
         # SD-04a: a wrong password from the network counts against (address, account), and that budget is
         # written to disk, so closing the program does not hand a guesser a fresh one. The account itself is
         # never locked, and this PC keeps a ceiling of its own instead of the pair budget (owner decision
-        # 09/12 16:24): over the network it is 10 on the pair and 50 on the address.
+        # 09/12 16:24, tightened to 5 by the owner's own decision 09/12 20:39): over the network it is 5 on the
+        # pair and 50 on the address.
         remote = ("192.168.1.50", 50000)
         c = TestClient(self.app, client=remote)
         self.addCleanup(c.close)
-        for _ in range(10):
+        for _ in range(5):
             c.post("/api/auth/login", json={"username": "cash1", "password": "wrong-pass"}, headers=H)
         store = self.s.data_dir / "security" / "password_pair.json"
         self.assertTrue(store.exists(), "the failed attempts must be written down, not only held in memory")
-        self.assertEqual(sum(len(v) for v in RateLimiter(10, 60, store=store).hits.values()), 10)
+        self.assertEqual(sum(len(v) for v in RateLimiter(5, 60, store=store).hits.values()), 5)
         after = TestClient(self._restarted(), client=remote)      # the till closed and opened again
         self.addCleanup(after.close)
         r = after.post("/api/auth/login", json={"username": "cash1", "password": "wrong-pass"}, headers=H)
