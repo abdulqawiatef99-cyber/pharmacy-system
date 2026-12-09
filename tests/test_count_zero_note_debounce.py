@@ -66,6 +66,8 @@ function elem(sel) {
 }
 const $ = (sel) => (sel && sel[0] === "#" ? elem(sel) : null);
 const box = {querySelectorAll: () => [], querySelector: () => null};
+// the note's timer is declared in the count screen's scope, one level above this slice of the draw
+let zeroNoteTimer = null;
 const id = "S1";
 const v = {lines: [], summary: {uncounted_items: 2, shortage_units: 0, excess_units: 0},
            uncounted_with_stock: [{item_id: "i1:rev1"}, {item_id: "i2"}]};

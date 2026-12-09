@@ -87,7 +87,14 @@ CHECK_FIXES = {
     "shortage_reason_required": ("اختار سبب العجز للسطر", "تقرير الجرد ← عمود السبب"),
     "reason_not_allowed": ("اختار سبب يسمح بالحركة دي (زيادة أو عجز)", "تقرير الجرد ← عمود السبب"),
     "unknown_reason": ("اختار سبب من القايمة", "تقرير الجرد ← عمود السبب"),
-    "expired_exceeds_expired_stock": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه", "تقرير الجرد ← عمود السبب"),
+    # the same refusal comes from two places and each is fixed in its own: zeroing what was not counted (the
+    # uncounted list, where the zeroing reason is chosen and where those items are named) and a counted line's
+    # own reason (that line in the report). «عمود السبب» only exists for counted lines, so it never sends the
+    # person zeroing to a column their item is not in (batch 3, item 4).
+    "expired_exceeds_expired_stock": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه",
+                                      "تقرير الجرد ← قايمة الأصناف اللي ماتجردتش"),
+    "expired_exceeds_expired_stock_counted": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه",
+                                              "تقرير الجرد ← عمود السبب"),
     "insufficient_stock": ("الكمية أكبر من الرصيد المسجل: أعد العدّ", "شاشة الجرد ← أعد عدّه"),
     "shortage_exceeds_stock": ("الكمية أكبر من الرصيد المسجل: أعد العدّ", "شاشة الجرد ← أعد عدّه"),
     "session_closed": ("الجرد اتقفل أو اتلغى: افتح جرد جديد", "شاشة الجرد"),
@@ -761,13 +768,19 @@ class Counting:
                 # request (أ) (owner 08/12/2026): the increase is booked on a lot the counter picks on this screen.
                 # The old message («ألغِ الجرد … أعد العدّ بالتشغيلة») named a path the count screen did not have:
                 # it sent no batch, so the whole count could never be approved.
+                # owner 09/12/2026 (batch 3, item 1): the list goes with the line every time, not only until the
+                # first choice, and the chosen lot is marked inside it. The report reads itself again after every
+                # choice and the screen is reloaded, and a line that came back without its list drew the badge
+                # alone: the lot could not be read or changed after a reload.
                 chosen = assigned.get(item_id)
+                r["batch_choices"] = self._lot_choices(ctx.org_id, s["branch_id"], item_id)
                 if chosen:
                     r["surplus_batch"] = chosen
                     r["batch_no"], r["expiry_date"], r["expiry_precision"] = (
                         chosen["batch_no"], chosen["expiry_date"], chosen["expiry_precision"])
+                    for c in r["batch_choices"]:
+                        c["chosen"] = c["id"] == chosen["id"]
                 else:
-                    r["batch_choices"] = self._lot_choices(ctx.org_id, s["branch_id"], item_id)
                     self._problem(r, "surplus_requires_batch",
                                   f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة، والزيادة لازم تتسجل على تشغيلة."
                                   " في سطر الصنف تحت «الزيادة على تشغيلة» اختر التشغيلة التي الزيادة عليها،"
@@ -940,7 +953,10 @@ class Counting:
                     if e.code == "insufficient_stock":     # the same words and code _post_adjust refuses with
                         add("conflict", "shortage_exceeds_stock", "العجز أكبر من الرصيد المسجل", r)
                     else:
-                        add("conflict", e.code, f"{name}: {e.message}", r)
+                        tag = None
+                        if e.code == "expired_exceeds_expired_stock":   # a counted line: fixed on that line
+                            tag = "expired_exceeds_expired_stock_counted"
+                        add("conflict", e.code, f"{name}: {e.message}", r, tag=tag)
         # 3. zeroing what was not counted: the approval asks plan_take this same question when it posts that
         # removal, so a count the check calls approvable is a count the approval accepts. An «expired» reason on
         # more than the expired stock was refused by the approval (409) after the check had said nothing was wrong.
