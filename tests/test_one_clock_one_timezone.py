@@ -88,7 +88,7 @@ class TestAMachineWithNoTimeZoneDatabase(TzCase):
         old = svc.PHARMACY_TZ
         try:
             svc.PHARMACY_TZ = None                     # what a Windows PC without tzdata sees
-            self.assertIsNotNone(svc._tz())
+            self.assertIsNone(svc._tz())               # None = the machine's own zone, per moment
             lo, hi = svc.local_day_bounds(date(2026, 11, 1))
             self.assertLess(lo, hi)
             self.assertIsInstance(svc.local_today(), date)
@@ -100,7 +100,23 @@ class TestAMachineWithNoTimeZoneDatabase(TzCase):
         old = svc.PHARMACY_TZ
         try:
             svc.PHARMACY_TZ = None
-            self.assertEqual(str(self.with_tz("UTC", svc._tz)), "UTC")
+            self.assertEqual(self.with_tz("UTC", lambda: svc.local_day_bounds(date(2026, 11, 1))),
+                             ("2026-11-01T00:00:00.000000Z", "2026-11-02T00:00:00.000000Z"))
+        finally:
+            svc.PHARMACY_TZ = old
+
+    def test_the_fallback_keeps_daylight_saving_per_day(self):
+        """Without tzdata the machine's zone is worked out for the day asked about, not one offset taken now: a
+        summer day read in winter keeps its summer bounds (a fixed offset put them an hour off)."""
+        old = svc.PHARMACY_TZ
+        try:
+            svc.PHARMACY_TZ = None
+            summer = self.with_tz("America/New_York", lambda: svc.local_day_bounds(date(2026, 7, 1)))
+            winter = self.with_tz("America/New_York", lambda: svc.local_day_bounds(date(2026, 12, 1)))
+            self.assertEqual(summer[0], "2026-07-01T04:00:00.000000Z")
+            self.assertEqual(winter[0], "2026-12-01T05:00:00.000000Z")
+            self.assertEqual(self.with_tz("America/New_York", lambda: svc._local_date("2026-07-01T03:30:00.000000Z")),
+                             date(2026, 6, 30))
         finally:
             svc.PHARMACY_TZ = old
 

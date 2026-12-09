@@ -134,9 +134,10 @@ except Exception:                     # so the program must still open: the mach
 
 
 def _tz():
-    """Cairo when this machine can name it, the machine's own timezone when it cannot."""
-    from datetime import datetime
-    return PHARMACY_TZ or datetime.now().astimezone().tzinfo
+    """Cairo when this machine can name it, None when it cannot. None means: the machine's own timezone, worked out
+    for each moment by `astimezone()` (not one fixed offset taken now, which would put a summer day's bounds an hour
+    off once daylight saving time has ended)."""
+    return PHARMACY_TZ
 
 
 def local_day_bounds(day: date) -> tuple[str, str]:
@@ -144,20 +145,25 @@ def local_day_bounds(day: date) -> tuple[str, str]:
     (timestamps are stored in UTC; 'today' means the pharmacy's today)."""
     from datetime import datetime, time, timedelta, timezone
     tz = _tz()
-    start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
+    if tz is None:
+        start = datetime.combine(day, time.min).astimezone().astimezone(timezone.utc)
+        end = datetime.combine(day + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
+    else:
+        start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+        end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
     f = "%Y-%m-%dT%H:%M:%S.%fZ"
     return start.strftime(f), end.strftime(f)
 
 
 def _local_date(utc_iso: str) -> date:
     from datetime import datetime, timezone
-    return datetime.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone(_tz()).date()
+    return datetime.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone(_tz()).date()  # None = local
 
 
 def local_today() -> date:
     from datetime import datetime
-    return datetime.now(_tz()).date()
+    tz = _tz()
+    return datetime.now(tz).date() if tz else datetime.now().astimezone().date()
 
 
 def item_warnings(db: Database, item_ids: list[str], *, org_id: str | None = None,
