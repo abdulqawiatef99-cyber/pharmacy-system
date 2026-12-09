@@ -4945,7 +4945,9 @@ async function viewCountSession(id) {
         PRE = answer;
         if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
         const btn = $("#cntApprove");
-        if (btn) btn.disabled = !!(PRE && PRE.blocking.length);   // a check that failed to load never locks the button
+        // a closed count takes no approval either (review P2-2)
+        const shut = !!(PRE && PRE.session && PRE.session.status && PRE.session.status !== "open");
+        if (btn) btn.disabled = !!(shut || (PRE && PRE.blocking.length));   // a check that failed to load never locks the button
       };
       box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
@@ -5117,6 +5119,16 @@ function countNeedsReason(lines, reasons) {
 // this only prints it: nothing here decides what blocks — the approval keeps its own rules.
 function countPrecheckHtml(p) {
   const s = p.summary || {};
+  // review closed-report P2-2: a closed count is not waiting for an approval. The server's own «الجرد مغلق» and the
+  // lines the approval refuses are not problems that stop anything, since nothing will be approved, so the panel
+  // says the count is closed instead of counting them as «مشكلتين تمنعان الاعتماد» and lists no fixes.
+  const status = (p.session || {}).status || "open";
+  if (status !== "open") {
+    const shut = status === "approved"
+      ? `<p class="muted"><b>الجرد ده معتمد ومقفول.</b> مفيش اعتماد تاني عليه، والفحص ده بيخص الجرد المفتوح.</p>`
+      : `<p class="muted"><b>الجرد ده ملغي ومقفول.</b> مفيش اعتماد تاني عليه، والفحص ده بيخص الجرد المفتوح.</p>`;
+    return `<div class="panel"><h2>فحص ما قبل الاعتماد</h2>${shut}</div>`;
+  }
   // Arabic counting on this panel: 1 مشكلة / 2 مشكلتين / 3 مشاكل — the same rule counting.py uses for its refusal
   const plural = (n, one, two, many) => (n === 1 ? one : n === 2 ? two : `${n} ${many}`);
   // one problem, on its own line, with where it is fixed. The server's message already names the item, so the
