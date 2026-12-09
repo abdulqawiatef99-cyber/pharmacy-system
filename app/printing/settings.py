@@ -31,6 +31,8 @@ DEFAULTS = {"paper": 80, "template": "detailed", "title": "", "lines": ["", ""],
             # The logo itself lives under its own key (logo.py); get() reports has_logo.
             # qr2 = an optional second code at the bottom (e.g. the location); captions blank = from the link
             "qr_text": "", "qr_caption": "", "qr2_text": "", "qr2_caption": "", "show_item_count": True, "show_change": True,
+            # owner 09/12: up to three small codes side by side at the bottom (qrlinks.SOCIAL); empty = not printed
+            "qr_facebook": "", "qr_whatsapp": "", "qr_instapay": "",
             # #84: which fields go on a label, and the label's own pharmacy name / phone (blank = the receipt's)
             "label_fields": {}, "label_pharmacy": "", "label_phone": "", "label_a4": "6x24",
             # #100 (owner, 12/11): the label's words in English (default) or Arabic; the English pharmacy name
@@ -249,9 +251,10 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
         if not isinstance(data["lines"], list):
             raise ValidationFailed("بيانات غير صحيحة")
         new["lines"] = [str(x or "").strip()[:60] for x in data["lines"][:3]]
-    for k in ("qr_text", "qr2_text"):
+    for k in ("qr_text", "qr2_text") + qrlinks.SOCIAL_KEYS:
         if k in data:
-            t = qrlinks.normalize(data[k])          # a mobile number becomes its WhatsApp link
+            # a mobile number becomes its WhatsApp link
+            t = qrlinks.social_link(k, data[k]) if k in qrlinks.SOCIAL_KEYS else qrlinks.normalize(data[k])
             if t:
                 try:
                     qr.encode(t)

@@ -4087,6 +4087,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         hd = [x for x in hd if x]
         header = f'<div class="hd{" one" if len(hd) == 1 else ""}">{"".join(hd)}</div>' if hd else ""
         bottom_qr = f"<div class='hd one'>{qr_fig(cfg['qr2_text'], cfg['qr2_caption'])}</div>" if cfg["qr2_text"] else ""
+        bottom_qr += qrlinks.social_html(cfg)        # owner 09/12: the row of small codes; "" when none is set
         d = sale.get("delivery") or {}
         head = "".join(f"<p>{e(x)}</p>" for x in cfg["lines"] if x)
         head += "".join(f"<p>{lbl}: {e(cfg[k])}</p>" for k, lbl in
