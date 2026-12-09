@@ -147,4 +147,4 @@ class TestTheReportUsesTheKeptList(unittest.TestCase):
         """The report puts no kept list back on a line before drawing it: every line it draws is the line the
         server sent, so the list on the screen is the server's own and an older copy cannot override it."""
         self.assertEqual(_kept_copy_in_screen(), (0, 0))                     # no pass over v.lines
-        self.assertEqual(JS.count("<td>${countLineStatus(l, R)}</td>"), 1)  # each line drawn from itself
+        self.assertEqual(JS.count("<td>${countLineStatus(l, R, isOpen)}</td>"), 1)  # each line drawn from itself
