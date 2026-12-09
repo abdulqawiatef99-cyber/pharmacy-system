@@ -310,50 +310,57 @@ def receipt_footer_qr(width: int, text: str, caption: str = "", font_path: str |
     return img
 
 
-QR_ROW_MODULE = 4         # dots per module of a small code in the row: 0.5 mm, a code of about 2 cm
-QR_ROW_MIN_MODULE = 3     # below 0.375 mm a phone camera stops reading thermal paper reliably
+def _note_lines(width: int, text: str, f, draw, rtl: str | None = None) -> list[str]:
+    """The lines the footer note draws: one per line of `text`, wrapped on spaces; a word wider than the paper
+    is broken by character and carried on to the next line, so nothing is ever clipped (manager 09/12, 741 v3.3).
+    `rtl` is the base direction the lines are drawn with, so measuring and drawing agree: Pillow without raqm
+    raises on direction="rtl", and a line measured one way and drawn another is a line that can vanish
+    (manager 09/12, 741 v3.4)."""
+    limit = width - 16
+
+    def fits(s: str) -> bool:
+        return draw.textlength(s, font=f, direction=rtl) <= limit
+
+    lines: list[str] = []
+    for part in text.split("\n"):
+        cur = ""
+        for word in part.split():
+            if fits(f"{cur} {word}".strip()):
+                cur = f"{cur} {word}".strip()
+                continue
+            if cur:
+                lines.append(cur)
+                cur = ""
+            while not fits(word):                 # a word wider than the paper: break it by character
+                cut = max(1, next((n for n in range(len(word) - 1, 0, -1) if fits(word[:n])), 0))
+                lines.append(word[:cut])
+                word = word[cut:]
+            cur = word
+        if cur:
+            lines.append(cur)
+    return lines
 
 
-def qr_row_layout(width: int, sides: list[int]) -> tuple[int, int]:
-    """How the small codes share the paper: (codes per row, dots per module). `sides` are the codes' sizes in
-    modules without the quiet zone. All of them side by side when each column still holds its code with the
-    full quiet zone at a readable module; otherwise fewer per row (58 mm paper, or a long link)."""
-    per_row = len(sides)
-    while per_row > 1 and (width - 16) // per_row // (max(sides) + 8) < QR_ROW_MIN_MODULE:
-        per_row -= 1
-    return per_row, min(QR_ROW_MODULE, (width - 16) // per_row // (max(sides) + 8))
-
-
-def receipt_footer_qr_row(width: int, codes: list[tuple[str, str]], font_path: str | None = None) -> Image.Image | None:
-    """Up to three small codes side by side, each with its caption under it (owner 09/12). The first one
-    sits on the right (Arabic reads right to left). No code gives no image."""
-    from . import qr
-    codes = [(text, cap) for text, cap in codes if text][:3]
-    if not codes:
+def receipt_footer_note(width: int, text: str, font_path: str | None = None) -> Image.Image | None:
+    """The short written lines centred under the footer code (741): Facebook and InstaPay, each on its own line
+    (one per line of `text`), so a long link wraps inside its own part and never runs into the next one. A part
+    that does not fit goes name first and the link under it, and a link wider than the paper is broken by
+    character instead of being clipped. No text gives no image."""
+    if not text or not text.strip():
         return None
-    per_row, module = qr_row_layout(width, [len(qr.encode(text, mask=0)) for text, _ in codes])
-    bands = []
-    for i in range(0, len(codes), per_row):
-        chunk = codes[i:i + per_row]
-        col = (width - 16) // per_row
-        blocks = [qr_block(width, text, cap, font_path, max_w=col, module=module) for text, cap in chunk]
-        tall = max(b.height for b in blocks)
-        band = Image.new("L", (width, tall + 12), 255)
-        right = (width + col * len(chunk)) // 2            # a short last row stays centred
-        for j, b in enumerate(blocks):                     # bottoms level, so the captions sit on one line
-            band.paste(b, (right - (j + 1) * col + (col - b.width) // 2, 6 + tall - b.height))
-        bands.append(band)
-    return stack(*bands)
-
-
-def stack(*parts: Image.Image | None) -> Image.Image:
-    parts = [p for p in parts if p is not None]
-    out = Image.new("L", (max(p.width for p in parts), sum(p.height for p in parts)), 255)
-    y = 0
-    for p in parts:
-        out.paste(p, (0, y))
-        y += p.height
-    return out
+    rtl = "rtl" if shaping_available() else None
+    f = ImageFont.truetype(font_path or find_font(), 20 if width >= DOTS_80MM else 18)
+    draw = ImageDraw.Draw(Image.new("L", (1, 1), 255))
+    lines = _note_lines(width, text, f, draw, rtl)
+    if not lines:
+        return None
+    step = f.size + 6
+    img = Image.new("L", (width, step * len(lines) + 12), 255)
+    d = ImageDraw.Draw(img)
+    for i, line in enumerate(lines):
+        tw = d.textlength(line, font=f, direction=rtl)
+        d.text((max(0, (width - tw) / 2), 6 + i * step), line, font=f, fill=0, direction=rtl)
+    return img
 
 
 def paper_meters(rows: int) -> float:

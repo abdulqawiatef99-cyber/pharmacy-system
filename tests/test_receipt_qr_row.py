@@ -1,9 +1,10 @@
-"""The row of small QR codes at the bottom of the receipt (owner 09/12): Facebook, WhatsApp, InstaPay.
+"""The social code and written line at the bottom of the receipt (owner 09/12, manager 09/12 on request 741).
 
-Three pharmacy settings, empty by default. An empty one prints no code; with all three empty the receipt is
-the very picture it was before. The codes are read back here from the bytes that go to the printer by a small
-decoder written for this test (its own function-module map, unmasking, block tables and Reed-Solomon check),
-which is first proven on the matrices of an independent encoder (the golden vectors of test_receipt_qr).
+One small QR code: the pharmacy's WhatsApp (qr_whatsapp). Under it one written line built from the Facebook and
+InstaPay settings, the text as the owner typed it. The settings are empty by default; with all of them empty the
+receipt is the very picture it was before. The code is read back here from the bytes that go to the printer by a
+small decoder written for this test (its own function-module map, unmasking, block tables and Reed-Solomon
+check), which is first proven on the matrices of an independent encoder (the golden vectors of test_receipt_qr).
 """
 from unittest import mock
 
@@ -140,24 +141,24 @@ def printed(img: Image.Image) -> Image.Image:
     return Image.frombytes("1", (wb * 8, h), bytes(b ^ 0xFF for b in job[8:])).convert("L")
 
 
-def read_row(band: Image.Image, width: int, texts: list[str]) -> list[str]:
-    """Read every code of a row band from its pixels, right to left, by sampling the centre of each module."""
-    sides = [len(qr.encode(t, mask=0)) for t in texts]
-    per_row, module = escpos.qr_row_layout(width, sides)
-    assert per_row == len(texts), "this helper reads one full row"
-    col = (width - 16) // per_row
-    right = (width + col * per_row) // 2
-    px, out = band.load(), []
-    for j, n in enumerate(sides):
-        x0, x1 = right - (j + 1) * col, right - j * col
-        y0 = 6 + (max(sides) - n) * module                         # shorter codes are bottom-aligned
-        dark = [(x, y) for y in range(y0, y0 + (n + 5) * module) for x in range(x0, x1) if px[x, y] < 128]
-        left, top = min(x for x, _ in dark), min(y for _, y in dark)
-        assert max(x for x, _ in dark) - left + 1 == n * module, "the code is not n modules wide"
-        assert left - x0 >= 4 * module and x1 - (left + n * module) >= 4 * module, "quiet zone is cut"
-        out.append(decode([[px[left + c * module + module // 2, top + r * module + module // 2] < 128
-                            for c in range(n)] for r in range(n)]))
-    return out
+def read_code(band: Image.Image, text: str) -> str:
+    """Read the one code in a band from its pixels: the top-left finder pattern gives the module size (seven
+    modules wide), then every module is sampled at its centre."""
+    n = len(qr.encode(text, mask=0))
+    px = band.load()
+    dark = [(x, y) for y in range(band.height) for x in range(band.width) if px[x, y] < 128]
+    assert dark, "the band has no dark pixels"
+    top = min(y for _, y in dark)
+    left = min(x for x, y in dark if y == top)
+    run = 0
+    while left + run < band.width and px[left + run, top] < 128:
+        run += 1
+    assert run % 7 == 0, f"the finder pattern is not seven modules: {run} dots"
+    module = run // 7
+    assert left >= 4 * module, "the quiet zone on the left is cut"
+    assert left + (n + 4) * module <= band.width, "the quiet zone on the right is cut"
+    return decode([[px[left + c * module + module // 2, top + r * module + module // 2] < 128
+                    for c in range(n)] for r in range(n)])
 
 
 class DecoderIsTrustworthy(DBTestCase):
@@ -183,7 +184,8 @@ class SettingsTests(DBTestCase):
     def test_empty_by_default_and_nothing_is_hard_coded(self):
         cfg = rs.get(self.db, self.ctx.org_id)
         self.assertEqual([cfg[k] for k in qrlinks.SOCIAL_KEYS], ["", "", ""])
-        self.assertEqual(qrlinks.social(cfg), [])
+        self.assertIsNone(qrlinks.social_qr(cfg))
+        self.assertEqual(qrlinks.social_note(cfg), "")
         self.assertEqual(qrlinks.social_html(cfg), "")
 
     def test_saved_links_are_cleaned(self):
@@ -191,13 +193,29 @@ class SettingsTests(DBTestCase):
                                         "qr_instapay": IP})
         self.assertEqual((c["qr_facebook"], c["qr_whatsapp"], c["qr_instapay"]),
                          ("https://facebook.com/example.pharmacy", WA, IP))
-        self.assertEqual(qrlinks.social(c), [("https://facebook.com/example.pharmacy", "تابعنا على فيسبوك"),
-                                             (WA, "اطلب على واتساب"), (IP, "ادفع بإنستاباي")])
-        c = rs.save(self.db, self.ctx, {"qr_whatsapp": ""})         # one removed, the others stay
-        self.assertEqual(qrlinks.social(c), [("https://facebook.com/example.pharmacy", "تابعنا على فيسبوك"),
-                                             (IP, "ادفع بإنستاباي")])
+        # one code on the paper: the pharmacy's WhatsApp
+        self.assertEqual(qrlinks.social_qr(c), (WA, "اطلب على واتساب"))
+        # the other two are a written line, the text as the owner typed it, without the http(s)://
+        self.assertEqual(qrlinks.social_note(c),
+                         "فيسبوك: facebook.com/example.pharmacy\nإنستاباي: ipn.eg/S/example/instapay/0AbCdE")
+        c = rs.save(self.db, self.ctx, {"qr_whatsapp": ""})          # the code goes, the line stays
+        self.assertIsNone(qrlinks.social_qr(c))
+        self.assertIn("فيسبوك:", qrlinks.social_note(c))
         self.assertEqual(qrlinks.social_link("qr_facebook", "01000000000"), "01000000000")   # a number only in WhatsApp
         self.assertEqual(qrlinks.social_link("qr_instapay", "http://ipn.eg/S/x"), "http://ipn.eg/S/x")
+
+    def test_the_written_line_has_no_bare_label_and_no_leading_space(self):
+        self.assertEqual(qrlinks.social_note({"qr_facebook": "https:// fb.com/x"}), "فيسبوك: fb.com/x")
+        self.assertEqual(qrlinks.social_note({"qr_instapay": "   "}), "")
+        self.assertEqual(qrlinks.social_note({"qr_facebook": "", "qr_instapay": IP}),
+                         "إنستاباي: ipn.eg/S/example/instapay/0AbCdE")
+
+    def test_one_part_per_line_in_the_settings_order(self):
+        self.assertEqual(qrlinks.social_note({"qr_facebook": "fb.com/x", "qr_instapay": "ipn.eg/y"}),
+                         "فيسبوك: fb.com/x\nإنستاباي: ipn.eg/y")
+        # the WhatsApp setting is the code above the line, not a third line of it
+        all_three = qrlinks.social_note({"qr_whatsapp": "01000000000", "qr_facebook": "fb.com/x", "qr_instapay": "ipn.eg/y"})
+        self.assertEqual(all_three, "فيسبوك: fb.com/x\nإنستاباي: ipn.eg/y")
 
     def test_a_link_too_long_for_a_code_is_refused(self):
         for key in qrlinks.SOCIAL_KEYS:
@@ -206,50 +224,38 @@ class SettingsTests(DBTestCase):
             self.assertEqual(rs.get(self.db, self.ctx.org_id)[key], "")
 
 
-class RowTests(DBTestCase):
-    def test_no_link_no_image(self):
-        self.assertIsNone(escpos.receipt_footer_qr_row(576, []))
-        self.assertIsNone(escpos.receipt_footer_qr_row(576, [("", "x")]))
+class FooterCodeTests(DBTestCase):
+    def test_nothing_set_draws_nothing(self):
+        self.assertIsNone(escpos.receipt_footer_qr(escpos.DOTS_80MM, ""))
+        self.assertIsNone(escpos.receipt_footer_note(escpos.DOTS_80MM, "   "))
+        self.assertIsNone(qrlinks.social_qr({}))
+        self.assertEqual(qrlinks.social_note({}), "")
 
-    def test_three_codes_side_by_side_on_80mm_are_read_from_the_printer_bytes(self):
-        codes = [(FB, "تابعنا على فيسبوك"), (WA, "اطلب على واتساب"), (IP, "ادفع بإنستاباي")]
-        band = escpos.receipt_footer_qr_row(escpos.DOTS_80MM, codes)
-        self.assertEqual(band.width, escpos.DOTS_80MM)
-        self.assertEqual(read_row(printed(band), escpos.DOTS_80MM, [t for t, _ in codes]), [FB, WA, IP])
-        self.assertLess(band.height, 240)                            # one row, about 3 cm of paper
-
-    def test_one_or_two_codes_stay_small_and_centred(self):
-        for codes in ([(WA, "اطلب على واتساب")], [(FB, "تابعنا على فيسبوك"), (IP, "ادفع بإنستاباي")]):
-            for width in (escpos.DOTS_80MM, escpos.DOTS_58MM):
-                band = printed(escpos.receipt_footer_qr_row(width, codes))
-                self.assertEqual(read_row(band, width, [t for t, _ in codes]), [t for t, _ in codes])
-                box = band.point(lambda p: 255 if p < 128 else 0).getbbox()
-                self.assertLess(abs((box[0] + box[2]) / 2 - width / 2), 24)
-
-    def test_layout_never_prints_a_module_too_small_to_scan(self):
+    def test_the_code_is_read_back_from_the_printer_bytes(self):
         for width in (escpos.DOTS_80MM, escpos.DOTS_58MM):
-            for count in (1, 2, 3):
-                for version in range(1, qr.MAX_VERSION + 1):
-                    per_row, module = escpos.qr_row_layout(width, [17 + 4 * version] * count)
-                    self.assertGreaterEqual(module, escpos.QR_ROW_MIN_MODULE, (width, count, version))
-                    self.assertLessEqual(module, escpos.QR_ROW_MODULE)
-                    self.assertLessEqual(per_row * (17 + 4 * version + 8) * module, width - 16)
-        self.assertEqual(escpos.qr_row_layout(escpos.DOTS_80MM, [29, 29, 33]), (3, 4))   # the usual links: 3 across
-        self.assertEqual(escpos.qr_row_layout(escpos.DOTS_58MM, [29, 29, 33])[0], 2)     # 58 mm: two, then one
+            block = escpos.receipt_footer_qr(width, WA, "اطلب على واتساب")
+            self.assertEqual(block.width, width)
+            self.assertEqual(read_code(printed(block), WA), WA)
+            self.assertLess(block.height, 260)                        # the code and its caption, about 3 cm
 
-    def test_58mm_wraps_and_every_code_is_still_read(self):
-        codes = [(FB, "تابعنا على فيسبوك"), (WA, "اطلب على واتساب"), (IP, "ادفع بإنستاباي")]
-        width = escpos.DOTS_58MM
-        band = printed(escpos.receipt_footer_qr_row(width, codes))
-        self.assertEqual(band.width, width)
-        try:
-            import cv2
-            import numpy as np
-        except ImportError:
-            self.skipTest("OpenCV not installed (optional cross-check; the 80 mm row is read without it)")
-        ok, texts, _, _ = cv2.QRCodeDetector().detectAndDecodeMulti(np.array(band))
-        self.assertTrue(ok)
-        self.assertEqual(sorted(texts), sorted([FB, WA, IP]))
+    def test_the_written_line_is_centred_on_the_paper(self):
+        line = escpos.receipt_footer_note(escpos.DOTS_80MM, qrlinks.social_note({"qr_instapay": "ipn.eg/x"}))
+        self.assertEqual(line.width, escpos.DOTS_80MM)
+        self.assertLess(line.height, 60)                              # one line of text on 80 mm
+        box = line.point(lambda p: 255 if p < 128 else 0).getbbox()
+        self.assertLess(abs((box[0] + box[2]) / 2 - escpos.DOTS_80MM / 2), 40)
+
+    def test_each_part_gets_its_own_line_and_a_long_part_stays_on_the_paper(self):
+        one = escpos.receipt_footer_note(escpos.DOTS_80MM, qrlinks.social_note({"qr_facebook": "fb.com/x"}))
+        two = escpos.receipt_footer_note(escpos.DOTS_80MM, qrlinks.social_note({"qr_facebook": "fb.com/x",
+                                                                              "qr_instapay": "ipn.eg/y"}))
+        self.assertEqual(two.height, 2 * (one.height - 12) + 12)      # a second line, not a longer one
+        for width in (escpos.DOTS_80MM, escpos.DOTS_58MM):
+            long = escpos.receipt_footer_note(width, qrlinks.social_note({"qr_facebook": FB, "qr_instapay": IP}))
+            box = long.point(lambda p: 255 if p < 128 else 0).getbbox()
+            self.assertGreaterEqual(box[0], 1)                        # nothing runs off the paper
+            self.assertLessEqual(box[2], width)
+            self.assertGreater(long.height, one.height)               # the long parts wrap inside their own line
 
 
 class ReceiptTests(DBTestCase):
@@ -261,59 +267,156 @@ class ReceiptTests(DBTestCase):
     def test_all_empty_is_the_receipt_as_it_was(self):
         cfg = rs.get(self.db, self.ctx.org_id)
         old_cfg = {k: v for k, v in cfg.items() if k not in qrlinks.SOCIAL_KEYS}     # settings from before this change
-        for paper in (80, 58):
-            for template in escpos.RECEIPT_TEMPLATES:
-                c = {**cfg, "paper": paper, "template": template, "qr_text": WA}
-                now = printing.receipt_image("صيدلية تجربة", SALE, "w", c)
-                with mock.patch.object(escpos, "receipt_footer_qr_row", side_effect=AssertionError("not called")), \
-                     mock.patch.object(qrlinks, "social", return_value=[]):
+        with mock.patch.object(escpos, "receipt_footer_qr", side_effect=AssertionError("not called")), \
+             mock.patch.object(escpos, "receipt_footer_note", side_effect=AssertionError("not called")):
+            for paper in (80, 58):
+                for template in escpos.RECEIPT_TEMPLATES:
+                    c = {**cfg, "paper": paper, "template": template, "qr_text": WA}
+                    now = printing.receipt_image("صيدلية تجربة", SALE, "w", c)
                     before = printing.receipt_image("صيدلية تجربة", SALE, "w", {**old_cfg, **{
                         "paper": paper, "template": template, "qr_text": WA}})
-                self.assertEqual(escpos.receipt_job(now), escpos.receipt_job(before), (paper, template))
+                    self.assertEqual(escpos.receipt_job(now), escpos.receipt_job(before), (paper, template))
 
-    def test_the_row_is_on_the_printed_receipt_and_only_adds_paper_at_the_bottom(self):
-        rs.save(self.db, self.ctx, {"qr_facebook": FB, "qr_whatsapp": WA, "qr_instapay": IP})
+    def test_the_code_and_the_line_are_on_the_printed_receipt_and_only_add_paper_at_the_bottom(self):
+        rs.save(self.db, self.ctx, {"qr_whatsapp": WA, "qr_facebook": FB, "qr_instapay": IP})
         cfg = rs.get(self.db, self.ctx.org_id)
         plain = printing.receipt_image("صيدلية تجربة", SALE, "w", {**cfg, **dict.fromkeys(qrlinks.SOCIAL_KEYS, "")})
         full = printing.receipt_image("صيدلية تجربة", SALE, "w", cfg)
-        band = escpos.receipt_footer_qr_row(escpos.DOTS_80MM, qrlinks.social(cfg))
-        ys = [y for y in range(full.height - band.height + 1)
-              if full.crop((0, y, full.width, y + band.height)).tobytes() == band.tobytes()]
+        code = escpos.receipt_footer_qr(escpos.DOTS_80MM, WA, "اطلب على واتساب")
+        line = escpos.receipt_footer_note(escpos.DOTS_80MM, qrlinks.social_note(cfg))
+        ys = [y for y in range(full.height - code.height + 1)
+              if full.crop((0, y, full.width, y + code.height)).tobytes() == code.tobytes()]
         self.assertEqual(len(ys), 1)
         y = ys[0]
-        # everything above the row (title, lines, money, barcode) is the same picture as without the links
+        yl = [y for y in range(full.height - line.height + 1)
+              if full.crop((0, y, full.width, y + line.height)).tobytes() == line.tobytes()]
+        self.assertEqual(len(yl), 1)
+        self.assertGreater(yl[0], y)                                  # the line sits under the code
+        # everything above the code (title, lines, money, barcode) is the same picture as without the links
         self.assertEqual(full.crop((0, 0, full.width, y)).tobytes(), plain.crop((0, 0, full.width, y)).tobytes())
-        got = printed(full).crop((0, y, full.width, y + band.height))
-        self.assertEqual(read_row(got, escpos.DOTS_80MM, [FB, WA, IP]), [FB, WA, IP])
+        self.assertEqual(read_code(printed(full).crop((0, y, full.width, y + code.height)), WA), WA)
+
+    def test_two_codes_then_the_written_line_in_that_order(self):
+        """The footer is built as qr, qr2, the social code, the written line (service.py), and escpos draws them
+        one under the other in that order (the footer_codes row)."""
+        first, second = "https://example.invalid/first", "https://example.invalid/second-link"
+        cfg = {**rs.get(self.db, self.ctx.org_id), "paper": 80, "qr_text": first, "qr2_text": second,
+               "qr_whatsapp": WA, "qr_facebook": FB}
+        full = printing.receipt_image("صيدلية تجربة", SALE, "w", cfg)
+        blocks = [escpos.receipt_footer_qr(escpos.DOTS_80MM, t, qrlinks.caption(t, cfg[f"{p}_caption"]))
+                  for p, t in (("qr", first), ("qr2", second))]
+        blocks.append(escpos.receipt_footer_qr(escpos.DOTS_80MM, *qrlinks.social_qr(cfg)))
+        blocks.append(escpos.receipt_footer_note(escpos.DOTS_80MM, qrlinks.social_note(cfg)))
+        ys = []
+        for block in blocks:
+            found = [y for y in range(full.height - block.height + 1)
+                     if full.crop((0, y, full.width, y + block.height)).tobytes() == block.tobytes()]
+            self.assertEqual(len(found), 1, block.size)
+            ys.append(found[0])
+        self.assertEqual(ys, sorted(ys))                      # two codes, the social code, then the line
+        for text, block, y in zip((first, second, WA), blocks, ys):
+            self.assertEqual(read_code(printed(full).crop((0, y, full.width, y + block.height)), text), text)
+
+    def test_a_link_wider_than_the_paper_is_broken_and_never_clipped(self):
+        link = "https://ipn.eg/S/example/instapay/0AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefghijklmnop"
+        text = qrlinks.social_note({"qr_instapay": link})
+        for width in (escpos.DOTS_80MM, escpos.DOTS_58MM):
+            img = escpos.receipt_footer_note(width, text)
+            box = img.point(lambda p: 255 if p < 128 else 0).getbbox()
+            self.assertGreaterEqual(box[0], 1)                    # no ink off the paper
+            self.assertLessEqual(box[2], width)
+            f = escpos.ImageFont.truetype(escpos.find_font(), 20 if width >= escpos.DOTS_80MM else 18)
+            draw = escpos.ImageDraw.Draw(Image.new("L", (1, 1), 255))
+            lines = escpos._note_lines(width, text, f, draw, "rtl" if escpos.shaping_available() else None)
+            self.assertGreater(len(lines), 2)                     # the link really needed more than one line
+            # every character is printed, in order: the drawn lines put the text back together
+            self.assertEqual("".join(lines).replace(" ", ""), text.replace(" ", "").replace("\n", ""))
+            for line in lines:                                    # and every drawn line fits the paper
+                self.assertLessEqual(draw.textlength(line, font=f, direction="rtl"), width - 16)
+
+    def test_a_name_and_link_wider_than_the_paper_go_name_first_then_the_link(self):
+        link = "https://ipn.eg/S/example/instapay/0AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefghijklmnop"
+        text = qrlinks.social_note({"qr_instapay": link})
+        printed_link = text.split(": ", 1)[1]                     # social_note drops the leading https://
+        for width in (escpos.DOTS_80MM, escpos.DOTS_58MM):
+            f = escpos.ImageFont.truetype(escpos.find_font(), 20 if width >= escpos.DOTS_80MM else 18)
+            draw = escpos.ImageDraw.Draw(Image.new("L", (1, 1), 255))
+            lines = escpos._note_lines(width, text, f, draw, "rtl" if escpos.shaping_available() else None)
+            self.assertEqual(lines[0], "إنستاباي:")               # the name alone on the first line
+            self.assertEqual("".join(lines[1:]), printed_link)    # the link under it, in as many lines as it takes
+
+    def test_the_note_is_drawn_even_when_the_font_cannot_shape_rtl(self):
+        """Pillow without raqm raises on direction="rtl" (service.py then logs and the line is dropped). Measuring
+        and drawing must use the same direction, so the line is drawn instead of disappearing (manager 09/12, 741 v3.4)."""
+        text = qrlinks.social_note({"qr_facebook": FB, "qr_instapay": IP})
+        real_draw, real_shaping = escpos.ImageDraw.Draw, escpos.shaping_available
+
+        class NoRaqm:                                     # what a Pillow without raqm does
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def textlength(self, s, font=None, direction=None, **kw):
+                if direction is not None:
+                    raise KeyError("direction")
+                return self._inner.textlength(s, font=font, **kw)
+
+        escpos.shaping_available = lambda: False
+        escpos.ImageDraw.Draw = lambda img, *a, **k: NoRaqm(real_draw(img, *a, **k))
+        try:
+            for width in (escpos.DOTS_80MM, escpos.DOTS_58MM):
+                img = escpos.receipt_footer_note(width, text)
+                self.assertIsNotNone(img)                              # drawn, not dropped
+                self.assertEqual(img.width, width)
+                box = img.point(lambda p: 255 if p < 128 else 0).getbbox()
+                self.assertIsNotNone(box)                              # ink on the paper
+                self.assertGreater(box[3] - box[1], img.height // 2)    # both parts, not just the first line
+        finally:
+            escpos.ImageDraw.Draw, escpos.shaping_available = real_draw, real_shaping
 
     def test_money_lines_do_not_know_about_the_links(self):
         cfg = rs.get(self.db, self.ctx.org_id)
         with_links = {**cfg, "qr_facebook": FB, "qr_whatsapp": WA, "qr_instapay": IP}
         self.assertEqual(escpos.receipt_lines("ص", SALE, "w", with_links), escpos.receipt_lines("ص", SALE, "w", cfg))
 
-    def test_a_broken_row_never_stops_the_receipt(self):
+    def test_a_broken_code_never_stops_the_receipt(self):
         cfg = {**rs.get(self.db, self.ctx.org_id), "qr_whatsapp": WA}
         expected = printing.receipt_image("صيدلية تجربة", SALE, "w", {**cfg, "qr_whatsapp": ""})
-        with mock.patch.object(escpos, "receipt_footer_qr_row", side_effect=RuntimeError("bad row")), \
+        with mock.patch.object(escpos, "receipt_footer_qr", side_effect=RuntimeError("bad code")), \
+             self.assertLogs(printing.log, "ERROR"):
+            actual = printing.receipt_image("صيدلية تجربة", SALE, "w", cfg)
+        self.assertEqual(actual.tobytes(), expected.tobytes())
+
+    def test_a_broken_written_line_never_stops_the_receipt(self):
+        cfg = {**rs.get(self.db, self.ctx.org_id), "qr_facebook": FB}
+        expected = printing.receipt_image("صيدلية تجربة", SALE, "w", {**cfg, "qr_facebook": ""})
+        with mock.patch.object(escpos, "receipt_footer_note", side_effect=RuntimeError("bad line")), \
              self.assertLogs(printing.log, "ERROR"):
             actual = printing.receipt_image("صيدلية تجربة", SALE, "w", cfg)
         self.assertEqual(actual.tobytes(), expected.tobytes())
 
 
 class BrowserReceiptTests(CheckoutCase):
-    def test_page_is_unchanged_without_links_and_shows_the_row_with_them(self):
+    def test_page_is_unchanged_when_nothing_is_set(self):
         done = self.complete(self.draft(), [{"method": "cash", "amount": 3000}])
         before = self.c.get(f"/receipt/{done['id']}").text
         self.assertNotIn("qr3", before)
-        self.assertNotIn("<svg", before)
         with mock.patch.object(qrlinks, "social_html", return_value=""):
             self.assertEqual(self.c.get(f"/receipt/{done['id']}").text, before)
-        r = self.c.put("/api/settings/receipt", headers=H, json={"qr_facebook": FB, "qr_instapay": IP})
+
+    def test_page_shows_the_whatsapp_code_and_the_written_line(self):
+        done = self.complete(self.draft(), [{"method": "cash", "amount": 3000}])
+        before = self.c.get(f"/receipt/{done['id']}").text
+        r = self.c.put("/api/settings/receipt", headers=H,
+                       json={"qr_whatsapp": "010 0000 0000", "qr_facebook": FB, "qr_instapay": IP})
         self.assertEqual(r.status_code, 200)
         page = self.c.get(f"/receipt/{done['id']}").text
-        self.assertEqual(page.count("<svg"), 2)
-        self.assertIn("<div class='qr3'>", page)
-        self.assertIn("<figcaption>تابعنا على فيسبوك</figcaption>", page)
-        self.assertIn("<figcaption>ادفع بإنستاباي</figcaption>", page)
-        self.assertNotIn("اطلب على واتساب", page)
+        self.assertEqual(page.count("<div class='qr3'>"), 1)          # one code: the WhatsApp
+        self.assertIn("<figcaption>اطلب على واتساب</figcaption>", page)
+        self.assertIn("<p class='s'>", page)                          # the written line under it
+        self.assertIn("فيسبوك: www.facebook.com/example.pharmacy", page)      # the stored link without its https://
+        self.assertIn("<bdi>فيسبوك: www.facebook.com/example.pharmacy<br>إنستاباي: ipn.eg/S/example/instapay/0AbCdE</bdi>", page)
+        # and the page is the old page plus that block, nothing else moved
         self.assertEqual(page.replace(qrlinks.social_html(rs.get(self.db, self.ctx.org_id)), ""), before)

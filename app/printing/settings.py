@@ -31,7 +31,8 @@ DEFAULTS = {"paper": 80, "template": "detailed", "title": "", "lines": ["", ""],
             # The logo itself lives under its own key (logo.py); get() reports has_logo.
             # qr2 = an optional second code at the bottom (e.g. the location); captions blank = from the link
             "qr_text": "", "qr_caption": "", "qr2_text": "", "qr2_caption": "", "show_item_count": True, "show_change": True,
-            # owner 09/12: up to three small codes side by side at the bottom (qrlinks.SOCIAL); empty = not printed
+            # owner 09/12, manager 09/12 (741): the pharmacy's WhatsApp code at the bottom (qrlinks.social_qr)
+            # and, under it, one written line each for Facebook and InstaPay (qrlinks.social_note); empty = not printed
             "qr_facebook": "", "qr_whatsapp": "", "qr_instapay": "",
             # #84: which fields go on a label, and the label's own pharmacy name / phone (blank = the receipt's)
             "label_fields": {}, "label_pharmacy": "", "label_phone": "", "label_a4": "6x24",

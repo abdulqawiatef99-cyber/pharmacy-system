@@ -289,7 +289,7 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
         checks[k] = lambda x: str(x or "").strip()[:30]
     for k in ("label_pharmacy", "label_phone", "label_pharmacy_en", "qr_caption", "qr2_caption"):
         checks[k] = lambda x: str(x or "").strip()[:40]
-    for k in ("qr_text", "qr2_text"):
+    for k in ("qr_text", "qr2_text", "qr_facebook", "qr_whatsapp", "qr_instapay"):   # 741: the social line comes back too
         checks[k] = lambda x: str(x or "").strip()[:213]
     for k in ("show_cashier", "show_customer", "show_expiry", "show_return_policy", "auto_receipt", "drawer_on_cash",
               "show_item_count", "show_change"):
