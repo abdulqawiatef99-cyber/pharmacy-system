@@ -3337,6 +3337,7 @@ window.I18N_EN = {
 "الزيادة على تشغيلة": "Increase on batch",
 "الزيادة على التشغيلة المختارة": "Increase on the chosen batch",
 "الزيادة تتسجل على التشغيلة عند اعتماد الجرد": "The increase is booked on this batch when the count is approved",
+"زيادة من غير تشغيلة": "Increase without a batch",
 "· مسحوبة": "· withdrawn",
 "· منتهية": "· expired",
 "بدون رقم": "no number",

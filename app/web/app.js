@@ -4910,6 +4910,10 @@ async function viewCountSession(id) {
     clearTimeout(zeroNoteTimer);
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
+      // owner 09/12/2026: a closed count keeps its report (it is the record of what was counted), but the lot
+      // list of a line and «اعتماد التسويات» belong to an open one: every press on an approved or cancelled
+      // count comes back «الجرد مغلق» from the server, so the screen does not offer it
+      const isOpen = (v.session || {}).status === "open";
       const box = $("#cntVarBox");
       box.className = "";
       box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
@@ -4918,10 +4922,10 @@ async function viewCountSession(id) {
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
         <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${countQtyCell(l.system_qty, l)}</td>
           <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
-          <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
+          <td>${countLineStatus(l, R, isOpen)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label><label class="f">ملاحظة التصفير (5 حروف على الأقل) <input id="cntZeroNote" type="text" maxlength="200"></label>` : ""}
-          <button class="btn" id="cntApprove" disabled>اعتماد التسويات</button></div>`;
+          ${isOpen ? `<button class="btn" id="cntApprove" disabled>اعتماد التسويات</button>` : ""}</div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
         { name: "الجرد", columns: [Tx("الصنف"), Tx("التشغيلة / الصلاحية"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
           rows: v.lines.map((l) => [l.label, countLotText(l), l.system_qty, l.counted, l.moves_after_count, l.difference, l.value ?? "", l.problem || ""]) }] }));
@@ -4953,7 +4957,8 @@ async function viewCountSession(id) {
       // the note is typed letter by letter: the check is sent once the typing pauses (300 ms), not on every letter
       $("#cntZeroNote")?.addEventListener("input", () => { clearTimeout(zeroNoteTimer); zeroNoteTimer = setTimeout(refreshPrecheck, 300); });
       refreshPrecheck();
-      $("#cntApprove").addEventListener("click", async () => {
+      // the press is drawn only on an open count: a closed report has no button on it, and nothing to listen to
+      if ($("#cntApprove")) $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
         const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
@@ -5078,16 +5083,23 @@ function countLargeMessage(big, s) {
   out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
   return out.join("\n");
 }
-function countLineStatus(l, R) {
+function countLineStatus(l, R, open = true) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
   // request (أ): an increase on an item with an expired or withdrawn lot is fixed on the line itself
-  if (l.problem === "surplus_requires_batch") return countLotPicker(l);
+  // owner 09/12/2026 (P2-1): a closed count has nothing left to choose or approve, so the line keeps a neutral
+  // badge that says what it is — no list, and no «اختر التشغيلة … واعتمد» instruction to send him looking for one
+  if (l.problem === "surplus_requires_batch") {
+    return open ? countLotPicker(l) : `<span class="badge">زيادة من غير تشغيلة</span>`;
+  }
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
   if (l.surplus_batch && l.difference > 0) {
-    const picked = `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
+    // on an open count the badge says when the increase is booked; a closed one has no approval left to wait for
+    const picked = open
+      ? `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`
+      : `<span class="badge b-ok">الزيادة على التشغيلة المختارة</span>`;
     // the same list, still open, on the lot the counter picked: a lot chosen by mistake is changed here and not
     // only by leaving the screen. Without the list (a reloaded screen) the badge alone is drawn, never an empty one.
-    return l.batch_choices ? `${picked}${countLotPicker(l)}` : picked;
+    return l.batch_choices && open ? `${picked}${countLotPicker(l)}` : picked;
   }
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
