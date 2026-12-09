@@ -1899,6 +1899,7 @@ window.I18N_EN = {
 "محتاج انتباهك": "Needs your attention",
 "يحتاج إلى موافقة": "Needs approval",
 "محتاج موافقة": "Needs approval",
+"العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني": "This action needs approval and you left its screen. Open it again",
 "لا يستطيع أحد إرجاع أصنافه إلا المالك": "Nobody but the owner can return its items",
 "محدش يقدر يرجّع أصنافه غير الصاحب": "Nobody but the owner can return its items",
 "محسوب": "Calculated",

@@ -353,8 +353,15 @@ document.addEventListener("invalid", (e) => {
   shown.focus?.();
 }, true);
 
+// The one sentence a write says when the approval box it needed was left behind on another screen (approvalLeftScreen
+// below). It is a note, not a failure, so toast() keeps it yellow even when a screen's catch asks for a red one.
+const APPROVAL_LEFT_SCREEN = "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني";
+
 function toast(msg, isError = false, ms = 0) {   // isError: true = red failure, "warn" = yellow note (QA-29)
   const t = $("#toast");
+  // That sentence is a note wherever it is shown: the screen whose box was left throws it, and its catch asks for a
+  // red toast, but nothing failed there.
+  if (msg === APPROVAL_LEFT_SCREEN) isError = "warn";
   t.textContent = msg;
   t.className = isError === "warn" ? "warn" : isError ? "error" : "";
   t.hidden = false;
@@ -480,6 +487,17 @@ function onThisScreen() {
   return () => id === navigation && hash === routeHash();
 }
 
+// The screen's identity is its hash plus a count of the real changes of that hash. route() also runs again on the hash
+// it is already on (gsGo), and that is the same screen; a person who leaves and comes back is not, even to the same
+// hash, so a box left behind must not open on the screen he came back to.
+let SCREEN_EPOCH = 0, SCREEN_HASH = routeHash();
+function routeRan() {                           // route() calls this first: one bump per real change of the hash
+  const hash = routeHash();
+  if (hash === SCREEN_HASH) return;
+  SCREEN_HASH = hash;
+  SCREEN_EPOCH++;
+}
+
 // A request that never answers must not hang the screen: the till talks to its own server, so a normal call answers
 // in milliseconds. The slow ones do real work on the server (a report over a period, a backup, an import, printing
 // on a printer, a purchase plan) and keep a long budget. A restore or an update moves a whole database or package
@@ -509,12 +527,28 @@ function apiTimeout(wait, sig, opts) {
   return err;
 }
 
+// A write whose answer asks for approval after the person left its screen. The box belongs to the screen that asked:
+// opened on another one it asks the owner to approve a form nobody is looking at, and approving it would send that
+// write again from the screen he is on. The server refused it before running it: the permission check raises the 403
+// and a challenge is attached only when nothing was committed, so nothing was written and nothing needs undoing. The
+// client just does not ask, and does not send it again. One yellow note instead of a red failure, since nothing failed.
+function approvalLeftScreen() {
+  toast(APPROVAL_LEFT_SCREEN, "warn");
+  // a code of its own, so a screen can tell this from a refusal of the write itself and say nothing more
+  const err = new Error(APPROVAL_LEFT_SCREEN);
+  err.code = "approval_left_screen";
+  return err;
+}
+
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
 async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, _approvals = 0, _key = null, _asked = [] } = {}) {
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
   const wait = apiWait(method, apiPath);
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
+  // Where the person was when a write left: the approval box below belongs to that screen (that hash, before any real
+  // change of it), never to another screen, and never to one redrawn from the same hash after he left it
+  const sentFrom = ["GET", "HEAD"].includes(method) ? null : { hash: routeHash(), epoch: SCREEN_EPOCH };
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
   if (form) opts.body = form;
@@ -562,6 +596,8 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const perm = data?.error?.details?.permission;
   if (!quiet403 && !r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS
       && !_asked.includes(perm) && data.error.details?.challenge) {
+    // the person left that screen: no box here, and the write is not sent again from this one
+    if (sentFrom && (sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH)) throw approvalLeftScreen();
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
@@ -978,6 +1014,7 @@ const QA_FIELDS = ["qaQty", "qaExp", "qaDisc", "qaNet", "qaBonus", "qaBatch", "q
 async function route() {
   if (TAB_BLOCKED) return;                     // a blocked tab on a pharmacy PC (owner 04/12): no screen behind it
   navigation++;
+  routeRan();
   const hash = routeHash(), current = onThisScreen();
   SCREEN_CAPTURE = null;                       // the screen that draws next says how it is remembered
   if (!ME && hash !== "#/setup") {
