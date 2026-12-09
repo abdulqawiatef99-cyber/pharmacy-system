@@ -65,19 +65,42 @@ def social_link(key: str, text: str) -> str:
     return "https://" + t if _BARE_HOST.match(t) else t
 
 
-def social(cfg: dict) -> list[tuple[str, str]]:
-    """(link, caption) of the codes that are set, in printing order; empty settings give nothing."""
-    return [(cfg[k], cap) for k, cap in SOCIAL if cfg.get(k)]
+def social_qr(cfg: dict) -> tuple[str, str] | None:
+    """The single code on the receipt (manager 09/12, request 741): the pharmacy's WhatsApp, as (link, caption).
+    None when the WhatsApp setting is empty."""
+    text = social_link("qr_whatsapp", cfg.get("qr_whatsapp"))
+    return (text, dict(SOCIAL)["qr_whatsapp"]) if text else None
+
+
+_NOTE = (("qr_facebook", "فيسبوك"), ("qr_instapay", "إنستاباي"))
+_PREFIX = re.compile(r"^https?://", re.I)     # only a leading http:// or https:// is dropped; the rest is printed as typed
+
+
+def social_note(cfg: dict) -> str:
+    """The written lines under the code: "name: text" for Facebook and InstaPay, the text as the owner typed it
+    in the settings (a leading http:// or https:// and a closing "/" are dropped), one setting per line in the settings' own order
+    (manager 09/12, request 741 v3.2). A setting with nothing left leaves out its whole part (no label alone);
+    "" when both are."""
+    parts = []
+    for k, label in _NOTE:
+        value = _PREFIX.sub("", str(cfg.get(k) or "").strip()).strip()   # 741 v3: a space after the prefix goes too
+        value = value.rstrip("/").rstrip()   # a closing "/" jumps to the start of an Arabic line on paper (Codex P2 on #753)
+        if value:
+            parts.append(f"{label}: {value}")
+    return "\n".join(parts)
 
 
 def social_html(cfg: dict) -> str:
-    """The same row on the browser receipt; "" when no link is set, so the page is unchanged."""
+    """The same on the browser receipt: the WhatsApp code and the written line; "" when nothing is set, so the
+    page is unchanged. Uses only classes receipt.css already has: .qr3, figure.qr, p.s."""
     from . import qr
-    figs = []
-    for text, cap in social(cfg):
+    out = ""
+    one = social_qr(cfg)
+    if one:
         try:
-            code = qr.svg(qr.encode(text), 19 if cfg.get("paper") == 80 else 17)
+            code = qr.svg(qr.encode(one[0]), 19 if cfg.get("paper") == 80 else 17)
+            out = f"<div class='qr3'><figure class='qr'>{code}<figcaption>{escape(one[1])}</figcaption></figure></div>"
         except qr.QRTooLong:
-            continue
-        figs.append(f"<figure class='qr'>{code}<figcaption>{escape(cap)}</figcaption></figure>")
-    return f"<div class='qr3'>{''.join(figs)}</div>" if figs else ""
+            pass
+    note = social_note(cfg)
+    return out + (f"<p class='s'><bdi>{escape(note).replace(chr(10), '<br>')}</bdi></p>" if note else "")
