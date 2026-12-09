@@ -9,6 +9,7 @@ proxy header is a remote client and is counted like one.
 The owner's screen shows one line per (account, address, minute) with the number of tries, not a line per try.
 
 Synthetic data only."""
+import threading
 import time
 import unittest
 from datetime import date
@@ -115,6 +116,122 @@ class TestAddressBudget(APICase):
                               headers=hdr).status_code for i in range(25)]
         self.assertEqual(codes[0], 401, codes)
         self.assertEqual(codes[-1], 429, codes)
+
+
+class TestABurstOfSignInsAtOnce(APICase):
+    """Codex P1 on app/api/app.py:888: moving from "ask the budget, then record after the password was hashed"
+    to "reserve the attempt before the request queues on the password workers" had no test a burst could fail.
+    The older tests sign in one after another, so they pass on both flows.
+
+    Here the sign-ins leave at the same instant, both password workers are held inside the password check, and
+    the test counts how many got that far: the budget has to stop the rest. Run against the flow before the
+    change (7849abab) both tests fail - every request in the burst saw the same free attempts and queued for the
+    hash; the pair one reported twenty reaching the check where the budget is ten.
+
+    Synthetic data only."""
+
+    PAIR_LIMIT = 10        # SD-04a: ten wrong passwords a minute on one (address, account)
+    ADDRESS_LIMIT = 50     # SD-04a: fifty a minute on one address
+    ACCOUNTS = 6           # enough accounts to reach the address ceiling without touching the pair budget
+    USER_PW = "Staff-Pass-2026"
+
+    def setUp(self):
+        super().setUp()
+        for i in range(self.ACCOUNTS):
+            people.add_user(self.db, self.ctx, username=f"cash{i}", full_name=f"cash{i}",
+                            password=self.USER_PW, role_code="assistant")
+
+    def _serve(self):
+        # a real server, one event loop, the same two password workers as the shop PC: the queue the burst has to
+        # get past only exists there
+        import socket
+
+        import uvicorn
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        srv = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="error"))
+        thread = threading.Thread(target=srv.run, daemon=True)
+        thread.start()
+        for _ in range(200):
+            if srv.started:
+                break
+            time.sleep(0.05)
+        self.assertTrue(srv.started, "the test server did not start")
+        return srv, thread, f"http://127.0.0.1:{port}"
+
+    def _burst(self, usernames: list[str], refusals: int) -> tuple[list[int], int]:
+        """Sign in once per entry in `usernames`, all at the same instant, with both password workers held inside
+        the password check so every other request queues behind them. Returns the status codes and how many
+        requests reached the password check. A proxy header makes the peer a network client, so the pair and
+        address budgets apply instead of this PC's own brake."""
+        import httpx
+        reached: list[int] = []              # one entry per sign-in that got as far as the password check
+        guard = threading.Lock()
+        workers_busy = threading.Event()     # both password workers stay inside the check until this opens
+        seen = [0]
+        decided = threading.Event()          # `refusals` of them were refused: the burst has been decided
+        real_verify = security.verify_password
+
+        def counted_verify(password, stored):
+            with guard:
+                reached.append(1)
+            workers_busy.wait(30)
+            return real_verify(password, stored)
+
+        srv, server_thread, base = self._serve()
+        barrier = threading.Barrier(len(usernames))       # every sign-in leaves at the same instant
+        codes: list[int] = []
+        signers: list[threading.Thread] = []
+
+        def sign_in(username):
+            barrier.wait(60)
+            with httpx.Client(base_url=base, timeout=60) as c:
+                r = c.post("/api/auth/login", json={"username": username, "password": "Wrong-Pass-000"},
+                           headers={**H, "x-forwarded-for": "192.168.1.50"})
+            with guard:
+                codes.append(r.status_code)
+                if r.status_code == 429:
+                    seen[0] += 1
+                    if seen[0] >= refusals:
+                        decided.set()
+
+        try:
+            with patch.object(security, "verify_password", counted_verify):
+                signers = [threading.Thread(target=sign_in, args=(u,)) for u in usernames]
+                for th in signers:
+                    th.start()
+                decided.wait(30)             # the refusals arrived: the rest hold the two workers
+                workers_busy.set()           # let the password check finish for the ones that got in
+                for th in signers:
+                    th.join(120)
+        finally:
+            srv.should_exit = True
+            server_thread.join(10)
+        self.assertFalse([th for th in signers if th.is_alive()], "a sign-in never came back")
+        return codes, len(reached)
+
+    def test_twenty_sign_ins_at_once_reach_the_password_check_ten_times_at_most(self):
+        burst = 20
+        codes, reached = self._burst(["owner"] * burst, refusals=burst - self.PAIR_LIMIT)
+        self.assertLessEqual(reached, self.PAIR_LIMIT,
+                             f"{reached} sign-ins reached the password check on one account; the budget is"
+                             f" {self.PAIR_LIMIT}")
+        self.assertEqual(reached, self.PAIR_LIMIT, reached)        # and the burst did spend the whole budget
+        self.assertEqual(sorted(codes), [401] * self.PAIR_LIMIT + [429] * (burst - self.PAIR_LIMIT), codes)
+
+    def test_sixty_sign_ins_at_once_stop_at_the_address_ceiling(self):
+        # the ceiling above the pair: ten tries on each of six accounts is sixty for one address, and the address
+        # budget of fifty is what has to stop the last ten before they reach the password check
+        usernames = [f"cash{i}" for i in range(self.ACCOUNTS)] * 10
+        codes, reached = self._burst(usernames, refusals=len(usernames) - self.ADDRESS_LIMIT)
+        self.assertLessEqual(reached, self.ADDRESS_LIMIT,
+                             f"{reached} sign-ins from one address reached the password check; the ceiling is"
+                             f" {self.ADDRESS_LIMIT}")
+        self.assertEqual(reached, self.ADDRESS_LIMIT, reached)
+        self.assertEqual(sorted(codes),
+                         [401] * self.ADDRESS_LIMIT + [429] * (len(usernames) - self.ADDRESS_LIMIT), codes)
 
 
 if __name__ == "__main__":
