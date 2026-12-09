@@ -67,7 +67,9 @@ class TestRepeatAdd(APICase):
         self.assertEqual(ok.json()["qty"], 6)
 
     def test_screen_asks_and_shows_the_running_total(self):
-        part = APP_JS[APP_JS.index("const save = async (recount"):][:1800]
+        # the whole save handler, up to the next handler, not a fixed number of characters that a new guard pushes out
+        start = APP_JS.index("const save = async (recount")
+        part = APP_JS[start:APP_JS.index("const lookup = async", start)]
         self.assertTrue('"repeat_add"' in part, "the screen handles the repeat question")
         self.assertTrue("confirm_repeat" in part)
 
