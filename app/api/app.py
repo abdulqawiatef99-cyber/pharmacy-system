@@ -9,7 +9,6 @@ only translate HTTP <-> service calls.
 """
 from __future__ import annotations
 
-import asyncio
 import base64
 import functools
 import hashlib
@@ -42,6 +41,7 @@ from ..catalog.normalize import pack_question
 from ..core import accounts, approvals, audit, idempotency, notify, people
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
+from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
 from ..core.numbers import whole_number
 from ..finance import money, reconcile
 from ..db import Database, new_id
@@ -220,6 +220,18 @@ class RateLimiter:
 
     MAX_KEYS = 4096
 
+    def blocked(self, key: Hashable) -> bool:
+        """At the limit right now? A read: it never counts as an attempt itself (SD-04 needs the check before
+        the password is hashed, and hashing is what the attempt is counted for)."""
+        with self.lock:
+            q = self.hits.get(key)
+            if not q:
+                return False
+            now = self._now()
+            while q and now - q[0] > self.window:
+                q.popleft()
+            return len(q) >= self.limit
+
     def record(self, key: Hashable) -> bool:
         with self.lock:
             now = self._now()
@@ -336,7 +348,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     counting = Counting(db)
     password_workers = CapacityLimiter(2)
     security_dir = s.data_dir / "security"          # the attempt budgets outlive a restart (track 10, security 2)
-    password_failures = RateLimiter(5, 60, store=security_dir / "password.json")
+    # SD-04a: the guessing budgets, and the account itself is never locked (owner decision 09/12 16:24). A wrong
+    # password counts against the address it came from. Over the network the answer is a 429 at 10 on one
+    # (address, account) and at 50 on the address alone. This PC itself is never locked out, but it is not left
+    # without a ceiling either: 200 wrong passwords a minute, then a 429 that lifts by itself when the minute is
+    # over - a brake, not a lock - so the person at the counter waits out a minute at worst. Without that ceiling
+    # a local forwarder that adds no proxy header (`ssh -L`, `netsh interface portproxy`) is this PC and could
+    # guess as fast as the disk allows.
+    ip_password_failures = RateLimiter(50, 60, "محاولات دخول كثيرة من الشبكة دي، انتظر دقيقة",
+                                       store=security_dir / "password_ip.json")
+    loopback_failures = RateLimiter(200, 60, "محاولات كثيرة من الجهاز ده، انتظر دقيقة",
+                                    store=security_dir / "password_loopback.json")
+    # SD-04: the address alone punished the wrong person. Every cashier behind one router shared a single
+    # budget, so a colleague's typos slowed the next cashier down. The budget is now per (address, account),
+    # with the address kept as a ceiling above it: the pair budget stops a run on one account without
+    # touching a colleague, and the ceiling stops a run that walks through the account list instead.
+    password_pair_failures = RateLimiter(10, 60, "محاولات كثيرة على الحساب ده من الجهاز ده، انتظر دقيقة",
+                                         store=security_dir / "password_pair.json")
     pin_limiter = RateLimiter(10, 60, store=security_dir / "pin.json")
     setup_limiter = RateLimiter(10, 60)
     approver_limiter = RateLimiter(20, 60, store=security_dir / "approver.json")
@@ -356,6 +384,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     def client_ip(req: Request) -> str:
         return req.client.host if req.client else "?"
+
+    def direct_peer(req: Request) -> bool:
+        """Nothing in front of us rewrote the address, so the peer is the real client and not a local proxy."""
+        return not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-")
+                       for h in req.headers)
+
+    def own_pc(req: Request) -> bool:
+        """This PC itself: a loopback peer with nothing in front of it. The guessing lock is on the network side
+        (owner decision 09/12 16:24): over the network the answer is a 429 at 10 on one (address, account) and at
+        50 on the address, and the account is never locked. The person standing at this machine is never locked
+        out of his own program either, but his machine has a ceiling of 200 wrong passwords a minute, a brake
+        that lifts by itself after a minute. A loopback peer that arrived behind a proxy header is a remote
+        client and is refused like one; the test client stands in for this PC (as it already does in health)."""
+        peer = normalise_address(client_ip(req))
+        return (peer in LOOPBACK or peer == "testclient") and direct_peer(req)
 
     def approver_access(org_id: str, who: str) -> dict:
         """The approver's permissions now; nothing once he is disabled (#137: a token never outlives that)."""
@@ -382,8 +425,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
-        local = (peer in ("127.0.0.1", "::1")
-                 and not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-") for h in req.headers))
+        local = peer in ("127.0.0.1", "::1") and direct_peer(req)
         ctx = registers.for_request(db, ctx, req.cookies.get(registers.COOKIE), local=local)
         req.state.session_token = token
         req.scope.setdefault("state", {})["org_id"] = ctx.org_id    # the slow-request log keeps each pharmacy apart
@@ -702,13 +744,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         username = str(b.get("username", "")).strip()
         peer = client_ip(req)
+        # SD-04a: the budget is answered before the password is hashed, so a guess costs the PC no scrypt work
+        # at all. The pair budget (10 a minute) is the network's only: this PC is never refused for guessing at
+        # one account. Its own ceiling is the address budget below - 200 a minute for loopback, a brake that
+        # lifts by itself after a minute (owner decision 09/12 16:24).
+        peer = normalise_address(peer)
+        pair = (peer, username.strip().lower())     # username is UNIQUE COLLATE NOCASE: Owner and owner are one account
+        local = own_pc(req)
+        if not local:
+            if password_pair_failures.blocked(pair):
+                raise DomainError(password_pair_failures.message, code="rate_limited")
+        address_failures = loopback_failures if local else ip_password_failures
+        if address_failures.blocked(peer):
+            raise DomainError(address_failures.message, code="rate_limited")
         try:
             res = await to_thread.run_sync(functools.partial(
                 accounts.login, db, username, str(b.get("password", "")), org_id=b.get("org_id"),
                 ip=peer, user_agent=req.headers.get("user-agent")), limiter=password_workers)
         except Unauthorized:
-            if password_failures.record((peer, username)):
-                await asyncio.sleep(1)
+            # No delay on a failed sign-in. `await asyncio.sleep` does give the loop back and this one sat
+            # outside to_thread, so it held no worker either - the honest reason it is gone is that it kept the
+            # request and its socket open for a second on every wrong password and bought nothing. The 429
+            # above does the work: over the network ten tries a minute on one account and the eleventh is
+            # refused at once, and this PC's own 200 a minute is the only brake on it.
+            if not local:
+                password_pair_failures.record(pair)
+            address_failures.record(peer)       # this PC counts against its own 200 a minute, the network against 50
             raise
         ctx = accounts.resolve_session(db, res["token"])
         out = {"me": accounts.me(db, ctx), "expires_at": res["expires_at"]}
@@ -4323,7 +4384,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review full-2026-12-04 M-123: a phone or any other machine on the LAN reads this without a login, so
         # it is told the program is up and nothing about which build it runs. The launcher, the local scripts
         # and a signed-in screen still get the detail (the reload after an update reads the web build).
-        local = client_ip(req) in ("127.0.0.1", "::1", "testclient")
+        local = own_pc(req)      # this PC itself: loopback with nothing in front of it, or the test client
         try:
             ctx_of(req)
             signed_in = True

@@ -182,4 +182,30 @@ def listing(db: Database, ctx: Context, date_from: str, date_to: str, user_id: s
         d = dict(r)
         d["label"] = ACTION_LABELS.get(d["action"], d["action"])
         rows.append(d)
-    return {"from": d1.isoformat(), "to": d2.isoformat(), "rows": rows, "groups": GROUPS, "truncated": len(rows) >= 5000}
+    # truncated is counted on the RAW rows, before the per-minute grouping folds them: a run of 20 000 attempts
+    # becomes a few hundred lines, and counting after the fold would tell the owner the list is complete when
+    # the query itself stopped at 5000 (SD-04).
+    raw_count = len(rows)
+    rows = _one_line_per_minute(rows)
+    return {"from": d1.isoformat(), "to": d2.isoformat(), "rows": rows, "groups": GROUPS,
+            "truncated": raw_count >= 5000}
+
+
+def _one_line_per_minute(rows: list[dict]) -> list[dict]:
+    """A failed sign-in is one line per (account, address, minute) with how many tries it was, instead of a line
+    per try: a guessing run used to fill the owner's screen with identical rows and hide everything else (SD-04).
+    The stored rows are untouched - the chain is append-only - this is the reading the owner is shown."""
+    out: list[dict] = []
+    seen: dict[tuple, dict] = {}
+    for d in rows:
+        if d["action"] != "auth.login_failed":
+            out.append(d)
+            continue
+        key = (d.get("entity_id"), d.get("ip"), (d.get("at") or "")[:16])
+        if key in seen:
+            seen[key]["attempts"] += 1
+            continue
+        d["attempts"] = 1
+        seen[key] = d
+        out.append(d)
+    return out
