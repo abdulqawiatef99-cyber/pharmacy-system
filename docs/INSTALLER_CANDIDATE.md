@@ -44,6 +44,8 @@ The cashier PC runs develop `099ae31`, which is schema **0036**. The in-app upda
 
 This checklist ran on 17/11/2026 on that machine while it was a test setup with **fake data only**. The main cashier holds the real pharmacy data now, so none of it may be run on the live device. Write PASS or FAIL with the time on #18 for each line.
 
+مستنتج من docs/OWNER_RULES.md السطور 73 و75–77، مش نص منقول منهم
+
 1. **Install over a 0036 copy with fake data.**
    - On a develop install (the version the cashier PC runs now), make a pharmacy and put the synthetic E-Stock read in. From `%LOCALAPPDATA%\Programs\PharmacyPlatform\program`, run `..\python\python.exe -m app.dataimport.estock_synthetic --write %LOCALAPPDATA%\PharmacyPlatform\estock-db-read\20261119-000000`.
    - Run `estock-db-import.bat` and type YES. Sell 3 items, return 1, close the shift.

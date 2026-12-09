@@ -11,7 +11,7 @@ Any failure = its own `launch-critical` Issue.
 Checked against `develop` on 17/11/2026 (night session B): screen names, messages and the behaviour changes of
 16/11 below are today's. Status from `docs/HANDOFF.md` (17/11 00:30): test 1 (#98) and test 2 (driver labels +
 scanner) of the day script passed on the cashier PC on 16/11 (#18); the steps stay here as the record.
-The #19 trial day has its own section: «#19 trial day — الكاشير الرئيسي `desktop-gqgl6uf`».
+The #19 trial day has its own section: «#19 trial day — historical record from 17/11/2026».
 
 ## Day script 14/11 — the 3 pharmacy PC tests (run in this order)
 Written by the N2 night session, 13/11. One table per test: **Owner** = the owner by hand, **Claude** = the day chat
@@ -154,6 +154,9 @@ Not covered (owner's eyes or hands): B0, B3, B4, B10–B12, L0, L1, L4, L5.
 
 ## #19 trial day — historical record from 17/11/2026
 The trial ran on the test setup in use that day. The steps and results below preserve that historical record, not a current procedure. The main cashier `desktop-gqgl6uf` now holds real pharmacy data; no synthetic test transactions may run on it. The owner’s hands-only steps from that historical trial are in [DAY19_OWNER_HANDS.md](DAY19_OWNER_HANDS.md). `tests/test_day19_script.py` keeps the quoted screen text and figures true.
+
+مستنتج من docs/OWNER_RULES.md السطور 73 و75–77، مش نص منقول منهم
+
 | # | Step | Who | Expected |
 |---|---|---|---|
 | T0 | `hostname` | Claude | `DESKTOP-GQGL6UF` (any letter case); anything else: stop |
