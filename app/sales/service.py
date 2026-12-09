@@ -122,24 +122,42 @@ def _now() -> str:
 _REFUND_WORD = {"cash": "نقدي ", "card": "على البطاقة ", "transfer": "تحويل ", "credit": "على الحساب "}
 
 
+# The pharmacy's own timezone, written down instead of inherited from the Windows PC (owner 10/12). Every other day
+# boundary in the program was already Cairo: the browser asks for Africa/Cairo by name (app/web/app.js:1939) and the
+# reports use ZoneInfo("Africa/Cairo") (app/reports/export.py:14). A PC whose Windows timezone was not Cairo made
+# "today" mean two different days on the same screen.
+try:                                  # Windows ships no time-zone database and tzdata is not in requirements.txt
+    from zoneinfo import ZoneInfo
+    PHARMACY_TZ = ZoneInfo("Africa/Cairo")
+except Exception:                     # so the program must still open: the machine's own timezone is the fallback
+    PHARMACY_TZ = None                # (app/reports/export.py:13-17 already takes the same care)
+
+
+def _tz():
+    """Cairo when this machine can name it, the machine's own timezone when it cannot."""
+    from datetime import datetime
+    return PHARMACY_TZ or datetime.now().astimezone().tzinfo
+
+
 def local_day_bounds(day: date) -> tuple[str, str]:
-    """UTC ISO bounds of a calendar day in the pharmacy PC's local timezone
+    """UTC ISO bounds of a calendar day in the pharmacy's timezone (Africa/Cairo), whatever the PC is set to
     (timestamps are stored in UTC; 'today' means the pharmacy's today)."""
     from datetime import datetime, time, timedelta, timezone
-    start = datetime.combine(day, time.min).astimezone().astimezone(timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
+    tz = _tz()
+    start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
     f = "%Y-%m-%dT%H:%M:%S.%fZ"
     return start.strftime(f), end.strftime(f)
 
 
 def _local_date(utc_iso: str) -> date:
     from datetime import datetime, timezone
-    return datetime.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone().date()
+    return datetime.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone(_tz()).date()
 
 
 def local_today() -> date:
     from datetime import datetime
-    return datetime.now().astimezone().date()
+    return datetime.now(_tz()).date()
 
 
 def item_warnings(db: Database, item_ids: list[str], *, org_id: str | None = None,
