@@ -5995,7 +5995,9 @@ if (BUILD) {
 // ------------------------------------------------------------------ sales history / returns
 const SALE_ST = { completed: "مكتملة", voided: "ملغاة" };
 const localDay = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-const LOC = () => (I18N.on ? "en-GB" : "ar-EG");   // dates and times follow the screen language
+// dates and times follow the screen language; in Arabic the digits are Latin (-u-nu-latn), because a time read
+// «١٠:٠٦ ص» next to «1,234.56» is the same program in two number systems (owner 10/12). The 12/24 setting is H12()
+const LOC = () => (I18N.on ? "en-GB" : "ar-EG-u-nu-latn");
 // #206: every time shown follows the pharmacy's setting (12-hour with ص/م by default, or 24-hour); stored values unchanged
 const H12 = () => (ME?.time_format ?? "12") !== "24";
 const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit", hour12: H12() }) : "");
