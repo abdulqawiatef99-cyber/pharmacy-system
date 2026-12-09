@@ -4782,17 +4782,24 @@ async function viewCountSession(id) {
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
     if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
     saving = true;
+    const current = onThisScreen();       // the count in front of the cashier now: a POST answers after a move too
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
         reason, confirm_big_difference: confirmBig,
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
+      // the entry is saved even if the cashier moved to another count meanwhile: the screen in front of him is
+      // that count's, so it is left alone and nothing is said here about a save that did land
+      if (!current() || !COUNT_ITEM) return;
       // the running total after an «إضافة», not only the number typed, and in boxes + units as it was typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${fmtStock(r.qty ?? qty, COUNT_ITEM) || (r.qty ?? qty)}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       markCounted(COUNT_ITEM.id);         // the list row and the «جُرد X من Y» counter follow the saved entry
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
+      // a failure that lands after the cashier left this count is not his to answer either: no question on another
+      // count's screen, and no retry that would post this screen's item and quantity to the count he left
+      if (!current() || !COUNT_ITEM) return;
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
       // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
