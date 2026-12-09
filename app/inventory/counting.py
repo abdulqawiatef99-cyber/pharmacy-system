@@ -87,7 +87,14 @@ CHECK_FIXES = {
     "shortage_reason_required": ("اختار سبب العجز للسطر", "تقرير الجرد ← عمود السبب"),
     "reason_not_allowed": ("اختار سبب يسمح بالحركة دي (زيادة أو عجز)", "تقرير الجرد ← عمود السبب"),
     "unknown_reason": ("اختار سبب من القايمة", "تقرير الجرد ← عمود السبب"),
-    "expired_exceeds_expired_stock": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه", "تقرير الجرد ← عمود السبب"),
+    # the same refusal comes from two places and each is fixed in its own: zeroing what was not counted (the
+    # uncounted list, where the zeroing reason is chosen and where those items are named) and a counted line's
+    # own reason (that line in the report). «عمود السبب» only exists for counted lines, so it never sends the
+    # person zeroing to a column their item is not in (batch 3, item 4).
+    "expired_exceeds_expired_stock": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه",
+                                      "تقرير الجرد ← قايمة الأصناف اللي ماتجردتش"),
+    "expired_exceeds_expired_stock_counted": ("اختار تشغيلة المنتهي، أو سجّل الباقي بسببه",
+                                              "تقرير الجرد ← عمود السبب"),
     "insufficient_stock": ("الكمية أكبر من الرصيد المسجل: أعد العدّ", "شاشة الجرد ← أعد عدّه"),
     "shortage_exceeds_stock": ("الكمية أكبر من الرصيد المسجل: أعد العدّ", "شاشة الجرد ← أعد عدّه"),
     "session_closed": ("الجرد اتقفل أو اتلغى: افتح جرد جديد", "شاشة الجرد"),
@@ -940,7 +947,10 @@ class Counting:
                     if e.code == "insufficient_stock":     # the same words and code _post_adjust refuses with
                         add("conflict", "shortage_exceeds_stock", "العجز أكبر من الرصيد المسجل", r)
                     else:
-                        add("conflict", e.code, f"{name}: {e.message}", r)
+                        tag = None
+                        if e.code == "expired_exceeds_expired_stock":   # a counted line: fixed on that line
+                            tag = "expired_exceeds_expired_stock_counted"
+                        add("conflict", e.code, f"{name}: {e.message}", r, tag=tag)
         # 3. zeroing what was not counted: the approval asks plan_take this same question when it posts that
         # removal, so a count the check calls approvable is a count the approval accepts. An «expired» reason on
         # more than the expired stock was refused by the approval (409) after the check had said nothing was wrong.
