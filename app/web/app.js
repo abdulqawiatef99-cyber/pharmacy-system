@@ -4864,6 +4864,8 @@ async function viewCountSession(id) {
   const showVariances = async () => {
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
+      // the lot list a line was offered stays with the line after a lot is picked (see countKeepLotChoices)
+      countKeepLotChoices(v.lines, id);
       const box = $("#cntVarBox");
       box.className = "";
       box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
@@ -5033,25 +5035,44 @@ function countLargeMessage(big, s) {
   out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
   return out.join("\n");
 }
+// owner 09/12/2026: the lot picked for an increase stays changeable up to the approval. The server sends a line's
+// `batch_choices` only while no lot is chosen, and this report reads itself again after every choice, so the list
+// went away with the choice and the lot could not be changed any more. The list the screen was offered is kept per
+// count and item and put back on the line, which draws it with the chosen lot selected.
+const COUNT_LOT_CHOICES = new Map();          // `${session id}|${item id}` -> the choices the line was offered
+function countKeepLotChoices(lines, sessionId) {
+  (lines || []).forEach((l) => {
+    const key = `${sessionId}|${l.item_id}`;
+    if (l.batch_choices) COUNT_LOT_CHOICES.set(key, l.batch_choices);
+    else if (COUNT_LOT_CHOICES.has(key)) l.batch_choices = COUNT_LOT_CHOICES.get(key);
+  });
+  return lines;
+}
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
   // request (أ): an increase on an item with an expired or withdrawn lot is fixed on the line itself
   if (l.problem === "surplus_requires_batch") return countLotPicker(l);
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
-  if (l.surplus_batch && l.difference > 0) return `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
+  if (l.surplus_batch && l.difference > 0) {
+    const picked = `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
+    // the same list, still open, on the lot the counter picked: a lot chosen by mistake is changed here and not
+    // only by leaving the screen. Without the list (a reloaded screen) the badge alone is drawn, never an empty one.
+    return l.batch_choices ? `${picked}${countLotPicker(l)}` : picked;
+  }
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
 }
 // request (أ) (owner 08/12/2026): the lot the increase of a counted line is booked on, chosen on the line: the item's
 // own lots with the expired and the withdrawn ones marked, so nobody has to find a batch number by hand.
 function countLotPicker(l) {
+  const chosen = (l.surplus_batch || {}).id || "";       // the lot already picked for this line, if any
   const opts = (l.batch_choices || []).map((b) => {
     const lot = countLotText({ batch_no: b.batch_no, expiry_date: b.expiry_date, expiry_precision: b.expiry_precision });
     const mark = b.recalled ? " · مسحوبة" : b.expired ? " · منتهية" : "";
     // review 715 (P2): two lots of one batch number and one expiry, at two public prices, read the same on the list;
     // where that happens the public price is printed beside the lot, so the counter picks by the price on the box.
     const price = b.same_lot ? ` · سعر الجمهور ${b.public_price == null ? "بدون سعر" : money(b.public_price) + " ج"}` : "";
-    return `<option value="${esc(b.id)}">${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
+    return `<option value="${esc(b.id)}"${b.id === chosen ? " selected" : ""}>${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
   }).join("");
   return `<div class="row"><select data-lot="${esc(l.item_id)}" class="noprint"><option value="">اختر التشغيلة التي عليها الزيادة</option>${opts}</select>
     <button class="btn small secondary noprint" type="button" data-lotgo="${esc(l.item_id)}">الزيادة على التشغيلة</button></div>
