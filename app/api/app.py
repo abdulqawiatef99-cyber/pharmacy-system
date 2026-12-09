@@ -456,7 +456,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     password_workers = CapacityLimiter(2)
     security_dir = s.data_dir / "security"          # the attempt budgets outlive a restart (track 10, security 2)
     # SD-04a: the guessing budgets, and the account itself is never locked (owner decision 09/12 16:24). A wrong
-    # password counts against the address it came from. Over the network the answer is a 429 at 10 on one
+    # password counts against the address it came from. Over the network the answer is a 429 at 5 on one
     # (address, account) and at 50 on the address alone. This PC itself is never locked out, but it is not left
     # without a ceiling either: 200 wrong passwords a minute, then a 429 that lifts by itself when the minute is
     # over - a brake, not a lock - so the person at the counter waits out a minute at worst. Without that ceiling
@@ -470,7 +470,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     # budget, so a colleague's typos slowed the next cashier down. The budget is now per (address, account),
     # with the address kept as a ceiling above it: the pair budget stops a run on one account without
     # touching a colleague, and the ceiling stops a run that walks through the account list instead.
-    password_pair_failures = RateLimiter(10, 60, "محاولات كثيرة على الحساب ده من الجهاز ده، انتظر دقيقة",
+    password_pair_failures = RateLimiter(5, 60, "محاولات كثيرة على الحساب ده من الجهاز ده، انتظر دقيقة",
                                          store=security_dir / "password_pair.json")
     pin_limiter = RateLimiter(10, 60, store=security_dir / "pin.json")
     setup_limiter = RateLimiter(10, 60)
@@ -872,7 +872,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         username = str(b.get("username", "")).strip()
         peer = client_ip(req)
         # SD-04a: the budget is answered before the password is hashed, so a guess costs the PC no scrypt work
-        # at all. The pair budget (10 a minute) is the network's only: this PC is never refused for guessing at
+        # at all. The pair budget (5 a minute) is the network's only: this PC is never refused for guessing at
         # one account. Its own ceiling is the address budget below - 200 a minute for loopback, a brake that
         # lifts by itself after a minute (owner decision 09/12 16:24).
         peer = normalise_address(peer)
