@@ -247,7 +247,10 @@ def redact_summary(ctx: Context, summary: dict) -> dict:
         return summary
     out = dict(summary)
     for key in ("expected_cash", "cash_by_kind", "difference", "card_total", "credit_total", "transfer_total",
-                "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments"):
+                "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments",
+                # the cash in the courier's hand is drawer money too (review of the shift line, 10/12): a blind
+                # shift keeps the count of invoices, never the amount
+                "with_courier"):
         out.pop(key, None)
     out["blind"] = True
     return out
@@ -321,15 +324,19 @@ class CashDrawer:
         by_channel = _channels_of(self.db, where, args, refund_payments)
         rets = _returns_of(refund_payments)
         # from the deliveries still with a courier (few), not from every sale of the branch (#113)
-        with_courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c FROM sale_deliveries d CROSS JOIN sales s"
-                                   " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
-                                   " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))["c"]
+        courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c, coalesce(sum(CASE WHEN d.cash_due > 0 THEN 1"
+                              " ELSE 0 END),0) n FROM sale_deliveries d CROSS JOIN sales s"
+                              " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
+                              " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))
+        with_courier, courier_count = courier["c"], courier["n"]      # how many invoices, not only how much
         expected = s["opening_cash"] + sum(by_kind.values())
         out = {**dict(s), "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
                else s["expected_cash"], "card_total": card["c"], "transfer_total": card["t"], "credit_total": card["cr"],
                # U2-14: the shift's cash rounding, less what its returns gave back (review P2)
                "rounding_total": card["rd"] - sum(r.pop("rounding") for r in rets.values()) - _voided_elsewhere(self.db, s),
                "sales_count": card["n"], "by_channel": by_channel, "with_courier": with_courier,
+               # the shift screen says «كاش مع المندوب — N فاتورة» and links to the open deliveries (owner 10/12)
+               "with_courier_count": courier_count,
                "card_refunds": rets["card"]["total"], "credit_refunds": rets["credit"]["total"],
                "transfer_refunds": rets["transfer"]["total"], "refund_payments": refund_payments}
         return redact_summary(ctx, out)
