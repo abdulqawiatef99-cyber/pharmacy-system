@@ -1,7 +1,7 @@
 """Track 10 (2026-12-06) security finding 2: the PIN and password attempt budgets lived in a dictionary in
 memory, so closing the program from the icon and opening it again started every budget from zero. The budget
 now lives in a small file under the data folder: same limits, same window, same refusal, nothing else changes -
-it is not an account lock (owner decision 02/12: an account is never locked).
+it is not an account lock (owner decision 09/12 16:24: an account is never locked).
 
 Synthetic data only."""
 import json
@@ -51,7 +51,29 @@ class TestTheBudgetIsOnDisk(unittest.TestCase):
         self.store.write_text("{not json", encoding="utf-8")
         lim = RateLimiter(3, 60, store=self.store)
         self.assertFalse(lim.record(("10.0.0.5", "u1")))      # nobody is locked out by a broken file
-        self.assertEqual(len(json.loads(self.store.read_text(encoding="utf-8"))), 1)
+        # the file is repaired in the shape the program writes now - {"hits": [...], "failed": [...]} - and it
+        # holds exactly the one attempt just spent: the damaged rows are gone and the new attempt is not
+        repaired = json.loads(self.store.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(repaired), ["failed", "hits"], repaired)
+        self.assertEqual(len(repaired["hits"]), 1, repaired)
+        self.assertEqual(repaired["hits"][0][1], ["10.0.0.5", "u1"], repaired)
+        self.assertEqual(repaired["failed"], [], repaired)
+        # and a restart reads back that same one attempt, so two of the three are left
+        self.assertEqual(sum(len(v) for v in RateLimiter(3, 60, store=self.store).hits.values()), 1)
+
+    def test_a_counter_file_from_before_the_wrong_attempts_is_still_read(self):
+        # the file used to be a plain list of [ts, key] rows; it is an object with "hits" and "failed" now. An
+        # update must not hand every account a fresh budget because the file on disk is in the older shape.
+        now = time.time()
+        self.store.write_text(json.dumps([[now, ["10.0.0.5", "u1"]] for _ in range(3)]), encoding="utf-8")
+        lim = RateLimiter(3, 60, store=self.store)
+        self.assertEqual(sum(len(v) for v in lim.hits.values()), 3)   # the three old rows were read
+        self.assertTrue(lim.record(("10.0.0.5", "u1")))             # the fourth try in the window is refused
+        # the next write repairs the file into the current shape and keeps what it loaded
+        self.assertFalse(lim.record(("10.0.0.6", "u2")))
+        repaired = json.loads(self.store.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(repaired), ["failed", "hits"], repaired)
+        self.assertEqual(len(repaired["hits"]), 4, repaired)
 
     def test_without_a_store_nothing_is_written(self):
         lim = RateLimiter(3, 60)
@@ -106,15 +128,24 @@ class TestTheAppBuildsItsBudgetsOnDisk(APICase):
         self.assertEqual(r.status_code, 429, r.text)
         self.assertEqual(r.json()["error"]["code"], "rate_limited")
 
-    def test_the_password_login_budget_is_kept_where_a_restart_reads_it(self):
-        # the login budget never refuses an account (owner decision 02/12): past the limit it slows the answer
-        # down. What this checks is that the attempts themselves outlive the program, not the refusal.
-        for _ in range(3):
-            self.c.post("/api/auth/login", json={"username": "cash1", "password": "wrong-pass"}, headers=H)
-        store = self.s.data_dir / "security" / "password.json"
+    def test_the_pair_budget_is_kept_where_a_restart_reads_it(self):
+        # SD-04a: a wrong password from the network counts against (address, account), and that budget is
+        # written to disk, so closing the program does not hand a guesser a fresh one. The account itself is
+        # never locked, and this PC keeps a ceiling of its own instead of the pair budget (owner decision
+        # 09/12 16:24): over the network it is 10 on the pair and 50 on the address.
+        remote = ("192.168.1.50", 50000)
+        c = TestClient(self.app, client=remote)
+        self.addCleanup(c.close)
+        for _ in range(10):
+            c.post("/api/auth/login", json={"username": "cash1", "password": "wrong-pass"}, headers=H)
+        store = self.s.data_dir / "security" / "password_pair.json"
         self.assertTrue(store.exists(), "the failed attempts must be written down, not only held in memory")
-        self.assertEqual(len(json.loads(store.read_text(encoding="utf-8"))), 3)
-        self.assertEqual(sum(len(v) for v in RateLimiter(5, 60, store=store).hits.values()), 3)
+        self.assertEqual(sum(len(v) for v in RateLimiter(10, 60, store=store).hits.values()), 10)
+        after = TestClient(self._restarted(), client=remote)      # the till closed and opened again
+        self.addCleanup(after.close)
+        r = after.post("/api/auth/login", json={"username": "cash1", "password": "wrong-pass"}, headers=H)
+        self.assertEqual(r.status_code, 429, r.text)              # the budget came back with the program
+        self.assertEqual(r.json()["error"]["code"], "rate_limited")
 
 
 class TestADamagedFileNeverStopsTheTill(unittest.TestCase):
