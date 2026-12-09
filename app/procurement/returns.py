@@ -177,6 +177,12 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
         if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",
                                    (batch_id, ctx.org_id, item_id)):
             raise NotFound("التشغيلة لا تخص الصنف")
+        if batch_id and db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND coalesce(owner,'pharmacy')<>'pharmacy'",
+                               (batch_id, ctx.org_id)):
+            # the Hikma hospital's own lot (0039) is not the pharmacy's stock: returning it took the hospital's
+            # units off its store and credited the pharmacy's account at the supplier with their value
+            raise Conflict("التشغيلة دي من مخزن مستشفى الحكمة، مش من رصيد الصيدلية: مرتجع المورد بيتعمل من رصيد"
+                           " الصيدلية بس", code="hospital_lot")
         if packs is not None:
             # owner rule 06/12: the box return moves stock and money, so it stays off for every role but his
             if not ctx.can("purchases.return_by_box"):
