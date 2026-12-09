@@ -4895,7 +4895,11 @@ async function viewCountSession(id, knownPage = null) {
   q?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookup(); } });
   // (د) the same open session comes back with the item and the numbers still as text; the variances box and
   // «تصفير الرصيد» are never filled in for him, and no quantity is ever saved by coming back
-  const restore = screenRestoreFor("counts", `#/counts/${id}`);
+  // Codex P2 on v4: only a screen that can put the line back takes it. A first read that failed draws no form, and
+  // taking the memory there threw away the item, the quantity, the place and the lot the cashier had typed, so the
+  // draw that answered (the automatic one or «إعادة المحاولة») came back empty. The memory stays where it is until a
+  // draw knows the count is open, and that draw takes it once and clears it, as before.
+  const restore = entry ? screenRestoreFor("counts", `#/counts/${id}`) : null;
   const applyCount = async (saved) => {
     if (!saved || !entry) return;
     if (saved.search) q.value = saved.search;
