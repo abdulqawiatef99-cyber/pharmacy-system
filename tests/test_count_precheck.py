@@ -145,6 +145,35 @@ class TestPrecheck(CountCase):
         self.assertTrue(self.cnt.precheck(self.ctx, sid, shortage_reason="lost")["can_approve"])
         self.assertEqual(self.cnt.approve(self.ctx, sid, shortage_reason="lost")["adjustment_lines"], 1)
 
+    def test_zeroing_what_was_not_counted_as_expired_is_refused_before_the_press(self):
+        # independent review 08/12/2026, the same rule on the other path: zeroing what was not counted with
+        # «expired» asks how much is really expired. The check called the count approvable and the approval
+        # refused it after the press, so the two read the one rule here too.
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.cnt.record(self.ctx, sid, item_id=self.a, qty=20)        # counted, no difference
+        self.cnt.record(self.ctx, sid, item_id=self.n, qty=4)
+        v = self.cnt.variances(self.ctx, sid)
+        ids = [u["item_id"] for u in v["uncounted_with_stock"]]
+        self.assertEqual(ids, [self.b])          # 5 units on the shelf, and no expired lot holding any of them
+        zero = dict(zero_uncounted=True, reason="مش على الرف خالص", zero_reason="expired",
+                    uncounted_item_ids=ids, uncounted_confirmation=v["uncounted_confirmation"])
+        self.assertEqual(self.cnt.precheck(self.ctx, sid)["blocking"], [])     # the count itself is fine
+        p = self.cnt.precheck(self.ctx, sid, **zero)
+        self.assertEqual([i["code"] for i in p["blocking"]], ["expired_exceeds_expired_stock"])
+        self.assertFalse(p["can_approve"])
+        self.assertEqual(p["blocking"][0]["item_id"], self.b)
+        self.assertTrue(p["blocking"][0]["fix"] and p["blocking"][0]["fix_where"])
+        with self.assertRaises(Conflict) as e:
+            self.cnt.approve(self.ctx, sid, **zero)
+        self.assertEqual(e.exception.code, "expired_exceeds_expired_stock")
+        self.assertEqual(p["blocking"][0]["message"], e.exception.message)    # one refusal, one wording
+        self.assertFalse(self.db.one("SELECT 1 FROM stock_movements WHERE ref_id=?", (sid,)))
+        # a reason that may take healthy stock: the check agrees, and the approval posts the zeroing
+        ok = dict(zero, zero_reason="lost")
+        self.assertEqual(self.cnt.precheck(self.ctx, sid, **ok)["blocking"], [])
+        self.assertTrue(self.cnt.precheck(self.ctx, sid, **ok)["can_approve"])
+        self.assertEqual(self.cnt.approve(self.ctx, sid, **ok)["adjustment_lines"], 1)
+
     def test_a_reason_the_approval_refuses_is_reported_on_any_line(self):
         sid = self.cnt.create(self.ctx, title="جرد")
         self.cnt.record(self.ctx, sid, item_id=self.n, qty=5)        # +1 surplus, no reason needed by default
