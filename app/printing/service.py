@@ -188,6 +188,12 @@ def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes
             codes.append(escpos.receipt_footer_qr(width, text, qrlinks.caption(text, cfg[f"{prefix}_caption"])))
         except Exception:  # noqa: BLE001 — a broken QR never stops the receipt
             log.exception("Could not render receipt QR code")
+    social = qrlinks.social(cfg)
+    if social:                # no link set: nothing is drawn, the receipt is the picture it always was
+        try:
+            codes.append(escpos.receipt_footer_qr_row(width, social))
+        except Exception:  # noqa: BLE001 — a broken QR never stops the receipt
+            log.exception("Could not render the receipt QR row")
     lines = escpos.receipt_lines(org, sale, when, cfg, seller=seller, cashier=cashier,
                                  given=given, return_days=return_days)
     return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes))

@@ -124,6 +124,16 @@ def _legacy_refund(before, kept) -> int:
             - kept_value(allocs, {a["id"]: q for q, a in kept}, *args, price=alloc_gross, fixed=fixed))
 
 
+def _no_cost(unit_cost) -> bool:
+    """No cost on record for these units: nothing stored, or a stored zero. The cost is kept as text, and
+    "0.000000" (an item moved in without a purchase price, a hospital lot loaded at 0) is not an empty value, so
+    it used to pass as a real cost: the line was billed on a full margin with no «من غير تكلفة» warning."""
+    try:
+        return not unit_cost or Decimal(str(unit_cost)) <= 0
+    except ArithmeticError:
+        return True
+
+
 def settings(db: Database, org_id: str) -> dict:
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, KEY))
     try:
@@ -194,7 +204,7 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str) -> list[dict]:
                     continue
                 out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
                             "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
-                            "no_cost": any(not a["unit_cost"] for _, a in owned)})
+                            "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
     return out
 
 
@@ -229,6 +239,31 @@ def previous_issued(db: Database, org: str, branch: str, customer_id: str | None
                  " AND date_to<? ORDER BY date_to DESC, date_from DESC, created_at DESC LIMIT 1",
                  (org, branch, customer_id, before))
     return dict(row) if row else None
+
+
+def uncovered_gap(db: Database, org: str, branch: str, customer_id: str | None, first_day: date,
+                  exclude: str | None = None) -> dict | None:
+    """The days between the claim issued before this period and the period's first day, when there are any, and
+    how many of the customer's completed invoices fall in them. Those invoices are in no claim, and once this period
+    is issued no new claim can reach them (a period before the last issued one is refused): they are billed only if
+    somebody notices and widens a claim by hand. `exclude` leaves out the claim a regeneration is correcting."""
+    from ..sales.service import local_day_bounds
+    sql = ("SELECT date_to FROM hikma_claims WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)"
+           " AND date_to<?")
+    args: list = [org, branch, customer_id, first_day.isoformat()]
+    if exclude:
+        sql += " AND id<>?"
+        args.append(exclude)
+    prev = db.one(sql + " ORDER BY date_to DESC LIMIT 1", tuple(args))
+    if not prev:
+        return None
+    start, end = date.fromisoformat(prev["date_to"]) + timedelta(days=1), first_day - timedelta(days=1)
+    if start > end:
+        return None
+    n = db.one("SELECT count(*) n FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
+               " AND completed_at>=? AND completed_at<?",
+               (org, customer_id, local_day_bounds(start)[0], local_day_bounds(end)[1]))["n"]
+    return {"from": start.isoformat(), "to": end.isoformat(), "invoices": int(n)}
 
 
 def last_issued(db: Database, org: str, branch: str, customer_id: str | None) -> dict | None:
@@ -350,6 +385,13 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         if expected != r["fingerprint"]:
             raise Conflict(msg("hikma.claim_changed", now=f"{r['total'] / 100:,.2f}"), code="claim_changed",
                            details={"fingerprint": r["fingerprint"], "total": r["total"]})
+        gap = r.get("gap")
+        if gap and gap["invoices"]:
+            # days with the hospital's invoices left between the claim before and this one: refused, with the day
+            # to start from, instead of recording a claim that leaves them billed by nobody
+            raise Conflict(msg("hikma.claim_gap", count=gap["invoices"], start=gap["from"], end=gap["to"],
+                               first_day=gap["from"]),
+                           code="claim_gap", details=gap)
         snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
                            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
                            "previous_returns": {"value": r["previous_returns"]["value"],
@@ -706,5 +748,6 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                          "previous_returns": {"value": back_v, "cost": back_c, "due": back_due}}),
             "due": due, "advance": adv, "net": due - adv, "next_advance": adv, "total": due - adv + adv,
             "invoices": len(sales), "no_cost_lines": no_cost,
+            "gap": uncovered_gap(db, org, branch, cid, d1, exclude=regen),
             "account": {"debit": acct["debit"], "returns": -acct["back"], "net": account_net, "paid_not_on_account": paid,
                         "matched_bp": (min(sold, account_net) * 10000 // max(sold, account_net)) if max(sold, account_net) > 0 else 10000}}

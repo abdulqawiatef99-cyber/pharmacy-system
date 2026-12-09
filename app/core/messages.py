@@ -381,6 +381,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "اعرض المطالبة أولًا ثم سجّلها من نفس الشاشة",
         "en": "Show the claim first, then record it from the same screen",
     },
+    "hikma.claim_gap": {
+        "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
     "hikma.claim_not_found": {
         "ar": "المطالبة المسجلة غير موجودة: أعد فتح الشاشة واختر الفترة مرة أخرى",
         "en": "The issued claim was not found: reopen the screen and choose the period again",
@@ -431,6 +435,10 @@ MESSAGES.update({
     "cash.shift_changed": {
         "ar": "أُغلق الشيفت أو تغيّر أثناء العدّ: حدّث الشاشة وعدّ الخزينة من جديد",
         "en": "The shift was closed or changed during the count: refresh the screen and count the drawer again",
+    },
+    "cash.amount_too_large": {
+        "ar": "المبلغ أكبر من {limit} ج، وهو أكبر مما تحمله أي خزينة: راجع الرقم (قد يكون باركود قُرئ في خانة المبلغ) ثم اكتبه من جديد",
+        "en": "The amount is more than {limit} EGP, more than any drawer holds: check the number (a barcode may have been read into the amount box) and enter it again",
     },
     "cash.counted_invalid": {
         "ar": "المبلغ المعدود غير صحيح: اكتب المبلغ بالقرش",
