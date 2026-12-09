@@ -4782,17 +4782,24 @@ async function viewCountSession(id) {
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
     if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
     saving = true;
+    const current = onThisScreen();       // the count in front of the cashier now: a POST answers after a move too
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
         reason, confirm_big_difference: confirmBig,
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
+      // the entry is saved even if the cashier moved to another count meanwhile: the screen in front of him is
+      // that count's, so it is left alone and nothing is said here about a save that did land
+      if (!current() || !COUNT_ITEM) return;
       // the running total after an «إضافة», not only the number typed, and in boxes + units as it was typed
       toast(`تم: ${COUNT_ITEM.name_en || COUNT_ITEM.name_ar} = ${fmtStock(r.qty ?? qty, COUNT_ITEM) || (r.qty ?? qty)}${foundMode ? ` (${$("#cntBatch").value.trim().toUpperCase()}${$("#cntExp").value.trim() ? ` · ${$("#cntExp").value.trim()}` : ""})` : ""}`);
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       markCounted(COUNT_ITEM.id);         // the list row and the «جُرد X من Y» counter follow the saved entry
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
     } catch (err) {
+      // a failure that lands after the cashier left this count is not his to answer either: no question on another
+      // count's screen, and no retry that would post this screen's item and quantity to the count he left
+      if (!current() || !COUNT_ITEM) return;
       if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
       // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
@@ -4864,6 +4871,8 @@ async function viewCountSession(id) {
   const showVariances = async () => {
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
+      // the lot list a line was offered stays with the line after a lot is picked (see countKeepLotChoices)
+      countKeepLotChoices(v.lines, id);
       const box = $("#cntVarBox");
       box.className = "";
       box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
@@ -4885,13 +4894,18 @@ async function viewCountSession(id) {
       // The reason the approver picks is part of the check, so a change of reason re-runs it.
       let PRE = null;
       const refreshPrecheck = async () => {
+        // every check takes the next number, and only the answer to the newest one paints the screen: an answer to an
+        // older check (the note as it was a moment ago) that lands later is dropped instead of taking the button over
+        const seq = (refreshPrecheck.seq = (refreshPrecheck.seq || 0) + 1);
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
         const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
         const zeroNote = zero ? ($("#cntZeroNote")?.value || "").trim() : "";
-        PRE = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
+        const answer = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
           zero_uncounted: zero, reason: zeroNote || null, zero_reason: zero ? z.slice(5) : null,
           uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
+        if (seq !== refreshPrecheck.seq) return;   // a newer check is already on its way; its answer is the one that counts
+        PRE = answer;
         if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
         const btn = $("#cntApprove");
         if (btn) btn.disabled = !!(PRE && PRE.blocking.length);   // a check that failed to load never locks the button
@@ -4899,7 +4913,9 @@ async function viewCountSession(id) {
       box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
       $("#cntZero")?.addEventListener("change", refreshPrecheck);
-      $("#cntZeroNote")?.addEventListener("input", refreshPrecheck);
+      // the note is typed letter by letter: the check is sent once the typing pauses (300 ms), not on every letter
+      let zeroNoteTimer = null;
+      $("#cntZeroNote")?.addEventListener("input", () => { clearTimeout(zeroNoteTimer); zeroNoteTimer = setTimeout(refreshPrecheck, 300); });
       refreshPrecheck();
       $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
@@ -5026,25 +5042,44 @@ function countLargeMessage(big, s) {
   out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
   return out.join("\n");
 }
+// owner 09/12/2026: the lot picked for an increase stays changeable up to the approval. The server sends a line's
+// `batch_choices` only while no lot is chosen, and this report reads itself again after every choice, so the list
+// went away with the choice and the lot could not be changed any more. The list the screen was offered is kept per
+// count and item and put back on the line, which draws it with the chosen lot selected.
+const COUNT_LOT_CHOICES = new Map();          // `${session id}|${item id}` -> the choices the line was offered
+function countKeepLotChoices(lines, sessionId) {
+  (lines || []).forEach((l) => {
+    const key = `${sessionId}|${l.item_id}`;
+    if (l.batch_choices) COUNT_LOT_CHOICES.set(key, l.batch_choices);
+    else if (COUNT_LOT_CHOICES.has(key)) l.batch_choices = COUNT_LOT_CHOICES.get(key);
+  });
+  return lines;
+}
 function countLineStatus(l, R) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
   // request (أ): an increase on an item with an expired or withdrawn lot is fixed on the line itself
   if (l.problem === "surplus_requires_batch") return countLotPicker(l);
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
-  if (l.surplus_batch && l.difference > 0) return `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
+  if (l.surplus_batch && l.difference > 0) {
+    const picked = `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
+    // the same list, still open, on the lot the counter picked: a lot chosen by mistake is changed here and not
+    // only by leaving the screen. Without the list (a reloaded screen) the badge alone is drawn, never an empty one.
+    return l.batch_choices ? `${picked}${countLotPicker(l)}` : picked;
+  }
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
 }
 // request (أ) (owner 08/12/2026): the lot the increase of a counted line is booked on, chosen on the line: the item's
 // own lots with the expired and the withdrawn ones marked, so nobody has to find a batch number by hand.
 function countLotPicker(l) {
+  const chosen = (l.surplus_batch || {}).id || "";       // the lot already picked for this line, if any
   const opts = (l.batch_choices || []).map((b) => {
     const lot = countLotText({ batch_no: b.batch_no, expiry_date: b.expiry_date, expiry_precision: b.expiry_precision });
     const mark = b.recalled ? " · مسحوبة" : b.expired ? " · منتهية" : "";
     // review 715 (P2): two lots of one batch number and one expiry, at two public prices, read the same on the list;
     // where that happens the public price is printed beside the lot, so the counter picks by the price on the box.
     const price = b.same_lot ? ` · سعر الجمهور ${b.public_price == null ? "بدون سعر" : money(b.public_price) + " ج"}` : "";
-    return `<option value="${esc(b.id)}">${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
+    return `<option value="${esc(b.id)}"${b.id === chosen ? " selected" : ""}>${esc(lot || "بدون رقم")}${mark}${price} · رصيد ${b.qty}</option>`;
   }).join("");
   return `<div class="row"><select data-lot="${esc(l.item_id)}" class="noprint"><option value="">اختر التشغيلة التي عليها الزيادة</option>${opts}</select>
     <button class="btn small secondary noprint" type="button" data-lotgo="${esc(l.item_id)}">الزيادة على التشغيلة</button></div>
