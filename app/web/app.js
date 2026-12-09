@@ -11335,6 +11335,23 @@ const Pc = (label) => ({ label, type: "num" });
 const pctTxt = (bp) => (bp == null ? "—" : `${(bp / 100).toFixed(1)}%`);
 const stamp = (iso) => (iso ? `${dayOf(iso)} ${hhmm(iso)}` : "");
 const itq = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
+const SALES_SPLIT_TITLE = "المبيعات حسب نوع البيع";
+function salesSplitSheet(r) {
+  const metrics = [
+    ["invoices", N("عدد الفواتير")], ["net_sales", M("صافي المبيعات")],
+    ["average_invoice", M("متوسط الفاتورة")], ["cash", M("نقدي")], ["card", M("بطاقة")],
+    ["transfer", M("تحويل")], ["credit", M("آجل")],
+  ];
+  if ("gross_profit" in r.total) {
+    metrics.push(["gross_profit", M("الربح الإجمالي")], ["unknown_cost_lines", N("أسطر بلا تكلفة")]);
+  }
+  const row = (label, values) => [label, ...metrics.map(([key]) => values[key])];
+  return {
+    name: SALES_SPLIT_TITLE, columns: [Tx("نوع البيع"), ...metrics.map(([, column]) => column)],
+    rows: [row("توصيل", r.delivery), row("داخل الصيدلية", r.in_pharmacy)],
+    total: row("الإجمالي", r.total),
+  };
+}
 const OWNER_REPORTS = [
   { key: "staff", title: "أداء الموظفين", perm: "sales.totals",
     html: (r) => `<div class="tablewrap"><table><thead><tr><th>الموظف</th><th>الفواتير</th><th>المبيعات</th><th>متوسط الفاتورة</th><th>أصناف/فاتورة</th>
@@ -11351,6 +11368,16 @@ const OWNER_REPORTS = [
     sheets: (r) => [{ name: "أداء الموظفين", columns: [Tx("الموظف"), N("الفواتير"), M("المبيعات"), M("متوسط الفاتورة"), Pc("أصناف/فاتورة"), M("الخصم"), Pc("نسبة الخصم %"),
       N("مرتجعات سجّلها"), M("قيمتها"), M("مرتجعات من فواتيره"), N("فواتير ألغاها"), M("قيمتها"), N("شيفتات أغلقها"), ...(r.see_cash ? [M("فرق الخزينة")] : []), N("تحذيرات أكّدها"), N("تجاوز سلامة"), Pc("ساعات الحضور")],
       rows: r.rows.map((x) => [x.name, x.n, x.total, x.avg, x.items_per_sale, x.discount, x.discount_bp / 100, x.returns_n, x.returns, x.returned_on_his, x.voids_n, x.voids, x.shifts, ...(r.see_cash ? [x.difference] : []), x.warnings, x.overrides, x.hours]) }] },
+  { key: "sales-split", title: SALES_SPLIT_TITLE, perm: "sales.totals",
+    html: (r) => {
+      const sheet = salesSplitSheet(r);
+      const cells = ([label, ...values]) => `<th scope="row">${esc(label)}</th>` + values.map((value, i) =>
+        `<td class="num">${sheet.columns[i + 1].type === "money" ? money(value) : value}</td>`).join("");
+      return `<div class="tablewrap"><table><thead><tr>${sheet.columns.map(({ label }) => `<th scope="col">${esc(label)}</th>`).join("")}</tr></thead>
+        <tbody>${sheet.rows.map((row) => `<tr>${cells(row)}</tr>`).join("")}</tbody>
+        <tfoot><tr>${cells(sheet.total)}</tr></tfoot></table></div>`;
+    },
+    sheets: (r) => [salesSplitSheet(r)] },
   { key: "customers", title: "مبيعات العملاء", perm: "sales.totals",
     html: (r) => `<div class="totals"><div>عملاء اشتروا<b>${r.totals.customers}</b></div><div>صافي المبيعات<b>${money(r.totals.net)}</b></div>
       <div>بدون عميل<b>${money(r.walk_in ? r.walk_in.total - r.walk_in.returns : 0)}</b><span>${r.walk_in ? `${r.walk_in.n} فاتورة` : ""}</span></div><div>آجل في الفترة<b>${money(r.totals.credit)}</b></div></div>
