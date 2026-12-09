@@ -57,6 +57,11 @@ def _report_access(db: Database, ctx: Context, s) -> None:
         raise Forbidden(msg("cash.other_register_shift"), code="other_register_shift")
 
 
+def _pounds(piasters: int) -> str:
+    """Integer piasters as pounds for a sentence, with no float on the way: 500001 -> 5,000.01"""
+    return f"{piasters // 100:,}.{piasters % 100:02d}"
+
+
 def record(db: Database, ctx: Context, amount: int, kind: str, ref_id: str | None = None,
            note: str | None = None, branch_id: str | None = None, *,
            exchange_sale_id: str | None = None) -> str | None:
@@ -333,6 +338,15 @@ class CashDrawer:
         with self.db.transaction():
             shift = record(self.db, ctx, -amount if kind == "payout" else amount, kind, note=note.strip())
             audit.record(self.db, ctx, f"cash.{kind}", "cash_shift", shift, after={"amount": amount, "note": note})
+            if kind == "deposit":
+                # review full-2026-12-04 M-016 (soft form, like the opening-balance gap): a deposit names no
+                # account the money came from, so the drawer grows while nothing else shrinks. Nothing is
+                # refused here (whether it should be is the owner's decision); it is no longer silent: the
+                # notification is written in this transaction, so the deposit cannot exist without it.
+                notify.emit(self.db, ctx, "cash.deposit", "warning",
+                            f"إيداع في الخزينة {_pounds(amount)} ج من غير حساب مقابل",
+                            f"السبب المكتوب: {note.strip()}. المبلغ دخل الخزينة ولم يخرج من أي حساب آخر؛"
+                            " راجعه مع من سجّله.", "cash_shift", shift)
 
     def _for_close(self, ctx: Context, shift_id: str | None):
         register = registers.require_current(self.db, ctx)
