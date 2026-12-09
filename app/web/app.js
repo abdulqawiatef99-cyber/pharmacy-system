@@ -9417,23 +9417,11 @@ ${warn.join("\n")}`, "warn", 15000);
     + (receipt === "sent" ? " · أُرسل الإيصال للطابعة" : "") + (drawer === "sent" ? " · أُرسل أمر فتح الدرج" : ""));
 }
 
-function bindPosExtras() {
-  const can = (p) => ME.permissions.includes(p);
-  $("#posShift").addEventListener("click", (e) => { e.preventDefault(); location.hash = "#/shift"; });
-  $("#posKick")?.addEventListener("click", (e) => { e.preventDefault(); drawerDialog(); });
-  // reprint the last sale of THIS tab (this till); never opens the drawer; one request at a time
-  $("#posLast")?.addEventListener("click", async (e) => {
-    e.preventDefault();
-    const a = e.currentTarget, last = lastSale();
-    if (!last || a.dataset.busy) return;
-    a.dataset.busy = "1";
-    try { await printDoc("receipt", last.id); }
-    finally { delete a.dataset.busy; }
-  });
 // The open deliveries screen: the cash with the courier, and the paid ones on the road. One renderer for every way in
 // (the sales screen's link and the shift screen's «كاش مع المندوب» line), so it is the same screen and never a copy
 // (owner 10/12: he could not find the courier's invoices).
 async function openDeliveries(host) {
+    const can = (p) => ME.permissions.includes(p);      // its own check: the shift screen calls it too (Codex P2 on #757)
     const ds = (await api("/api/deliveries")).deliveries;
     const ST = { out: ["b-warn", "⚠ خرجت"], delivered: ["b-info", "ℹ تم التسليم — المبلغ لم يصل بعد"] };
     // B2 (owner 22/11): the courier carries CASH only. A delivery paid without cash is never in his hand-in list:
@@ -9454,6 +9442,19 @@ async function openDeliveries(host) {
     }));
 }
 
+function bindPosExtras() {
+  const can = (p) => ME.permissions.includes(p);
+  $("#posShift").addEventListener("click", (e) => { e.preventDefault(); location.hash = "#/shift"; });
+  $("#posKick")?.addEventListener("click", (e) => { e.preventDefault(); drawerDialog(); });
+  // reprint the last sale of THIS tab (this till); never opens the drawer; one request at a time
+  $("#posLast")?.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const a = e.currentTarget, last = lastSale();
+    if (!last || a.dataset.busy) return;
+    a.dataset.busy = "1";
+    try { await printDoc("receipt", last.id); }
+    finally { delete a.dataset.busy; }
+  });
   $("#posDeliv").addEventListener("click", async (e) => {
     e.preventDefault();
     await openDeliveries("#posSum");
