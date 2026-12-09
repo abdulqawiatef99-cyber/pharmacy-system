@@ -165,7 +165,8 @@ def listing(db: Database, ctx: Context, date_from: str, date_to: str, user_id: s
         d1, d2 = _d.fromisoformat(date_from), _d.fromisoformat(date_to)
     except (TypeError, ValueError):
         raise ValidationFailed("اختر الفترة")
-    q = ("SELECT a.at, a.action, a.entity_type, a.entity_id, a.before_json, a.after_json, a.ip, u.full_name user_name"
+    q = ("SELECT a.at, a.action, a.entity_type, a.entity_id, a.before_json, a.after_json, a.ip,"
+         " u.full_name user_name, u.username account"
          " FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.org_id=? AND a.at>=? AND a.at<?")
     p: list = [ctx.org_id, local_day_bounds(d1)[0], local_day_bounds(d2)[1]]
     if user_id:
@@ -187,6 +188,7 @@ def listing(db: Database, ctx: Context, date_from: str, date_to: str, user_id: s
     # the query itself stopped at 5000 (SD-04).
     raw_count = len(rows)
     rows = _one_line_per_minute(rows)
+    rows = _with_real_counts(db, ctx, rows, d1, d2, user_id=user_id, group=group)
     return {"from": d1.isoformat(), "to": d2.isoformat(), "rows": rows, "groups": GROUPS,
             "truncated": raw_count >= 5000}
 
@@ -206,6 +208,124 @@ def _one_line_per_minute(rows: list[dict]) -> list[dict]:
             seen[key]["attempts"] += 1
             continue
         d["attempts"] = 1
+        d["attempts_from"] = "log"          # counted from the log's own rows, not from the counter
         seen[key] = d
         out.append(d)
+    return out
+
+
+COUNTER_ONLY_LIMIT = 200      # the most counter-only lines a screen adds: a guesser's minute holds one per account
+COUNTER_CHUNK = 300           # keys per statement: 300 x 3 + 3 fixed values = 903 bound parameters, inside the
+                              # 999 a SQLite older than 3.32 allows; the newer 32 766 is not certain elsewhere
+
+
+def _with_real_counts(db: Database, ctx: Context, rows: list[dict], d1, d2, *,
+                      user_id: str | None = None, group: str | None = None) -> list[dict]:
+    """The number of tries comes from `login_attempts`, not from counting the log (SD-04b): an attempt the ceiling
+    refuses writes no log row, so counting the log showed 10 tries where 12 were made. A minute that exists only
+    in the counter - every attempt refused, none checked - gets a line of its own, or the owner sees nothing.
+    Matching is by (address, account, minute) - the account being the username, not the display name - so two
+    accounts tried from one address in the same minute keep their own counts. Only the caller's pharmacy is read:
+    another pharmacy's attempts, and attempts on a name that belongs to no pharmacy, never reach this screen.
+
+    A row added from the counter alone has to obey the filters the log query obeyed: it is a sign-in row, so a
+    group filter other than the sign-in group hides it, and a user filter hides it too - the counter knows an
+    account name, never a user id. Its `at` is written in the log's own shape (UTC, `...Z`) so the screen reads
+    the same instant it reads for every other row, and `attempts_from` says whether the number came from the
+    log's rows ("log") or from the counter ("counter").
+
+    The counter is read twice, and both reads are bounded by what the screen asked for instead of by the whole
+    day (v6): the keys the screen's own rows carry, read by (address, account, minute) - the log query already
+    stopped at 5000 rows, so this is at most that many keys - and the minutes whose attempts were all refused,
+    which exist nowhere else. That second read is capped at COUNTER_ONLY_LIMIT *added* lines, newest minutes
+    first: a guesser's minute holds one line per account, and adding all of them would fill the screen the log
+    query was cut down to protect (SD-04). The cap counts only the lines it adds - a minute already on the screen
+    keeps its own line and does not use up the room, or a screen full of matched lines would push every older
+    refusal-only minute out of it. Minutes past the cap are not added as lines; the log's own rows still show, and
+    their number says it came from the log. Nothing a line shows is cut: a line's counts are the counter's own.
+    """
+    from ..sales.service import local_day_bounds
+    if not ctx.org_id:
+        return rows
+    start, end = local_day_bounds(d1)[0][:16], local_day_bounds(d2)[1][:16]
+    keys: list[tuple[str, str, str]] = []
+    pairs: list[tuple[str, str]] = []
+    for d in rows:
+        if d["action"] != "auth.login_failed":
+            continue
+        ip = d.get("ip") or ""
+        minute = (d.get("at") or "")[:16]
+        account = (d.get("account") or "").lower()
+        keys.append((ip, account, minute))
+        if not account:
+            pairs.append((ip, minute))
+    counts: dict[tuple[str, str, str], dict] = {}
+    for i in range(0, len(keys), COUNTER_CHUNK):
+        chunk = keys[i:i + COUNTER_CHUNK]
+        for r in db.all(
+                "SELECT ip, account, minute, failed, refused FROM login_attempts"
+                " WHERE org_id = ? AND minute >= ? AND minute < ?"
+                " AND (ip, account, minute) IN (VALUES " + ",".join(["(?,?,?)"] * len(chunk)) + ")",
+                (ctx.org_id, start, end, *[v for k in chunk for v in k])):
+            counts[(r["ip"], r["account"], r["minute"])] = {"failed": r["failed"] or 0, "refused": r["refused"] or 0}
+    # a row with no account can only be matched through the address, and only when the counter holds exactly one
+    # account for that address and minute - two accounts would be guessed, and guessing is what the owner's rule
+    # forbids - so those pairs are read for every account they hold
+    for i in range(0, len(pairs), COUNTER_CHUNK):
+        chunk = pairs[i:i + COUNTER_CHUNK]
+        for r in db.all(
+                "SELECT ip, account, minute, failed, refused FROM login_attempts"
+                " WHERE org_id = ? AND minute >= ? AND minute < ?"
+                " AND (ip, minute) IN (VALUES " + ",".join(["(?,?)"] * len(chunk)) + ")",
+                (ctx.org_id, start, end, *[v for k in chunk for v in k])):
+            counts[(r["ip"], r["account"], r["minute"])] = {"failed": r["failed"] or 0, "refused": r["refused"] or 0}
+    by_address: dict[tuple, list] = {}
+    for (ip, account, minute), c in counts.items():
+        by_address.setdefault((ip, minute), []).append((account, c))
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for d in rows:
+        if d["action"] == "auth.login_failed":
+            ip, minute = d.get("ip") or "", (d.get("at") or "")[:16]
+            account = (d.get("account") or "").lower()
+            key = (ip, account, minute)
+            c = counts.get(key)
+            if c is None and not account:
+                only = by_address.get((ip, minute)) or []
+                if len(only) == 1:
+                    account, c = only[0]
+                    key = (ip, account, minute)
+                    d["account"] = account
+            if c:
+                d["attempts"], d["refused"] = c["failed"], c["refused"]
+                d["attempts_from"] = "counter"
+                seen.add(key)
+        out.append(d)
+    if not user_id and not (group and group != "auth"):
+        # one probe first: a day with nothing refused - the usual day - must not pay for the sort below, and a day
+        # that has a refusal answers this probe on its first row
+        if db.one("SELECT 1 FROM login_attempts WHERE org_id = ? AND minute >= ? AND minute < ? AND refused > 0"
+                  " LIMIT 1", (ctx.org_id, start, end)) is not None:
+            # the cap counts the lines this read adds, not the rows it walks: a minute already on the screen (its
+            # number came from the counter on the line above) must not use up the room and push an older
+            # refusal-only minute out of the screen. At most len(seen) of the newest rows can be on the screen, so
+            # reading COUNTER_ONLY_LIMIT + len(seen) of them is always enough for a full cap of new lines.
+            room = COUNTER_ONLY_LIMIT
+            for r in db.all(
+                    "SELECT ip, account, minute, failed, refused FROM login_attempts"
+                    " WHERE org_id = ? AND minute >= ? AND minute < ? AND refused > 0"
+                    " ORDER BY minute DESC LIMIT ?",
+                    (ctx.org_id, start, end, COUNTER_ONLY_LIMIT + len(seen))):
+                if (r["ip"], r["account"], r["minute"]) in seen:
+                    continue
+                out.append({"at": r["minute"] + ":00.000Z", "account": r["account"], "org_id": ctx.org_id,
+                            "action": "auth.login_failed", "attempts_from": "counter",
+                            "label": ACTION_LABELS.get("auth.login_failed", "auth.login_failed"),
+                            "entity_type": "user", "entity_id": None, "before_json": None, "after_json": None,
+                            "ip": r["ip"], "user_name": None,
+                            "attempts": r["failed"] or 0, "refused": r["refused"] or 0})
+                room -= 1
+                if not room:
+                    break
+    out.sort(key=lambda d: (d.get("at") or ""), reverse=True)
     return out
