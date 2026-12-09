@@ -4885,13 +4885,18 @@ async function viewCountSession(id) {
       // The reason the approver picks is part of the check, so a change of reason re-runs it.
       let PRE = null;
       const refreshPrecheck = async () => {
+        // every check takes the next number, and only the answer to the newest one paints the screen: an answer to an
+        // older check (the note as it was a moment ago) that lands later is dropped instead of taking the button over
+        const seq = (refreshPrecheck.seq = (refreshPrecheck.seq || 0) + 1);
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
         const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
         const zeroNote = zero ? ($("#cntZeroNote")?.value || "").trim() : "";
-        PRE = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
+        const answer = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
           zero_uncounted: zero, reason: zeroNote || null, zero_reason: zero ? z.slice(5) : null,
           uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
+        if (seq !== refreshPrecheck.seq) return;   // a newer check is already on its way; its answer is the one that counts
+        PRE = answer;
         if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
         const btn = $("#cntApprove");
         if (btn) btn.disabled = !!(PRE && PRE.blocking.length);   // a check that failed to load never locks the button
@@ -4899,7 +4904,9 @@ async function viewCountSession(id) {
       box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
       $("#cntZero")?.addEventListener("change", refreshPrecheck);
-      $("#cntZeroNote")?.addEventListener("input", refreshPrecheck);
+      // the note is typed letter by letter: the check is sent once the typing pauses (300 ms), not on every letter
+      let zeroNoteTimer = null;
+      $("#cntZeroNote")?.addEventListener("input", () => { clearTimeout(zeroNoteTimer); zeroNoteTimer = setTimeout(refreshPrecheck, 300); });
       refreshPrecheck();
       $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
