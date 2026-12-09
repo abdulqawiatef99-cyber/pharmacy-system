@@ -1262,6 +1262,7 @@ class Purchasing:
             amounts = [validation.effective_amount(l, draft=True) for l in lines]
             cost_ups: list[str] = []
             price_changes: list[str] = []
+            prices_not_applied: dict[str, str] = {}
             if any(a < 0 for a in amounts) or inv["extra_discount"] < 0 or inv["extra_tax"] < 0:
                 # second line of defence, as for the total below: never a negative unit cost
                 raise Conflict("في الفاتورة قيمة بالسالب؛ لا يمكن اعتمادها", code="negative_amount")
@@ -1298,6 +1299,13 @@ class Purchasing:
                 base_qty = units[l["id"]]                       # bonus is free stock
                 unit_cost = validation.allocated_unit_cost(amount, gross, net_total, base_qty, all_units)
                 price = l["public_price"] if may_price else None     # #448: no authority, stated price ignored
+                if not may_price and l["public_price"] is not None and item["public_price"] is not None \
+                        and l["public_price"] != item["public_price"]:
+                    # ...ignored, but never silently: the boxes go on the shelf at the old price while their cost is
+                    # the new one, so whoever may change the price is told which items and which figures
+                    was, stated = item["public_price"], l["public_price"]      # whole piastres, never through a float
+                    prices_not_applied[item["id"]] = (f"{item['name_en'] or item['name_ar']}: "
+                                                      f"{was // 100:,}.{was % 100:02d} ← {stated // 100:,}.{stated % 100:02d}")
                 # No receipt price (no authority, or a net-price-only line): the boxes go to today's catalog price,
                 # never to an older priced lot or an older-priced untracked balance (Codex P1 on #451 + review).
                 if price is None and item["public_price"] is not None and self.db.one(
@@ -1415,6 +1423,13 @@ class Purchasing:
                 notify.emit(self.db, ctx, "price_change", "info",
                             f"تغيّر سعر الجمهور من فاتورة شراء ({len(price_changes)} صنف)",
                             "، ".join(price_changes[:4]) + (" …" if len(price_changes) > 4 else ""),
+                            "purchase_invoice", inv_id)
+            if prices_not_applied:
+                rows = list(prices_not_applied.values())
+                notify.emit(self.db, ctx, "price_not_applied", "warning",
+                            f"سعر الجمهور في فاتورة الشراء لم يُطبَّق ({len(rows)} صنف) — فاتورة {label}".strip(),
+                            "معتمد الفاتورة ليس له صلاحية تحديث سعر الجمهور، فدخلت الأصناف بالسعر المسجل"
+                            " (المسجل ← سعر الفاتورة): " + "، ".join(rows[:4]) + (" …" if len(rows) > 4 else ""),
                             "purchase_invoice", inv_id)
             # approval writes prices, never names: the search index stays (review g-speed 1)
             names_after = None if outer else matching._version(self.db, ctx.org_id)
