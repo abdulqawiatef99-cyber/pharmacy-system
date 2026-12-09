@@ -281,12 +281,18 @@ a { color: var(--brand); }
 .more > summary::-webkit-details-marker { display: none; }
 .more > summary::after { content: " ▾"; }
 .more.active > summary, .more > summary:hover { background: rgba(255,255,255,.18); }
+/* the menu is 21 items tall for the owner (954.7px) and the bar alone can be 202.8px on a narrow window,
+   so the menu is capped to the space under it and scrolls; 240 = the tallest menu top measured (194.8) + room */
 .more .menu { position: absolute; inset-inline-start: 0; top: calc(100% + 6px); min-width: 240px; background: var(--panel); color: var(--ink);
-  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 6px; display: flex; flex-direction: column; z-index: 30; }
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 6px; display: flex; flex-direction: column; z-index: 30;
+  max-height: calc(100vh - 240px); max-height: calc(100dvh - 240px); overflow-y: auto; overscroll-behavior: contain; }
 .topbar .more .menu a { color: var(--ink); padding: 10px 12px; }
 .topbar .more .menu a:hover { background: var(--brand-soft); }
 .topbar .more .menu a.active { background: var(--brand-soft); color: var(--brand); }
 @media (max-width: 700px) { .more .menu { position: fixed; inset-inline: 10px; top: auto; } }
+/* 701-796px: the dropdown hangs off the start edge of the "more" button and left the window (up to 95px at 701),
+   so in that band it opens to the other side instead; it stays a 240px dropdown and stays inside the window */
+@media (min-width: 701px) and (max-width: 800px) { .more .menu { inset-inline-start: auto; inset-inline-end: 0; } }
 
 /* item card */
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; font-size: .8125rem;
