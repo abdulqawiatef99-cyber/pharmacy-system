@@ -25,9 +25,11 @@ from GitHub before relying on it.
   purchasing, Arabic messages), returns part 2 #601, Hikma hospital store #620 (migration 0055), the release
   blockers #590-#593, the signed-release end-to-end test #598, #605 (own window only on the pharmacy PCs), #622 (launcher says when
   the program cannot start), and the rules reset (`OWNER_RULES.md`).
-- The program has been the pharmacy's live cashier since 21/11 (`docs/STATUS.md`). The الكاشير الرئيسي `desktop-gqgl6uf` becomes the
+- The program has been the pharmacy's live cashier since 21/11 (`docs/STATUS.md`). The main cashier `desktop-gqgl6uf` becomes the
   main PC on move day; the steps are in the manager's project file `claude/heikal-move-coordination.md` (not in
   this repo).
+
+مستنتج من docs/OWNER_RULES.md السطور 73 و75–77، مش نص منقول منهم
 
 ## Queue (live: read GitHub and the night plan)
 1. Tonight's build plan: `plans/master-2026-12-05.md` (not on origin when this was written; sections 2 and 2b),
