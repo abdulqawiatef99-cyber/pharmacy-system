@@ -9428,15 +9428,17 @@ function bindPosExtras() {
     try { await printDoc("receipt", last.id); }
     finally { delete a.dataset.busy; }
   });
-  $("#posDeliv").addEventListener("click", async (e) => {
-    e.preventDefault();
+// The open deliveries screen: the cash with the courier, and the paid ones on the road. One renderer for every way in
+// (the sales screen's link and the shift screen's «كاش مع المندوب» line), so it is the same screen and never a copy
+// (owner 10/12: he could not find the courier's invoices).
+async function openDeliveries(host) {
     const ds = (await api("/api/deliveries")).deliveries;
     const ST = { out: ["b-warn", "⚠ خرجت"], delivered: ["b-info", "ℹ تم التسليم — المبلغ لم يصل بعد"] };
     // B2 (owner 22/11): the courier carries CASH only. A delivery paid without cash is never in his hand-in list:
     // it is shown apart, on the road, closed with one press (nothing enters the drawer)
     const cashRows = ds.filter((d) => d.cash_due > 0), noCash = ds.filter((d) => !(d.cash_due > 0));
     const who = (d) => `<td><a href="#/sales/${esc(d.sale_id)}">${d.sale_no}</a></td><td>${esc(d.customer || "")} ${esc(d.address || "")} ${esc(d.phone || "")}</td><td>${esc(d.courier || "—")}</td>`;
-    $("#posSum").innerHTML = `<section class="panel"><h2>التوصيلات المفتوحة: فلوس مع المندوب</h2><table id="dlvCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th>المبلغ معه</th><th>الحالة</th><th></th></tr></thead><tbody>
+    $(host).innerHTML = `<section class="panel"><h2>التوصيلات المفتوحة: فلوس مع المندوب</h2><table id="dlvCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th>المبلغ معه</th><th>الحالة</th><th></th></tr></thead><tbody>
       ${cashRows.map((d) => `<tr>${who(d)}<td class="num">${money(d.cash_due)}</td><td><span class="badge ${ST[d.status][0]}">${ST[d.status][1]}</span></td>
         <td>${d.status === "out" ? `<button class="btn small secondary" data-dst="delivered" data-id="${esc(d.sale_id)}">تم التسليم</button>
           ${can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}` : ""}
@@ -9445,10 +9447,16 @@ function bindPosExtras() {
       ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
         ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
     document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); $("#posDeliv").click(); }
+      try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); await openDeliveries(host); }
       catch (er) { toast(er.message, true); }
     }));
+}
+
+  $("#posDeliv").addEventListener("click", async (e) => {
+    e.preventDefault();
+    await openDeliveries("#posSum");
   });
+
   $("#posSummary")?.addEventListener("click", async (e) => {
     e.preventDefault();
     const s = await api("/api/sales/summary");
@@ -9565,6 +9573,16 @@ async function viewShift(opts = {}) {
   }
   const k = sh.cash_by_kind || {};
   const moneyLink = seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات ←</a></p>` : "";
+  // owner 10/12: the courier's invoices were only findable from the sales screen. The shift says how many invoices
+  // carry cash and opens the same screen; with none it says so and stays plain text.
+  const nCourier = sh.with_courier_count || 0;
+  const courierWord = nCourier === 1 ? "فاتورة" : nCourier === 2 ? "فاتورتين" : nCourier <= 10 ? "فواتير" : "فاتورة";
+  // the amount only when the summary carries it (a blind shift's summary has no with_courier at all), and the words
+  // sit in their own span so the English screen translates them instead of a sentence with the numbers baked in
+  const courierMoney = !sh.blind && sh.with_courier ? ` <span class="muted">(${money(sh.with_courier)} ج)</span>` : "";
+  const courierLine = `<p class="noprint" id="shDelivLine">${nCourier
+    ? `<a href="#" id="shDeliv"><span>كاش مع المندوب لكل الأدراج</span> — ${nCourier} ${courierWord}</a>${courierMoney}`
+    : `<span class="muted">مفيش كاش مع المندوب</span>`}</p><div id="shDelivBox"></div>`;
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح — ${esc(sh.register_name)}</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span>${deviceLink}</div>${moneyLink}
     ${sh.blind ? `<p class="badge b-info">ℹ عُدّ النقدية في الخزينة فئةً فئة واكتب العدد. تظهر النتيجة بعد الإغلاق.</p>`
     : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div><div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>
@@ -9573,6 +9591,7 @@ async function viewShift(opts = {}) {
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
       ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
+    ${courierLine}
     ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
       <ul>${sh.refund_payments.map((p) => `<li>${p.kind === "estock_return" ? esc(p.note) : `فاتورة ${esc(p.sale_no)}`} — ${esc(refundParts([p]))}${p.kind === "kept_change_back" ? " (باقي كان سايبه رصيد ورجع له)" : ""}</li>`).join("")}</ul></details>` : ""}
     ${keeps && !opts.shift ? `<form id="shPay" class="row mt"><label class="f">مصروف من الخزينة (ج) <input name="a" type="number" step="0.25" min="0"></label>
@@ -9646,6 +9665,8 @@ async function viewShift(opts = {}) {
       catch (err) { toast(err.message, true); }
     });
   }
+  $("#shDeliv")?.addEventListener("click", async (e) => { e.preventDefault(); await openDeliveries("#shDelivBox"); });
+
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
   wireHist();

@@ -74,7 +74,8 @@ class TestNonCashDelivery(V2):
 
     def test_panel_keeps_non_cash_out_of_the_hand_in_list(self):
         js = Path("app/web/app.js").read_text(encoding="utf-8")
-        at = js.index('$("#posDeliv").addEventListener')
+        # the panel is drawn by one renderer now (the sales link and the shift line both call it, owner 10/12)
+        at = js.index("async function openDeliveries(host)")
         body = js[at:at + 3000]
         self.assertIn("d.cash_due > 0", body)
         self.assertIn('id="dlvNoCash"', body)
