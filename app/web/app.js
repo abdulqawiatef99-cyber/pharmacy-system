@@ -160,6 +160,9 @@ const I18N_FULL_TEXT = [
   // the count screen's counter («تم جرد 12 من 379»): the numbers are inside the sentence, so a full-text
   // pattern, never a key written with 0s — that key would not match at run time
   [/تم جرد ([\d.,]+) من ([\d.,]+)/g, "Counted $1 of $2"],
+  // the count screen's failed read: the reason after the colon is a sentence of its own, so the line is a pattern and
+  // the reason is translated by its own key — a key written with 0s never matched the text at run time (review v4)
+  [/^تعذر قراءة حالة الجرد:(?: (.+))?$/g, (m, why) => `Could not read the count's state${why ? `: ${trString(why) || why}` : ""}`],
   // the list's own «اعرض أكتر (200 من 379)»: the page's own size inside the sentence, so a full-text pattern too
   [/اعرض أكتر \(([\d.,]+) من ([\d.,]+)\)/g, "Show more ($1 of $2)"],
 ];
@@ -353,8 +356,15 @@ document.addEventListener("invalid", (e) => {
   shown.focus?.();
 }, true);
 
+// The one sentence a write says when the approval box it needed was left behind on another screen (approvalLeftScreen
+// below). It is a note, not a failure, so toast() keeps it yellow even when a screen's catch asks for a red one.
+const APPROVAL_LEFT_SCREEN = "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني";
+
 function toast(msg, isError = false, ms = 0) {   // isError: true = red failure, "warn" = yellow note (QA-29)
   const t = $("#toast");
+  // That sentence is a note wherever it is shown: the screen whose box was left throws it, and its catch asks for a
+  // red toast, but nothing failed there.
+  if (msg === APPROVAL_LEFT_SCREEN) isError = "warn";
   t.textContent = msg;
   t.className = isError === "warn" ? "warn" : isError ? "error" : "";
   t.hidden = false;
@@ -480,6 +490,17 @@ function onThisScreen() {
   return () => id === navigation && hash === routeHash();
 }
 
+// The screen's identity is its hash plus a count of the real changes of that hash. route() also runs again on the hash
+// it is already on (gsGo), and that is the same screen; a person who leaves and comes back is not, even to the same
+// hash, so a box left behind must not open on the screen he came back to.
+let SCREEN_EPOCH = 0, SCREEN_HASH = routeHash();
+function routeRan() {                           // route() calls this first: one bump per real change of the hash
+  const hash = routeHash();
+  if (hash === SCREEN_HASH) return;
+  SCREEN_HASH = hash;
+  SCREEN_EPOCH++;
+}
+
 // A request that never answers must not hang the screen: the till talks to its own server, so a normal call answers
 // in milliseconds. The slow ones do real work on the server (a report over a period, a backup, an import, printing
 // on a printer, a purchase plan) and keep a long budget. A restore or an update moves a whole database or package
@@ -509,12 +530,28 @@ function apiTimeout(wait, sig, opts) {
   return err;
 }
 
+// A write whose answer asks for approval after the person left its screen. The box belongs to the screen that asked:
+// opened on another one it asks the owner to approve a form nobody is looking at, and approving it would send that
+// write again from the screen he is on. The server refused it before running it: the permission check raises the 403
+// and a challenge is attached only when nothing was committed, so nothing was written and nothing needs undoing. The
+// client just does not ask, and does not send it again. One yellow note instead of a red failure, since nothing failed.
+function approvalLeftScreen() {
+  toast(APPROVAL_LEFT_SCREEN, "warn");
+  // a code of its own, so a screen can tell this from a refusal of the write itself and say nothing more
+  const err = new Error(APPROVAL_LEFT_SCREEN);
+  err.code = "approval_left_screen";
+  return err;
+}
+
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
 async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, _approvals = 0, _key = null, _asked = [] } = {}) {
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
   const wait = apiWait(method, apiPath);
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
+  // Where the person was when a write left: the approval box below belongs to that screen (that hash, before any real
+  // change of it), never to another screen, and never to one redrawn from the same hash after he left it
+  const sentFrom = ["GET", "HEAD"].includes(method) ? null : { hash: routeHash(), epoch: SCREEN_EPOCH };
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
   if (form) opts.body = form;
@@ -562,6 +599,8 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const perm = data?.error?.details?.permission;
   if (!quiet403 && !r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS
       && !_asked.includes(perm) && data.error.details?.challenge) {
+    // the person left that screen: no box here, and the write is not sent again from this one
+    if (sentFrom && (sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH)) throw approvalLeftScreen();
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
@@ -978,6 +1017,7 @@ const QA_FIELDS = ["qaQty", "qaExp", "qaDisc", "qaNet", "qaBonus", "qaBatch", "q
 async function route() {
   if (TAB_BLOCKED) return;                     // a blocked tab on a pharmacy PC (owner 04/12): no screen behind it
   navigation++;
+  routeRan();
   const hash = routeHash(), current = onThisScreen();
   SCREEN_CAPTURE = null;                       // the screen that draws next says how it is remembered
   if (!ME && hash !== "#/setup") {
@@ -4606,20 +4646,45 @@ let COUNT_ITEM = null;
 let COUNT_SCOPE = null;          // {items, total, counted, remaining, has_more}: the count's list, a page at a time
 const COUNT_PAGE = 200;          // rows per page of that list (the server caps it at 500)
 
-async function viewCountSession(id) {
+async function viewCountSession(id, knownPage = null) {
   const canManage = ME.permissions.includes("inventory.adjust");
   COUNT_ITEM = null; COUNT_SCOPE = null;
+  // review closed-report P2-3: a closed count (approved or cancelled) takes no entries, and neither does a count
+  // whose state could not be read: the form, «حفظ» and «إلغاء الجرد» are drawn only for a count known to be open.
+  // Its own status comes with the first page of its list, the page the list needs anyway, before anything is drawn.
+  // Codex P2 on this read: it is an await, so its answer can land after the cashier went to another count. The screen
+  // this view was opened for is remembered before the request, and a view that is no longer the one in front draws
+  // nothing at all: not its form, not its list, and nothing that would record on the count it left.
+  const current = onThisScreen();
+  // a page the screen has already read (the read that failed and the second one that answered) is the page it draws
+  // from: the same screen is drawn again from that answer, never «حالة الجرد غير معروفة» with a list under it
+  let firstPage = knownPage, readError = null;
+  if (!firstPage) {
+    try { firstPage = await api(`/api/counts/${id}/items?offset=0&limit=${COUNT_PAGE}`); }
+    catch (err) { readError = err; }
+    if (!current()) return;
+  }
+  const status = firstPage ? firstPage.status : "";
+  const closed = status !== "" && status !== "open";
+  const entry = !!firstPage && !closed;          // the entry form belongs to a count known to be open
+  // no answer is not «open»: the screen says what went wrong and offers the read again, and draws no form
+  const noEntryNote = closed
+    ? (status === "approved"
+      ? `<p class="badge b-warn">هذا الجرد معتمد ومقفول. الشاشة للعرض فقط، ولا يوجد تسجيل ولا إلغاء.</p>`
+      : `<p class="badge b-warn">هذا الجرد ملغي ومقفول. الشاشة للعرض فقط، ولا يوجد تسجيل ولا إلغاء.</p>`)
+    : `<p class="badge b-err">تعذر قراءة حالة الجرد: ${esc(readError?.message || "")}</p>
+      <p><button class="btn secondary small" id="cntRetry" type="button">إعادة المحاولة</button></p>`;
   app.innerHTML = `
   <section class="panel">
-    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
-    <p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
+    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
+    ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
-    </div>
+    </div>` : noEntryNote}
     <div class="row between mt">
       <span id="cntProg" class="badge b-info" hidden></span>
-      <button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>
+      ${entry ? `<button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>` : ""}
     </div>
     <video id="cntVideo" playsinline hidden class="scanvideo"></video>
     <div id="cntPick"></div>
@@ -4638,6 +4703,8 @@ async function viewCountSession(id) {
       catch (err) { toast(err.message, true); if (err.code === "session_closed") location.hash = "#/counts"; }
     });
   });
+  // the state could not be read: the same page again, and the screen draws itself from its answer
+  $("#cntRetry")?.addEventListener("click", () => viewCountSession(id));
   const q = $("#cntQ");
   let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
   // «ملوش رصيد» is one state of the line, whether he pressed the button now or the screen came back with it:
@@ -4648,6 +4715,8 @@ async function viewCountSession(id) {
     $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
   };
   const chooseItem = (it) => {
+    // review P2-3: no form on a closed count, and none while its state is unknown
+    if (!entry) return toast(closed ? "الجرد مقفول: لا يوجد تسجيل فيه" : "حالة الجرد غير معروفة: اضغط «إعادة المحاولة»", true);
     foundMode = false;
     COUNT_ITEM = it;
     const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;   // ADR-021: same pair as a sale line
@@ -4731,6 +4800,7 @@ async function viewCountSession(id) {
     } else COUNT_SCOPE = { ...p, items: p.items.slice() };
     setCounter(COUNT_SCOPE);
     paintRows(had);
+    return p;                                   // the answer itself, for the screen that has to be drawn again from it
   };
   // after a saved entry: its row if it is on the page, and the counter from the server — so a recount of an item
   // on a page that is not loaded cannot make the counter lie
@@ -4744,7 +4814,11 @@ async function viewCountSession(id) {
     }
     api(`/api/counts/${id}/items?offset=0&limit=1`).then(setCounter).catch(() => {});
   };
-  loadScope(false).catch(() => {
+  // the page read above to know the count's state is the one drawn here: the screen asks for it once, not twice
+  if (firstPage) { COUNT_SCOPE = { ...firstPage, items: firstPage.items.slice() }; setCounter(COUNT_SCOPE); paintRows(0); }
+  // the read the screen could not make answered on its own: the screen is drawn again from that answer, so the line
+  // about the count's state, the form and the list are one answer's, and the retry is not the only way out of it
+  else loadScope(false).then((p) => { if (p && current()) viewCountSession(id, p); }).catch(() => {
     if ($("#cntList")) $("#cntList").innerHTML = `<tr><td colspan="3" class="muted">تعذر تحميل قائمة الأصناف</td></tr>`;
   });
   // a row picks that item, the same way the search does
@@ -4818,12 +4892,12 @@ async function viewCountSession(id) {
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
-  q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookup(); } });
+  q?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookup(); } });
   // (د) the same open session comes back with the item and the numbers still as text; the variances box and
   // «تصفير الرصيد» are never filled in for him, and no quantity is ever saved by coming back
   const restore = screenRestoreFor("counts", `#/counts/${id}`);
   const applyCount = async (saved) => {
-    if (!saved) return;
+    if (!saved || !entry) return;
     if (saved.search) q.value = saved.search;
     if (saved.item_id) {
       const found = saved.search ? await findItems(saved.search).catch(() => null) : null;
@@ -4844,7 +4918,7 @@ async function viewCountSession(id) {
   applyCount(restore?.state);
   SCREEN_CAPTURE = () => ({
     kind: "counts", hash: `#/counts/${id}`, state: {
-      sessionId: id, search: q.value || "", item_id: COUNT_ITEM?.id || "",
+      sessionId: id, search: q?.value || "", item_id: COUNT_ITEM?.id || "",
       qty: $("#cntQty")?.value || "", qtyP: $("#cntQtyP")?.value || "", loc: $("#cntLoc")?.value ?? "", add: !!$("#cntAdd")?.checked,
       found: foundMode, batch: $("#cntBatch")?.value || "", exp: $("#cntExp")?.value || "",
       scroll: { win: Math.round(window.scrollY || 0) },
@@ -4873,6 +4947,10 @@ async function viewCountSession(id) {
     clearTimeout(zeroNoteTimer);
     try {
       const [v, R] = await Promise.all([api(`/api/counts/${id}/variances`), stockReasons()]);
+      // owner 09/12/2026: a closed count keeps its report (it is the record of what was counted), but the lot
+      // list of a line and «اعتماد التسويات» belong to an open one: every press on an approved or cancelled
+      // count comes back «الجرد مغلق» from the server, so the screen does not offer it
+      const isOpen = (v.session || {}).status === "open";
       const box = $("#cntVarBox");
       box.className = "";
       box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
@@ -4881,10 +4959,10 @@ async function viewCountSession(id) {
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
         <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${countQtyCell(l.system_qty, l)}</td>
           <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
-          <td>${countLineStatus(l, R)}</td></tr>`).join("")}</tbody></table></div>
+          <td>${countLineStatus(l, R, isOpen)}</td></tr>`).join("")}</tbody></table></div>
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label><label class="f">ملاحظة التصفير (5 حروف على الأقل) <input id="cntZeroNote" type="text" maxlength="200"></label>` : ""}
-          <button class="btn" id="cntApprove" disabled>اعتماد التسويات</button></div>`;
+          ${isOpen ? `<button class="btn" id="cntApprove" disabled>اعتماد التسويات</button>` : ""}</div>`;
       wireTools("count", () => ({ title: "تقرير الجرد", subtitle: `عجز ${v.summary.shortage_units} وحدة · زيادة ${v.summary.excess_units} وحدة · لم يُجرد ${v.summary.uncounted_items} صنف`, el: box, sheets: [
         { name: "الجرد", columns: [Tx("الصنف"), Tx("التشغيلة / الصلاحية"), N("الرصيد في البرنامج"), N("المجرود"), N("مباع أثناء الجرد"), N("الفرق"), { label: "القيمة (ج)", type: "num" }, Tx("ملاحظة")],
           rows: v.lines.map((l) => [l.label, countLotText(l), l.system_qty, l.counted, l.moves_after_count, l.difference, l.value ?? "", l.problem || ""]) }] }));
@@ -4908,7 +4986,9 @@ async function viewCountSession(id) {
         PRE = answer;
         if ($("#cntPre")) $("#cntPre").innerHTML = PRE ? countPrecheckHtml(PRE) : "";
         const btn = $("#cntApprove");
-        if (btn) btn.disabled = !!(PRE && PRE.blocking.length);   // a check that failed to load never locks the button
+        // a closed count takes no approval either (review P2-2)
+        const shut = !!(PRE && PRE.session && PRE.session.status && PRE.session.status !== "open");
+        if (btn) btn.disabled = !!(shut || (PRE && PRE.blocking.length));   // a check that failed to load never locks the button
       };
       box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
@@ -4916,7 +4996,8 @@ async function viewCountSession(id) {
       // the note is typed letter by letter: the check is sent once the typing pauses (300 ms), not on every letter
       $("#cntZeroNote")?.addEventListener("input", () => { clearTimeout(zeroNoteTimer); zeroNoteTimer = setTimeout(refreshPrecheck, 300); });
       refreshPrecheck();
-      $("#cntApprove").addEventListener("click", async () => {
+      // the press is drawn only on an open count: a closed report has no button on it, and nothing to listen to
+      if ($("#cntApprove")) $("#cntApprove").addEventListener("click", async () => {
         const reasons = {};
         box.querySelectorAll("[data-why]").forEach((sel) => { if (sel.value) reasons[sel.dataset.why] = sel.value; });
         const z = $("#cntZero")?.value || "", zero = z.startsWith("zero:");
@@ -5041,16 +5122,23 @@ function countLargeMessage(big, s) {
   out.push("اعتماد التسويات هيغيّر رصيد المخزون بالأرقام دي. متأكد؟");
   return out.join("\n");
 }
-function countLineStatus(l, R) {
+function countLineStatus(l, R, open = true) {
   if (countSkipped(l)) return `<span class="badge b-warn">تشغيلة ملك المستشفى: اتسابت كما هي</span>`;
   // request (أ): an increase on an item with an expired or withdrawn lot is fixed on the line itself
-  if (l.problem === "surplus_requires_batch") return countLotPicker(l);
+  // owner 09/12/2026 (P2-1): a closed count has nothing left to choose or approve, so the line keeps a neutral
+  // badge that says what it is — no list, and no «اختر التشغيلة … واعتمد» instruction to send him looking for one
+  if (l.problem === "surplus_requires_batch") {
+    return open ? countLotPicker(l) : `<span class="badge">زيادة من غير تشغيلة</span>`;
+  }
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
   if (l.surplus_batch && l.difference > 0) {
-    const picked = `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`;
+    // on an open count the badge says when the increase is booked; a closed one has no approval left to wait for
+    const picked = open
+      ? `<span class="badge b-ok" title="الزيادة تتسجل على التشغيلة عند اعتماد الجرد">الزيادة على التشغيلة المختارة</span>`
+      : `<span class="badge b-ok">الزيادة على التشغيلة المختارة</span>`;
     // the same list, still open, on the lot the counter picked: a lot chosen by mistake is changed here and not
     // only by leaving the screen. Without the list (a reloaded screen) the badge alone is drawn, never an empty one.
-    return l.batch_choices ? `${picked}${countLotPicker(l)}` : picked;
+    return l.batch_choices && open ? `${picked}${countLotPicker(l)}` : picked;
   }
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
   return l.difference > 0 ? "زيادة وُجدت" : "";
@@ -5080,6 +5168,16 @@ function countNeedsReason(lines, reasons) {
 // this only prints it: nothing here decides what blocks — the approval keeps its own rules.
 function countPrecheckHtml(p) {
   const s = p.summary || {};
+  // review closed-report P2-2: a closed count is not waiting for an approval. The server's own «الجرد مغلق» and the
+  // lines the approval refuses are not problems that stop anything, since nothing will be approved, so the panel
+  // says the count is closed instead of counting them as «مشكلتين تمنعان الاعتماد» and lists no fixes.
+  const status = (p.session || {}).status || "open";
+  if (status !== "open") {
+    const shut = status === "approved"
+      ? `<p class="muted"><b>الجرد ده معتمد ومقفول.</b> مفيش اعتماد تاني عليه، والفحص ده بيخص الجرد المفتوح.</p>`
+      : `<p class="muted"><b>الجرد ده ملغي ومقفول.</b> مفيش اعتماد تاني عليه، والفحص ده بيخص الجرد المفتوح.</p>`;
+    return `<div class="panel"><h2>فحص ما قبل الاعتماد</h2>${shut}</div>`;
+  }
   // Arabic counting on this panel: 1 مشكلة / 2 مشكلتين / 3 مشاكل — the same rule counting.py uses for its refusal
   const plural = (n, one, two, many) => (n === 1 ? one : n === 2 ? two : `${n} ${many}`);
   // one problem, on its own line, with where it is fixed. The server's message already names the item, so the
