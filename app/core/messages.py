@@ -381,6 +381,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "اعرض المطالبة أولًا ثم سجّلها من نفس الشاشة",
         "en": "Show the claim first, then record it from the same screen",
     },
+    "hikma.claim_gap": {
+        "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
     "hikma.claim_not_found": {
         "ar": "المطالبة المسجلة غير موجودة: أعد فتح الشاشة واختر الفترة مرة أخرى",
         "en": "The issued claim was not found: reopen the screen and choose the period again",
