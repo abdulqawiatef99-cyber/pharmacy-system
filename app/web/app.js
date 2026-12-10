@@ -2831,7 +2831,7 @@ function bindQuickAdd() {
     const net = exactPiasters($("#qaNet").value), qty = typedWhole($("#qaQty").value);
     if (net == null || !(Number(qty) > 0)) { toast("اكتب سعر الصيدلي والكمية الأول", true); return; }
     if (!vatBp()) { toast("الصنف ليس له نسبة ضريبة: حدّدها من بطاقة الصنف الأول", true); return; }
-    $("#qaTax").value = money(Math.round((net * qty * vatBp()) / 10000));
+    $("#qaTax").value = moneyInput(Math.round((net * qty * vatBp()) / 10000));
     $("#qaTaxMode").value = "0";
   });
   // U2-1: Enter moves to the next box, the last one adds the line and goes back to the item search; the arrows
