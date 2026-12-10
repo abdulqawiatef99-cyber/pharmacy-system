@@ -1074,6 +1074,16 @@ class Sales:
             approved = l.get("discount_approved_bp") if l["discount_approved_by"] else None
             if fixed and bp > ctx.discount_limit_bp and (approved is None or bp > approved):
                 raise discount_denied(ctx, bp, label=f"خصم {egp(fixed)} ج على الصنف")
+            # Codex audit 4 (P1-3): the line's own percentage is rechecked here too. A cashier typed it while his
+            # limit allowed it, the owner took the right away, and checkout still posted it; only an approval
+            # recorded for that rate lets it through now. A contract's discount is the customer's agreement.
+            if l["discount_bp"] and l.get("discount_source") != "contract" \
+                    and l["discount_bp"] > ctx.discount_limit_bp:
+                # discount_approved_bp is written for a fixed discount's share; a percent line's own rate is it
+                approved_rate = l["discount_approved_bp"] if l.get("discount_approved_bp") is not None \
+                    else l["discount_bp"]
+                if not l["discount_approved_by"] or l["discount_bp"] > approved_rate:
+                    raise discount_denied(ctx, l["discount_bp"])
         if preview["invoice_discount_amount"]:
             # U2-0: a line removed after the invoice discount was typed can leave it bigger than the invoice;
             # completing would swallow the items silently (independent review on U2-0)
