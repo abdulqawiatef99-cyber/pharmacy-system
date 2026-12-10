@@ -265,10 +265,20 @@ def uncovered_gap(db: Database, org: str, branch: str, customer_id: str | None, 
     start, end = date.fromisoformat(prev["date_to"]) + timedelta(days=1), first_day - timedelta(days=1)
     if start > end:
         return None
+    lo, hi = local_day_bounds(start)[0], local_day_bounds(end)[1]
     n = db.one("SELECT count(*) n FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
-               " AND completed_at>=? AND completed_at<?",
-               (org, customer_id, local_day_bounds(start)[0], local_day_bounds(end)[1]))["n"]
-    return {"from": start.isoformat(), "to": end.isoformat(), "invoices": int(n)}
+               " AND completed_at>=? AND completed_at<?", (org, customer_id, lo, hi))["n"]
+    # Codex H2 (10/12/2026): the gap was measured by its invoices alone, so a gap that held only returns went
+    # through - the return was in no claim, and no later claim could reach those days either (a period before the
+    # last issued one is refused), so the credit the hospital was owed for it was lost. Everything claimable
+    # counts: the invoices, the returns of earlier invoices, and an invoice voided in the gap.
+    back = db.one("SELECT count(*) n FROM sale_returns r JOIN sales s ON s.id=r.sale_id AND s.org_id=r.org_id"
+                  " WHERE r.org_id=? AND s.customer_id=? AND r.created_at>=? AND r.created_at<?"
+                  " AND s.completed_at<?", (org, customer_id, lo, hi, lo))["n"]
+    voids = db.one("SELECT count(*) n FROM sales WHERE org_id=? AND customer_id=? AND status='voided'"
+                   " AND voided_at>=? AND voided_at<? AND completed_at<?", (org, customer_id, lo, hi, lo))["n"]
+    return {"from": start.isoformat(), "to": end.isoformat(), "invoices": int(n),
+            "returns": int(back) + int(voids)}
 
 
 def last_issued(db: Database, org: str, branch: str, customer_id: str | None) -> dict | None:
@@ -427,11 +437,13 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             raise Conflict(msg("hikma.claim_changed", now=f"{r['total'] / 100:,.2f}"), code="claim_changed",
                            details={"fingerprint": r["fingerprint"], "total": r["total"]})
         gap = r.get("gap")
-        if gap and gap["invoices"]:
-            # days with the hospital's invoices left between the claim before and this one: refused, with the day
-            # to start from, instead of recording a claim that leaves them billed by nobody
-            raise Conflict(msg("hikma.claim_gap", count=gap["invoices"], start=gap["from"], end=gap["to"],
-                               first_day=gap["from"]),
+        if gap and (gap["invoices"] or gap.get("returns")):
+            # days with the hospital's invoices, returns or voids left between the claim before and this one:
+            # refused, with the day to start from, instead of recording a claim that leaves them billed by nobody
+            key = ("hikma.claim_gap" if not gap.get("returns") else
+                   "hikma.claim_gap_both" if gap["invoices"] else "hikma.claim_gap_returns")
+            raise Conflict(msg(key, count=gap["invoices"], returns=gap.get("returns", 0), start=gap["from"],
+                               end=gap["to"], first_day=gap["from"]),
                            code="claim_gap", details=gap)
         snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
                            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},

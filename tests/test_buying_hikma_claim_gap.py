@@ -48,7 +48,7 @@ class TestClaimGap(SalesCase):
         self.sell_on(8)                                    # after the issued claim, before the next one's first day
         self.sell_on(3)
         r = hk.claim(self.db, self.ctx, "shibin", self.day(7), self.day(0))
-        self.assertEqual(r["gap"], {"from": self.day(9), "to": self.day(8), "invoices": 1})
+        self.assertEqual(r["gap"], {"from": self.day(9), "to": self.day(8), "invoices": 1, "returns": 0})
         with self.assertRaises(Conflict) as e:
             hk.issue(self.db, self.ctx, "shibin", r["from"], r["to"], expected=r["fingerprint"])
         self.assertEqual(e.exception.code, "claim_gap")
@@ -66,7 +66,7 @@ class TestClaimGap(SalesCase):
         self.issue(20, 10)
         self.sell_on(3)
         r = hk.claim(self.db, self.ctx, "shibin", self.day(7), self.day(0))
-        self.assertEqual(r["gap"], {"from": self.day(9), "to": self.day(8), "invoices": 0})
+        self.assertEqual(r["gap"], {"from": self.day(9), "to": self.day(8), "invoices": 0, "returns": 0})
         self.issue(7, 0)
         self.assertEqual(self.claims(), 2)
 

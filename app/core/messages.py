@@ -385,6 +385,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
     },
+    "hikma.claim_gap_returns": {
+        "ar": "في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، {count} مرتجع أو إلغاء فاتورة للمستشفى، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's returns or voided invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
+    "hikma.claim_gap_both": {
+        "ar": "توجد {count} فاتورة و{returns} مرتجع للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's invoices and {returns} returns fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
     "hikma.claim_not_found": {
         "ar": "المطالبة المسجلة غير موجودة: أعد فتح الشاشة واختر الفترة مرة أخرى",
         "en": "The issued claim was not found: reopen the screen and choose the period again",
