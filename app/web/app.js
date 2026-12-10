@@ -7009,7 +7009,7 @@ async function viewHikmaClaim() {
     $("#hkSetBox").className = "";
     $("#hkSetBox").innerHTML = Object.entries(st).map(([k, v]) => `<div class="row" data-b="${esc(k)}"><b>${esc(v.title)}</b>
       <input data-cq placeholder="دوّر على العميل" autocomplete="off"><span data-cn class="muted">${v.customer_id ? "✓ متحدد" : "⚠ مش متحدد"}</span>
-      <label class="f">الدفعة المقدمة (ج) <input data-adv type="number" min="0" step="0.01" value="${money(v.advance)}"></label>
+      <span class="muted">الدفعة المقدمة ${money(v.advance)} ج — ثابتة على الفرعين</span>
       <button class="btn small" data-save>حفظ</button><div data-cr class="cands"></div></div>`).join("");
     $("#hkSetBox").querySelectorAll("[data-b]").forEach((row) => {
       let cid = st[row.dataset.b].customer_id;
@@ -7020,7 +7020,8 @@ async function viewHikmaClaim() {
         row.querySelectorAll("[data-c]").forEach((b) => b.addEventListener("click", () => { cid = b.dataset.c; row.querySelector("[data-cn]").textContent = `✓ ${b.textContent}`; row.querySelector("[data-cr]").innerHTML = ""; }));
       });
       row.querySelector("[data-save]").addEventListener("click", async () => {
-        try { await api("/api/settings/hikma-claim", { method: "PUT", body: { branch: row.dataset.b, customer_id: cid, advance: toPiasters(row.querySelector("[data-adv]").value) || 0 } }); toast("اتحفظ"); }
+        // Codex H8: the advance is the agreed 10,000 a branch, so the screen saves the customer only
+        try { await api("/api/settings/hikma-claim", { method: "PUT", body: { branch: row.dataset.b, customer_id: cid } }); toast("اتحفظ"); }
         catch (er) { toast(er.message, true); }
       });
     });

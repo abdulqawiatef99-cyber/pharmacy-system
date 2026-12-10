@@ -3924,8 +3924,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             b = await body(req)
+            # Codex H8: the advance is fixed at the agreed 10,000 a branch, so the screen need not send it
+            adv = b.get("advance")
             return J(hk.save_settings(db, ctx, str(b.get("branch") or ""), b.get("customer_id") or None,
-                                      _int(b.get("advance"), "advance")))
+                                      None if adv is None else _int(adv, "advance")))
         ctx.require("costs.read")
         ctx.require("sales.totals")
         return J(hk.settings(db, ctx.org_id))

@@ -385,6 +385,30 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
     },
+    "hikma.claim_period_open": {
+        "ar": "الفترة لم تنتهِ بعد: يوم {to} لم ينتهِ، وأي فاتورة أو مرتجع بعده لن يدخل المطالبة. سجّل المطالبة بعد انتهاء اليوم",
+        "en": "The period is still open: {to} has not ended yet, and any invoice or return after now would be left out of the claim. Record the claim after that day ends",
+    },
+    "hikma.customer_shared": {
+        "ar": "الفرع {this} والفرع {branch} مربوطان بنفس العميل: فواتير هذا العميل ستُحسب مرتين، مرة في كل مطالبة. غيّر عميل أحد الفرعين من إعدادات المطالبة",
+        "en": "The {this} branch and the {branch} branch are set to the same customer: that customer's invoices would be charged twice, once on each claim. Change one branch's customer in the claim settings",
+    },
+    "hikma.claim_regen_narrower": {
+        "ar": "المطالبة المسجلة من {start} إلى {end}: إعادة توليدها بفترة أضيق تترك أيامًا خارج أي مطالبة وتمسح خصم مرتجع مسجل عليها. اجعل الفترة كما هي أو أوسع",
+        "en": "The issued claim covers {start} to {end}: regenerating it with a narrower period leaves days in no claim and erases a reversal recorded on it. Keep that period, or make it wider",
+    },
+    "hikma.claim_gap_returns": {
+        "ar": "في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، {count} مرتجع أو إلغاء فاتورة للمستشفى، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's returns or voided invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
+    "hikma.claim_gap_both": {
+        "ar": "توجد {count} فاتورة و{returns} مرتجع للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's invoices and {returns} returns fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
+    "hikma.advance_fixed": {
+        "ar": "الدفعة المقدمة ثابتة 10,000 جنيه لكل فرع ولا تتغير من الإعدادات: المطالبة تخصمها من الفترة وتضيف دفعة الفترة التالية، وتغييرها يبعد الرقم المحسوب عن المتفق عليه",
+        "en": "The advance is the agreed 10,000 EGP on every branch and is not changed from the settings: the claim takes it off the period and adds the next one, so another figure moves the net away from the agreed amount",
+    },
     "hikma.claim_not_found": {
         "ar": "المطالبة المسجلة غير موجودة: أعد فتح الشاشة واختر الفترة مرة أخرى",
         "en": "The issued claim was not found: reopen the screen and choose the period again",
