@@ -24,6 +24,9 @@ NODE = shutil.which("node")
 CAIRO = ZoneInfo("Africa/Cairo")
 
 
+# Windows has no time.tzset(): a test there cannot move the process's own clock, so these pin the rule where it can
+# be moved (Linux CI), the way tests/test_review_324_reports.py does (Codex P1 on #770)
+@unittest.skipUnless(hasattr(time_mod, "tzset"), "needs a settable time zone")
 class TzCase(unittest.TestCase):
     """Runs with a chosen TZ and always puts the machine's own back."""
 
