@@ -385,6 +385,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
     },
+    "hikma.claim_regen_narrower": {
+        "ar": "المطالبة المسجلة من {start} إلى {end}: إعادة توليدها بفترة أضيق تسيب أيام خارج أي مطالبة وتمسح خصم مرتجع مسجل عليها. خلي الفترة من {start} إلى {end} أو أوسع",
+        "en": "The issued claim covers {start} to {end}: regenerating it with a narrower period leaves days in no claim and erases a reversal recorded on it. Keep the period {start} to {end}, or wider",
+    },
     "hikma.claim_gap_returns": {
         "ar": "في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، {count} مرتجع أو إلغاء فاتورة للمستشفى، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's returns or voided invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",

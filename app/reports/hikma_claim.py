@@ -579,6 +579,15 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                            code="claim_regen_overlap",
                            details={"claim_id": other["id"], "from": other["date_from"], "to": other["date_to"],
                                     "total": other["total"], "note": other["note"]})
+        # Codex H3 (10/12/2026): the regeneration wrote the form's own dates onto the row, so a period narrower than
+        # the issued one dropped the days it did not cover - and a return dated in them was then reversed by no claim
+        # at all (the row that took it off lost them), while no later claim can reach them: a period before the last
+        # issued one is refused. A correction keeps the claim's days or widens them, never narrows them.
+        row = db.one("SELECT date_from, date_to FROM hikma_claims WHERE id=? AND org_id=?", (regen, org))
+        if row and (d1.isoformat() > row["date_from"] or d2.isoformat() < row["date_to"]):
+            raise Conflict(msg("hikma.claim_regen_narrower", start=row["date_from"], end=row["date_to"]),
+                           code="claim_regen_narrower",
+                           details={"claim_id": regen, "from": row["date_from"], "to": row["date_to"]})
     if not cid:
         raise ValidationFailed("اختار عميل الفرع ده الأول (مفيش عميل بكود إي ستوك المتفق عليه)", code="no_customer")
     if not regen:
