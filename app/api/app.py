@@ -868,6 +868,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def _count_login_attempt(ip: str, account: str, kind: str) -> None:
         # the count is one pharmacy's business (SD-04b): the attempt is filed under the pharmacy the account
         # belongs to, and under none when the name belongs to no pharmacy or to more than one
+        if kind == "refused":
+            # Codex audit 4, P1 7: a refused sign-in writes nothing. It is counted in memory and written in one
+            # go later (login_attempts.flush), so a stream of guesses never touches the till's write lock - and the
+            # owner's screen still shows the tries the ceiling refused (it flushes before it reads).
+            login_attempts.note_refusal(db, ip, account)
+            return
         org_id = await run_in_threadpool(login_attempts.org_for, db, account)
         await run_in_threadpool(login_attempts.bump, db, ip, account, org_id, kind)
 
@@ -1499,7 +1505,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def audit_list(req):
         qp = req.query_params
-        return J(await off_loop(audit.listing, db, ctx_of(req), qp.get("from", ""), qp.get("to", ""),
+        ctx = ctx_of(req)
+        # the refusals counted since the last flush are written before the read snapshot opens (a write inside one
+        # is refused): the screen the owner reads must show the tries that really happened (SD-04b)
+        await run_in_threadpool(login_attempts.flush, db)
+        return J(await off_loop(audit.listing, db, ctx, qp.get("from", ""), qp.get("to", ""),
                                 qp.get("user") or None, qp.get("group") or None))
 
     @handler
@@ -4929,9 +4939,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def lifespan(_app):
         from ..core.daily import DailyChecks
         daily = DailyChecks(db)
+        refusals = login_attempts.RefusalFlusher(db)
         if auto_backup:
             autob.start()
             daily.start()
+            refusals.start()
             from ..catalog import matching
             threading.Thread(target=matching.prewarm, args=(db,), daemon=True, name="catalog-search").start()
             # #202: stock integrity check on every start, in the background so the screens open at once
@@ -4943,6 +4955,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         finally:
             if auto_backup:
                 daily.stop()
+                refusals.stop()
                 await run_in_threadpool(autob.stop)
 
     from .hostcheck import HostAllowlist
