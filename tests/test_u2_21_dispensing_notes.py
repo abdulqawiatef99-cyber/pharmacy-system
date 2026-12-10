@@ -208,3 +208,11 @@ class TestLegalRules(SalesCase):
             self.s.complete(self.ctx, sid, paid_cash=d["total"],
                             safety_decisions={0: "أحمد 01001234567", 1: "منى 01112223334"})
         self.assertEqual(e.exception.code, "one_patient_per_invoice")
+
+    def test_no_answer_yet_returns_the_findings(self):
+        it = self._item("Sinutab 20 tab", "pseudoephedrine")
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        with self.assertRaises(Conflict) as e:                            # the exchange screen needs the boxes
+            self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={})
+        self.assertEqual(e.exception.code, "safety_unresolved")

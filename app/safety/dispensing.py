@@ -281,7 +281,10 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
         days = (notes.get(name) or {}).get("repeat_days")
         if not days:
             continue
-        mine = _phones(decisions.get(i) if i in decisions else decisions.get(str(i)))
+        answer = decisions.get(i) if i in decisions else decisions.get(str(i))
+        if not (answer or "").strip():
+            continue                    # no answer yet: resolve() returns the findings so the screen shows the box
+        mine = _phones(answer)
         if not mine:
             raise ValidationFailed(msg("sale.patient_phone_required"), code="patient_phone_required")
         if len(mine) > 1 or (seen and mine != seen):
