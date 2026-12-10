@@ -238,9 +238,14 @@ class Purchasing:
                                code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         rows = []
-        # M-021: catalog matching is a read; resolve every line before the write transaction is opened so
-        # the lock covers only the inserts, the totals and the audit row (needs app/catalog/matching.py
-        # confirmed read-only - see the proposal).
+        # M-021, the import path only: catalog matching is a read, so every line is resolved before the write
+        # transaction is opened and the lock covers just the inserts, the totals and the audit row (needs
+        # app/catalog/matching.py confirmed read-only - see the proposal). The other two callers still match
+        # inside a write transaction and are out of this patch's scope: _rematch (from update_header) and add_line.
+        dup = self._duplicate_file_id(ctx, file_id)   # the same file twice: refuse before the matching work
+        if dup:
+            raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+                           details={"invoice_id": dup})
         for n, l in enumerate(ex.lines, start=1):
             row = {
                 "id": new_id(), "invoice_id": inv_id, "org_id": ctx.org_id, "line_no": n,
@@ -257,16 +262,12 @@ class Purchasing:
             self._apply_match(ctx, row, supplier_id)
             rows.append(row)
         with self.db.transaction():
-            if file_id:
-                # asked again under the write lock: two uploads of one file both passed the check in
-                # import_file before either draft existed, and both could be approved (#324 S18)
-                dup = self.db.one(
-                    "SELECT pi.id FROM purchase_invoices pi JOIN source_files f ON f.id=pi.source_file_id"
-                    " WHERE pi.org_id=? AND pi.status<>'cancelled' AND f.sha256=(SELECT sha256 FROM source_files"
-                    " WHERE id=? AND org_id=?)", (ctx.org_id, file_id, ctx.org_id))
-                if dup:
-                    raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
-                                   details={"invoice_id": dup["id"]})
+            # asked again under the write lock: two uploads of one file both passed the check in
+            # import_file before either draft existed, and both could be approved (#324 S18)
+            dup = self._duplicate_file_id(ctx, file_id)
+            if dup:
+                raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+                               details={"invoice_id": dup})
             # the program's own serial (0041, owner: shown next to the supplier's invoice number), per branch
             self.db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'purchase',1)"
                             " ON CONFLICT(org_id, branch_id, kind) DO NOTHING", (ctx.org_id, ctx.branch_id))
@@ -291,6 +292,18 @@ class Purchasing:
                          after={"method": ex.method, "lines": len(ex.lines), "file_id": file_id,
                                 "warnings": ex.warnings})
         return inv_id
+
+    def _duplicate_file_id(self, ctx: Context, file_id: str | None) -> str | None:
+        """The live invoice already made from this source file, if any. One read, no write, so the same
+        call is safe both before the write transaction (the early refusal) and inside it (the race guard:
+        two uploads of one file pass every read check at once, #324 S18)."""
+        if not file_id:
+            return None
+        row = self.db.one(
+            "SELECT pi.id FROM purchase_invoices pi JOIN source_files f ON f.id=pi.source_file_id"
+            " WHERE pi.org_id=? AND pi.status<>'cancelled' AND f.sha256=(SELECT sha256 FROM source_files"
+            " WHERE id=? AND org_id=?)", (ctx.org_id, file_id, ctx.org_id))
+        return row["id"] if row else None
 
     def _own_supplier(self, ctx: Context, supplier_id: str) -> None:
         if not self.db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id)):
