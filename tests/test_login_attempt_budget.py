@@ -34,6 +34,11 @@ class TestAddressBudget(APICase):
                            json={"username": "owner", "password": f"Wrong-Pass-{i:03d}"}, headers=H)
 
     def test_fifty_wrong_passwords_from_one_address_end_in_429(self):
+        # The screen keeps one line per minute: a run that crosses a minute boundary rightly shows two lines
+        # (CI 10/12/2026 01:43:59 -> 01:44:00). Start at the top of a minute when the current one is nearly over.
+        second = time.localtime().tm_sec
+        if second >= 45:
+            time.sleep(61 - second)
         c = TestClient(self.app, client=REMOTE)
         self.addCleanup(c.close)
         codes = []
