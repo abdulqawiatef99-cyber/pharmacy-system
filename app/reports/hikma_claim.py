@@ -388,6 +388,34 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     return groups
 
 
+def _carried_by_claim(db: Database, org: str, branch: str, customer_id: str | None, sale_ids) -> set[str]:
+    """The sales among `sale_ids` whose day falls inside a claim this branch issued for this customer: the invoices a
+    claim actually charged.
+
+    Codex H6 (10/12/2026): the reversal of an earlier period's returns fell back to the returned invoice itself when no
+    claim had carried it (sold before the first claim was ever issued, or in a period nobody claimed). Nothing was
+    charged for that invoice, so the credit came off against nothing - the hospital was refunded the goods once at the
+    counter and again on the claim (17.39 EGP on the audit's example)."""
+    from ..sales.service import local_day_bounds
+    ids = sorted(set(sale_ids))
+    if not ids:
+        return set()
+    spans = [(local_day_bounds(date.fromisoformat(c["date_from"]))[0],
+              local_day_bounds(date.fromisoformat(c["date_to"]))[1])
+             for c in db.all("SELECT date_from, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
+                             " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id))]
+    if not spans:
+        return set()
+    out: set[str] = set()
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        for r in db.all(f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})",
+                        (org, *part)):
+            if any(lo <= r["completed_at"] < hi for lo, hi in spans):
+                out.add(r["id"])
+    return out
+
+
 def _voided_after_their_claim(db: Database, org: str, branch: str, customer_id: str | None, lo: str,
                              hi: str) -> list[dict]:
     """The invoices this customer completed before the period and voided inside it, that a claim issued before the
@@ -698,6 +726,10 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         " JOIN sales s ON s.id=r.sale_id AND s.org_id=r.org_id WHERE r.org_id=? AND s.customer_id=?"
         " AND r.created_at>=? AND r.created_at<? AND s.completed_at<?"
         " GROUP BY coalesce(r.part_of,r.id), r.created_at, s.id", (org, cid, lo, hi, lo))]
+    # Codex H6 (10/12/2026): only the invoices an issued claim carried are reversed. A return of an invoice no claim
+    # carried credits nothing: it was never charged, so the credit would come off against nothing.
+    carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period})
+    period = [r for r in period if r["sid"] in carried]
     in_period = {r["id"]: r for r in period}
     # each sale's returns are replayed oldest first, from before the period too, so a lot taken by an earlier return
     # is never taken again (Codex P1 on #416); only the returns inside the period are counted

@@ -87,6 +87,9 @@ class TestIssuedClaim(Base):
         with self.db.transaction():      # the sale belongs to an earlier period, its return to this one
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
         self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="credit", reason="test")
+        # Codex H6 (10/12/2026): only an invoice a claim carried is reversed, so January's claim is issued here
+        jan = hk.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31")
+        hk.issue(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", expected=jan["fingerprint"])
         with self.db.transaction():      # the return falls inside the period, which ends yesterday (H5)
             self.db.execute("UPDATE sale_returns SET created_at=? WHERE rowid=(SELECT max(rowid) FROM sale_returns"
                             " WHERE org_id=? AND sale_id=?)",
@@ -110,6 +113,11 @@ class TestIssuedClaim(Base):
         """Ends yesterday: Codex H5 (10/12/2026) refuses to record a period whose last day has not ended."""
         t = date.fromisoformat(today())
         return (t - timedelta(days=days + 1)).isoformat(), (t - timedelta(days=1)).isoformat()
+
+    def claims(self):
+        """The rows these tests count: the January claim `setUp` issues is not one of them (Codex H6 needs it so the
+        return has a claim to come off)."""
+        return [r["id"] for r in self.db.all("SELECT id FROM hikma_claims WHERE date_from<>'2026-01-01'")]
 
     def issue(self, d1, d2, branch="shibin", regen=None, shown=None, **kw):
         """What the screen does: show the claim, then record the figures it showed.
@@ -149,7 +157,7 @@ class TestIssuedClaim(Base):
         self.assertEqual(again["claim"]["due"], first["claim"]["due"])
         self.assertEqual(again["saved"]["id"], first["saved"]["id"])          # the same row, corrected
         self.assertEqual(again["saved"]["note"], "مطالبة الشهر اتصلحت")
-        self.assertEqual(len(self.db.all("SELECT id FROM hikma_claims")), 1)
+        self.assertEqual(len(self.claims()), 1)
 
     def test_a_one_character_reason_is_not_a_reason(self):
         """v2: the reason was only checked for being non-empty, so «x» opened an issued period."""
@@ -171,7 +179,7 @@ class TestIssuedClaim(Base):
         row = dict(self.db.one("SELECT * FROM hikma_claims WHERE id=?", (before["id"],)))
         self.assertEqual((row["date_from"], row["date_to"], row["total"], row["due"]),
                          (before["date_from"], before["date_to"], before["total"], before["due"]))
-        self.assertEqual(len(self.db.all("SELECT id FROM hikma_claims")), 1)   # and nothing was issued for `other`
+        self.assertEqual(len(self.claims()), 1)   # and nothing was issued for `other`
         self.assertEqual(hk.claim(self.db, self.ctx, "shibin", other, other)["saved"], None)
 
     def test_regenerating_a_period_that_swallows_a_second_issued_claim_is_refused(self):
@@ -183,7 +191,7 @@ class TestIssuedClaim(Base):
         b1, b2 = (t - timedelta(days=4)).isoformat(), (t - timedelta(days=1)).isoformat()
         a = self.issue(a1, a2)["saved"]
         b = self.issue(b1, b2)["saved"]
-        self.assertEqual(len(self.db.all("SELECT id FROM hikma_claims")), 2)
+        self.assertEqual(len(self.claims()), 2)
         with self.assertRaises(Conflict) as e:       # a regeneration asked for a period that covers both claims
             hk.claim(self.db, self.ctx, "shibin", a1, b2, regen=a["id"])
         self.assertEqual(e.exception.code, "claim_regen_overlap")
@@ -192,7 +200,8 @@ class TestIssuedClaim(Base):
         with self.assertRaises(Conflict) as e:       # and the write is refused, not only the read
             self.issue(a1, b2, regen=a["id"], note="إعادة توليد بتغطي مطالبتين")
         self.assertEqual(e.exception.code, "claim_regen_overlap")
-        rows = {r["id"]: dict(r) for r in self.db.all("SELECT * FROM hikma_claims")}
+        rows = {r["id"]: dict(r) for r in self.db.all("SELECT * FROM hikma_claims"
+                                                      " WHERE date_from<>'2026-01-01'")}
         self.assertEqual(len(rows), 2)               # neither row moved
         self.assertEqual((rows[a["id"]]["date_from"], rows[a["id"]]["date_to"]), (a1, a2))
         self.assertEqual((rows[b["id"]]["date_from"], rows[b["id"]]["date_to"]), (b1, b2))
@@ -211,7 +220,7 @@ class TestIssuedClaim(Base):
             self.assertEqual(e.code, "claim_changed")
         else:
             self.fail("figures the owner never saw were recorded")
-        self.assertEqual(self.db.all("SELECT id FROM hikma_claims"), [])
+        self.assertEqual(self.claims(), [])
         fresh = hk.claim(self.db, self.ctx, "shibin", d1, d2)
         if "fingerprint" in fresh:                       # v2 only: the screen can tell the two apart
             self.assertNotEqual(fresh["fingerprint"], shown["fingerprint"])

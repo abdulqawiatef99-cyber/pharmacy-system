@@ -17,6 +17,13 @@ class TestHikmaClaim(SalesCase):
             self.db.execute("INSERT INTO customers (id, org_id, name, credit_limit, notes) VALUES (?,?,?,?,?)",
                             (self.cust, self.ctx.org_id, "مستشفى تجربة شبين", 10_000_000, "كود إي ستوك: 50"))
 
+    def carry_january(self):
+        """Issue January's claim, so the invoice these tests move to 2026-01-05 is one a claim carried: Codex H6
+        (10/12/2026) reverses only the invoices a claim charged, and a return of an invoice in no claim credits
+        nothing."""
+        r = hk.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31")
+        return hk.issue(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", expected=r["fingerprint"])
+
     def sell(self, units, disc=0):
         sid = self.s.create(self.ctx, self.cust)
         d = self.s.add_line(self.ctx, sid, self.pan, units=units)
@@ -48,6 +55,7 @@ class TestHikmaClaim(SalesCase):
         # the same return seen as one of an earlier period's sale
         with self.db.transaction():
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
+        self.carry_january()
         r = hk.claim(self.db, self.ctx, "shibin", today(), today())
         pr = r["previous_returns"]
         self.assertEqual(pr["value"], 1900)
@@ -103,6 +111,7 @@ class TestHikmaReviewFixes(TestHikmaClaim):
             self.db.execute("UPDATE batches SET owner='hospital' WHERE item_id=?", (self.pan,))
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
         self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="credit", reason="test")
+        self.carry_january()
         pr = hk.claim(self.db, self.ctx, "shibin", today(), today())["previous_returns"]
         margin = 1900 - pr["cost"]
         self.assertEqual(pr["due"], margin - (margin + 1) // 2)
@@ -133,6 +142,7 @@ class TestCodexOn416(TestHikmaClaim):
                             " created_at) VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
                             (rid, self.ctx.org_id, sid, d["total"], "credit", "قديم", self.ctx.user_id))
             audit.record(self.db, self.ctx, "sale.return", "sale", sid, after={"return_id": rid, "lines": lines})
+        self.carry_january()
         pr = hk.claim(self.db, self.ctx, "shibin", today(), today())["previous_returns"]
         self.assertEqual(pr["value"], d["total"])
 
@@ -146,6 +156,7 @@ class TestCodexOn416Replay(TestHikmaClaim):
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
         self.s.return_items(self.ctx, d["id"], {lid: 1}, refund_method="credit", reason="test")
         self.s.return_items(self.ctx, d["id"], {lid: 1}, refund_method="credit", reason="test")
+        self.carry_january()
         by = hk.claim(self.db, self.ctx, "shibin", today(), today())["previous_returns"]["by_owner"]
         self.assertGreater(by["hospital"], 0)             # the first return took the one hospital unit
         self.assertGreater(by["pharmacy"], 0)             # the second one an OLD (pharmacy) unit, not the same lot again
