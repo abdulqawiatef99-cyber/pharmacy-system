@@ -126,6 +126,21 @@ input.ai { border-color: var(--ai); }
 .alertbar .narrow { display: none; }
 .alertbar:hover, .alertbar:focus-visible { text-decoration: underline; }
 @media (max-width: 700px) { .alertbar .wide { display: none; } .alertbar .narrow { display: inline; } }
+/* the dhikr strip's own line and its stop button (owner 10/12). The line is pinned inside the strip's fixed
+   1.4em box and moves with transform and opacity only, so the motion never changes the strip's height, the
+   page's reserve (--dhikr-h) or the place of anything on the screen. The strip stays pointer-events: none and
+   only the button takes a click, so nothing under the strip is ever blocked. */
+.dhikr-line {
+  position: absolute; inset-block: 0; inset-inline: 2.5em; display: block; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; will-change: transform, opacity;
+}
+.dhikr-stop {
+  position: absolute; inset-inline-end: 2px; inset-block-start: 50%; transform: translateY(-50%);
+  inline-size: 2.15em; block-size: 1.45em; padding: 0; border: 1px solid currentColor; border-radius: 4px;
+  background: transparent; color: inherit; font: inherit; font-size: .95em; line-height: 1; opacity: .6;
+  cursor: pointer; pointer-events: auto;
+}
+.dhikr-stop:hover, .dhikr-stop:focus-visible { opacity: 1; background: var(--line, rgba(0, 0, 0, .12)); }
 /* the two bottom strips are reserved on the page itself, so the last row of any screen stays above them */
 body { padding-bottom: calc(var(--dhikr-h, 0px) + var(--alertbar-h, 0px)); }
 .login { max-width: 380px; margin: 10vh auto; }

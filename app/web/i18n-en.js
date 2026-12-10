@@ -3838,6 +3838,8 @@ window.I18N_EN = {
 "الذِكر ومواعيد الشغل": "Dhikr and work hours",
 "شريط ذِكر صغير تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)": "A small dhikr strip at the bottom of the screen (covers no button, never stops a sale)",
 "الذِكر": "Dhikr",
+"إيقاف حركة الذكر": "Stop the dhikr motion",
+"تشغيل حركة الذكر": "Start the dhikr motion",
 "قبل آخر الميعاد بربع ساعة البرنامج بيفكّر الموظف يقفل الشيفت ويسجل انصرافه. تذكير بس.": "A quarter of an hour before the end of his hours the program reminds the employee to close the shift and sign out. A reminder only.",
 "بيتحمل…": "Loading…",
 "اكتب الميعادين (من ولحد) أو سيبهم فاضيين": "Fill both times (from and until) or leave both empty",

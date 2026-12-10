@@ -704,6 +704,15 @@ document.addEventListener("click", (e) => {
 // the layout reserves their height (--dhikr-h, --alertbar-h) so nothing is ever drawn behind them, and the
 // work-hours reminder is one toast WARN_MIN minutes before the end of the person's hours. Neither stops work.
 let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false;
+// the dhikr strip's own motion (owner 10/12): one line every 20 s, sliding down from the top of the strip in 0.6 s.
+// It is transform and opacity only, inside the strip's fixed 1.4em box, so the strip keeps its height and nothing
+// on the screen moves or scrolls. "off" in localStorage means someone pressed the button on this screen: the strip
+// comes back still after a reload, and a second press (which stores "on") brings the motion back for good.
+const DHIKR_EVERY = 20000, DHIKR_SLIDE = 600;
+const dhikrReducedMotion = () => typeof matchMedia === "function"
+  && matchMedia("(prefers-reduced-motion: reduce)").matches;
+function dhikrMotionStored() { try { return localStorage.getItem("dhikrMotion"); } catch { return null; } }
+function dhikrMotionSet(v) { try { localStorage.setItem("dhikrMotion", v); } catch { /* storage blocked: this screen only */ } }
 function staffUiStop() {                 // on sign-out and before every reload of the settings (review P1)
   STAFF_TIMERS.forEach(clearInterval); STAFF_TIMERS = [];
   document.getElementById("dhikrBar")?.remove();
@@ -803,14 +812,50 @@ async function staffUi(force = false) {
   STAFF_TIMERS.push(setInterval(() => { staffUi(true); }, 600000));
   if (cfg.dhikr.length) {
     const bar = Object.assign(document.createElement("div"), { id: "dhikrBar", className: "dhikr noprint" });
-    bar.setAttribute("aria-hidden", "true");
     bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);bottom:var(--dhikr-bottom,0px);height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
       + "pointer-events:none;overflow:hidden;white-space:nowrap;text-align:center;z-index:1;background:var(--panel,transparent)";
-    let i = 0;
-    const show = () => { bar.textContent = cfg.dhikr[i++ % cfg.dhikr.length]; };
-    show(); STAFF_TIMERS.push(setInterval(show, 20000));
+    // the button is the only part of the strip that takes a click: the strip itself stays pointer-events: none, so
+    // nothing under it is ever blocked (CSS: .dhikr-stop)
+    const stop = Object.assign(document.createElement("button"), { type: "button", className: "dhikr-stop" });
+    bar.append(stop);
+    let i = 0, current = null, timer = null;
+    const paint = (slide) => {                 // the next dhikr, on its own line, over the one that is leaving
+      const line = Object.assign(document.createElement("span"), { className: "dhikr-line",
+                                                                   textContent: cfg.dhikr[i++ % cfg.dhikr.length] });
+      line.setAttribute("aria-hidden", "true");   // read by nobody: the strip is decoration, the button is not
+      const old = current;
+      bar.insertBefore(line, stop);            // the button stays the last child, so it draws over both lines
+      current = line;
+      if (!slide || !old) { old?.remove(); return; }
+      line.animate([{ transform: "translateY(-100%)", opacity: 0 }, { transform: "translateY(0)", opacity: 1 }],
+                   { duration: DHIKR_SLIDE, easing: "ease-out" });
+      const out = old.animate([{ transform: "translateY(0)", opacity: 1 }, { transform: "translateY(100%)", opacity: 0 }],
+                              { duration: DHIKR_SLIDE, easing: "ease-in" });
+      out.finished.then(() => old.remove(), () => old.remove());   // cancelled (a press): it leaves all the same
+    };
+    const stored = dhikrMotionStored();
+    let moving = stored === "on" || (stored !== "off" && !dhikrReducedMotion());   // the person's press wins
+    const label = () => (moving ? "إيقاف حركة الذكر" : "تشغيل حركة الذكر");
+    const syncStop = () => { stop.textContent = moving ? "⏸" : "▶"; stop.title = label();
+      stop.setAttribute("aria-label", label()); };
+    const startTicker = () => { if (!moving || timer) return; timer = setInterval(() => paint(true), DHIKR_EVERY);
+      STAFF_TIMERS.push(timer); };
+    stop.addEventListener("click", () => {
+      moving = !moving;
+      dhikrMotionSet(moving ? "on" : "off");
+      if (moving) { startTicker(); paint(true); }     // a press that brings it back shows it at once
+      else {
+        clearInterval(timer); timer = null;
+        bar.querySelectorAll(".dhikr-line").forEach((el) => {
+          el.getAnimations().forEach((a) => a.cancel());
+          if (el !== current) el.remove();            // a half-faded line leaves the strip still
+        });
+      }
+      syncStop();
+    });
     document.body.append(bar);
     document.body.style.setProperty("--dhikr-h", "1.6em");
+    paint(false); syncStop(); startTicker();
   }
   renderAlertBar(await strip);           // above the dhikr bar (CSS: bottom: var(--dhikr-h))
   const h = cfg.hours;
