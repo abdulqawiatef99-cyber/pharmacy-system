@@ -38,7 +38,7 @@ class DocCase(PlanCase):
 
     def closed_shift(self):
         self.sell(self.pan, units=1)
-        return self.call("POST", "/api/cash/close", 200, json={"float_ack": True, "denominations": {"10000": 1}, "note": "ملاحظة الإغلاق"})["id"]
+        return self.call("POST", "/api/cash/close", 200, json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": "ملاحظة الإغلاق"})["id"]
 
     def made_supplier_return(self):
         supplier = cat.create_supplier(self.db, self.ctx, name="مورد المرتجع التجريبي")

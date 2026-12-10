@@ -3734,6 +3734,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
+        # The count belongs to the shift the screen showed, and a close that names none closed whichever shift was
+        # open when it arrived: a screen left open for a shift another till closed since then closed the NEXT
+        # shift with the earlier count, and that shift showed a shortage it never had (Codex C2; #324 M2-06
+        # guarded only the close that names its shift). The screen always sends it.
+        if not shift:
+            raise ValidationFailed("حدد الشيفت اللي بتقفله: افتح شاشة الشيفت تاني، لأن التقفيل من غير رقم"
+                                   " الشيفت ممكن يقفل شيفت تاني", code="shift_required")
         # a count is a map of notes or an amount, never an empty list or nothing at all (#324 M2-19)
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):
