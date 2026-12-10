@@ -94,7 +94,10 @@ def verify_chain(db: Database, *, after: dict | None = None) -> list[dict]:
     expected_seq = after["seq"] + 1 if after else 1
     # read a block at a time: the whole log in memory was 100 MB of rows for one year of a medium pharmacy,
     # on every backup, and grows with every year kept (the log is never trimmed)
-    cur = db.conn.execute("SELECT * FROM audit_log WHERE seq IS NOT NULL AND seq>=? ORDER BY seq", (expected_seq,))
+    # the full walk reads every chained row, whatever its number: a seq moved below 1 by a hand edit must still be
+    # walked (and break the chain), never skipped by the lower bound the tail check needs (Codex P2 on #780)
+    cur = db.conn.execute("SELECT * FROM audit_log WHERE seq IS NOT NULL AND seq>? ORDER BY seq", (after["seq"],)) \
+        if after else db.conn.execute("SELECT * FROM audit_log WHERE seq IS NOT NULL ORDER BY seq")
     for r in _blocks(cur):
         if r["seq"] != expected_seq:
             problems.append({"seq": expected_seq, "problem": "missing_row"})

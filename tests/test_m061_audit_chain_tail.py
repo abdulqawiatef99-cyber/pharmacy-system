@@ -120,6 +120,18 @@ class AuditChainTail(DBTestCase):
         seen, _ = self.rows_read()
         self.assertEqual(len(seen), cp - 2)                             # checkpoint row gone: full walk
 
+    def test_a_row_whose_number_was_made_negative_is_still_found_by_the_full_walk(self):
+        # Codex P2 on #780: a lower bound on seq in the full walk skipped rows renumbered below 1
+        last = self.last_seq()
+        with self.db.transaction():                   # the newest two rows renumbered below 1
+            self.db.execute("UPDATE audit_log SET seq=-seq WHERE seq>=?", (last - 1,))
+        self.assertTrue(audit.verify_chain(self.db))
+        self.assertTrue(self.check())
+        with self.db.transaction():                   # every row renumbered below 1
+            self.db.execute("UPDATE audit_log SET seq=-seq WHERE seq>0")
+        self.assertTrue(audit.verify_chain(self.db))
+        self.assertEqual(audit._checkpoint, {})                       # a broken chain leaves no checkpoint
+
     def test_a_different_database_is_walked_in_full(self):
         self.check()
         with self.db.transaction():
