@@ -279,8 +279,11 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
         if not mine:
             raise ValidationFailed(msg("sale.patient_phone_required"), code="patient_phone_required")
         since = (utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
-        rows = db.all("SELECT e.reason FROM safety_events e JOIN sales s ON s.id=e.context_id AND s.org_id=e.org_id"
+        rows = db.all("SELECT e.context_id, e.reason FROM safety_events e"
+                      " JOIN sales s ON s.id=e.context_id AND s.org_id=e.org_id"
                       " WHERE e.org_id=? AND e.finding_code='reg_patient' AND e.rule_id=? AND e.decision='acknowledged'"
-                      " AND e.at>=? AND s.status='completed' AND s.id<>?", (org_id, f.rule_id, since, sale_id))
-        if any(mine & _phones(r["reason"]) for r in rows):
+                      " AND e.at>=? AND s.status='completed' AND s.id<>? ORDER BY e.at, e.rowid",
+                      (org_id, f.rule_id, since, sale_id))
+        last = {r["context_id"]: r["reason"] for r in rows}   # the answer the sale finally completed with (Codex P2)
+        if any(mine & _phones(reason) for reason in last.values()):
             raise Conflict(msg("sale.dispense_repeat"), code="dispense_repeat")

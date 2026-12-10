@@ -180,3 +180,16 @@ class TestLegalRules(SalesCase):
         self.s.complete(self.ctx, a, paid_cash=da["total"], safety_decisions={0: "01001234567"})
         with self.assertRaises(Conflict):                                 # ...and is stopped at its own save
             self.s.complete(self.ctx, b, paid_cash=db_["total"], safety_decisions={0: "01001234567"})
+
+    def test_only_the_answer_the_sale_completed_with_counts(self):
+        it = self._item("Sinutab 20 tab", "pseudoephedrine")
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        f = self.s.safety_check(self.ctx, sid)
+        self.engine_resolve = self.s.safety.resolve(self.ctx, f, {0: "خطأ 01005556667"}, context_type="sale",
+                                                    context_id=sid)                 # a first, abandoned attempt
+        self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "سامي 01001234567"})
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
+        self.assertEqual(done["status"], "completed")
