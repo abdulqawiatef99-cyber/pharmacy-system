@@ -300,7 +300,8 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
             raise ValidationFailed("الكمية لازم رقم صحيح")
         if not 1 <= q <= QTY_MAX:
             raise ValidationFailed("الكمية لازم من 1 لـ 100000")
-    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+    it = db.one("SELECT hidden FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):         # review M-040: as the shortage list
         raise NotFound("الصنف غير موجود")
     with db.transaction():
         notes = _notes(db, ctx.org_id)

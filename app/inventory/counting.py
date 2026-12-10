@@ -765,9 +765,11 @@ class Counting:
                     r.update(batch_no=b["batch_no"], expiry_date=b["expiry_date"], expiry_precision=b["expiry_precision"],
                              is_new=system == 0)
             item_row = self.db.one("SELECT coalesce(name_en,name_ar) n, pack_size, base_unit_name, pack_unit_name,"
-                                   " coalesce(is_service,0) is_service FROM items WHERE id=? AND org_id=?",
-                                   (item_id, ctx.org_id))
-            r["label"] = item_row["n"]
+                                   " coalesce(is_service,0) is_service, coalesce(hidden,0) hidden FROM items"
+                                   " WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+            # a hidden item counted by the owner keeps its line (the figures are the count's), its name masked for
+            # who may not see hidden items (review M-040 on #779)
+            r["label"] = "صنف مخفي" if item_row["hidden"] and not ctx.can("items.hidden") else item_row["n"]
             # the screen reads the difference in the item's own boxes and units, as the sale screen does: «28 علبة + 4»
             # beside the bare base-unit figure, never the number alone. The stored model stays base units (no migration).
             r.update(pack_size=item_row["pack_size"] or 1, base_unit_name=item_row["base_unit_name"],
