@@ -32,7 +32,7 @@ class TestOneCustomerPerBranch(ReversalCase):
         left as it was (no customer at all)."""
         with self.assertRaises(Conflict) as e:
             hk.save_settings(self.db, self.ctx, "mitkhalaf", self.cust, 1_000_000)
-        self.assertEqual(e.exception.code, "hikma_customer_shared")
+        self.assertEqual(e.exception.code, "hikma.customer_shared")
         self.assertIsNone(hk.settings(self.db, self.ctx.org_id)["mitkhalaf"]["customer_id"])
 
     def test_and_the_other_way_round(self):
@@ -40,7 +40,7 @@ class TestOneCustomerPerBranch(ReversalCase):
         hk.save_settings(self.db, self.ctx, "mitkhalaf", other, 1_000_000)
         with self.assertRaises(Conflict) as e:
             hk.save_settings(self.db, self.ctx, "shibin", other, 1_000_000)
-        self.assertEqual(e.exception.code, "hikma_customer_shared")
+        self.assertEqual(e.exception.code, "hikma.customer_shared")
         self.assertEqual(hk.settings(self.db, self.ctx.org_id)["shibin"]["customer_id"], self.cust)
 
     def test_a_branch_cannot_take_the_customer_the_other_branch_falls_back_to(self):
@@ -50,7 +50,7 @@ class TestOneCustomerPerBranch(ReversalCase):
         self.assertEqual(hk.settings(self.db, self.ctx.org_id)["mitkhalaf"]["customer_id"], other)
         with self.assertRaises(Conflict) as e:
             hk.save_settings(self.db, self.ctx, "shibin", other, 1_000_000)
-        self.assertEqual(e.exception.code, "hikma_customer_shared")
+        self.assertEqual(e.exception.code, "hikma.customer_shared")
 
     def test_a_claim_refuses_while_the_two_branches_still_share_a_customer(self):
         """A pair saved before this guard (or by an older version) must not keep charging the same invoice twice:
@@ -62,7 +62,7 @@ class TestOneCustomerPerBranch(ReversalCase):
                              json.dumps({"mitkhalaf": {"customer_id": self.cust, "advance": 1_000_000}})))
         with self.assertRaises(Conflict) as e:
             hk.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31")
-        self.assertEqual(e.exception.code, "hikma_customer_shared")
+        self.assertEqual(e.exception.code, "hikma.customer_shared")
         with self.assertRaises(Conflict):                    # and the write is refused with it
             self.issue("2026-01-01", "2026-01-31")
         self.assertEqual(self.db.all("SELECT id FROM hikma_claims"), [])

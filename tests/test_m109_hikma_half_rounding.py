@@ -82,7 +82,9 @@ class TestIssuedClaim(Base):
         with self.db.transaction():
             self.db.execute("INSERT INTO customers (id, org_id, name, credit_limit, notes) VALUES (?,?,?,?,?)",
                             (other, self.ctx.org_id, "مستشفى تجربة ميت خلف", 10_000_000, "كود إي ستوك: 10"))
-        hk.save_settings(self.db, self.ctx, "mitkhalaf", other, 500_000)
+        # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch, not a per-branch setting; this saved
+        # 500,000 here, a figure the settings no longer accept
+        hk.save_settings(self.db, self.ctx, "mitkhalaf", other)
         d = self.sell(2)
         with self.db.transaction():      # the sale belongs to an earlier period, its return to this one
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))

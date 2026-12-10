@@ -4,7 +4,7 @@ Mit Khalaf, each a customer of the pharmacy. The rules are the agreed ones (runb
 - the hospital's own stock (batches owned by the hospital, migration 0039): the pharmacy takes half the margin;
 - the hospital's half of the margin is rounded once, on the claim's total (half up), never per line and never per
   store: the two stores' halves are carried exact and the one rounding is shared out between them (M-109);
-- the advance (10,000 a branch by default) is taken off the period, the next advance is added.
+- the advance (10,000 a branch, the same on both and fixed - Codex H8) is taken off the period, the next one added.
 Lines are per item, by value high → low. The period's sales are net of returns through the period end.
 Returns made inside the period for sales of an earlier period are taken off on
 their own line («يُخصم: مرتجعات عن مطالبات سابقة»). The totals are reconciled with the customer's account.
@@ -170,35 +170,43 @@ def settings(db: Database, org_id: str) -> dict:
         if not cid:          # the E-Stock customer code (50 / 10) until the owner picks one
             row = db.one(f"SELECT c.id FROM customers c WHERE c.org_id=? AND {CODE_SQL}=?", (org_id, code))
             cid = row["id"] if row else None
-        out[k] = {"title": title, "customer_id": cid, "advance": int((st.get(k) or {}).get("advance", DEFAULT_ADVANCE))}
+        # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch, not a setting. A figure an older version
+        # saved is not used, so every period is taken off by the same advance the claim adds back.
+        out[k] = {"title": title, "customer_id": cid, "advance": DEFAULT_ADVANCE}
     return out
 
 
-def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | None, advance: int) -> dict:
+def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | None,
+                  advance: int | None = DEFAULT_ADVANCE) -> dict:
     ctx.require("settings.manage")
     if branch not in BRANCHES:
         raise ValidationFailed("الفرع غير معروف")
-    if not isinstance(advance, int) or isinstance(advance, bool) or advance < 0:
+    if advance is not None and (not isinstance(advance, int) or isinstance(advance, bool)):
         raise ValidationFailed("الدفعة المقدمة غير صحيحة")
     if customer_id is not None and not isinstance(customer_id, str):
         raise ValidationFailed("العميل غير صحيح")
     if customer_id and not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
         raise NotFound("العميل غير موجود")
+    # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch and not a setting. It could be saved as
+    # anything (12,000 took 2,000 off the net the rule agrees, and nothing said which periods used which figure).
+    if advance is not None and advance != DEFAULT_ADVANCE:
+        raise Conflict(msg("hikma.advance_fixed"), code="hikma.advance_fixed",
+                       details={"advance": DEFAULT_ADVANCE})
     # Codex H4 (10/12/2026): one customer on both branches puts every invoice to it on both claims, charged twice
     # (80.00 became 160.00 on 45b2034). The other branch's customer is its saved one, or the one it falls back to
     # from the E-Stock code, so both are checked.
     if customer_id:
         for k, v in settings(db, ctx.org_id).items():
             if k != branch and v["customer_id"] == customer_id:
-                raise Conflict(msg("hikma_customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[k][0]),
-                               code="hikma_customer_shared", details={"branch": k})
+                raise Conflict(msg("hikma.customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[k][0]),
+                               code="hikma.customer_shared", details={"branch": k})
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (ctx.org_id, KEY))
     try:
         st = json.loads(r["value"]) if r else {}
     except ValueError:
         st = {}
     before = dict(st)
-    st[branch] = {"customer_id": customer_id or None, "advance": advance}
+    st[branch] = {"customer_id": customer_id or None, "advance": DEFAULT_ADVANCE}
     with db.transaction():
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
                    " DO UPDATE SET value=excluded.value", (ctx.org_id, KEY, json.dumps(st)))
@@ -507,11 +515,17 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         if gap and (gap["invoices"] or gap.get("returns")):
             # days with the hospital's invoices, returns or voids left between the claim before and this one:
             # refused, with the day to start from, instead of recording a claim that leaves them billed by nobody
-            key = ("hikma.claim_gap" if not gap.get("returns") else
-                   "hikma.claim_gap_both" if gap["invoices"] else "hikma.claim_gap_returns")
-            raise Conflict(msg(key, count=gap["invoices"], returns=gap.get("returns", 0), start=gap["from"],
-                               end=gap["to"], first_day=gap["from"]),
-                           code="claim_gap", details=gap)
+            # Codex H2 (10/12/2026): a gap holding only returns (or a void) is refused too, each case with its own
+            # text; the key is written out at every call site (tests/test_rejection_messages.py)
+            if not gap.get("returns"):
+                raise Conflict(msg("hikma.claim_gap", count=gap["invoices"], start=gap["from"], end=gap["to"],
+                                   first_day=gap["from"]), code="claim_gap", details=gap)
+            if gap["invoices"]:
+                raise Conflict(msg("hikma.claim_gap_both", count=gap["invoices"], returns=gap.get("returns", 0),
+                                   start=gap["from"], end=gap["to"], first_day=gap["from"]),
+                               code="claim_gap", details=gap)
+            raise Conflict(msg("hikma.claim_gap_returns", count=gap.get("returns", 0), start=gap["from"],
+                               end=gap["to"], first_day=gap["from"]), code="claim_gap", details=gap)
         snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
                            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
                            "previous_returns": {"value": r["previous_returns"]["value"],
@@ -618,8 +632,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         # invoice would be carried by both branches' claims. Which branch to change is the owner's call.
         shared = [k for k, v in st_all.items() if k != branch and v["customer_id"] == cid]
         if shared:
-            raise Conflict(msg("hikma_customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[shared[0]][0]),
-                           code="hikma_customer_shared", details={"branch": shared[0]})
+            raise Conflict(msg("hikma.customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[shared[0]][0]),
+                           code="hikma.customer_shared", details={"branch": shared[0]})
     # M-109: a period that shares a day with a claim already issued for this branch and customer is not produced again
     # by itself: its returns were deducted by the issued claim, and producing it again would deduct them a second time.
     # The one way through is the owner's explicit regeneration (`regen` = the issued claim's id, with a written reason).
