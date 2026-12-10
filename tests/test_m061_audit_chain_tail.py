@@ -152,6 +152,45 @@ class AuditChainTail(DBTestCase):
         self.assertEqual(self.check(), [])
         self.assertEqual(audit._checkpoint["row"]["seq"], cp - 2)
 
+    def test_another_database_is_read_itself_and_its_break_is_found(self):
+        # review on #780 (a): the checkpoint of one database never vouches for another one; the check reads the
+        # database it is given, walks it in full, and finds its own break
+        from tests.helpers import fresh_database
+        self.check()                                                   # checkpoint on self.db
+        other = fresh_database(self.tmp / "other.db")
+        self.addCleanup(other.close)
+        with other.transaction():
+            for i in range(self.last_seq() + 5):
+                audit.record(other, None, "test.other", "x", str(i), after={"other": i}, org_id="o", user_id="u")
+            for t in other.all("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_log'"):
+                other.execute(f"DROP TRIGGER {t['name']}")
+            other.execute("UPDATE audit_log SET after_json='{\"other\": 999}' WHERE seq=2")
+        read = []
+        real = audit._blocks
+
+        def counting(cur):
+            for r in real(cur):
+                read.append(r["seq"])
+                yield r
+        with mock.patch.object(audit, "_blocks", counting):
+            problems = audit.verify_chain_recent(other, clock=self.clock)
+        self.assertEqual(read[:3], [1, 2, 3])                          # walked from its first row
+        self.assertEqual([(p["seq"], p["problem"]) for p in problems], [(2, "row_modified")])
+        self.assertEqual(audit._checkpoint, {})                        # a broken chain leaves no checkpoint
+
+    def test_two_backups_in_a_row_are_both_good(self):
+        # review on #780 (b): the second backup takes the short check right after the first set the checkpoint;
+        # it neither fails nor is removed, and both files verify clean
+        from app.core import backup
+        dest = self.tmp / "bk"
+        first = backup.create(self.db, self.tmp / "up", dest, tag="auto")
+        self.add(3)
+        second = backup.create(self.db, self.tmp / "up", dest, tag="auto")
+        self.assertNotEqual(first, second)
+        for f in (first, second):
+            self.assertTrue(f.exists(), f)
+            self.assertEqual(backup.verify_archive(f)["problems"], [], f)
+
     def test_a_different_database_is_walked_in_full(self):
         self.check()
         with self.db.transaction():
