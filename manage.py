@@ -316,7 +316,12 @@ def cmd_restore(a, s):
         sys.exit(2)
     # the running program holds this lock for its whole life, so taking it here is what "stop the program first"
     # actually checks: a restore under a cashier who is still writing loses everything written after the swap
-    # (Codex audit 2026-12-10, U4)
+    # (Codex audit 2026-12-10, U4). The restore the installed launcher runs from the first-run screen is the one
+    # exception: the launcher holds this lock for its whole life and runs the restore before it starts the program,
+    # so it is not checked twice (PHARM_LAUNCHER, as for serve - Codex P1 on #769).
+    if os.environ.get("PHARM_LAUNCHER") == "1":
+        _restore_now(a, s)
+        return
     lock = releases.stage0_lock(releases.code_home(Path(s.data_dir)))
     try:
         lock.__enter__()

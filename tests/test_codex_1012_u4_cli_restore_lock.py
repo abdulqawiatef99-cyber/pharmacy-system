@@ -5,8 +5,10 @@ restore that swaps the database under a running program loses whatever the cashi
 the running program keeps writing into a file nobody reads. Synthetic data only.
 """
 import argparse
+import os
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 import manage
 import release_bootstrap as releases
@@ -53,6 +55,18 @@ class CliRestoreLock(DBTestCase):
             lock.__exit__(None, None, None)
         self.assertEqual(caught.exception.code, 2)
         self.assertEqual(self.items(), 2, "the command-line restore replaced the data of a running program")
+
+    def test_the_launchers_own_restore_runs_under_the_lock_it_holds(self):
+        # Codex P1 on #769: the launcher holds the lock for its whole life and runs `manage.py restore` itself for a
+        # restore asked from the first-run screen; that restore must run, not be refused by the launcher's own lock.
+        lock = releases.stage0_lock(releases.code_home(self.s.data_dir))   # held by the launcher
+        lock.__enter__()
+        try:
+            with mock.patch.dict(os.environ, {"PHARM_LAUNCHER": "1"}):
+                manage.cmd_restore(self.args(), self.s)
+        finally:
+            lock.__exit__(None, None, None)
+        self.assertEqual(self.items(), 1, "the launcher's restore was refused by its own lock")
 
 
 if __name__ == "__main__":
