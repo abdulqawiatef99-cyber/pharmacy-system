@@ -365,3 +365,17 @@ approves now, e.g. an item whose cost was never recorded). Also rejected: a seco
 the screen — the screen prints the server's list, so the two cannot drift.
 **Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
 route restores the previous screen, and `approve()` is untouched.
+
+## ADR-027 Items with a legal dispensing rule: a full-screen warning when added, a typed answer before saving (owner 10/12/2026)
+**Context.** The inspectors run a «محاولة شراء» (test purchase): they ask for a restricted item without the
+conditions the law sets. U2-21 only showed a small toast once per invoice and covered five ingredients.
+**Decision.** `app/safety/dispensing.py` holds the legal list by active ingredient, each with its source
+(`docs/REGULATED_DISPENSING.md`). Warning 1: the item entering the invoice opens a red full-screen dialog the
+cashier closes himself, and a red line stays above the items. Warning 2: on saving, every listed item becomes a
+safety finding: `confirm` (the prescription — doctor and date — or the patient's details, typed, ≥3 letters,
+logged with the cashier's name), `block` for an injectable reserve antibiotic (owner/manager reason, as any
+critical finding), `forbid` for pseudoephedrine over one pack or again to the same customer within 7 days (never
+passes). Settings may switch a rule off or add an ingredient; the legal limits and the source of a built-in rule
+always come from the code. No database change (`safety_events` keeps the answers as `acknowledged` / `blocked`).
+**Rollback:** turning an ingredient off in the dispensing settings removes both warnings for it; reverting the PR
+restores U2-21.

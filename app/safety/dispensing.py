@@ -1,12 +1,25 @@
-"""U2-21 dispensing notes: a reminder the cashier sees once per invoice when an item with a listed active ingredient
-is on it. Informational only: it never blocks the sale and asks nothing.
+"""Dispensing rules by active ingredient (U2-21, widened for the inspectors' test purchase, owner 10/12/2026).
 
-Enabled by default only for the ingredients the owner confirmed from the EDA decree 375/2026 guide: gabapentin,
-eszopiclone, cyclopentolate, tropicamide, clozapine. The rules shown are the guide's, as the owner gave them. Any
-other ingredient the owner adds starts disabled and marked «محتاج تأكيد» until he turns it on.
+Two warnings, both impossible to miss:
+  1. the moment an item with a listed ingredient enters the invoice: a full-screen notice the cashier must close
+     (screen side, from `for_items`, once per ingredient and invoice) and a red line above the items;
+  2. on saving the invoice: `findings` turns every listed item into a safety finding the cashier must answer
+     before the sale completes, logged with his name (safety_events):
+       confirm  type the prescription (doctor, date) or the patient's details   -> anyone selling
+       block    an injectable reserve antibiotic (licensed medical facility only) -> owner/manager PIN + reason
+       forbid   pseudoephedrine over one pack, or again for the same customer within a week -> never passes
+
+Built in, each with its legal source (checked against the EDA texts 10/12/2026):
+  * EDA decree 375/2026 guide: gabapentin, eszopiclone, cyclopentolate, tropicamide, clozapine
+  * EDA decree 268/2024: the 11 reserve antibiotics (oral = stamped prescription with dose and duration,
+    injectable = licensed medical facility only)
+  * EDA guide for pseudoephedrine (release 2, 08/2025): one pack per patient per visit, again after a week
+  * narcotics / psychotropic schedules: pregabalin (475/2019), tramadol (125/2012), ketamine and phenobarbital
+    (858/2025), and the internationally scheduled psychotropics marked «محتاج تأكيد الجدول» in their source
+Any other ingredient the owner adds starts disabled and marked «محتاج تأكيد» until he turns it on.
 
 Stored as one JSON value in org_settings (key 'dispensing_notes'): no database change. An item matches when its
-active ingredient (or its ingredient key) contains the listed name as a whole word, or its English name does.
+active ingredient (or its ingredient key) contains a listed name as a whole word, or its English or Arabic name does.
 """
 from __future__ import annotations
 
@@ -23,9 +36,47 @@ KEY = "dispensing_notes"
 SOURCE = "دليل قرار هيئة الدواء 375 لسنة 2026"
 RULES_375 = ["روشتة سارية", "أقصى كمية تكفي شهر", "الروشتة تتصرف لحد 3 مرات أو المدة المكتوبة فيها",
              "يتسجل في دفتر الوارد والمنصرف"]
-DEFAULTS = {name: {"enabled": True, "confirmed": True, "rules": RULES_375, "source": SOURCE}
+SRC_RESERVE = "قرار هيئة الدواء 268 لسنة 2024 (المضادات الحيوية الاحتياطية)"
+RULES_RESERVE = ["مضاد حيوي احتياطي: لا يُصرف إلا بروشتة مختومة بختم الطبيب المعالج ومكتوب فيها الجرعة ومدة العلاج",
+                 "الحقن منه ممنوع صرفها من الصيدلية: تُصرف عن طريق منشأة طبية مرخصة بس"]
+SRC_PSE = "دليل هيئة الدواء لصرف مستحضرات السودوإفيدرين (الإصدار 2، أغسطس 2025)"
+RULES_PSE = ["علبة واحدة بس للمريض في المرة", "مايتصرفش تاني لنفس المريض إلا بعد أسبوع",
+             "اتأكد من بيانات المريض قبل الصرف", "يتسجل في دفتر الوارد والمنصرف"]
+RULES_SCHED = ["مدرج بجداول المخدرات أو المؤثرات النفسية: لا يُصرف إلا بروشتة طبية بالشروط الخاصة بالجداول",
+               "يتسجل في دفتر الجداول"]
+
+
+def _rule(rules, source, *, names=(), rx=True, max_packs=None, repeat_days=None, inj_block=False, group=""):
+    return {"enabled": True, "confirmed": True, "rules": rules, "source": source, "names": list(names), "rx": rx,
+            "max_packs": max_packs, "repeat_days": repeat_days, "inj_block": inj_block, "group": group}
+
+
+DEFAULTS = {name: _rule(RULES_375, SOURCE, group="قد يُساء استخدامه")
             for name in ("gabapentin", "eszopiclone", "cyclopentolate", "tropicamide", "clozapine")}
+DEFAULTS["gabapentin"]["names"] = ["جابابنتين"]
+DEFAULTS["tropicamide"]["names"] = ["تروبيكاميد"]
+DEFAULTS["clozapine"]["names"] = ["كلوزابين"]
+for _n in ("aztreonam", "ceftaroline", "avibactam", "ceftolozane", "colistin", "colistimethate", "dalbavancin",
+           "daptomycin", "linezolid", "tedizolid", "tigecycline"):
+    DEFAULTS[_n] = _rule(RULES_RESERVE, SRC_RESERVE, inj_block=True, group="مضاد حيوي احتياطي")
+DEFAULTS["linezolid"]["names"] = ["لينزوليد"]
+DEFAULTS["pseudoephedrine"] = _rule(RULES_PSE, SRC_PSE, rx=False, max_packs=1, repeat_days=7, group="سودوإفيدرين",
+                                    names=["سودوافدرين", "سودوافيدرين", "سودوإفيدرين", "سودوإفدرين", "سودوفيدرين"])
+for _n, _src in (("pregabalin", "قرار وزير الصحة 475 لسنة 2019 (الجدول 3 بقانون المخدرات)"),
+                 ("tramadol", "قرار وزير الصحة 125 لسنة 2012 (الجدول 1 بقانون المخدرات)"),
+                 ("ketamine", "قرار هيئة الدواء 858 لسنة 2025 (الجدول الأول)"),
+                 ("phenobarbital", "قرار هيئة الدواء 858 لسنة 2025 (الجدول الثاني)"),
+                 ("phenobarbitone", "قرار هيئة الدواء 858 لسنة 2025 (الجدول الثاني)")):
+    DEFAULTS[_n] = _rule(RULES_SCHED, _src, group="جداول")
+DEFAULTS["pregabalin"]["names"] = ["بريجابالين"]
+DEFAULTS["tramadol"]["names"] = ["ترامادول"]
+_UNVERIFIED = "مؤثرات نفسية (القرار 172 لسنة 2011) — محتاج تأكيد الجدول من نص القرار"
+for _n in ("nalbuphine", "alprazolam", "clonazepam", "bromazepam", "diazepam", "lorazepam", "midazolam", "zolpidem",
+           "methylphenidate"):
+    DEFAULTS[_n] = _rule(RULES_SCHED, _UNVERIFIED, group="جداول")
+DEFAULTS["nalbuphine"]["names"] = ["نالبوفين"]
 MAX_NOTES, MAX_RULES, MAX_TEXT = 100, 8, 160
+LEGAL = ("source", "names", "rx", "max_packs", "repeat_days", "inj_block", "group")
 
 
 def get(db: Database, org_id: str) -> dict:
@@ -37,7 +88,11 @@ def get(db: Database, org_id: str) -> dict:
     out = json.loads(json.dumps(DEFAULTS))
     for name, v in (stored if isinstance(stored, dict) else {}).items():
         if isinstance(v, dict):
-            out[name] = {**out.get(name, {"enabled": False, "confirmed": False, "rules": [], "source": None}), **v}
+            base = out.get(name, {"enabled": False, "confirmed": False, "rules": [], "source": None})
+            merged = {**base, **v}
+            if name in DEFAULTS:      # the legal limits and the source come from the code, never from the setting
+                merged.update({k: DEFAULTS[name][k] for k in LEGAL})
+            out[name] = merged
     return out
 
 
@@ -82,6 +137,19 @@ def _has(text: str | None, name: str) -> bool:
                                     normalize_text(text)) is not None
 
 
+def _matches(it: dict, name: str, v: dict) -> bool:
+    return any(_has(it.get(f), n) for n in (name, *(v.get("names") or []))
+               for f in ("active_ingredient", "ingredient_key", "name_en", "name_ar"))
+
+
+def _injectable(it: dict) -> bool:
+    from ..catalog.normalize import normalize_form
+    form = (it.get("dosage_form") or it.get("form") or "").lower()
+    if form in ("amp", "vial", "inj"):
+        return True
+    return any(normalize_form(it.get(f)) in ("amp", "vial") for f in ("name_en", "name_ar"))
+
+
 def for_items(db: Database, org_id: str, items: list[dict]) -> list[dict]:
     """The enabled notes that apply to these items (dicts with active_ingredient / ingredient_key / name_en / name),
     one per ingredient, in the invoice's order."""
@@ -91,8 +159,69 @@ def for_items(db: Database, org_id: str, items: list[dict]) -> list[dict]:
         for name, v in notes.items():
             if name in seen:
                 continue
-            if any(_has(it.get(f), name) for f in ("active_ingredient", "ingredient_key", "name_en", "name_ar")):
+            if _matches(it, name, v):
                 seen.add(name)
                 out.append({"ingredient": name, "rules": v["rules"], "source": v.get("source"),
-                            "item": it.get("name") or it.get("name_en")})
+                            "group": v.get("group") or "", "item": it.get("name") or it.get("name_en"),
+                            "injectable_banned": bool(v.get("inj_block") and _injectable(it)),
+                            "max_packs": v.get("max_packs")})
     return out
+
+
+def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str | None = None) -> list:
+    """The save-time gate: what the cashier must answer before an invoice with listed items completes.
+    lines: [{"item": item dict, "qty_base": int}]. One finding per item and rule, never silent."""
+    from .engine import Finding
+    notes = {k: v for k, v in get(db, org_id).items() if v.get("enabled") and v.get("rules")}
+    out = []
+    qty: dict[str, int] = {}
+    for l in lines:
+        qty[l["item"]["id"]] = qty.get(l["item"]["id"], 0) + int(l["qty_base"])
+    done = set()
+    for l in lines:
+        it = l["item"]
+        if it["id"] in done:
+            continue
+        done.add(it["id"])
+        name_shown = it.get("name_en") or it.get("name_ar") or it.get("name") or ""
+        for name, v in notes.items():
+            if not _matches(it, name, v):
+                continue
+            src = {"name": v.get("source") or "", "version": "", "ref": ""}
+            title = v.get("group") or name
+            if v.get("inj_block") and _injectable(it):
+                out.append(Finding(code="reg_injectable", severity="critical", item_ids=[it["id"]], requires="block",
+                                   basis="owner", source=src,
+                                   message=f"{name_shown}: {title} حقن — ممنوع صرفه من الصيدلية، يُصرف عن طريق منشأة"
+                                           " طبية مرخصة بس. لو هيتصرف لازم موافقة المالك أو المدير وسبب مكتوب."))
+                break
+            pack = max(1, int(it.get("pack_size") or 1))
+            if v.get("max_packs") and qty[it["id"]] > v["max_packs"] * pack:
+                out.append(Finding(code="reg_quantity", severity="critical", item_ids=[it["id"]], requires="forbid",
+                                   basis="owner", source=src,
+                                   message=f"{name_shown}: الحد {v['max_packs']} علبة بس للمريض في المرة."
+                                           " قلّل الكمية الأول."))
+            if v.get("repeat_days") and customer_id and _bought_lately(db, org_id, customer_id, name, v,
+                                                                        v["repeat_days"]):
+                out.append(Finding(code="reg_repeat", severity="critical", item_ids=[it["id"]], requires="forbid",
+                                   basis="owner", source=src,
+                                   message=f"{name_shown}: العميل ده اتصرفله نفس المادة من أقل من"
+                                           f" {v['repeat_days']} أيام. ممنوع الصرف تاني قبل المدة."))
+            ask = "اكتب اسم الطبيب وتاريخ الروشتة" if v.get("rx") else "اكتب اسم المريض أو تليفونه (اتأكدت من بياناته)"
+            out.append(Finding(code="reg_rx" if v.get("rx") else "reg_patient", severity="high", item_ids=[it["id"]],
+                               requires="confirm", basis="owner", source=src, ask=ask,
+                               message=f"{name_shown}: {title} — " + " · ".join(v["rules"])))
+            break                       # one rule per item: the first listed ingredient it carries
+    return out
+
+
+def _bought_lately(db: Database, org_id: str, customer_id: str, name: str, v: dict, days: int) -> bool:
+    from datetime import timedelta
+
+    from ..core.accounts import iso, utcnow
+    since = iso(utcnow() - timedelta(days=days))
+    rows = db.all("SELECT DISTINCT i.name_en, i.name_ar, i.active_ingredient, i.ingredient_key FROM sales s"
+                  " JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id"
+                  " WHERE s.org_id=? AND s.customer_id=? AND s.status='completed' AND s.completed_at>=?",
+                  (org_id, customer_id, since))
+    return any(_matches(dict(r), name, v) for r in rows)
