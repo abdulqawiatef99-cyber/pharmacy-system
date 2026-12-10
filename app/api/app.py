@@ -1054,7 +1054,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         cur = info.get("sha")
         token = None if offline else updater.read_token()
         # Review installs follow main only after their commit reaches it.
-        chan = updater.channel(info) if offline else updater.follow(info, updater.DEFAULT_REPO, token)
+        chan = updater.channel(info) if offline else updater.follow(info, updater.code_repo(), token)
         out = {"version": __version__, "installed": cur, "latest": None, "available": False, "channel": chan,
                "restarts_itself": os.environ.get("PHARM_LAUNCHER") == "1", "smart": _smart_status(None if offline else chan, info)}
         if offline:
@@ -1085,10 +1085,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return out
         token = updater.read_token()
         try:
-            m = su.read_manifest(su.GitHubSource(updater.DEFAULT_REPO, chan, token), keys)
+            m = su.read_manifest(su.GitHubSource(updater.update_repo(), chan, token), keys)   # M-063
             if m["channel"] != chan:
                 raise updater.UpdateError("حزمة التحديث لقناة تانية")
-            forward = su.meets_version_floor(home, m, info, updater.DEFAULT_REPO, token)   # never an older bundle
+            forward = su.meets_version_floor(home, m, info, updater.code_repo(), token)   # never an older bundle
         except (releases.ReleaseError, updater.UpdateError) as e:
             out["error"] = str(e)
             return out

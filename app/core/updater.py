@@ -30,7 +30,8 @@ from pathlib import Path, PurePosixPath
 import hashlib
 import release_bootstrap as releases
 
-DEFAULT_REPO = "abdulqawiatef99-cyber/pharmacy-system"
+DEFAULT_REPO = "abdulqawiatef99-cyber/pharmacy-system"     # the code: compare of two commits (code_repo)
+_REPO_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 PROTECTED = {"data", "backups", ".venv", "venv", ".git", "__pycache__", ".code-releases",
              ".release-source.json"}
 API = "https://api.github.com"
@@ -43,6 +44,38 @@ class UpdateError(RuntimeError):
 def token_path() -> Path:
     return Path(os.environ.get("PHARM_UPDATE_TOKEN_FILE",
                                Path.home() / ".pharmacy" / "github_token.txt"))
+
+
+def update_repo_path() -> Path:
+    """Where support writes the name of the repository the signed bundles come from (M-063), beside the key."""
+    return Path(os.environ.get("PHARM_UPDATE_REPO_FILE",
+                               Path.home() / ".pharmacy" / "update_repo.txt"))
+
+
+def _repo_name(value: str | None) -> str | None:
+    v = (value or "").strip()
+    return v if _REPO_NAME.fullmatch(v) and ".." not in v else None
+
+
+def update_repo() -> str:
+    """The repository whose «update-<channel>» release holds the signed bundles (M-063). When the program's
+    own repository turns private, the bundles can come from a separate public repository with no key on the
+    PC: a bundle is trusted for its signature (release_keys/), never for where it was downloaded from.
+    PHARM_UPDATE_REPO, else the one line in update_repo_path(), else the program's own repository. A name
+    that is not "owner/name" is ignored rather than asked of GitHub."""
+    env = _repo_name(os.environ.get("PHARM_UPDATE_REPO"))
+    if env:
+        return env
+    try:
+        first = update_repo_path().read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        first = []
+    return _repo_name(first[0] if first else None) or DEFAULT_REPO
+
+
+def code_repo() -> str:
+    """The repository of the program's code, asked only to compare two commits (contains)."""
+    return DEFAULT_REPO
 
 
 def read_token() -> str | None:
