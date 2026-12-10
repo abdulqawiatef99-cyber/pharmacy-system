@@ -77,7 +77,7 @@ class AuditChainTail(DBTestCase):
         self.assertEqual(len(seen), cp)
         self.assertEqual([p["problem"] for p in problems], ["row_modified"])
 
-    def test_a_chain_rewritten_after_an_old_edit_is_found_at_once(self):
+    def test_a_chain_rewritten_after_an_old_edit_sends_back_to_a_full_walk(self):
         self.check()
         rows = self.db.all("SELECT * FROM audit_log WHERE seq IS NOT NULL ORDER BY seq")
         with self.db.transaction():                  # edit row 5 and re-hash everything after it, as a forger would
@@ -92,7 +92,8 @@ class AuditChainTail(DBTestCase):
                 prev = h
         seen, problems = self.rows_read()
         self.assertEqual(len(seen), self.last_seq())                    # the checkpoint hash changed: full walk
-        self.assertEqual(problems, [])   # a full re-hash is not detectable from the chain alone (backup anchors are)
+        # a consistent re-hash verifies clean even on a full walk: only the backup anchor catches it (docs/SECURITY.md)
+        self.assertEqual(problems, [])
 
     def test_an_old_row_edited_without_rehashing_is_found_by_the_daily_full_walk(self):
         self.check()
@@ -131,6 +132,25 @@ class AuditChainTail(DBTestCase):
             self.db.execute("UPDATE audit_log SET seq=-seq WHERE seq>0")
         self.assertTrue(audit.verify_chain(self.db))
         self.assertEqual(audit._checkpoint, {})                       # a broken chain leaves no checkpoint
+
+    def test_a_new_process_starts_with_a_full_walk(self):
+        # the checkpoint lives in memory only: a restart of the program walks the whole chain again
+        self.check()
+        self.add(2)
+        audit._checkpoint.clear()                                      # what a new process has
+        seen, problems = self.rows_read()
+        self.assertEqual((len(seen), problems), (self.last_seq(), []))
+        self.assertFalse(audit.full_walk_due(clock=self.clock))
+
+    def test_the_newest_rows_deleted_up_to_the_checkpoint_are_left_to_the_anchor(self):
+        # deleting the checkpoint row and the rows before the end leaves a shorter chain that verifies clean; the
+        # check walks it in full and moves the checkpoint back, and the backup anchor reports the loss (#229)
+        self.check()
+        cp = self.last_seq()
+        with self.db.transaction():
+            self.db.execute("DELETE FROM audit_log WHERE seq>=?", (cp - 1,))
+        self.assertEqual(self.check(), [])
+        self.assertEqual(audit._checkpoint["row"]["seq"], cp - 2)
 
     def test_a_different_database_is_walked_in_full(self):
         self.check()

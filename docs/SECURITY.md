@@ -63,19 +63,25 @@ Two limits, plainly:
 
 ## How often the whole chain is read (M-061)
 
-The hourly backup used to re-read the whole audit log from row 1, and the log is never trimmed. Now a clean full
-walk leaves a checkpoint (the newest verified row: its sequence number and hash) in the program's memory only,
-never in the database, where whoever edits a row could edit the checkpoint too. The backups after it read only
-the rows added since, once the checkpoint row is still there with the same hash. A full walk runs again at least
-once a day (`audit.FULL_WALK_EVERY`), also on a quiet day with nothing to back up, and every time while the chain is
-broken. A restore, an update and the update's before / after comparison always walk the whole chain.
+Every backup used to re-read the whole audit log from row 1 when it checked the snapshot it had just written, and the
+log is never trimmed. Now a clean full walk leaves a checkpoint (the newest verified row: its sequence number and
+hash) in the program's memory only, never in the database, where whoever edits a row could edit the checkpoint too.
+The check a backup runs on its own snapshot (`backup.create`: the scheduled backups, and also the ones made before an
+update, a database update, an E-Stock move or by hand) then reads only the rows added since, once the checkpoint row
+is still there with the same hash. A full walk runs again at least once a day (`audit.FULL_WALK_EVERY`), also on a
+quiet day with nothing to back up, and every time while the chain is broken. Opening a backup to restore it, and
+the update's own before / after comparison, always walk the whole chain.
 
 What that changes, plainly:
 
 1. **An old row edited without rewriting the hashes after it is found within a day**, at the next full walk,
-   instead of at the next backup. A new row edited, the checkpoint row edited, the chain re-hashed after an old
-   edit, rows deleted after or up to the checkpoint, or a row renumbered below 1 are still found at once.
-2. **The checkpoint lives in memory**, so every start of the program begins with a full walk.
+   instead of at the next backup. A new row edited, the checkpoint row edited, a row renumbered below 1 and a row
+   deleted between the checkpoint and the newest row are still found at once.
+2. **What the chain itself cannot see stays as before.** A chain re-hashed consistently after an edit verifies
+   clean on a full walk too; and the newest rows deleted (the checkpoint row included) leave a shorter chain that
+   verifies clean — the checkpoint simply moves back to the new last row. Both are caught by the audit anchor
+   above, at the next backup, exactly as before this change.
+3. **The checkpoint lives in memory**, so every start of the program begins with a full walk.
 
 Neither limit weakens what the anchor is for. It catches the easy case: someone opens the database file, deletes
 or edits the last rows, and closes it. Someone who can also rewrite the backups, or plant a marker, is not
