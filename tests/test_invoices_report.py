@@ -1,15 +1,16 @@
 """Advanced sales-invoices report: filters, columns and totals agree with the invoices."""
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.clock import local_today
 from app.core.errors import Forbidden, ValidationFailed
 from app.reports import invoices
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
 
 PW = "Staff-Pass-2026"
-D = date.today().isoformat()
+D = local_today().isoformat()      # the pharmacy's day (one clock), not the PC's
 
 
 class TestInvoices(Base):
@@ -57,7 +58,9 @@ class TestInvoices(Base):
         self.assertEqual(len(ids(item_id=self.pan)), 3)
         self.assertEqual(ids(q="100%_"), set())                                # LIKE wildcards are literal
         # from a time after every sale; the range ends on that time's own day, so it stays valid near midnight
-        later = datetime.now() + timedelta(minutes=1)
+        # the "from" time is read as the pharmacy's (Cairo) clock since one clock v4, so it is taken on that clock
+        from app.core.clock import pharmacy_tz
+        later = datetime.now(pharmacy_tz()).replace(tzinfo=None) + timedelta(minutes=1)
         self.assertEqual(ids(f=later.strftime("%Y-%m-%dT%H:%M"), t=later.date().isoformat()), set())
         sid = self.s.create(self.ctx)
         self.s.add_line(self.ctx, sid, self.pan, units=1)

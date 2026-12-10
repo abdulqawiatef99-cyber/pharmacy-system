@@ -42,6 +42,7 @@ from . import audit, backup, notify, responsive
 from .errors import ValidationFailed
 from .numbers import whole_number
 from .permissions import Context
+from ..core.clock import local_today
 
 log = logging.getLogger("pharm.backup")
 
@@ -90,7 +91,7 @@ def _stamp(p: Path) -> datetime | None:
 def plan_retention(files: list[Path], keep_last: int, keep_daily: int, keep_weekly: int,
                    today: date | None = None) -> set[Path]:
     """Which automatic backups to keep."""
-    today = today or date.today()
+    today = today or local_today()
     dated = sorted(((t, f) for f in files if (t := _stamp(f))), reverse=True)
     keep = {f for _, f in dated[:max(1, keep_last)]}
     days: dict[date, Path] = {}

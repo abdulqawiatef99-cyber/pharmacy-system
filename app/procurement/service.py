@@ -21,6 +21,7 @@ from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..core.clock import local_today
 
 
 # Stock that is not the pharmacy's cover when buying (review b-stock 4): a hospital-owned lot (0039, E-Stock's
@@ -46,7 +47,7 @@ class Suggestion:
 class Procurement:
     def __init__(self, db: Database, today: date | None = None):
         self.db = db
-        self.today = today or date.today()
+        self.today = today or local_today()
 
     # ------------------------------------------------------------ inputs
     def record_consumption(self, ctx: Context, item_id: str, period_start: str, period_end: str,

@@ -42,6 +42,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
                           real_discount_bp)
+from ..core.clock import local_today
 
 PERIODS = (7, 14, 30)
 PERIOD_DEFAULT = 7
@@ -705,7 +706,7 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
     ctx.require("costs.read")
     if not isinstance(groups, list) or len(groups) > 100:
         raise ValidationFailed("بيانات الطلبية غير صحيحة")
-    day = today or date.today()
+    day = today or local_today()
     clean, item_ids = [], set()
     for g in groups:
         if not isinstance(g, dict):
