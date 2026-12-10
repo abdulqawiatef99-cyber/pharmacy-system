@@ -30,6 +30,11 @@ class CountCase(APICase):
     def stock(self, item):
         return self.db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE item_id=?", (item,))["q"]
 
+    def rev(self, sid):
+        """The revision of the report the approver is looking at (Codex audit 10/12/2026 S3): the approval
+        carries it, so a recount recorded after the report is refused instead of posted unseen."""
+        return self.c.get(f"/api/counts/{sid}/variances", headers=H).json()["lines_confirmation"]
+
 
 class TestCancelOpenCount(CountCase):
     def test_an_open_count_is_cancelled_and_the_list_says_so(self):
@@ -77,7 +82,7 @@ class TestItemFoundWithNoBalance(CountCase):
     def test_approval_adds_it_as_a_found_surplus(self):
         sid = self.new_count()
         self.assertEqual(self.found(sid).status_code, 200)
-        r = self.post(f"/api/counts/{sid}/approve", {"zero_uncounted": False})
+        r = self.post(f"/api/counts/{sid}/approve", {"zero_uncounted": False, "lines_confirmation": self.rev(sid)})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.stock(self.pan), 4)
         m = self.db.one("SELECT reason, qty_delta, batch_id FROM stock_movements WHERE ref_id=?", (sid,))

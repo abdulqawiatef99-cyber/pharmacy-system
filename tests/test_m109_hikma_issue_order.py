@@ -53,11 +53,14 @@ class TestIssueOrder(ReversalCase):
     def test_the_february_claim_is_refused_after_march_is_issued(self):
         """The Codex finding: March is issued first, then February's. On b512ba5 the February claim was recorded
         without a word, both claims reversed 17.38 of the same January claim, and the hospital was left owing 1.48
-        where its own invoice is 1.47."""
+        where its own invoice is 1.47.
+
+        Codex H2 (10/12/2026) closed the shape this test used to build: a gap holding only a return is now refused at
+        issue, so February here holds nothing and the return is March's. The guard's own assertion is unchanged -
+        February, asked for after March was issued, is refused and nothing is recorded."""
         ph, jan = self.january()
         self.assertEqual(jan["due"], 3624)
-        self.give_back(ph, 1, at="2026-02-10T10:00:00.000000Z")          # February's reversal
-        self.give_back(ph, 1, at="2026-03-10T10:00:00.000000Z")          # March's
+        self.give_back(ph, 1, at="2026-03-10T10:00:00.000000Z")          # March's reversal
         mar = self.issue("2026-03-01", "2026-03-31")["claim"]
         self.assertEqual(mar["previous_returns"]["due"], 1738)
         with self.assertRaises(Conflict) as e:                           # the screen's read is refused first
@@ -162,10 +165,13 @@ class TestIssueOrder(ReversalCase):
     def test_the_named_route_widens_the_first_claim_after_the_gap(self):
         """The route on the shape that broke it: January, March and April issued, February asked for and refused
         naming March, then March regenerated from 1 February. Same row, February and March in one claim, April
-        untouched, and February's return of the January invoice reversed once — the return the out-of-order claim left
-        reversed by nobody."""
+        untouched.
+
+        Codex H2 (10/12/2026) closed the shape this test used to build: a gap that holds a return is refused at issue
+        now, so February here holds nothing and March cannot be issued while it does. That the widened period carries
+        a February return, and reverses it once, is
+        `tests/test_codex_h2_hikma_gap_returns.test_the_widened_period_carries_the_return_and_nothing_is_lost`."""
         ph = self.sell(units=2)                                          # January
-        self.give_back(ph, 1, at="2026-02-10T10:00:00.000000Z")          # a February return of the January invoice
         self.sell(units=1, at="2026-03-05T10:00:00.000000Z")             # March
         self.sell(units=1, at="2026-04-05T10:00:00.000000Z")             # April
         self.issue("2026-01-01", "2026-01-31")
@@ -178,14 +184,10 @@ class TestIssueOrder(ReversalCase):
         self.assertEqual(got["saved"]["id"], mar["id"])                  # the same row, widened
         self.assertEqual((got["saved"]["date_from"], got["saved"]["date_to"]), ("2026-02-01", "2026-03-31"))
         self.assertEqual(got["claim"]["invoices"], 1)                    # March's invoice; February had no sale
-        self.assertEqual(got["claim"]["previous_returns"]["due"], 1739)  # February's return, reversed once
         rows = {r["id"]: dict(r) for r in self.db.all("SELECT * FROM hikma_claims")}
         self.assertEqual(len(rows), 3)                                   # nothing new was added
         self.assertEqual((rows[apr["id"]]["date_from"], rows[apr["id"]]["date_to"], rows[apr["id"]]["total"]),
                          (apr["date_from"], apr["date_to"], apr["total"]))     # April untouched
-        taken = [json.loads(r["snapshot"])["previous_returns"]["reversed"] for r in rows.values()]
-        self.assertEqual(sum(1 for t in taken if t), 1)                  # one claim reversed it, no other
-        self.assertEqual(len(json.loads(rows[mar["id"]]["snapshot"])["previous_returns"]["reversed"]), 1)
 
     def test_a_missing_period_between_two_issued_ones_is_refused(self):
         """February was skipped and March issued: February is now a period earlier than the last issued claim, so it
@@ -304,9 +306,11 @@ class TestIssueOrder(ReversalCase):
     def test_the_guard_refuses_the_order_and_does_not_repair_the_issued_period(self):
         """What the guard does, plainly: after March is issued the February claim is refused, and March keeps the
         figure it was issued with. February's 17.38 reversal of the January invoice is in neither claim, and nothing
-        recomputes March. The guard stops the wrong measurement; it does not undo a March already recorded."""
+        recomputes March. The guard stops the wrong measurement; it does not undo a March already recorded.
+
+        Codex H2 (10/12/2026): February can no longer hold that return and be skipped - the gap guard refuses March
+        while it does - so February here holds nothing and the two returns of this shape are one, in March."""
         ph, jan = self.january()
-        self.give_back(ph, 1, at="2026-02-10T10:00:00.000000Z")
         self.give_back(ph, 1, at="2026-03-10T10:00:00.000000Z")
         mar = self.issue("2026-03-01", "2026-03-31")["claim"]
         with self.assertRaises(Conflict):
