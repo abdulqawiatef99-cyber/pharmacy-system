@@ -244,12 +244,12 @@ def _bought_lately(db: Database, org_id: str, customer_id: str, name: str, v: di
     return any(_matches(dict(r), name, v) for r in rows)
 
 
-_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 
 def _phones(text: str | None) -> set[str]:
     import re
-    digits = re.sub(r"\D", "", (text or "").translate(_AR_DIGITS))
+    from ..core.numbers import DIGIT_TABLE
+    digits = re.sub(r"\D", "", (text or "").translate(DIGIT_TABLE))
     return set(re.findall(r"(?=(01[0125]\d{8}))", digits))
 
 
