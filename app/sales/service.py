@@ -1194,6 +1194,11 @@ class Sales:
                 from ..inventory.hospital_store import lot_cost as hospital_lot_cost
             for l in preview["lines"]:
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
+                if item["hidden"]:
+                    # Codex audit 4 (P1-5): the hidden right is rechecked here, inside the posting transaction. A
+                    # line scanned while the item was visible was still sold after it was hidden and the right
+                    # taken away; an approver who holds items.hidden still passes it, as when the line is added.
+                    ctx.require("items.hidden")
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
                 cost_row = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=?"
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
