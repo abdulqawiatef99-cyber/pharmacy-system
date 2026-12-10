@@ -64,3 +64,15 @@ class ScanOwnLabel(DBTestCase):
         it = dict(self.db.one("SELECT * FROM items WHERE id=?", (coded,)))
         self.assertEqual(labels.label_value(it, []), "4321")
         self.assertEqual(self.found("4321"), [coded])
+
+    def test_two_items_on_one_key_pick_neither(self):
+        # ids end in 62 random bits, so this needs a hand-made id; the scan must not pick one in silence
+        from unittest import mock
+        import app.catalog.service as catsvc
+        twin = "00000000-0000-7000-8000-" + self.value
+        real = catsvc.new_id
+        ids = iter([twin])
+        with mock.patch.object(catsvc, "new_id", side_effect=lambda: next(ids, None) or real()):
+            made = cat.create_item(self.db, self.ctx, {"name_en": "Twin 1mg 10 tab", "pack_size": 1, "public_price": 1000})
+        self.assertEqual(made, twin)
+        self.assertEqual(self.found(self.value), [])

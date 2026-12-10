@@ -182,9 +182,9 @@ def _own_label(db: Database, org_id: str, q: str) -> dict | None:
         key = text.translate(DIGIT_TABLE).lower()
         if not _LABEL_KEY.fullmatch(key):
             continue
-        r = db.one("SELECT * FROM items WHERE org_id=? AND substr(id, -12)=?", (org_id, key))
-        if r:
-            return dict(r)
+        rows = db.all("SELECT * FROM items WHERE org_id=? AND substr(id, -12)=? LIMIT 2", (org_id, key))
+        if len(rows) == 1:                   # two items on one key (never by design): no silent pick
+            return dict(rows[0])
     return None
 
 
