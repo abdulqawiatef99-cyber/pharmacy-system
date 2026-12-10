@@ -161,3 +161,22 @@ class TestLegalRules(SalesCase):
         self.assertEqual(e.exception.code, "dispense_repeat")
         done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01112223334"})
         self.assertEqual(done["status"], "completed")
+
+    def test_exactly_one_pack_is_allowed(self):
+        it = self._item("Sudafed 30 tab", "pseudoephedrine", pack=3)
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, it, units=3)
+        self.assertNotIn("reg_quantity", [f.code for f in self.s.safety_check(self.ctx, sid)])
+        self.s.add_line(self.ctx, sid, it, units=1)
+        self.assertIn("reg_quantity", [f.code for f in self.s.safety_check(self.ctx, sid)])
+
+    def test_the_week_rule_is_checked_again_under_the_lock(self):
+        it = self._item("Sinutab 20 tab", "pseudoephedrine")
+        a, b = self.s.create(self.ctx), self.s.create(self.ctx)       # two cashiers, same patient, at once
+        da = self.s.add_line(self.ctx, a, it, units=1)
+        db_ = self.s.add_line(self.ctx, b, it, units=1)
+        fb = self.s.safety_check(self.ctx, b)
+        dispensing.check_answers(self.db, self.ctx.org_id, fb, {0: "01001234567"}, b)   # b passes the early check
+        self.s.complete(self.ctx, a, paid_cash=da["total"], safety_decisions={0: "01001234567"})
+        with self.assertRaises(Conflict):                                 # ...and is stopped at its own save
+            self.s.complete(self.ctx, b, paid_cash=db_["total"], safety_decisions={0: "01001234567"})

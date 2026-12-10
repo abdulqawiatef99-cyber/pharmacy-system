@@ -1171,6 +1171,9 @@ class Sales:
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
                 raise Conflict(msg("sale.invoice_changed"), code="stale_version")
+            # the week rule again under the write lock: two cashiers at once cannot both pass it (Codex P1 #776)
+            dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid,
+                                     customer_id=s["customer_id"])
             self._hospital_customer_check(ctx, s)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)

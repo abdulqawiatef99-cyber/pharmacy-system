@@ -183,11 +183,12 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
         it = l["item"]
         if it["id"] not in first:
             first[it["id"]] = next((n for n, v in notes.items() if _matches(it, n, v)), None)
-    packs: dict[str, float] = {}
+    from fractions import Fraction
+    packs: dict[str, Fraction] = {}       # exact: one pack is one pack, no rounding (AGENTS.md quantities)
     for iid, n in first.items():
         if n:
             it = next(l["item"] for l in lines if l["item"]["id"] == iid)
-            packs[n] = packs.get(n, 0) + qty[iid] / max(1, int(it.get("pack_size") or 1))
+            packs[n] = packs.get(n, Fraction(0)) + Fraction(qty[iid], max(1, int(it.get("pack_size") or 1)))
     done = set()
     for l in lines:
         it = l["item"]
@@ -206,7 +207,7 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
                                    message=f"{name_shown}: {title} حقن — ممنوع صرفه من الصيدلية، يُصرف عن طريق منشأة"
                                            " طبية مرخصة بس. لو هيتصرف لازم موافقة المالك أو المدير وسبب مكتوب."))
                 break
-            if v.get("max_packs") and packs.get(name, 0) > v["max_packs"] + 1e-9:
+            if v.get("max_packs") and packs.get(name, 0) > v["max_packs"]:
                 out.append(Finding(code="reg_quantity", severity="critical", item_ids=[it["id"]], requires="forbid",
                                    basis="owner", source=src,
                                    message=f"{name_shown}: الحد {v['max_packs']} علبة بس للمريض في المرة."
@@ -247,7 +248,8 @@ def _phones(text: str | None) -> set[str]:
     return set(re.findall(r"(?=(01[0125]\d{8}))", digits))
 
 
-def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sale_id: str) -> None:
+def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sale_id: str,
+                  customer_id: str | None = None) -> None:
     """Save time, for a rule with a repeat interval (pseudoephedrine): the patient's mobile number is required and
     is checked against the sales completed in the interval, so a cash sale with no customer is checked too
     (Codex P1 on #776). Raises; nothing is written."""
@@ -259,6 +261,13 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
     if any(f.requires == "forbid" for f in findings):
         return                          # the law's refusal comes first, from resolve()
     notes = get(db, org_id)
+    if customer_id:                     # again here: complete() calls this under the write lock too (Codex P1)
+        for f in findings:
+            name = (f.rule_id or "")[4:]
+            v = notes.get(name) or {}
+            if f.code == "reg_patient" and v.get("repeat_days") and v.get("enabled") and \
+                    _bought_lately(db, org_id, customer_id, name, v, v["repeat_days"]):
+                raise Conflict(msg("sale.dispense_repeat"), code="dispense_repeat")
     for i, f in enumerate(findings):
         if f.code != "reg_patient" or not (f.rule_id or "").startswith("reg:"):
             continue
