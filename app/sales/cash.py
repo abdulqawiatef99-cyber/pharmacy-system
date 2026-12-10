@@ -67,8 +67,10 @@ def _movement_shift(db: Database, ctx: Context, shift_id: str | None, branch_id:
     handed in for a delivery) goes there while that shift is still open, and otherwise to the open shift of the
     register that shift was on: the money belongs to the till that sold the sale, never to another till's drawer,
     whose expected cash would then grow by money it never received (Codex C3). With no shift named, the caller's
-    own open drawer, as before."""
+    own open drawer, as before. The device check comes first either way: an unbound browser on the LAN touches
+    no drawer, the selling till's or its own (Codex P1 on #767)."""
     if shift_id:
+        registers.require_current(db, ctx, branch_id)
         s = db.one("SELECT id, register_id, branch_id, status FROM cash_shifts WHERE id=? AND org_id=?",
                    (shift_id, ctx.org_id))
         if s and s["status"] == "open":

@@ -86,3 +86,16 @@ class TestCourierHandInStaysWithItsDrawer(Base):
         self.assertEqual(self.expected(self.sub), 5000)
         self.assertEqual(self.expected(self.main), 10000 + cash_due)
         self.assertNotEqual(sold_in, successor)
+
+    def test_an_unbound_lan_browser_cannot_settle_a_hand_in_into_the_selling_shift(self):
+        # Codex P1 on #767: the shift named by the sale was used before the device check, so a signed-in browser on
+        # the LAN that is bound to no till could post the courier's cash into the selling till's open drawer.
+        self.open_shift(self.main, 10000)
+        sid, _ = self.delivery_on_the_road()
+        fresh = TestClient(self.main.app, base_url="http://main-fixture:8765", client=("192.0.2.9", 41009))
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW},
+                                    headers=H).status_code, 200)
+        refused = self.request(fresh, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"}, 409).json()
+        self.assertEqual(refused["error"]["code"], "device_unbound")
+        self.assertEqual(self.movements(sid), [])                       # nothing reached any drawer
