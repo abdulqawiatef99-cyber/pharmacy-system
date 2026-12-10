@@ -122,6 +122,13 @@ _checkpoint: dict = {}
 _checkpoint_lock = threading.Lock()
 
 
+def full_walk_due(*, clock=time.monotonic) -> bool:
+    """True when the next verify_chain_recent() walks the whole chain: never walked clean yet, or a day since."""
+    with _checkpoint_lock:
+        full_at = _checkpoint.get("full_at")
+        return full_at is None or clock() - full_at >= FULL_WALK_EVERY
+
+
 def verify_chain_recent(db: Database, *, clock=time.monotonic) -> list[dict]:
     """verify_chain(), reading only the rows added since the last clean full walk of this process (see above)."""
     with _checkpoint_lock:

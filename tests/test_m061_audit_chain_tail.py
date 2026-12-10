@@ -148,3 +148,44 @@ class AuditChainTail(DBTestCase):
             self.assertEqual((short.call_count, full.call_count), (1, 1))
             backup.logical_details(self.db)
             self.assertEqual((short.call_count, full.call_count), (1, 2))
+
+
+class QuietDayFullWalk(DBTestCase):
+    """Codex P2 on #780: with no change to back up, the day's full walk still runs, and a broken chain makes the
+    backup after all, with the break in its warnings."""
+    def setUp(self):
+        super().setUp()
+        audit._checkpoint.clear()
+        self.addCleanup(audit._checkpoint.clear)
+        from app.core.autobackup import AutoBackup
+        self.ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
+        with self.db.transaction():
+            for i in range(10):
+                audit.record(self.db, self.ctx, "test.row", "x", str(i), after={"i": i})
+
+    def test_a_quiet_day_still_walks_the_chain_once_a_day(self):
+        self.assertTrue(self.ab.run()["last_ok"])
+        self.assertEqual(self.ab.run().get("skipped"), "no_changes")
+        with mock.patch.object(audit, "verify_chain_recent", wraps=audit.verify_chain_recent) as walk:
+            self.assertEqual(self.ab.run().get("skipped"), "no_changes")
+            walk.assert_not_called()                                   # walked clean today: nothing read
+            audit._checkpoint["full_at"] -= audit.FULL_WALK_EVERY      # a day later
+            self.assertEqual(self.ab.run().get("skipped"), "no_changes")
+            self.assertEqual(walk.call_count, 1)                       # the day's walk ran on the quiet path
+        self.assertFalse(audit.full_walk_due())
+
+    def test_an_old_row_edited_on_a_quiet_day_is_recorded_by_a_backup(self):
+        first = self.ab.run()
+        self.assertTrue(first["last_ok"])
+        with self.db.transaction():
+            for t in self.db.all("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_log'"):
+                self.db.execute(f"DROP TRIGGER {t['name']}")
+            self.db.execute("UPDATE audit_log SET after_json='{\"i\": 999}' WHERE seq=3")
+        audit._checkpoint["full_at"] -= audit.FULL_WALK_EVERY          # the daily walk is due
+        with mock.patch.object(self.ab, "_fingerprint", return_value=self.ab.state().get("fingerprint")), \
+                mock.patch.object(self.db, "change_marker", return_value=self.ab.state().get("db_changes")):
+            st = self.ab.run()                                         # nothing "changed", yet the chain is broken
+        self.assertNotIn("skipped", st)
+        from app.core import backup
+        info = backup.verify_archive(self.tmp / "backups" / st["last_file"])
+        self.assertTrue(any("audit chain broken" in w for w in info.get("warnings", [])), info)
