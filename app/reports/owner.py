@@ -12,6 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import line_fixed, line_gross_as_sold, retail_value
+from . import sales_split
 from .service import _period, local_buckets
 
 MAX_ROWS = 5000
@@ -403,4 +404,5 @@ def unsold_items(db: Database, ctx: Context, date_from: str, date_to: str) -> di
 
 
 REPORTS = {"prices": price_changes, "units": unit_changes, "customers": customer_sales, "staff": staff_performance,
-           "shifts": shift_closings, "returns": returns_report, "discounts": discounts_report, "unsold": unsold_items}
+           "shifts": shift_closings, "returns": returns_report, "discounts": discounts_report, "unsold": unsold_items,
+           "sales-split": sales_split.report}

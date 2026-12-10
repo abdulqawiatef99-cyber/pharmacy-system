@@ -651,6 +651,14 @@ MESSAGES.update({
         "ar": "حساب وسيلة الدفع الأصلية غير محدد في الفاتورة القديمة: اطلب من المالك تحديده من «الخزينة الرئيسية والحسابات»",
         "en": "The original payment method's account is not set on this old invoice: ask the owner to set it in Main safe and accounts",
     },
+    "sales_split.period_invalid": {
+        "ar": "فترة المبيعات غير صحيحة. اختر تاريخ بداية وتاريخ نهاية بالترتيب.",
+        "en": "The sales period is invalid. Choose a start date and an end date in order.",
+    },
+    "sales_split.period_limit": {
+        "ar": "اختر فترة مبيعات لا تزيد على 92 يومًا.",
+        "en": "Choose a sales period of at most 92 days.",
+    },
     "money.period_invalid": {
         "ar": "الفترة غير صحيحة: اختر تاريخ بداية قبل تاريخ النهاية",
         "en": "The period is not valid: choose a start date before the end date",
