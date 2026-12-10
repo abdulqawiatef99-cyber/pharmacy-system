@@ -43,15 +43,18 @@ class TestSupplierReturnWithoutKey(APICase):
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, self.b), 8)
         self.assertEqual(self.db.one("SELECT count(*) FROM supplier_ledger WHERE kind='return'")[0], 1)
 
-    def test_the_same_return_after_the_window_is_a_new_one(self):
+    def test_the_same_return_after_the_window_is_refused_not_recorded(self):
+        # This test used to assert the defect Codex C1 names: the same return sent again after the ten-second
+        # content-key window was recorded a SECOND time. It is refused now; a corrected return still posts
+        # (test_a_different_return_is_not_held_back).
         self.assertEqual(self.post().status_code, 200)
         with self.db.transaction():
             self.db.execute("UPDATE idempotency_keys SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now',?)",
                             (f"-{idempotency.AUTO_KEY_SECONDS + 1} seconds",))
         again = self.post()
-        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual((again.status_code, again.json()["error"]["code"]), (409, "duplicate_request"), again.text)
         self.assertNotIn("Idempotent-Replay", again.headers)
-        self.assertEqual(self.count(), 2)
+        self.assertEqual(self.count(), 1)
 
     def test_a_different_return_is_not_held_back(self):
         self.assertEqual(self.post().status_code, 200)
@@ -112,16 +115,18 @@ class TestPayoutWithoutKey(APICase):
         self.assertEqual(self.payouts(), 1)
         self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 9000)
 
-    def test_the_same_payout_after_the_window_posts_again(self):
+    def test_the_same_payout_after_the_window_is_refused_not_posted_again(self):
+        # This test used to assert the defect Codex C1 names: the same payout sent again after the ten-second
+        # content-key window posted the money a second time (8,000.00 expected instead of 9,000.00).
         self.assertEqual(self.post().status_code, 200)
         with self.db.transaction():
             self.db.execute("UPDATE idempotency_keys SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now',?)",
                             (f"-{idempotency.AUTO_KEY_SECONDS + 1} seconds",))
         again = self.post()
-        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual((again.status_code, again.json()["error"]["code"]), (409, "duplicate_request"), again.text)
         self.assertNotIn("Idempotent-Replay", again.headers)
-        self.assertEqual(self.payouts(), 2)
-        self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 8000)
+        self.assertEqual(self.payouts(), 1)
+        self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 9000)
 
     def test_a_client_key_that_looks_automatic_keeps_its_full_life(self):
         keyed = {**H, "Idempotency-Key": "auto:" + "0" * 64}

@@ -677,8 +677,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def reserve():
             with db.transaction():
-                idempotency.drop_stale_auto(db, ctx, key)
-                hit = db.one("SELECT * FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?", ident)
+                hit = db.one("SELECT *, created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?) AS stale"
+                             " FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?",
+                             (f"-{idempotency.AUTO_KEY_SECONDS} seconds", *ident))
+                if hit and idempotency.stale(hit, key):
+                    idempotency.refuse_duplicate(key)
                 if not hit:
                     if replay_only:
                         raise Forbidden("الموافقة استُخدمت بالفعل", code="approval_used")
