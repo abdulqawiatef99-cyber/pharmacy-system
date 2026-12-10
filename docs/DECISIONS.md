@@ -366,7 +366,7 @@ the screen — the screen prints the server's list, so the two cannot drift.
 **Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
 route restores the previous screen, and `approve()` is untouched.
 
-## ADR-027 The hourly backup reads only the audit rows added since the last clean full walk (review M-061, 10/12/2026)
+## ADR-030 The hourly backup reads only the audit rows added since the last clean full walk (review M-061, 10/12/2026)
 **Context.** Every hourly backup verified the audit chain from row 1. The log is never trimmed, so the check grew
 without end on the disk the till sells from (finding M-061 of the 04/12 full review).
 **Decision.** `audit.verify_chain_recent()`: after a clean full walk the process keeps a checkpoint in memory (the
