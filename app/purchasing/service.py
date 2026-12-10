@@ -33,8 +33,8 @@ from .importers import ai_vision, files
 from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
-                        "unit_net_price", "tax_amount", "tax_included", "line_total", "batch_no", "expiry_date",
-                        "raw_name", "distributor_margin"}
+                        "unit_net_price", "tax_amount", "unit_tax_milli", "tax_included", "line_total",
+                        "batch_no", "expiry_date", "raw_name", "distributor_margin"}
 EDITABLE_HEADER_FIELDS = {"supplier_id", "invoice_no", "invoice_date", "declared_total",
                           "extra_discount", "extra_tax", "notes", "pay_source", "pay_amount", "pay_ref"}
 PAY_CREDIT = "credit"          # on the supplier's account (آجل)
@@ -410,8 +410,8 @@ class Purchasing:
         item_ids = {l["item_id"] for l in lines if l["item_id"]}
         items = {}
         for iid in item_ids:
-            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service"
-                             " FROM items WHERE id=? AND org_id=?",
+            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service,"
+                             " vat_bp FROM items WHERE id=? AND org_id=?",
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
@@ -564,7 +564,7 @@ class Purchasing:
                 if iid not in items:
                     it = self.db.one(
                         "SELECT name_en, name_ar, strength, dosage_form, pack_size, code,"
-                        " pack_unit_name, base_unit_name, public_price,"
+                        " pack_unit_name, base_unit_name, public_price, vat_bp,"
                         " (SELECT coalesce(sum(qty),0) FROM stock_balances"
                         " WHERE org_id=i.org_id AND branch_id=? AND item_id=i.id) stock_qty"
                         " FROM items i WHERE id=? AND org_id=?", (inv["branch_id"], iid, ctx.org_id))
@@ -594,6 +594,7 @@ class Purchasing:
             inv["supplier_type"] = s["supplier_type"] if s else None
         return {"invoice": inv, "lines": lines, "issues": [i.as_dict() for i in issues],
                 "entry_order": entry_settings.get(self.db, ctx.org_id)["field_order"],
+                "vat_button": entry_settings.vat_button_on(self.db, ctx.org_id),
                 "can_approve": inv["status"] == "draft" and not validation.blocking(issues)}
 
     def _list_where(self, ctx: Context, status, date_from, date_to, supplier_id) -> tuple[str, list, bool]:
@@ -845,11 +846,28 @@ class Purchasing:
                     src[k], conf[k] = "user", 1.0
                     if k == "expiry_date":
                         src["expiry_date"] = "user"
+            # The tax of one pack («ضريبة العلبة», three decimals) and the tax of the whole line are one figure in
+            # two units: 31.345 a box on two boxes is 62.69 on the line. Whichever box the person typed in, the other
+            # is derived here and nowhere else, so a line can never hold two disagreeing taxes. `tax_amount` stays
+            # the line's tax in piasters: every total, ledger entry and unit cost keeps reading it (design §٥).
+            qty_now = upd.get("qty", line.get("qty"))
+            if "unit_tax_milli" in changes:
+                milli = upd.get("unit_tax_milli")
+                if milli is not None and qty_now:
+                    upd["tax_amount"] = validation.line_tax_piasters(milli, qty_now)
+                    src["tax_amount"], conf["tax_amount"] = "user", 1.0
+            elif "tax_amount" in changes:
+                upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
+            elif "qty" in changes and line.get("unit_tax_milli") is not None and qty_now:
+                # the per-pack figure is the one the person typed: a changed quantity re-derives the line's tax
+                upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
+                src["tax_amount"], conf["tax_amount"] = "user", 1.0
             # a user edit of a price/qty invalidates previously *inferred* values
             for dep in ("unit_net_price", "discount_bp", "line_total"):
                 if dep not in changes and src.get(dep) in ("inferred", "allocated") and \
                         any(k in changes for k in ("public_price", "discount_bp", "unit_net_price",
-                                                   "qty", "tax_amount", "tax_included", "distributor_margin")):
+                                                   "qty", "tax_amount", "unit_tax_milli", "tax_included",
+                                                   "distributor_margin")):
                     upd[dep] = None
                     src.pop(dep, None)
                     conf.pop(dep, None)
@@ -890,6 +908,108 @@ class Purchasing:
             audit.record(self.db, ctx, "purchase.line_edit", "purchase_invoice", inv_id,
                          before={"line_id": line_id, **before},
                          after={"line_id": line_id, **{k: changes[k] for k in changes}})
+        return self.get(ctx, inv_id)
+
+    # ------------------------------------------------------------ the «ضريبة الأصناف» button (design ب.3)
+    def _vat_plan(self, ctx: Context, lines: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Each line's tax at ITS item's rate over the whole line's net, and the lines it leaves alone.
+
+        Recomputed from the net every time, never added to what is there: pressing the button twice writes the same
+        figures, so a line cannot be taxed twice. An item with no rate (the drug exemption is a rate of 0) is
+        skipped, not guessed: the program has no general 14% (design §٨).
+        """
+        rates = {}
+        for iid in {l["item_id"] for l in lines if l.get("item_id")}:
+            it = self.db.one("SELECT id, vat_bp FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
+            if it:
+                rates[iid] = int(dict(it).get("vat_bp") or 0)
+        plan, skipped = [], []
+        for l in lines:
+            rate = rates.get(l.get("item_id") or "", 0)
+            before = l.get("tax_amount") or 0
+            if not l.get("item_id"):
+                skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "unmatched"})
+            elif rate <= 0:
+                skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "no_rate"})
+            elif not l.get("qty") or l.get("unit_net_price") is None:
+                skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "no_net"})
+            else:
+                after = validation.line_tax_expected(l["unit_net_price"], l["qty"], rate)
+                plan.append({"line_id": l["id"], "line_no": l["line_no"], "vat_bp": rate,
+                             "net_total": l["unit_net_price"] * l["qty"], "before": before, "after": after,
+                             "per_pack_milli": validation.unit_tax_milli_from_line(after, l["qty"])})
+        return plan, skipped
+
+    def vat_preview(self, ctx: Context, inv_id: str) -> dict:
+        """What the button would write, before it writes anything: the numbers on the screen before «موافق»."""
+        ctx.require("purchases.read")
+        inv, lines = self._load(ctx, inv_id)
+        plan, skipped = self._vat_plan(ctx, lines)
+        total_before, total_after = sum(p["before"] for p in plan), sum(p["after"] for p in plan)
+        return {"enabled": entry_settings.vat_button_on(self.db, ctx.org_id),
+                "lines": plan, "skipped": skipped,
+                "total_before": total_before, "total_after": total_after, "delta": total_after - total_before,
+                # the net changed after the last press: the tax on the lines no longer matches the net it was
+                # written on, and the screen says so instead of leaving a stale figure (design §٦)
+                "stale": bool(inv.get("vat_applied_at")) and inv.get("vat_total") != total_after}
+
+    def apply_vat(self, ctx: Context, inv_id: str, version: int | None, *, line_id: str | None = None) -> dict:
+        """Write the tax of the lines from their items' rates. Drafts only, and only when the switch is open."""
+        ctx.require("purchases.edit")
+        if not entry_settings.vat_button_on(self.db, ctx.org_id):
+            raise ValidationFailed("زر ضريبة الأصناف مقفول من الإعدادات", code="vat_button_off")
+        with self.db.transaction():
+            self._draft_for_update(ctx, inv_id, version)
+            _, lines = self._load(ctx, inv_id)
+            plan, _ = self._vat_plan(ctx, lines)
+            if line_id:
+                plan = [p for p in plan if p["line_id"] == line_id]
+            if not plan:
+                raise ValidationFailed("مفيش سطر عليه نسبة ضريبة: حدّد نسبة الصنف من كارت الصنف الأول",
+                                       code="vat_no_rate")
+            undo, written = [], 0
+            for p in plan:
+                row = self.db.one("SELECT unit_tax_milli, field_sources FROM purchase_invoice_lines"
+                                  " WHERE id=? AND org_id=?", (p["line_id"], ctx.org_id))
+                undo.append({"line_id": p["line_id"], "tax_amount": p["before"],
+                             "unit_tax_milli": row["unit_tax_milli"], "field_sources": row["field_sources"]})
+                sources = json.loads(row["field_sources"] or "{}")
+                sources["tax_amount"] = "user"
+                sources["unit_tax_milli"] = "user"
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?, field_sources=?"
+                                " WHERE id=? AND org_id=?",
+                                (p["after"], p["per_pack_milli"], json.dumps(sources), p["line_id"], ctx.org_id))
+                written += p["after"]
+            self.db.execute("UPDATE purchase_invoices SET vat_undo=?, vat_applied_at=datetime('now'), vat_total=?"
+                            " WHERE id=? AND org_id=?",
+                            (json.dumps({"lines": undo, "total": written, "by": ctx.user_id},
+                                        ensure_ascii=False), written, inv_id, ctx.org_id))
+            self._refresh_totals(ctx, inv_id)
+            self._bump(inv_id)
+            audit.record(self.db, ctx, "purchase.vat_applied", "purchase_invoice", inv_id,
+                         before={"tax": [{"line_id": u["line_id"], "tax_amount": u["tax_amount"]} for u in undo]},
+                         after={"tax": [{"line_id": p["line_id"], "tax_amount": p["after"]} for p in plan],
+                                "total": written})
+        return self.get(ctx, inv_id)
+
+    def undo_vat(self, ctx: Context, inv_id: str, version: int | None) -> dict:
+        """«تراجع»: put every tax the button wrote back as it was, sources included."""
+        ctx.require("purchases.edit")
+        with self.db.transaction():
+            inv = self._draft_for_update(ctx, inv_id, version)
+            undo = json.loads(inv.get("vat_undo") or "null")
+            if not undo or not undo.get("lines"):
+                raise Conflict("مفيش ضريبة اتكتبت بالزر على الفاتورة دي", code="nothing_to_undo")
+            for u in undo["lines"]:
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?, field_sources=?"
+                                " WHERE id=? AND org_id=?",
+                                (u["tax_amount"], u["unit_tax_milli"], u["field_sources"], u["line_id"], ctx.org_id))
+            self.db.execute("UPDATE purchase_invoices SET vat_undo=NULL, vat_applied_at=NULL, vat_total=NULL"
+                            " WHERE id=? AND org_id=?", (inv_id, ctx.org_id))
+            self._refresh_totals(ctx, inv_id)
+            self._bump(inv_id)
+            audit.record(self.db, ctx, "purchase.vat_undone", "purchase_invoice", inv_id,
+                         before={"total": undo.get("total")}, after=None)
         return self.get(ctx, inv_id)
 
     def add_line(self, ctx: Context, inv_id: str, data: dict, version: int | None, *, picked: bool = False) -> dict:

@@ -365,3 +365,67 @@ approves now, e.g. an item whose cost was never recorded). Also rejected: a seco
 the screen — the screen prints the server's list, so the two cannot drift.
 **Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
 route restores the previous screen, and `approve()` is untouched.
+
+## ADR-027 A purchase line's VAT is checked against the item's own rate over the whole line (owner 09/12/2026)
+**Context.** `purchase_invoice_lines.tax_amount` is the tax of the WHOLE line (0003, «piasters for the line») while
+`unit_net_price` is one pack's, so `line_amount` is `net × qty + tax` (`app/purchasing/validation.py:170`). Nothing
+tied the tax to the quantity or to any rate, and the quick-add form shows «هامش الموزع للعلبة» (per pack, multiplied
+by `qty` in `effective_amount`) in the same row as «ضريبة السطر» (per line, not multiplied). On Ibn Sina
+2026118435190 (09/12/2026, approved 9:38) a pack of two Centrum Energy boxes was entered in the program's own unit,
+the box: qty 2 at 223.89, and the tax typed was ONE box's share, 31.35, where the paper has 62.69 for the line. The
+line paid 479.13 instead of 510.46, the supplier's account was short 31.33 and the item's cost was understated by the
+same; no check objected, and `items.vat_bp` (the rate, already on the item) was never read by purchasing.
+**Decision.** A line's tax must be the item's rate over the line's whole net — `half_up_div(net × qty × vat_bp,
+10000)`, rounded once — within 0.5% (rounding is a piastre; a per-unit tax is off by 1/qty). Outside it, the line
+carries `line_tax_not_vat_rate`: an error that blocks approval, acknowledgeable with a written reason like every other
+money difference (`ACKNOWLEDGEABLE`), and the message names the expected tax and says, when the typed figure is one
+unit's share, to multiply by the quantity. The check is skipped for an item with no rate and for a line with no tax of
+its own (billing the tax once at the invoice through `extra_tax` stays legitimate). The screen offers the figure in one
+press — «حط ضريبة السطر 62.69» on the issue and a «ضريبة 14%» button in the quick-add form — and the item card now
+carries the rate (`الضريبة على الصنف`: none / 5% / 14%), which `catalog._clean_item` already accepted but no screen
+sent.
+**Consequences.** `tax_amount` keeps its meaning: nothing is migrated, no old invoice changes, no return, credit or
+cost is recomputed, and the rule reads a rate the item already had. A pharmacy that never sets a rate gets exactly the
+behaviour it has today, so the guard is only as good as the card's rates — which is why the field and the button ship
+with it. The recorded invoice stays wrong until it is cancelled and re-entered (the repair is an operational step, not
+a data edit).
+**Rejected:** reading a tax that equals one unit's share as a per-unit figure and multiplying it by `qty` — the program
+would then invent money the person did not type, and a genuine 7% line would be silently doubled. Also rejected:
+changing `tax_amount` to a per-unit column — a migration, a rewrite of every approved invoice's arithmetic, and a
+different figure for every return already credited.
+**Rollback:** delete the `line_tax_not_vat_rate` block in `validate()` (and its two helpers); the issue disappears, no
+data has to be undone, and the item card's rate and the two buttons can stay or go on their own.
+
+## ADR-028 The tax of one pack is a field of its own, and one button writes the invoice's VAT (owner 09/12/2026, «نفّذ التصميم» 10/12/2026)
+**Context.** ADR-027 caught the per-unit mistake after the fact. The paper of Ibn Sina 2026118435190 has one line of
+Centrum Energy, a pack of two boxes, 447.77 net and 62.69 tax; 62.69 is not a number the program can hold as a price
+(whole piastres) but 31.345 a box is what the paper prints, and the person typed the box's share because that is the
+number in front of him. The design of 09/12/2026 (`projects-hub`, `design-purchase-vat-net-3dp-2026-12-09.md`, §٥ and
+ب.3) asked for the box's tax as a typed field with one conversion, and for a button that fills the invoice's tax at the
+items' own rates.
+**Decision.** `purchase_invoice_lines.unit_tax_milli` holds the tax of ONE pack in milli-piastres (a piastre is 10
+milli, so 31.345 is 31345) and `tax_amount` keeps its meaning: the tax of the whole line in piasters. The only
+conversion between them is in `Purchasing.update_line`: typing the pack's tax writes `tax_amount =
+line_tax_piasters(milli, qty) = half_up_div(milli × qty, 10)`; typing the line's tax writes `unit_tax_milli =
+half_up_div(tax × 10, qty)`; changing the quantity re-derives the line's tax from the pack's figure, because that is
+the one the person typed. The invoice button «ضريبة الأصناف» computes every line as `line_tax_expected(net, qty,
+item.vat_bp)`, shows the whole plan before writing, writes it, and keeps the previous figures in
+`purchase_invoices.vat_undo` for «تراجع». It recomputes from the net and never adds to what is there, so pressing it
+twice writes the same figures; `vat_applied_at`/`vat_total` let the screen say «الصافي اتغير بعد الضريبة» when the
+net moved after a press. The button ships closed (`org_settings.purchase_vat_button`) and needs `purchases.edit`
+(owner 10/12/2026, 1:48: its name is «ضريبة الأصناف», and whoever may edit a purchase invoice presses it — no new
+permission and not everyone; every press is audited under the person's own name).
+The line-tax rule of ADR-027 keeps its 0.5% refusal and adds a warning band inside it: a difference within half a
+piastre per pack is rounding (silent), above that and within 0.5% of the expected tax is a warning, beyond it the
+`line_tax_not_vat_rate` error.
+**Consequences.** Nothing is migrated and no approved invoice, ledger entry, unit cost or return changes: an old line
+has `unit_tax_milli` NULL and behaves exactly as before. Totals, the supplier's statement and the treasury stay in
+whole piasters. A line of two boxes at 223.89 pays 447.78 + 62.69 = 510.47 where the paper says 510.46: that one
+piastre is the 3-decimal net of design §أ, not this rule's business, and it is named in the design.
+**Rejected:** storing the line's tax as a decimal or in milli-piastres (every total, the ledger and the cost read
+`tax_amount` in piasters, and the piastre rule is the owner's); a per-line button that multiplies the typed figure by
+the quantity (the program would invent money nobody typed, as ADR-027 says); a general 14% when the item has no rate
+(drugs are 0%, and an assumed rate is a wrong tax on a legal document).
+**Rollback:** the button is behind its switch, so closing the switch restores today's screen without touching data;
+deleting the per-pack column's input leaves the conversion unused and every figure as it was, because `tax_amount` was
+never derived from it in a stored total.

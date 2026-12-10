@@ -2778,6 +2778,29 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                    str(b.get("reason", "")), b.get("line_id"), b.get("version")))
 
     @handler
+    async def purchase_vat(req):
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(purch.vat_preview(ctx, req.path_params["id"])) if b.get("preview") else \
+                J(purch.apply_vat(ctx, req.path_params["id"], b.get("version"), line_id=b.get("line_id")))
+        return J(purch.vat_preview(ctx, req.path_params["id"]))
+
+    @handler
+    async def purchase_vat_undo(req):
+        ctx = ctx_of(req)
+        b = await body(req)
+        return J(purch.undo_vat(ctx, req.path_params["id"], b.get("version")))
+
+    @handler
+    async def purchase_vat_setting(req):
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            return J(entry_settings.save_vat_button(db, ctx, await body(req)))
+        ctx.require("settings.manage")        # the switch is the settings screen's, not the cashier's
+        return J(entry_settings.vat_button_setting(db, ctx.org_id))
+
+    @handler
     async def purchase_price_default(req):
         ctx = ctx_of(req)
         if req.method == "PUT":
@@ -4763,6 +4786,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
+        Route("/api/purchases/{id}/vat", purchase_vat, methods=["GET", "POST"]),
+        Route("/api/purchases/{id}/vat/undo", purchase_vat_undo, methods=["POST"]),
+        Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
