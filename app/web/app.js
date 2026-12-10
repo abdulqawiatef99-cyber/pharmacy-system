@@ -468,6 +468,9 @@ const ONCE_PATHS = [/^\/api\/customers\/[^/]+\/payments$/, /^\/api\/expenses$/, 
   /^\/api\/purchases\/[^/]+\/approve$/,
   // a return to a supplier (by item or from its invoice): an unanswered save sent again replays (Codex P1 on #396)
   /^\/api\/supplier-returns$/,
+  // a hand stock adjustment (Codex audit 10/12/2026 S2): a double press posted +5 twice, so the same press
+  // within the same 4 seconds carries the same key and the server replays it instead of posting a second movement
+  /^\/api\/items\/[^/]+\/adjust$/,
   // U4-2: an order recorded as sent: an unanswered «اتبعتت» pressed again replays, never a second order (Codex P2 on #433)
   /^\/api\/procurement\/orders$/,
   /^\/api\/items\/[^/]+\/pack-fix$/, /^\/api\/estock\/(pack-review|customer-name-review)\/[^/]+$/];
@@ -3731,8 +3734,12 @@ async function viewItem(id) {
       const body = { batch_id: f.b.value || null, reason: f.why.value, note: f.note.value || null };
       if (f.mode.value === "zero") body.set_to = 0; else body.qty_delta = (f.mode.value === "in" ? 1 : -1) * (+f.q.value || 0);
       if (!confirmInline(f.querySelector("button"))) return;
-      try { const r = await api(`/api/items/${id}/adjust`, { method: "POST", body }); toast(`✓ أصبح الرصيد ${r.after} وحدة`); viewItem(id); }
-      catch (err) { toast(err.message, true); }
+      // Codex audit 10/12/2026 S2: the button is out of reach while the answer is on its way, so a second press
+      // cannot send the same adjustment again (the key above covers the network retry, this covers the finger)
+      await withBusy(f.querySelector("button"), async () => {
+        try { const r = await api(`/api/items/${id}/adjust`, { method: "POST", body }); toast(`✓ أصبح الرصيد ${r.after} وحدة`); viewItem(id); }
+        catch (err) { toast(err.message, true); }
+      });
     });
   }
   $("#cardPackFix")?.addEventListener("click", async (e) => {
