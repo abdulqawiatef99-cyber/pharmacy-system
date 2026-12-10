@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+import time
 from typing import Any
 
 from ..db import Database, new_id
@@ -79,27 +81,62 @@ def _blocks(cur):
         yield from rows
 
 
-def verify_chain(db: Database) -> list[dict]:
-    """Returns problems found in the audit chain (empty list = intact)."""
+def _fields(r) -> tuple:
+    return (r["id"], r["org_id"], r["user_id"], r["action"], r["entity_type"], r["entity_id"],
+            r["before_json"], r["after_json"], r["ip"], r["at"], r["seq"])
+
+
+def verify_chain(db: Database, *, after: dict | None = None) -> list[dict]:
+    """Returns problems found in the audit chain (empty list = intact). `after` ({"seq", "hash"}, a row already
+    verified) checks only the rows that follow it, chained to that row's hash."""
     problems = []
-    prev = "GENESIS"
-    expected_seq = 1
+    prev = after["hash"] if after else "GENESIS"
+    expected_seq = after["seq"] + 1 if after else 1
     # read a block at a time: the whole log in memory was 100 MB of rows for one year of a medium pharmacy,
     # on every backup, and grows with every year kept (the log is never trimmed)
-    cur = db.conn.execute("SELECT * FROM audit_log WHERE seq IS NOT NULL ORDER BY seq")
+    cur = db.conn.execute("SELECT * FROM audit_log WHERE seq IS NOT NULL AND seq>=? ORDER BY seq", (expected_seq,))
     for r in _blocks(cur):
         if r["seq"] != expected_seq:
             problems.append({"seq": expected_seq, "problem": "missing_row"})
             expected_seq = r["seq"]
         if r["prev_hash"] != prev:
             problems.append({"seq": r["seq"], "problem": "broken_link"})
-        fields = (r["id"], r["org_id"], r["user_id"], r["action"], r["entity_type"], r["entity_id"],
-                  r["before_json"], r["after_json"], r["ip"], r["at"], r["seq"])
-        if _row_hash(r["prev_hash"], fields) != r["row_hash"]:
+        if _row_hash(r["prev_hash"], _fields(r)) != r["row_hash"]:
             problems.append({"seq": r["seq"], "problem": "row_modified"})
         prev = r["row_hash"]
         expected_seq += 1
     return problems
+
+
+# M-061: the hourly backup re-read the whole log (never trimmed: tens of millions of rows in ten years) on the disk
+# the till sells from. A clean full walk leaves a checkpoint in this process's memory only (never in the database,
+# where whoever edits a row could edit it too): the newest row it verified. Later checks walk only the rows after it,
+# once that row is still there with the same hash, and a full walk runs again at least once a day, so an old row
+# edited without rewriting the hashes after it is still found within a day. An edit that rewrites the hashes after
+# it changes the checkpoint row's hash and sends the check back to a full walk at once.
+FULL_WALK_EVERY = 24 * 3600
+_checkpoint: dict = {}
+_checkpoint_lock = threading.Lock()
+
+
+def verify_chain_recent(db: Database, *, clock=time.monotonic) -> list[dict]:
+    """verify_chain(), reading only the rows added since the last clean full walk of this process (see above)."""
+    with _checkpoint_lock:
+        cp, full_at = _checkpoint.get("row"), _checkpoint.get("full_at")
+        if cp and full_at is not None and clock() - full_at < FULL_WALK_EVERY:
+            r = db.one("SELECT * FROM audit_log WHERE seq=?", (cp["seq"],))
+            if r and r["row_hash"] == cp["hash"] and _row_hash(r["prev_hash"], _fields(r)) == r["row_hash"]:
+                problems = verify_chain(db, after=cp)
+                if not problems:
+                    _checkpoint["row"] = head(db) or cp
+                return problems
+        problems = verify_chain(db)
+        newest = head(db)
+        if problems or not newest:
+            _checkpoint.clear()                  # a broken chain is walked in full every time until it is clean
+        else:
+            _checkpoint.update(row=newest, full_at=clock())
+        return problems
 
 
 def list_for_entity(db: Database, ctx: Context, entity_type: str, entity_id: str) -> list[dict]:

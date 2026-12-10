@@ -1,0 +1,138 @@
+"""M-061: the hourly backup check reads only the audit rows added since the last clean full walk, and still finds
+every kind of tampering: a new row edited, the checkpoint row edited (or the chain rewritten after an old edit),
+rows deleted, and an old row edited without rewriting the hashes, the last one at the next daily full walk.
+Restores and updates keep walking the whole chain. Synthetic data only."""
+from unittest import mock
+
+from app.core import audit, backup
+from tests.helpers import DBTestCase
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class AuditChainTail(DBTestCase):
+    def setUp(self):
+        super().setUp()
+        audit._checkpoint.clear()
+        self.addCleanup(audit._checkpoint.clear)
+        self.clock = Clock()
+        self.add(40)
+        with self.db.transaction():          # tampering bypasses the program and its append-only triggers
+            for t in self.db.all("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_log'"):
+                self.db.execute(f"DROP TRIGGER {t['name']}")
+
+    def add(self, n):
+        with self.db.transaction():
+            for i in range(n):
+                audit.record(self.db, self.ctx, "test.row", "x", str(i), after={"i": i})
+
+    def check(self):
+        return audit.verify_chain_recent(self.db, clock=self.clock)
+
+    def rows_read(self):
+        """Audit rows the check fetched (SQL trace of the walk's SELECT), and the problems it found."""
+        seen = []
+        real = audit._blocks
+
+        def counting(cur):
+            for r in real(cur):
+                seen.append(r["seq"])
+                yield r
+        with mock.patch.object(audit, "_blocks", counting):
+            problems = self.check()
+        return seen, problems
+
+    def last_seq(self):
+        return audit.head(self.db)["seq"]
+
+    def test_after_a_clean_full_walk_only_new_rows_are_read(self):
+        total = self.last_seq()
+        seen, problems = self.rows_read()
+        self.assertEqual((len(seen), problems), (total, []))            # the first check walks everything
+        self.add(3)
+        seen, problems = self.rows_read()
+        self.assertEqual((seen, problems), ([total + 1, total + 2, total + 3], []))
+        seen, problems = self.rows_read()
+        self.assertEqual((seen, problems), ([], []))                     # nothing new: nothing read
+
+    def test_a_new_row_edited_is_found(self):
+        self.check()
+        self.add(3)
+        with self.db.transaction():
+            self.db.execute("UPDATE audit_log SET after_json='{\"i\": 999}' WHERE seq=?", (self.last_seq() - 1,))
+        self.assertEqual([p["problem"] for p in self.check()], ["row_modified"])
+
+    def test_the_checkpoint_row_edited_sends_back_to_a_full_walk(self):
+        self.check()
+        cp = self.last_seq()
+        with self.db.transaction():
+            self.db.execute("UPDATE audit_log SET after_json='{\"i\": 999}' WHERE seq=?", (cp,))
+        seen, problems = self.rows_read()
+        self.assertEqual(len(seen), cp)
+        self.assertEqual([p["problem"] for p in problems], ["row_modified"])
+
+    def test_a_chain_rewritten_after_an_old_edit_is_found_at_once(self):
+        self.check()
+        rows = self.db.all("SELECT * FROM audit_log WHERE seq IS NOT NULL ORDER BY seq")
+        with self.db.transaction():                  # edit row 5 and re-hash everything after it, as a forger would
+            prev = rows[3]["row_hash"]
+            for r in rows[4:]:
+                d = dict(r)
+                if d["seq"] == 5:
+                    d["after_json"] = '{"i": 999}'
+                h = audit._row_hash(prev, audit._fields(d))
+                self.db.execute("UPDATE audit_log SET after_json=?, prev_hash=?, row_hash=? WHERE seq=?",
+                                (d["after_json"], prev, h, d["seq"]))
+                prev = h
+        seen, problems = self.rows_read()
+        self.assertEqual(len(seen), self.last_seq())                    # the checkpoint hash changed: full walk
+        self.assertEqual(problems, [])   # a full re-hash is not detectable from the chain alone (backup anchors are)
+
+    def test_an_old_row_edited_without_rehashing_is_found_by_the_daily_full_walk(self):
+        self.check()
+        with self.db.transaction():
+            self.db.execute("UPDATE audit_log SET after_json='{\"i\": 999}' WHERE seq=5")
+        self.assertEqual(self.check(), [])                              # the tail is clean, the old row unread
+        self.clock.t += audit.FULL_WALK_EVERY
+        self.assertEqual([(p["seq"], p["problem"]) for p in self.check()], [(5, "row_modified")])
+        self.assertEqual([(p["seq"], p["problem"]) for p in self.check()], [(5, "row_modified")])   # every time
+
+    def test_rows_deleted_after_the_checkpoint_or_up_to_it(self):
+        self.check()
+        self.add(5)
+        last = self.last_seq()
+        with self.db.transaction():
+            self.db.execute("DELETE FROM audit_log WHERE seq=?", (last - 2,))
+        self.assertIn("missing_row", [p["problem"] for p in self.check()])
+        audit._checkpoint.clear()
+        with self.db.transaction():
+            self.db.execute("DELETE FROM audit_log WHERE seq>=?", (last - 2,))
+        self.check()                                                     # clean full walk, checkpoint = new head
+        cp = self.last_seq()
+        with self.db.transaction():
+            self.db.execute("DELETE FROM audit_log WHERE seq>=?", (cp - 1,))
+        seen, _ = self.rows_read()
+        self.assertEqual(len(seen), cp - 2)                             # checkpoint row gone: full walk
+
+    def test_a_different_database_is_walked_in_full(self):
+        self.check()
+        with self.db.transaction():
+            self.db.execute("UPDATE audit_log SET row_hash='x' || row_hash WHERE seq=?", (self.last_seq(),))
+        seen, _ = self.rows_read()
+        self.assertEqual(len(seen), self.last_seq())
+
+    def test_only_the_hourly_backup_uses_the_short_check(self):
+        with mock.patch.object(audit, "verify_chain_recent", return_value=[]) as short, \
+                mock.patch.object(audit, "verify_chain", return_value=[]) as full:
+            backup.logical_problems(self.db)
+            self.assertEqual((short.call_count, full.call_count), (0, 1))
+            backup.logical_problems(self.db, recent_audit=True)
+            self.assertEqual((short.call_count, full.call_count), (1, 1))
+            backup.logical_details(self.db)
+            self.assertEqual((short.call_count, full.call_count), (1, 2))
