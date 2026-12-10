@@ -233,6 +233,17 @@ def cmd_init(a, s):
 def cmd_serve(a, s):
     import uvicorn
     from app.api.app import create_app
+    # a second copy of the program (or a restore from the command line) must not write the same database: the
+    # installed launcher holds this lock already, so only a direct `manage.py serve` takes it here
+    # (Codex audit 2026-12-10, U4)
+    _serve_lock = None
+    if os.environ.get("PHARM_LAUNCHER") != "1":
+        import release_bootstrap as releases
+        _serve_lock = releases.stage0_lock(releases.code_home(Path(s.data_dir)))
+        try:
+            _serve_lock.__enter__()
+        except releases.ReleaseError:
+            sys.exit("البرنامج شغال بالفعل (أو فيه تحديث أو استرجاع جاري): لم تُفتح نسخة تانية. لم يتغيّر شيء.")
     if a.host not in ("127.0.0.1", "localhost") and not s.cookie_secure:
         print("تنبيه: البرنامج مفتوح على شبكة الصيدلية (واي فاي) من غير HTTPS — استخدمه على شبكة الصيدلية المقفولة بباسورد بس.",
               file=sys.stderr)
@@ -299,9 +310,28 @@ def cmd_preflight(a, s):
 
 def cmd_restore(a, s):
     from app.core import backup
+    import release_bootstrap as releases
     if not a.yes:
         print("أوقف البرنامج أولًا (أغلق نافذة serve)، ثم أعد الأمر مع --yes")
         sys.exit(2)
+    # the running program holds this lock for its whole life, so taking it here is what "stop the program first"
+    # actually checks: a restore under a cashier who is still writing loses everything written after the swap
+    # (Codex audit 2026-12-10, U4)
+    lock = releases.stage0_lock(releases.code_home(Path(s.data_dir)))
+    try:
+        lock.__enter__()
+    except releases.ReleaseError:
+        print("البرنامج شغال دلوقتي (أو فيه تحديث/استرجاع جاري): اقفل البرنامج الأول، وبعدين أعد الأمر."
+              " لم يتغيّر شيء في بياناتك.")
+        sys.exit(2)
+    try:
+        _restore_now(a, s)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _restore_now(a, s):
+    from app.core import backup
     try:
         r = backup.restore(Path(a.archive), Path(s.db_path), s.upload_dir,
                            _backups(a.pre_dir, s, "pre-restore"),
