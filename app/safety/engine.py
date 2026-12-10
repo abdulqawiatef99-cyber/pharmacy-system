@@ -64,7 +64,8 @@ class Finding:
     rule_version: int | None = None
     source: dict | None = None     # {name, version, ref}
     basis: str = "data"            # data (verified mapping/rule) | heuristic (name similarity)
-    requires: str | None = None    # block | override | acknowledge | none
+    requires: str | None = None    # forbid | block | override | confirm | acknowledge | none
+    ask: str | None = None         # confirm: what the cashier types (the prescription, the patient)
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -406,6 +407,16 @@ class SafetyEngine:
                 need = f.requires or "none"
                 reason = (decisions.get(n) or "").strip()
                 if need == "none":
+                    continue
+                if need == "forbid":                  # the law's limit: nobody can pass it from here
+                    self._event(ctx, context_type, context_id, f, "blocked", reason or None)
+                    allowed = False
+                    continue
+                if need == "confirm":                 # written by whoever sells, logged with his name
+                    if len(reason) < 3:
+                        allowed = False
+                        continue
+                    self._event(ctx, context_type, context_id, f, "acknowledged", reason)
                     continue
                 if need == "acknowledge":
                     if n not in decisions:
