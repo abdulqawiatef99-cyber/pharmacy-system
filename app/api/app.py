@@ -141,7 +141,9 @@ IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
 AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
-AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),)     # the account count under /api/money/accounts/{id}/count
+# the account count under /api/money/accounts/{id}/count, and a supplier payment (Codex P2, 10/12: its route
+# carries the supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice)
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"), ("/api/suppliers/", "/pay"))
 
 
 def auto_once(path: str) -> bool:
