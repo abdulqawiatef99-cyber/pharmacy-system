@@ -408,6 +408,11 @@ MESSAGES.update({
         "ar": "هذا الشيفت يخص خزينة أخرى: افتح الشيفت من الخزينة التي تعمل عليها",
         "en": "This shift belongs to another drawer: open the shift from the drawer you are working on",
     },
+    "cash.shift_required": {
+        "ar": "حدّد الشيفت الذي تُغلقه: افتح شاشة الشيفت مرة أخرى، لأن الإغلاق دون رقم الشيفت قد يُغلق شيفتًا آخر",
+        "en": "Name the shift you are closing: open the shift screen again, because a close without the shift's number "
+              "can close another shift",
+    },
     "cash.denoms_invalid": {
         "ar": "عدد الفئات غير صحيح: اكتب عددًا صحيحًا لا يكون بالسالب لكل فئة",
         "en": "The note counts are not valid: enter a whole number that is not negative for each note",
