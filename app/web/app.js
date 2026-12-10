@@ -781,10 +781,10 @@ function renderAlertBar(a) {
 }
 // minutes left until a shift end «HH:MM» seen from `now` (the end after midnight when it is still ahead)
 function shiftEndLeft(now, endHHMM) {
-  const [eh, em] = endHHMM.split(":").map(Number), end = new Date(now);
-  end.setHours(eh, em, 0, 0);
-  if (end - now < -12 * 3600000) end.setDate(end.getDate() + 1);
-  return (end - now) / 60000;
+  const [eh, em] = endHHMM.split(":").map(Number), p = cairoParts(now);     // the shift's hours are Cairo's
+  let left = (eh * 60 + em) - (p.H * 60 + p.M);
+  if (left < -12 * 60) left += 24 * 60;                                      // the end is after midnight
+  return left;
 }
 async function staffUi(force = false) {
   const uid = ME?.user?.id;
@@ -5995,11 +5995,26 @@ if (BUILD) {
 
 // ------------------------------------------------------------------ sales history / returns
 const SALE_ST = { completed: "مكتملة", voided: "ملغاة" };
-const localDay = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-const LOC = () => (I18N.on ? "en-GB" : "ar-EG");   // dates and times follow the screen language
+// the pharmacy's own clock for everything a screen shows: the PC's zone never decides what day or time a screen
+// says (a sale at 22:30 UTC on 1 November is 00:30 on the 2nd in Cairo, and must read so on a PC set elsewhere)
+const TZ = "Africa/Cairo";
+const cairoParts = (d = new Date()) => {
+  const p = {};
+  new Intl.DateTimeFormat("en-GB", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d).forEach((x) => { p[x.type] = x.value; });
+  return { y: +p.year, m: +p.month, d: +p.day, H: +p.hour % 24, M: +p.minute };
+};
+const cairoIsoDay = (d = new Date()) => {
+  const p = cairoParts(d);
+  return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
+};
+const localDay = (d = new Date()) => cairoIsoDay(d);
+// dates and times follow the screen language; in Arabic the digits are Latin (-u-nu-latn), because a time read
+// «١٠:٠٦ ص» next to «1,234.56» is the same program in two number systems (owner 10/12). The 12/24 setting is H12()
+const LOC = () => (I18N.on ? "en-GB" : "ar-EG-u-nu-latn");
 // #206: every time shown follows the pharmacy's setting (12-hour with ص/م by default, or 24-hour); stored values unchanged
 const H12 = () => (ME?.time_format ?? "12") !== "24";
-const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit", hour12: H12() }) : "");
+const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString(LOC(), { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: H12() }) : "");
 const hourLabel = (h) => (H12() ? `${h % 12 || 12}${h < 12 ? "ص" : "م"}` : String(h));
 const dayOf = (iso) => (iso ? isoDay(new Date(iso)) : "");   // local day of a UTC timestamp
 
@@ -6029,8 +6044,11 @@ const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oc
 // shape, so the screen and the file never disagree (review P2-4)
 const enDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ""))
   ? `${String(v).slice(8, 10)} ${MON3[+String(v).slice(5, 7) - 1]} ${String(v).slice(0, 4)}` : v);
-const enStamp = (d) => `${String(d.getDate()).padStart(2, "0")} ${MON3[d.getMonth()]} ${d.getFullYear()}`
-  + ` ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const enStamp = (d) => {
+  const p = cairoParts(d);                       // the printed moment is the pharmacy's, whatever the PC says
+  return `${String(p.d).padStart(2, "0")} ${MON3[p.m - 1]} ${p.y}`
+    + ` ${String(p.H).padStart(2, "0")}:${String(p.M).padStart(2, "0")}`;
+};
 const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
 // the field's own three parts as ISO: no dialect and no guessing, and a day that does not exist in that month
 // (31/02) gives "" so nothing wrong is ever sent
@@ -6993,10 +7011,10 @@ async function viewHospitalStore() {
 }
 
 async function viewHikmaClaim() {
-  const t = new Date(), first = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-01`;
+  const day = cairoIsoDay(), first = `${day.slice(0, 7)}-01`;      // the pharmacy's month, not the PC's
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
     <div class="row"><label class="f">الفرع <select id="hkB"><option value="shibin">شبين</option><option value="mitkhalaf">ميت خلف</option></select></label>
-      <label class="f">من ${dmyField('id="hkF"', first)}</label><label class="f">إلى ${dmyField('id="hkT"', isoDay(t))}</label>
+      <label class="f">من ${dmyField('id="hkF"', first)}</label><label class="f">إلى ${dmyField('id="hkT"', day)}</label>
       <button class="btn" id="hkGo">اعرض</button><button class="btn" id="hkSave" disabled>سجّل المطالبة</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
@@ -11248,7 +11266,7 @@ async function viewHome() {
 
 // ------------------------------------------------------------------ reports
 // ------------------------------------------------------------------ periods, Excel export, print preview
-const isoDay = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const isoDay = (d) => cairoIsoDay(d);
 // the pharmacy's calendar day (Cairo), whatever the device clock's zone; days are counted on the calendar, never as
 // 24 hours, so the night the clocks go back has a yesterday (#324 R24). Noon local keeps isoDay() on that date.
 function cairoDay() {
@@ -11322,7 +11340,7 @@ function printPreview(el, title, subtitle = "") {
   let area = $("#printArea");
   if (!area) { area = document.createElement("div"); area.id = "printArea"; document.body.append(area); }
   const now = I18N.on ? enStamp(new Date())
-    : new Date().toLocaleString(LOC(), { dateStyle: "medium", timeStyle: "short", hour12: H12() });
+    : new Date().toLocaleString(LOC(), { timeZone: TZ, dateStyle: "medium", timeStyle: "short", hour12: H12() });
   area.dir = I18N.on ? "ltr" : "rtl";       // a printed page in English reads left to right, with an English date
   area.innerHTML = `<header class="print-head"><b>${esc(ME.organization.name)}</b><h1>${esc(title)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}
     <small>${I18N.on ? "Printed" : "طُبع"} ${esc(now)} — ${esc(ME.user.full_name)}</small></header>`;

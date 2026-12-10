@@ -8,6 +8,7 @@ from app.core import audit, people
 from app.core.errors import Forbidden, ValidationFailed
 from tests.helpers import DBTestCase
 from tests.test_api import APICase, H
+from app.core.clock import local_today
 
 PW = "Staff-Pass-2026"
 
@@ -18,7 +19,7 @@ class Listing(DBTestCase):
         self.mgr_id = people.add_user(self.db, self.ctx, username="mgr1", full_name="Manager One", password=PW,
                                       role_code="manager")
         people.add_user(self.db, self.ctx, username="ph1", full_name="Pharm One", password=PW, role_code="pharmacist")
-        self.today = date.today().isoformat()
+        self.today = local_today().isoformat()
 
     def record(self, ctx, action, after=None):
         with self.db.transaction():
@@ -90,7 +91,7 @@ class ApproverInTheRow(DBTestCase):
 class Route(APICase):
     def test_route_passes_the_filters_and_refuses_bad_ones(self):
         self.http_login()
-        today = date.today().isoformat()
+        today = local_today().isoformat()
         r = self.c.get(f"/api/audit?from={today}&to={today}&group=nope", headers=H)
         self.assertEqual(r.status_code, 422, r.text)
         r = self.c.get(f"/api/audit?from={today}&to={today}&group=user", headers=H)

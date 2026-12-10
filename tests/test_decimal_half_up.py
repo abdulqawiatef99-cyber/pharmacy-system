@@ -13,6 +13,7 @@ from app.inventory import adjust
 from app.inventory import service as inv
 from app.procurement import returns
 from tests.helpers import DBTestCase
+from app.core.clock import local_today
 
 APP = Path(__file__).resolve().parent.parent / "app"
 
@@ -50,7 +51,7 @@ class HalfUpValues(DBTestCase):
         self.it = cat.create_item(self.db, self.ctx, {"name_en": "Eighth Cost", "pack_size": 1, "public_price": 100})
         with self.db.transaction():
             self.b = inv.get_or_create_batch(self.db, self.ctx, self.it, "H1",
-                                             (date.today() + timedelta(days=300)).isoformat())
+                                             (local_today() + timedelta(days=300)).isoformat())
             inv.post_movement(self.db, self.ctx, item_id=self.it, qty_delta=4, batch_id=self.b,
                               movement_type="purchase", unit_cost=Decimal("0.125"))
 
@@ -77,5 +78,5 @@ class HalfUpValues(DBTestCase):
                    safety_decisions={i: "ok" for i in range(len(f))})
         day = s.day_summary(self.ctx)
         self.assertEqual((day["cost_egp"], day["gross_profit_egp"]), ("0.13", "0.87"))   # 1.00 = 0.13 + 0.87
-        today = date.today().isoformat()
+        today = local_today().isoformat()
         self.assertEqual(expenses.profit(self.db, self.ctx, today, today)["gross_profit"], 87)

@@ -12,6 +12,7 @@ from app.db import Database
 from app.inventory import service as inventory
 from tests.fixtures.make_invoices import excel_invoice
 from tests.test_api import APICase, H
+from app.core.clock import local_today
 
 
 class TestOperatingCycleAPI(APICase):
@@ -37,7 +38,7 @@ class TestOperatingCycleAPI(APICase):
 
     def test_purchase_bonus_cash_discount_return_credit_collection_close_and_reopen(self):
         self.http_login()
-        expiry = (date.today() + timedelta(days=700)).strftime('%m/%Y')
+        expiry = (local_today() + timedelta(days=700)).strftime('%m/%Y')
         data = excel_invoice([('PANADOL 500 MG 24 TAB', 10, 2, 40, 20, 32, 320,
                                'SYNTHETIC-BATCH', expiry, None)])
         draft = self.request('POST', '/api/purchases/import', expected=201,
@@ -70,7 +71,7 @@ class TestOperatingCycleAPI(APICase):
         self.assertEqual((closed['status'], closed['difference']), ('closed', 0))
         self.assertEqual(inventory.verify_balances(self.db, self.ctx.org_id), [])
         self.assertEqual(audit.verify_chain(self.db), [])
-        day = date.today().isoformat()
+        day = local_today().isoformat()
         report = self.request('GET', f'/api/reports/sales?from={day}&to={day}')['totals']
         self.assertEqual((report['n'], report['total'], report['returns'], report['discount']),
                          (2, 9400, 1800, 600))

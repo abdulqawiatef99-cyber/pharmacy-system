@@ -6,6 +6,7 @@ from datetime import date
 
 from app.core import audit, login_attempts
 from tests.helpers import DBTestCase
+from app.core.clock import local_today
 
 
 def failures(listing: dict) -> list[dict]:
@@ -17,7 +18,7 @@ class OrgScope(DBTestCase):
         super().setUp()
         org_b, self.ctx_b = self.second_tenant()
         self.org_b = org_b["org_id"] if isinstance(org_b, dict) else org_b
-        self.today = date.today().isoformat()
+        self.today = local_today().isoformat()
 
     def test_one_pharmacys_refusal_is_not_on_another_pharmacys_screen(self):
         login_attempts.bump(self.db, "10.0.0.44", "owner", self.ctx.org_id, "refused")

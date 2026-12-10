@@ -10,6 +10,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales import cash
+from ..core.clock import local_today
 
 TYPES = ("company", "warehouse", "distributor", "other")
 
@@ -307,7 +308,7 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
         if not text and q is None:
             notes.pop(item_id, None)
         else:
-            notes[item_id] = {"note": text or None, "qty": q, "at": date.today().isoformat(), "by": ctx.user_id}
+            notes[item_id] = {"note": text or None, "qty": q, "at": local_today().isoformat(), "by": ctx.user_id}
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
                    " DO UPDATE SET value=excluded.value",
                    (ctx.org_id, SHORTAGE_NOTES_KEY, json.dumps(notes, ensure_ascii=False)))
@@ -319,7 +320,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     """Items to order: marked short by someone, at/below their reorder level, or sold out while
     they sold in the last 60 days."""
     ctx.require("inventory.read")
-    day = today or date.today()
+    day = today or local_today()
     since = (day - timedelta(days=60)).isoformat()
     # stock: what can still be sold (expired lots are not on the shelf, as in the order plan); sold: this
     # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
@@ -373,7 +374,7 @@ def _last_purchase(db: Database, ctx: Context, out: list[dict], today: date | No
     sups = {r["id"]: dict(r) for r in db.all(
         "SELECT id, name, supplier_type, is_active FROM suppliers WHERE org_id=?", (ctx.org_id,))}
     try:
-        last, _ = _purchases(db, ctx, today or date.today(), sups, {d["id"] for d in out})
+        last, _ = _purchases(db, ctx, today or local_today(), sups, {d["id"] for d in out})
     except Exception:                                   # never lose the shortages list over the history read
         last = {}
     see = ctx.can("costs.read")

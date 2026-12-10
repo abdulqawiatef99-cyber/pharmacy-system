@@ -122,24 +122,9 @@ def _now() -> str:
 _REFUND_WORD = {"cash": "نقدي ", "card": "على البطاقة ", "transfer": "تحويل ", "credit": "على الحساب "}
 
 
-def local_day_bounds(day: date) -> tuple[str, str]:
-    """UTC ISO bounds of a calendar day in the pharmacy PC's local timezone
-    (timestamps are stored in UTC; 'today' means the pharmacy's today)."""
-    from datetime import datetime, time, timedelta, timezone
-    start = datetime.combine(day, time.min).astimezone().astimezone(timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
-    f = "%Y-%m-%dT%H:%M:%S.%fZ"
-    return start.strftime(f), end.strftime(f)
-
-
-def _local_date(utc_iso: str) -> date:
-    from datetime import datetime, timezone
-    return datetime.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone().date()
-
-
-def local_today() -> date:
-    from datetime import datetime
-    return datetime.now().astimezone().date()
+# The pharmacy's own clock, written down instead of inherited from the PC (owner 10/12): one day, Africa/Cairo,
+# for "today", for every day boundary and for the date of every stored timestamp. app/core/clock.py holds it.
+from ..core.clock import PHARMACY_TZ, local_date_of as _local_date, local_day_bounds, local_today
 
 
 def item_warnings(db: Database, item_ids: list[str], *, org_id: str | None = None,
@@ -498,7 +483,7 @@ def _parts_key(parts) -> list:
 class Sales:
     def __init__(self, db: Database, today: date | None = None):
         self.db = db
-        self.today = today or date.today()
+        self.today = today or local_today()      # the pharmacy's day, not the PC's (app/core/clock.py)
         self.safety = SafetyEngine(db)
 
     # ------------------------------------------------------------ customers
@@ -2397,7 +2382,7 @@ class Sales:
             after = {"reason": reason}
             if courier_out:          # review A S1: a courier cancel is findable later, with what must go back by hand
                 from .attachments import transfer_state
-                after.update(courier_cancel=True, delivery_status="out", sale_day=s["completed_at"][:10],
+                after.update(courier_cancel=True, delivery_status="out", sale_day=_local_date(s["completed_at"]).isoformat(),
                              give_back_card=s["paid_card"] or 0,
                              give_back_transfer=transfer_state(self.db, ctx.org_id, sid, s["paid_transfer"])["received"]
                              if s["paid_transfer"] else 0)

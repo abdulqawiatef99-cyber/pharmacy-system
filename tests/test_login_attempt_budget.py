@@ -22,6 +22,7 @@ from app.api import app as app_mod
 from app.core import audit, people, security
 from app.core.errors import ValidationFailed
 from tests.test_api import APICase, H, OWNER_PW
+from app.core.clock import local_today
 
 REMOTE = ("192.168.1.50", 50000)
 LOCAL = ("127.0.0.1", 50000)
@@ -41,7 +42,7 @@ class TestAddressBudget(APICase):
         self.assertEqual(codes[0], 401)                       # under the budget: the normal refusal
         self.assertTrue(all(x == 429 for x in codes[5:]), codes)    # over the pair budget: refused, before the hash
         # the owner's review screen: one line for the address in this minute, carrying the number of tries
-        today = date.today().isoformat()
+        today = local_today().isoformat()
         rows = [r for r in audit.listing(self.db, self.ctx, today, today)["rows"]
                 if r["action"] == "auth.login_failed" and r.get("ip") == REMOTE[0]]
         self.assertEqual(len(rows), 1, rows)

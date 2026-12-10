@@ -9,6 +9,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import pack_question, valid_gtin
+from ..core.clock import local_today
 
 DEFAULT_CATEGORIES = [            # name, no_return, mark — the owner edits these freely
     ("أدوية", 0, None), ("حقن", 0, "injection"), ("ثلاجة", 1, "fridge"),
@@ -124,7 +125,7 @@ def set_shortage(db: Database, ctx: Context, item_id: str, on: bool) -> None:
     ctx.require("items.write")
     with db.transaction():
         n = db.execute("UPDATE items SET shortage_at=?, shortage_by=? WHERE id=? AND org_id=?",
-                       ((date.today().isoformat(), ctx.user_id) if on else (None, None)) + (item_id, ctx.org_id)).rowcount
+                       ((local_today().isoformat(), ctx.user_id) if on else (None, None)) + (item_id, ctx.org_id)).rowcount
         if not n:
             raise NotFound("الصنف غير موجود")
         audit.record(db, ctx, "item.shortage", "item", item_id, after={"on": bool(on)})
@@ -185,7 +186,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
         # person who may change the price is asked about exactly what it would touch, not about this branch alone.
         from .service import stock_price_batches
         out["reprice_stock"] = stock_price_batches(db, ctx, item_id)
-    months = _months_back(today or date.today(), 12)
+    months = _months_back(today or local_today(), 12)
     sold = {r["ym"]: r["q"] for r in db.all(
         "SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
         " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id"
