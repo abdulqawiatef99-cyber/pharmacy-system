@@ -1086,6 +1086,14 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             src.close()
         restored = Database(staged)
         try:
+            try:
+                # the restored copy must be one this program can actually start on: the database updates it needs
+                # are applied here, on the copy, so a backup written by another version (or one whose data fails
+                # an update) is refused before the live data moves (Codex audit 2026-12-10, U3)
+                restored.migrate()
+            except Exception as e:      # noqa: BLE001 - any refusal is a refusal, nothing has moved yet
+                raise RuntimeError("the restored database cannot start on this version of the program ("
+                                   f"{e}) — nothing replaced; previous data kept in {pre}") from e
             problems = file_problems(restored) if accept_warnings else integrity_problems(restored)
             if problems:
                 raise RuntimeError("restored database failed verification: " + "; ".join(problems)

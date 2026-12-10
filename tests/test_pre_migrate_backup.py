@@ -69,13 +69,16 @@ class TestBackupBeforeMigration(unittest.TestCase):
         self.assertEqual(len(made), 1)
         self.assertTrue(made[0].name.endswith("-pre-migrate.zip"))
         self.assertEqual(backup.verify_archive(made[0])["problems"], [])
-        backup.restore(made[0], self.tmp / "r" / "pharmacy.db", self.tmp / "r" / "up", self.tmp / "pre")
-        old = Database(self.tmp / "r" / "pharmacy.db")
-        try:                                                           # the data as it was before the migration
-            self.assertEqual(old.one("SELECT name FROM organizations")["name"], "صيدلية تجربة")
-            self.assertIsNone(old.one("SELECT 1 FROM schema_migrations WHERE version='9999_new'"))
-        finally:
-            old.close()
+        # the backup's own database, read out of the archive: a restore now applies the pending migrations to
+        # the copy it puts in place (Codex audit 2026-12-10, U3), so the archive itself is what is read here
+        import zipfile
+        with zipfile.ZipFile(made[0]) as z, tempfile.TemporaryDirectory() as t:
+            old = Database(backup._extract_db(z, t))
+            try:                                                       # the data as it was before the migration
+                self.assertEqual(old.one("SELECT name FROM organizations")["name"], "صيدلية تجربة")
+                self.assertIsNone(old.one("SELECT 1 FROM schema_migrations WHERE version='9999_new'"))
+            finally:
+                old.close()
         self.open().close()                                            # next start: nothing pending
         self.assertEqual(len(self.backups()), 1)
 
