@@ -983,10 +983,13 @@ def _masked(lines, hidden: set[str], key=None):
     an order or a decision is a record, and a list saved back from this screen must not lose it."""
     if not hidden:
         return lines
+
+    def mask(v: dict) -> dict:
+        # the name the supplier knows the item by is a name of the item too (Codex P2 on #779)
+        return {**v, "label": HIDDEN_LABEL, **({"supplier_name": None} if "supplier_name" in v else {})}
     if isinstance(lines, dict):
-        return {k: ({**v, "label": HIDDEN_LABEL} if k in hidden and isinstance(v, dict) else v) for k, v in lines.items()}
-    return [({**ln, "label": HIDDEN_LABEL} if isinstance(ln, dict) and str(ln.get(key or "item_id")) in hidden else ln)
-            for ln in lines]
+        return {k: (mask(v) if k in hidden and isinstance(v, dict) else v) for k, v in lines.items()}
+    return [(mask(ln) if isinstance(ln, dict) and str(ln.get(key or "item_id")) in hidden else ln) for ln in lines]
 
 
 def _draft_of(db: Database, org_id: str, branch_id: str) -> dict:
@@ -1075,8 +1078,11 @@ def save_draft(db: Database, ctx: Context, lines, based_on=None) -> dict:
         # a hidden item stays on the list it was already on (the screen sends it back with its name masked), but
         # whoever may not see hidden items cannot put one on the list (review M-040 on #779)
         kept = _draft_of(db, ctx.org_id, ctx.branch_id).get("lines") or {}
-        if hidden - set(kept if isinstance(kept, dict) else {}):
+        kept = kept if isinstance(kept, dict) else {}
+        if hidden - set(kept):
             raise NotFound("الصنف غير موجود")
+        for iid in hidden:              # the screen got the supplier's name for it masked: the saved one stays
+            clean[iid]["supplier_name"] = (kept.get(iid) or {}).get("supplier_name")
     at = _now(None)
     with db.transaction():
         doc = _setting(db, ctx.org_id, DRAFT_KEY, {})

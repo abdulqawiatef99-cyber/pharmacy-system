@@ -3,6 +3,7 @@ not only on the item card: the order suggestion, stock health, the purchase plan
 list, the item's movements and branch stock, an offer check, and recording it in a stocktake.
 
 The owner (who holds items.hidden) still sees it on every one of them. Synthetic data only."""
+import json
 from datetime import timedelta
 from decimal import Decimal
 
@@ -115,6 +116,15 @@ class HiddenItemOnTheOrderScreen(_HiddenItemCase):
         owner = purchase_plan.get_draft(self.db, self.ctx)
         self.assertEqual(self.lines(owner)[self.i], NAME)
         self.assertIn(NAME, str(owner["approved"]))
+
+    def test_the_name_at_the_supplier_is_masked_too_and_kept(self):
+        # Codex P2 on #779: the item's name at the supplier is a name of the item as well
+        purchase_plan.save_draft(self.db, self.ctx, {self.i: {"packs": 2, "supplier_name": "HIDDEN DRUG TAB"}})
+        purchase_plan.approve_draft(self.db, self.ctx)
+        staff = purchase_plan.get_draft(self.db, self.a)
+        self.assertNotIn("HIDDEN DRUG TAB", json.dumps(staff, ensure_ascii=False))
+        purchase_plan.save_draft(self.db, self.a, staff["lines"], based_on=staff["rev"])      # sent back as shown
+        self.assertEqual(purchase_plan.get_draft(self.db, self.ctx)["lines"][self.i]["supplier_name"], "HIDDEN DRUG TAB")
 
     def test_staff_save_keeps_the_hidden_line_but_cannot_add_one(self):
         purchase_plan.save_draft(self.db, self.ctx, {self.i: {"packs": 2}})
