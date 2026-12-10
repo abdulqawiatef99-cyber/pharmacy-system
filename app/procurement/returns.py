@@ -107,7 +107,7 @@ def _plan(receipts: list[dict], lines: dict[str, dict], qty: int) -> list[tuple[
     plan: list[tuple[str, int, int]] = []
     remaining = qty
     for receipt in receipts:
-        take = min(remaining, receipt["left"])
+        take = min(remaining, receipt["on_shelf"])       # only units still on the shelf can go back (Codex P1)
         if not take:
             continue
         line = lines[receipt["line_id"]]
@@ -296,10 +296,12 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
     proposed = {_half_up(cost) if cost is not None else 0, _unit_value(db, ctx, item_id, batch_id)}
     at_cost = value is None or (not explicit_unit_values and cost is not None and value > 0 and value in proposed)
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
-    available = sum(r["left"] for r in receipts)
+    # what this supplier may take back now: the units of his receipts still ON THE SHELF (Codex audit 10/12/2026
+    # P1). A receipt whose units were all sold still had «left» and the return took another supplier's units.
+    available = sum(r["on_shelf"] for r in receipts)
     if traced and not available and value == 0:
         on_hand = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
-        if qty <= on_hand - sum(r["left"] for r in traced):
+        if qty <= on_hand - sum(r["on_shelf"] for r in traced):
             # The selected supplier has no receipt units left, so ledger replay cannot assign this return to one.
             return [(qty, 0, 0, None, 0)]
     if not receipts:
@@ -448,7 +450,7 @@ def _invoice_lines(db: Database, ctx: Context, inv_id: str, *, line_ids: set[str
                 by_lot = sum(t[0] for t in me["took"] if not t[2])        # earlier returns by item and lot
                 take = min(by_lot, paid_units - paid_back)
                 paid_back, bonus_back = paid_back + take, bonus_back + (by_lot - take)
-                left = me["left"]
+                left = me["on_shelf"]          # what of this line is still on the shelf to return (Codex P1)
                 credited = sum(t[1] for t in me["took"])
         out.append({"id": l["id"], "line_no": l["line_no"], "item_id": l["item_id"], "name": l["name_en"] or l["name_ar"],
                     "pack_size": ps, "batch_id": mv["batch_id"] if mv else None, "batch_no": l["batch_no"],
