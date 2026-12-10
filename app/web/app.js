@@ -9411,7 +9411,7 @@ async function finishSale(findings, sid) {
     else if (f.requires === "confirm") missing ||= inp;
   });
   if (findings.some((f) => f.requires === "forbid")) {          // the law's limit: say it here, no round trip
-    toast("⛔ في الفاتورة صنف ممنوع بالشكل ده (الكمية أو تكرار الصرف). عدّل الفاتورة الأول", true);
+    toast("⛔ في الفاتورة صنف ممنوع بهذه الكمية أو قبل مرور المدة القانونية. عدّل الفاتورة أولًا", true);
     app.inert = false; return;
   }
   if (missing) {               // owner 10/12/2026: the prescription / patient is typed, never skipped
