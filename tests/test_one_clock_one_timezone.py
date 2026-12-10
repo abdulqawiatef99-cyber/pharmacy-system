@@ -21,12 +21,14 @@ from app.sales.service import PHARMACY_TZ, _local_date, local_day_bounds, local_
 
 APP_JS = os.path.join(os.path.dirname(__file__), "..", "app", "web", "app.js")
 NODE = shutil.which("node")
-CAIRO = ZoneInfo("Africa/Cairo")
+# None on a machine with no time-zone database (a bare Windows): the module must still import there, and the TZ cases
+# below are skipped on it (Codex P1 on #770)
+CAIRO = clock.pharmacy_tz()
 
 
 # Windows has no time.tzset(): a test there cannot move the process's own clock, so these pin the rule where it can
 # be moved (Linux CI), the way tests/test_review_324_reports.py does (Codex P1 on #770)
-@unittest.skipUnless(hasattr(time_mod, "tzset"), "needs a settable time zone")
+@unittest.skipUnless(hasattr(time_mod, "tzset") and CAIRO is not None, "needs a settable time zone and Cairo's rules")
 class TzCase(unittest.TestCase):
     """Runs with a chosen TZ and always puts the machine's own back."""
 
