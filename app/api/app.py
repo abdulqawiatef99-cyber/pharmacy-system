@@ -2396,17 +2396,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise Conflict(msg("backup.restore_warnings"), code="restore_warnings",
                            details={"warnings": backup_mod.warnings_ar(warned[:5])})
         pending = s.data_dir / "pending_restore.zip"
+        # the file is staged under a name the launcher never runs; only a committed request moves it to
+        # `pending_restore.zip`, so a power cut before the audit row exists leaves nothing runnable
+        # (Codex audit 2026-12-10, U5)
+        staging = s.data_dir / backup_mod.RESTORE_STAGING
         marker = s.data_dir / backup_mod.RESTORE_ACCEPTED
+        staging.unlink(missing_ok=True)
         try:
-            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
-                              encoding="utf-8")
-        except OSError:
-            log.exception("the restore confirmation marker could not be written")
-            raise ValidationFailed(msg("backup.confirm_not_saved")) from None
-        try:
-            candidate.replace(pending)
+            candidate.replace(staging)
         except OSError as e:
-            marker.unlink(missing_ok=True)          # a go-ahead without its file would accept the next one
+            staging.unlink(missing_ok=True)
             raise ValidationFailed(msg("backup.stage_failed").format(detail=str(e))) from e
         try:
             with db.transaction():
@@ -2414,11 +2413,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              after={"backup_at": info.get("created_at"), "bytes": info.get("bytes"),
                                     "items": (info.get("counts") or {}).get("items"),
                                     "warnings": len(warned)})
-        except Exception:      # an unaudited restore does not run: the two files go, so the next start is normal
+        except BaseException:   # a power cut too: an unrecorded restore must never become runnable
             log.exception("the restore request could not be recorded in the audit log; nothing was staged")
-            marker.unlink(missing_ok=True)
-            pending.unlink(missing_ok=True)
+            staging.unlink(missing_ok=True)
             raise
+        try:
+            staging.replace(pending)                 # from here the next start runs it
+            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
+                              encoding="utf-8")
+        except OSError as e:
+            # without the owner's go-ahead the file must not run: it goes back out rather than restore on a guess
+            log.exception("the restore could not be put in place for the next start")
+            pending.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            raise ValidationFailed(msg("backup.confirm_not_saved")) from e
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 

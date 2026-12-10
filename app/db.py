@@ -209,7 +209,7 @@ class Database:
             version TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)""")
         applied = {r["version"]: r["checksum"] for r in
                    conn.execute("SELECT version, checksum FROM schema_migrations")}
-        done: list[str] = []
+        batch: list[tuple[str, str, str, bool]] = []
         for f in sorted(directory.glob("*.sql")):
             sql = f.read_text(encoding="utf-8")
             checksum = hashlib.sha256(sql.encode()).hexdigest()
@@ -223,26 +223,36 @@ class Database:
             # Table rebuilds (SQLite cannot ALTER a CHECK constraint) follow the
             # official procedure: foreign keys off, rebuild in one transaction,
             # foreign_key_check must be clean before commit, foreign keys back on.
-            fk_off = "-- requires: foreign_keys_off" in sql.splitlines()[0]
-            with self._write_lock:
-                if fk_off:
-                    conn.execute("PRAGMA foreign_keys = OFF")
-                conn.execute("BEGIN IMMEDIATE")
-                try:
+            batch.append((version, checksum, sql, "-- requires: foreign_keys_off" in sql.splitlines()[0]))
+        if not batch:
+            self.drop_planner_stats()
+            return []
+        # the whole pending batch is ONE transaction: a program that fails on the third of five migrations must
+        # not come back to a schema with the first two applied and the rest not, a shape no release ever shipped
+        # (Codex audit 2026-12-10, U2)
+        fk_off = any(needs_off for _, _, _, needs_off in batch)
+        done: list[str] = []
+        with self._write_lock:
+            if fk_off:
+                conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for version, checksum, sql, _ in batch:
                     for stmt in _split_sql(sql):
                         conn.execute(stmt)
-                    if fk_off and conn.execute("PRAGMA foreign_key_check").fetchall():
-                        raise MigrationError(f"migration {version} left foreign key violations")
                     conn.execute("INSERT INTO schema_migrations VALUES (?,?,datetime('now'))",
                                  (version, checksum))
-                    conn.execute("COMMIT")
-                except BaseException:
-                    conn.execute("ROLLBACK")
-                    raise
-                finally:
-                    if fk_off:
-                        conn.execute("PRAGMA foreign_keys = ON")
-            done.append(version)
+                    done.append(version)
+                if fk_off and conn.execute("PRAGMA foreign_key_check").fetchall():
+                    raise MigrationError("the database update left foreign key violations; nothing was applied")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                done = []
+                raise
+            finally:
+                if fk_off:
+                    conn.execute("PRAGMA foreign_keys = ON")
         self.drop_planner_stats()
         return done
 

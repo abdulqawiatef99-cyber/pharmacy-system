@@ -131,6 +131,9 @@ def prune(folder: Path, cfg: dict) -> list[str]:
     files = [f for pattern in ("pharmacy-backup-*-auto.zip", "pharmacy-backup-*" + INCOMPLETE)
              for f in folder.glob(pattern) if f.is_file()]
     keep = plan_retention(files, cfg["keep_last"], cfg["keep_daily"], cfg["keep_weekly"])
+    # a file whose name carries no date is never deleted: it may be the only complete copy in the folder, and
+    # retention could not tell (Codex audit 2026-12-10, U6)
+    keep |= {f for f in files if not _stamp(f)}
     # the newest complete backup may hold the only copy of a file that later went missing: incomplete
     # backups, however many, never push it out
     complete = sorted(((t, f) for f in files if (t := _stamp(f)) and not f.name.endswith(INCOMPLETE)), reverse=True)
