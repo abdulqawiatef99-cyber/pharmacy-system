@@ -150,6 +150,9 @@ def restore_reason_ar(reason: str | None, code: int | str | None = None) -> str:
 
 
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
+# where a restore request is written first: a name the launcher never runs. It becomes `pending_restore.zip`
+# only after the request itself is committed (Codex audit 2026-12-10, U5)
+RESTORE_STAGING = "pending_restore.staged"
 # A file the backup screen read, waiting for the owner's typed word. v1 kept it at one fixed name, so an
 # upload in another tab replaced the bytes this screen had already shown while the restore was checking the
 # token (Codex P1-1: check-then-use on one path). The sha256 is part of the name now: a second upload writes
@@ -216,6 +219,7 @@ def clear_restore_candidates(data_dir, *, keep_newer_than: float = 0.0) -> int:
         return 0
     now, removed = time.time(), 0
     for p in [folder / RESTORE_CANDIDATE_LEGACY,
+              folder / RESTORE_STAGING,     # a restore request that died before its audit row: never runnable
               *folder.glob(f"{RESTORE_CANDIDATE_PART}*"),          # a part file of a request that never finished
               *folder.glob(f"{RESTORE_CANDIDATE_PREFIX}*{RESTORE_CANDIDATE_SUFFIX}")]:
         try:
