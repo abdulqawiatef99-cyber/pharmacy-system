@@ -23,7 +23,7 @@ from ..catalog.normalize import pack_question
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
-from ..core.permissions import Context
+from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..safety.engine import Finding, SafetyEngine
@@ -590,9 +590,9 @@ class Sales:
             raise NotFound(msg("sale.invoice_not_found"))
         if s["status"] != "draft":
             raise Conflict(msg("sale.invoice_closed"), code="not_draft")
-        # before any write: an open invoice is changed by whoever may open it (its seller, or sales.totals /
-        # an approver). The check used to come only with the answer, after the change was already saved.
-        self._may_view(ctx, dict(s))
+        # before any write: an open invoice is changed by its own seller, or by someone with sales.totals (a
+        # supervisor taking the till over). sales.return_others does not open someone else's draft (Codex audit 4).
+        self._may_edit(ctx, dict(s))
         return dict(s)
 
     def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
@@ -1012,6 +1012,16 @@ class Sales:
         if s["created_by"] != ctx.user_id and not ctx.can("sales.totals"):
             ctx.require("sales.return_others")
 
+    @staticmethod
+    def _may_edit(ctx: Context, s: dict) -> None:
+        """Who may change an open invoice: its own seller, or someone with sales.totals (a supervisor taking the
+        till over, with his PIN where the screen asks for one). sales.return_others is the right to return an
+        invoice someone else sold; it never opened that person's draft (Codex audit 4 P1-4)."""
+        if s["created_by"] == ctx.user_id or ctx.allowed("sales.totals"):
+            return
+        raise Forbidden(msg("sale.invoice_open_by_other"), code="approval_required",
+                        details={"permission": "sales.totals", "label": PERMISSIONS["sales.totals"]})
+
     # ------------------------------------------------------------ safety + complete
     def safety_check(self, ctx: Context, sid: str) -> list[Finding]:
         s = self.get(ctx, sid)
@@ -1038,7 +1048,9 @@ class Sales:
                 out = self.get(ctx, sid)
                 out["replayed"] = True
                 return out
-        self.get(ctx, sid)        # the caller may see this invoice (_may_view) before anything is written to it
+        # the caller may see this invoice (_may_view) before anything is written to it, but only its own seller
+        # (or someone with sales.totals) may post it (Codex audit 4 P1-4)
+        self._may_edit(ctx, self.get(ctx, sid))
         if self._reprice_contract(ctx, sid):
             # a contract stopped, changed or unlinked since the draft was priced: the draft now carries
             # today's terms and the cashier confirms the new total, as with any price that moved
