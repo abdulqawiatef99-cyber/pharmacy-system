@@ -397,7 +397,8 @@ class Purchasing:
         item_ids = {l["item_id"] for l in lines if l["item_id"]}
         items = {}
         for iid in item_ids:
-            it = self.db.one("SELECT id, public_price, is_drug, pack_size FROM items WHERE id=? AND org_id=?",
+            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service"
+                             " FROM items WHERE id=? AND org_id=?",
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
