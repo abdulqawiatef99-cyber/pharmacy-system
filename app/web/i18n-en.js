@@ -3866,6 +3866,7 @@ window.I18N_EN = {
 "ملف «Excel للمستشفى» من غير تكلفة: ده اللي يتبعت.": "The «Excel for the hospital» file has no cost: that is the one to send.",
 "«Excel داخلي» فيه التكلفة والربح: للمالك والمحاسب بس.": "«Internal Excel» has the cost and the margin: for the owner and the accountant only.",
 "مطالبة الحكمة": "Hikma claim",
+"الدفعة المقدمة 0 ج — ثابتة على الفرعين": "Advance 0 EGP — the same on both branches",
 "مطالبة مستشفى نور الحكمة": "Nour Al-Hikma hospital claim",
 "الفرع": "Branch",
 "شبين": "Shibin",

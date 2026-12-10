@@ -18,7 +18,9 @@ class TestHospitalStoreAPI(PlanCase):
         self.call("POST", "/api/hospital-store/import", 422, json={"text": "a,b\n1,2\n"})
         # a pharmacy invoice: the search shows the pharmacy's 20 only; a hospital invoice: the hospital's 4
         cust = self.call("POST", "/api/customers", 201, json={"name": "مستشفى تجربة"})["id"]
-        self.call("PUT", "/api/settings/hikma-claim", json={"branch": "shibin", "customer_id": cust, "advance": 0})
+        # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch, not a setting - this sent 0 to keep the
+        # net simple, and the screen now saves the customer only
+        self.call("PUT", "/api/settings/hikma-claim", json={"branch": "shibin", "customer_id": cust})
         sid = self.call("POST", "/api/sales", 201, json={})["id"]
         q = self.call("GET", f"/api/items?q=Panadol&sale={sid}")
         self.assertEqual(next(x for x in q if x["id"] == self.pan)["stock_qty"], 20)
