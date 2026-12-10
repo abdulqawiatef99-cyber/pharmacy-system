@@ -265,3 +265,23 @@ class M021ImportLockTest(DBTestCase):
             _import(svc, self.ctx, 20)
 
         assert not seen, f"a write ran inside catalog matching: {seen[:3]}"
+
+    def test_a_duplicate_file_is_refused_before_the_matching_runs(self):
+        """v5.5 (P3-2): the same file twice is refused before any line is matched, not after it.
+
+        Without the early check the second call matched every line and only then reached the check
+        under the write lock. The spy records _apply_match calls, so a refusal that still matched
+        leaves depths behind and fails here.
+        """
+        svc = Purchasing(self.db, ai_extract=_no_ai)
+        inv_id = svc.import_file(self.ctx, CSV_BYTES, "inv.csv")
+        file_id = self.db.one("SELECT source_file_id FROM purchase_invoices WHERE id=?",
+                              (inv_id,))["source_file_id"]
+
+        depths: list[int] = []
+        with _watching(self.db, svc, depths):
+            with self.assertRaises(Conflict) as caught:
+                svc._create_from_extraction(self.ctx, _extraction(120), "manual", file_id, None)
+
+        assert caught.exception.code == "duplicate_file"
+        assert depths == [], f"matching ran before the duplicate refusal: depths seen: {depths[:5]}"

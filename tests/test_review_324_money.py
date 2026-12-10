@@ -208,7 +208,10 @@ class TestM3DeliverySettledByAnotherCashier(_TwoUsers):
 
 class TestM4M5ShiftClose(_TwoUsers):
     def _close(self, c, key, counted):
-        return c.post("/api/cash/close", json={"float_ack": True, "counted_cash": counted, "note": "عد تجربة"},
+        # the shift the count belongs to is read once: the retry is the same request, even after that shift closed
+        if not hasattr(self, "shift_id"):
+            self.shift_id = self.open_shift_id()
+        return c.post("/api/cash/close", json={"shift_id": self.shift_id, "float_ack": True, "counted_cash": counted, "note": "عد تجربة"},
                       headers={**H, "Idempotency-Key": key})
 
     def test_m5_close_without_sales_read_succeeds_and_retry_never_closes_the_next_shift(self):

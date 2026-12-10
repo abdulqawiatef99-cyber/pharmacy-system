@@ -150,6 +150,9 @@ def restore_reason_ar(reason: str | None, code: int | str | None = None) -> str:
 
 
 RESTORE_ACCEPTED = "pending_restore.accept_warnings.json"     # written by the first-run screen, read by the restore
+# where a restore request is written first: a name the launcher never runs. It becomes `pending_restore.zip`
+# only after the request itself is committed (Codex audit 2026-12-10, U5)
+RESTORE_STAGING = "pending_restore.staged"
 # A file the backup screen read, waiting for the owner's typed word. v1 kept it at one fixed name, so an
 # upload in another tab replaced the bytes this screen had already shown while the restore was checking the
 # token (Codex P1-1: check-then-use on one path). The sha256 is part of the name now: a second upload writes
@@ -216,6 +219,7 @@ def clear_restore_candidates(data_dir, *, keep_newer_than: float = 0.0) -> int:
         return 0
     now, removed = time.time(), 0
     for p in [folder / RESTORE_CANDIDATE_LEGACY,
+              folder / RESTORE_STAGING,     # a restore request that died before its audit row: never runnable
               *folder.glob(f"{RESTORE_CANDIDATE_PART}*"),          # a part file of a request that never finished
               *folder.glob(f"{RESTORE_CANDIDATE_PREFIX}*{RESTORE_CANDIDATE_SUFFIX}")]:
         try:
@@ -866,6 +870,37 @@ def inspect_file(archive: Path) -> dict:
     return out
 
 
+def _attachments_left_message(left: list[Path]) -> str:
+    names = "، ".join(str(p) for p in left[:10])
+    more = f" و{len(left) - 10} غيرها" if len(left) > 10 else ""
+    return ("تعذّر إرجاع ملفات الفواتير التالية إلى مكانها بعد فشل الاسترجاع: "
+            f"{names}{more}. البيانات كما كانت قبل الاسترجاع، وهذه الملفات تحتاج مراجعة يدوية.")
+
+
+def _undo_attachments(installed: list[tuple[Path, Path | None]], upload_dir: Path) -> list[Path]:
+    """Put the live attachments folder back after a restore that did not reach its end: the files this restore
+    added are removed, and a live file it had replaced gets its own bytes back. Content-addressed names make
+    this exact: a file that was already there with the same bytes was never touched.
+
+    Returns the files that could NOT be put back, and never swallows a failure: a file left in the owner's
+    folder is his to see, not ours to hide (Codex audit 2026-12-10, U7 v2). Only files inside `upload_dir` are
+    ever touched; anything else is reported untouched."""
+    root = Path(upload_dir).resolve()
+    left: list[Path] = []
+    for target, saved in reversed(installed):
+        try:
+            if root not in Path(target).resolve().parents:
+                left.append(target)              # outside the uploads folder: never deleted, only reported
+                continue
+            if saved is None:
+                target.unlink(missing_ok=True)
+            else:
+                saved.replace(target)
+        except OSError:
+            left.append(target)
+    return left
+
+
 def _raw_copy(db_path: Path, dest_dir: Path) -> Path:
     """Safety copy of a live database that cannot be backed up the normal way (it fails verification or
     is not a readable database): the file and its -wal/-shm, byte for byte, in their own folder.
@@ -1086,6 +1121,14 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             src.close()
         restored = Database(staged)
         try:
+            try:
+                # the restored copy must be one this program can actually start on: the database updates it needs
+                # are applied here, on the copy, so a backup written by another version (or one whose data fails
+                # an update) is refused before the live data moves (Codex audit 2026-12-10, U3)
+                restored.migrate()
+            except Exception as e:      # noqa: BLE001 - any refusal is a refusal, nothing has moved yet
+                raise RuntimeError("the restored database cannot start on this version of the program ("
+                                   f"{e}) — nothing replaced; previous data kept in {pre}") from e
             problems = file_problems(restored) if accept_warnings else integrity_problems(restored)
             if problems:
                 raise RuntimeError("restored database failed verification: " + "; ".join(problems)
@@ -1122,6 +1165,7 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
         # 2) attachments before the database: a copy that fails (locked file, full disk) leaves the live
         # database as it was, never a restored database without its files (#324 X16). A file that failed
         # its checksum is never installed, even when missing ones are allowed (#324 X15).
+        installed: list[tuple[Path, Path | None]] = []      # what this restore put in the live folder
         try:
             for name in z.namelist():
                 if name.startswith("uploads/") and ".." not in name.split("/") and name not in skip:
@@ -1137,6 +1181,11 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                         if target.is_file() and target.stat().st_size == f.stat().st_size \
                                 and _sha256(target) == _sha256(f):
                             continue
+                        saved = None
+                        if target.is_file():     # other bytes under a live name: kept aside, put back on failure
+                            saved = Path(tmp) / "replaced" / f.relative_to(up_src)
+                            saved.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(target, saved)
                         part = target.with_name(target.name + ".part")
                         try:
                             shutil.copy2(f, part)
@@ -1144,8 +1193,12 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                         except BaseException:
                             part.unlink(missing_ok=True)
                             raise
-        except BaseException:
+                        installed.append((target, saved))
+        except BaseException as e:
             staged.unlink(missing_ok=True)
+            left = _undo_attachments(installed, upload_dir)
+            if left:                             # a file that stayed behind is named, never hidden
+                raise RuntimeError(_attachments_left_message(left)) from e
             raise
         # 3) the E-Stock history and the database change places together. Everything is staged first; the
         # moves are journaled, so a failure (or a power cut: finish_interrupted_restore at the next start)
@@ -1159,9 +1212,14 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
             arch_part.unlink(missing_ok=True)
             if arch_new and not same:
                 shutil.copy2(arch_new, arch_part)
-        except BaseException:
+        except BaseException as e:
+            # the attachments were already installed above: a restore that stops here must take them back out,
+            # or the live folder keeps files its database does not know (Codex audit 2026-12-10, U7 v2)
             arch_part.unlink(missing_ok=True)
             staged.unlink(missing_ok=True)
+            left = _undo_attachments(installed, upload_dir)
+            if left:
+                raise RuntimeError(_attachments_left_message(left)) from e
             raise
         try:
             aside = None
@@ -1180,9 +1238,12 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                        "archive_new": arch_part.exists(),
                        "archive_readonly": bool(aside and not live_arch.stat().st_mode & 0o200)}
             _write_journal(db_path, journal)
-        except BaseException:                           # nothing moved yet: only the staged files go
+        except BaseException as e:                      # nothing moved yet: only the staged files go
             for f in (arch_part, staged, db_path.parent / (RESTORE_JOURNAL + ".part")):
                 f.unlink(missing_ok=True)
+            left = _undo_attachments(installed, upload_dir)   # the invoice files went in before this step (U7 v2)
+            if left:
+                raise RuntimeError(_attachments_left_message(left)) from e
             raise
         try:
             if aside:
@@ -1196,8 +1257,13 @@ def restore(archive: Path, db_path: Path, upload_dir: Path, pre_restore_dir: Pat
                 if side.exists():
                     side.replace(Path(str(side) + side_mark))
             staged.replace(db_path)
-        except BaseException:
+        except BaseException as e:
             _undo_restore(db_path, journal)
+            # the live database is the old one again, so the backup's invoice files must go too: a folder that no
+            # longer matches its database is worse than a restore that plainly failed (Codex audit 2026-12-10, U7)
+            left = _undo_attachments(installed, upload_dir)
+            if left:
+                raise RuntimeError(_attachments_left_message(left)) from e
             raise
         _restore_done(db_path, journal)
     return {"pre_restore_backup": str(pre) if pre else None, "pre_restore_kind": pre_kind,

@@ -7,7 +7,13 @@ let ME = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const money = (p) => (p == null ? "" : (p / 100).toFixed(2));
+// One shape for every amount a person reads: 123456 piasters -> "1,234.56" (owner 10/12: the screen said 1234.56,
+// the audit and the refusals said 1,234.56, the thermal receipt said 1234.56 - the same number in three shapes).
+const thousands = (s) => { const [i, f] = s.split("."); return i.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (f == null ? "" : "." + f); };
+const money = (p) => (p == null ? "" : thousands((p / 100).toFixed(2)));
+// A type="number" box cannot hold a comma (the browser drops the whole value), so the boxes that start with an
+// amount keep the plain digits; what they send back is read by toPiasters, which strips separators.
+const moneyInput = (p) => (p == null ? "" : (p / 100).toFixed(2));
 // net and total figures: the same digits as money(), with the piastres as their own part (styled by .mny-q)
 const moneyParts = (p) => { const t = money(p), i = t.lastIndexOf("."); return t && `<span class="mny-p">${t.slice(0, i)}</span><span class="mny-q">${t.slice(i)}</span>`; };
 // the item lists send base_unit_name / pack_unit_name, a sale line's item base_unit / pack_unit (UX-27: both read)
@@ -27,15 +33,38 @@ const fmtStockSigned = (q, it) => `${q < 0 ? "−" : ""}${fmtStock(Math.abs(q), 
 // a type=number input drops a «١» keystroke and stays EMPTY, so a cashier typing ١٠٠٠٠ opened the shift on 0.
 const AR_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/;
 const ASCII_OF = (d) => String(d.codePointAt(0) >= 0x06F0 ? d.codePointAt(0) - 0x06F0 : d.codePointAt(0) - 0x0660);
-const digits = (v) => String(v ?? "").replace(/[\u0660-\u0669\u06F0-\u06F9]/g, ASCII_OF);
+// ASCII digits, and a separator dropped only where it is really a thousands one: 1,234 / 12,345,678. Any other
+// comma stays in the text, so the whole-count checks below refuse it instead of reading «1,5» as 15 (review of v3).
+const digits = (v) => String(v ?? "").replace(/[\u0660-\u0669\u06F0-\u06F9]/g, ASCII_OF).replace(/[\u066C\u060C]/g, ",").replace(/(\d{1,3})((?:,\d{3})+)/g, (m, head, rest) => head + rest.replace(/,/g, ""));
+// An amount or a percent is read the way a person writes it (Codex P1 on #757): «12,50» is twelve and a half, not
+// 1250, «2,5» is two and a half percent, not 25, and «1,234.56» keeps its thousands separators out of the number.
+// The separator that comes last is the decimal one; a lone separator with exactly three digits after it is a
+// thousands separator (1,234 / 1,234,567), anything else is the decimal point. Arabic digits and «٫» «٬» «،» read too.
+function readNumber(v) {
+  const s = String(v ?? "").replace(/[\u0660-\u0669\u06F0-\u06F9]/g, ASCII_OF).trim()
+    .replace(/[\u066B]/g, ".").replace(/[\u066C\u060C]/g, ",").replace(/[\s\u00A0\u202F]/g, "");
+  if (!s) return s;
+  const dot = s.lastIndexOf("."), comma = s.lastIndexOf(",");
+  if (dot >= 0 && comma >= 0)                      // both: the last one is the decimal point
+    return dot > comma ? s.replace(/,/g, "") : s.replace(/\./g, "").replace(/,/g, ".");
+  if (comma >= 0) {
+    const parts = s.split(","), last = parts[parts.length - 1];
+    const grouped = last.length === 3 && parts[0] !== "0" && parts[0].length <= 3
+      && parts.slice(1, -1).every((p) => p.length === 3);
+    return grouped ? parts.join("") : parts.slice(0, -1).join("") + "." + last;
+  }
+  return s;
+}
 // typing, a phone keyboard and a paste all arrive here; a paste carries its text on dataTransfer (e.data is null)
 if (typeof document !== "undefined") document.addEventListener("beforeinput", (e) => {
   const t = e.target;
   if (!(t instanceof HTMLInputElement) || t.type !== "number") return;
-  const text = e.data ?? (e.inputType === "insertFromPaste" ? e.dataTransfer?.getData("text") ?? "" : "");
-  if (!text || !AR_DIGIT.test(text)) return;
+  const paste = e.inputType === "insertFromPaste";
+  const text = e.data ?? (paste ? e.dataTransfer?.getData("text") ?? "" : "");
+  // a paste may bring «1,234.56» or «12,50» with it: readNumber turns either into what a number box can hold
+  if (!text || !(AR_DIGIT.test(text) || (paste && /[.,\u066B\u066C\u060C]/.test(text)))) return;
   e.preventDefault();
-  document.execCommand("insertText", false, digits(text));
+  document.execCommand("insertText", false, paste ? readNumber(text) : digits(text));
 }, true);
 // UX-27 (owner 26/11): one line carries boxes and strips, "1 علبة + 1 شريط" typed in one go -> base units.
 // Each part is a whole number (Arabic digits too, empty = 0); null when a part is not, or nothing is asked.
@@ -66,11 +95,11 @@ function countedQty(packs, units, ps) {
   const q = p * Math.max(1, ps || 1) + u;
   return Number.isSafeInteger(q) ? q : null;
 }
-const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(digits(v)) * 100));
+const toPiasters = (v) => (v === "" || v == null ? null : Math.round(parseFloat(readNumber(v)) * 100));
 // exact piasters from the typed text, never rounded: "475.5" -> 47550, "-20" -> -2000; "475.005" or "1e3" -> null
 // (Codex P1 on #394: a fraction of a piaster is refused, not rounded)
 function exactPiasters(v) {
-  const m = /^\s*(-?)(\d+)(?:[.,](\d{1,2}))?\s*$/.exec(digits(v));
+  const m = /^\s*(-?)(\d+)(?:[.,](\d{1,2}))?\s*$/.exec(readNumber(v));
   if (!m) return null;
   const n = Number(m[2]) * 100 + Number((m[3] || "").padEnd(2, "0"));
   return Number.isSafeInteger(n) ? (m[1] ? -n : n) : null;
@@ -80,7 +109,7 @@ const typedWhole = (v) => { const t = digits(v).trim(); if (t === "") return nul
 const pct = (bp) => (bp == null ? "" : (bp / 100).toString());
 // pharmacists type expiry as 629 / 0629 / 6-29 / 6.29 / 6 29: "629" -> "6-29" (month-year)
 const normExpiry = (v) => {
-  const t = digits(v).trim().replace(/\s+/g, "-");
+  const t = digits(v).trim().replace(/[\s,]+/g, "-");          // «6,29» is June 2029, as «6 29» is
   const m = t.match(/^(\d{1,2})(\d{2}|\d{4})$/);              // 628, 1128, 112028 (U2-2)
   return m && t.length >= 3 ? `${m[1]}-${m[2]}` : t;
 };
@@ -313,7 +342,7 @@ const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-warn search-hint">⚠ لوحة المفاتيح كانت على اللغة الأخرى — جارٍ البحث عن: <bdi>${esc(h.query)}</bdi></p>`
   : `<p class="badge b-info search-hint">ℹ لا يوجد اسم مطابق تمامًا — هذه أقرب الأصناف</p>`);
 
-const toBp = (v) => (v === "" || v == null ? null : Math.round(parseFloat(digits(v)) * 100));
+const toBp = (v) => (v === "" || v == null ? null : Math.round(parseFloat(readNumber(v)) * 100));
 // the server's discount_of: integer basis points, half up, never through a float percentage (#348)
 const discountOf = (gross, bp) => (bp ? Math.floor((gross * bp + 5000) / 10000) : 0);
 
@@ -612,7 +641,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
     if (_approvals < API_MAX_APPROVALS) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [] });
   }
   if (!r.ok) {
-    if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; location.hash = "#/login"; }
+    if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; resetTopbar(); location.hash = "#/login"; }
     // The server did answer (r.status); only the body was not the error the screen knows how to read.
     // Saying «خطأ في الاتصال» here claimed a connection problem the program never had: a print that failed after a
     // close that had already saved put a red toast next to «تم إغلاق الشيفت» for a request that closed nothing.
@@ -707,6 +736,15 @@ document.addEventListener("click", (e) => {
 // the layout reserves their height (--dhikr-h, --alertbar-h) so nothing is ever drawn behind them, and the
 // work-hours reminder is one toast WARN_MIN minutes before the end of the person's hours. Neither stops work.
 let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false;
+// the dhikr strip's own motion (owner 10/12): one line every 20 s, sliding down from the top of the strip in 0.6 s.
+// It is transform and opacity only, inside the strip's fixed 1.4em box, so the strip keeps its height and nothing
+// on the screen moves or scrolls. "off" in localStorage means someone pressed the button on this screen: the strip
+// comes back still after a reload, and a second press (which stores "on") brings the motion back for good.
+const DHIKR_EVERY = 20000, DHIKR_SLIDE = 600;
+const dhikrReducedMotion = () => typeof matchMedia === "function"
+  && matchMedia("(prefers-reduced-motion: reduce)").matches;
+function dhikrMotionStored() { try { return localStorage.getItem("dhikrMotion"); } catch { return null; } }
+function dhikrMotionSet(v) { try { localStorage.setItem("dhikrMotion", v); } catch { /* storage blocked: this screen only */ } }
 function staffUiStop() {                 // on sign-out and before every reload of the settings (review P1)
   STAFF_TIMERS.forEach(clearInterval); STAFF_TIMERS = [];
   document.getElementById("dhikrBar")?.remove();
@@ -806,14 +844,50 @@ async function staffUi(force = false) {
   STAFF_TIMERS.push(setInterval(() => { staffUi(true); }, 600000));
   if (cfg.dhikr.length) {
     const bar = Object.assign(document.createElement("div"), { id: "dhikrBar", className: "dhikr noprint" });
-    bar.setAttribute("aria-hidden", "true");
-    bar.style.cssText = "position:fixed;inset-inline:0;bottom:0;height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
+    bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);bottom:var(--dhikr-bottom,0px);height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
       + "pointer-events:none;overflow:hidden;white-space:nowrap;text-align:center;z-index:1;background:var(--panel,transparent)";
-    let i = 0;
-    const show = () => { bar.textContent = cfg.dhikr[i++ % cfg.dhikr.length]; };
-    show(); STAFF_TIMERS.push(setInterval(show, 20000));
+    // the button is the only part of the strip that takes a click: the strip itself stays pointer-events: none, so
+    // nothing under it is ever blocked (CSS: .dhikr-stop)
+    const stop = Object.assign(document.createElement("button"), { type: "button", className: "dhikr-stop" });
+    bar.append(stop);
+    let i = 0, current = null, timer = null;
+    const paint = (slide) => {                 // the next dhikr, on its own line, over the one that is leaving
+      const line = Object.assign(document.createElement("span"), { className: "dhikr-line",
+                                                                   textContent: cfg.dhikr[i++ % cfg.dhikr.length] });
+      line.setAttribute("aria-hidden", "true");   // read by nobody: the strip is decoration, the button is not
+      const old = current;
+      bar.insertBefore(line, stop);            // the button stays the last child, so it draws over both lines
+      current = line;
+      if (!slide || !old) { old?.remove(); return; }
+      line.animate([{ transform: "translateY(-100%)", opacity: 0 }, { transform: "translateY(0)", opacity: 1 }],
+                   { duration: DHIKR_SLIDE, easing: "ease-out" });
+      const out = old.animate([{ transform: "translateY(0)", opacity: 1 }, { transform: "translateY(100%)", opacity: 0 }],
+                              { duration: DHIKR_SLIDE, easing: "ease-in" });
+      out.finished.then(() => old.remove(), () => old.remove());   // cancelled (a press): it leaves all the same
+    };
+    const stored = dhikrMotionStored();
+    let moving = stored === "on" || (stored !== "off" && !dhikrReducedMotion());   // the person's press wins
+    const label = () => (moving ? "إيقاف حركة الذكر" : "تشغيل حركة الذكر");
+    const syncStop = () => { stop.textContent = moving ? "⏸" : "▶"; stop.title = label();
+      stop.setAttribute("aria-label", label()); };
+    const startTicker = () => { if (!moving || timer) return; timer = setInterval(() => paint(true), DHIKR_EVERY);
+      STAFF_TIMERS.push(timer); };
+    stop.addEventListener("click", () => {
+      moving = !moving;
+      dhikrMotionSet(moving ? "on" : "off");
+      if (moving) { startTicker(); paint(true); }     // a press that brings it back shows it at once
+      else {
+        clearInterval(timer); timer = null;
+        bar.querySelectorAll(".dhikr-line").forEach((el) => {
+          el.getAnimations().forEach((a) => a.cancel());
+          if (el !== current) el.remove();            // a half-faded line leaves the strip still
+        });
+      }
+      syncStop();
+    });
     document.body.append(bar);
     document.body.style.setProperty("--dhikr-h", "1.6em");
+    paint(false); syncStop(); startTicker();
   }
   renderAlertBar(await strip);           // above the dhikr bar (CSS: bottom: var(--dhikr-h))
   const h = cfg.hours;
@@ -1044,6 +1118,7 @@ async function route() {
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
     if (!ME.ui) { try { ME.ui = await api("/api/settings/ui"); } catch { ME.ui = null; } }   // login answers without it
     applyNav();
+    applyTopbar();
     $("#bell").hidden = !ME.permissions.includes("notifications.read");
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
@@ -1515,6 +1590,35 @@ function applyNav() {
   for (const k of main) nav.insertBefore(byKey[k], more);
   for (const k of NAV_ORDER) if (!main.includes(k) && byKey[k]) menu.append(byKey[k]);
 }
+
+// «شريط الأزرار»: the bar sits at the top, under the screen, or on one of its sides (owner 10/12). The three new
+// places take the bar out of the page's flow, so the page is handed back exactly the room the bar takes: read from
+// the bar itself here (--topbar-size) and never typed into the CSS, because a wrapped bar on a narrow window is
+// taller than the same bar on 1366. Re-read whenever the bar changes size, and reset on sign-out.
+const TOPBAR_POSITIONS = ["top", "bottom", "right", "left"];
+function applyTopbar() {
+  const pos = ME && TOPBAR_POSITIONS.includes(ME.ui?.topbar) ? ME.ui.topbar : "top";
+  document.body.dataset.topbar = pos;
+  const bar = $("#topbar");
+  const measure = () => {
+    // the room the bar takes on the screen's own edges: its height standing on the bottom, its width standing on a
+    // side. The CSS never types either number.
+    const size = !bar || bar.hidden ? 0 : pos === "bottom" ? bar.offsetHeight : pos === "right" || pos === "left" ? bar.offsetWidth : 0;
+    document.body.style.setProperty("--topbar-size", `${size}px`);
+  };
+  measure();
+  requestAnimationFrame(measure);       // the new place has its real height only after the first layout
+  if (!applyTopbar.ro && window.ResizeObserver && bar) {
+    applyTopbar.ro = new ResizeObserver(measure);
+    applyTopbar.ro.observe(bar);
+  }
+}
+// Signing out leaves the login box on screen with no bar at all, so the place and the room it took go with it:
+// otherwise the login box kept a 220px gap on the side of the screen for a bar that was not there (P2-2).
+function resetTopbar() {
+  delete document.body.dataset.topbar;
+  document.body.style.removeProperty("--topbar-size");
+}
 // ------------------------------------------------------------------ h6 unified search (top bar) — START
 // Screens are matched here from the screens this person may open (and not hidden in the menu); items, customers,
 // suppliers, invoices by number and returns to suppliers come from /api/search in one request, each group only
@@ -1690,6 +1794,12 @@ async function viewCustomize() {
         <button class="btn secondary" id="cuReset">رجوع للافتراضي</button></div>
       <p class="muted">هذه الإعدادات لهذه الصيدلية وتظهر لكل المستخدمين. كل شخص يرى فقط الشاشات المسموحة له.</p></section>
       ${pick("nav_main", 8, "الشريط العلوي", "الشاشات الظاهرة مباشرة في الشريط العلوي بالترتيب. الباقي تحت \"المزيد\".")}
+      <section class="panel"><h2>موضع شريط الأزرار</h2>
+        <p class="muted">فين يقف الشريط: فوق زي ما هو، أو تحت الشاشة، أو على جنب. الشاشات اللي جواه هي نفسها في أي موضع.</p>
+        <div class="formgrid"><label class="f">الموضع<select data-tb>
+          ${[["top", "فوق (الافتراضي)"], ["bottom", "تحت الشاشة"], ["right", "على اليمين"], ["left", "على الشمال"]]
+            .map(([v, l]) => `<option value="${v}" ${(ui.topbar || "top") === v ? "selected" : ""}>${l}</option>`).join("")}
+        </select></label></div></section>
       ${pick("home", 8, "أزرار الصفحة الرئيسية", "الأزرار السريعة في الصفحة الرئيسية بالترتيب.")}
       <section class="panel"><h2>الاختصارات</h2><p class="muted">اضغط Alt مع الرقم من أي مكان للانتقال إلى الشاشة. Alt+0 يفتح المساعدة.</p>
         <div class="formgrid">${"123456789".split("").map((n) => `<label class="f"><kbd>Alt+${n}</kbd><select data-sc="${n}"><option value="">—</option>
@@ -1702,7 +1812,7 @@ async function viewCustomize() {
       <section class="panel"><h2>الأعمدة</h2><p class="muted">تُضبط من زر "⚙ الأعمدة" فوق جدول فواتير البيع وجدول الأصناف.</p>
         ${Object.keys(ui.columns).some((t) => ui.columns[t].length) ? `<button class="btn small secondary" id="cuCols">إظهار كل الأعمدة</button>` : `<p class="muted">كل الأعمدة ظاهرة.</p>`}</section>`;
     const save = async (changes) => {
-      try { ui = ME.ui = await api("/api/settings/ui", { method: "PUT", body: changes }); applyNav(); toast("✓ تم الحفظ"); draw(); }
+      try { ui = ME.ui = await api("/api/settings/ui", { method: "PUT", body: changes }); applyNav(); applyTopbar(); toast("✓ تم الحفظ"); draw(); }
       catch (er) { toast(er.message, true); }
     };
     const mv = (spec, d) => { const [f, i] = spec.split(":"), a = [...ui[f]], j = +i + d; [a[i], a[j]] = [a[j], a[i]]; save({ [f]: a }); };
@@ -1720,6 +1830,7 @@ async function viewCustomize() {
     }));
     $("#cuPkReset")?.addEventListener("click", (e) => { if (confirmInline(e.target)) save({ pos_keys: {} }); });
     $("#cuCols")?.addEventListener("click", () => save({ columns: Object.fromEntries(Object.keys(ui.columns).map((t) => [t, []])) }));
+    app.querySelectorAll("[data-tb]").forEach((s) => s.addEventListener("change", () => save({ topbar: s.value })));
     $("#cuReset").addEventListener("click", (e) => { if (confirmInline(e.target)) save({ reset: true }); });
   };
   draw();
@@ -1744,7 +1855,7 @@ $("#logout").addEventListener("click", async () => {
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();          // the next person on this PC starts on a clean list
-  ME = null; location.hash = "#/login";
+  ME = null; resetTopbar(); location.hash = "#/login";
 });
 
 // ------------------------------------------------------------------ login
@@ -1753,6 +1864,7 @@ $("#logout").addEventListener("click", async () => {
 // in one line and sends the owner to the backup screen, which is the only restore path that asks for the word.
 function viewSetup() {
   ME = null;                       // a fresh install: any old session in this tab is meaningless
+  resetTopbar();
   $("#topbar").hidden = true;
   app.innerHTML = `<section class="panel login"><p class="muted">جارٍ التحقق من حالة البرنامج…</p></section>`;
   api("/api/setup").then((j) => (j.needed ? drawSetup(j) : drawSetupLocked()))
@@ -2280,12 +2392,12 @@ function renderInvoice(keepPicker = true) {
       <label class="f">تاريخ فاتورة المورد ${dmyField('data-h="invoice_date"', inv.invoice_date, { disabled: !draft })}</label>
       <label class="f">تاريخ الإدخال على السيستم <input id="pinEntered" value="${esc(cairoWhen(inv.created_at))}" readonly disabled></label>
       ${inv.approved_at ? `<label class="f">تاريخ الاعتماد <input id="pinApproved" value="${esc(cairoWhen(inv.approved_at))}" readonly disabled></label>` : ""}
-      <label class="f">إجمالي فاتورة المورد (من الورقة) (ج) <input data-h="declared_total" aria-describedby="puDeclaredHint" autocomplete="off" type="number" step="0.01" min="0" value="${money(inv.declared_total)}" ${draft ? "" : "disabled"}>
+      <label class="f">إجمالي فاتورة المورد (من الورقة) (ج) <input data-h="declared_total" aria-describedby="puDeclaredHint" autocomplete="off" type="number" step="0.01" min="0" value="${moneyInput(inv.declared_total)}" ${draft ? "" : "disabled"}>
         ${diff == null ? "" : diff === 0 ? `<small class="badge b-ok">✓ مطابق تمامًا</small>` : `<small class="badge ${totalErr ? "b-err" : "b-warn"}">الفرق ${money(Math.abs(diff))} ج</small>`}</label>
-      <label class="f">خصم إضافي على الفاتورة (ج) <input data-h="extra_discount" autocomplete="off" type="number" step="0.01" value="${money(inv.extra_discount)}" ${draft ? "" : "disabled"}></label>
+      <label class="f">خصم إضافي على الفاتورة (ج) <input data-h="extra_discount" autocomplete="off" type="number" step="0.01" value="${moneyInput(inv.extra_discount)}" ${draft ? "" : "disabled"}></label>
       <label class="f">طريقة الدفع <select data-h="pay_source" id="paySrc" ${draft ? "" : "disabled"}></select>
         <small class="muted">${inv.pay?.default ? "الافتراضي حسب نوع المورد" : ""}</small></label>
-      ${inv.pay && inv.pay.source !== "credit" ? `<label class="f" title="فاضي = الفاتورة كلها؛ الباقي يفضل على حساب المورد">المدفوع دلوقتي (ج)<input data-h="pay_amount" autocomplete="off" type="number" min="0" step="0.01" class="narrow" value="${inv.pay_amount == null ? "" : money(inv.pay_amount)}" placeholder="كلها" ${draft ? "" : "disabled"}></label>
+      ${inv.pay && inv.pay.source !== "credit" ? `<label class="f" title="فاضي = الفاتورة كلها؛ الباقي يفضل على حساب المورد">المدفوع دلوقتي (ج)<input data-h="pay_amount" autocomplete="off" type="number" min="0" step="0.01" class="narrow" value="${inv.pay_amount == null ? "" : moneyInput(inv.pay_amount)}" placeholder="كلها" ${draft ? "" : "disabled"}></label>
         <label class="f">مرجع الدفع (رقم التحويل)<input data-h="pay_ref" autocomplete="off" value="${esc(inv.pay_ref || "")}" ${draft ? "" : "disabled"}></label>` : ""}
     </div>
     <small class="muted" id="puDeclaredHint">اكتب الإجمالي المكتوب في آخر ورقة المورد، والبرنامج يقارنه بمجموع الأصناف</small>
@@ -2499,7 +2611,7 @@ function bindQuickAdd() {
     picker.dataset.qaItem = it.id;
     $("#qaRes").innerHTML = "";
     q.value = itemText(it);
-    price.value = money(it.public_price);
+    price.value = moneyInput(it.public_price);
     showPicked(it);
     suggestDiscount(it);
     entryFields()[0]?.focus();
@@ -2810,7 +2922,7 @@ function renderLine(l) {
     </select>` : `<span class="badge b-err">غير موجود</span>`}
     </div>`;
   }
-  const warning = draft ? purchasePriceWarning(l.item?.public_price, money(l.public_price)) : "";
+  const warning = draft ? purchasePriceWarning(l.item?.public_price, moneyInput(l.public_price)) : "";
   const warningId = draft ? `puPriceWarning-${l.id}` : undefined;
   return `<tr data-purchase-line="${esc(l.id)}" class="${hasErr ? "has-err" : ""}">
     <td>${l.line_no}</td>
@@ -2820,18 +2932,18 @@ function renderLine(l) {
     <td data-label="كمية">${fieldInput(l, "qty", l.qty ?? "", { step: "1" })}</td>
     <td data-label="الرصيد">${l.item && l.stock_qty != null ? esc(fmtStock(l.stock_qty, l.item)) : "—"}</td>
     <td data-label="بونص" data-purchase-bonus ${CUR.invoice.supplier_type === "warehouse" ? "hidden" : ""}>${fieldInput(l, "bonus_qty", l.bonus_qty ?? 0, { step: "1" })}</td>
-    <td data-label="سعر الجمهور">${fieldInput(l, "public_price", money(l.public_price), { describedBy: warningId })}
+    <td data-label="سعر الجمهور">${fieldInput(l, "public_price", moneyInput(l.public_price), { describedBy: warningId })}
       ${draft ? `<small class="badge b-warn" id="${esc(warningId)}" data-price-warning role="status" ${warning ? "" : "hidden"}>${esc(warning)}</small>` : ""}</td>
     <td data-label="خصم %">${fieldInput(l, "discount_bp", pct(l.discount_bp))}</td>
-    <td data-label="هامش الموزع">${fieldInput(l, "distributor_margin", money(l.distributor_margin || 0))}</td>
-    <td data-label="الصافي">${fieldInput(l, "unit_net_price", money(l.unit_net_price))}</td>
-    <td data-label="ضريبة السطر">${fieldInput(l, "tax_amount", money(l.tax_amount))}
+    <td data-label="هامش الموزع">${fieldInput(l, "distributor_margin", moneyInput(l.distributor_margin || 0))}</td>
+    <td data-label="الصافي">${fieldInput(l, "unit_net_price", moneyInput(l.unit_net_price))}</td>
+    <td data-label="ضريبة السطر">${fieldInput(l, "tax_amount", moneyInput(l.tax_amount))}
       <select aria-label="معاملة الضريبة" data-taxmode="${esc(l.id)}" ${draft ? "" : "disabled"}>
         ${l.tax_included == null && (CUR.invoice.source_type !== "manual" || l.tax_amount != null)
           ? '<option value="">تلقائي (حسب إجمالي السطر)</option>' : ""}
         <option value="0">مضافة</option><option value="1" ${l.tax_included ? "selected" : ""}>مشمولة</option>
       </select></td>
-    <td data-label="الإجمالي">${fieldInput(l, "line_total", money(l.line_total))}</td>
+    <td data-label="الإجمالي">${fieldInput(l, "line_total", moneyInput(l.line_total))}</td>
     <td data-label="التشغيلة">${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</td>
     <td data-label="الصلاحية">${fieldInput(l, "expiry_date", l.expiry_precision === "month" && l.expiry_date
       ? l.expiry_date.slice(5, 7) + "/" + l.expiry_date.slice(0, 4) : l.expiry_date || "", { type: "text" })}</td>
@@ -3593,7 +3705,7 @@ function quickPriceHtml(c) {
   if (c.is_service || !canW() || !ME.permissions.includes("items.price")) return "";
   const last = c.last_reprice;
   return `<form class="row qprice" data-qprice novalidate>
-    <label class="f">سعر الجمهور للعبوة (ج)<input name="qp" type="number" step="0.01" min="0" autocomplete="off" value="${c.public_price != null ? money(c.public_price) : ""}"></label>
+    <label class="f">سعر الجمهور للعبوة (ج)<input name="qp" type="number" step="0.01" min="0" autocomplete="off" value="${c.public_price != null ? moneyInput(c.public_price) : ""}"></label>
     <button class="btn" data-qp-save>حفظ السعر</button>
     <div class="grow" data-qp-stock hidden></div><span class="muted" data-qp-msg role="status"></span>
     ${last ? `<span class="muted small">آخر تعديل غيّر سعر ${last.count} تشغيلة <button type="button" class="btn small secondary" data-qp-undo="${esc(last.reprice_id)}">رجوع</button></span>` : ""}</form>`;
@@ -4112,7 +4224,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       <label class="f">الشكل <select name="dosage_form"><option value="">—</option>${(it.dosage_form && !FORMS.some((x) => x[0] === it.dosage_form) ? [[it.dosage_form, it.dosage_form], ...FORMS] : FORMS).map(([c, t]) => `<option value="${esc(c)}" ${c === it.dosage_form ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
       <label class="f">الكود الداخلي <input name="code" lang="en" dir="ltr" value="${esc(it.code || "")}"></label>
       <label class="f">القسم <select name="category_id"><option value="">— بدون قسم —</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === it.category_id ? "selected" : ""}>${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
-      <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" id="priceIn" type="number" step="0.01" min="0" value="${it.public_price != null ? money(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
+      <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" id="priceIn" type="number" step="0.01" min="0" value="${it.public_price != null ? moneyInput(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
         ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط${id ? "" : " — محتاج صلاحية تعديل السعر عشان تحفظ صنف جديد"}</span>`}</label>
       <label class="chk" id="noPriceRow" ${id || !canPrice ? "hidden" : ""}><input type="checkbox" name="no_price" id="noPriceIn" ${it.no_price ? "checked" : ""}> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو يُسعَّر بعدين)</label>
       <label class="f">اسم العبوة <input name="pack_unit_name" value="${esc(unitVal(it.pack_unit_name, "علبة"))}"></label>
@@ -5603,7 +5715,7 @@ async function renderReceiptCfg(c) {
     <fieldset class="lblp"><legend>الإيصال والدرج عند إتمام البيع</legend>
       <p class="muted">الافتراضي: بدون إيصال، والبائع يختار «🧾 إيصال» (F4) بجانب زر الإتمام. فاتورة التوصيل تطبع إيصالًا واحدًا تلقائيًا.</p>
       ${chk("auto_receipt", "اختيار الإيصال تلقائيًا حسب قيمة الفاتورة")}
-      <label class="f">من مبلغ (ج) — صفر = كل الفواتير <input name="auto_receipt_min" type="number" min="0" step="0.01" value="${money(c.auto_receipt_min || 0)}"></label>
+      <label class="f">من مبلغ (ج) — صفر = كل الفواتير <input name="auto_receipt_min" type="number" min="0" step="0.01" value="${moneyInput(c.auto_receipt_min || 0)}"></label>
       <label class="f">عدد النسخ (الطباعة المباشرة) <select name="copies">${[1, 2, 3].map((n) => `<option value="${n}" ${c.copies === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       ${chk("drawer_on_cash", "افتح الدرج عند تحصيل نقدي (حتى بدون إيصال)")}
       <label class="f">توقيت فتح الدرج مع الإيصال <select name="drawer_timing"><option value="before" ${c.drawer_timing === "before" ? "selected" : ""}>قبل الإيصال</option><option value="with" ${c.drawer_timing === "with" ? "selected" : ""}>مع الإيصال</option><option value="after" ${(c.drawer_timing || "after") === "after" ? "selected" : ""}>بعد الإيصال (الافتراضي)</option></select></label>
@@ -5611,7 +5723,7 @@ async function renderReceiptCfg(c) {
     <label class="f">أسماء الأصناف <select name="names"><option value="en" ${c.names === "en" ? "selected" : ""}>إنجليزي</option><option value="ar" ${c.names === "ar" ? "selected" : ""}>عربي</option><option value="both" ${c.names === "both" ? "selected" : ""}>الاثنان</option></select></label>
     <label class="f">ترتيب الأصناف في الفاتورة (على الشاشة والحفظ والطباعة) <select name="line_order"><option value="alpha" ${order === "alpha" ? "selected" : ""}>أبجدي A→Z (الافتراضي — أسرع في التحضير)</option><option value="entry" ${order === "entry" ? "selected" : ""}>كما أُدخلت</option></select></label>
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding">${[[0, "من غير تقريب"], [25, "ربع جنيه"], [50, "نص جنيه"], [100, "جنيه"]].map(([v, t]) => `<option value="${v}" ${rstep === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-    <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${money(rcfg.manual_limit)}" autocomplete="off">
+    <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${moneyInput(rcfg.manual_limit)}" autocomplete="off">
       <span class="muted">زر «تقريب يدوي» في الدفع النقدي بيقرّب لأقرب جنيه تحت أو فوق، لحد المبلغ ده بس. صفر = الزر مقفول. الحد الأقصى 5 جنيه.</span></label>
     <fieldset class="lblp"><legend>طابعة الإيصال والدرج</legend>
       <label class="f">الطابعة <input name="receipt_target" list="prnList" dir="ltr" value="${esc(c.receipt_target || "")}" placeholder="${pr.env !== "none" ? esc(pr.env) : "browser"}"></label>
@@ -8610,8 +8722,8 @@ function setDiscMode(m) {
 }
 // a typed number as the screen reads it: Arabic digits, the Arabic decimal mark ٫ and «ز» (the "." key on the Arabic
 // keyboard) become a plain number; a trailing % or ج is the field's own sign (review of UX-27 PR2)
-const discText = (v) => digits(v).trim()
-  .replace(/[٫ز]/g, ".").replace(/\s*(%|ج|جنيه)\s*$/, "");
+const discText = (v) => readNumber(String(v ?? "").replace(/\s*(%|ج|جنيه)\s*$/, ""))
+  .replace(/[٫ز]/g, ".");
 // what the other field shows while one is typed: the percent an EGP amount is of `gross`, or the EGP a percent
 // takes (the server's half-up discount_of). "" when the typed text is not a valid discount or there is no price.
 function discOther(mode, text, gross) {
@@ -8874,7 +8986,7 @@ function renderSide() {
         <label class="f">العنوان <input data-dl="address" value="${esc(d.address || "")}" autocomplete="off"></label>
         <label class="f">الهاتف <input data-dl="phone" inputmode="tel" value="${esc(d.phone || "")}" autocomplete="off"></label>
         <label class="f">مندوب التوصيل <input data-dl="courier" value="${esc(d.courier || "")}" autocomplete="off"></label>
-        <label class="f">رسوم التوصيل (ج) <input data-dl="fee" type="number" min="0" step="0.5" value="${s.delivery_fee ? money(s.delivery_fee) : ""}" autocomplete="off"></label></div>` : ""}
+        <label class="f">رسوم التوصيل (ج) <input data-dl="fee" type="number" min="0" step="0.5" value="${s.delivery_fee ? moneyInput(s.delivery_fee) : ""}" autocomplete="off"></label></div>` : ""}
       <div class="sum"><span>الإجمالي</span><b>${moneyParts(s.subtotal)}</b></div>
       ${s.lines.length ? invDiscFields(s) : ""}
       ${s.discount_total ? `<div class="sum ok"><span>خصم</span><b>${money(s.discount_total)}</b></div>` : ""}
@@ -8888,7 +9000,7 @@ function renderSide() {
       ${POS.split ? `<h2>تقسيم الدفع</h2>${POS.parts.map((p, i) => `<div class="row part">
           <select data-pm="${i}">${METHODS.map(([m, t]) => `<option value="${m}" ${p.method === m ? "selected" : ""}>${t}</option>`).join("")}</select>
           ${["card", "transfer"].includes(p.method) ? chanOptions(p.method, p.channel_id).replace("data-ch", `data-pc="${i}"`) : ""}
-          <input class="narrow" type="number" step="0.01" min="0" data-pa="${i}" value="${money(p.amount)}" autocomplete="off">
+          <input class="narrow" type="number" step="0.01" min="0" data-pa="${i}" value="${moneyInput(p.amount)}" autocomplete="off">
           <button class="btn small secondary" data-prm="${i}" aria-label="إزالة">✕</button></div>`).join("")}
         ${POS.parts.some((p) => p.method === "transfer") ? proofInput(s) : ""}
         <button class="btn small secondary" id="partAdd">+ طريقة دفع</button>
@@ -9045,7 +9157,7 @@ function renderSide() {
         const it = r.items.find((i) => i.id === x.dataset.cf);
         if (!it) return;
         addItem({ id: it.id }, 1, 0).then(() => {      // the customer's money stays typed: the new change shows
-          const g = $("#payGiven"); if (g) { g.value = money(given); g.dispatchEvent(new Event("input")); }
+          const g = $("#payGiven"); if (g) { g.value = moneyInput(given); g.dispatchEvent(new Event("input")); }
         });
       }));
     } catch (er) { toast(er.message, true); }
@@ -9588,7 +9700,7 @@ async function viewShift(opts = {}) {
   }
   if (!sh) {
     app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>الشيفت</h1>${deviceLink}</div>${drawer?.register_name ? `<p>${esc(drawer.register_name)}</p>` : ""}${seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات ←</a></p>` : ""}<p class="badge b-warn">⚠ لا يوجد شيفت مفتوح — البيع النقدي متوقف</p>
-      <form id="shOpen" class="row mt"><label class="f">النقدية في الخزينة الآن (ج) <input name="v" type="number" step="0.25" min="0" value="${lastFloat != null ? money(lastFloat) : "0"}" class="big"></label>
+      <form id="shOpen" class="row mt"><label class="f">النقدية في الخزينة الآن (ج) <input name="v" type="number" step="0.25" min="0" value="${lastFloat != null ? moneyInput(lastFloat) : "0"}" class="big"></label>
       <button class="btn">افتح الشيفت</button></form></section>${hist}`;
     wireHist();
     wireHunt();
@@ -9643,7 +9755,7 @@ async function viewShift(opts = {}) {
     <label class="f mt">ملاحظة (اختياري) <input name="note"></label>
     <fieldset class="mt"><legend>الفلوس بعد التقفيل</legend>
       <label class="chk"><input type="checkbox" name="ho" ${keeps ? "" : "checked"}> ${keeps ? "هسلّم الفلوس لحد تاني (هيكتب الرقم السري بتاعه)" : "سلّم النقدية لمدير أو للمالك (هيكتب الرقم السري بتاعه)"}</label>
-      <div class="row" id="shMove" ${keeps ? "" : ""}><label class="f">الفكة اللي هتفضل في الخزينة للشيفت الجاي (ج) <input name="fl" type="number" step="0.25" min="0" value="${money(sh.opening_cash)}"></label>
+      <div class="row" id="shMove" ${keeps ? "" : ""}><label class="f">الفكة اللي هتفضل في الخزينة للشيفت الجاي (ج) <input name="fl" type="number" step="0.25" min="0" value="${moneyInput(sh.opening_cash)}"></label>
       ${accs.length ? `<label class="f">الباقي يتحول إلى <select name="to">${srcOptions(accs, "treasury", { drawer: false, outside: false })}</select></label>` : ""}</div>
       <p class="muted small">${keeps ? "لو مش هتسلّم لحد، الفلوس بتتحول باسمك." : "لو محدش استلم، الفلوس كلها بتفضل في الخزينة للشيفت الجاي."}</p>
       <div id="shSplit" class="muted small"></div></fieldset>
@@ -9687,14 +9799,14 @@ async function viewShift(opts = {}) {
         : `<b>سيب في الخزينة:</b> ${list(sp.keep)} = ${money(sp.float_left)} ج<br><b>حوّل للخزينة الرئيسية:</b> ${list(sp.move)} = ${money(sp.to_treasury)} ج${sp.short ? `<br>⚠ الفكة ناقصة ${money(sp.short)} ج عن المطلوب` : ""}`;
       if (sp.wanted != null && sp.float_left < sp.wanted)
         out.innerHTML += `<br>⚠ الفئات اللي عدّيتها ما تعملش فكة ${money(sp.wanted)} ج بالضبط، فهيفضل في الخزينة ${money(sp.float_left)} ج بس`;
-      const f = $("#shClose"); if (f && f.fl && !f.fl.dataset.touched) f.fl.value = money(sp.float_left);
+      const f = $("#shClose"); if (f && f.fl && !f.fl.dataset.touched) f.fl.value = moneyInput(sp.float_left);
     } catch { out.innerHTML = ""; }
   }
   $("#shClose")?.fl?.addEventListener("input", (e) => { e.target.dataset.touched = "1"; splitSoon(); });
   $("#shClose")?.ho?.addEventListener("change", splitSoon);
   if ($("#shTargetF")) {
     const tf = $("#shTargetF"), sum = () => { let t = 0; tf.querySelectorAll("[data-t]").forEach((i) => { t += toPiasters(i.value) || 0; }); $("#shTargetSum").textContent = `الإجمالي ${money(t)} ج`; };
-    api("/api/cash/float-target").then((t) => { tf.querySelectorAll("[data-t]").forEach((i) => { i.value = money(t[i.dataset.t] || 0); }); sum(); }).catch(() => {});
+    api("/api/cash/float-target").then((t) => { tf.querySelectorAll("[data-t]").forEach((i) => { i.value = moneyInput(t[i.dataset.t] || 0); }); sum(); }).catch(() => {});
     tf.addEventListener("input", sum);
     tf.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -10635,7 +10747,7 @@ async function viewSupplierReturns(arg) {
         <select data-su="${i}" aria-label="الوحدة">${(l.item.pack_size || 1) > 1 ? `<option value="box" ${l.unit === "box" ? "selected" : ""}>علبة ${l.item.pack_size}</option>` : ""}<option value="unit" ${l.unit === "unit" ? "selected" : ""}>وحدة</option></select>
         ${l.cap && l.cap.bought_units ? `<div class="muted small">من فاتورة المورد: ${l.cap.left_boxes} علبة${l.cap.left_extra_units ? ` + ${l.cap.left_extra_units} وحدة` : ""}${money_ ? ` · العلبة ${money(l.cap.box_value)} ج` : ""}</div>` : ""}` : ""}</td>
       <td><select data-sw="${i}">${Object.entries(R.supplier_return).map(([k, t]) => `<option value="${k}" ${k === l.reason ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></td>
-      ${money_ ? `<td><input class="narrow" type="number" min="0" step="0.01" data-sv="${i}" value="${l.unit_value == null ? "" : money(l.unit_value)}" placeholder="بسعر الشراء"></td>` : ""}
+      ${money_ ? `<td><input class="narrow" type="number" min="0" step="0.01" data-sv="${i}" value="${l.unit_value == null ? "" : moneyInput(l.unit_value)}" placeholder="بسعر الشراء"></td>` : ""}
       <td><button class="btn small danger" data-sx="${i}" aria-label="إزالة">✕</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">ابحث عن الصنف وأضفه</td></tr>`;
     if (focused != null) { const x = $(`#srLines [data-sv="${focused}"]`); if (x) x.focus(); }
     const qtyBase = (l) => (l.unit === "box" ? l.qty * (l.item.pack_size || 1) : l.qty);
@@ -10980,7 +11092,7 @@ async function viewCustomer(id) {
       <label class="f">هاتف 3 <input id="cPhone3" value="${esc(c.phone3 || "")}" inputmode="tel" ${canM ? "" : "disabled"}></label>
       <label class="f">العنوان 1 <input id="cAddr1" value="${esc(c.address1 || "")}" ${canM ? "" : "disabled"}></label>
       <label class="f">العنوان 2 (اختياري) <input id="cAddr2" value="${esc(c.address2 || "")}" ${canM ? "" : "disabled"}></label>
-      <label class="f">حد الآجل (ج) <input id="cLim" type="number" min="0" value="${money(c.credit_limit)}" ${canM ? "" : "disabled"}></label>
+      <label class="f">حد الآجل (ج) <input id="cLim" type="number" min="0" value="${moneyInput(c.credit_limit)}" ${canM ? "" : "disabled"}></label>
       <label class="f">ملاحظات <input id="cNotes" value="${esc(c.notes || "")}" ${canM ? "" : "disabled"}></label></div>
     <label class="chk mt"><input type="checkbox" id="cWa" ${c.whatsapp_ok ? "checked" : ""} ${canM ? "" : "disabled"}> يوافق على تلقي رسائل واتساب منا (تذكير الطلب الشهري)</label>
     <div class="row mt" id="cKt">${c.contract ? `<span class="chip">🤝 تعاقد: ${esc(c.contract.name)} — محلي ${pct(c.contract.discount_local_bp)}% / مستورد ${pct(c.contract.discount_imported_bp)}%</span>` : `<span class="muted">ليس على تعاقد</span>`}
@@ -11149,7 +11261,7 @@ async function renderSchedules(cats, edit = null, accs = null) {
     <form id="scForm" class="mt"><h3>${e ? `تعديل: ${esc(e.name)}` : "بند مجدول جديد"}</h3><div class="formgrid">
       <label class="f">الاسم <input name="name" required value="${v("name")}" placeholder="مثال: إيجار الصيدلية"></label>
       <label class="f">بند المصروف <select name="cat">${cats.map((c) => `<option value="${esc(c.id)}" ${e && e.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
-      <label class="f">المبلغ (ج) — اتركه فارغًا إذا كان متغيرًا <input name="a" type="number" min="0" step="0.01" value="${e && e.amount ? money(e.amount).replace(/,/g, "") : ""}"></label>
+      <label class="f">المبلغ (ج) — اتركه فارغًا إذا كان متغيرًا <input name="a" type="number" min="0" step="0.01" value="${e && e.amount ? moneyInput(e.amount) : ""}"></label>
       <label class="f">يوم الاستحقاق في الشهر <input name="day" type="number" min="1" max="31" required value="${v("day_of_month", 1)}"></label>
       <label class="f">يتكرر <select name="every">${Object.entries(EVERY_T).map(([k, t]) => `<option value="${k}" ${e && e.every_months === +k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="f">ذكّرني قبله بكم يوم <input name="rd" type="number" min="0" max="60" required value="${v("remind_days", 3)}"></label>
@@ -11767,13 +11879,13 @@ async function viewStaff(month) {
   ${r.people.map((p) => { const pr = p.payroll, sg = p.suggested; return `<section class="panel staff" data-u="${esc(p.id)}">
     <div class="row between"><h2>${esc(p.full_name)} <span class="chip">${esc(p.role_name)}</span></h2>
       ${pr ? `<span class="badge ${pr.status === "paid" ? "b-ok" : "b-info"}">${pr.status === "paid" ? "✓ صُرف" : "✓ معتمد — لم يُصرف بعد"}: ${money(pr.net)} ج</span>` : ""}</div>
-    <div class="row"><label class="f">الراتب الأساسي (ج) <input class="narrow" data-f="sal" type="number" min="0" value="${money(p.monthly_salary)}"></label>
+    <div class="row"><label class="f">الراتب الأساسي (ج) <input class="narrow" data-f="sal" type="number" min="0" value="${moneyInput(p.monthly_salary)}"></label>
       <label class="f">أيام العمل في الشهر <input class="narrow" data-f="wd" type="number" min="1" max="31" value="${p.work_days}"></label>
       <button class="btn small secondary" data-a="pay_settings">احفظ</button></div>
     <div class="totals mt"><div>حضر<b>${p.days_present} يوم</b><span>${p.hours} ساعة</span></div><div>غياب<b>${sg.missing_days} يوم</b><span>− ${money(sg.absence_deduction)}</span></div>
       <div>سلف الشهر<b>${money(p.advances)}</b></div><div class="t-ok">المقترح<b>${money(sg.net)}</b></div></div>
-    ${pr?.status === "paid" ? "" : `<div class="row mt"><label class="f">مكافأة (ج) <input class="narrow" data-f="bonus" type="number" min="0" value="${pr ? money(pr.bonus) : ""}"></label>
-      <label class="f">خصم (ج) <input class="narrow" data-f="ded" type="number" min="0" value="${pr ? money(pr.deduction) : ""}"></label>
+    ${pr?.status === "paid" ? "" : `<div class="row mt"><label class="f">مكافأة (ج) <input class="narrow" data-f="bonus" type="number" min="0" value="${pr ? moneyInput(pr.bonus) : ""}"></label>
+      <label class="f">خصم (ج) <input class="narrow" data-f="ded" type="number" min="0" value="${pr ? moneyInput(pr.deduction) : ""}"></label>
       <label class="f grow">ملاحظة <input data-f="note" value="${esc(pr?.note || "")}"></label><button class="btn small" data-a="approve">اعتمد الراتب</button>
       ${pr ? `<select data-f="from">${srcOptions(accs, "treasury", { ownerOutside: true })}</select><button class="btn small" data-a="pay">صرف ${money(pr.net)} ج</button>` : ""}</div>`}
     <details class="mt"><summary>سلفة / تعديل حضور / تفاصيل الأيام (${p.attendance.length})</summary>

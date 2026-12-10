@@ -97,9 +97,9 @@ class TestDay19Script(APICase):
         # 12. the close screen counts notes and coins (smallest coin 0.25), so 170.66 is counted as 170.50:
         # one each of 100, 50, 20 and a half pound. A difference needs a note; with it the shift closes 0.16 short.
         count = {"10000": 1, "5000": 1, "2000": 1, "50": 1}
-        refused = self.c.post("/api/cash/close", json={"denominations": count}, headers=H)
+        refused = self.c.post("/api/cash/close", json={"shift_id": self.open_shift_id(), "denominations": count}, headers=H)
         self.assertEqual((refused.status_code, refused.json()["error"]["code"]), (422, "difference_note_required"), refused.text)
-        closed = self.req("POST", "/api/cash/close", json={"denominations": count, "note": "تجربة كسور القروش", "float_ack": True})
+        closed = self.req("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "denominations": count, "note": "تجربة كسور القروش", "float_ack": True})
         self.assertEqual((closed["status"], closed["expected_cash"], closed["counted_cash"], closed["difference"]),
                          ("closed", 17066, 17050, -16))
         day = local_today().isoformat()

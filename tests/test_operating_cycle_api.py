@@ -67,7 +67,7 @@ class TestOperatingCycleAPI(APICase):
         self.assertEqual(self.stock(), 20)
         before = self.request('GET', '/api/cash/current')
         self.assertEqual(before['expected_cash'], 15100)  # float + 5400 - 1800 + 1500
-        closed = self.request('POST', '/api/cash/close', json={"float_ack": True, "note": "فكة ناقصة", 'counted_cash': 15100})
+        closed = self.request('POST', '/api/cash/close', json={"shift_id": self.open_shift_id(), "float_ack": True, "note": "فكة ناقصة", 'counted_cash': 15100})
         self.assertEqual((closed['status'], closed['difference']), ('closed', 0))
         self.assertEqual(inventory.verify_balances(self.db, self.ctx.org_id), [])
         self.assertEqual(audit.verify_chain(self.db), [])

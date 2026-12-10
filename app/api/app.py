@@ -141,8 +141,10 @@ IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
 AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
-AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),     # the account count under /api/money/accounts/{id}/count
-                      ("/api/items/", "/adjust"))              # a hand stock adjustment (Codex audit 10/12/2026 S2)
+# the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
+# supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
+# stock adjustment (Codex audit 10/12/2026 S2)
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"), ("/api/suppliers/", "/pay"), ("/api/items/", "/adjust"))
 
 
 def auto_once(path: str) -> bool:
@@ -678,8 +680,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def reserve():
             with db.transaction():
-                idempotency.drop_stale_auto(db, ctx, key)
-                hit = db.one("SELECT * FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?", ident)
+                hit = db.one("SELECT *, created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?) AS stale"
+                             " FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?",
+                             (f"-{idempotency.AUTO_KEY_SECONDS} seconds", *ident))
+                if hit and idempotency.stale(hit, key):
+                    idempotency.refuse_duplicate(key)
                 if not hit:
                     if replay_only:
                         raise Forbidden("الموافقة استُخدمت بالفعل", code="approval_used")
@@ -2391,17 +2396,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise Conflict(msg("backup.restore_warnings"), code="restore_warnings",
                            details={"warnings": backup_mod.warnings_ar(warned[:5])})
         pending = s.data_dir / "pending_restore.zip"
+        # the file is staged under a name the launcher never runs; only a committed request moves it to
+        # `pending_restore.zip`, so a power cut before the audit row exists leaves nothing runnable
+        # (Codex audit 2026-12-10, U5)
+        staging = s.data_dir / backup_mod.RESTORE_STAGING
         marker = s.data_dir / backup_mod.RESTORE_ACCEPTED
+        staging.unlink(missing_ok=True)
         try:
-            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
-                              encoding="utf-8")
-        except OSError:
-            log.exception("the restore confirmation marker could not be written")
-            raise ValidationFailed(msg("backup.confirm_not_saved")) from None
-        try:
-            candidate.replace(pending)
+            candidate.replace(staging)
         except OSError as e:
-            marker.unlink(missing_ok=True)          # a go-ahead without its file would accept the next one
+            staging.unlink(missing_ok=True)
             raise ValidationFailed(msg("backup.stage_failed").format(detail=str(e))) from e
         try:
             with db.transaction():
@@ -2409,11 +2413,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              after={"backup_at": info.get("created_at"), "bytes": info.get("bytes"),
                                     "items": (info.get("counts") or {}).get("items"),
                                     "warnings": len(warned)})
-        except Exception:      # an unaudited restore does not run: the two files go, so the next start is normal
+        except BaseException:   # a power cut too: an unrecorded restore must never become runnable
             log.exception("the restore request could not be recorded in the audit log; nothing was staged")
-            marker.unlink(missing_ok=True)
-            pending.unlink(missing_ok=True)
+            staging.unlink(missing_ok=True)
             raise
+        try:
+            staging.replace(pending)                 # from here the next start runs it
+            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
+                              encoding="utf-8")
+        except OSError as e:
+            # without the owner's go-ahead the file must not run: it goes back out rather than restore on a guess
+            log.exception("the restore could not be put in place for the next start")
+            pending.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            raise ValidationFailed(msg("backup.confirm_not_saved")) from e
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
@@ -3738,6 +3751,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
+        # The count belongs to the shift the screen showed, and a close that names none closed whichever shift was
+        # open when it arrived: a screen left open for a shift another till closed since then closed the NEXT
+        # shift with the earlier count, and that shift showed a shortage it never had (Codex C2; #324 M2-06
+        # guarded only the close that names its shift). The screen always sends it.
+        if not shift:
+            raise ValidationFailed(msg("cash.shift_required"), code="shift_required")
         # a count is a map of notes or an amount, never an empty list or nothing at all (#324 M2-19)
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):

@@ -40,7 +40,7 @@ class AuditCase(PlanCase):
     def close_shift(self, counted=None):
         cur = self.call("GET", "/api/cash/current")
         counted = cur["expected_cash"] if counted is None else counted
-        return self.call("POST", "/api/cash/close", json={"float_ack": True, "counted_cash": counted, "note": "مراجعة"})
+        return self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "counted_cash": counted, "note": "مراجعة"})
 
     def ret(self, sid, line_id, qty, method, expected=200, key=None):
         h = {"Idempotency-Key": key} if key else {}
