@@ -116,8 +116,9 @@ const normExpiry = (v) => {
 // ------------------------------------------------------------------ emoji map (design 10/12/2026)
 // One meaning, one shape. The ten symbols below are the whole allowed set; everything else is decoration.
 // The switch is per person (المظهر واللغة → رموز الحالات) and starts on (owner 10/12/2026: «الإيموجي شغالة من
-// الأول، وفيه مفتاح في الإعدادات يقفلها»). Off stops this pass only: the places where the patch changed the
-// source text itself (the arrows, the one ⚠ taken out of a regex) stay changed either way. On: the four check
+// الأول، وفيه مفتاح في الإعدادات يقفلها»). Off puts back every text this pass rewrote, so the screen reads as the
+// source wrote it; what the patch changed in the source itself (the arrows, the one ⚠ taken out of a regex) stays
+// changed either way. On: the four check
 // marks become ✓ and the four cross marks ✕, ⚠️ becomes ⚠, and any symbol that is not in the ten is taken out
 // of the text — the word beside it always carries the meaning (design §5). A person's own item or customer
 // name is theirs: a symbol inside it comes off the screen, and the stored name is not touched.
@@ -125,10 +126,11 @@ const normExpiry = (v) => {
 // was decided in the source, not stripped from the screen.
 const EMOJI_ALLOWED = new Set(["✓", "⚠", "✕", "⛔", "🖨", "🧾", "💰", "🛵", "🔔", "⚡"]);
 const EMOJI_SAME = new Map([["✅", "✓"], ["✔", "✓"], ["❌", "✕"], ["✖", "✕"], ["✗", "✕"]]);
-const EMOJI_KEEP = new Set(["★"]);              // «آخر صنف مُضاف» على سطر الفاتورة: علامة معناها مش «تم»
+const EMOJI_KEEP = new Set(["★", "💬"]);        // ★ = «آخر صنف مُضاف» على سطر الفاتورة، مش «تم»؛ و💬 زر «ملاحظة»
+                                                // في الشريط: من غير الرمز الزر بيقصر 10 بكسل وكل الشريط بيتزحزح (owner 10/12)
 const EMOJI_DROP = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2139}\u{23F0}\u{2699}\u{FE0F}]/u;
 const EMOJI_SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA"]);
-const EMOJI = { on: false, obs: null };
+const EMOJI = { on: false, obs: null, src: new WeakMap(), attr: new WeakMap() };
 function emojiText(s) {
   if (!s) return s;
   let out = "";
@@ -141,17 +143,46 @@ function emojiText(s) {
   }
   return out;
 }
+// The pass never overwrites the screen's own text: the original of every text node and attribute it touches is kept
+// beside it, so the switch going off puts the screen back exactly as the source wrote it (owner 10/12/2026: the 💬 of
+// «ملاحظة» was gone for good, and the top bar's buttons had moved 10px — which is what broke the tour on 1024×700).
+function emojiSetText(n, v) {
+  const src = EMOJI.src.get(n);
+  if (src == null || n.nodeValue !== emojiText(src)) EMOJI.src.set(n, n.nodeValue);   // a new text on a reused node
+  n.nodeValue = v;
+}
+function emojiSetAttr(el, a, x) {
+  let m = EMOJI.attr.get(el);
+  if (!m) { m = {}; EMOJI.attr.set(el, m); }
+  if (!(a in m)) m[a] = el.getAttribute(a);
+  el.setAttribute(a, x);
+}
+function emojiRestore(root) {
+  if (!root) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (n.nodeType === 3) {
+      const src = EMOJI.src.get(n);
+      if (src != null && n.nodeValue === emojiText(src)) { n.nodeValue = src; EMOJI.src.delete(n); }
+      continue;
+    }
+    const m = EMOJI.attr.get(n);
+    if (!m) continue;
+    for (const a of Object.keys(m)) if (n.getAttribute(a) === emojiText(m[a])) n.setAttribute(a, m[a]);
+    EMOJI.attr.delete(n);
+  }
+}
 function emojiNode(root) {
   if (!EMOJI.on || !root) return;
   const attrs = (el) => {
     for (const a of ["placeholder", "title", "aria-label"]) {
       const v = el.getAttribute?.(a);
-      if (v) { const x = emojiText(v); if (x !== v) el.setAttribute(a, x); }
+      if (v) { const x = emojiText(v); if (x !== v) emojiSetAttr(el, a, x); }
     }
   };
   if (root.nodeType === 3) {
     if (root.parentElement?.closest("[data-raw], .iname-ar")) return;
-    const v = emojiText(root.nodeValue); if (v !== root.nodeValue) root.nodeValue = v;
+    const v = emojiText(root.nodeValue); if (v !== root.nodeValue) emojiSetText(root, v);
     return;
   }
   if (root.nodeType !== 1 || root.closest?.("[data-raw], .iname-ar")) return;
@@ -166,7 +197,7 @@ function emojiNode(root) {
     },
   });
   for (let n = w.nextNode(); n; n = w.nextNode()) {
-    if (n.nodeType === 3) { const v = emojiText(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
+    if (n.nodeType === 3) { const v = emojiText(n.nodeValue); if (v !== n.nodeValue) emojiSetText(n, v); }
     else attrs(n);
   }
 }
@@ -184,7 +215,7 @@ function setEmoji(on) {
     EMOJI.obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ["placeholder", "title", "aria-label"] });
   }
-  if (EMOJI.on) emojiNode(document.body);
+  if (EMOJI.on) emojiNode(document.body); else emojiRestore(document.body);
 }
 
 // ------------------------------------------------------------------ person's screen preferences
