@@ -461,6 +461,12 @@ class DataImport:
     def _apply_party(self, ctx: Context, kind: str, d: dict, action: str, target: str | None,
                      run_id: str, done: dict) -> None:
         bal = to_piasters(Decimal(d["balance"])) if d.get("balance") is not None else 0
+        if bal and kind == "suppliers":
+            # Codex audit 4, P1 2: a supplier's opening balance is a correction of his ledger, so it asks for the
+            # permission the ledger correction asks for (balances.correct) - importing a file and editing a
+            # supplier's details are not that. Checked here, inside the apply transaction, before any write: a
+            # refusal leaves no supplier, no ledger row, and the run stays 'analyzed' for the owner to apply.
+            ctx.require("balances.correct")
         if kind == "suppliers":
             if action == "create":
                 stype = {"موزع": "distributor", "مخزن": "warehouse", "شركه": "company"}.get(
