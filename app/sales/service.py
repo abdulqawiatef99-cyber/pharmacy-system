@@ -23,7 +23,7 @@ from ..catalog.normalize import pack_question
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
-from ..core.permissions import Context
+from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..safety.engine import Finding, SafetyEngine
@@ -590,9 +590,9 @@ class Sales:
             raise NotFound(msg("sale.invoice_not_found"))
         if s["status"] != "draft":
             raise Conflict(msg("sale.invoice_closed"), code="not_draft")
-        # before any write: an open invoice is changed by whoever may open it (its seller, or sales.totals /
-        # an approver). The check used to come only with the answer, after the change was already saved.
-        self._may_view(ctx, dict(s))
+        # before any write: an open invoice is changed by its own seller, or by someone with sales.totals (a
+        # supervisor taking the till over). sales.return_others does not open someone else's draft (Codex audit 4).
+        self._may_edit(ctx, dict(s))
         return dict(s)
 
     def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
@@ -1012,6 +1012,16 @@ class Sales:
         if s["created_by"] != ctx.user_id and not ctx.can("sales.totals"):
             ctx.require("sales.return_others")
 
+    @staticmethod
+    def _may_edit(ctx: Context, s: dict) -> None:
+        """Who may change an open invoice: its own seller, or someone with sales.totals (a supervisor taking the
+        till over, with his PIN where the screen asks for one). sales.return_others is the right to return an
+        invoice someone else sold; it never opened that person's draft (Codex audit 4 P1-4)."""
+        if s["created_by"] == ctx.user_id or ctx.allowed("sales.totals"):
+            return
+        raise Forbidden(msg("sale.invoice_open_by_other"), code="approval_required",
+                        details={"permission": "sales.totals", "label": PERMISSIONS["sales.totals"]})
+
     # ------------------------------------------------------------ safety + complete
     def safety_check(self, ctx: Context, sid: str) -> list[Finding]:
         s = self.get(ctx, sid)
@@ -1038,7 +1048,9 @@ class Sales:
                 out = self.get(ctx, sid)
                 out["replayed"] = True
                 return out
-        self.get(ctx, sid)        # the caller may see this invoice (_may_view) before anything is written to it
+        # the caller may see this invoice (_may_view) before anything is written to it, but only its own seller
+        # (or someone with sales.totals) may post it (Codex audit 4 P1-4)
+        self._may_edit(ctx, self.get(ctx, sid))
         if self._reprice_contract(ctx, sid):
             # a contract stopped, changed or unlinked since the draft was priced: the draft now carries
             # today's terms and the cashier confirms the new total, as with any price that moved
@@ -1074,6 +1086,16 @@ class Sales:
             approved = l.get("discount_approved_bp") if l["discount_approved_by"] else None
             if fixed and bp > ctx.discount_limit_bp and (approved is None or bp > approved):
                 raise discount_denied(ctx, bp, label=f"خصم {egp(fixed)} ج على الصنف")
+            # Codex audit 4 (P1-3): the line's own percentage is rechecked here too. A cashier typed it while his
+            # limit allowed it, the owner took the right away, and checkout still posted it; only an approval
+            # recorded for that rate lets it through now. A contract's discount is the customer's agreement.
+            if l["discount_bp"] and l.get("discount_source") != "contract" \
+                    and l["discount_bp"] > ctx.discount_limit_bp:
+                # discount_approved_bp is written for a fixed discount's share; a percent line's own rate is it
+                approved_rate = l["discount_approved_bp"] if l.get("discount_approved_bp") is not None \
+                    else l["discount_bp"]
+                if not l["discount_approved_by"] or l["discount_bp"] > approved_rate:
+                    raise discount_denied(ctx, l["discount_bp"])
         if preview["invoice_discount_amount"]:
             # U2-0: a line removed after the invoice discount was typed can leave it bigger than the invoice;
             # completing would swallow the items silently (independent review on U2-0)
@@ -1184,6 +1206,11 @@ class Sales:
                 from ..inventory.hospital_store import lot_cost as hospital_lot_cost
             for l in preview["lines"]:
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
+                if item["hidden"]:
+                    # Codex audit 4 (P1-5): the hidden right is rechecked here, inside the posting transaction. A
+                    # line scanned while the item was visible was still sold after it was hidden and the right
+                    # taken away; an approver who holds items.hidden still passes it, as when the line is added.
+                    ctx.require("items.hidden")
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
                 cost_row = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=?"
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
