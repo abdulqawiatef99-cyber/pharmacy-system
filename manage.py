@@ -839,18 +839,19 @@ def _smart_update(a, s, root: Path):
     if not (a.select_prepared or a.apply_prepared):
         info = updater.installed(s.data_dir)
         token = None if a.from_bundle else updater.read_token()
-        chan = (updater.channel(info) or "main") if a.from_bundle else updater.follow(info, a.repo, token)
+        chan = (updater.channel(info) or "main") if a.from_bundle else updater.follow(info, updater.code_repo(), token)
         if chan is None:
             raise updater.UpdateError("النسخة دي متثبتة من فرع تجربة، والنسخة الرسمية لسه ما وصلتلهاش؛ لم يتغير شيء")
         if a.ref and a.ref != chan:
             raise updater.UpdateError("التحديث يتبع قناة النسخة المثبّتة فقط")
         source = (su.FolderSource(Path(a.from_bundle)) if a.from_bundle
-                  else su.GitHubSource(a.repo, chan, token))
+                  else su.GitHubSource(a.repo or updater.update_repo(), chan, token))
         if a.check:
             m = su.read_manifest(source, update_sign.trusted_keys(legacy))
             if m["channel"] != (chan or updater.channel(info) or "main"):
                 raise updater.UpdateError("حزمة التحديث لقناة تانية")
-            available = su.meets_version_floor(su.home_of(s.data_dir), m, info, getattr(source, "repo", None), token)
+            available = su.meets_version_floor(su.home_of(s.data_dir), m, info,
+                                            None if a.from_bundle else updater.code_repo(), token)
             print("Signed update available:" if available else "No newer signed update:", m["sha"])
             return
         out = su.prepare(s, source, legacy=legacy)
@@ -1033,7 +1034,7 @@ def main(argv=None):
     up.add_argument("--check", action="store_true", help="just say if an update exists")
     up.add_argument("--rollback", action="store_true", help="select previous complete code; does not restore data")
     up.add_argument("--from-zip", help="retired; use --prepare --from-bundle DIR")
-    up.add_argument("--repo", default=os.environ.get("PHARM_UPDATE_REPO", "abdulqawiatef99-cyber/pharmacy-system"))
+    up.add_argument("--repo", default=None, help="repository of the signed bundles (default: PHARM_UPDATE_REPO, ~/.pharmacy/update_repo.txt, else the program's own, M-063)")
     up.add_argument("--ref", default=None, help="branch to update from; default: the install's channel (main or develop)")
     up.add_argument("--force", action="store_true")
     up.add_argument("--backup-dir", default=None)

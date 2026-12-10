@@ -170,6 +170,8 @@ class GitHubSource:
     """Release `update-<channel>` of the private repository, read with the read-only token."""
     def __init__(self, repo: str, channel: str, token: str | None):
         self.repo, self.channel, self.token = repo, channel, token
+        from .updater import code_repo
+        self.compare_repo = code_repo()      # the bundles may sit elsewhere; the commits are in the code (M-063)
         self._assets: dict | None = None
         self._open = urllib.request.build_opener(_NoAuthOnRedirect()).open
 
@@ -604,7 +606,9 @@ def prepare(settings, source, *, legacy: Path, run=subprocess.run) -> dict:
         raise UpdateError("حزمة التحديث لقناة تانية؛ لم يتغير شيء")
     if m["sha"] == info.get("sha"):
         return {"up_to_date": True, "sha": m["sha"]}
-    if not meets_version_floor(home, m, info, getattr(source, "repo", None), getattr(source, "token", None)):
+    # two commits are compared in the program's own repository, never in the one the bundle came from (M-063)
+    compare_in = getattr(source, "compare_repo", getattr(source, "repo", None))
+    if not meets_version_floor(home, m, info, compare_in, getattr(source, "token", None)):
         raise UpdateError("حزمة التحديث أقدم من النسخة المثبتة؛ لم يتغير شيء")
     if m["python"] != python_tag() or m["platform"] != platform_tag():
         raise UpdateError("التحديث ده محتاج نسخة بايثون تانية؛ ينزل بالمثبّت")
