@@ -290,7 +290,7 @@ class TestTheEndpoint(APICase):
         line = [x for x in v["lines"] if x["item_id"] == self.pan][0]
         self.assertNotIn("problem", line)
         self.assertEqual(line["surplus_batch"]["batch_no"], "NEW1")
-        r = self.post(f"/api/counts/{sid}/approve", {})
+        r = self.post(f"/api/counts/{sid}/approve", {"lines_confirmation": v["lines_confirmation"]})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, self.new_lot), 14)
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, self.old_lot), 10)

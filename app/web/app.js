@@ -468,6 +468,9 @@ const ONCE_PATHS = [/^\/api\/customers\/[^/]+\/payments$/, /^\/api\/expenses$/, 
   /^\/api\/purchases\/[^/]+\/approve$/,
   // a return to a supplier (by item or from its invoice): an unanswered save sent again replays (Codex P1 on #396)
   /^\/api\/supplier-returns$/,
+  // a hand stock adjustment (Codex audit 10/12/2026 S2): a double press posted +5 twice, so the same press
+  // within the same 4 seconds carries the same key and the server replays it instead of posting a second movement
+  /^\/api\/items\/[^/]+\/adjust$/,
   // U4-2: an order recorded as sent: an unanswered «اتبعتت» pressed again replays, never a second order (Codex P2 on #433)
   /^\/api\/procurement\/orders$/,
   /^\/api\/items\/[^/]+\/pack-fix$/, /^\/api\/estock\/(pack-review|customer-name-review)\/[^/]+$/];
@@ -3731,8 +3734,12 @@ async function viewItem(id) {
       const body = { batch_id: f.b.value || null, reason: f.why.value, note: f.note.value || null };
       if (f.mode.value === "zero") body.set_to = 0; else body.qty_delta = (f.mode.value === "in" ? 1 : -1) * (+f.q.value || 0);
       if (!confirmInline(f.querySelector("button"))) return;
-      try { const r = await api(`/api/items/${id}/adjust`, { method: "POST", body }); toast(`✓ أصبح الرصيد ${r.after} وحدة`); viewItem(id); }
-      catch (err) { toast(err.message, true); }
+      // Codex audit 10/12/2026 S2: the button is out of reach while the answer is on its way, so a second press
+      // cannot send the same adjustment again (the key above covers the network retry, this covers the finger)
+      await withBusy(f.querySelector("button"), async () => {
+        try { const r = await api(`/api/items/${id}/adjust`, { method: "POST", body }); toast(`✓ أصبح الرصيد ${r.after} وحدة`); viewItem(id); }
+        catch (err) { toast(err.message, true); }
+      });
     });
   }
   $("#cardPackFix")?.addEventListener("click", async (e) => {
@@ -4989,6 +4996,8 @@ async function viewCountSession(id, knownPage = null) {
         const zeroNote = zero ? ($("#cntZeroNote")?.value || "").trim() : "";
         const answer = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
           zero_uncounted: zero, reason: zeroNote || null, zero_reason: zero ? z.slice(5) : null,
+          // the report this screen is showing (Codex audit 10/12/2026 S3): a recount recorded after it is a refusal
+          lines_confirmation: v.lines_confirmation || null,
           uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
         if (seq !== refreshPrecheck.seq) return;   // a newer check is already on its way; its answer is the one that counts
         PRE = answer;
@@ -5019,9 +5028,16 @@ async function viewCountSession(id, knownPage = null) {
         if (!confirm("اعتماد الجرد وتسجيل التسويات في المخزون؟")) return;
         try {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
+            // the report on the screen, not whatever the server holds now (Codex audit 10/12/2026 S3)
+            lines_confirmation: v.lines_confirmation || null,
             uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } });
           toast("تم اعتماد الجرد"); location.hash = "#/counts";
-        } catch (err) { toast(err.message, true); if (err.code === "count_problems") refreshPrecheck(); }
+        } catch (err) {
+          toast(err.message, true);
+          if (err.code === "count_problems") refreshPrecheck();
+          // the figures in the report moved under him (Codex audit 10/12/2026 S3): read the report again
+          if (err.code === "count_changed") showVariances();
+        }
       });
       // request (أ) (owner 08/12/2026): the increase of an item-level line is booked on a lot of the same item picked
       // here, on the line itself, and the report comes back with the lot written beside it

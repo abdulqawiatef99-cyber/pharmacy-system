@@ -53,6 +53,8 @@ MESSAGES = {
     "total_mismatch": "إجمالي الفاتورة المطبوع لا يساوي مجموع الأصناف",
     "total_missing": "إجمالي الفاتورة المطبوع غير موجود — لا يمكن مقارنة الحسابات",
     "unmatched": "الصنف غير مربوط بصنف في قاعدة البيانات",
+    # Codex audit 10/12/2026 P5: a service has no shelf; approval posted a purchase movement for it
+    "service_item": "الصنف ده خدمة ومالوش مخزون: مينفعش يتحسب في فاتورة شراء — سجّل قيمته في مصروف",
     "match_unconfirmed": "تأكيد مطابقة الصنف مطلوب",
     "qty_missing": "الكمية غير موجودة أو غير مقروءة",
     "qty_invalid": "الكمية يجب أن تكون أكبر من صفر",
@@ -347,6 +349,10 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
         if mismatch:
             add("error", "line_total_mismatch", lid, "line_total", **mismatch)
         item = items.get(l.get("item_id") or "")
+        if item and item.get("is_service"):
+            # Codex audit 10/12/2026 P5: approving the line posted a purchase movement for a service, so the item
+            # got a shelf balance and an average cost that can never be sold and never runs out.
+            add("error", "service_item", lid, "item_id")
         if item and pub is not None and item.get("public_price") is not None \
                 and item["public_price"] != pub:
             add("warning", "public_price_changed", lid, "public_price",
