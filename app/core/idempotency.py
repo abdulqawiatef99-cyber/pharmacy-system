@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from .errors import Forbidden, ValidationFailed
+from .errors import Conflict, Forbidden, ValidationFailed
 from .permissions import Context
 from ..db import Database
 
@@ -35,15 +35,21 @@ def is_auto(key: str) -> bool:
     return key.startswith(AUTO_PREFIX) and len(key) > MAX_CLIENT_KEY
 
 
-def drop_stale_auto(db: Database, ctx: Context, key: str) -> None:
-    """Call inside the write transaction, before the lookup: a server-made key whose answer was stored more than
-    the window ago is forgotten, so the same content sent again later posts again. A reservation whose outcome
-    is unknown (status 0: saved, but its answer was not stored) is kept, so a retry is refused, never re-run
-    (Codex P1 on #558)."""
+def stale(hit, key: str) -> bool:
+    """Is this a server-made key's STORED ANSWER, older than the window? The caller selects the row with
+    `, created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?) AS stale` (bound to -AUTO_KEY_SECONDS). A
+    reservation whose outcome is unknown (status 0: saved, but its answer was not stored) is not this case: it
+    keeps its own refusal, so a retry is refused and never re-run (Codex P1 on #558)."""
+    return bool(hit) and is_auto(key) and bool(hit["status"]) and bool(hit["stale"])
+
+
+def refuse_duplicate(key: str) -> None:
+    """A money POST that carries no key of its own is recognised by its content: the same content sent again is
+    the same movement. Inside the window the first answer is replayed; after it the retry is refused here and
+    nothing is posted (Codex C1: forgetting the record after ten seconds let a retried payout post twice)."""
     if is_auto(key):
-        db.execute("DELETE FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=? AND status<>0"
-                   " AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?)",
-                   (ctx.org_id, ctx.user_id, key, f"-{AUTO_KEY_SECONDS} seconds"))
+        raise Conflict("الحركة دي اتسجلت قبل كده بنفس المبلغ والسبب ومش هتتسجل تاني"
+                       " — لو دي حركة جديدة اكتب سبب مختلف", code="duplicate_request")
 
 
 # Old replay records are removed at most this often per database (and once a day by retention.clean). The table
@@ -81,14 +87,16 @@ def run(db: Database, ctx: Context, *, key: str, method: str, path: str,
     use_key = bool(key) and (len(key) <= MAX_CLIENT_KEY or is_auto(key))
     with db.transaction():
         if use_key:
-            drop_stale_auto(db, ctx, key)
-            hit = db.one("SELECT request_hash, status, response FROM idempotency_keys"
+            hit = db.one("SELECT request_hash, status, response,"
+                         " created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?) AS stale FROM idempotency_keys"
                          " WHERE org_id=? AND user_id=? AND key=?",
-                         (ctx.org_id, ctx.user_id, key))
+                         (f"-{AUTO_KEY_SECONDS} seconds", ctx.org_id, ctx.user_id, key))
             if hit:
                 if hit["request_hash"] != request_hash:
                     raise ValidationFailed("نفس مفتاح الطلب استُخدم لطلب مختلف",
                                            code="idempotency_mismatch")
+                if stale(hit, key):
+                    refuse_duplicate(key)
                 return hit["status"], hit["response"], True
         if replay_only:
             raise Forbidden("الموافقة استُخدمت بالفعل", code="approval_used")

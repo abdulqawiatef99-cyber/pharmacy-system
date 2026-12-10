@@ -22,7 +22,7 @@ TARGET = sum(shift_tools.DEFAULT_TARGET.values())          # the owner's own flo
 class TestFloatShortfall(PlanCase):
     def test_a_short_float_is_named_on_the_shift(self):
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})       # 100.00 in the drawer
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1}, "note": "نقص فكة"})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": "نقص فكة"})
         self.assertEqual(r["float_left"], 10000)              # the money moved: unchanged
         self.assertEqual(r["float_short"], TARGET - 10000)    # short of the target by the invented gap
         again = self.call("GET", f"/api/cash/shifts/{r['id']}")                      # read back from the shift
@@ -39,7 +39,7 @@ class TestFloatShortfall(PlanCase):
         notes can only leave 750.00, so the float is 750.00 and the gap is read off that — reading the gap off the
         780.00 typed before the notes would record a different number, which is exactly the defect."""
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 78000})
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 18, "5000": 2}, "note": "عدّ الفلوس"})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 18, "5000": 2}, "note": "عدّ الفلوس"})
         self.assertEqual(r["float_left"], 75000)                              # what the notes could leave, not 78,000
         self.assertEqual(r["float_short"], TARGET - 75000)
         self.assertNotEqual(r["float_short"], TARGET - 78000)                 # the reading this test is about
@@ -55,7 +55,7 @@ class TestFloatShortfall(PlanCase):
         """Invented amounts: the drawer opens with the owner's float and the notes counted can only leave 950.00, so
         the float comes up 200.00 short — the case that used to record nothing and tell nobody."""
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": TARGET})
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 9, "5000": 1}, "note": "عدّ الفلوس"})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 9, "5000": 1}, "note": "عدّ الفلوس"})
         self.assertEqual((r["float_left"], r["float_short"], r["float_target"]), (95000, TARGET - 95000, TARGET))
         self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='cash.float_short'")["n"], 1)
         notes = self.call("GET", "/api/notifications?limit=20")["items"]
@@ -68,7 +68,7 @@ class TestFloatShortfall(PlanCase):
         """A pharmacy with no printer keeps this page as its paper — and it said nothing about the gap.
         Each number is checked in its own cell: the gap under «ناقصة» and the target under «المطلوبة», never swapped."""
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1}, "note": "نقص فكة"})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": "نقص فكة"})
         page = self.page(r)
         short = re.search(r"⚠ الفكة للشيفت الجاي ناقصة</td>\s*<td>([\d,]+\.\d\d)</td>", page)
         target = re.search(r"الفكة المطلوبة للشيفت الجاي</td>\s*<td>([\d,]+\.\d\d)</td>", page)
@@ -80,18 +80,18 @@ class TestFloatShortfall(PlanCase):
     def test_a_page_of_a_shift_that_left_the_float_right_never_says_short(self):
         """A met float and a float above the target say nothing about a gap: the line is a fact, not a decoration."""
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": TARGET})
-        met = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 11, "5000": 1}})
+        met = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 11, "5000": 1}})
         self.assertEqual((met["float_left"], met["float_short"]), (TARGET, 0))
         self.assertNotIn("ناقصة", self.page(met))
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": TARGET})
-        over = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 12, "2000": 1},
+        over = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 12, "2000": 1},
                                                           "float_left": 120000, "note": "عدّ الفلوس"})
         self.assertEqual((over["float_left"], over["float_short"]), (120000, 0))     # above the target, not short
         self.assertNotIn("ناقصة", self.page(over))
 
     def test_a_met_float_records_nothing(self):
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": TARGET})
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 11, "5000": 1}})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 11, "5000": 1}})
         self.assertEqual((r["float_left"], r["float_short"]), (TARGET, 0))
         self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='cash.float_short'")["n"], 0)
         notes = self.call("GET", "/api/notifications?limit=20")["items"]
@@ -110,7 +110,7 @@ class TestFloatShortfall(PlanCase):
         sid = self.open_shift()
         before = self.drawer()
         r = self.call("POST", "/api/cash/close", 409,
-                      json={"denominations": {"10000": 1}, "float_ack": True})
+                      json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "float_ack": True})
         self.assertEqual(r["error"]["code"], "float_short_needs_reason")
         self.assertEqual(r["error"]["details"], {"short": TARGET - 10000, "target": TARGET})
         self.assertEqual(self.call("GET", "/api/cash/current")["id"], sid)                  # still the open shift
@@ -126,7 +126,7 @@ class TestFloatShortfall(PlanCase):
         report gives them back, the page the owner keeps prints them and so does the 80mm copy."""
         self.open_shift()
         why = "الفكة خلصت من الدرج"
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1}, "note": why})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": why})
         self.assertEqual(r["float_short"], TARGET - 10000)
         self.assertEqual(r["float_reason"], why)
         row = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='cash.float_short'")["after_json"])
@@ -144,19 +144,19 @@ class TestFloatShortfall(PlanCase):
         the third character is the line between refused and recorded."""
         self.open_shift()
         short = self.call("POST", "/api/cash/close", 409,
-                          json={"denominations": {"10000": 1}, "note": "اب", "float_ack": True})
+                          json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "note": "اب", "float_ack": True})
         self.assertEqual(short["error"]["code"], "float_short_needs_reason")
         self.assertEqual(self.db.one("SELECT status FROM cash_shifts")["status"], "open")
         blank = self.call("POST", "/api/cash/close", 409,
-                          json={"denominations": {"10000": 1}, "note": "   ", "float_ack": True})
+                          json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "note": "   ", "float_ack": True})
         self.assertEqual(blank["error"]["code"], "float_short_needs_reason")
-        ok = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1}, "note": "فكة"})
+        ok = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": "فكة"})
         self.assertEqual((ok["float_short"], ok["float_reason"]), (TARGET - 10000, "فكة"))
 
     def test_a_met_float_needs_no_reason_at_all(self):
         """Only a short float asks for words: a close that leaves the target, or more, goes through untouched."""
         self.open_shift(TARGET)
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 11, "5000": 1}})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 11, "5000": 1}})
         self.assertEqual((r["float_short"], r["float_reason"]), (0, ""))
 
     def test_the_acknowledgement_alone_does_not_let_a_close_through(self):
@@ -164,12 +164,12 @@ class TestFloatShortfall(PlanCase):
         it: with float_ack and no reason the close is refused exactly the same, and nothing moves."""
         self.open_shift()
         r = self.call("POST", "/api/cash/close", 409,
-                      json={"denominations": {"10000": 1}, "float_ack": True})
+                      json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "float_ack": True})
         self.assertEqual(r["error"]["code"], "float_short_needs_reason")
         self.assertEqual(self.db.one("SELECT status FROM cash_shifts")["status"], "open")
         self.assertEqual(self.db.one("SELECT count(*) n FROM cash_movements")["n"], 0)
         ok = self.call("POST", "/api/cash/close",
-                       json={"denominations": {"10000": 1}, "float_ack": True, "note": "الفكة خلصت"})
+                       json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "float_ack": True, "note": "الفكة خلصت"})
         self.assertEqual((ok["float_short"], ok["float_reason"]), (TARGET - 10000, "الفكة خلصت"))
 
     def test_a_written_note_is_no_substitute_for_the_confirmation(self):
@@ -179,7 +179,7 @@ class TestFloatShortfall(PlanCase):
         as the reason and the confirmation is recorded beside it. Invented amounts."""
         sid = self.open_shift()
         note = "فرق عد في الخزينة"
-        r = self.call("POST", "/api/cash/close", 409, json={"denominations": {"10000": 1}, "note": note})
+        r = self.call("POST", "/api/cash/close", 409, json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "note": note})
         self.assertEqual(r["error"]["code"], "float_short_needs_ack")
         self.assertEqual(r["error"]["details"], {"short": TARGET - 10000, "target": TARGET})
         self.assertEqual(self.db.one("SELECT status FROM cash_shifts WHERE id=?", (sid,))["status"], "open")
@@ -187,7 +187,7 @@ class TestFloatShortfall(PlanCase):
         self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action IN"
                                      " ('cash.shift_close','cash.float_short')")["n"], 0)
         ok = self.call("POST", "/api/cash/close",
-                       json={"denominations": {"10000": 1}, "note": note, "float_ack": True})
+                       json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1}, "note": note, "float_ack": True})
         self.assertEqual((ok["float_short"], ok["float_reason"]), (TARGET - 10000, note))
         row = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='cash.float_short'")["after_json"])
         self.assertEqual((row["reason"], row["ack"]), (note, True))
@@ -197,7 +197,7 @@ class TestFloatShortfall(PlanCase):
         tag stays text on the page the owner keeps."""
         self.open_shift()
         why = "<script>alert(1)</script> الفكة ناقصة"
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1}, "note": why})
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": why})
         page = self.page(r)
         self.assertIn("سبب النقص", page)
         self.assertNotIn("<script>alert(1)</script>", page)                 # raw_script_in_page is False

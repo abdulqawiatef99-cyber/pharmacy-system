@@ -1722,7 +1722,8 @@ class Sales:
                     # records nothing) its card / wallet / credit amount would belong to no shift ever
                     cash.require_open_shift(self.db, ctx, d["branch_id"])
                 shift = cash.record(self.db, ctx, d["cash_due"], "sale", sid, f"تسليم مبلغ توصيل الفاتورة {d['sale_no']}",
-                                    branch_id=d["branch_id"]) or cash.open_shift_id(self.db, ctx, d["branch_id"])
+                                    branch_id=d["branch_id"], shift_id=d["shift_id"]) \
+                    or cash.open_shift_id(self.db, ctx, d["branch_id"])
                 # completed while no shift was open: it belongs to the shift its cash came into (#324 M9)
                 if shift:
                     self.db.execute("UPDATE sales SET shift_id=? WHERE id=? AND org_id=? AND shift_id IS NULL",
