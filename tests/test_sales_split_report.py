@@ -42,7 +42,7 @@ class TestSalesSplitReport(Base):
             "card": 0, "transfer": 0, "credit": 0, "gross_profit": 500, "unknown_cost_lines": 1,
         })
         self.assertEqual(result["total"], {
-            "invoices": 3, "net_sales": 8000, "average_invoice": 2666, "cash": 8000,
+            "invoices": 3, "net_sales": 8000, "average_invoice": 2667, "cash": 8000,
             "card": 0, "transfer": 0, "credit": 0, "gross_profit": 1500, "unknown_cost_lines": 1,
         })
 

@@ -1,6 +1,6 @@
 """Delivery and in-pharmacy sales for the current branch, in integer piastres."""
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from itertools import groupby
 
 from ..core.errors import ValidationFailed
@@ -97,5 +97,7 @@ def report(db: Database, ctx: Context, date_from: str = "", date_to: str = "") -
 
     total = {field: sum(group[field] for group in groups.values()) for field in fields}
     for group in (*groups.values(), total):
-        group["average_invoice"] = group["net_sales"] // group["invoices"] if group["invoices"] else 0
+        # half up to the piastre, like every other money figure (Codex P1 on #763: // truncated)
+        group["average_invoice"] = (int((Decimal(group["net_sales"]) / group["invoices"]).quantize(Decimal(1), ROUND_HALF_UP))
+                                    if group["invoices"] else 0)
     return {"from": start.isoformat(), "to": end.isoformat(), **groups, "total": total}
