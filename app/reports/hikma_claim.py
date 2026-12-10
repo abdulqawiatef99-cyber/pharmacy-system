@@ -343,8 +343,9 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     stamps = {r["id"]: r["completed_at"] or "" for r in db.all(
         f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({marks})", (org, *sales))}
     claims = [dict(r) for r in db.all(
-        "SELECT date_from, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
-        " AND (customer_id=? OR customer_id IS NULL) ORDER BY date_from", (org, branch, customer_id))]
+        "SELECT date_from, date_to, coalesce(updated_at, created_at) issued_at FROM hikma_claims"
+        " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL) ORDER BY date_from",
+        (org, branch, customer_id))]
     groups: list[tuple[list[str], str, list[str]]] = []
     left = list(sales)
     for c in claims:
@@ -353,15 +354,50 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
         mine = [s for s in left if lo <= stamps.get(s, "") < hi]
         if not mine:
             continue
-        # the claim carried every invoice of the period, not only the ones that were returned later
+        # the claim carried every invoice of the period, not only the ones that were returned later - and an invoice
+        # voided after the claim was issued was charged by it too (Codex H1, review P2: leaving the voided invoice
+        # out of "before" measured the reversal on a claim that never had it, and the piastre of the half landed on
+        # the wrong side - 34.76 where the voided invoice's own due is 34.77). A sale voided before its claim was
+        # issued was never in that claim's figures, so it stays out.
         carried = [r["id"] for r in db.all(
-            "SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
-            " AND completed_at>=? AND completed_at<?", (org, customer_id, lo, hi))]
+            "SELECT id FROM sales WHERE org_id=? AND customer_id=? AND (status='completed'"
+            " OR (status='voided' AND coalesce(voided_at,'')>=?)) AND completed_at>=? AND completed_at<?",
+            (org, customer_id, c["issued_at"] or "", lo, hi))]
         groups.append((carried, max(hi, measured or ""), mine))
         left = [s for s in left if s not in mine]
     if left:
         groups.append((left, max(before, measured or ""), left))
     return groups
+
+
+def _voided_after_their_claim(db: Database, org: str, branch: str, customer_id: str | None, lo: str,
+                             hi: str) -> list[dict]:
+    """The invoices this customer completed before the period and voided inside it, that a claim issued before the
+    void had carried.
+
+    Codex H1 (10/12/2026): `void` puts the units back and reverses the money, but it writes no `sale_returns` row,
+    so the reversal of an earlier period's activity never saw it and an invoice the hospital was charged for stayed
+    charged for ever. A void is a reversal event in the period it happened, the way a return is.
+
+    Only an invoice a claim already charged is reversed. A void that came before its invoice's claim was issued left
+    that invoice out of the claim's figures already (a voided sale is not one of a period's completed invoices), so
+    reversing it here would take off money the hospital was never charged."""
+    from ..sales.service import local_day_bounds
+    claims = [dict(r) for r in db.all(
+        "SELECT date_from, date_to, coalesce(updated_at, created_at) issued_at FROM hikma_claims"
+        " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id))]
+    out = []
+    for r in db.all("SELECT s.id sid, s.sale_no, s.completed_at, s.voided_at FROM sales s"
+                    " WHERE s.org_id=? AND s.customer_id=? AND s.status='voided'"
+                    " AND s.completed_at<? AND s.voided_at>=? AND s.voided_at<? ORDER BY s.voided_at, s.sale_no",
+                    (org, customer_id, lo, lo, hi)):
+        for c in claims:
+            start = local_day_bounds(date.fromisoformat(c["date_from"]))[0]
+            end = local_day_bounds(date.fromisoformat(c["date_to"]))[1]
+            if start <= r["completed_at"] < end and (c["issued_at"] or "") < r["voided_at"]:
+                out.append(dict(r))
+                break
+    return out
 
 
 def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str, note: str = "",
@@ -615,8 +651,11 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     in_period = {r["id"]: r for r in period}
     # each sale's returns are replayed oldest first, from before the period too, so a lot taken by an earlier return
     # is never taken again (Codex P1 on #416); only the returns inside the period are counted
-    from ..sales.service import line_gross, returns_history
-    prior_sales = sorted({r["sid"] for r in period})
+    from ..sales.service import line_fixed, line_gross, outstanding_value, returns_history
+    # H1: the invoices voided inside this period, of sales an earlier claim had carried, are reversal events of this
+    # period the way returns are. They are replayed and measured with the returns below.
+    voids = _voided_after_their_claim(db, org, branch, cid, lo, hi)
+    prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
     replay = []
     line_balances: dict[str, int] = {}
@@ -683,6 +722,36 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                     one[1] += cost
         if r is not None:
             back_rows.append({"sale_no": r["sale_no"], "sold_at": r["completed_at"], "returned_at": r["created_at"], "value": r["total"]})
+    # H1: a void reverses the whole invoice the way the claim valued it - each lot by its owner's rule - and it is
+    # measured on the claim that carried the invoice, with the returns, so the two stores' halves come off exactly
+    # what that claim charged for those units.
+    for v in voids:
+        one = taken_by_sale.setdefault(v["sid"], {})
+        line_value = 0
+        for l in db.all("SELECT id, line_total, discount_bp FROM sale_lines WHERE org_id=? AND sale_id=?",
+                        (org, v["sid"])):
+            allocs = [dict(x) for x in db.all(
+                "SELECT a.rowid rid, a.id, a.qty_base, a.unit_cost, a.unit_price, a.pack_price, a.pack_size,"
+                " l.line_total, l.discount_bp, l.discount_amount, l.invoice_share, coalesce(b.owner,'pharmacy') owner"
+                " FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id AND l.org_id=? LEFT JOIN batches b"
+                " ON b.id=a.batch_id AND b.org_id=l.org_id WHERE a.sale_line_id=? ORDER BY a.rowid DESC", (org, l["id"]))]
+            if not allocs:
+                continue
+            fx = {"fixed": line_fixed(l)} if line_fixed(l) else {}
+            value = outstanding_value(allocs, {a["id"]: a["qty_base"] for a in allocs}, l["discount_bp"],
+                                      l["line_total"], l["id"], [], **fx)
+            line_value += value
+            for owner, (val, cost, _) in _by_owner(value, [(a["qty_base"], a) for a in allocs]).items():
+                one.setdefault(owner, [0, Decimal(0)])
+                one[owner][0] += val
+                one[owner][1] += cost
+                pv[owner][0] += val
+                pv[owner][1] += cost
+        in_period["void:" + v["sid"]] = {"id": "void:" + v["sid"], "total": line_value,
+                                          "created_at": v["voided_at"], "sid": v["sid"],
+                                          "sale_no": v["sale_no"], "completed_at": v["completed_at"]}
+        back_rows.append({"sale_no": v["sale_no"], "sold_at": v["completed_at"],
+                          "returned_at": v["voided_at"], "value": line_value})
     back_v = sum(v for v, _ in pv.values())
     back_c = _p(sum((c for _, c in pv.values()), Decimal(0)))
     back = back_rows
