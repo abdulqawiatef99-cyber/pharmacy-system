@@ -484,6 +484,12 @@ class DataImport:
                                 (new_id(), ctx.org_id, target, bal, run_id, ctx.user_id))
         else:
             from ..sales.service import Sales
+            if bal:
+                # Codex audit 4, P1 2, the customer side of the same hole: an opening balance is a correction of
+                # the customer's ledger, so it asks for the permission the ledger correction asks for
+                # (balances.correct) - adding a customer (customers.manage) is not that. Checked here, inside the
+                # apply transaction, before any write: a refusal leaves no customer and no ledger row.
+                ctx.require("balances.correct")
             limit = to_piasters(Decimal(d["credit_limit"])) if d.get("credit_limit") else 0
             if action == "create":
                 target = Sales(self.db).create_customer(
