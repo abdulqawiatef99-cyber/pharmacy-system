@@ -3,6 +3,7 @@
 When the program's repository turns private, the «تحديث» button must keep finding the signed bundles in a separate
 public repository named on the PC, with no key. Commits are still compared in the program's own repository, and a
 bundle is still trusted only for its signature. Synthetic data only."""
+import json
 import os
 import tempfile
 import unittest
@@ -124,6 +125,65 @@ class TestPrepareComparesInTheCodeRepository(unittest.TestCase):
             with self.assertRaises(updater.UpdateError):
                 su.prepare(mock.Mock(data_dir=tmp / "data"), su.FolderSource(tmp), legacy=tmp)
         self.assertIsNone(floor.call_args.args[3])
+
+
+class TestInstallerCommitTime(unittest.TestCase):
+    """Review on #778: a PC installed by the installer and never updated since had no commit time, so its first
+    smart update compared two commits on GitHub, which a private repository answers only with a key."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pharm-m063-ct-")).resolve()
+        self.root, self.data = self.tmp / "program", self.tmp / "data"
+        self.root.mkdir()
+        self.data.mkdir()
+        p = mock.patch.dict(os.environ, {"PHARM_INSTALL_ROOT": str(self.root)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def build(self, **info):
+        (self.root / "build_info.json").write_text(json.dumps(info), encoding="utf-8")
+
+    def recorded(self, **info):
+        (self.data / "installed_version.json").write_text(json.dumps(info), encoding="utf-8")
+
+    def test_the_installed_build_carries_its_commit_time(self):
+        self.build(sha="a" * 40, ref="main", commit_time=1765000000)
+        self.recorded(sha="a" * 40, ref="main", source="installer")
+        self.assertEqual(updater.installed(self.data)["commit_time"], 1765000000)
+
+    def test_only_for_the_same_build_and_a_real_time(self):
+        self.recorded(sha="a" * 40, ref="main", source="installer")
+        for build in ({"sha": "b" * 40, "commit_time": 1765000000},           # another build than the one recorded
+                      {"sha": "a" * 40, "commit_time": "1765000000"},         # not a number
+                      {"sha": "a" * 40, "commit_time": True},
+                      {"sha": "a" * 40, "commit_time": 0},
+                      {"sha": "a" * 40}):
+            with self.subTest(build=build):
+                self.build(**build)
+                self.assertNotIn("commit_time", updater.installed(self.data))
+        (self.root / "build_info.json").write_text("{not json", encoding="utf-8")
+        self.assertNotIn("commit_time", updater.installed(self.data))
+
+    def test_a_recorded_time_is_kept(self):
+        self.build(sha="a" * 40, commit_time=1765000000)
+        self.recorded(sha="a" * 40, commit_time=1700000000)
+        self.assertEqual(updater.installed(self.data)["commit_time"], 1700000000)
+
+    def test_then_no_commit_comparison_is_asked(self):
+        self.build(sha="a" * 40, ref="main", commit_time=1765000000)
+        self.recorded(sha="a" * 40, ref="main", source="installer")
+        info = updater.installed(self.data)
+        with mock.patch.object(updater, "contains") as has:
+            self.assertTrue(su.is_forward({"sha": "c" * 40, "commit_time": 1765000100}, info, updater.code_repo()))
+            self.assertFalse(su.is_forward({"sha": "d" * 40, "commit_time": 1764000000}, info, updater.code_repo()))
+        has.assert_not_called()
+
+    def test_the_launcher_records_the_installers_commit_time(self):
+        home = self.tmp / "code-releases"
+        self.build(sha="a" * 40, ref="main", commit_time=1765000000)
+        self.assertEqual(releases.adopt_installer(self.root, home),
+                         {"sha": "a" * 40, "ref": "main", "commit_time": 1765000000})
+        self.build(sha="b" * 40, ref="main", commit_time="soon")
+        self.assertEqual(releases.adopt_installer(self.root, home), {"sha": "b" * 40, "ref": "main"})
 
 
 if __name__ == "__main__":

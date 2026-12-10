@@ -175,7 +175,25 @@ def installed(data_dir: Path) -> dict:
     if state.get("active"):
         return {**state["active"], "pending": state.get("pending", False)}
     p = data_dir / "installed_version.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    info = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    if info.get("sha") and not info.get("commit_time"):
+        when = _installer_commit_time(info["sha"])
+        if when:
+            info["commit_time"] = when
+    return info
+
+
+def _installer_commit_time(sha: str) -> int | None:
+    """The commit time the installer build wrote in build_info.json, for the build installed now (M-063, review on
+    #778). An older launcher records the installer's sha without it, and with no time the first smart update had to
+    ask GitHub to compare two commits, which a private repository answers only with a key on the PC."""
+    root = Path(os.environ.get("PHARM_INSTALL_ROOT") or Path(__file__).resolve().parents[2])
+    try:
+        build = json.loads((root / "build_info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    when = build.get("commit_time") if isinstance(build, dict) and build.get("sha") == sha else None
+    return when if type(when) is int and when > 0 else None
 
 
 def _members(z: zipfile.ZipFile) -> tuple[str, list[zipfile.ZipInfo]]:
