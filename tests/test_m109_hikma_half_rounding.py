@@ -77,7 +77,12 @@ class TestOneRounding(Base):
 class TestIssuedClaim(Base):
     def setUp(self):
         super().setUp()
-        hk.save_settings(self.db, self.ctx, "mitkhalaf", self.cust, 500_000)
+        # Codex H4 (10/12/2026): one customer per branch; Mit Khalaf gets a customer of its own
+        other = new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO customers (id, org_id, name, credit_limit, notes) VALUES (?,?,?,?,?)",
+                            (other, self.ctx.org_id, "مستشفى تجربة ميت خلف", 10_000_000, "كود إي ستوك: 10"))
+        hk.save_settings(self.db, self.ctx, "mitkhalaf", other, 500_000)
         d = self.sell(2)
         with self.db.transaction():      # the sale belongs to an earlier period, its return to this one
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
@@ -114,8 +119,9 @@ class TestIssuedClaim(Base):
         self.assertEqual(e.exception.details["claim_id"], saved["id"])
         with self.assertRaises(Conflict):            # a day that overlaps it is refused too, so a half-month claim
             hk.claim(self.db, self.ctx, "shibin", today(), today())        # cannot deduct the same return again
-        self.assertEqual(hk.claim(self.db, self.ctx, "mitkhalaf", d1, d2)["previous_returns"]["due"],
-                         first["claim"]["previous_returns"]["due"])         # the arithmetic that would double it
+        # Codex H4 (10/12/2026): the other branch has its own customer now, so the same return cannot be deducted
+        # there at all - the arithmetic that would double it is out of reach by construction
+        self.assertEqual(hk.claim(self.db, self.ctx, "mitkhalaf", d1, d2)["previous_returns"]["due"], 0)
         # the explicit procedure opens it, and shows which claim it is correcting
         self.assertEqual(hk.claim(self.db, self.ctx, "shibin", d1, d2, regen=saved["id"])["saved"]["id"], saved["id"])
 

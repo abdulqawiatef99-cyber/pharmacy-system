@@ -385,6 +385,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
     },
+    "hikma_customer_shared": {
+        "ar": "الفرع {this} والفرع {branch} مربوطين بنفس العميل: فواتير العميل ده هتتحسب مرتين، مرة في كل مطالبة. غيّر عميل واحد من الفرعين من إعدادات المطالبة",
+        "en": "The {this} branch and the {branch} branch are set to the same customer: that customer's invoices would be charged twice, once on each claim. Change one branch's customer in the claim settings",
+    },
     "hikma.claim_regen_narrower": {
         "ar": "المطالبة المسجلة من {start} إلى {end}: إعادة توليدها بفترة أضيق تسيب أيام خارج أي مطالبة وتمسح خصم مرتجع مسجل عليها. خلي الفترة من {start} إلى {end} أو أوسع",
         "en": "The issued claim covers {start} to {end}: regenerating it with a narrower period leaves days in no claim and erases a reversal recorded on it. Keep the period {start} to {end}, or wider",

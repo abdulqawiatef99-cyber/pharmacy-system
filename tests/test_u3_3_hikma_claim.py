@@ -61,7 +61,12 @@ class TestHikmaClaim(SalesCase):
             hk.claim(self.db, self.ctx, "cairo", today(), today())
         with self.assertRaises(ValidationFailed):
             hk.claim(self.db, self.ctx, "mitkhalaf", today(), today())   # no customer with code 10
-        hk.save_settings(self.db, self.ctx, "mitkhalaf", self.cust, 500_000)
+        # Codex H4 (10/12/2026): one customer per branch, so Mit Khalaf gets a customer of its own here
+        other = new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO customers (id, org_id, name, credit_limit, notes) VALUES (?,?,?,?,?)",
+                            (other, self.ctx.org_id, "مستشفى تجربة ميت خلف", 10_000_000, "كود إي ستوك: 10"))
+        hk.save_settings(self.db, self.ctx, "mitkhalaf", other, 500_000)
         self.assertEqual(hk.claim(self.db, self.ctx, "mitkhalaf", today(), today())["advance"], 500_000)
 
     def test_other_pharmacy(self):

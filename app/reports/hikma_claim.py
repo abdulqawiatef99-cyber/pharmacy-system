@@ -166,6 +166,14 @@ def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | No
         raise ValidationFailed("العميل غير صحيح")
     if customer_id and not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
         raise NotFound("العميل غير موجود")
+    # Codex H4 (10/12/2026): one customer on both branches puts every invoice to it on both claims, charged twice
+    # (80.00 became 160.00 on 45b2034). The other branch's customer is its saved one, or the one it falls back to
+    # from the E-Stock code, so both are checked.
+    if customer_id:
+        for k, v in settings(db, ctx.org_id).items():
+            if k != branch and v["customer_id"] == customer_id:
+                raise Conflict(msg("hikma_customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[k][0]),
+                               code="hikma_customer_shared", details={"branch": k})
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (ctx.org_id, KEY))
     try:
         st = json.loads(r["value"]) if r else {}
@@ -543,8 +551,16 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         raise ValidationFailed(f"الفترة من {_dmy(d1)} لـ {_dmy(d2)} أطول من الحد الأقصى: المطالبة الواحدة من يوم"
                                f" لـ 3 شهور ({_MAX_PERIOD_DAYS} يوم). قلّل الفترة")
     org = ctx.org_id
-    st = settings(db, org)[branch]
+    st_all = settings(db, org)
+    st = st_all[branch]
     cid = st["customer_id"]      # read before the overlap checks: they are scoped by it, like the guard (P3 on v11)
+    if cid:
+        # Codex H4 (10/12/2026): a pair saved before the setting refused it must not keep double-charging - the same
+        # invoice would be carried by both branches' claims. Which branch to change is the owner's call.
+        shared = [k for k, v in st_all.items() if k != branch and v["customer_id"] == cid]
+        if shared:
+            raise Conflict(msg("hikma_customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[shared[0]][0]),
+                           code="hikma_customer_shared", details={"branch": shared[0]})
     # M-109: a period that shares a day with a claim already issued for this branch and customer is not produced again
     # by itself: its returns were deducted by the issued claim, and producing it again would deduct them a second time.
     # The one way through is the owner's explicit regeneration (`regen` = the issued claim's id, with a written reason).
