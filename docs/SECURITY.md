@@ -74,9 +74,11 @@ the update's own before / after comparison, always walk the whole chain.
 
 What that changes, plainly:
 
-1. **An old row edited without rewriting the hashes after it is found within a day**, at the next full walk,
-   instead of at the next backup. A new row edited, the checkpoint row edited, a row renumbered below 1 and a row
-   deleted between the checkpoint and the newest row are still found at once.
+1. **An old row (at or before the checkpoint) edited, deleted or renumbered below 1 without rewriting the hashes
+   after it is found within a day**, at the next full walk, instead of at the next backup. A new row (after the
+   checkpoint) edited, deleted or renumbered below 1, and the checkpoint row edited, are still found at once.
+   (Corrected 10/12/2026 after an independent re-review: an old row renumbered below 1 or deleted was listed as
+   found at once; it waits for the full walk like an edit.)
 2. **What the chain itself cannot see stays as before.** A chain re-hashed consistently after an edit verifies
    clean on a full walk too; and the newest rows deleted (the checkpoint row included) leave a shorter chain that
    verifies clean — the checkpoint simply moves back to the new last row. Both are caught by the audit anchor
