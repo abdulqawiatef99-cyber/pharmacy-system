@@ -193,3 +193,18 @@ class TestLegalRules(SalesCase):
         d = self.s.add_line(self.ctx, sid, it, units=1)
         done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
         self.assertEqual(done["status"], "completed")
+
+    def test_infusion_is_injectable_and_one_patient_per_invoice(self):
+        bag = self._item("Linezolid 2mg/ml infusion 300ml", "linezolid", dosage_form="solution")
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, bag, units=1)
+        self.assertEqual(self.s.safety_check(self.ctx, sid)[0].code, "reg_injectable")
+        a = self._item("Congestal 20 tab", "pseudoephedrine", pack=2)
+        b = self._item("Sinutab 20 tab", "pseudoephedrine", pack=2)
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, a, units=1)
+        d = self.s.add_line(self.ctx, sid, b, units=1)              # half a pack each: one pack in all
+        with self.assertRaises(ValidationFailed) as e:
+            self.s.complete(self.ctx, sid, paid_cash=d["total"],
+                            safety_decisions={0: "أحمد 01001234567", 1: "منى 01112223334"})
+        self.assertEqual(e.exception.code, "one_patient_per_invoice")

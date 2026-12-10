@@ -147,7 +147,12 @@ def _injectable(it: dict) -> bool:
     form = (it.get("dosage_form") or it.get("form") or "").lower()
     if form in ("amp", "vial", "inj"):
         return True
-    return any(normalize_form(it.get(f)) in ("amp", "vial") for f in ("name_en", "name_ar"))
+    if any(normalize_form(it.get(f)) in ("amp", "vial") for f in ("name_en", "name_ar")):
+        return True
+    import re                           # infusion bags and IV solutions too (Codex P1 #776, as suggest_sections.py)
+    text = " ".join(str(it.get(f) or "") for f in ("name_en", "name_ar", "dosage_form", "form")).lower()
+    return bool(re.search(r"(?<![a-z])(inj|injection|infusion|inf|i\.?v|amp|ampoule|ampule|vial|bag)(?![a-z])"
+                          r"|حقن|أمبول|امبول|فيال|تسريب|وريدي|محلول وريد", text))
 
 
 def for_items(db: Database, org_id: str, items: list[dict]) -> list[dict]:
@@ -268,6 +273,7 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
             if f.code == "reg_patient" and v.get("repeat_days") and v.get("enabled") and \
                     _bought_lately(db, org_id, customer_id, name, v, v["repeat_days"]):
                 raise Conflict(msg("sale.dispense_repeat"), code="dispense_repeat")
+    seen: set[str] = set()               # one patient per invoice, so the sale's last answer holds him (Codex P1)
     for i, f in enumerate(findings):
         if f.code != "reg_patient" or not (f.rule_id or "").startswith("reg:"):
             continue
@@ -278,6 +284,9 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
         mine = _phones(decisions.get(i) if i in decisions else decisions.get(str(i)))
         if not mine:
             raise ValidationFailed(msg("sale.patient_phone_required"), code="patient_phone_required")
+        if len(mine) > 1 or (seen and mine != seen):
+            raise ValidationFailed(msg("sale.one_patient_per_invoice"), code="one_patient_per_invoice")
+        seen = mine
         since = (utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
         rows = db.all("SELECT e.context_id, e.reason FROM safety_events e"
                       " JOIN sales s ON s.id=e.context_id AND s.org_id=e.org_id"

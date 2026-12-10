@@ -192,6 +192,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "صرف السودوإفيدرين يحتاج رقم الهاتف المحمول للمريض (11 رقمًا) في خانة بيانات المريض، للتحقق من عدم الصرف له خلال أسبوع",
         "en": "Dispensing pseudoephedrine needs the patient's mobile number (11 digits) in the patient box, to check it was not dispensed to him within a week",
     },
+    "sale.one_patient_per_invoice": {
+        "ar": "فاتورة السودوإفيدرين لمريض واحد: اكتب رقم الهاتف المحمول نفسه في كل خانات بيانات المريض، واجعل كل مريض في فاتورة مستقلة",
+        "en": "A pseudoephedrine invoice is for one patient: type the same mobile number in every patient box, and give each patient his own invoice",
+    },
     "sale.dispense_repeat": {
         "ar": "صُرفت نفس المادة لنفس المريض خلال الأيام السبعة الماضية: لا يُسمح بالصرف مرة أخرى قبل مرور أسبوع",
         "en": "The same substance was dispensed to this patient within the last seven days: it may not be dispensed again before a week",
