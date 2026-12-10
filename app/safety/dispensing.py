@@ -177,6 +177,17 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
     qty: dict[str, int] = {}
     for l in lines:
         qty[l["item"]["id"]] = qty.get(l["item"]["id"], 0) + int(l["qty_base"])
+    # packs of each ingredient on the whole invoice: two different items with pseudoephedrine count together
+    first = {}
+    for l in lines:
+        it = l["item"]
+        if it["id"] not in first:
+            first[it["id"]] = next((n for n, v in notes.items() if _matches(it, n, v)), None)
+    packs: dict[str, float] = {}
+    for iid, n in first.items():
+        if n:
+            it = next(l["item"] for l in lines if l["item"]["id"] == iid)
+            packs[n] = packs.get(n, 0) + qty[iid] / max(1, int(it.get("pack_size") or 1))
     done = set()
     for l in lines:
         it = l["item"]
@@ -195,8 +206,7 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
                                    message=f"{name_shown}: {title} حقن — ممنوع صرفه من الصيدلية، يُصرف عن طريق منشأة"
                                            " طبية مرخصة بس. لو هيتصرف لازم موافقة المالك أو المدير وسبب مكتوب."))
                 break
-            pack = max(1, int(it.get("pack_size") or 1))
-            if v.get("max_packs") and qty[it["id"]] > v["max_packs"] * pack:
+            if v.get("max_packs") and packs.get(name, 0) > v["max_packs"] + 1e-9:
                 out.append(Finding(code="reg_quantity", severity="critical", item_ids=[it["id"]], requires="forbid",
                                    basis="owner", source=src,
                                    message=f"{name_shown}: الحد {v['max_packs']} علبة بس للمريض في المرة."
@@ -207,9 +217,10 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
                                    basis="owner", source=src,
                                    message=f"{name_shown}: العميل ده اتصرفله نفس المادة من أقل من"
                                            f" {v['repeat_days']} أيام. ممنوع الصرف تاني قبل المدة."))
-            ask = "اكتب اسم الطبيب وتاريخ الروشتة" if v.get("rx") else "اكتب اسم المريض أو تليفونه (اتأكدت من بياناته)"
+            ask = ("اكتب اسم الطبيب وتاريخ الروشتة" if v.get("rx")
+                   else "اكتب اسم المريض ورقم هاتفه المحمول (11 رقمًا) بعد التأكد من بياناته")
             out.append(Finding(code="reg_rx" if v.get("rx") else "reg_patient", severity="high", item_ids=[it["id"]],
-                               requires="confirm", basis="owner", source=src, ask=ask,
+                               requires="confirm", basis="owner", source=src, ask=ask, rule_id=f"reg:{name}",
                                message=f"{name_shown}: {title} — " + " · ".join(v["rules"])))
             break                       # one rule per item: the first listed ingredient it carries
     return out
@@ -225,3 +236,42 @@ def _bought_lately(db: Database, org_id: str, customer_id: str, name: str, v: di
                   " WHERE s.org_id=? AND s.customer_id=? AND s.status='completed' AND s.completed_at>=?",
                   (org_id, customer_id, since))
     return any(_matches(dict(r), name, v) for r in rows)
+
+
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _phones(text: str | None) -> set[str]:
+    import re
+    digits = re.sub(r"\D", "", (text or "").translate(_AR_DIGITS))
+    return set(re.findall(r"(?=(01[0125]\d{8}))", digits))
+
+
+def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sale_id: str) -> None:
+    """Save time, for a rule with a repeat interval (pseudoephedrine): the patient's mobile number is required and
+    is checked against the sales completed in the interval, so a cash sale with no customer is checked too
+    (Codex P1 on #776). Raises; nothing is written."""
+    from datetime import timedelta
+
+    from ..core.accounts import utcnow
+    from ..core.errors import Conflict, ValidationFailed
+    from ..core.messages import msg
+    if any(f.requires == "forbid" for f in findings):
+        return                          # the law's refusal comes first, from resolve()
+    notes = get(db, org_id)
+    for i, f in enumerate(findings):
+        if f.code != "reg_patient" or not (f.rule_id or "").startswith("reg:"):
+            continue
+        name = f.rule_id[4:]
+        days = (notes.get(name) or {}).get("repeat_days")
+        if not days:
+            continue
+        mine = _phones(decisions.get(i) if i in decisions else decisions.get(str(i)))
+        if not mine:
+            raise ValidationFailed(msg("sale.patient_phone_required"), code="patient_phone_required")
+        since = (utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+        rows = db.all("SELECT e.reason FROM safety_events e JOIN sales s ON s.id=e.context_id AND s.org_id=e.org_id"
+                      " WHERE e.org_id=? AND e.finding_code='reg_patient' AND e.rule_id=? AND e.decision='acknowledged'"
+                      " AND e.at>=? AND s.status='completed' AND s.id<>?", (org_id, f.rule_id, since, sale_id))
+        if any(mine & _phones(r["reason"]) for r in rows):
+            raise Conflict(msg("sale.dispense_repeat"), code="dispense_repeat")

@@ -96,7 +96,7 @@ class TestLegalRules(SalesCase):
             self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=dec)
         line = self.s.get(self.ctx, sid)["lines"][0]
         d = self.s.update_line(self.ctx, sid, line["id"], qty_base=2)        # one pack
-        dec = {i: "أحمد علي 0100" for i in range(len(self.s.safety_check(self.ctx, sid)))}
+        dec = {i: "أحمد علي 01001234567" for i in range(len(self.s.safety_check(self.ctx, sid)))}
         self.assertEqual(self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=dec)["status"],
                          "completed")
 
@@ -106,7 +106,7 @@ class TestLegalRules(SalesCase):
         for n in range(2):
             sid = self.s.create(self.ctx, customer_id=cust)
             d = self.s.add_line(self.ctx, sid, it, units=1)
-            dec = {i: "عميل تجربة 0101" for i in range(len(self.s.safety_check(self.ctx, sid)))}
+            dec = {i: "عميل تجربة 01011112222" for i in range(len(self.s.safety_check(self.ctx, sid)))}
             if n == 0:
                 self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=dec)
         self.assertIn("reg_repeat", [f.code for f in self.s.safety_check(self.ctx, sid)])
@@ -138,3 +138,26 @@ class TestLegalRules(SalesCase):
     def test_the_setting_cannot_loosen_the_law(self):
         dispensing.save(self.db, self.ctx, {"pseudoephedrine": {"max_packs": 5, "inj_block": False}})
         self.assertEqual(dispensing.get(self.db, self.ctx.org_id)["pseudoephedrine"]["max_packs"], 1)
+
+    def test_two_pseudoephedrine_items_count_together(self):
+        a = self._item("Congestal 20 tab", "pseudoephedrine")
+        b = self._item("Sinutab 20 tab", "Pseudoephedrine HCl + paracetamol")
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, a, units=1)
+        self.s.add_line(self.ctx, sid, b, units=1)
+        self.assertIn("reg_quantity", [f.code for f in self.s.safety_check(self.ctx, sid)])
+
+    def test_cash_sale_checks_the_patient_phone(self):
+        it = self._item("Sinutab 20 tab", "pseudoephedrine")
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        with self.assertRaises(ValidationFailed):                         # a name alone is not enough
+            self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "أحمد علي"})
+        self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "أحمد علي ٠١٠٠١٢٣٤٥٦٧"})
+        sid = self.s.create(self.ctx)                                     # no customer, same phone, other spelling
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        with self.assertRaises(Conflict) as e:
+            self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "احمد 0100-123-4567"})
+        self.assertEqual(e.exception.code, "dispense_repeat")
+        done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01112223334"})
+        self.assertEqual(done["status"], "completed")

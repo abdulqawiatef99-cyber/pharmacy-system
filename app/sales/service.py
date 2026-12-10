@@ -1161,6 +1161,8 @@ class Sales:
                 raise Conflict(msg("sale.credit_limit"), code="credit_limit",
                                details={"balance": c["balance"], "limit": c["credit_limit"]})
         findings = self.safety_check(ctx, sid)
+        from ..safety import dispensing
+        dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
             raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",

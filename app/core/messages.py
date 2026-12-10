@@ -188,6 +188,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تنبيهات السلامة الدوائية تحتاج قرارًا قبل إتمام البيع: افتح كل تنبيه واختر القرار أو اكتب سبب التجاوز، ثم أتمم البيع",
         "en": "Drug safety alerts need a decision before completing the sale: open each alert, choose the decision or type the override reason, then complete the sale",
     },
+    "sale.patient_phone_required": {
+        "ar": "صرف السودوإفيدرين يحتاج رقم الهاتف المحمول للمريض (11 رقمًا) في خانة بيانات المريض، للتحقق من عدم الصرف له خلال أسبوع",
+        "en": "Dispensing pseudoephedrine needs the patient's mobile number (11 digits) in the patient box, to check it was not dispensed to him within a week",
+    },
+    "sale.dispense_repeat": {
+        "ar": "صُرفت نفس المادة لنفس المريض خلال الأيام السبعة الماضية: لا يُسمح بالصرف مرة أخرى قبل مرور أسبوع",
+        "en": "The same substance was dispensed to this patient within the last seven days: it may not be dispensed again before a week",
+    },
     "sale.keep_change_customer": {
         "ar": "لا يُترك الباقي رصيدًا إلا لعميل مسجل: اختر العميل من خانة العميل",
         "en": "Change is kept as credit only for a registered customer: choose the customer in the customer box",
