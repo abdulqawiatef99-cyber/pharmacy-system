@@ -833,7 +833,10 @@ class Counting:
                 r["skipped"] = "hospital_batch"
                 r["skipped_message"] = f"«{r['label']}»: تشغيلة ملك المستشفى؛ اتسابت كما هي ولم تدخل في الاعتماد"
             out.append(r)
-        counted_items = {r["item_id"] for r in out}
+        # A line the approval skips (a hospital-owned lot, M-011) is not a count of our own shelf: an item whose
+        # only entry is that line was never counted for us, so it stays on the «not counted» list and
+        # «صفّر اللي ماتجردش» really zeroes it (Codex audit 10/12/2026 S5: the pharmacy's units stayed on the shelf).
+        counted_items = {r["item_id"] for r in out if not r.get("skipped")}
         uncounted, reviewed_stock = [], []
         # Use each item's last branch movement as well as its quantity. A transfer between lots can
         # change which units would be zeroed even when the total is unchanged.
