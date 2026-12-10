@@ -60,13 +60,31 @@ def _half(x: int) -> int:
     return (x + 1) // 2 if x >= 0 else -((-x + 1) // 2)
 
 
-def _total(figures: dict[str, tuple[int, int]]) -> int:
-    """The claim's total for these figures (per store: value, cost): the pharmacy's stock at its value plus the
+def _total(figures: dict[str, tuple[int, Decimal]]) -> int:
+    """The claim's total for these figures (per store: value, exact cost): the pharmacy's stock at its value plus the
     hospital store's margin, minus the hospital's half of both margins — that half carried exact, in half-piastres,
     and rounded once, half up, on the total. M-109: it used to be rounded once per store, so a claim whose two stores
-    both had an odd margin carried a piastre more than rounding the total does."""
-    return (figures["pharmacy"][0] + figures["hospital"][0] - figures["hospital"][1]
-            - _half(sum(v - c for v, c in figures.values())))
+    both had an odd margin carried a piastre more than rounding the total does.
+
+    Codex H7 (10/12/2026): the cost is carried exact and rounded once, on this total. The stores' costs used to be
+    rounded to whole piastres first, and a lot whose cost is not a whole piastre (most purchases: 15.769231 a strip)
+    moved the half-margin a piastre: 16.99 where the exact figures give 17.00."""
+    margins = [Decimal(figures[o][0]) - figures[o][1] for o in OWNERS]
+    half = _p(sum(margins, Decimal(0)) / 2)                       # the claim's one rounding of the half (M-109)
+    return _p(Decimal(figures["pharmacy"][0]) + figures["hospital"][0] - figures["hospital"][1] - half)
+
+
+def _split_exact(exact_parts: list[Decimal], total: int) -> list[int]:
+    """`total` piastres over the stores' exact parts (their share of the claim before rounding): whole piastres that
+    add up to `total` exactly, each store within one piastre of its exact part. The parts are not whole piastres when a
+    lot's cost is not (Codex H7), so they are floored from the exact value and the stores with the largest fractions
+    take the rest in turn - the same rule `_split` uses for whole parts."""
+    parts = [int(math.floor(x)) for x in exact_parts]
+    rest = total - sum(parts)
+    order = sorted(range(len(exact_parts)), key=lambda i: (-(exact_parts[i] - parts[i]), -abs(exact_parts[i]), i))
+    for k in range(max(0, rest) if order else 0):
+        parts[order[k % len(order)]] += 1
+    return parts
 
 
 def _split(xs: list[int], total: int) -> list[int]:
@@ -704,10 +722,12 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     out = {}
+    exact: dict[str, Decimal] = {}
     for owner in OWNERS:
         ls = sorted((r for (o, _), r in rows.items() if o == owner), key=lambda r: (-r["value"], r["name"] or ""))
         value = sum(r["value"] for r in ls)
-        cost = _p(sum((r["cost"] for r in ls), Decimal(0)))
+        cost_exact = sum((r["cost"] for r in ls), Decimal(0))       # carried exact to the claim's one rounding (H7)
+        cost = _p(cost_exact)                                       # what the screen shows for the store
         margin = value - cost
         for r, line_cost in zip(ls, _split_cost([r["cost"] for r in ls], cost)):
             r["cost"] = line_cost
@@ -715,6 +735,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             r["margin_bp"] = (r["margin"] * 10000 // r["value"]) if r["value"] else 0
             r["below_cost"] = r["value"] <= r["cost"]
         out[owner] = {"lines": ls, "value": value, "cost": cost, "margin": margin, "hospital_half": 0, "due": 0}
+        exact[owner] = value - cost_exact                           # the store's margin as it really is (H7)
     # returns made inside the period for sales of an earlier period: their due comes off, each unit by the rule of
     # the lot it came from (review P1): pharmacy lot = cost + half the margin, hospital lot = half the margin.
     # The units of a return are the line's newest lots first, the way the return took them (_take).
@@ -861,17 +882,25 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             for owner, (v, cost) in taken_by_sale.get(sid, {}).items():
                 taken[owner][0] += v
                 taken[owner][1] += cost
-        before = {owner: (value, _p(cost)) for owner, (value, cost) in opening.items()}
-        after = {owner: (before[owner][0] - taken[owner][0], _p(opening[owner][1] - taken[owner][1]))
+        # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
+        before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
+        after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
                  for owner in OWNERS}
         back_due += _total(before) - _total(after)
     # The two stores' halves are carried exact and the claim's total is rounded once; the rounded half is then shared
     # out between the stores by largest remainder, so each store is within a piastre of its exact half and the two
     # dues add up to that one total (M-109).
-    for owner, half in zip(OWNERS, _split([out["pharmacy"]["margin"], out["hospital"]["margin"]],
-                                          _half(out["pharmacy"]["margin"] + out["hospital"]["margin"]))):
-        out[owner]["hospital_half"] = half
-        out[owner]["due"] = (out[owner]["value"] if owner == "pharmacy" else out[owner]["margin"]) - half
+    # Codex H7 (10/12/2026): the half is rounded once on the claim's total, from the stores' exact margins, and each
+    # store's due is its own share of that rounded half - so a cost that is not a whole piastre no longer moves the
+    # half a piastre before the total is rounded.
+    half = _p(sum((exact[o] for o in OWNERS), Decimal(0)) / 2)
+    total_due = _p(Decimal(out["pharmacy"]["value"]) + out["hospital"]["value"]
+                   - (Decimal(out["hospital"]["value"]) - exact["hospital"]) - half)
+    dues = _split_exact([Decimal(out["pharmacy"]["value"]) - exact["pharmacy"] / 2, exact["hospital"] / 2],
+                        total_due)
+    for owner, due in zip(OWNERS, dues):
+        out[owner]["due"] = due
+        out[owner]["hospital_half"] = (out[owner]["value"] if owner == "pharmacy" else out[owner]["margin"]) - due
     due = out["pharmacy"]["due"] + out["hospital"]["due"] - back_due
     adv = st["advance"]
     # The customer's account for the period's own invoices, including refunds posted through the period end.
