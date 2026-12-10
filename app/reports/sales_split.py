@@ -50,7 +50,7 @@ def _profit(db: Database, org_id: str, params: tuple, groups: dict) -> None:
     revenue = dict.fromkeys(groups, 0)
     costs = dict.fromkeys(groups, Decimal(0))
     for line_id, allocations in groupby(rows, key=lambda a: a["line_id"]):
-        allocs = list(allocations)
+        allocs = [dict(a) for a in allocations]      # the sales helpers read rows as dicts (Codex P2 on #763)
         line = allocs[0]
         key = line["group_key"]
         kept = {a["id"]: a["qty_base"] - a["returned_qty"] for a in allocs}

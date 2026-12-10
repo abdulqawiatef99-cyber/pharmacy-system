@@ -141,9 +141,10 @@ IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
 AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
-# the account count under /api/money/accounts/{id}/count, and a supplier payment (Codex P2, 10/12: its route
-# carries the supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice)
-AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"), ("/api/suppliers/", "/pay"))
+# the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
+# supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
+# stock adjustment (Codex audit 10/12/2026 S2)
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"), ("/api/suppliers/", "/pay"), ("/api/items/", "/adjust"))
 
 
 def auto_once(path: str) -> bool:
@@ -3164,7 +3165,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                 shortage_reason=b.get("shortage_reason") or None,
                                 zero_uncounted=b.get("zero_uncounted", False), reason=b.get("reason"),
                                 zero_reason=b.get("zero_reason") or None, uncounted_item_ids=ids,
-                                uncounted_confirmation=confirmation))
+                                uncounted_confirmation=confirmation,
+                                lines_confirmation=b.get("lines_confirmation") or None))
 
     @handler
     async def counts_approve(req):
@@ -3182,10 +3184,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ids = [item_id, *ids[1:]]
                 if confirmation is None:
                     confirmation = revision
+        lines_confirmation = b.get("lines_confirmation")
+        if not isinstance(lines_confirmation, str) or not lines_confirmation.strip():
+            # Codex audit 10/12/2026 S3: the approval posts the figures in the report the approver read. A recount
+            # or a correction recorded after he opened it used to be posted unseen; the route now names the report.
+            raise ValidationFailed("افتح «تقرير الجرد والفروق» قبل الاعتماد: الاعتماد يتم على الأرقام التي شاهدتها",
+                                   code="count_preview_required")
         return J(await run_in_threadpool(counting.approve, ctx, req.path_params["id"], zero_uncounted=zero,
                                          reason=b.get("reason"), reasons=reasons,
                                          shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
-                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation))
+                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation,
+                                         lines_confirmation=lines_confirmation.strip()))
 
     @handler
     async def counts_cancel(req):
@@ -3935,8 +3944,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             b = await body(req)
+            # Codex H8: the advance is fixed at the agreed 10,000 a branch, so the screen need not send it
+            adv = b.get("advance")
             return J(hk.save_settings(db, ctx, str(b.get("branch") or ""), b.get("customer_id") or None,
-                                      _int(b.get("advance"), "advance")))
+                                      None if adv is None else _int(adv, "advance")))
         ctx.require("costs.read")
         ctx.require("sales.totals")
         return J(hk.settings(db, ctx.org_id))

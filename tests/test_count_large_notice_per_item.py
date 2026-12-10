@@ -41,9 +41,13 @@ class TheLargeQuantityNotice(APICase):
                                                         "reason": "كمية كبيرة اتجردت في المخزن",
                                                         "confirm_big_difference": True})
             self.assertEqual(r.status_code, 200, r.text)
-        r = self.post(f"/api/counts/{sid}/approve", {"zero_uncounted": False})
+        r = self.post(f"/api/counts/{sid}/approve", {"zero_uncounted": False, "lines_confirmation": self.rev(sid)})
         self.assertEqual(r.status_code, 200, r.text)
         return item, sid
+
+    def rev(self, sid):
+        """The report's own revision, as the screen sends it with the approval (Codex audit 10/12/2026 S3)."""
+        return self.c.get(f"/api/counts/{sid}/variances", headers=H).json()["lines_confirmation"]
 
     def notices(self):
         return self.db.all("SELECT kind, title, body FROM notifications WHERE org_id=? AND kind='count_large_accepted'",
@@ -64,5 +68,6 @@ class TheLargeQuantityNotice(APICase):
         sid = Counting(self.db).create(self.ctx, title="جرد صغير", scope="items", item_ids=[item])
         r = self.post(f"/api/counts/{sid}/entries", {"item_id": item, "qty": 5, "mode": "set"})
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(self.post(f"/api/counts/{sid}/approve", {"zero_uncounted": False}).status_code, 200)
+        self.assertEqual(self.post(f"/api/counts/{sid}/approve",
+                                   {"zero_uncounted": False, "lines_confirmation": self.rev(sid)}).status_code, 200)
         self.assertEqual(self.notices(), [], "a count of 5 units warned the owner about a large quantity")
