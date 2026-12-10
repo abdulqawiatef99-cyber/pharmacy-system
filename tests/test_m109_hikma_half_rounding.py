@@ -87,15 +87,29 @@ class TestIssuedClaim(Base):
         with self.db.transaction():      # the sale belongs to an earlier period, its return to this one
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
         self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 1}, refund_method="credit", reason="test")
+        with self.db.transaction():      # the return falls inside the period, which ends yesterday (H5)
+            self.db.execute("UPDATE sale_returns SET created_at=? WHERE rowid=(SELECT max(rowid) FROM sale_returns"
+                            " WHERE org_id=? AND sale_id=?)",
+                            ((date.fromisoformat(today()) - timedelta(days=1)).isoformat() + "T12:00:00.000000Z",
+                             self.ctx.org_id, d["id"]))
 
     def sell(self, units):
         sid = self.s.create(self.ctx, self.cust)
         d = self.s.add_line(self.ctx, sid, self.pan, units=units)
         return self.s.complete(self.ctx, sid, on_credit=d["total"], safety_decisions=self.ack_all(sid))
 
+    def in_period(self, sale):
+        """The sale's day: inside the period, which ends yesterday (Codex H5 refuses a period whose last day is
+        still open, so a sale made now would be outside it)."""
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?",
+                            ((date.fromisoformat(today()) - timedelta(days=1)).isoformat()
+                             + "T10:00:00.000000Z", sale["id"]))
+
     def period(self, days=7):
+        """Ends yesterday: Codex H5 (10/12/2026) refuses to record a period whose last day has not ended."""
         t = date.fromisoformat(today())
-        return (t - timedelta(days=days)).isoformat(), t.isoformat()
+        return (t - timedelta(days=days + 1)).isoformat(), (t - timedelta(days=1)).isoformat()
 
     def issue(self, d1, d2, branch="shibin", regen=None, shown=None, **kw):
         """What the screen does: show the claim, then record the figures it showed.
@@ -118,7 +132,7 @@ class TestIssuedClaim(Base):
         self.assertEqual(e.exception.code, "claim_issued")
         self.assertEqual(e.exception.details["claim_id"], saved["id"])
         with self.assertRaises(Conflict):            # a day that overlaps it is refused too, so a half-month claim
-            hk.claim(self.db, self.ctx, "shibin", today(), today())        # cannot deduct the same return again
+            hk.claim(self.db, self.ctx, "shibin", d2, d2)                  # cannot deduct the same return again
         # Codex H4 (10/12/2026): the other branch has its own customer now, so the same return cannot be deducted
         # there at all - the arithmetic that would double it is out of reach by construction
         self.assertEqual(hk.claim(self.db, self.ctx, "mitkhalaf", d1, d2)["previous_returns"]["due"], 0)
@@ -190,7 +204,7 @@ class TestIssuedClaim(Base):
         recorded without the owner ever seeing it."""
         d1, d2 = self.period()
         shown = hk.claim(self.db, self.ctx, "shibin", d1, d2)
-        self.sell(1)                                     # a sale lands before the owner presses save
+        self.in_period(self.sell(1))                     # a sale lands before the owner presses save
         try:
             self.issue(d1, d2, shown=shown)
         except Conflict as e:
@@ -216,7 +230,7 @@ class TestIssuedClaim(Base):
     def test_the_audit_keeps_the_figures_before_and_after(self):
         d1, d2 = self.period()
         first = self.issue(d1, d2)
-        self.sell(1)
+        self.in_period(self.sell(1))
         self.issue(d1, d2, note="فاتورة اتضافت بعد الإصدار", regen=first["saved"]["id"])
         row = self.db.one("SELECT before_json, after_json FROM audit_log WHERE action='hikma_claim.correct'"
                           " ORDER BY seq DESC LIMIT 1")
@@ -255,8 +269,9 @@ class TestV5On48178ec(Base):
         return ph, ho
 
     def period(self, days=7):
+        """Ends yesterday: Codex H5 (10/12/2026) refuses to record a period whose last day has not ended."""
         t = date.fromisoformat(today())
-        return (t - timedelta(days=days)).isoformat(), t.isoformat()
+        return (t - timedelta(days=days + 1)).isoformat(), (t - timedelta(days=1)).isoformat()
 
     def issue(self, d1, d2, branch="shibin", regen=None, **kw):
         r = hk.claim(self.db, self.ctx, branch, d1, d2, regen=regen)
@@ -310,9 +325,12 @@ class TestIssuedClaimScreen(PlanCase):
     def test_the_screen_issues_and_is_blocked(self):
         cust = self.call("POST", "/api/customers", 201, json={"name": "مستشفى تجربة"})["id"]
         self.call("PUT", "/api/settings/hikma-claim", json={"branch": "shibin", "customer_id": cust, "advance": 1000000})
-        q = f"branch=shibin&from={self.today}&to={self.today}"
+        # Codex H5 (10/12/2026): a period whose last day is still open cannot be recorded, so the screen's
+        # period here ends yesterday
+        yesterday = (date.fromisoformat(self.today) - timedelta(days=1)).isoformat()
+        q = f"branch=shibin&from={yesterday}&to={yesterday}"
         shown = self.call("GET", f"/api/reports/hikma-claim?{q}")
-        body = {"branch": "shibin", "from": self.today, "to": self.today, "note": ""}
+        body = {"branch": "shibin", "from": yesterday, "to": yesterday, "note": ""}
         self.call("POST", "/api/reports/hikma-claim/issue", 422, json=body)                    # no fingerprint
         r = self.call("POST", "/api/reports/hikma-claim/issue", 200, json={**body, "expected": shown["fingerprint"]})
         self.assertTrue(r["saved"]["id"])

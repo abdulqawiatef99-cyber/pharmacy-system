@@ -429,6 +429,19 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     ctx.require("costs.read")
     ctx.require("sales.totals")
     ctx.require("settings.manage")           # recording a claim is a write, not a report read
+    # Codex H5 (10/12/2026): the figures stop at the end of the period's last day, so a claim recorded while that
+    # day is still running leaves everything sold afterwards out of a claim nobody regenerates (80.00 on 45b2034).
+    # Only recording is refused; the screen still shows a period that is still open.
+    try:
+        last_day = date.fromisoformat(date_to)
+    except (TypeError, ValueError):
+        last_day = None                      # `claim` below refuses a period it cannot read
+    if last_day is not None:
+        from ..core.accounts import iso, utcnow
+        from ..sales.service import local_day_bounds
+        if local_day_bounds(last_day)[1] > iso(utcnow()):
+            raise Conflict(msg("hikma.claim_period_open", to=last_day.isoformat()), code="claim_period_open",
+                           details={"to": last_day.isoformat()})
     note = str(note or "").strip()[:300]
     with db.transaction():
         # The figures are read and the fingerprint checked inside the write transaction, the one that takes the write

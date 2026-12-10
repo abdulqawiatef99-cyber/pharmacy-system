@@ -47,7 +47,7 @@ class TestClaimGap(SalesCase):
         self.issue(20, 10)
         self.sell_on(8)                                    # after the issued claim, before the next one's first day
         self.sell_on(3)
-        r = hk.claim(self.db, self.ctx, "shibin", self.day(7), self.day(0))
+        r = hk.claim(self.db, self.ctx, "shibin", self.day(7), self.day(1))
         self.assertEqual(r["gap"], {"from": self.day(9), "to": self.day(8), "invoices": 1, "returns": 0})
         with self.assertRaises(Conflict) as e:
             hk.issue(self.db, self.ctx, "shibin", r["from"], r["to"], expected=r["fingerprint"])
@@ -55,19 +55,19 @@ class TestClaimGap(SalesCase):
         self.assertIn(self.day(9), str(e.exception))       # the day to start the period from
         self.assertEqual(self.claims(), 1)                 # nothing recorded
         # the period started the day after the claim before it: no gap, both invoices in, and it is recorded
-        whole = hk.claim(self.db, self.ctx, "shibin", self.day(9), self.day(0))
+        whole = hk.claim(self.db, self.ctx, "shibin", self.day(9), self.day(1))
         self.assertIsNone(whole["gap"])
         self.assertEqual(whole["invoices"], 2)
-        self.issue(9, 0)
+        self.issue(9, 1)
         self.assertEqual(self.claims(), 2)
 
     def test_gap_without_invoices_is_reported_and_allowed(self):
         self.sell_on(15)
         self.issue(20, 10)
         self.sell_on(3)
-        r = hk.claim(self.db, self.ctx, "shibin", self.day(7), self.day(0))
+        r = hk.claim(self.db, self.ctx, "shibin", self.day(7), self.day(1))
         self.assertEqual(r["gap"], {"from": self.day(9), "to": self.day(8), "invoices": 0, "returns": 0})
-        self.issue(7, 0)
+        self.issue(7, 1)
         self.assertEqual(self.claims(), 2)
 
     def test_first_claim_and_back_to_back_claims_have_no_gap(self):
@@ -75,4 +75,4 @@ class TestClaimGap(SalesCase):
         first = hk.claim(self.db, self.ctx, "shibin", self.day(20), self.day(10))
         self.assertIsNone(first["gap"])
         self.issue(20, 10)
-        self.assertIsNone(hk.claim(self.db, self.ctx, "shibin", self.day(9), self.day(0))["gap"])
+        self.assertIsNone(hk.claim(self.db, self.ctx, "shibin", self.day(9), self.day(1))["gap"])

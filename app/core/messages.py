@@ -385,6 +385,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
     },
+    "hikma.claim_period_open": {
+        "ar": "الفترة لسه مفتوحة: يوم {to} لسه ما خلصش، وأي فاتورة أو مرتجع بعده مش هيدخل المطالبة. سجّل المطالبة بعد ما اليوم يخلص",
+        "en": "The period is still open: {to} has not ended yet, and any invoice or return after now would be left out of the claim. Record the claim after that day ends",
+    },
     "hikma_customer_shared": {
         "ar": "الفرع {this} والفرع {branch} مربوطين بنفس العميل: فواتير العميل ده هتتحسب مرتين، مرة في كل مطالبة. غيّر عميل واحد من الفرعين من إعدادات المطالبة",
         "en": "The {this} branch and the {branch} branch are set to the same customer: that customer's invoices would be charged twice, once on each claim. Change one branch's customer in the claim settings",
