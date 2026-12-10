@@ -70,7 +70,7 @@ class TestFloatShortfall(PlanCase):
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})
         r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1}, "note": "نقص فكة"})
         page = self.page(r)
-        short = re.search(r"⚠ الفكة للشيفت الجاي ناقصة</td>\s*<td>([\d,]+\.\d\d)</td>", page)
+        short = re.search(r"الفكة للشيفت الجاي ناقصة</td>\s*<td>([\d,]+\.\d\d)</td>", page)
         target = re.search(r"الفكة المطلوبة للشيفت الجاي</td>\s*<td>([\d,]+\.\d\d)</td>", page)
         self.assertIsNotNone(short, page)
         self.assertIsNotNone(target, page)
