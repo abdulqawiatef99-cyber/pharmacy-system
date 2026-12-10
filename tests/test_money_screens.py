@@ -114,6 +114,8 @@ class TestCodexReview348d(unittest.TestCase):
         b = js.index("const discountOf = ")
         h, g = js.index("const ASCII_OF = "), js.index("const digits = ")      # toBp reads digits() now
         helpers = js[h:js.index("\n", h)] + "\n" + js[g:js.index("\n", g)] + "\n"
+        r = js.index("function readNumber(v) {")                              # and a typed amount since v3
+        helpers += js[r:js.index("\n}\n", r) + 2] + "\n"
         code = helpers + js[a:js.index("\n", a)] + "\n" + js[b:js.index("\n", b)] + \
             "\nconsole.log(JSON.stringify([discountOf(375, toBp('9.2')), discountOf(1000, 1250), discountOf(1, 5000), discountOf(500, 0)]));"
         out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)

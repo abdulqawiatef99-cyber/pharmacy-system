@@ -28,7 +28,8 @@ class TestPurchasePriceWarning(unittest.TestCase):
         end = js.index("// a typed whole number", start)
         warning = js.index("function purchasePriceWarning(")
         finish = js.index("\n}", warning) + 2
-        code = js[start:end] + js[warning:finish] + """
+        helper = js.index("const thousands =")                  # money() groups the pounds (one number v4)
+        code = js[helper:js.index("\n", helper) + 1] + js[start:end] + js[warning:finish] + """
 console.log(JSON.stringify([
   purchasePriceWarning(4000, "40.0"), purchasePriceWarning(4000, ""),
   purchasePriceWarning(null, "42.5"), purchasePriceWarning(4000, "40.005"),

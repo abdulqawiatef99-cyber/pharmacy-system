@@ -164,7 +164,7 @@ class TestNewShiftButton(PlanCase):
         self.assertEqual(out["dialog"], "هيفضل في الخزينة 300.00 ج، ويتحوّل للخزينة الرئيسية 200.00 ج. تكمّل التقفيل؟")  # QA-31
         # the confirmation the owner's rule asks for names both numbers: what is short and what the next shift needs
         self.assertIn("850.00", out["floatWhy"], out)
-        self.assertIn("1150.00", out["floatWhy"], out)
+        self.assertIn("1,150.00", out["floatWhy"], out)
 
 
 class TestCodexRound1(PlanCase):
