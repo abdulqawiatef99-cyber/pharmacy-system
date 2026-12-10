@@ -156,12 +156,15 @@ def create_order(db: Database, ctx: Context, *, supplier_id: str, lines: list, n
         orders = _load(db, ctx.org_id)
         same = _same_order(orders, order)
         if same is not None:
-            return {**_shape(same), "already_recorded": True}
-        orders.append(order)
-        _save(db, ctx.org_id, orders, at)
-        audit.record(db, ctx, "purchase_order.create", "purchase_order", order["id"],
-                     after={"supplier_id": sup["id"], "lines": [(x["item_id"], x["packs"]) for x in out]})
-    return _shape(order)
+            shaped = {**_shape(same), "already_recorded": True}
+        else:
+            orders.append(order)
+            _save(db, ctx.org_id, orders, at)
+            audit.record(db, ctx, "purchase_order.create", "purchase_order", order["id"],
+                         after={"supplier_id": sup["id"], "lines": [(x["item_id"], x["packs"]) for x in out]})
+            shaped = _shape(order)
+    hidden = _hidden_of(db, ctx, [x["item_id"] for x in shaped.get("lines", [])])     # review M-040 on #779
+    return {**shaped, "lines": _masked(shaped.get("lines", []), hidden)} if hidden else shaped
 
 
 def _same_order(orders: list[dict], new: dict) -> dict | None:
@@ -210,7 +213,7 @@ def set_line(db: Database, ctx: Context, order_id: str, item_id: str, *, status:
         _save(db, ctx.org_id, orders, at)
         audit.record(db, ctx, "purchase_order.line", "purchase_order", order_id, before=before,
                      after={"item_id": item_id, "status": status, "got": ln["got"]})
-    return _shape(o)
+    return _shape_for(db, ctx, o)
 
 
 def _receipt_keys(ln: dict) -> list:
@@ -239,7 +242,7 @@ def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, pack
         if not ln:
             raise NotFound("الطلبية أو الصنف غير موجود")
         if key and key in _receipt_keys(ln):
-            return _shape(o)                       # the same submit twice is one delivery, not two
+            return _shape_for(db, ctx, o)                       # the same submit twice is one delivery, not two
         if ln.get("status") == "na":
             raise ValidationFailed("السطر ده متعلم «مش موجود عنده»؛ رجّعه «اتبعتت» الأول")
         want, got = int(ln.get("packs") or 0), int(ln.get("got") or 0)
@@ -258,7 +261,7 @@ def add_receipt(db: Database, ctx: Context, order_id: str, item_id: str, *, pack
         audit.record(db, ctx, "purchase_order.receipt", "purchase_order", order_id,
                      before={"got": got, "status": "sent" if not got else "partial"},
                      after={"item_id": item_id, "packs": n, "got": ln["got"], "status": ln["status"]})
-    return _shape(o)
+    return _shape_for(db, ctx, o)
 
 
 def _status(o: dict) -> str:
@@ -282,9 +285,18 @@ def _shape(o: dict) -> dict:
     return {**o, "status": _status(o), "received": received, "missing": missing}
 
 
+def _shape_for(db: Database, ctx: Context, o: dict) -> dict:
+    """_shape(), with a hidden item's name masked for who may not see it (review M-040 on #779)."""
+    shaped = _shape(o)
+    hidden = _hidden_of(db, ctx, [ln.get("item_id") for ln in shaped.get("lines", []) if isinstance(ln, dict)])
+    return {**shaped, "lines": _masked(shaped.get("lines", []), hidden)} if hidden else shaped
+
+
 def list_orders(db: Database, ctx: Context) -> list[dict]:
     ctx.require("purchases.read")
-    return [_shape(o) for o in reversed(_load(db, ctx.org_id)) if o.get("branch_id") == ctx.branch_id]
+    mine = [_shape(o) for o in reversed(_load(db, ctx.org_id)) if o.get("branch_id") == ctx.branch_id]
+    hidden = _hidden_of(db, ctx, [ln.get("item_id") for o in mine for ln in o.get("lines", []) if isinstance(ln, dict)])
+    return [{**o, "lines": _masked(o.get("lines", []), hidden)} for o in mine] if hidden else mine
 
 
 def _invoiced(db: Database, ctx: Context, since: str) -> tuple[dict[str, str], dict[str, list]]:
@@ -550,7 +562,8 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     lap("stock")
     items = db.all("SELECT i.id, i.code, i.name_en, i.name_ar, i.pack_size, i.public_price, i.is_imported, i.shortage_at,"
                    " coalesce(i.is_drug, 1) drug, c.mark FROM items i LEFT JOIN categories c ON c.id=i.category_id"
-                   " WHERE i.org_id=? AND i.status='active' AND i.is_service=0", (o,))
+                   " WHERE i.org_id=? AND i.status='active' AND i.is_service=0"
+                   + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"), (o,))     # review M-040
     pack = {r["id"]: max(int(r["pack_size"] or 1), 1) for r in items}
     sent, arrived_t, ask = _tracked(db, ctx, today, pack)
     stale: dict[str, list] = {}
@@ -949,6 +962,36 @@ def _full_name(db: Database, user_id) -> str | None:
     return r["full_name"] if r else None
 
 
+HIDDEN_LABEL = "صنف مخفي"
+
+
+def _hidden_of(db: Database, ctx: Context, item_ids) -> set[str]:
+    """Which of these items are hidden from this person (review M-040 on #779): none for who holds items.hidden."""
+    ids = sorted({str(i) for i in item_ids if i})
+    if not ids or ctx.can("items.hidden"):
+        return set()
+    out: set[str] = set()
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        out |= {r["id"] for r in db.all("SELECT id FROM items WHERE org_id=? AND coalesce(hidden,0)=1 AND id IN (%s)"
+                                        % ",".join("?" * len(part)), (ctx.org_id, *part))}
+    return out
+
+
+def _masked(lines, hidden: set[str], key=None):
+    """The same lines, a hidden item's name replaced by «صنف مخفي». The line itself stays (item, boxes, supplier):
+    an order or a decision is a record, and a list saved back from this screen must not lose it."""
+    if not hidden:
+        return lines
+
+    def mask(v: dict) -> dict:
+        # the name the supplier knows the item by is a name of the item too (Codex P2 on #779)
+        return {**v, "label": HIDDEN_LABEL, **({"supplier_name": None} if "supplier_name" in v else {})}
+    if isinstance(lines, dict):
+        return {k: (mask(v) if k in hidden and isinstance(v, dict) else v) for k, v in lines.items()}
+    return [(mask(ln) if isinstance(ln, dict) and str(ln.get(key or "item_id")) in hidden else ln) for ln in lines]
+
+
 def _draft_of(db: Database, org_id: str, branch_id: str) -> dict:
     doc = _setting(db, org_id, DRAFT_KEY, {})
     branches = doc.get("branches") if isinstance(doc, dict) else None
@@ -1007,6 +1050,11 @@ def _draft_view(db: Database, ctx: Context) -> dict:
     approved = _latest_approval(db, ctx)
     if approved is not None:
         approved = {**approved, "changed_since_approval": _fingerprint(lines) != approved.get("fingerprint")}
+    hidden = _hidden_of(db, ctx, list(lines) + [ln.get("item_id") for ln in (approved or {}).get("lines") or []
+                                                if isinstance(ln, dict)])
+    if hidden:                           # the fingerprint above is of the real list; only the names are masked
+        lines = _masked(lines, hidden)
+        approved = {**approved, "lines": _masked(approved.get("lines") or [], hidden)} if approved else approved
     return {"lines": lines, "rev": int(br.get("rev") or 0), "updated_at": br.get("updated_at"), "updated_by": br.get("updated_by"),
             "updated_by_name": _full_name(db, br.get("updated_by")), "approved": approved,
             "changed_since_approval": bool(approved and approved["changed_since_approval"])}
@@ -1025,6 +1073,16 @@ def save_draft(db: Database, ctx: Context, lines, based_on=None) -> dict:
     before, last save wins."""
     ctx.require("purchases.create")
     clean = _clean_draft_lines(db, ctx, lines)
+    hidden = _hidden_of(db, ctx, clean)
+    if hidden:
+        # a hidden item stays on the list it was already on (the screen sends it back with its name masked), but
+        # whoever may not see hidden items cannot put one on the list (review M-040 on #779)
+        kept = _draft_of(db, ctx.org_id, ctx.branch_id).get("lines") or {}
+        kept = kept if isinstance(kept, dict) else {}
+        if hidden - set(kept):
+            raise NotFound("الصنف غير موجود")
+        for iid in hidden:              # the screen got the supplier's name for it masked: the saved one stays
+            clean[iid]["supplier_name"] = (kept.get(iid) or {}).get("supplier_name")
     at = _now(None)
     with db.transaction():
         doc = _setting(db, ctx.org_id, DRAFT_KEY, {})

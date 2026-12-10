@@ -300,7 +300,8 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
             raise ValidationFailed("الكمية لازم رقم صحيح")
         if not 1 <= q <= QTY_MAX:
             raise ValidationFailed("الكمية لازم من 1 لـ 100000")
-    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+    it = db.one("SELECT hidden FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):         # review M-040: as the shortage list
         raise NotFound("الصنف غير موجود")
     with db.transaction():
         notes = _notes(db, ctx.org_id)
@@ -339,7 +340,9 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         "   ON sp.id=p.supplier_id WHERE pl.item_id=i.id AND p.org_id=i.org_id AND p.branch_id=? AND p.status='approved'"
         "   ORDER BY p.approved_at DESC LIMIT 1) last_supplier"
         " FROM items i LEFT JOIN st ON st.item_id=i.id LEFT JOIN sold ON sold.item_id=i.id"
-        " WHERE i.org_id=? AND i.status='active' AND i.is_service=0 AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
+        " WHERE i.org_id=? AND i.status='active' AND i.is_service=0"
+        + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0") +       # review M-040, as search
+        " AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
         (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since,

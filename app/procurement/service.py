@@ -198,7 +198,9 @@ class Procurement:
         ctx.require("purchases.read")
         out: list[Suggestion] = []
         d = self._all_items(ctx, window_days)
-        for it in self.db.all("SELECT * FROM items WHERE org_id=? AND status='active'", (ctx.org_id,)):
+        # hidden items stay out of every list for who may not see them (review M-040), as in search and the sale
+        hide = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"
+        for it in self.db.all("SELECT * FROM items WHERE org_id=? AND status='active'" + hide, (ctx.org_id,)):
             u = self._usage_of(d["sold"].get(it["id"], 0), d["periods"].get(it["id"], []), window_days)
             total, expired = d["stock"].get(it["id"], (0, 0))
             on_hand, on_order = total - expired, d["on_order"].get(it["id"], 0)
@@ -264,7 +266,8 @@ class Procurement:
             lots.setdefault(b["item_id"], []).append(b)
         # only the three columns used, of the items with something on a shelf here (an item with nothing in stock
         # is skipped below anyway); every column of every item was most of this screen's time at 30,000 items
-        for it in self.db.all("SELECT id, name_en, name_ar FROM items WHERE org_id=? AND status='active'"
+        hide = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"     # review M-040
+        for it in self.db.all("SELECT id, name_en, name_ar FROM items WHERE org_id=? AND status='active'" + hide +
                               " AND id IN (SELECT item_id FROM stock_balances WHERE org_id=? AND branch_id=? AND qty>0)",
                               (ctx.org_id, ctx.org_id, ctx.branch_id)):
             on_hand = d["stock"].get(it["id"], (0, 0))[0]
@@ -308,7 +311,8 @@ class Procurement:
         """Effective cost per base unit by supplier from approved invoices
         (bonus included as free units; invoice-level discount allocated)."""
         ctx.require("costs.read")
-        if not self.db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+        it = self.db.one("SELECT hidden FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+        if not it or (it["hidden"] and not ctx.can("items.hidden")):     # review M-040: as the item card
             raise NotFound("الصنف غير موجود")
         rows = self.db.all(
             "SELECT p.supplier_id, s.name, p.approved_at, m.unit_cost, m.qty_delta"
@@ -335,7 +339,7 @@ class Procurement:
         from ..sales.service import discount_of
         ctx.require("purchases.read")
         it = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-        if not it:
+        if not it or (it["hidden"] and not ctx.can("items.hidden")):      # review M-040: as the item card
             raise NotFound("الصنف غير موجود")
         if (any(isinstance(v, bool) or not isinstance(v, int) for v in (packs, discount_bp))
                 or (cash_available is not None and (isinstance(cash_available, bool) or not isinstance(cash_available, int)))):

@@ -326,9 +326,11 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     from ..inventory.adjust import label as reason_label
     from ..sales.service import local_day_bounds
     ctx.require("inventory.read")
-    it = db.one("SELECT id, name_en, name_ar, pack_size, base_unit_name FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-    if not it:
+    it = db.one("SELECT id, name_en, name_ar, pack_size, base_unit_name, hidden FROM items WHERE id=? AND org_id=?",
+                (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):        # review M-040: as the item card
         raise NotFound("الصنف غير موجود")
+    it = {k: it[k] for k in ("id", "name_en", "name_ar", "pack_size", "base_unit_name")}
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
@@ -416,9 +418,10 @@ def branch_stock(db: Database, ctx: Context, item_id: str) -> dict:
     the pharmacy's own batches only (a hospital-owned batch is not ours to sell). One branch today; the same
     answer lists the others when they exist. Every PC of a branch shares its stock."""
     ctx.require("items.read")
-    it = db.one("SELECT id, name_en, name_ar, pack_size FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-    if not it:
+    it = db.one("SELECT id, name_en, name_ar, pack_size, hidden FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):        # review M-040: as the item card
         raise NotFound("الصنف غير موجود")
+    it = {k: it[k] for k in ("id", "name_en", "name_ar", "pack_size")}
     own = " AND coalesce(b.owner,'pharmacy')='pharmacy'" if any(
         r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)")) else ""
     rows = db.all(
