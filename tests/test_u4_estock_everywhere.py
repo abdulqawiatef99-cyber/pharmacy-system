@@ -316,7 +316,7 @@ const { chromium } = require('playwright');
   await p.waitForSelector('#esItems tbody tr');
   out.items = await p.textContent('#esItems');
   await p.goto(base + '/#/reports');
-  await p.waitForSelector('#rRange input[type=date]');
+  await p.waitForSelector('#rRange [data-rf]');
   await range('rRange', '2026-10-01', '2026-11-20');
   // the report header reads day/month/year (owner 05/12); the range it names is the same 1 October
   await p.waitForFunction(() => document.querySelector('#esRep') && document.querySelector('#rSalesBox h2').textContent.includes('01/10/2026'));

@@ -2039,7 +2039,7 @@ async function viewPurchases() {
   ${entrySetting ? purchaseEntrySettingsHtml(entrySetting) : ""}
   <section class="panel" id="puRep">
     <div class="row between"><h2>الفواتير</h2>${reportTools("pur")}</div>
-    <div class="row noprint">${rangeBar("puRange", "month", true)}
+    <div class="row noprint">${rangeBar("puRange", "month")}
       <label class="f">بحث <input id="puQ" autocomplete="off" placeholder="مورد، رقم، مسلسل أو تاريخ"></label>
       <label class="f">المورد <select id="puSup"><option value="">الكل</option>${suppliers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
       <label class="f">الحالة <select id="puSt"><option value="">الكل</option>${Object.entries(STATUS).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
@@ -4561,7 +4561,7 @@ async function viewRecalls() {
       <div class="row">
         <label class="f grow">عنوان المنشور <input name="title" required></label>
         <label class="f">رقم المنشور <input name="notice_no"></label>
-        <label class="f">التاريخ <input name="notice_date" type="date"></label>
+        <label class="f"><span>التاريخ</span> ${dmyField('name="notice_date"')}</label>
       </div>
       <label class="f">اسم المستحضر <input name="product_name" required></label>
       <label class="f">نص المنشور (اختياري — لاستخراج التشغيلات) <textarea name="raw_text" rows="3"></textarea></label>
@@ -4590,7 +4590,7 @@ async function viewRecalls() {
     const f = e.target;
     try {
       await api("/api/recalls", { method: "POST", body: { title: f.title.value, notice_no: f.notice_no.value || null,
-        notice_date: f.notice_date.value || null, raw_text: f.raw_text.value || null,
+        notice_date: dmySent(f.notice_date), raw_text: f.raw_text.value || null,
         items: [{ product_name: f.product_name.value, batch_numbers: f.batches.value.split(/[\s,،]+/).filter(Boolean) }] } });
       toast("تم الحفظ والمطابقة"); viewRecalls();
     } catch (err) { toast(err.message, true); }
@@ -5470,7 +5470,8 @@ function smartUpdateHtml(u) {
     return `${last}<p class="badge b-ok">✓ التحديث جاهز ومستني <b>${u.request.when === "after_close" ? "قفل الشيفت" : "أول دقيقة هادية"}</b></p>
       ${u.waiting ? `<p class="muted">مستني: ${esc(u.waiting)}</p>` : ""}
       <p class="muted">البرنامج هيقفل ويفتح لوحده (دقيقة تقريبًا)، ومش هيحصل وانت بتبيع.</p>
-      <button class="btn secondary" id="updCancel">إلغاء الميعاد</button>`;
+      <button class="btn secondary" id="updCancel">ماتحدّثش دلوقتي</button>
+      <p class="small muted">هنلغي التحديث اللي مستني. تقدر تحدّث في أي وقت من نفس الزر.</p>`;
   }
   if (!u.enabled || !u.available) return last;
   const notes = (u.notes || []).length ? `<ul>${u.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : `<p class="muted">تحسينات وتصليحات صغيرة.</p>`;
@@ -6458,7 +6459,7 @@ async function viewSalesSimple() {
   const all = ME.permissions.includes("sales.totals");
   app.innerHTML = `
   <section class="panel"><h1>فواتير البيع</h1>
-    ${all ? rangeBar("sRange", "today", true) : `<div class="row"><label class="f">اليوم${dmyField('id="sDay"', localDay(), { readonly: true, calendar: false })}</label></div>`}
+    ${all ? rangeBar("sRange", "today") : `<div class="row"><label class="f">اليوم${dmyField('id="sDay"', localDay(), { readonly: true, calendar: false })}</label></div>`}
     <div class="row"><label class="f">أو رقم الفاتورة<input id="sNo" inputmode="numeric" placeholder="مثال: 125"></label>
       <button class="btn secondary" id="sGo">عرض</button></div></section>
   <section class="panel" id="sRep"><div class="row between"><h2 id="sTitle"></h2>${reportTools("sales-list")}</div>
@@ -6967,7 +6968,7 @@ async function viewHospitalStore() {
       $("#hsForm").innerHTML = `<form class="row" id="hsF"><b>${esc(b.textContent)}</b>
         <label class="f">الكمية (علبة) <input name="boxes" type="number" min="0" step="1" value="0"></label>
         <label class="f">+ وحدات <input name="units" type="number" min="0" step="1" value="0"></label>
-        <label class="f">الصلاحية <input name="exp" type="date" required></label>
+        <label class="f"><span>الصلاحية</span> ${dmyField('name="exp"')}</label>
         <label class="f">التشغيلة <input name="no"></label>
         <label class="f">سعر شراء العلبة (ج) <input name="cost" type="number" min="0" step="0.01" required></label>
         <label class="f">سعر بيع العلبة (ج) <input name="price" type="number" min="0" step="0.01"></label>
@@ -6980,7 +6981,7 @@ async function viewHospitalStore() {
         if (!units || cost == null) { toast("اكتب الكمية وسعر الشراء", true); return; }
         f.querySelector("button").disabled = true;
         try {
-          await api("/api/hospital-store/opening", { method: "POST", body: { ref, lines: [{ item_id: b.dataset.it, units, expiry_date: f.exp.value,
+          await api("/api/hospital-store/opening", { method: "POST", body: { ref, lines: [{ item_id: b.dataset.it, units, expiry_date: dmySent(f.exp),
             batch_no: f.no.value, pack_cost: cost, pack_price: f.price.value ? toPiasters(f.price.value) : null }] } });
           toast("✓ اتسجل في مخزن المستشفى"); $("#hsForm").innerHTML = ""; drawStock();
         } catch (er) { toast(er.message, true); f.querySelector("button").disabled = false; }
@@ -6995,7 +6996,7 @@ async function viewHikmaClaim() {
   const t = new Date(), first = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-01`;
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
     <div class="row"><label class="f">الفرع <select id="hkB"><option value="shibin">شبين</option><option value="mitkhalaf">ميت خلف</option></select></label>
-      <label class="f">من <input type="date" id="hkF" value="${first}"></label><label class="f">إلى <input type="date" id="hkT" value="${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}"></label>
+      <label class="f">من ${dmyField('id="hkF"', first)}</label><label class="f">إلى ${dmyField('id="hkT"', isoDay(t))}</label>
       <button class="btn" id="hkGo">اعرض</button><button class="btn" id="hkSave" disabled>سجّل المطالبة</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
@@ -7036,9 +7037,9 @@ async function viewHikmaClaim() {
     const d = er.details || {};
     // P3 on v3: the message named the issued claim's dates while the regeneration writes the form's dates, so it
     // says here that the dates will change.
-    const want = [$("#hkF").value, $("#hkT").value];
+    const want = [isoDmy($("#hkF")), isoDmy($("#hkT"))];
     const moved = (want[0] && want[1] && (want[0] !== d.from || want[1] !== d.to))
-      ? `<p class="muted small">التواريخ هتتغير لـ ${esc(want[0])} → ${esc(want[1])} بدل ${esc(d.from || "")} → ${esc(d.to || "")}.</p>` : "";
+      ? `<p class="muted small">التواريخ هتتغير لـ ${esc(dmy(want[0]))} → ${esc(dmy(want[1]))} بدل ${esc(dmy(d.from || ""))} → ${esc(dmy(d.to || ""))}.</p>` : "";
     $("#hkOut").innerHTML = `<h2>الفترة دي اتسجلت قبل كده</h2>
       <p class="t-warn">مطالبة من ${esc(d.from || "")} إلى ${esc(d.to || "")} بإجمالي ${money(d.total || 0)} ج مسجلة${d.note ? ` — سبب آخر تعديل: ${esc(d.note)}` : ""}. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.</p>
       ${moved}
@@ -7065,7 +7066,7 @@ async function viewHikmaClaim() {
   };
   const load = async (regen = null) => {
     REGEN = regen || null;
-    R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${$("#hkF").value}&to=${$("#hkT").value}`
+    R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${isoDmy($("#hkF"))}&to=${isoDmy($("#hkT"))}`
       + (regen ? `&regen=${encodeURIComponent(regen)}` : ""));
     const a = R.account;
     $("#hkSave").disabled = false;
@@ -7103,7 +7104,7 @@ async function viewHikmaClaim() {
   $("#hkSave").addEventListener("click", () => withBusy($("#hkSave"), async () => {
     try {
       const r = await api("/api/reports/hikma-claim/issue", { method: "POST", body: {
-        branch: $("#hkB").value, from: $("#hkF").value, to: $("#hkT").value, note: WHY, regen: REGEN,
+        branch: $("#hkB").value, from: isoDmy($("#hkF")), to: isoDmy($("#hkT")), note: WHY, regen: REGEN,
         expected: R.fingerprint } });
       R = r.claim; REGEN = r.saved.id;
       toast("✓ المطالبة اتسجلت");
@@ -7357,10 +7358,10 @@ async function viewItemHealth() {
 // ------------------------------------------------------------------ day review (U2-8)
 async function viewDayReview() {
   app.innerHTML = `<section class="panel"><div class="row between"><h1>مراجعة اليوم</h1>
-    <label class="f">اليوم <input type="date" id="drDay"></label></div><div id="drOut" class="muted">…</div></section>`;
+    <label class="f">اليوم ${dmyField('id="drDay"')}</label></div><div id="drOut" class="muted">…</div></section>`;
   const load = async () => {
-    const v = $("#drDay").value, r = await api(`/api/reports/day-review${v ? `?day=${encodeURIComponent(v)}` : ""}`);
-    if (!v) $("#drDay").value = r.day;
+    const v = isoDmy($("#drDay")), r = await api(`/api/reports/day-review${v ? `?day=${encodeURIComponent(v)}` : ""}`);
+    if (!v) setDmy($("#drDay"), r.day);
     const row = (t, m) => `<tr><td>${t}</td><td class="num">${m == null ? "—" : money(m)}</td></tr>`, s = r.sales, mth = r.by_method;
     $("#drOut").className = "";
     $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.n}</b></div>
@@ -7553,8 +7554,8 @@ async function viewProcurement() {
   <section class="panel"><h2>رفع مبيعات شهر من البرنامج القديم</h2>
     <p class="muted">المطابقة بالكود أو الباركود فقط. الأصناف غير المتطابقة تظهر في تقرير ولا تُخمَّن.</p>
     <form id="consForm" class="row">
-      <label class="f">من <input name="period_start" type="date" required></label>
-      <label class="f">إلى <input name="period_end" type="date" required></label>
+      <label class="f">من ${dmyField('name="period_start"')}</label>
+      <label class="f">إلى ${dmyField('name="period_end"')}</label>
       <label class="f">الكمية بـ <select name="qty_unit"><option value="pack">العلبة</option><option value="base">الوحدة</option></select></label>
       <label class="f">الملف <input type="file" name="file" required accept=".xlsx,.csv"></label>
       <button class="btn secondary" type="submit">تجربة بدون حفظ</button>
@@ -7907,6 +7908,7 @@ async function viewProcurement() {
   $("#consForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    for (const k of ["period_start", "period_end"]) fd.set(k, dmySent(e.target[k]) || "");
     try {
       const r = await api("/api/procurement/consumption", { method: "POST", form: fd });
       $("#consRes").innerHTML = `<p>أسطر متطابقة: <b>${r.matched_rows}</b> — إجمالي ${r.total_base_units} وحدة — غير متطابقة: <b>${r.unmatched.length}</b> — مشكلات: ${r.problems.length}</p>
@@ -9415,6 +9417,31 @@ ${warn.join("\n")}`, "warn", 15000);
     + (receipt === "sent" ? " · أُرسل الإيصال للطابعة" : "") + (drawer === "sent" ? " · أُرسل أمر فتح الدرج" : ""));
 }
 
+// The open deliveries screen: the cash with the courier, and the paid ones on the road. One renderer for every way in
+// (the sales screen's link and the shift screen's «كاش مع المندوب» line), so it is the same screen and never a copy
+// (owner 10/12: he could not find the courier's invoices).
+async function openDeliveries(host) {
+    const can = (p) => ME.permissions.includes(p);      // its own check: the shift screen calls it too (Codex P2 on #757)
+    const ds = (await api("/api/deliveries")).deliveries;
+    const ST = { out: ["b-warn", "⚠ خرجت"], delivered: ["b-info", "ℹ تم التسليم — المبلغ لم يصل بعد"] };
+    // B2 (owner 22/11): the courier carries CASH only. A delivery paid without cash is never in his hand-in list:
+    // it is shown apart, on the road, closed with one press (nothing enters the drawer)
+    const cashRows = ds.filter((d) => d.cash_due > 0), noCash = ds.filter((d) => !(d.cash_due > 0));
+    const who = (d) => `<td><a href="#/sales/${esc(d.sale_id)}">${d.sale_no}</a></td><td>${esc(d.customer || "")} ${esc(d.address || "")} ${esc(d.phone || "")}</td><td>${esc(d.courier || "—")}</td>`;
+    $(host).innerHTML = `<section class="panel"><h2>التوصيلات المفتوحة: فلوس مع المندوب</h2><table id="dlvCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th>المبلغ معه</th><th>الحالة</th><th></th></tr></thead><tbody>
+      ${cashRows.map((d) => `<tr>${who(d)}<td class="num">${money(d.cash_due)}</td><td><span class="badge ${ST[d.status][0]}">${ST[d.status][1]}</span></td>
+        <td>${d.status === "out" ? `<button class="btn small secondary" data-dst="delivered" data-id="${esc(d.sale_id)}">تم التسليم</button>
+          ${can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}` : ""}
+          <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
+      ${noCash.length ? `<h2 class="mt">في الطريق، مدفوعة من غير نقدي (مفيش فلوس مع المندوب)</h2><table id="dlvNoCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th></th></tr></thead><tbody>
+      ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
+        ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
+    document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
+      try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); await openDeliveries(host); }
+      catch (er) { toast(er.message, true); }
+    }));
+}
+
 function bindPosExtras() {
   const can = (p) => ME.permissions.includes(p);
   $("#posShift").addEventListener("click", (e) => { e.preventDefault(); location.hash = "#/shift"; });
@@ -9430,25 +9457,9 @@ function bindPosExtras() {
   });
   $("#posDeliv").addEventListener("click", async (e) => {
     e.preventDefault();
-    const ds = (await api("/api/deliveries")).deliveries;
-    const ST = { out: ["b-warn", "⚠ خرجت"], delivered: ["b-info", "ℹ تم التسليم — المبلغ لم يصل بعد"] };
-    // B2 (owner 22/11): the courier carries CASH only. A delivery paid without cash is never in his hand-in list:
-    // it is shown apart, on the road, closed with one press (nothing enters the drawer)
-    const cashRows = ds.filter((d) => d.cash_due > 0), noCash = ds.filter((d) => !(d.cash_due > 0));
-    const who = (d) => `<td><a href="#/sales/${esc(d.sale_id)}">${d.sale_no}</a></td><td>${esc(d.customer || "")} ${esc(d.address || "")} ${esc(d.phone || "")}</td><td>${esc(d.courier || "—")}</td>`;
-    $("#posSum").innerHTML = `<section class="panel"><h2>التوصيلات المفتوحة: فلوس مع المندوب</h2><table id="dlvCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th>المبلغ معه</th><th>الحالة</th><th></th></tr></thead><tbody>
-      ${cashRows.map((d) => `<tr>${who(d)}<td class="num">${money(d.cash_due)}</td><td><span class="badge ${ST[d.status][0]}">${ST[d.status][1]}</span></td>
-        <td>${d.status === "out" ? `<button class="btn small secondary" data-dst="delivered" data-id="${esc(d.sale_id)}">تم التسليم</button>
-          ${can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}` : ""}
-          <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
-      ${noCash.length ? `<h2 class="mt">في الطريق، مدفوعة من غير نقدي (مفيش فلوس مع المندوب)</h2><table id="dlvNoCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th></th></tr></thead><tbody>
-      ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
-        ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
-    document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); $("#posDeliv").click(); }
-      catch (er) { toast(er.message, true); }
-    }));
+    await openDeliveries("#posSum");
   });
+
   $("#posSummary")?.addEventListener("click", async (e) => {
     e.preventDefault();
     const s = await api("/api/sales/summary");
@@ -9565,6 +9576,16 @@ async function viewShift(opts = {}) {
   }
   const k = sh.cash_by_kind || {};
   const moneyLink = seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات ←</a></p>` : "";
+  // owner 10/12: the courier's invoices were only findable from the sales screen. The shift says how many invoices
+  // carry cash and opens the same screen; with none it says so and stays plain text.
+  const nCourier = sh.with_courier_count || 0;
+  const courierWord = nCourier === 1 ? "فاتورة" : nCourier === 2 ? "فاتورتين" : nCourier <= 10 ? "فواتير" : "فاتورة";
+  // the amount only when the summary carries it (a blind shift's summary has no with_courier at all), and the words
+  // sit in their own span so the English screen translates them instead of a sentence with the numbers baked in
+  const courierMoney = !sh.blind && sh.with_courier ? ` <span class="muted">(${money(sh.with_courier)} ج)</span>` : "";
+  const courierLine = `<p class="noprint" id="shDelivLine">${nCourier
+    ? `<a href="#" id="shDeliv"><span>كاش مع المندوب لكل الأدراج</span> — ${nCourier} ${courierWord}</a>${courierMoney}`
+    : `<span class="muted">مفيش كاش مع المندوب</span>`}</p><div id="shDelivBox"></div>`;
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح — ${esc(sh.register_name)}</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span>${deviceLink}</div>${moneyLink}
     ${sh.blind ? `<p class="badge b-info">ℹ عُدّ النقدية في الخزينة فئةً فئة واكتب العدد. تظهر النتيجة بعد الإغلاق.</p>`
     : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div><div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>
@@ -9573,6 +9594,7 @@ async function viewShift(opts = {}) {
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
       ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
+    ${courierLine}
     ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
       <ul>${sh.refund_payments.map((p) => `<li>${p.kind === "estock_return" ? esc(p.note) : `فاتورة ${esc(p.sale_no)}`} — ${esc(refundParts([p]))}${p.kind === "kept_change_back" ? " (باقي كان سايبه رصيد ورجع له)" : ""}</li>`).join("")}</ul></details>` : ""}
     ${keeps && !opts.shift ? `<form id="shPay" class="row mt"><label class="f">مصروف من الخزينة (ج) <input name="a" type="number" step="0.25" min="0"></label>
@@ -9646,6 +9668,8 @@ async function viewShift(opts = {}) {
       catch (err) { toast(err.message, true); }
     });
   }
+  $("#shDeliv")?.addEventListener("click", async (e) => { e.preventDefault(); await openDeliveries("#shDelivBox"); });
+
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
   wireHist();
@@ -10040,7 +10064,7 @@ async function viewEstock() {
     <p class="muted">فواتير البرنامج القديم كما هي، للبحث والفتح والمرتجع. مبالغها لا تدخل في حسابات البرنامج.</p>
     <div class="seg2 small" id="esK">${kinds.map((k) => `<button type="button" data-k="${k}" class="${k === kind ? "on" : ""}">${k === kind ? "✓ " : ""}${ES_KIND[k]}</button>`).join("")}</div>
     <form class="row mt" id="esF"><label class="f">رقم الفاتورة <input name="q"></label>
-      <label class="f">من <input type="date" name="from"></label><label class="f">إلى <input type="date" name="to"></label>
+      <label class="f">من ${dmyField('name="from"')}</label><label class="f">إلى ${dmyField('name="to"')}</label>
       <label class="f" id="esTicket">رقم التذكرة <input name="ticket"></label><button class="btn small">ابحث</button></form>
     ${party || item ? `<p class="muted">${party ? "الفواتير دي لعميل أو مورد واحد" : "الفواتير دي لصنف واحد"} — <a href="#/estock?kind=${kind}">اعرض الكل</a></p>` : ""}
     <div id="esBox" class="mt"></div></section>`;
@@ -10048,7 +10072,8 @@ async function viewEstock() {
   const load = async () => {
     $("#esTicket").hidden = kind !== "sale";
     const p = new URLSearchParams({ kind });
-    for (const k of ["q", "from", "to"]) if (f[k].value) p.set(k, f[k].value);
+    for (const k of ["q"]) if (f[k].value) p.set(k, f[k].value);
+    for (const k of ["from", "to"]) { const iso = isoDmy(f[k]); if (iso) p.set(k, iso); }
     if (kind === "sale" && f.ticket.value) p.set("ticket", f.ticket.value);
     if (party) p.set("party", party);
     if (item) p.set("item", item);
@@ -11032,7 +11057,7 @@ async function viewExpenses(period) {
     <div class="formgrid"><label class="f">البند <select name="cat">${r.categories.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
       <label class="f">المبلغ (ج) <input name="a" type="number" step="0.25" min="0" required></label>
       <label class="f">اتدفع من <select name="from">${srcOptions(accs, "drawer")}</select></label>
-      <label class="f">التاريخ <input name="d" type="date" value="${isoDay(new Date())}"></label>
+      <label class="f"><span>التاريخ</span> ${dmyField('name="d"', isoDay(new Date()))}</label>
       <label class="f">ملاحظة <input name="n" placeholder="مثال: أكياس + بكرة إيصالات"></label></div>
     <button class="btn mt">سجّل</button>
     <p class="muted">${ME.role === "owner" ? "مصروفاتك تُعتمد مباشرة." : `ينتظر المصروف موافقة ${canA ? "المالك إذا كان أكبر من " + money(r.manager_limit) + " ج" : "المدير أو المالك"} قبل احتسابه.`}</p></form>
@@ -11045,7 +11070,7 @@ async function viewExpenses(period) {
     ${canA ? `<form class="row mt" id="exCat"><input name="n" placeholder="بند جديد" required><button class="btn small secondary">أضف بند</button></form>` : ""}</section>`;
   if (canA) renderSchedules(r.categories, null, accs);
   $("#exRangeBox").innerHTML = rangeBar("exRange");
-  $("#exRange [data-rf]").value = pf; $("#exRange [data-rt]").value = pt;
+  setDmy($("#exRange [data-rf]"), pf); setDmy($("#exRange [data-rt]"), pt);
   $("#exRange").querySelectorAll("[data-rp]").forEach((x) => x.classList.toggle("on", false));
   let first = true;
   wireRange("exRange", (f, t) => { if (first) { first = false; return; } viewExpenses([f, t]); });
@@ -11056,7 +11081,7 @@ async function viewExpenses(period) {
     e.preventDefault();
     const f = e.target;
     await withBusy(f.querySelector("button:not([type=button])"), async () => {
-      try { const x = await api("/api/expenses", { method: "POST", body: { category_id: f.cat.value, amount: toPiasters(f.a.value), paid_from: f.from.value, spent_on: f.d.value, note: f.n.value || null } });
+      try { const x = await api("/api/expenses", { method: "POST", body: { category_id: f.cat.value, amount: toPiasters(f.a.value), paid_from: f.from.value, spent_on: dmySent(f.d), note: f.n.value || null } });
         toast(x.status === "approved" ? "✓ سُجّل واعتُمد" : "سُجّل — بانتظار الموافقة"); viewExpenses(); }
       catch (err) { toast(err.message, true); }
     });
@@ -11242,9 +11267,9 @@ function periodPresets() {
   };
 }
 // a "from — to" bar with quick choices; onChange(from, to) runs on every change
-function rangeBar(id, preset = "month", dayFirst = false) {
+function rangeBar(id, preset = "month") {
   const p = periodPresets(), [, a, z] = p[preset];
-  const field = (attr, iso) => (dayFirst ? dmyField(attr, iso) : `<input type="date" ${attr} value="${iso}">`);
+  const field = (attr, iso) => dmyField(attr, iso);      // every range is day/month/year, like every other date field
   return `<div class="row range noprint" id="${id}"><div class="seg2 small">${Object.entries(p).map(([k, [t]]) => `<button type="button" data-rp="${k}" class="${k === preset ? "on" : ""}">${t}</button>`).join("")}</div>
     <label class="f">من ${field("data-rf", isoDay(a))}</label><label class="f">إلى ${field("data-rt", isoDay(z))}</label>
     <button type="button" class="btn small secondary" data-rgo>اعرض</button></div>`;
@@ -11692,7 +11717,7 @@ async function viewStaff(month) {
     <details class="mt"><summary>سلفة / تعديل حضور / تفاصيل الأيام (${p.attendance.length})</summary>
       <div class="row mt"><label class="f">سلفة (ج) <input class="narrow" data-f="adv" type="number" min="0"></label><select data-f="advfrom">${srcOptions(accs, "drawer", { ownerOutside: true })}</select>
         <button class="btn small secondary" data-a="advance">سجّل السلفة</button></div>
-      <div class="row mt"><label class="f">اليوم <input type="date" data-f="day"></label><label class="f">حضور <input type="time" data-f="in" value="10:00"></label>
+      <div class="row mt"><label class="f">اليوم ${dmyField('data-f="day"')}</label><label class="f">حضور <input type="time" data-f="in" value="10:00"></label>
         <label class="f">انصراف <input type="time" data-f="out" value="18:00"></label><label class="f grow">السبب <input data-f="why" placeholder="مثال: نسي التسجيل"></label><button class="btn small secondary" data-a="fix">سجّل اليوم</button></div>
       <table class="mt"><tbody>${p.attendance.map((x) => `<tr><td>${esc(x.day)}</td><td>${tm(x.check_in)} ← ${tm(x.check_out)}</td><td>${x.source === "owner" ? `<span class="badge b-warn">⚠ تعديل: ${esc(x.note || "")}</span>` : x.source === "phone" ? "هاتف" : "الكمبيوتر"}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table></details>
   </section>`; }).join("") || `<section class="panel"><p class="muted">لا يوجد موظفون — أضفهم من «المستخدمون».</p></section>`}`;
@@ -11704,12 +11729,12 @@ async function viewStaff(month) {
     { name: "الحضور", columns: [Tx("الموظف"), Dt("اليوم"), Tx("حضور"), Tx("انصراف"), Tx("ملاحظة")],
       rows: r.people.flatMap((p) => p.attendance.map((x) => [p.full_name, x.day, tm(x.check_in), tm(x.check_out), x.source === "owner" ? `تعديل: ${x.note || ""}` : ""])) }] }));
   document.querySelectorAll(".staff [data-a]").forEach((b) => b.addEventListener("click", () => {
-    const box = b.closest(".staff"), f = (n) => box.querySelector(`[data-f="${n}"]`)?.value, uid = box.dataset.u, a = b.dataset.a;
+    const box = b.closest(".staff"), el = (n) => box.querySelector(`[data-f="${n}"]`), f = (n) => el(n)?.value, uid = box.dataset.u, a = b.dataset.a;
     if (a === "pay_settings") post({ action: a, user_id: uid, monthly_salary: toPiasters(f("sal")) || 0, work_days: +f("wd") || 26 }, b);
     if (a === "approve") post({ action: a, user_id: uid, bonus: toPiasters(f("bonus")) || 0, deduction: toPiasters(f("ded")) || 0, note: f("note") || null }, b);
     if (a === "pay" && confirmInline(b)) post({ action: a, user_id: uid, paid_from: f("from"), expected_net: r.people.find((x) => x.id === uid)?.payroll?.net ?? null }, b);
     if (a === "advance") post({ action: a, user_id: uid, amount: toPiasters(f("adv")) || 0, paid_from: f("advfrom"), note: "سلفة" }, b);
-    if (a === "fix") post({ action: a, user_id: uid, day: f("day"), check_in: f("in"), check_out: f("out") || null, note: f("why") }, b);
+    if (a === "fix") post({ action: a, user_id: uid, day: dmySent(el("day")), check_in: f("in"), check_out: f("out") || null, note: f("why") }, b);
   }));
 }
 
