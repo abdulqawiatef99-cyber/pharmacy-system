@@ -68,6 +68,47 @@ class CliRestoreLock(DBTestCase):
             lock.__exit__(None, None, None)
         self.assertEqual(self.items(), 1, "the launcher's restore was refused by its own lock")
 
+    # Codex P1 on #769: the serve lock itself is pinned, not only the restore's side of it.
+    def serve(self, launcher: bool, during):
+        env = {k: v for k, v in os.environ.items() if k != "PHARM_LAUNCHER"}
+        if launcher:
+            env["PHARM_LAUNCHER"] = "1"
+        seen = []
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("uvicorn.run", side_effect=lambda *a, **k: seen.append(during())), \
+                mock.patch("app.core.tools_folder.refresh"):
+            manage.cmd_serve(argparse.Namespace(host="127.0.0.1", port=0), self.s)
+        return seen
+
+    def lock_free(self):
+        """True when the stage-0 lock can be taken right now (and gives it back at once)."""
+        lock = releases.stage0_lock(releases.code_home(self.s.data_dir))
+        try:
+            lock.__enter__()
+        except releases.ReleaseError:
+            return False
+        lock.__exit__(None, None, None)
+        return True
+
+    def test_a_direct_serve_holds_the_lock_while_it_runs(self):
+        self.assertEqual(self.serve(False, self.lock_free), [False], "the direct serve ran without the lock")
+
+    def test_a_second_direct_serve_is_refused(self):
+        lock = releases.stage0_lock(releases.code_home(self.s.data_dir))   # the first copy, already running
+        lock.__enter__()
+        try:
+            with mock.patch("uvicorn.run") as run, self.assertRaises(SystemExit):
+                env = {k: v for k, v in os.environ.items() if k != "PHARM_LAUNCHER"}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    manage.cmd_serve(argparse.Namespace(host="127.0.0.1", port=0), self.s)
+            run.assert_not_called()
+        finally:
+            lock.__exit__(None, None, None)
+
+    def test_the_launchers_serve_does_not_take_the_lock_again(self):
+        # the launcher holds the lock itself for its whole life; its serve must not try to take it a second time
+        self.assertEqual(self.serve(True, self.lock_free), [True])
+
 
 if __name__ == "__main__":
     import unittest
