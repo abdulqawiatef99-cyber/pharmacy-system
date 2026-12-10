@@ -4076,7 +4076,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'✓ مطابق' if not diff else ('✕ عجز' if diff < 0 else '⚠ زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
         # #81: drawer-open commands (the printer cannot confirm the drawer physically opened)
         drawer = "".join(f"<tr><td><small>{t(d['at'])} {e(d.get('by') or '')} — {e(d.get('reason') or '')}"
                          f"{(' : ' + e(d['note'])) if d.get('note') else ''}{' (فشل)' if d.get('outcome') == 'failed' else ''}</small></td><td></td></tr>"
@@ -4102,7 +4102,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # the drawer short of the change the next shift needs says so here too, with what was wanted
             short = ""
             if r.get("float_short"):
-                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                short = (f"<tr class='t'><td>الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
