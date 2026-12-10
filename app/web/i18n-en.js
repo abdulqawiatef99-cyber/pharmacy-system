@@ -4399,4 +4399,12 @@ window.I18N_EN = {
 "ملاحظة واحدة على الفلوس والرصيد": "One note on the money and the stock",
 "ملاحظتين على الفلوس والرصيد": "Two notes on the money and the stock",
 "ملاحظات على الفلوس والرصيد": "notes on the money and the stock",
+"موضع شريط الأزرار": "Bar position",
+"فين يقف الشريط: فوق زي ما هو، أو تحت الشاشة، أو على جنب. الشاشات اللي جواه هي نفسها في أي موضع.": "Where the bar sits: on top as it is, under the screen, or at one side. The screens inside it are the same in every place.",
+"فوق (الافتراضي)": "Top (default)",
+"تحت الشاشة": "Bottom",
+"على اليمين": "Right",
+"على الشمال": "Left",
+"الموضع": "Position",
+"موضع الشريط: اختيار غير صحيح": "Bar position: invalid choice",
 };

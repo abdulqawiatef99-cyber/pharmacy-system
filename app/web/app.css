@@ -751,3 +751,89 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .topbar .gs-box a.on, .topbar .gs-box a:hover { background: var(--brand-soft); }
 .gs-none { margin: 6px 8px; }
 @media (max-width: 700px) { .gs-wrap { flex: 1 1 100%; order: 2; } }
+
+/* ---------------------------------------------------------------- «شريط الأزرار» في أربع مواضع (المالك 10/12)
+   فوق هو اللي كان عليه البرنامج. في التلاتة التانية الشريط بيخرج من مسار الصفحة ويقف على حرف الشاشة، والصفحة
+   بتاخد المساحة اللي هو واخدها بالظبط من --topbar-size، وهو مقيس من الشريط نفسه في app.js مش رقم مكتوب هنا،
+   لأن نفس الشريط بيطول لما يلفّ على سطرين على شاشة أضيق. الشمال واليمين بالمعنى الحرفي (right/left) مش
+   inset-inline، لأن المالك بيقول «يمين» و«شمال» وهو قاعد على شاشة عربي. */
+body[data-topbar="bottom"] { padding-bottom: calc(var(--dhikr-h, 0px) + var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
+body[data-topbar="bottom"] .topbar { position: fixed; inset-inline: 0; bottom: 0; top: auto; z-index: 40; box-shadow: 0 -1px 0 rgba(0,0,0,.10); }
+body[data-topbar="bottom"] .topbar .more .menu { top: auto; bottom: calc(100% + 6px); }
+body[data-topbar="bottom"] #toast { bottom: calc(16px + var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
+/* The two strips that live at the bottom of every screen are fixed to it: the near-expiry strip (.alertbar, 119)
+   and the dhikr ticker built in app.js. A bar standing on the bottom edge would cover both (its z-index 40 beats
+   their 3 and 1), and the near-expiry strip is a safety warning, so in this place the two of them move up by the
+   bar's own height and both stay whole (review of v1, 10/12, P1-1). */
+body[data-topbar="bottom"] { --dhikr-bottom: var(--topbar-size, 0px); }
+body[data-topbar="bottom"] .alertbar { bottom: calc(var(--dhikr-h, 0px) + var(--topbar-size, 0px)); }
+/* --invoice-bottom is where the bottom of the screen is, for the screens that place something against it. In this
+   place the bar is part of it: measured on 45b2034 with the bar at the bottom, the purchase summary docked at the
+   bottom of a 700x900 window ended at 851.4 while the bar starts at 697.2 — 154px of it under the bar, with
+   .purchase-workspace padding reserved for the dock and not for the bar. (The sale screen's .pos-side was never
+   covered: --invoice-header already subtracts the bar's own height from the top, which left the same 48.5px of
+   free space at the bottom by coincidence. v2's comment claimed otherwise; this is the measured reason.) */
+/* In all three new places the bar is out of the page's flow, so the screens must not subtract its height from the
+   top any more. On a side it is worse than a waste: the bar is a full-height column, so sizeInvoiceLayout
+   (app.js:2250) reads its height as the whole window, --invoice-space falls to its 120px floor, and the sale
+   screen's own action bar (إتمام البيع) spills out of .pos-side to y=801.9 on a 768px window — past the bottom of
+   the screen and under both strips (measured 1366x768, «يمين» و«شمال»). */
+body[data-topbar="bottom"] .invoice-workspace,
+body[data-topbar="right"] .invoice-workspace,
+body[data-topbar="left"] .invoice-workspace { --invoice-header: 0px; }
+body[data-topbar="bottom"] .invoice-workspace {
+  --invoice-bottom: calc(max(12px, var(--dhikr-h, 0px)) + var(--alertbar-h, 0px) + var(--topbar-size, 0px));
+}
+@media (max-width: 700px) { body[data-topbar="bottom"] .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
+
+/* one number for the bar's width, not two: the column is this wide and everything that steps aside for it reads the
+   same variable. app.js measures the bar and writes the same value back (P3-2, review of v3). */
+body[data-topbar="right"], body[data-topbar="left"] { --topbar-size: 220px; }
+body[data-topbar="right"] { padding-right: var(--topbar-size); }
+body[data-topbar="left"] { padding-left: var(--topbar-size); }
+body[data-topbar="right"] .topbar, body[data-topbar="left"] .topbar {
+  position: fixed; top: 0; bottom: 0; width: var(--topbar-size); z-index: 40; flex-direction: column;
+  align-items: stretch; flex-wrap: nowrap; gap: 6px; padding: 10px; overflow-y: auto; }
+body[data-topbar="right"] .topbar { right: 0; left: auto; }
+body[data-topbar="left"] .topbar { left: 0; right: auto; }
+body[data-topbar="right"] .topbar nav, body[data-topbar="left"] .topbar nav { flex: 1 1 auto; flex-direction: column; align-items: stretch; gap: 2px; }
+body[data-topbar="right"] .topbar nav a, body[data-topbar="left"] .topbar nav a { display: block; padding: 8px 10px; }
+body[data-topbar="right"] .topbar .brand, body[data-topbar="left"] .topbar .brand { display: block; padding: 6px 2px; }
+body[data-topbar="right"] .topbar .gs-wrap, body[data-topbar="left"] .topbar .gs-wrap { flex: 0 0 auto; min-width: 0; width: 100%; }
+/* a dropdown cannot hang outside a column that scrolls (the column would cut it off), so on a side bar «المزيد»
+   opens inside the column and the column scrolls it. */
+body[data-topbar="right"] .topbar .more .menu, body[data-topbar="left"] .topbar .more .menu {
+  position: static; inset: auto; width: 100%; min-width: 0; max-height: none; margin-top: 4px; box-shadow: none; }
+body[data-topbar="right"] .topbar .more .menu a, body[data-topbar="left"] .topbar .more .menu a { padding: 8px 10px; }
+/* the search results box is 420px wide by design (747) and the column is 220px: inside a scrolling column it would
+   be cut and give the bar its own sideways scroll, so like «المزيد» it opens inside the column at the column's
+   width (P2-1). */
+body[data-topbar="right"] .topbar .gs-box, body[data-topbar="left"] .topbar .gs-box {
+  position: static; inset: auto; width: 100%; max-width: none; max-height: none; margin-top: 4px; box-shadow: none; }
+/* The two bottom strips run the whole width of the screen and a side bar covers one end of them, so in these two
+   places the strips are shortened instead of padded: an absolutely positioned child is placed against the padding
+   box and ignores the padding, so a padded strip would leave the ticker's own stop button (the patch after this
+   one) under the bar and out of reach. The ticker takes --dhikr-left / --dhikr-right in app.js, .alertbar here.
+   The insets are physical (right/left) and not inset-inline, because the bar's own side is physical too
+   (right: 0 / left: 0): on an English screen (dir=ltr) «يمين» put the strips at 220..1366 while the bar stood at
+   1146..1366, so the last 220px of both strips sat under it and the ticker's button at the strip's start landed
+   inside the bar (measured 1366x768, review of v3, P2). */
+/* The docked purchase summary (below 760px, 639) is position: fixed, so it is placed against the screen and the
+   body's own padding does not reach it: on a side bar the dock ran under the column and took the invoice's
+   «اعتماد» button with it (700x900, «يمين»: the button at 452..679 while the bar starts at 480 — a button that
+   cannot be pressed). It steps aside by the bar's width instead. #toast is fixed too and would slide under the
+   column on a narrow screen, so it takes the same room (review of v4, P1). */
+body[data-topbar="right"] .purchase-summary { right: calc(10px + var(--topbar-size)); }
+body[data-topbar="left"] .purchase-summary { left: calc(10px + var(--topbar-size)); }
+body[data-topbar="right"] #toast { right: calc(16px + var(--topbar-size)); }
+body[data-topbar="left"] #toast { left: calc(16px + var(--topbar-size)); }
+body[data-topbar="right"] { --dhikr-right: var(--topbar-size); }
+body[data-topbar="left"] { --dhikr-left: var(--topbar-size); }
+body[data-topbar="right"] .alertbar { right: var(--topbar-size); }
+body[data-topbar="left"] .alertbar { left: var(--topbar-size); }
+/* in print no bar is fixed to the screen, so whatever room it took goes back to the paper: this covers all four
+   places on purpose, «فوق» included, which never takes any room to begin with. */
+@media print { body[data-topbar] { padding: 0 !important; } }
+body[data-topbar="right"] .topbar .helpbtn, body[data-topbar="left"] .topbar .helpbtn { align-self: center; flex: 0 0 auto; width: 40px; }
+body[data-topbar="right"] .topbar { box-shadow: -1px 0 0 rgba(0,0,0,.10); }
+body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }

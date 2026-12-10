@@ -609,7 +609,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
     if (_approvals < API_MAX_APPROVALS) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [] });
   }
   if (!r.ok) {
-    if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; location.hash = "#/login"; }
+    if (r.status === 401 && !path.startsWith("/api/auth")) { ME = null; resetTopbar(); location.hash = "#/login"; }
     // The server did answer (r.status); only the body was not the error the screen knows how to read.
     // Saying «خطأ في الاتصال» here claimed a connection problem the program never had: a print that failed after a
     // close that had already saved put a red toast next to «تم إغلاق الشيفت» for a request that closed nothing.
@@ -804,7 +804,7 @@ async function staffUi(force = false) {
   if (cfg.dhikr.length) {
     const bar = Object.assign(document.createElement("div"), { id: "dhikrBar", className: "dhikr noprint" });
     bar.setAttribute("aria-hidden", "true");
-    bar.style.cssText = "position:fixed;inset-inline:0;bottom:0;height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
+    bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);bottom:var(--dhikr-bottom,0px);height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
       + "pointer-events:none;overflow:hidden;white-space:nowrap;text-align:center;z-index:1;background:var(--panel,transparent)";
     let i = 0;
     const show = () => { bar.textContent = cfg.dhikr[i++ % cfg.dhikr.length]; };
@@ -1041,6 +1041,7 @@ async function route() {
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
     if (!ME.ui) { try { ME.ui = await api("/api/settings/ui"); } catch { ME.ui = null; } }   // login answers without it
     applyNav();
+    applyTopbar();
     $("#bell").hidden = !ME.permissions.includes("notifications.read");
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
@@ -1512,6 +1513,35 @@ function applyNav() {
   for (const k of main) nav.insertBefore(byKey[k], more);
   for (const k of NAV_ORDER) if (!main.includes(k) && byKey[k]) menu.append(byKey[k]);
 }
+
+// «شريط الأزرار»: the bar sits at the top, under the screen, or on one of its sides (owner 10/12). The three new
+// places take the bar out of the page's flow, so the page is handed back exactly the room the bar takes: read from
+// the bar itself here (--topbar-size) and never typed into the CSS, because a wrapped bar on a narrow window is
+// taller than the same bar on 1366. Re-read whenever the bar changes size, and reset on sign-out.
+const TOPBAR_POSITIONS = ["top", "bottom", "right", "left"];
+function applyTopbar() {
+  const pos = ME && TOPBAR_POSITIONS.includes(ME.ui?.topbar) ? ME.ui.topbar : "top";
+  document.body.dataset.topbar = pos;
+  const bar = $("#topbar");
+  const measure = () => {
+    // the room the bar takes on the screen's own edges: its height standing on the bottom, its width standing on a
+    // side. The CSS never types either number.
+    const size = !bar || bar.hidden ? 0 : pos === "bottom" ? bar.offsetHeight : pos === "right" || pos === "left" ? bar.offsetWidth : 0;
+    document.body.style.setProperty("--topbar-size", `${size}px`);
+  };
+  measure();
+  requestAnimationFrame(measure);       // the new place has its real height only after the first layout
+  if (!applyTopbar.ro && window.ResizeObserver && bar) {
+    applyTopbar.ro = new ResizeObserver(measure);
+    applyTopbar.ro.observe(bar);
+  }
+}
+// Signing out leaves the login box on screen with no bar at all, so the place and the room it took go with it:
+// otherwise the login box kept a 220px gap on the side of the screen for a bar that was not there (P2-2).
+function resetTopbar() {
+  delete document.body.dataset.topbar;
+  document.body.style.removeProperty("--topbar-size");
+}
 // ------------------------------------------------------------------ h6 unified search (top bar) — START
 // Screens are matched here from the screens this person may open (and not hidden in the menu); items, customers,
 // suppliers, invoices by number and returns to suppliers come from /api/search in one request, each group only
@@ -1687,6 +1717,12 @@ async function viewCustomize() {
         <button class="btn secondary" id="cuReset">رجوع للافتراضي</button></div>
       <p class="muted">هذه الإعدادات لهذه الصيدلية وتظهر لكل المستخدمين. كل شخص يرى فقط الشاشات المسموحة له.</p></section>
       ${pick("nav_main", 8, "الشريط العلوي", "الشاشات الظاهرة مباشرة في الشريط العلوي بالترتيب. الباقي تحت \"المزيد\".")}
+      <section class="panel"><h2>موضع شريط الأزرار</h2>
+        <p class="muted">فين يقف الشريط: فوق زي ما هو، أو تحت الشاشة، أو على جنب. الشاشات اللي جواه هي نفسها في أي موضع.</p>
+        <div class="formgrid"><label class="f">الموضع<select data-tb>
+          ${[["top", "فوق (الافتراضي)"], ["bottom", "تحت الشاشة"], ["right", "على اليمين"], ["left", "على الشمال"]]
+            .map(([v, l]) => `<option value="${v}" ${(ui.topbar || "top") === v ? "selected" : ""}>${l}</option>`).join("")}
+        </select></label></div></section>
       ${pick("home", 8, "أزرار الصفحة الرئيسية", "الأزرار السريعة في الصفحة الرئيسية بالترتيب.")}
       <section class="panel"><h2>الاختصارات</h2><p class="muted">اضغط Alt مع الرقم من أي مكان للانتقال إلى الشاشة. Alt+0 يفتح المساعدة.</p>
         <div class="formgrid">${"123456789".split("").map((n) => `<label class="f"><kbd>Alt+${n}</kbd><select data-sc="${n}"><option value="">—</option>
@@ -1699,7 +1735,7 @@ async function viewCustomize() {
       <section class="panel"><h2>الأعمدة</h2><p class="muted">تُضبط من زر "⚙ الأعمدة" فوق جدول فواتير البيع وجدول الأصناف.</p>
         ${Object.keys(ui.columns).some((t) => ui.columns[t].length) ? `<button class="btn small secondary" id="cuCols">إظهار كل الأعمدة</button>` : `<p class="muted">كل الأعمدة ظاهرة.</p>`}</section>`;
     const save = async (changes) => {
-      try { ui = ME.ui = await api("/api/settings/ui", { method: "PUT", body: changes }); applyNav(); toast("✓ تم الحفظ"); draw(); }
+      try { ui = ME.ui = await api("/api/settings/ui", { method: "PUT", body: changes }); applyNav(); applyTopbar(); toast("✓ تم الحفظ"); draw(); }
       catch (er) { toast(er.message, true); }
     };
     const mv = (spec, d) => { const [f, i] = spec.split(":"), a = [...ui[f]], j = +i + d; [a[i], a[j]] = [a[j], a[i]]; save({ [f]: a }); };
@@ -1717,6 +1753,7 @@ async function viewCustomize() {
     }));
     $("#cuPkReset")?.addEventListener("click", (e) => { if (confirmInline(e.target)) save({ pos_keys: {} }); });
     $("#cuCols")?.addEventListener("click", () => save({ columns: Object.fromEntries(Object.keys(ui.columns).map((t) => [t, []])) }));
+    app.querySelectorAll("[data-tb]").forEach((s) => s.addEventListener("change", () => save({ topbar: s.value })));
     $("#cuReset").addEventListener("click", (e) => { if (confirmInline(e.target)) save({ reset: true }); });
   };
   draw();
@@ -1741,7 +1778,7 @@ $("#logout").addEventListener("click", async () => {
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();          // the next person on this PC starts on a clean list
-  ME = null; location.hash = "#/login";
+  ME = null; resetTopbar(); location.hash = "#/login";
 });
 
 // ------------------------------------------------------------------ login
@@ -1750,6 +1787,7 @@ $("#logout").addEventListener("click", async () => {
 // in one line and sends the owner to the backup screen, which is the only restore path that asks for the word.
 function viewSetup() {
   ME = null;                       // a fresh install: any old session in this tab is meaningless
+  resetTopbar();
   $("#topbar").hidden = true;
   app.innerHTML = `<section class="panel login"><p class="muted">جارٍ التحقق من حالة البرنامج…</p></section>`;
   api("/api/setup").then((j) => (j.needed ? drawSetup(j) : drawSetupLocked()))
