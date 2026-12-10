@@ -46,6 +46,33 @@ class TestSalesSplitReport(Base):
             "card": 0, "transfer": 0, "credit": 0, "gross_profit": 1500, "unknown_cost_lines": 1,
         })
 
+    def test_partial_return_of_a_line_sold_from_two_lots(self):
+        # Codex P1 on #765: a line allocated across two lots and partly returned, read with costs.read. The report
+        # read the allocation rows as sqlite rows and the return valuation needs dicts: it raised before the fix.
+        from decimal import Decimal
+        from app.inventory import service as inv
+        from app.reports.sales_split import report
+
+        with self.db.transaction():
+            expiry = (local_today() + timedelta(days=800)).isoformat()
+            b2 = inv.get_or_create_batch(self.db, self.ctx, self.pan, "B2", expiry)
+            inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=10, batch_id=b2,
+                              movement_type="purchase", unit_cost=Decimal("16"))
+        self.cd.open(self.ctx, 0)
+        self.sell(units=19)                                           # B1 (cost 15) left with one unit
+        two = self.sell(units=2)                                      # one unit from B1, one from B2 (cost 16)
+        lots = self.db.all("SELECT count(*) n FROM sale_allocations WHERE sale_line_id=?", (two["lines"][0]["id"],))
+        self.assertEqual(lots[0]["n"], 2)
+        self.s.return_items(self.ctx, two["id"], {two["lines"][0]["id"]: 1}, refund_method="cash",
+                            reason="Partial return")
+        cost = sum(Decimal(str(a["unit_cost"])) * (a["qty_base"] - a["returned_qty"]) for a in self.db.all(
+            "SELECT unit_cost, qty_base, returned_qty FROM sale_allocations"))   # EGP per unit, both sales
+        today = local_today().isoformat()
+        row = report(self.db, self.ctx, today, today)["in_pharmacy"]
+        self.assertEqual((row["invoices"], row["net_sales"]), (2, 19 * 2000 + 2000))
+        self.assertEqual(row["gross_profit"], 40000 - int((cost * 100).quantize(Decimal(1), "ROUND_HALF_UP")))
+        self.assertEqual(row["unknown_cost_lines"], 0)
+
     def test_local_day_bounds(self):
         from app.reports.sales_split import report
 
