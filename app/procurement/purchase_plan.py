@@ -550,7 +550,8 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     lap("stock")
     items = db.all("SELECT i.id, i.code, i.name_en, i.name_ar, i.pack_size, i.public_price, i.is_imported, i.shortage_at,"
                    " coalesce(i.is_drug, 1) drug, c.mark FROM items i LEFT JOIN categories c ON c.id=i.category_id"
-                   " WHERE i.org_id=? AND i.status='active' AND i.is_service=0", (o,))
+                   " WHERE i.org_id=? AND i.status='active' AND i.is_service=0"
+                   + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"), (o,))     # review M-040
     pack = {r["id"]: max(int(r["pack_size"] or 1), 1) for r in items}
     sent, arrived_t, ask = _tracked(db, ctx, today, pack)
     stale: dict[str, list] = {}

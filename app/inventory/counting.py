@@ -407,7 +407,7 @@ class Counting:
         with self.db.transaction():
             s = self._session(ctx, sid, open_only=True)
             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-            if not item:
+            if not item or (item["hidden"] and not ctx.can("items.hidden")):    # review M-040: as the count list
                 raise NotFound("الصنف غير موجود")
             if not self._in_scope(s, dict(item)):
                 raise ValidationFailed("الصنف خارج نطاق هذا الجرد", code="out_of_scope")
