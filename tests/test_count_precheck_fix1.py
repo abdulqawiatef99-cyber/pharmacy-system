@@ -39,7 +39,9 @@ def cut(start, end):
 CHECK = cut("const refreshPrecheck = async () => {",
             "never locks the button\n      };")
 PRESS = cut('$("#cntApprove").addEventListener("click", async () => {',
-            "if (err.code === \"count_problems\") refreshPrecheck(); }\n      });")
+            # the press now also re-reads the report when the count changed under it (Codex audit 10/12/2026 S3):
+            # the slice follows the new catch, its assertions are the same
+            "if (err.code === \"count_changed\") showVariances();\n        }\n      });")
 
 HARNESS = r"""
 const out = {calls: [], prompts: []};

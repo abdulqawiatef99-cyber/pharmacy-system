@@ -261,7 +261,8 @@ class TestPriority1(PlanCase):
         self.call("POST", f"/api/counts/{cid}/entries", json={"item_id": self.pan, "qty": 18})   # 2 strips short
         v = self.call("GET", f"/api/counts/{cid}/variances")
         self.assertEqual([(l["item_id"], l["difference"]) for l in v["lines"]], [(self.pan, -2)])
-        self.call("POST", f"/api/counts/{cid}/approve", json={"shortage_reason": "damaged"})
+        self.call("POST", f"/api/counts/{cid}/approve",
+                  json={"shortage_reason": "damaged", "lines_confirmation": v["lines_confirmation"]})
         self.assertEqual((self.qty(self.pan), self.qty(self.box), self.qty(outside)), (18, 30, 4))
         rep = self.call("GET", f"/api/reports/losses?from={self.today}&to={self.today}")
         rows = [r for r in rep["rows"] if r["ref_id"] == cid]

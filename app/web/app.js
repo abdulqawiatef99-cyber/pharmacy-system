@@ -4996,6 +4996,8 @@ async function viewCountSession(id, knownPage = null) {
         const zeroNote = zero ? ($("#cntZeroNote")?.value || "").trim() : "";
         const answer = await api(`/api/counts/${id}/precheck`, { method: "POST", body: { reasons, shortage_reason: $("#cntWhy")?.value || null,
           zero_uncounted: zero, reason: zeroNote || null, zero_reason: zero ? z.slice(5) : null,
+          // the report this screen is showing (Codex audit 10/12/2026 S3): a recount recorded after it is a refusal
+          lines_confirmation: v.lines_confirmation || null,
           uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } }).catch(() => null);
         if (seq !== refreshPrecheck.seq) return;   // a newer check is already on its way; its answer is the one that counts
         PRE = answer;
@@ -5026,9 +5028,16 @@ async function viewCountSession(id, knownPage = null) {
         if (!confirm("اعتماد الجرد وتسجيل التسويات في المخزون؟")) return;
         try {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
+            // the report on the screen, not whatever the server holds now (Codex audit 10/12/2026 S3)
+            lines_confirmation: v.lines_confirmation || null,
             uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } });
           toast("تم اعتماد الجرد"); location.hash = "#/counts";
-        } catch (err) { toast(err.message, true); if (err.code === "count_problems") refreshPrecheck(); }
+        } catch (err) {
+          toast(err.message, true);
+          if (err.code === "count_problems") refreshPrecheck();
+          // the figures in the report moved under him (Codex audit 10/12/2026 S3): read the report again
+          if (err.code === "count_changed") showVariances();
+        }
       });
       // request (أ) (owner 08/12/2026): the increase of an item-level line is booked on a lot of the same item picked
       // here, on the line itself, and the report comes back with the lot written beside it

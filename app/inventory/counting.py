@@ -105,6 +105,9 @@ CHECK_FIXES = {
     "uncounted_list_required": ("افتح تقرير الفروق تاني قبل التصفير", "تقرير الجرد"),
     "uncounted_changed": ("افتح تقرير الفروق تاني قبل التصفير: الرصيد اتغيّر", "تقرير الجرد"),
     "missing_location": ("اكتب مكان السطر، أو امسحه وعدّه في مكانه", "شاشة الجرد ← خانة المكان"),
+    # Codex audit 10/12/2026 S3: a recount or a correction landed after the approver read the report, so the
+    # approval would post figures nobody saw. The report is read again and the approval carries its own revision.
+    "count_changed": ("اعرض تقرير الفروق تاني: الأرقام اتغيّرت بعد ما فتحته", "تقرير الجرد ← اعرض الفروق تاني"),
     "uncosted_line": ("سجّل تكلفة الوحدة للصنف", "فاتورة شراء للصنف ← تكلفة الوحدة"),
     "large_difference": ("راجع العدّ والفرق قبل ما تعتمد", "تقرير الجرد ← السطر"),
     "values_hidden": ("اطلب من المالك يفتح لك صلاحية عرض التكلفة", "المستخدمون ← الصلاحيات"),
@@ -849,6 +852,13 @@ class Counting:
             uncounted.append({"item_id": it["id"], "label": it["name_en"] or it["name_ar"], "system_qty": it["q"]})
             reviewed_stock.append((it["id"], it["q"], it["last_movement"]))
         confirmation = hashlib.sha256(json.dumps([sid, reviewed_stock]).encode("ascii")).hexdigest()
+        # The counted lines as the approver reads them (Codex audit 10/12/2026 S3): the approval carries this
+        # revision back, so a recount or a correction recorded between the report and the press is refused
+        # instead of posted unseen. It covers the counted figures only — a sale after the report is handled by
+        # the ledger position, not by a new count.
+        lines_revision = hashlib.sha256(json.dumps(
+            [sid, [[r["item_id"], r["batch_key"] or "", int(r["counted"])] for r in out
+                   if not r.get("skipped")]]).encode("ascii")).hexdigest()
         out.sort(key=lambda r: (*r["_order"], abs(r["difference"])), reverse=True)
         for r in out:
             r.pop("_order", None)
@@ -863,6 +873,7 @@ class Counting:
                            if r["difference"] > 0 and r.get("value_piasters") is not None) if visible else None
         return {"session": s, "lines": out, "uncounted_with_stock": uncounted,
                 "uncounted_confirmation": confirmation,
+                "lines_confirmation": lines_revision,
                 # M-011 v3: the totals count only what approval posts; a skipped hospital line is left out of both
                 "summary": {"counted_lines": len(out),
                             "shortage_units": -sum(r["difference"] for r in out
@@ -879,7 +890,7 @@ class Counting:
     def _refusals(self, ctx: Context, s: dict, v: dict, *, zero_uncounted: bool = False,
                   reason: str | None = None, reasons: dict | None = None, shortage_reason: str | None = None,
                   zero_reason: str | None = None, uncounted_item_ids: list[str] | None = None,
-                  uncounted_confirmation: str | None = None) -> list[dict]:
+                  uncounted_confirmation: str | None = None, lines_confirmation: str | None = None) -> list[dict]:
         """Every refusal approve() would raise for this count, in the same order and with the same codes, as a
         list instead of an exception. The one place both the approval and the pre-approval check read, so the
         two can never disagree (independent review 08/12/2026: an «expired» reason on a shortage bigger than the
@@ -927,6 +938,11 @@ class Counting:
         for r in v["lines"]:
             if r.get("problem"):
                 add("conflict", r["problem"], r.get("problem_message") or "", r, "problems")
+        if lines_confirmation is not None and lines_confirmation != v.get("lines_confirmation"):
+            # Codex audit 10/12/2026 S3: the approver's report is the thing he agrees to. A recount or a
+            # correction recorded after he read it would be posted here without him ever seeing the figure.
+            add("conflict", "count_changed",
+                "الأرقام اللي في تقرير الجرد اتغيّرت بعد ما فتحته (عدّ جديد أو تصحيح)؛ اعرض الفروق تاني قبل الاعتماد")
         if zero_uncounted and isinstance(uncounted_item_ids, list) and (
                 uncounted_confirmation != v["uncounted_confirmation"]
                 or {u["item_id"] for u in v["uncounted_with_stock"]} != {str(x) for x in uncounted_item_ids}):
@@ -988,7 +1004,8 @@ class Counting:
     def precheck(self, ctx: Context, sid: str, *, reasons: dict | None = None, shortage_reason: str | None = None,
                  zero_uncounted: bool = False, reason: str | None = None, zero_reason: str | None = None,
                  uncounted_item_ids: list[str] | None = None,
-                 uncounted_confirmation: str | None = None) -> dict:
+                 uncounted_confirmation: str | None = None,
+                 lines_confirmation: str | None = None) -> dict:
         """What stops the approval, and what would leave its money or its shelf unclear, one line at a time,
         before the money step (owner 08/12/2026, request ج).
 
@@ -1004,7 +1021,8 @@ class Counting:
         refusals = self._refusals(ctx, s, v, zero_uncounted=zero_uncounted, reason=reason, reasons=reasons,
                                   shortage_reason=shortage_reason, zero_reason=zero_reason,
                                   uncounted_item_ids=uncounted_item_ids,
-                                  uncounted_confirmation=uncounted_confirmation)
+                                  uncounted_confirmation=uncounted_confirmation,
+                                  lines_confirmation=lines_confirmation)
         blocking: list[CheckIssue] = []
         for f in refusals:
             fix, where = CHECK_FIXES.get(f["tag"], ("راجع السطر قبل الاعتماد", "تقرير الجرد"))
@@ -1070,7 +1088,8 @@ class Counting:
     def approve(self, ctx: Context, sid: str, *, zero_uncounted: bool = False,
                 reason: str | None = None, reasons: dict | None = None,
                 shortage_reason: str | None = None, zero_reason: str | None = None,
-                uncounted_item_ids: list[str] | None = None, uncounted_confirmation: str | None = None) -> dict:
+                uncounted_item_ids: list[str] | None = None, uncounted_confirmation: str | None = None,
+                lines_confirmation: str | None = None) -> dict:
         """reasons: {"item_id|batch_key": reason code} for single lines; others take
         shortage_reason (less than the system) or "found" (more than the system).
         zero_uncounted requires the list and stock revision from the approver's preview."""
@@ -1083,7 +1102,8 @@ class Counting:
             refusals = self._refusals(ctx, s, v, zero_uncounted=zero_uncounted, reason=reason, reasons=reasons,
                                       shortage_reason=shortage_reason, zero_reason=zero_reason,
                                       uncounted_item_ids=uncounted_item_ids,
-                                      uncounted_confirmation=uncounted_confirmation)
+                                      uncounted_confirmation=uncounted_confirmation,
+                                      lines_confirmation=lines_confirmation)
             if refusals:
                 first = refusals[0]
                 if first["group"] == "problems":
