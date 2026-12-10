@@ -25,6 +25,7 @@ from ..db import Database, new_id
 from ..inventory import service as inventory
 from . import cash
 from .service import return_window_days
+from ..core.clock import local_today
 
 REF = "estock_sale_return"
 ACTION = "estock.sale_return"
@@ -286,7 +287,7 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
     lines = norm
     inv = _invoice(db, ctx, sales_id)
     try:
-        age = (date.today() - date.fromisoformat(inv["day"])).days
+        age = (local_today() - date.fromisoformat(inv["day"])).days
     except ValueError:
         age = 10 ** 6
     if age > return_window_days(db, ctx.org_id):

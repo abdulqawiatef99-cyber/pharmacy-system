@@ -154,7 +154,7 @@ class TestShiftAPI(APICase):
     def test_close_with_denominations_and_print_page(self):
         self.http_login()
         self.c.post("/api/cash/open", json={"opening_cash": 5000}, headers=H)
-        r = self.c.post("/api/cash/close", json={"float_ack": True, "note": "فكة ناقصة", "denominations": {"5000": 1}}, headers=H)
+        r = self.c.post("/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "note": "فكة ناقصة", "denominations": {"5000": 1}}, headers=H)
         self.assertEqual(r.status_code, 200, r.text)
         page = self.c.get(f"/shift-report/{r.json()['id']}")
         self.assertIn("تقرير إغلاق الشيفت", page.text)

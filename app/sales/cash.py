@@ -62,13 +62,34 @@ def _pounds(piasters: int) -> str:
     return f"{piasters // 100:,}.{piasters % 100:02d}"
 
 
+def _movement_shift(db: Database, ctx: Context, shift_id: str | None, branch_id: str | None) -> str:
+    """The drawer a movement belongs to. A movement that names the shift its event belongs to (a courier's cash
+    handed in for a delivery) goes there while that shift is still open, and otherwise to the open shift of the
+    register that shift was on: the money belongs to the till that sold the sale, never to another till's drawer,
+    whose expected cash would then grow by money it never received (Codex C3). With no shift named, the caller's
+    own open drawer, as before. The device check comes first either way: an unbound browser on the LAN touches
+    no drawer, the selling till's or its own (Codex P1 on #767)."""
+    if shift_id:
+        registers.require_current(db, ctx, branch_id)
+        s = db.one("SELECT id, register_id, branch_id, status FROM cash_shifts WHERE id=? AND org_id=?",
+                   (shift_id, ctx.org_id))
+        if s and s["status"] == "open":
+            return s["id"]
+        if s:
+            row = db.one("SELECT id FROM cash_shifts WHERE org_id=? AND branch_id=? AND register_id=?"
+                         " AND status='open'", (ctx.org_id, s["branch_id"], s["register_id"]))
+            if row:
+                return row["id"]
+    return require_open_shift(db, ctx, branch_id)
+
+
 def record(db: Database, ctx: Context, amount: int, kind: str, ref_id: str | None = None,
            note: str | None = None, branch_id: str | None = None, *,
-           exchange_sale_id: str | None = None) -> str | None:
+           exchange_sale_id: str | None = None, shift_id: str | None = None) -> str | None:
     """Call inside the business transaction. amount 0 is a no-op."""
     if amount == 0:
         return None
-    shift = require_open_shift(db, ctx, branch_id)
+    shift = _movement_shift(db, ctx, shift_id, branch_id)
     offset = 0
     if amount < 0 and exchange_sale_id is not None:
         offset = db.one("SELECT coalesce(sum(amount),0) FROM cash_movements"
@@ -247,7 +268,10 @@ def redact_summary(ctx: Context, summary: dict) -> dict:
         return summary
     out = dict(summary)
     for key in ("expected_cash", "cash_by_kind", "difference", "card_total", "credit_total", "transfer_total",
-                "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments"):
+                "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments",
+                # the cash in the courier's hand is drawer money too (review of the shift line, 10/12): a blind
+                # shift keeps the count of invoices, never the amount
+                "with_courier"):
         out.pop(key, None)
     out["blind"] = True
     return out
@@ -321,15 +345,19 @@ class CashDrawer:
         by_channel = _channels_of(self.db, where, args, refund_payments)
         rets = _returns_of(refund_payments)
         # from the deliveries still with a courier (few), not from every sale of the branch (#113)
-        with_courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c FROM sale_deliveries d CROSS JOIN sales s"
-                                   " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
-                                   " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))["c"]
+        courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c, coalesce(sum(CASE WHEN d.cash_due > 0 THEN 1"
+                              " ELSE 0 END),0) n FROM sale_deliveries d CROSS JOIN sales s"
+                              " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
+                              " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))
+        with_courier, courier_count = courier["c"], courier["n"]      # how many invoices, not only how much
         expected = s["opening_cash"] + sum(by_kind.values())
         out = {**dict(s), "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
                else s["expected_cash"], "card_total": card["c"], "transfer_total": card["t"], "credit_total": card["cr"],
                # U2-14: the shift's cash rounding, less what its returns gave back (review P2)
                "rounding_total": card["rd"] - sum(r.pop("rounding") for r in rets.values()) - _voided_elsewhere(self.db, s),
                "sales_count": card["n"], "by_channel": by_channel, "with_courier": with_courier,
+               # the shift screen says «كاش مع المندوب — N فاتورة» and links to the open deliveries (owner 10/12)
+               "with_courier_count": courier_count,
                "card_refunds": rets["card"]["total"], "credit_refunds": rets["credit"]["total"],
                "transfer_refunds": rets["transfer"]["total"], "refund_payments": refund_payments}
         return redact_summary(ctx, out)

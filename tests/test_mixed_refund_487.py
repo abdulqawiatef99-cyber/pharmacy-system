@@ -97,7 +97,9 @@ class TestMixedRefund(WiringCase):
 
     def test_shift_receipt_and_hikma_show_one_event_with_every_tender(self):
         customer = self.call("POST", "/api/customers", 201, json={"name": "عميل تجربة", "credit_limit": 100000})["id"]
-        hikma_claim.save_settings(self.db, self.ctx, "shibin", customer, 0)
+        # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch, not a setting; this saved 0 to keep the
+        # net simple, and the claim's figures below are the due, which the advance does not touch
+        hikma_claim.save_settings(self.db, self.ctx, "shibin", customer)
         sale = self.sale(card=500, credit=500, customer=customer)
         before = hikma_claim.claim(self.db, self.ctx, "shibin", self.today, self.today)
         self.assertEqual(before["pharmacy"]["value"], 2000)
@@ -115,6 +117,10 @@ class TestMixedRefund(WiringCase):
         self.assertEqual(hikma_claim.claim(self.db, self.ctx, "shibin", self.today, self.today)["pharmacy"]["value"], 0)
         with self.db.transaction():
             self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (sale["id"],))
+        # Codex H6 (10/12/2026): a return is credited only against an invoice an issued claim carried, so January's
+        # claim is issued here - before it, the return of this invoice was credited against nothing
+        jan = hikma_claim.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31")
+        hikma_claim.issue(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", expected=jan["fingerprint"])
         previous = hikma_claim.claim(self.db, self.ctx, "shibin", self.today, self.today)["previous_returns"]
         self.assertEqual(previous["value"], 2000)
         self.assertEqual([r["value"] for r in previous["rows"]], [2000])

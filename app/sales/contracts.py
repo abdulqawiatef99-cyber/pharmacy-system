@@ -117,9 +117,10 @@ def set_ticket(db: Database, ctx: Context, sid: str, data: dict) -> dict:
             raise Conflict(msg("sale.invoice_void"))
         if s["status"] == "completed":
             ctx.require("contracts.manage")
-        else:     # an open invoice is changed by whoever may open it, as every other draft change (#340 review)
+        else:     # an open invoice is written by its own seller, or by someone with sales.totals, as every other
+                  # draft change now is (Codex audit 4 P1-4)
             from .service import Sales
-            Sales._may_view(ctx, dict(s))
+            Sales._may_edit(ctx, dict(s))
         if not s["contract_id"] and any(vals.values()):
             raise ValidationFailed(msg("contract.needs_contract_customer"), code="no_contract")
         before = {c: s[c] for c in vals}

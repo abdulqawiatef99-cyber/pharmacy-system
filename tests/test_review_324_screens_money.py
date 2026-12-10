@@ -50,7 +50,7 @@ async function api(path) {
 class TestR22CappedExportsSaySo(unittest.TestCase):
     def test_the_file_and_the_print_carry_the_cap(self):
         # the anchor is the report's own subtitle line; it now reads day-first (owner 05/12), the assertions below are unchanged
-        start = JS.index('const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ← ${dayDmy(R.to)} ${hhmm(R.to)}`;')
+        start = JS.index('const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ${isoDir("←")} ${dayDmy(R.to)} ${hhmm(R.to)}`;')
         body = JS[start:JS.index("\nasync function ", start)]
         self.assertIn("R.truncated", body[:400])
         self.assertIn("pageText()", body[:400])               # the printout of one page says which page it is
@@ -63,11 +63,12 @@ class TestR22CappedExportsSaySo(unittest.TestCase):
 class TestR24PresetsByTheCairoDay(NodeCase):
     def presets(self, iso, tz="UTC"):
         fn = cut("const isoDay = (d) =>", "\nfunction rangeBar(")
+        clock = cut('const TZ = "Africa/Cairo";', "\nconst localDay =")      # the presets read Cairo's day
         return self.node(f"""
 const RealDate = Date; const fixed = new RealDate("{iso}").getTime();
 globalThis.Date = class extends RealDate {{ constructor(...a) {{ if (!a.length) super(fixed); else super(...a); }}
   static now() {{ return fixed; }} }};
-""" + fn.replace("\nfunction rangeBar(", "") + """
+""" + clock.replace("\nconst localDay =", "") + "\n" + fn.replace("\nfunction rangeBar(", "") + """
 const p = periodPresets(), o = {};
 for (const [k, [, a, z]] of Object.entries(p)) o[k] = [isoDay(a), isoDay(z)];
 console.log(JSON.stringify(o));

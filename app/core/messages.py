@@ -385,6 +385,30 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "توجد {count} فاتورة للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
         "en": "{count} of the hospital's invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
     },
+    "hikma.claim_period_open": {
+        "ar": "الفترة لم تنتهِ بعد: يوم {to} لم ينتهِ، وأي فاتورة أو مرتجع بعده لن يدخل المطالبة. سجّل المطالبة بعد انتهاء اليوم",
+        "en": "The period is still open: {to} has not ended yet, and any invoice or return after now would be left out of the claim. Record the claim after that day ends",
+    },
+    "hikma.customer_shared": {
+        "ar": "الفرع {this} والفرع {branch} مربوطان بنفس العميل: فواتير هذا العميل ستُحسب مرتين، مرة في كل مطالبة. غيّر عميل أحد الفرعين من إعدادات المطالبة",
+        "en": "The {this} branch and the {branch} branch are set to the same customer: that customer's invoices would be charged twice, once on each claim. Change one branch's customer in the claim settings",
+    },
+    "hikma.claim_regen_narrower": {
+        "ar": "المطالبة المسجلة من {start} إلى {end}: إعادة توليدها بفترة أضيق تترك أيامًا خارج أي مطالبة وتمسح خصم مرتجع مسجل عليها. اجعل الفترة كما هي أو أوسع",
+        "en": "The issued claim covers {start} to {end}: regenerating it with a narrower period leaves days in no claim and erases a reversal recorded on it. Keep that period, or make it wider",
+    },
+    "hikma.claim_gap_returns": {
+        "ar": "في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، {count} مرتجع أو إلغاء فاتورة للمستشفى، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's returns or voided invoices fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
+    "hikma.claim_gap_both": {
+        "ar": "توجد {count} فاتورة و{returns} مرتجع للمستشفى في الأيام من {start} إلى {end}، بين آخر مطالبة مسجلة وبداية هذه الفترة، ولن تدخل في أي مطالبة: اجعل بداية الفترة {first_day}، ثم اعرض المطالبة وسجّلها",
+        "en": "{count} of the hospital's invoices and {returns} returns fall on {start} to {end}, between the last issued claim and the start of this period, and would be in no claim: start the period on {first_day}, then show the claim and record it",
+    },
+    "hikma.advance_fixed": {
+        "ar": "الدفعة المقدمة ثابتة 10,000 جنيه لكل فرع ولا تتغير من الإعدادات: المطالبة تخصمها من الفترة وتضيف دفعة الفترة التالية، وتغييرها يبعد الرقم المحسوب عن المتفق عليه",
+        "en": "The advance is the agreed 10,000 EGP on every branch and is not changed from the settings: the claim takes it off the period and adds the next one, so another figure moves the net away from the agreed amount",
+    },
     "hikma.claim_not_found": {
         "ar": "المطالبة المسجلة غير موجودة: أعد فتح الشاشة واختر الفترة مرة أخرى",
         "en": "The issued claim was not found: reopen the screen and choose the period again",
@@ -407,6 +431,11 @@ MESSAGES.update({
     "cash.other_register_shift": {
         "ar": "هذا الشيفت يخص خزينة أخرى: افتح الشيفت من الخزينة التي تعمل عليها",
         "en": "This shift belongs to another drawer: open the shift from the drawer you are working on",
+    },
+    "cash.shift_required": {
+        "ar": "حدّد الشيفت الذي تُغلقه: افتح شاشة الشيفت مرة أخرى، لأن الإغلاق دون رقم الشيفت قد يُغلق شيفتًا آخر",
+        "en": "Name the shift you are closing: open the shift screen again, because a close without the shift's number "
+              "can close another shift",
     },
     "cash.denoms_invalid": {
         "ar": "عدد الفئات غير صحيح: اكتب عددًا صحيحًا لا يكون بالسالب لكل فئة",
@@ -650,6 +679,14 @@ MESSAGES.update({
     "money.wallet_account_missing": {
         "ar": "حساب وسيلة الدفع الأصلية غير محدد في الفاتورة القديمة: اطلب من المالك تحديده من «الخزينة الرئيسية والحسابات»",
         "en": "The original payment method's account is not set on this old invoice: ask the owner to set it in Main safe and accounts",
+    },
+    "sales_split.period_invalid": {
+        "ar": "فترة المبيعات غير صحيحة. اختر تاريخ بداية وتاريخ نهاية بالترتيب.",
+        "en": "The sales period is invalid. Choose a start date and an end date in order.",
+    },
+    "sales_split.period_limit": {
+        "ar": "اختر فترة مبيعات لا تزيد على 92 يومًا.",
+        "en": "Choose a sales period of at most 92 days.",
     },
     "money.period_invalid": {
         "ar": "الفترة غير صحيحة: اختر تاريخ بداية قبل تاريخ النهاية",

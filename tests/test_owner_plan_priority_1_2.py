@@ -200,10 +200,10 @@ class TestPriority1(PlanCase):
         cur = self.call("GET", "/api/cash/current")
         self.assertEqual(cur["expected_cash"], 10000 + 4000 - 2000)
         self.assertEqual(cur["card_total"], 4000)
-        r = self.call("POST", "/api/cash/close", 422, json={"float_ack": True, "counted_cash": 11900})              # 1.00 short, no reason
+        r = self.call("POST", "/api/cash/close", 422, json={"shift_id": self.open_shift_id(), "float_ack": True, "counted_cash": 11900})              # 1.00 short, no reason
         self.assertIn("error", r)
         self.assertEqual(self.call("GET", "/api/cash/current")["expected_cash"], 12000)          # still open
-        closed = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 1, "1000": 1, "500": 1, "100": 4},
+        closed = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 1, "1000": 1, "500": 1, "100": 4},
                                                             "note": "نقص جنيه فكة"})
         self.assertEqual((closed["status"], closed["expected_cash"], closed["counted_cash"], closed["difference"]),
                          ("closed", 12000, 11900, -100))
@@ -261,7 +261,8 @@ class TestPriority1(PlanCase):
         self.call("POST", f"/api/counts/{cid}/entries", json={"item_id": self.pan, "qty": 18})   # 2 strips short
         v = self.call("GET", f"/api/counts/{cid}/variances")
         self.assertEqual([(l["item_id"], l["difference"]) for l in v["lines"]], [(self.pan, -2)])
-        self.call("POST", f"/api/counts/{cid}/approve", json={"shortage_reason": "damaged"})
+        self.call("POST", f"/api/counts/{cid}/approve",
+                  json={"shortage_reason": "damaged", "lines_confirmation": v["lines_confirmation"]})
         self.assertEqual((self.qty(self.pan), self.qty(self.box), self.qty(outside)), (18, 30, 4))
         rep = self.call("GET", f"/api/reports/losses?from={self.today}&to={self.today}")
         rows = [r for r in rep["rows"] if r["ref_id"] == cid]

@@ -4,12 +4,13 @@ from datetime import date
 
 from app.core import audit, login_attempts
 from tests.helpers import DBTestCase
+from app.core.clock import local_today
 
 
 class ScreenRows(DBTestCase):
     def setUp(self):
         super().setUp()
-        self.today = date.today().isoformat()
+        self.today = local_today().isoformat()
         # one refused attempt: no audit row exists for it, so the only trace is the counter
         login_attempts.bump(self.db, "10.0.0.44", "owner", self.ctx.org_id, "refused")
 

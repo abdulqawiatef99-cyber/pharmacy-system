@@ -4,7 +4,7 @@ Mit Khalaf, each a customer of the pharmacy. The rules are the agreed ones (runb
 - the hospital's own stock (batches owned by the hospital, migration 0039): the pharmacy takes half the margin;
 - the hospital's half of the margin is rounded once, on the claim's total (half up), never per line and never per
   store: the two stores' halves are carried exact and the one rounding is shared out between them (M-109);
-- the advance (10,000 a branch by default) is taken off the period, the next advance is added.
+- the advance (10,000 a branch, the same on both and fixed - Codex H8) is taken off the period, the next one added.
 Lines are per item, by value high → low. The period's sales are net of returns through the period end.
 Returns made inside the period for sales of an earlier period are taken off on
 their own line («يُخصم: مرتجعات عن مطالبات سابقة»). The totals are reconciled with the customer's account.
@@ -43,6 +43,11 @@ KEY = "hikma_claim"
 BRANCHES = {"shibin": ("مستشفى نور الحكمة – فرع شبين", 50), "mitkhalaf": ("مستشفى نور الحكمة – فرع ميت خلف", 10)}
 DEFAULT_ADVANCE = 1_000_000            # 10,000.00 EGP
 _MAX_PERIOD_DAYS = 92                  # one claim covers at most three months (the period check below)
+
+
+def _dmy(d: date) -> str:
+    """A day as the owner reads it: 30/11/2026, the same shape as every date on the screens."""
+    return f"{d.day:02d}/{d.month:02d}/{d.year}"
 OWNERS = ("pharmacy", "hospital")
 
 
@@ -55,13 +60,31 @@ def _half(x: int) -> int:
     return (x + 1) // 2 if x >= 0 else -((-x + 1) // 2)
 
 
-def _total(figures: dict[str, tuple[int, int]]) -> int:
-    """The claim's total for these figures (per store: value, cost): the pharmacy's stock at its value plus the
+def _total(figures: dict[str, tuple[int, Decimal]]) -> int:
+    """The claim's total for these figures (per store: value, exact cost): the pharmacy's stock at its value plus the
     hospital store's margin, minus the hospital's half of both margins — that half carried exact, in half-piastres,
     and rounded once, half up, on the total. M-109: it used to be rounded once per store, so a claim whose two stores
-    both had an odd margin carried a piastre more than rounding the total does."""
-    return (figures["pharmacy"][0] + figures["hospital"][0] - figures["hospital"][1]
-            - _half(sum(v - c for v, c in figures.values())))
+    both had an odd margin carried a piastre more than rounding the total does.
+
+    Codex H7 (10/12/2026): the cost is carried exact and rounded once, on this total. The stores' costs used to be
+    rounded to whole piastres first, and a lot whose cost is not a whole piastre (most purchases: 15.769231 a strip)
+    moved the half-margin a piastre: 16.99 where the exact figures give 17.00."""
+    margins = [Decimal(figures[o][0]) - figures[o][1] for o in OWNERS]
+    half = _p(sum(margins, Decimal(0)) / 2)                       # the claim's one rounding of the half (M-109)
+    return _p(Decimal(figures["pharmacy"][0]) + figures["hospital"][0] - figures["hospital"][1] - half)
+
+
+def _split_exact(exact_parts: list[Decimal], total: int) -> list[int]:
+    """`total` piastres over the stores' exact parts (their share of the claim before rounding): whole piastres that
+    add up to `total` exactly, each store within one piastre of its exact part. The parts are not whole piastres when a
+    lot's cost is not (Codex H7), so they are floored from the exact value and the stores with the largest fractions
+    take the rest in turn - the same rule `_split` uses for whole parts."""
+    parts = [int(math.floor(x)) for x in exact_parts]
+    rest = total - sum(parts)
+    order = sorted(range(len(exact_parts)), key=lambda i: (-(exact_parts[i] - parts[i]), -abs(exact_parts[i]), i))
+    for k in range(max(0, rest) if order else 0):
+        parts[order[k % len(order)]] += 1
+    return parts
 
 
 def _split(xs: list[int], total: int) -> list[int]:
@@ -147,27 +170,43 @@ def settings(db: Database, org_id: str) -> dict:
         if not cid:          # the E-Stock customer code (50 / 10) until the owner picks one
             row = db.one(f"SELECT c.id FROM customers c WHERE c.org_id=? AND {CODE_SQL}=?", (org_id, code))
             cid = row["id"] if row else None
-        out[k] = {"title": title, "customer_id": cid, "advance": int((st.get(k) or {}).get("advance", DEFAULT_ADVANCE))}
+        # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch, not a setting. A figure an older version
+        # saved is not used, so every period is taken off by the same advance the claim adds back.
+        out[k] = {"title": title, "customer_id": cid, "advance": DEFAULT_ADVANCE}
     return out
 
 
-def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | None, advance: int) -> dict:
+def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | None,
+                  advance: int | None = DEFAULT_ADVANCE) -> dict:
     ctx.require("settings.manage")
     if branch not in BRANCHES:
         raise ValidationFailed("الفرع غير معروف")
-    if not isinstance(advance, int) or isinstance(advance, bool) or advance < 0:
+    if advance is not None and (not isinstance(advance, int) or isinstance(advance, bool)):
         raise ValidationFailed("الدفعة المقدمة غير صحيحة")
     if customer_id is not None and not isinstance(customer_id, str):
         raise ValidationFailed("العميل غير صحيح")
     if customer_id and not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
         raise NotFound("العميل غير موجود")
+    # Codex H8 (10/12/2026): the advance is the agreed 10,000 a branch and not a setting. It could be saved as
+    # anything (12,000 took 2,000 off the net the rule agrees, and nothing said which periods used which figure).
+    if advance is not None and advance != DEFAULT_ADVANCE:
+        raise Conflict(msg("hikma.advance_fixed"), code="hikma.advance_fixed",
+                       details={"advance": DEFAULT_ADVANCE})
+    # Codex H4 (10/12/2026): one customer on both branches puts every invoice to it on both claims, charged twice
+    # (80.00 became 160.00 on 45b2034). The other branch's customer is its saved one, or the one it falls back to
+    # from the E-Stock code, so both are checked.
+    if customer_id:
+        for k, v in settings(db, ctx.org_id).items():
+            if k != branch and v["customer_id"] == customer_id:
+                raise Conflict(msg("hikma.customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[k][0]),
+                               code="hikma.customer_shared", details={"branch": k})
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (ctx.org_id, KEY))
     try:
         st = json.loads(r["value"]) if r else {}
     except ValueError:
         st = {}
     before = dict(st)
-    st[branch] = {"customer_id": customer_id or None, "advance": advance}
+    st[branch] = {"customer_id": customer_id or None, "advance": DEFAULT_ADVANCE}
     with db.transaction():
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
                    " DO UPDATE SET value=excluded.value", (ctx.org_id, KEY, json.dumps(st)))
@@ -260,10 +299,20 @@ def uncovered_gap(db: Database, org: str, branch: str, customer_id: str | None, 
     start, end = date.fromisoformat(prev["date_to"]) + timedelta(days=1), first_day - timedelta(days=1)
     if start > end:
         return None
+    lo, hi = local_day_bounds(start)[0], local_day_bounds(end)[1]
     n = db.one("SELECT count(*) n FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
-               " AND completed_at>=? AND completed_at<?",
-               (org, customer_id, local_day_bounds(start)[0], local_day_bounds(end)[1]))["n"]
-    return {"from": start.isoformat(), "to": end.isoformat(), "invoices": int(n)}
+               " AND completed_at>=? AND completed_at<?", (org, customer_id, lo, hi))["n"]
+    # Codex H2 (10/12/2026): the gap was measured by its invoices alone, so a gap that held only returns went
+    # through - the return was in no claim, and no later claim could reach those days either (a period before the
+    # last issued one is refused), so the credit the hospital was owed for it was lost. Everything claimable
+    # counts: the invoices, the returns of earlier invoices, and an invoice voided in the gap.
+    back = db.one("SELECT count(*) n FROM sale_returns r JOIN sales s ON s.id=r.sale_id AND s.org_id=r.org_id"
+                  " WHERE r.org_id=? AND s.customer_id=? AND r.created_at>=? AND r.created_at<?"
+                  " AND s.completed_at<?", (org, customer_id, lo, hi, lo))["n"]
+    voids = db.one("SELECT count(*) n FROM sales WHERE org_id=? AND customer_id=? AND status='voided'"
+                   " AND voided_at>=? AND voided_at<? AND completed_at<?", (org, customer_id, lo, hi, lo))["n"]
+    return {"from": start.isoformat(), "to": end.isoformat(), "invoices": int(n),
+            "returns": int(back) + int(voids)}
 
 
 def last_issued(db: Database, org: str, branch: str, customer_id: str | None) -> dict | None:
@@ -338,8 +387,9 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     stamps = {r["id"]: r["completed_at"] or "" for r in db.all(
         f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({marks})", (org, *sales))}
     claims = [dict(r) for r in db.all(
-        "SELECT date_from, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
-        " AND (customer_id=? OR customer_id IS NULL) ORDER BY date_from", (org, branch, customer_id))]
+        "SELECT date_from, date_to, coalesce(updated_at, created_at) issued_at FROM hikma_claims"
+        " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL) ORDER BY date_from",
+        (org, branch, customer_id))]
     groups: list[tuple[list[str], str, list[str]]] = []
     left = list(sales)
     for c in claims:
@@ -348,15 +398,78 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
         mine = [s for s in left if lo <= stamps.get(s, "") < hi]
         if not mine:
             continue
-        # the claim carried every invoice of the period, not only the ones that were returned later
+        # the claim carried every invoice of the period, not only the ones that were returned later - and an invoice
+        # voided after the claim was issued was charged by it too (Codex H1, review P2: leaving the voided invoice
+        # out of "before" measured the reversal on a claim that never had it, and the piastre of the half landed on
+        # the wrong side - 34.76 where the voided invoice's own due is 34.77). A sale voided before its claim was
+        # issued was never in that claim's figures, so it stays out.
         carried = [r["id"] for r in db.all(
-            "SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
-            " AND completed_at>=? AND completed_at<?", (org, customer_id, lo, hi))]
+            "SELECT id FROM sales WHERE org_id=? AND customer_id=? AND (status='completed'"
+            " OR (status='voided' AND coalesce(voided_at,'')>=?)) AND completed_at>=? AND completed_at<?",
+            (org, customer_id, c["issued_at"] or "", lo, hi))]
         groups.append((carried, max(hi, measured or ""), mine))
         left = [s for s in left if s not in mine]
     if left:
         groups.append((left, max(before, measured or ""), left))
     return groups
+
+
+def _carried_by_claim(db: Database, org: str, branch: str, customer_id: str | None, sale_ids) -> set[str]:
+    """The sales among `sale_ids` whose day falls inside a claim this branch issued for this customer: the invoices a
+    claim actually charged.
+
+    Codex H6 (10/12/2026): the reversal of an earlier period's returns fell back to the returned invoice itself when no
+    claim had carried it (sold before the first claim was ever issued, or in a period nobody claimed). Nothing was
+    charged for that invoice, so the credit came off against nothing - the hospital was refunded the goods once at the
+    counter and again on the claim (17.39 EGP on the audit's example)."""
+    from ..sales.service import local_day_bounds
+    ids = sorted(set(sale_ids))
+    if not ids:
+        return set()
+    spans = [(local_day_bounds(date.fromisoformat(c["date_from"]))[0],
+              local_day_bounds(date.fromisoformat(c["date_to"]))[1])
+             for c in db.all("SELECT date_from, date_to FROM hikma_claims WHERE org_id=? AND branch=?"
+                             " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id))]
+    if not spans:
+        return set()
+    out: set[str] = set()
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        for r in db.all(f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})",
+                        (org, *part)):
+            if any(lo <= r["completed_at"] < hi for lo, hi in spans):
+                out.add(r["id"])
+    return out
+
+
+def _voided_after_their_claim(db: Database, org: str, branch: str, customer_id: str | None, lo: str,
+                             hi: str) -> list[dict]:
+    """The invoices this customer completed before the period and voided inside it, that a claim issued before the
+    void had carried.
+
+    Codex H1 (10/12/2026): `void` puts the units back and reverses the money, but it writes no `sale_returns` row,
+    so the reversal of an earlier period's activity never saw it and an invoice the hospital was charged for stayed
+    charged for ever. A void is a reversal event in the period it happened, the way a return is.
+
+    Only an invoice a claim already charged is reversed. A void that came before its invoice's claim was issued left
+    that invoice out of the claim's figures already (a voided sale is not one of a period's completed invoices), so
+    reversing it here would take off money the hospital was never charged."""
+    from ..sales.service import local_day_bounds
+    claims = [dict(r) for r in db.all(
+        "SELECT date_from, date_to, coalesce(updated_at, created_at) issued_at FROM hikma_claims"
+        " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id))]
+    out = []
+    for r in db.all("SELECT s.id sid, s.sale_no, s.completed_at, s.voided_at FROM sales s"
+                    " WHERE s.org_id=? AND s.customer_id=? AND s.status='voided'"
+                    " AND s.completed_at<? AND s.voided_at>=? AND s.voided_at<? ORDER BY s.voided_at, s.sale_no",
+                    (org, customer_id, lo, lo, hi)):
+        for c in claims:
+            start = local_day_bounds(date.fromisoformat(c["date_from"]))[0]
+            end = local_day_bounds(date.fromisoformat(c["date_to"]))[1]
+            if start <= r["completed_at"] < end and (c["issued_at"] or "") < r["voided_at"]:
+                out.append(dict(r))
+                break
+    return out
 
 
 def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str, note: str = "",
@@ -370,6 +483,19 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     ctx.require("costs.read")
     ctx.require("sales.totals")
     ctx.require("settings.manage")           # recording a claim is a write, not a report read
+    # Codex H5 (10/12/2026): the figures stop at the end of the period's last day, so a claim recorded while that
+    # day is still running leaves everything sold afterwards out of a claim nobody regenerates (80.00 on 45b2034).
+    # Only recording is refused; the screen still shows a period that is still open.
+    try:
+        last_day = date.fromisoformat(date_to)
+    except (TypeError, ValueError):
+        last_day = None                      # `claim` below refuses a period it cannot read
+    if last_day is not None:
+        from ..core.accounts import iso, utcnow
+        from ..sales.service import local_day_bounds
+        if local_day_bounds(last_day)[1] > iso(utcnow()):
+            raise Conflict(msg("hikma.claim_period_open", to=last_day.isoformat()), code="claim_period_open",
+                           details={"to": last_day.isoformat()})
     note = str(note or "").strip()[:300]
     with db.transaction():
         # The figures are read and the fingerprint checked inside the write transaction, the one that takes the write
@@ -386,12 +512,20 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             raise Conflict(msg("hikma.claim_changed", now=f"{r['total'] / 100:,.2f}"), code="claim_changed",
                            details={"fingerprint": r["fingerprint"], "total": r["total"]})
         gap = r.get("gap")
-        if gap and gap["invoices"]:
-            # days with the hospital's invoices left between the claim before and this one: refused, with the day
-            # to start from, instead of recording a claim that leaves them billed by nobody
-            raise Conflict(msg("hikma.claim_gap", count=gap["invoices"], start=gap["from"], end=gap["to"],
-                               first_day=gap["from"]),
-                           code="claim_gap", details=gap)
+        if gap and (gap["invoices"] or gap.get("returns")):
+            # days with the hospital's invoices, returns or voids left between the claim before and this one:
+            # refused, with the day to start from, instead of recording a claim that leaves them billed by nobody
+            # Codex H2 (10/12/2026): a gap holding only returns (or a void) is refused too, each case with its own
+            # text; the key is written out at every call site (tests/test_rejection_messages.py)
+            if not gap.get("returns"):
+                raise Conflict(msg("hikma.claim_gap", count=gap["invoices"], start=gap["from"], end=gap["to"],
+                                   first_day=gap["from"]), code="claim_gap", details=gap)
+            if gap["invoices"]:
+                raise Conflict(msg("hikma.claim_gap_both", count=gap["invoices"], returns=gap.get("returns", 0),
+                                   start=gap["from"], end=gap["to"], first_day=gap["from"]),
+                               code="claim_gap", details=gap)
+            raise Conflict(msg("hikma.claim_gap_returns", count=gap.get("returns", 0), start=gap["from"],
+                               end=gap["to"], first_day=gap["from"]), code="claim_gap", details=gap)
         snap = json.dumps({"pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
                            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
                            "previous_returns": {"value": r["previous_returns"]["value"],
@@ -484,11 +618,22 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
         raise ValidationFailed("اختر الفترة")
-    if d2 < d1 or (d2 - d1).days > _MAX_PERIOD_DAYS:
-        raise ValidationFailed("الفترة من يوم لـ 3 شهور")
+    if d2 < d1:
+        raise ValidationFailed(f"الفترة من {_dmy(d1)} لـ {_dmy(d2)}: تاريخ البداية بعد تاريخ النهاية. اقلب التاريخين")
+    if (d2 - d1).days > _MAX_PERIOD_DAYS:
+        raise ValidationFailed(f"الفترة من {_dmy(d1)} لـ {_dmy(d2)} أطول من الحد الأقصى: المطالبة الواحدة من يوم"
+                               f" لـ 3 شهور ({_MAX_PERIOD_DAYS} يوم). قلّل الفترة")
     org = ctx.org_id
-    st = settings(db, org)[branch]
+    st_all = settings(db, org)
+    st = st_all[branch]
     cid = st["customer_id"]      # read before the overlap checks: they are scoped by it, like the guard (P3 on v11)
+    if cid:
+        # Codex H4 (10/12/2026): a pair saved before the setting refused it must not keep double-charging - the same
+        # invoice would be carried by both branches' claims. Which branch to change is the owner's call.
+        shared = [k for k, v in st_all.items() if k != branch and v["customer_id"] == cid]
+        if shared:
+            raise Conflict(msg("hikma.customer_shared", this=BRANCHES[branch][0], branch=BRANCHES[shared[0]][0]),
+                           code="hikma.customer_shared", details={"branch": shared[0]})
     # M-109: a period that shares a day with a claim already issued for this branch and customer is not produced again
     # by itself: its returns were deducted by the issued claim, and producing it again would deduct them a second time.
     # The one way through is the owner's explicit regeneration (`regen` = the issued claim's id, with a written reason).
@@ -523,6 +668,15 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                            code="claim_regen_overlap",
                            details={"claim_id": other["id"], "from": other["date_from"], "to": other["date_to"],
                                     "total": other["total"], "note": other["note"]})
+        # Codex H3 (10/12/2026): the regeneration wrote the form's own dates onto the row, so a period narrower than
+        # the issued one dropped the days it did not cover - and a return dated in them was then reversed by no claim
+        # at all (the row that took it off lost them), while no later claim can reach them: a period before the last
+        # issued one is refused. A correction keeps the claim's days or widens them, never narrows them.
+        row = db.one("SELECT date_from, date_to FROM hikma_claims WHERE id=? AND org_id=?", (regen, org))
+        if row and (d1.isoformat() > row["date_from"] or d2.isoformat() < row["date_to"]):
+            raise Conflict(msg("hikma.claim_regen_narrower", start=row["date_from"], end=row["date_to"]),
+                           code="claim_regen_narrower",
+                           details={"claim_id": regen, "from": row["date_from"], "to": row["date_to"]})
     if not cid:
         raise ValidationFailed("اختار عميل الفرع ده الأول (مفيش عميل بكود إي ستوك المتفق عليه)", code="no_customer")
     if not regen:
@@ -582,10 +736,12 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     out = {}
+    exact: dict[str, Decimal] = {}
     for owner in OWNERS:
         ls = sorted((r for (o, _), r in rows.items() if o == owner), key=lambda r: (-r["value"], r["name"] or ""))
         value = sum(r["value"] for r in ls)
-        cost = _p(sum((r["cost"] for r in ls), Decimal(0)))
+        cost_exact = sum((r["cost"] for r in ls), Decimal(0))       # carried exact to the claim's one rounding (H7)
+        cost = _p(cost_exact)                                       # what the screen shows for the store
         margin = value - cost
         for r, line_cost in zip(ls, _split_cost([r["cost"] for r in ls], cost)):
             r["cost"] = line_cost
@@ -593,6 +749,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             r["margin_bp"] = (r["margin"] * 10000 // r["value"]) if r["value"] else 0
             r["below_cost"] = r["value"] <= r["cost"]
         out[owner] = {"lines": ls, "value": value, "cost": cost, "margin": margin, "hospital_half": 0, "due": 0}
+        exact[owner] = value - cost_exact                           # the store's margin as it really is (H7)
     # returns made inside the period for sales of an earlier period: their due comes off, each unit by the rule of
     # the lot it came from (review P1): pharmacy lot = cost + half the margin, hospital lot = half the margin.
     # The units of a return are the line's newest lots first, the way the return took them (_take).
@@ -604,11 +761,18 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         " JOIN sales s ON s.id=r.sale_id AND s.org_id=r.org_id WHERE r.org_id=? AND s.customer_id=?"
         " AND r.created_at>=? AND r.created_at<? AND s.completed_at<?"
         " GROUP BY coalesce(r.part_of,r.id), r.created_at, s.id", (org, cid, lo, hi, lo))]
+    # Codex H6 (10/12/2026): only the invoices an issued claim carried are reversed. A return of an invoice no claim
+    # carried credits nothing: it was never charged, so the credit would come off against nothing.
+    carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period})
+    period = [r for r in period if r["sid"] in carried]
     in_period = {r["id"]: r for r in period}
     # each sale's returns are replayed oldest first, from before the period too, so a lot taken by an earlier return
     # is never taken again (Codex P1 on #416); only the returns inside the period are counted
-    from ..sales.service import line_gross, returns_history
-    prior_sales = sorted({r["sid"] for r in period})
+    from ..sales.service import line_fixed, line_gross, outstanding_value, returns_history
+    # H1: the invoices voided inside this period, of sales an earlier claim had carried, are reversal events of this
+    # period the way returns are. They are replayed and measured with the returns below.
+    voids = _voided_after_their_claim(db, org, branch, cid, lo, hi)
+    prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
     replay = []
     line_balances: dict[str, int] = {}
@@ -675,6 +839,36 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                     one[1] += cost
         if r is not None:
             back_rows.append({"sale_no": r["sale_no"], "sold_at": r["completed_at"], "returned_at": r["created_at"], "value": r["total"]})
+    # H1: a void reverses the whole invoice the way the claim valued it - each lot by its owner's rule - and it is
+    # measured on the claim that carried the invoice, with the returns, so the two stores' halves come off exactly
+    # what that claim charged for those units.
+    for v in voids:
+        one = taken_by_sale.setdefault(v["sid"], {})
+        line_value = 0
+        for l in db.all("SELECT id, line_total, discount_bp FROM sale_lines WHERE org_id=? AND sale_id=?",
+                        (org, v["sid"])):
+            allocs = [dict(x) for x in db.all(
+                "SELECT a.rowid rid, a.id, a.qty_base, a.unit_cost, a.unit_price, a.pack_price, a.pack_size,"
+                " l.line_total, l.discount_bp, l.discount_amount, l.invoice_share, coalesce(b.owner,'pharmacy') owner"
+                " FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id AND l.org_id=? LEFT JOIN batches b"
+                " ON b.id=a.batch_id AND b.org_id=l.org_id WHERE a.sale_line_id=? ORDER BY a.rowid DESC", (org, l["id"]))]
+            if not allocs:
+                continue
+            fx = {"fixed": line_fixed(l)} if line_fixed(l) else {}
+            value = outstanding_value(allocs, {a["id"]: a["qty_base"] for a in allocs}, l["discount_bp"],
+                                      l["line_total"], l["id"], [], **fx)
+            line_value += value
+            for owner, (val, cost, _) in _by_owner(value, [(a["qty_base"], a) for a in allocs]).items():
+                one.setdefault(owner, [0, Decimal(0)])
+                one[owner][0] += val
+                one[owner][1] += cost
+                pv[owner][0] += val
+                pv[owner][1] += cost
+        in_period["void:" + v["sid"]] = {"id": "void:" + v["sid"], "total": line_value,
+                                          "created_at": v["voided_at"], "sid": v["sid"],
+                                          "sale_no": v["sale_no"], "completed_at": v["completed_at"]}
+        back_rows.append({"sale_no": v["sale_no"], "sold_at": v["completed_at"],
+                          "returned_at": v["voided_at"], "value": line_value})
     back_v = sum(v for v, _ in pv.values())
     back_c = _p(sum((c for _, c in pv.values()), Decimal(0)))
     back = back_rows
@@ -702,17 +896,25 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             for owner, (v, cost) in taken_by_sale.get(sid, {}).items():
                 taken[owner][0] += v
                 taken[owner][1] += cost
-        before = {owner: (value, _p(cost)) for owner, (value, cost) in opening.items()}
-        after = {owner: (before[owner][0] - taken[owner][0], _p(opening[owner][1] - taken[owner][1]))
+        # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
+        before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
+        after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
                  for owner in OWNERS}
         back_due += _total(before) - _total(after)
     # The two stores' halves are carried exact and the claim's total is rounded once; the rounded half is then shared
     # out between the stores by largest remainder, so each store is within a piastre of its exact half and the two
     # dues add up to that one total (M-109).
-    for owner, half in zip(OWNERS, _split([out["pharmacy"]["margin"], out["hospital"]["margin"]],
-                                          _half(out["pharmacy"]["margin"] + out["hospital"]["margin"]))):
-        out[owner]["hospital_half"] = half
-        out[owner]["due"] = (out[owner]["value"] if owner == "pharmacy" else out[owner]["margin"]) - half
+    # Codex H7 (10/12/2026): the half is rounded once on the claim's total, from the stores' exact margins, and each
+    # store's due is its own share of that rounded half - so a cost that is not a whole piastre no longer moves the
+    # half a piastre before the total is rounded.
+    half = _p(sum((exact[o] for o in OWNERS), Decimal(0)) / 2)
+    total_due = _p(Decimal(out["pharmacy"]["value"]) + out["hospital"]["value"]
+                   - (Decimal(out["hospital"]["value"]) - exact["hospital"]) - half)
+    dues = _split_exact([Decimal(out["pharmacy"]["value"]) - exact["pharmacy"] / 2, exact["hospital"] / 2],
+                        total_due)
+    for owner, due in zip(OWNERS, dues):
+        out[owner]["due"] = due
+        out[owner]["hospital_half"] = (out[owner]["value"] if owner == "pharmacy" else out[owner]["margin"]) - due
     due = out["pharmacy"]["due"] + out["hospital"]["due"] - back_due
     adv = st["advance"]
     # The customer's account for the period's own invoices, including refunds posted through the period end.

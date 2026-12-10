@@ -51,8 +51,8 @@ class FloatShortConfirmationOnTheScreen(APICase):
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         self.assertIn("تأكيد", out["title"])                  # the confirmation, not a second request for words
         self.assertEqual(out["prefilled"], NOTE, out)          # the note that was already written is kept
-        self.assertIn("الناقص 1050.00", out["shortLine"])      # both numbers, not just the word: what is short
-        self.assertIn("المطلوب 1150.00", out["shortLine"])     # and what the next shift needs
+        self.assertIn("الناقص 1,050.00", out["shortLine"])      # both numbers, not just the word: what is short
+        self.assertIn("المطلوب 1,150.00", out["shortLine"])     # and what the next shift needs
         self.assertIn("تم إغلاق الشيفت", out["closed"])
         self.assertIn("الفكة للشيفت الجاي ناقصة", out["panel"])
         shift = self.db.one("SELECT id, close_note, status FROM cash_shifts")

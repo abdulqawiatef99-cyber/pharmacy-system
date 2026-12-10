@@ -146,7 +146,7 @@ class TestLongShiftReport(DocCase):
             """Everything except the per-invoice lines that are counted instead of printed."""
             return [r for r in rows if not (r[0] == "row" and r[1].startswith("آجل فاتورة")) and r[0] != "detail"]
         self.assertEqual(aggregate(capped), aggregate(whole))
-        self.assertIn(("row", "آجل", "12345.00"), capped)
+        self.assertIn(("row", "آجل", "12,345.00"), capped)          # one shape since 10/12
 
     def test_the_printer_gets_short_commands(self):
         from app.sales.cash import CashDrawer

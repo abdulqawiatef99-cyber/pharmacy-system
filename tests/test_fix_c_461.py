@@ -31,18 +31,26 @@ def during(day):
 
 
 class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
+    def issue(self, d1, d2):
+        """Record the claim for that period: Codex H6 (10/12/2026) reverses only an invoice a claim carried, so the
+        next period's reversal needs the first period recorded, not only read."""
+        r = hikma_claim.claim(self.db, self.ctx, "shibin", d1, d2)
+        got = hikma_claim.issue(self.db, self.ctx, "shibin", d1, d2, expected=r["fingerprint"])
+        return {**r, "saved": got["saved"]}
+
     def test_next_period_return_leaves_the_first_claim_intact(self):
         old, new = yesterday(self.s.today.isoformat()), self.s.today.isoformat()
         sale = self.sell(1)
         with self.db.transaction():
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (during(old), sale["id"]))
-        first = hikma_claim.claim(self.db, self.ctx, "shibin", old, old)
+        first = self.issue(old, old)
         ret = self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 1},
                                   refund_method="credit", reason="اختبار")
         self.assertEqual(ret["refund"], 1900)
         second = hikma_claim.claim(self.db, self.ctx, "shibin", new, new)
         self.assertEqual((first["due"], second["due"]), (1738, -1738))
-        self.assertEqual(hikma_claim.claim(self.db, self.ctx, "shibin", old, old), first)
+        row = self.db.one("SELECT total, due, net FROM hikma_claims WHERE id=?", (first["saved"]["id"],))
+        self.assertEqual((row["total"], row["due"], row["net"]), (first["total"], first["due"], first["net"]))
 
     def test_mixed_lots_and_owners_with_later_partial_returns(self):
         old, new = yesterday(self.s.today.isoformat()), self.s.today.isoformat()
@@ -50,7 +58,7 @@ class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
         with self.db.transaction():
             self.db.execute("UPDATE batches SET owner='hospital' WHERE item_id=? AND batch_no='NEW'", (self.pan,))
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (during(old), sale["id"]))
-        first = hikma_claim.claim(self.db, self.ctx, "shibin", old, old)
+        first = self.issue(old, old)
         self.assertEqual(first["pharmacy"]["value"] + first["hospital"]["value"], 7699)
         lid = sale["lines"][0]["id"]
         self.s.return_items(self.ctx, sale["id"], {lid: 1}, refund_method="credit", reason="اختبار")
@@ -58,7 +66,8 @@ class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
         second = hikma_claim.claim(self.db, self.ctx, "shibin", new, new)["previous_returns"]
         self.assertEqual(second["value"], 3899)
         self.assertTrue(all(second["by_owner"].values()))
-        self.assertEqual(hikma_claim.claim(self.db, self.ctx, "shibin", old, old), first)
+        row = self.db.one("SELECT total, due, net FROM hikma_claims WHERE id=?", (first["saved"]["id"],))
+        self.assertEqual((row["total"], row["due"], row["net"]), (first["total"], first["due"], first["net"]))
 
     def test_mixed_price_returns_reverse_the_amount_due_for_the_same_lots(self):
         old, new = yesterday(self.s.today.isoformat()), self.s.today.isoformat()
@@ -66,12 +75,13 @@ class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
         with self.db.transaction():
             self.db.execute("UPDATE batches SET owner='hospital' WHERE item_id=? AND batch_no='NEW'", (self.pan,))
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (during(old), sale["id"]))
-        issued = hikma_claim.claim(self.db, self.ctx, "shibin", old, old)
+        issued = self.issue(old, old)
         lid = sale["lines"][0]["id"]
         for qty in (1, 3):
             self.s.return_items(self.ctx, sale["id"], {lid: qty}, refund_method="credit", reason="اختبار")
             later = hikma_claim.claim(self.db, self.ctx, "shibin", new, new)
-            combined = hikma_claim.claim(self.db, self.ctx, "shibin", old, new)
+            # the whole period, as the screen shows it when the issued claim is widened over it
+            combined = hikma_claim.claim(self.db, self.ctx, "shibin", old, new, regen=issued["saved"]["id"])
             with self.subTest(qty=qty):
                 self.assertEqual(issued["due"] + later["due"], combined["due"])
         self.assertEqual(later["previous_returns"]["by_owner"], {"pharmacy": 5700, "hospital": 2000})
@@ -83,7 +93,7 @@ class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
         with self.db.transaction():
             self.db.execute("UPDATE batches SET owner='hospital' WHERE item_id=? AND batch_no='NEW'", (self.pan,))
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (during(old), sale["id"]))
-        first = hikma_claim.claim(self.db, self.ctx, "shibin", old, old)
+        first = self.issue(old, old)
         lid = sale["lines"][0]["id"]
         for _ in range(2):
             self.s.return_items(self.ctx, sale["id"], {lid: 2}, refund_method="credit", reason="اختبار")
@@ -96,7 +106,7 @@ class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
         with self.db.transaction():
             self.db.execute("UPDATE batches SET owner='hospital' WHERE item_id=? AND batch_no='NEW'", (self.pan,))
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (during(old), sale["id"]))
-        first = hikma_claim.claim(self.db, self.ctx, "shibin", old, old)
+        first = self.issue(old, old)
         self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 3}, refund_method="credit", reason="اختبار")
         later = hikma_claim.claim(self.db, self.ctx, "shibin", new, new)
         self.assertEqual(first["due"] + later["due"], 1738)
@@ -116,6 +126,7 @@ class TestReissuedHikmaClaim(test_u3_3_hikma_claim.TestHikmaClaim):
         with self.db.transaction():
             self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (lot,))
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (during(old), sid))
+        self.issue(old, old)                     # the invoice has to be carried by a claim (Codex H6)
 
         record = audit.record
 

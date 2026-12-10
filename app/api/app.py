@@ -40,6 +40,7 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
+from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
@@ -140,7 +141,10 @@ IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
 AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
-AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),)     # the account count under /api/money/accounts/{id}/count
+# the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
+# supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
+# stock adjustment (Codex audit 10/12/2026 S2)
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"), ("/api/suppliers/", "/pay"), ("/api/items/", "/adjust"))
 
 
 def auto_once(path: str) -> bool:
@@ -455,7 +459,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     password_workers = CapacityLimiter(2)
     security_dir = s.data_dir / "security"          # the attempt budgets outlive a restart (track 10, security 2)
     # SD-04a: the guessing budgets, and the account itself is never locked (owner decision 09/12 16:24). A wrong
-    # password counts against the address it came from. Over the network the answer is a 429 at 10 on one
+    # password counts against the address it came from. Over the network the answer is a 429 at 5 on one
     # (address, account) and at 50 on the address alone. This PC itself is never locked out, but it is not left
     # without a ceiling either: 200 wrong passwords a minute, then a 429 that lifts by itself when the minute is
     # over - a brake, not a lock - so the person at the counter waits out a minute at worst. Without that ceiling
@@ -469,7 +473,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     # budget, so a colleague's typos slowed the next cashier down. The budget is now per (address, account),
     # with the address kept as a ceiling above it: the pair budget stops a run on one account without
     # touching a colleague, and the ceiling stops a run that walks through the account list instead.
-    password_pair_failures = RateLimiter(10, 60, "محاولات كثيرة على الحساب ده من الجهاز ده، انتظر دقيقة",
+    password_pair_failures = RateLimiter(5, 60, "محاولات كثيرة على الحساب ده من الجهاز ده، انتظر دقيقة",
                                          store=security_dir / "password_pair.json")
     pin_limiter = RateLimiter(10, 60, store=security_dir / "pin.json")
     setup_limiter = RateLimiter(10, 60)
@@ -676,8 +680,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def reserve():
             with db.transaction():
-                idempotency.drop_stale_auto(db, ctx, key)
-                hit = db.one("SELECT * FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?", ident)
+                hit = db.one("SELECT *, created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?) AS stale"
+                             " FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?",
+                             (f"-{idempotency.AUTO_KEY_SECONDS} seconds", *ident))
+                if hit and idempotency.stale(hit, key):
+                    idempotency.refuse_duplicate(key)
                 if not hit:
                     if replay_only:
                         raise Forbidden("الموافقة استُخدمت بالفعل", code="approval_used")
@@ -861,6 +868,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def _count_login_attempt(ip: str, account: str, kind: str) -> None:
         # the count is one pharmacy's business (SD-04b): the attempt is filed under the pharmacy the account
         # belongs to, and under none when the name belongs to no pharmacy or to more than one
+        if kind == "refused":
+            # Codex audit 4, P1 7: a refused sign-in writes nothing. It is counted in memory and written in one
+            # go later (login_attempts.flush), so a stream of guesses never touches the till's write lock - and the
+            # owner's screen still shows the tries the ceiling refused (it flushes before it reads).
+            login_attempts.note_refusal(db, ip, account)
+            return
         org_id = await run_in_threadpool(login_attempts.org_for, db, account)
         await run_in_threadpool(login_attempts.bump, db, ip, account, org_id, kind)
 
@@ -871,7 +884,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         username = str(b.get("username", "")).strip()
         peer = client_ip(req)
         # SD-04a: the budget is answered before the password is hashed, so a guess costs the PC no scrypt work
-        # at all. The pair budget (10 a minute) is the network's only: this PC is never refused for guessing at
+        # at all. The pair budget (5 a minute) is the network's only: this PC is never refused for guessing at
         # one account. Its own ceiling is the address budget below - 200 a minute for loopback, a brake that
         # lifts by itself after a minute (owner decision 09/12 16:24).
         peer = normalise_address(peer)
@@ -1041,7 +1054,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         cur = info.get("sha")
         token = None if offline else updater.read_token()
         # Review installs follow main only after their commit reaches it.
-        chan = updater.channel(info) if offline else updater.follow(info, updater.DEFAULT_REPO, token)
+        chan = updater.channel(info) if offline else updater.follow(info, updater.code_repo(), token)
         out = {"version": __version__, "installed": cur, "latest": None, "available": False, "channel": chan,
                "restarts_itself": os.environ.get("PHARM_LAUNCHER") == "1", "smart": _smart_status(None if offline else chan, info)}
         if offline:
@@ -1072,10 +1085,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return out
         token = updater.read_token()
         try:
-            m = su.read_manifest(su.GitHubSource(updater.DEFAULT_REPO, chan, token), keys)
+            m = su.read_manifest(su.GitHubSource(updater.update_repo(), chan, token), keys)   # M-063
             if m["channel"] != chan:
                 raise updater.UpdateError("حزمة التحديث لقناة تانية")
-            forward = su.meets_version_floor(home, m, info, updater.DEFAULT_REPO, token)   # never an older bundle
+            forward = su.meets_version_floor(home, m, info, updater.code_repo(), token)   # never an older bundle
         except (releases.ReleaseError, updater.UpdateError) as e:
             out["error"] = str(e)
             return out
@@ -1492,7 +1505,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def audit_list(req):
         qp = req.query_params
-        return J(await off_loop(audit.listing, db, ctx_of(req), qp.get("from", ""), qp.get("to", ""),
+        ctx = ctx_of(req)
+        # the refusals counted since the last flush are written before the read snapshot opens (a write inside one
+        # is refused): the screen the owner reads must show the tries that really happened (SD-04b)
+        await run_in_threadpool(login_attempts.flush, db)
+        return J(await off_loop(audit.listing, db, ctx, qp.get("from", ""), qp.get("to", ""),
                                 qp.get("user") or None, qp.get("group") or None))
 
     @handler
@@ -2389,17 +2406,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise Conflict(msg("backup.restore_warnings"), code="restore_warnings",
                            details={"warnings": backup_mod.warnings_ar(warned[:5])})
         pending = s.data_dir / "pending_restore.zip"
+        # the file is staged under a name the launcher never runs; only a committed request moves it to
+        # `pending_restore.zip`, so a power cut before the audit row exists leaves nothing runnable
+        # (Codex audit 2026-12-10, U5)
+        staging = s.data_dir / backup_mod.RESTORE_STAGING
         marker = s.data_dir / backup_mod.RESTORE_ACCEPTED
+        staging.unlink(missing_ok=True)
         try:
-            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
-                              encoding="utf-8")
-        except OSError:
-            log.exception("the restore confirmation marker could not be written")
-            raise ValidationFailed(msg("backup.confirm_not_saved")) from None
-        try:
-            candidate.replace(pending)
+            candidate.replace(staging)
         except OSError as e:
-            marker.unlink(missing_ok=True)          # a go-ahead without its file would accept the next one
+            staging.unlink(missing_ok=True)
             raise ValidationFailed(msg("backup.stage_failed").format(detail=str(e))) from e
         try:
             with db.transaction():
@@ -2407,11 +2423,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              after={"backup_at": info.get("created_at"), "bytes": info.get("bytes"),
                                     "items": (info.get("counts") or {}).get("items"),
                                     "warnings": len(warned)})
-        except Exception:      # an unaudited restore does not run: the two files go, so the next start is normal
+        except BaseException:   # a power cut too: an unrecorded restore must never become runnable
             log.exception("the restore request could not be recorded in the audit log; nothing was staged")
-            marker.unlink(missing_ok=True)
-            pending.unlink(missing_ok=True)
+            staging.unlink(missing_ok=True)
             raise
+        try:
+            staging.replace(pending)                 # from here the next start runs it
+            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
+                              encoding="utf-8")
+        except OSError as e:
+            # without the owner's go-ahead the file must not run: it goes back out rather than restore on a guess
+            log.exception("the restore could not be put in place for the next start")
+            pending.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            raise ValidationFailed(msg("backup.confirm_not_saved")) from e
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
@@ -3158,7 +3183,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                 shortage_reason=b.get("shortage_reason") or None,
                                 zero_uncounted=b.get("zero_uncounted", False), reason=b.get("reason"),
                                 zero_reason=b.get("zero_reason") or None, uncounted_item_ids=ids,
-                                uncounted_confirmation=confirmation))
+                                uncounted_confirmation=confirmation,
+                                lines_confirmation=b.get("lines_confirmation") or None))
 
     @handler
     async def counts_approve(req):
@@ -3176,10 +3202,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ids = [item_id, *ids[1:]]
                 if confirmation is None:
                     confirmation = revision
+        lines_confirmation = b.get("lines_confirmation")
+        if not isinstance(lines_confirmation, str) or not lines_confirmation.strip():
+            # Codex audit 10/12/2026 S3: the approval posts the figures in the report the approver read. A recount
+            # or a correction recorded after he opened it used to be posted unseen; the route now names the report.
+            raise ValidationFailed("افتح «تقرير الجرد والفروق» قبل الاعتماد: الاعتماد يتم على الأرقام التي شاهدتها",
+                                   code="count_preview_required")
         return J(await run_in_threadpool(counting.approve, ctx, req.path_params["id"], zero_uncounted=zero,
                                          reason=b.get("reason"), reasons=reasons,
                                          shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
-                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation))
+                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation,
+                                         lines_confirmation=lines_confirmation.strip()))
 
     @handler
     async def counts_cancel(req):
@@ -3334,8 +3367,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_consumption(req):
         ctx = ctx_of(req)
         data, name, fields = await _upload(req)
-        return J(import_consumption(db, ctx, data, name, period_start=str(fields.get("period_start", "")),
-                                    period_end=str(fields.get("period_end", "")),
+        return J(import_consumption(db, ctx, data, name,
+                                    period_start=read_day_required(str(fields.get("period_start", "")),
+                                                                    required_message="تاريخ بداية الفترة مطلوب"),
+                                    period_end=read_day_required(str(fields.get("period_end", "")),
+                                                                  required_message="تاريخ نهاية الفترة مطلوب"),
                                     qty_unit=fields.get("qty_unit") or "pack",
                                     dry_run=fields.get("apply") != "1"))
 
@@ -3725,6 +3761,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
+        # The count belongs to the shift the screen showed, and a close that names none closed whichever shift was
+        # open when it arrived: a screen left open for a shift another till closed since then closed the NEXT
+        # shift with the earlier count, and that shift showed a shortage it never had (Codex C2; #324 M2-06
+        # guarded only the close that names its shift). The screen always sends it.
+        if not shift:
+            raise ValidationFailed(msg("cash.shift_required"), code="shift_required")
         # a count is a map of notes or an amount, never an empty list or nothing at all (#324 M2-19)
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):
@@ -3920,8 +3962,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             b = await body(req)
+            # Codex H8: the advance is fixed at the agreed 10,000 a branch, so the screen need not send it
+            adv = b.get("advance")
             return J(hk.save_settings(db, ctx, str(b.get("branch") or ""), b.get("customer_id") or None,
-                                      _int(b.get("advance"), "advance")))
+                                      None if adv is None else _int(adv, "advance")))
         ctx.require("costs.read")
         ctx.require("sales.totals")
         return J(hk.settings(db, ctx.org_id))
@@ -4032,7 +4076,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'✓ مطابق' if not diff else ('✕ عجز' if diff < 0 else '⚠ زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
         # #81: drawer-open commands (the printer cannot confirm the drawer physically opened)
         drawer = "".join(f"<tr><td><small>{t(d['at'])} {e(d.get('by') or '')} — {e(d.get('reason') or '')}"
                          f"{(' : ' + e(d['note'])) if d.get('note') else ''}{' (فشل)' if d.get('outcome') == 'failed' else ''}</small></td><td></td></tr>"
@@ -4058,7 +4102,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # the drawer short of the change the next shift needs says so here too, with what was wanted
             short = ""
             if r.get("float_short"):
-                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                short = (f"<tr class='t'><td>الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
@@ -4895,9 +4939,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def lifespan(_app):
         from ..core.daily import DailyChecks
         daily = DailyChecks(db)
+        refusals = login_attempts.RefusalFlusher(db)
         if auto_backup:
             autob.start()
             daily.start()
+            refusals.start()
             from ..catalog import matching
             threading.Thread(target=matching.prewarm, args=(db,), daemon=True, name="catalog-search").start()
             # #202: stock integrity check on every start, in the background so the screens open at once
@@ -4909,6 +4955,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         finally:
             if auto_backup:
                 daily.stop()
+                refusals.stop()
                 await run_in_threadpool(autob.stop)
 
     from .hostcheck import HostAllowlist

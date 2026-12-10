@@ -74,8 +74,9 @@ class TestMigrateWithoutBackupIsAudited(unittest.TestCase):
             db.close()
 
     def test_skip_is_recorded_even_when_a_later_migration_fails(self):
-        # Codex P1 on #550: each migration commits on its own; one applied, the next fails -> the change is in
-        # the data without a backup, so the skip must be in the audit log all the same
+        # Codex P1 on #550: the skip must be in the audit log even when the update does not finish. Since the
+        # audit of 2026-12-10 (U2) the pending migrations are one transaction, so the batch is rolled back
+        # whole: nothing is applied, and the record says so instead of naming a migration that is not there.
         mig = self.tmp / "mig2"
         shutil.copytree(dbmod.MIGRATIONS_DIR, mig)
         (mig / "9998_ok.sql").write_text("UPDATE organizations SET name = 'changed';\n", encoding="utf-8")
@@ -88,11 +89,13 @@ class TestMigrateWithoutBackupIsAudited(unittest.TestCase):
                 self.open(create=True)
         db = Database(self.s.db_path)
         try:
-            self.assertIsNotNone(db.one("SELECT 1 FROM schema_migrations WHERE version='9998_ok'"))
+            self.assertIsNone(db.one("SELECT 1 FROM schema_migrations WHERE version='9998_ok'"),
+                              "half of a failed batch stayed applied")
             rows = self.rows(db)
             self.assertEqual(len(rows), 1)
             after = json.loads(rows[0]["after_json"])
-            self.assertEqual(after["applied"], ["9998_ok"])
+            self.assertEqual(after["applied"], [])
+            self.assertIn("9998_ok", after["pending"])
             self.assertIn("9999_bad", after["pending"])
             self.assertEqual(audit.verify_chain(db), [])
         finally:

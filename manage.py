@@ -233,6 +233,17 @@ def cmd_init(a, s):
 def cmd_serve(a, s):
     import uvicorn
     from app.api.app import create_app
+    # a second copy of the program (or a restore from the command line) must not write the same database: the
+    # installed launcher holds this lock already, so only a direct `manage.py serve` takes it here
+    # (Codex audit 2026-12-10, U4)
+    _serve_lock = None
+    if os.environ.get("PHARM_LAUNCHER") != "1":
+        import release_bootstrap as releases
+        _serve_lock = releases.stage0_lock(releases.code_home(Path(s.data_dir)))
+        try:
+            _serve_lock.__enter__()
+        except releases.ReleaseError:
+            sys.exit("البرنامج شغال بالفعل (أو فيه تحديث أو استرجاع جاري): لم تُفتح نسخة تانية. لم يتغيّر شيء.")
     if a.host not in ("127.0.0.1", "localhost") and not s.cookie_secure:
         print("تنبيه: البرنامج مفتوح على شبكة الصيدلية (واي فاي) من غير HTTPS — استخدمه على شبكة الصيدلية المقفولة بباسورد بس.",
               file=sys.stderr)
@@ -299,9 +310,33 @@ def cmd_preflight(a, s):
 
 def cmd_restore(a, s):
     from app.core import backup
+    import release_bootstrap as releases
     if not a.yes:
         print("أوقف البرنامج أولًا (أغلق نافذة serve)، ثم أعد الأمر مع --yes")
         sys.exit(2)
+    # the running program holds this lock for its whole life, so taking it here is what "stop the program first"
+    # actually checks: a restore under a cashier who is still writing loses everything written after the swap
+    # (Codex audit 2026-12-10, U4). The restore the installed launcher runs from the first-run screen is the one
+    # exception: the launcher holds this lock for its whole life and runs the restore before it starts the program,
+    # so it is not checked twice (PHARM_LAUNCHER, as for serve - Codex P1 on #769).
+    if os.environ.get("PHARM_LAUNCHER") == "1":
+        _restore_now(a, s)
+        return
+    lock = releases.stage0_lock(releases.code_home(Path(s.data_dir)))
+    try:
+        lock.__enter__()
+    except releases.ReleaseError:
+        print("البرنامج شغال دلوقتي (أو فيه تحديث/استرجاع جاري): اقفل البرنامج الأول، وبعدين أعد الأمر."
+              " لم يتغيّر شيء في بياناتك.")
+        sys.exit(2)
+    try:
+        _restore_now(a, s)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _restore_now(a, s):
+    from app.core import backup
     try:
         r = backup.restore(Path(a.archive), Path(s.db_path), s.upload_dir,
                            _backups(a.pre_dir, s, "pre-restore"),
@@ -804,18 +839,19 @@ def _smart_update(a, s, root: Path):
     if not (a.select_prepared or a.apply_prepared):
         info = updater.installed(s.data_dir)
         token = None if a.from_bundle else updater.read_token()
-        chan = (updater.channel(info) or "main") if a.from_bundle else updater.follow(info, a.repo, token)
+        chan = (updater.channel(info) or "main") if a.from_bundle else updater.follow(info, updater.code_repo(), token)
         if chan is None:
             raise updater.UpdateError("النسخة دي متثبتة من فرع تجربة، والنسخة الرسمية لسه ما وصلتلهاش؛ لم يتغير شيء")
         if a.ref and a.ref != chan:
             raise updater.UpdateError("التحديث يتبع قناة النسخة المثبّتة فقط")
         source = (su.FolderSource(Path(a.from_bundle)) if a.from_bundle
-                  else su.GitHubSource(a.repo, chan, token))
+                  else su.GitHubSource(a.repo or updater.update_repo(), chan, token))
         if a.check:
             m = su.read_manifest(source, update_sign.trusted_keys(legacy))
             if m["channel"] != (chan or updater.channel(info) or "main"):
                 raise updater.UpdateError("حزمة التحديث لقناة تانية")
-            available = su.meets_version_floor(su.home_of(s.data_dir), m, info, getattr(source, "repo", None), token)
+            available = su.meets_version_floor(su.home_of(s.data_dir), m, info,
+                                            None if a.from_bundle else updater.code_repo(), token)
             print("Signed update available:" if available else "No newer signed update:", m["sha"])
             return
         out = su.prepare(s, source, legacy=legacy)
@@ -998,7 +1034,7 @@ def main(argv=None):
     up.add_argument("--check", action="store_true", help="just say if an update exists")
     up.add_argument("--rollback", action="store_true", help="select previous complete code; does not restore data")
     up.add_argument("--from-zip", help="retired; use --prepare --from-bundle DIR")
-    up.add_argument("--repo", default=os.environ.get("PHARM_UPDATE_REPO", "abdulqawiatef99-cyber/pharmacy-system"))
+    up.add_argument("--repo", default=None, help="repository of the signed bundles (default: PHARM_UPDATE_REPO, ~/.pharmacy/update_repo.txt, else the program's own, M-063)")
     up.add_argument("--ref", default=None, help="branch to update from; default: the install's channel (main or develop)")
     up.add_argument("--force", action="store_true")
     up.add_argument("--backup-dir", default=None)

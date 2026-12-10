@@ -1,0 +1,48 @@
+"""The pharmacy's clock: one day, Africa/Cairo, whatever the PC's timezone is.
+
+Every "today", every day boundary and every date read from a stored timestamp goes through this module, so a PC
+set to another timezone cannot make "today" mean two different days on the same screen. Timestamps stay UTC.
+
+Windows ships no IANA time-zone database and tzdata is not in requirements.txt, so the module must still work
+when the name cannot be resolved: it falls back to the machine's own zone worked out per moment (astimezone),
+which keeps each day's daylight-saving hour right instead of freezing one offset taken at import time.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+    PHARMACY_TZ = ZoneInfo("Africa/Cairo")
+except Exception:                     # no tzdata: the machine's own zone, per moment (see the docstring)
+    PHARMACY_TZ = None
+
+STAMP = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def pharmacy_tz():
+    """Cairo when this machine can name it, None when it cannot (None = the machine's own zone)."""
+    return PHARMACY_TZ
+
+
+def local_today() -> date:
+    """The pharmacy's today."""
+    tz = pharmacy_tz()
+    return datetime.now(tz).date() if tz else datetime.now().astimezone().date()
+
+
+def local_day_bounds(day: date) -> tuple[str, str]:
+    """UTC ISO bounds of a calendar day in the pharmacy's timezone, whatever the PC is set to."""
+    tz = pharmacy_tz()
+    if tz is None:
+        start = datetime.combine(day, time.min).astimezone().astimezone(timezone.utc)
+        end = datetime.combine(day + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
+    else:
+        start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+        end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
+    return start.strftime(STAMP), end.strftime(STAMP)
+
+
+def local_date_of(utc_iso: str) -> date:
+    """The pharmacy's date of a stored UTC timestamp."""
+    return datetime.strptime(utc_iso, STAMP).replace(tzinfo=timezone.utc).astimezone(pharmacy_tz()).date()

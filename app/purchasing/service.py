@@ -238,9 +238,14 @@ class Purchasing:
                                code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         rows = []
-        # M-021: catalog matching is a read; resolve every line before the write transaction is opened so
-        # the lock covers only the inserts, the totals and the audit row (needs app/catalog/matching.py
-        # confirmed read-only - see the proposal).
+        # M-021, the import path only: catalog matching is a read, so every line is resolved before the write
+        # transaction is opened and the lock covers just the inserts, the totals and the audit row (needs
+        # app/catalog/matching.py confirmed read-only - see the proposal). The other two callers still match
+        # inside a write transaction and are out of this patch's scope: _rematch (from update_header) and add_line.
+        dup = self._duplicate_file_id(ctx, file_id)   # the same file twice: refuse before the matching work
+        if dup:
+            raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+                           details={"invoice_id": dup})
         for n, l in enumerate(ex.lines, start=1):
             row = {
                 "id": new_id(), "invoice_id": inv_id, "org_id": ctx.org_id, "line_no": n,
@@ -257,16 +262,12 @@ class Purchasing:
             self._apply_match(ctx, row, supplier_id)
             rows.append(row)
         with self.db.transaction():
-            if file_id:
-                # asked again under the write lock: two uploads of one file both passed the check in
-                # import_file before either draft existed, and both could be approved (#324 S18)
-                dup = self.db.one(
-                    "SELECT pi.id FROM purchase_invoices pi JOIN source_files f ON f.id=pi.source_file_id"
-                    " WHERE pi.org_id=? AND pi.status<>'cancelled' AND f.sha256=(SELECT sha256 FROM source_files"
-                    " WHERE id=? AND org_id=?)", (ctx.org_id, file_id, ctx.org_id))
-                if dup:
-                    raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
-                                   details={"invoice_id": dup["id"]})
+            # asked again under the write lock: two uploads of one file both passed the check in
+            # import_file before either draft existed, and both could be approved (#324 S18)
+            dup = self._duplicate_file_id(ctx, file_id)
+            if dup:
+                raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+                               details={"invoice_id": dup})
             # the program's own serial (0041, owner: shown next to the supplier's invoice number), per branch
             self.db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'purchase',1)"
                             " ON CONFLICT(org_id, branch_id, kind) DO NOTHING", (ctx.org_id, ctx.branch_id))
@@ -291,6 +292,18 @@ class Purchasing:
                          after={"method": ex.method, "lines": len(ex.lines), "file_id": file_id,
                                 "warnings": ex.warnings})
         return inv_id
+
+    def _duplicate_file_id(self, ctx: Context, file_id: str | None) -> str | None:
+        """The live invoice already made from this source file, if any. One read, no write, so the same
+        call is safe both before the write transaction (the early refusal) and inside it (the race guard:
+        two uploads of one file pass every read check at once, #324 S18)."""
+        if not file_id:
+            return None
+        row = self.db.one(
+            "SELECT pi.id FROM purchase_invoices pi JOIN source_files f ON f.id=pi.source_file_id"
+            " WHERE pi.org_id=? AND pi.status<>'cancelled' AND f.sha256=(SELECT sha256 FROM source_files"
+            " WHERE id=? AND org_id=?)", (ctx.org_id, file_id, ctx.org_id))
+        return row["id"] if row else None
 
     def _own_supplier(self, ctx: Context, supplier_id: str) -> None:
         if not self.db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id)):
@@ -397,7 +410,8 @@ class Purchasing:
         item_ids = {l["item_id"] for l in lines if l["item_id"]}
         items = {}
         for iid in item_ids:
-            it = self.db.one("SELECT id, public_price, is_drug, pack_size FROM items WHERE id=? AND org_id=?",
+            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service"
+                             " FROM items WHERE id=? AND org_id=?",
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
@@ -1519,14 +1533,22 @@ class Purchasing:
 def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch_id: str | None, *,
                  unmatched_credit: dict[str, int] | None = None) -> list[dict]:
     """Every receipt of one lot in ledger order, with what is still its own: `left` = received, minus what
-    its cancellation reversed, minus what went back to its supplier; `took` = those returns as
-    (units, piasters credited for them, tax included). A return made from an invoice (part 3 item 6b) names
-    its purchase line and is taken from that receipt first; a return by item and lot is taken from that
-    supplier's receipts of the lot, oldest first (Codex P1 x2 on #396). If requested, record excess
-    credit from legacy returns that exhausted a known supplier's receipts before taking all their units."""
+    its cancellation reversed, minus what went back to its supplier; `on_shelf` = those units still on the
+    shelf, after the units that left it since (a sale, damage, a count adjustment, a transfer) are taken oldest
+    receipt first, the way the shelf empties; `took` = those returns as (units, piasters credited for them,
+    tax included). A return made from an invoice
+    (part 3 item 6b) names its purchase line and is taken from that receipt first; a return by item and lot is
+    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396). If requested, record
+    excess credit from legacy returns that exhausted a known supplier's receipts before taking all their units.
+
+    The sales part is Codex audit 10/12/2026 P1: a receipt whose units were all sold still counted as fully
+    returnable, so a return took the units another supplier delivered off the shelf and credited the first
+    supplier's account for them. A lot is one number on the shelf, but each unit on it belongs to the receipt
+    that brought it, and the oldest units are the ones that leave first."""
     receipts: list[dict] = []
     invoiced_suppliers = set()
     by_line: dict[str, dict] = {}
+    shelf: list[dict] = []          # the receipts whose units are still on the shelf, oldest first
     for r in db.all(
             "SELECT m.rowid seq, m.id, m.qty_delta, m.movement_type, m.ref_type, m.ref_id, m.ref_line_id,"
             " pi.supplier_id bought_from, sr.supplier_id returned_to, sl.unit_value,"
@@ -1536,21 +1558,26 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             " LEFT JOIN supplier_returns sr ON m.movement_type='supplier_return' AND sr.id=m.ref_id AND sr.org_id=m.org_id"
             " LEFT JOIN supplier_return_lines sl ON m.movement_type='supplier_return' AND sl.id=m.ref_line_id"
             " WHERE m.org_id=? AND m.branch_id=? AND m.item_id=? AND m.batch_id IS ?"
-            " AND m.movement_type IN ('purchase','opening','purchase_reversal','supplier_return') ORDER BY m.rowid",
+            " AND m.qty_delta<>0 AND coalesce(m.ref_type,'')<>'pack_fix' ORDER BY m.rowid",
             (ctx.org_id, branch_id, item_id, batch_id)):
-        if r["movement_type"] in ("purchase", "opening"):
-            if r["qty_delta"] > 0:
-                p = {"seq": r["seq"], "id": r["id"], "ref_id": r["ref_id"] if r["ref_type"] == "purchase_invoice" else None,
-                     "supplier_id": r["bought_from"], "line_id": r["ref_line_id"],
-                     "invoice_status": r["invoice_status"], "left": r["qty_delta"], "took": []}
-                receipts.append(p)
-                if p["ref_id"] and p["line_id"]:
-                    by_line[p["line_id"]] = p
-                    invoiced_suppliers.add(p["supplier_id"])
+        if r["qty_delta"] > 0:
+            p = {"seq": r["seq"], "id": r["id"], "ref_id": r["ref_id"] if r["ref_type"] == "purchase_invoice" else None,
+                 "supplier_id": r["bought_from"], "line_id": r["ref_line_id"],
+                 "invoice_status": r["invoice_status"], "left": r["qty_delta"], "took": [],
+                 # the units of this receipt still on the shelf: `left` minus whatever has left the shelf since
+                 # (a sale, damage, a count adjustment), oldest receipt first. Only these may go back to the
+                 # supplier — `left` answers «how much of this receipt was never returned» (Codex 10/12/2026 P1)
+                 "on_shelf": r["qty_delta"]}
+            receipts.append(p)
+            shelf.append(p)
+            if p["ref_id"] and p["line_id"]:
+                by_line[p["line_id"]] = p
+                invoiced_suppliers.add(p["supplier_id"])
         elif r["movement_type"] == "purchase_reversal":
             p = by_line.get(r["ref_line_id"])
             if p:
                 p["left"] = max(p["left"] + r["qty_delta"], 0)
+                p["on_shelf"] = max(p["on_shelf"] + r["qty_delta"], 0)
         elif r["returned_to"]:
             n, tax = -r["qty_delta"], r["tax_value"]
             named = by_line.get(r["purchase_line_id"])
@@ -1560,10 +1587,24 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
                 if p["supplier_id"] == r["returned_to"] and p["left"] > 0:
                     t = min(n, p["left"])
                     p["left"] -= t
+                    p["on_shelf"] = max(p["on_shelf"] - t, 0)      # it left the shelf with the return
                     p["took"].append((t, t * (r["unit_value"] or 0) + tax, r["purchase_line_id"]))
                     tax = 0                   # the row's tax is credited once, with its first units
                     n -= t
             if n > 0 and unmatched_credit is not None and r["returned_to"] in invoiced_suppliers:
                 supplier = r["returned_to"]
                 unmatched_credit[supplier] = unmatched_credit.get(supplier, 0) + n * (r["unit_value"] or 0) + tax
+        else:
+            # units that left the lot without naming a receipt: a sale, damage, a count adjustment, a transfer.
+            # The oldest units on the shelf are the ones that go (Codex audit 10/12/2026 P1), so `left` answers
+            # «what does this receipt still own on the shelf», which is the only quantity a supplier may take back.
+            gone = -r["qty_delta"]
+            while gone > 0 and shelf:
+                p = shelf[0]
+                if p["on_shelf"] <= 0:
+                    shelf.pop(0)
+                    continue
+                take = min(gone, p["on_shelf"])
+                p["on_shelf"] -= take
+                gone -= take
     return receipts

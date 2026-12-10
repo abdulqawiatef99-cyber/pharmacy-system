@@ -365,3 +365,19 @@ approves now, e.g. an item whose cost was never recorded). Also rejected: a seco
 the screen — the screen prints the server's list, so the two cannot drift.
 **Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
 route restores the previous screen, and `approve()` is untouched.
+
+## ADR-030 The hourly backup reads only the audit rows added since the last clean full walk (review M-061, 10/12/2026)
+**Context.** Every backup verified the audit chain of its snapshot from row 1. The log is never trimmed, so the check grew
+without end on the disk the till sells from (finding M-061 of the 04/12 full review).
+**Decision.** `audit.verify_chain_recent()`: after a clean full walk the process keeps a checkpoint in memory (the
+newest verified row) and later checks walk only the rows after it, once that row is unchanged. A full walk runs
+again at least every 24 hours (also on a quiet day, from the backup's `no_changes` path) and every time while the
+chain is broken. `backup.create` uses it for every backup it writes (scheduled, before an update, a database
+update or an E-Stock move, or by hand); opening a backup to restore it and the update's before / after comparison
+walk everything (`verify_chain`).
+**Consequences.** An old row edited without re-hashing is found within a day instead of at the next backup
+(`docs/SECURITY.md`, *How often the whole chain is read*). A consistent re-hash and the newest rows deleted are
+still caught only by the audit anchor at the next backup, as before. Every program start walks the whole chain.
+**Rejected:** a checkpoint stored in the database or a file beside it (whoever edits a row can edit it too).
+**Rollback:** `logical_problems(..., recent_audit=True)` back to `logical_problems(...)` in `backup.create` and the
+`_audit_chain_broken_today()` call out of `AutoBackup._run`; nothing is stored, so nothing has to be undone.
