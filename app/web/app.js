@@ -104,6 +104,15 @@ function exactPiasters(v) {
   const n = Number(m[2]) * 100 + Number((m[3] || "").padEnd(2, "0"));
   return Number.isSafeInteger(n) ? (m[1] ? -n : n) : null;
 }
+// the tax of one pack, three decimals: 31.345 is 31345 milli-piasters (a piastre is 10 milli). A fourth decimal
+// or a stray letter goes to the server as typed and is refused there, never rounded here.
+function exactMilli(v) {
+  const m = /^\s*(-?)(\d+)(?:[.,](\d{1,3}))?\s*$/.exec(digits(v));
+  if (!m) return null;
+  const n = Number(m[2]) * 1000 + Number((m[3] || "").padEnd(3, "0"));
+  return Number.isSafeInteger(n) ? (m[1] ? -n : n) : null;
+}
+const milliText = (m) => (m == null ? "" : (m / 1000).toFixed(3).replace(/\.?0+$/, ""));
 // a typed whole number; "2.5" goes to the server as typed and is refused there, never cut to 2 by parseInt
 const typedWhole = (v) => { const t = digits(v).trim(); if (t === "") return null; const n = Number(t); return Number.isInteger(n) ? n : t; };
 const pct = (bp) => (bp == null ? "" : (bp / 100).toString());
@@ -2275,7 +2284,8 @@ let CUR = null;
 
 const FIELD_AR = { raw_name: "اسم الصنف", raw_code: "الكود", raw_barcode: "الباركود", qty: "الكمية",
   bonus_qty: "البونص", public_price: "سعر الجمهور", discount_bp: "الخصم", discount_pct: "الخصم",
-  unit_net_price: "الصافي", tax_amount: "الضريبة", line_total: "الإجمالي", batch_no: "التشغيلة",
+  unit_net_price: "الصافي", tax_amount: "الضريبة", unit_tax_milli: "ضريبة العلبة",
+  line_total: "الإجمالي", batch_no: "التشغيلة",
   expiry_date: "الصلاحية", distributor_margin: "هامش الموزع" };
 const SRC_LABEL = { read: "مقروء", inferred: "محسوب", ai: "قراءة آلية", user: "أدخله المستخدم", db: "من قاعدة البيانات" };
 
@@ -2411,7 +2421,7 @@ function renderInvoice(keepPicker = true) {
         <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span></div>
       <div class="tablewrap invoice-lines" data-invoice="${esc(inv.id)}" tabindex="0" role="region" aria-label="أصناف فاتورة الشراء"><table class="lines">
         <thead><tr><th>#</th><th>الصنف</th><th>كمية</th><th>الرصيد</th><th data-purchase-bonus ${inv.supplier_type === "warehouse" ? "hidden" : ""}>بونص</th><th>سعر الجمهور</th><th>خصم %</th>
-          <th title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده">هامش الموزع</th><th>الصافي</th><th>ضريبة السطر</th><th>الإجمالي</th><th>التشغيلة</th><th>الصلاحية</th><th></th></tr></thead>
+          <th title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده">هامش الموزع</th><th>الصافي</th><th title="ضريبة العلبة الواحدة بثلاثة أرقام عشرية زي ما هي على الورقة: 31.345">ضريبة العلبة</th><th>ضريبة السطر</th><th>الإجمالي</th><th>التشغيلة</th><th>الصلاحية</th><th></th></tr></thead>
         <tbody>${lines.map(renderLine).join("")}</tbody>
       </table></div>
     </section>
@@ -2436,7 +2446,9 @@ function renderInvoice(keepPicker = true) {
         ${i.details?.expected != null ? ` (المتوقع ${money(i.details.expected)})` : ""}
         ${i.code === "low_confidence" && draft ? ` [${esc(FIELD_AR[i.field] || i.field)}] <button class="btn small secondary" data-confirm="${esc(i.line_id)}" data-cfield="${esc(i.field)}">القيمة صحيحة</button>` : ""}
         ${i.code === "unreadable" ? ` [${esc(FIELD_AR[i.field] || i.field)}]` : ""}
-        ${(["total_mismatch", "line_total_mismatch", "net_price_mismatch", "short_expiry", "very_short_expiry", "slow_before_expiry"].includes(i.code) || i.code.startsWith("unusual_")) && draft && ME.permissions.includes("purchases.approve")
+        ${i.code === "line_tax_not_vat_rate" && draft && ME.permissions.includes("purchases.edit")
+          ? `<button class="btn small secondary" data-vat="${esc(i.line_id)}" data-vatvalue="${i.details.expected}">حط ضريبة السطر ${money(i.details.expected)}</button>` : ""}
+        ${(["total_mismatch", "line_total_mismatch", "net_price_mismatch", "line_tax_not_vat_rate", "short_expiry", "very_short_expiry", "slow_before_expiry"].includes(i.code) || i.code.startsWith("unusual_")) && draft && ME.permissions.includes("purchases.approve")
           ? `<button class="btn small secondary" data-ack="${esc(i.code)}" data-ackline="${esc(i.line_id || "")}">${i.code.startsWith("unusual_") ? "تأكيد القيمة مع ذكر السبب" : "قبول الفرق مع ذكر السبب"}</button>` : ""}</li>`).join("")}
       ${warns.map((i) => `<li class="${i.level === "info" ? "muted" : "warn"}">${i.line_id ? `سطر ${lineNo[i.line_id]}: ` : ""}${esc(i.message)}${i.details?.other_line ? ` (سطر ${lineNo[i.details.other_line]})` : ""}
         ${i.details?.mergeable && draft ? `<button class="btn small secondary" data-merge="${esc(i.details.other_line)}" data-mergewith="${esc(i.line_id)}">دمج السطرين</button>` : ""}
@@ -2447,6 +2459,12 @@ function renderInvoice(keepPicker = true) {
     <div class="row invoice-actions">
       ${draft ? `<button class="btn" id="approve" ${CUR.can_approve && (ME.permissions.includes("purchases.approve") || ME.permissions.includes("purchases.edit")) ? "" : "disabled"}>اعتماد الفاتورة وإضافتها للمخزون</button>
         ${fileUrl ? `<button class="btn secondary" id="addLine">إضافة سطر ناقص من الملف</button>` : ""}` : ""}
+      ${draft && CUR.vat_button && ME.permissions.includes("purchases.edit")
+        ? `<button class="btn secondary" id="vatApply" title="ضريبة كل صنف على صافي السطر كله، بتتحسب من جديد مش بتتزوّد">ضريبة الأصناف</button>` : ""}
+      ${draft && inv.vat_applied_at && ME.permissions.includes("purchases.edit")
+        ? `<button class="btn secondary" id="vatUndo">تراجع عن ضريبة الأصناف</button>` : ""}
+      ${draft && inv.vat_applied_at
+        ? `<small class="badge b-warn" id="vatBadge" role="status" hidden>⚠ الصافي اتغير بعد ما الضريبة اتكتبت: اضغط «ضريبة الأصناف» تاني</small>` : ""}
       ${inv.status === "approved" ? `<button class="btn secondary" id="invLabels">اطبع ملصقات الفاتورة</button>` : ""}
       ${inv.status !== "cancelled" ? `<button class="btn danger" id="cancelInv">إلغاء الفاتورة</button>` : ""}
     </div>
@@ -2461,6 +2479,7 @@ function renderInvoice(keepPicker = true) {
   if (keep) $("#qaSlot").replaceWith(picker);
   else if (draft) bindQuickAdd();
   updatePurchaseBonus(inv.supplier_type);
+  refreshVatBadge();
   if (keep) picker.dispatchEvent(new Event("invoice-lines-changed"));
   purchaseTabs(inv.id);
 }
@@ -2548,6 +2567,7 @@ function quickAddHtml() {
       <small class="badge b-warn" id="qaPriceWarning" role="status" hidden></small></label>`,
     tax_margin: `<label class="f" title="الرقم اللي في ورقة الموزع زي «4+4» (اكتب 4)">هامش الموزع للعلبة<input id="qaMargin" autocomplete="off" type="number" min="0" step="0.01" class="narrow"></label>
       <label class="f">ضريبة السطر<input id="qaTax" autocomplete="off" type="number" min="0" step="0.01" class="narrow"></label>
+      <button type="button" class="btn small secondary" id="qaVat" title="ضريبة الصنف على السطر كله: الصافي × الكمية × نسبة الصنف">ضريبة الصنف</button>
       <label class="f">معاملة الضريبة<select id="qaTaxMode"><option value="0">مضافة على الصافي</option><option value="1">مشمولة في الصافي</option></select></label>`,
   };
   const order = CUR.entry_order;
@@ -2569,9 +2589,14 @@ function bindQuickAdd() {
   if (!q) return;
   const picker = $("#qa"), price = $("#qaPrice");
   let item = null, entryItemId;
+  // the item's own VAT rate (items.vat_bp): what the «ضريبة» button multiplies the line by, 14% until the card says
+  // the item's own rate and nothing else: a drug is 0%, and the program has no general 14% to fall back on
+  const vatBp = () => Math.max(0, Math.round(Number(item?.vat_bp ?? 0)));
   const warnPrice = () => showPurchasePriceWarning($("#qaPriceWarning", picker), item?.public_price, price.value);
   const showPicked = (it) => {
     $("#qaPicked").textContent = `العبوة ${it.pack_size} ${unitName(it)} · الرصيد الحالي ${fmtStock(it.stock_qty, it) || "0"}`;
+    const vat = $("#qaVat", picker);
+    if (vat) vat.textContent = it.vat_bp ? `ضريبة ${Math.round(Number(it.vat_bp)) / 100}%` : "ضريبة الصنف";
     // U2-3: said at once, not after saving: the item is already on the invoice
     const twins = (CUR?.lines || []).filter((l) => l.item_id === it.id);
     if (twins.length) $("#qaPicked").textContent += ` · ⚠ الصنف ده موجود في ${twins.map((l) => `سطر ${l.line_no}${l.expiry_date ? ` (صلاحية ${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}${l.batch_no ? `، تشغيلة ${l.batch_no}` : "، من غير تشغيلة"})` : ""}`).join("، ")}: لو نفس الصلاحية والتشغيلة زوّد الكمية هناك`;
@@ -2800,6 +2825,15 @@ function bindQuickAdd() {
     });
   };
   $("#qaAdd").addEventListener("click", add);
+  // «ضريبة الصنف» (owner 09/12/2026; named for the item's rate, not a fixed 14%, 10/12): the line's VAT at the item's own rate, in whole piasters, never a float.
+  // A per-box tax typed on a line of two boxes is what cost the Ibn Sina invoice 31.33: the button fills the line.
+  $("#qaVat", picker)?.addEventListener("click", () => {
+    const net = exactPiasters($("#qaNet").value), qty = typedWhole($("#qaQty").value);
+    if (net == null || !(Number(qty) > 0)) { toast("اكتب سعر الصيدلي والكمية الأول", true); return; }
+    if (!vatBp()) { toast("الصنف ليس له نسبة ضريبة: حدّدها من بطاقة الصنف الأول", true); return; }
+    $("#qaTax").value = money(Math.round((net * qty * vatBp()) / 10000));
+    $("#qaTaxMode").value = "0";
+  });
   // U2-1: Enter moves to the next box, the last one adds the line and goes back to the item search; the arrows
   // move between the boxes; U2-2: a number box is selected on focus, so typing replaces it
   picker.querySelectorAll("[data-entry-field] :is(input, select)").forEach((el) => {
@@ -2937,6 +2971,8 @@ function renderLine(l) {
     <td data-label="خصم %">${fieldInput(l, "discount_bp", pct(l.discount_bp))}</td>
     <td data-label="هامش الموزع">${fieldInput(l, "distributor_margin", moneyInput(l.distributor_margin || 0))}</td>
     <td data-label="الصافي">${fieldInput(l, "unit_net_price", moneyInput(l.unit_net_price))}</td>
+    <td data-label="ضريبة العلبة">${fieldInput(l, "unit_tax_milli", milliText(l.unit_tax_milli), { step: "0.001" })}
+      <div class="muted small">${l.unit_tax_milli != null && l.qty ? `${l.qty} × ${milliText(l.unit_tax_milli)} ج` : ""}</div></td>
     <td data-label="ضريبة السطر">${fieldInput(l, "tax_amount", moneyInput(l.tax_amount))}
       <select aria-label="معاملة الضريبة" data-taxmode="${esc(l.id)}" ${draft ? "" : "disabled"}>
         ${l.tax_included == null && (CUR.invoice.source_type !== "manual" || l.tax_amount != null)
@@ -3161,6 +3197,7 @@ function purchaseDecimal(value) {
 const CONVERT = {
   public_price: purchaseDecimal, unit_net_price: purchaseDecimal, line_total: purchaseDecimal,
   tax_amount: purchaseDecimal,
+  unit_tax_milli: (v) => (String(v).trim() === "" ? null : exactMilli(v) ?? String(v)),
   // exact piasters, never a float round: 4.005 goes to the server as typed and is refused there (review P2)
   distributor_margin: (v) => (String(v).trim() === "" ? 0 : exactPiasters(v) ?? String(v)),
   discount_bp: purchaseDecimal, qty: (v) => typedWhole(v),
@@ -3170,7 +3207,7 @@ const CONVERT = {
 // U2-1 / U2-10: keyboard moves inside the purchase line grid. Enter = next box (the last box of a row goes to the
 // next row), arrows up/down = same box in the row above/below, left/right = the box beside (RTL aware). The grid
 // is redrawn after each saved change, so the box to land on is kept by line and field and focused again after it.
-const PG_FIELDS = ["qty", "bonus_qty", "public_price", "discount_bp", "distributor_margin", "unit_net_price", "tax_amount", "line_total", "batch_no", "expiry_date"];
+const PG_FIELDS = ["qty", "bonus_qty", "public_price", "discount_bp", "distributor_margin", "unit_net_price", "unit_tax_milli", "tax_amount", "line_total", "batch_no", "expiry_date"];
 let PG_FOCUS = null, PG_SAVING = 0;
 function pgFocus() {
   if (!PG_FOCUS) return;
@@ -3384,6 +3421,51 @@ app.addEventListener("change", async (e) => {
   }
 });
 
+// «ضريبة الأصناف» (design ب.3, owner 09/12/2026): each line's tax at ITS item's rate over the whole line's net,
+// recomputed and never added, so a second press changes nothing. The numbers are shown before anything is written.
+const VAT_SKIP = {
+  unmatched: "الصنف مش متحدد",
+  no_rate: "الصنف مالوش نسبة ضريبة (الأدوية ٠٪: سيبها فاضية أو صفر)",
+  no_net: "الصافي أو الكمية ناقصة",
+};
+async function openVatDialog() {
+  const base = `/api/purchases/${CUR.invoice.id}`;
+  let p;
+  try { p = await api(`${base}/vat`); } catch (err) { toast(err.message, true); return; }
+  const rows = p.lines.map((l) => `<tr><td>${l.line_no}</td><td>${l.vat_bp / 100}%</td>
+    <td class="num">${money(l.net_total)}</td><td class="num">${money(l.before)}</td>
+    <td class="num">${money(l.after)}</td><td class="num">${money(l.after - l.before)}</td></tr>`).join("");
+  const skip = p.skipped.map((s) => `<li>سطر ${s.line_no}: ${esc(VAT_SKIP[s.why] || s.why)}</li>`).join("");
+  const d = document.createElement("dialog");
+  d.innerHTML = `<form method="dialog"><h2>ضريبة الأصناف على الفاتورة</h2>
+    <p class="muted">كل سطر بيتحسب من نسبة ضريبة صنفه على صافي السطر كله، ويتكتب مكان الضريبة اللي فيه.
+    الزر بيحسب من جديد مش بيزوّد، ومفيش شيء بيتكتب قبل «اكتب».</p>
+    ${p.lines.length ? `<table class="tbl"><thead><tr><th>سطر</th><th>نسبة الصنف</th><th>صافي السطر</th>
+      <th>الضريبة دلوقتي</th><th>هتبقى</th><th>الفرق</th></tr></thead><tbody>${rows}</tbody></table>` : ""}
+    ${skip ? `<p class="warn">أسطر مش هتتغيّر:<ul>${skip}</ul></p>` : ""}
+    <p><strong>إجمالي الضريبة بعد الكتابة: ${money(p.total_after)} ج</strong>
+      (دلوقتي ${money(p.total_before)} ج، الفرق ${money(p.delta)} ج)</p>
+    <div class="row"><button class="btn" value="ok" ${p.lines.length ? "" : "disabled"}>اكتب ضريبة ${p.lines.length} سطر</button>
+      <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+  document.body.append(d);
+  d.addEventListener("close", async () => {
+    const ok = d.returnValue === "ok";
+    d.remove();
+    if (!ok) return;
+    try {
+      CUR = await api(`${base}/vat`, { method: "POST", body: { version: CUR.invoice.version } });
+      renderInvoice();
+      toast("اتكتبت ضريبة الأصناف");
+    } catch (err) { toast(err.message, true); }
+  });
+  d.showModal();
+}
+async function refreshVatBadge() {
+  const el = $("#vatBadge");
+  if (!el || !CUR?.invoice?.vat_applied_at) return;
+  try { el.hidden = !(await api(`/api/purchases/${CUR.invoice.id}/vat`)).stale; } catch { /* a hint, not money */ }
+}
+
 const PURCHASE_PRICE_MODES = { keep: "خلي التشغيلات الحالية بسعرها", all: "غيّر سعر كل التشغيلات الحالية", per_batch: "اختار لكل تشغيلة" };
 const purchasePriceOptions = (selected) => Object.entries(PURCHASE_PRICE_MODES).map(([value, label]) =>
   `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("");
@@ -3480,6 +3562,18 @@ app.addEventListener("click", async (e) => {
     if (name) await save(`${base}/lines`, { line: { raw_name: name } }, "POST");
   } else if (t.dataset.confirm) {
     await save(`${base}/lines/${t.dataset.confirm}`, { changes: { confirm_fields: [t.dataset.cfield] } });
+  } else if (t.dataset.vat) {
+    // «حط ضريبة السطر 62.69»: the item's own rate over the whole line, as the server computed it for the issue
+    await save(`${base}/lines/${t.dataset.vat}`, { changes: { tax_amount: +t.dataset.vatvalue } });
+  } else if (t.id === "vatApply") {
+    await openVatDialog();
+  } else if (t.id === "vatUndo") {
+    if (!confirm("ترجع ضريبة السطور زي ما كانت قبل الزر؟")) return;
+    try {
+      CUR = await api(`${base}/vat/undo`, { method: "POST", body: { version: CUR.invoice.version } });
+      renderInvoice();
+      toast("رجعنا ضريبة السطور زي ما كانت");
+    } catch (err) { toast(err.message, true); }
   } else if (t.dataset.del) {
     if (confirm("حذف السطر؟")) await save(`${base}/lines/${t.dataset.del}`, {}, "DELETE");
   } else if (t.dataset.split) {
@@ -4226,6 +4320,11 @@ function renderItemEdit(root, id, it, categories, modal = null) {
       <label class="f">القسم <select name="category_id"><option value="">— بدون قسم —</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === it.category_id ? "selected" : ""}>${esc(c.name)}${c.no_return ? " (لا يُقبل إرجاعه)" : ""}</option>`).join("")}</select></label>
       <label class="f">سعر الجمهور للعبوة (ج) <input name="public_price" id="priceIn" type="number" step="0.01" min="0" value="${it.public_price != null ? moneyInput(it.public_price) : ""}" ${canPrice ? "" : "disabled"}>
         ${canPrice ? "" : `<span class="muted">تحديث السعر للمالك والمدير فقط${id ? "" : " — محتاج صلاحية تعديل السعر عشان تحفظ صنف جديد"}</span>`}</label>
+      <label class="f">الضريبة على الصنف <select name="vat_bp" id="vatIn">
+        ${it.vat_bp != null && ![0, 500, 1400].includes(it.vat_bp) ? `<option value="${it.vat_bp}" selected>${it.vat_bp / 100}%</option>` : ""}
+        ${[[0, "بدون ضريبة"], [500, "5%"], [1400, "14%"]]
+          .map(([bp, t]) => `<option value="${bp}" ${(it.vat_bp ?? 0) === bp ? "selected" : ""}>${t}</option>`).join("")}
+      </select><span class="muted">ضريبة فاتورة الشراء: زر «ضريبة» في شاشة الشراء يحسب على السطر كله، والبرنامج ينبه لو الضريبة المكتوبة مش نسبتها.</span></label>
       <label class="chk" id="noPriceRow" ${id || !canPrice ? "hidden" : ""}><input type="checkbox" name="no_price" id="noPriceIn" ${it.no_price ? "checked" : ""}> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو يُسعَّر بعدين)</label>
       <label class="f">اسم العبوة <input name="pack_unit_name" value="${esc(unitVal(it.pack_unit_name, "علبة"))}"></label>
       <label class="f">اسم الوحدة الصغيرة <input name="base_unit_name" value="${esc(unitVal(it.base_unit_name, "وحدة"))}" placeholder="شريط / أمبول / قرص"></label>
@@ -4330,6 +4429,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     if (data.is_service && !id && ["شريط", "وحدة"].includes(data.base_unit_name)) { data.base_unit_name = "مرة"; data.pack_unit_name = "خدمة"; }
     if (v("pack_size") !== undefined) data.pack_size = pack;
     if (v("public_price") !== undefined) data.public_price = toPiasters(v("public_price"));
+    if (v("vat_bp") !== undefined) data.vat_bp = +v("vat_bp");
     return data;
   };
   const original = readFields();
@@ -4342,6 +4442,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
     }
     if (id && data.public_price === it.public_price) delete data.public_price;
     if (id && data.pack_size === it.pack_size) delete data.pack_size;
+    if (id && data.vat_bp === (it.vat_bp ?? 0)) delete data.vat_bp;
     if (id && (data.strength || "") === (it.strength || it.strength_norm || "")) delete data.strength;     // untouched: don't rewrite
     if (id && (data.dosage_form || "") === (it.dosage_form || "")) delete data.dosage_form;
     perform(async () => {
@@ -12077,6 +12178,10 @@ async function viewUsers() {
     <label class="chk"><input type="checkbox" id="spOn"> تطبيق السعر الجديد على الرصيد الموجود (مقفول افتراضيًا)</label>
     <p class="muted">لما يكون مقفول، تغيير سعر الجمهور بيغيّر سعر الكارت بس، ومن غير سؤال عن الرصيد.</p>
     <button class="btn small secondary" id="spSave">احفظ</button></section>` : ""}
+  ${ME.permissions.includes("settings.manage") ? `<section class="panel"><h2>زر ضريبة الأصناف في الشراء</h2>
+    <label class="chk"><input type="checkbox" id="vatBtnOn"> تشغيل زر «ضريبة الأصناف» في فاتورة الشراء (مقفول افتراضيًا)</label>
+    <p class="muted">لما يتفتح، الزر بيكتب ضريبة كل سطر من نسبة ضريبة صنفه على صافي السطر كله، وفيه «تراجع». وهو مقفول، الشاشة زي ما هي بالضبط.</p>
+    <button class="btn small secondary" id="vatBtnSave">احفظ</button></section>` : ""}
   ${ME.user.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
     <form id="refundRules">
       <label class="f">توزيع مرتجع الدفع المختلط<select name="allocation">
@@ -12117,6 +12222,14 @@ async function viewUsers() {
         if (repriced && !confirm(`فيه ${repriced} صنف اتغيّر رصيدهم بالميزة دي. القفل بيوقف السؤال الجديد بس، والرجوع هيفضل ممكن من الكارت. تقفل؟`)) return;
       }
       try { await api("/api/settings/stock-price", { method: "PUT", body: { stock_reprice: spOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
+  const vatBtnOn = $("#vatBtnOn");
+  if (vatBtnOn) {
+    api("/api/settings/purchase-vat").then((v) => { vatBtnOn.checked = !!v.vat_button; }).catch(() => {});
+    $("#vatBtnSave").addEventListener("click", async () => {
+      try { await api("/api/settings/purchase-vat", { method: "PUT", body: { vat_button: vatBtnOn.checked } }); toast("تم الحفظ"); }
       catch (er) { toast(er.message, true); }
     });
   }

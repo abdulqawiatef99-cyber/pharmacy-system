@@ -19,6 +19,35 @@ def get(db, org_id):
     return {**defaults, **(json.loads(stored["value"]) if stored else {})}
 
 
+# The «ضريبة الأصناف» button in a purchase invoice ships CLOSED (owner 09/12/2026: a button that writes money on
+# its own opens only after he has tried it). Closed = exactly the screen that exists today.
+VAT_BUTTON_KEY = "purchase_vat_button"
+
+
+def vat_button_on(db, org_id) -> bool:
+    row = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, VAT_BUTTON_KEY))
+    return bool(row) and row["value"] == "1"
+
+
+def vat_button_setting(db, org_id) -> dict:
+    return {"vat_button": vat_button_on(db, org_id)}
+
+
+def save_vat_button(db, ctx, body: dict) -> dict:
+    ctx.require("settings.manage")
+    # bool("0") is True: the switch reads what it means, and nothing else opens it (same lesson as stock_reprice)
+    raw = (body or {}).get("vat_button")
+    on = raw is True or raw == 1 or (isinstance(raw, str) and raw.strip().lower() in ("1", "true", "on"))
+    before = vat_button_on(db, ctx.org_id)
+    with db.transaction():
+        db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, ?, ?)"
+                   " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value",
+                   (ctx.org_id, VAT_BUTTON_KEY, "1" if on else "0"))
+        audit.record(db, ctx, "settings.purchase_vat_button", "organization", ctx.org_id,
+                     before={"vat_button": before}, after={"vat_button": on})
+    return vat_button_setting(db, ctx.org_id)
+
+
 def save(db, ctx, changes):
     ctx.require("settings.manage")
     if not isinstance(changes, dict) or set(changes) - {"field_order", *THRESHOLDS}:

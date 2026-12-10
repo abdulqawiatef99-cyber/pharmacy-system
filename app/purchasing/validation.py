@@ -24,7 +24,8 @@ from ..core.numbers import MAX_SAFE
 LOW_CONFIDENCE = 0.8
 VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
-                  "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
+                  "short_expiry", "very_short_expiry", "slow_before_expiry",
+                  "line_tax_not_vat_rate"}      # U2-22: approved only with a written reason
 UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
 ACKNOWLEDGEABLE |= UNUSUAL
 QTY_NO_HISTORY_MAX = 10000        # boxes of an item with no approved purchase: above this a written reason is needed
@@ -40,6 +41,8 @@ NUMERIC_FIELDS = {
     "discount_bp": ("الخصم", 0, 10000),
     "distributor_margin": ("هامش الموزع", 0, MAX_SAFE),
     "tax_amount": ("الضريبة", 0, MAX_SAFE),
+    # the tax of ONE pack, in milli-piastres (three decimals of the pound): what a person reads off the paper
+    "unit_tax_milli": ("ضريبة العلبة", 0, MAX_SAFE),
     "line_total": ("إجمالي السطر", 0, MAX_SAFE),
 }
 
@@ -62,6 +65,8 @@ MESSAGES = {
     "price_missing": "لا يوجد سعر صافي ولا (سعر جمهور + خصم) لحساب التكلفة",
     "net_price_mismatch": "السعر الصافي لا يساوي سعر الجمهور بعد الخصم",
     "line_total_mismatch": "إجمالي السطر لا يساوي الكمية × السعر الصافي",
+    "line_tax_not_vat_rate": "ضريبة السطر مش بنسبة ضريبة الصنف من صافي السطر كله",
+    "line_tax_rounding": "فرق بسيط بين ضريبة السطر ونسبة الصنف: تقريب، مش غلط",
     "net_above_public": "السعر الصافي أعلى من سعر الجمهور",
     "margin_too_large": "هامش الموزع أكبر من نص سعر الجمهور: مستحيل، راجع الهامش",
     "public_price_changed": "سعر الجمهور مختلف عن السعر المسجل للصنف",
@@ -167,6 +172,84 @@ def effective_amount(line: dict, *, draft: bool = False) -> int | None:
     """What the pharmacy pays for the line (piasters): the line's amount + qty x the distributor's margin (B3)."""
     amount = line_amount(line, draft=draft)
     return None if amount is None else amount + (line.get("qty") or 0) * margin_of(line)
+
+
+# The line's VAT against the item's own rate (items.vat_bp). `tax_amount` is the tax of the WHOLE line while
+# `unit_net_price` is one pack's, so the two only agree on a line of one unit: a per-unit tax typed on a line of
+# several boxes pays `qty - 1` taxes less, and the supplier is under-owed and the item's cost understated by that
+# much (Ibn Sina 2026118435190, 09/12/2026: 2 boxes, tax of one box, 31.33 EGP short).
+VAT_TOLERANCE_BP = 50          # 0.5% of the expected tax: rounding is one piastre, a per-unit tax is off by 1/qty
+MILLI_PER_PIASTRE = 10         # a piastre is 10 milli: the tax of one pack is typed with three decimals of the pound
+
+
+def line_tax_piasters(unit_tax_milli: int | None, qty: int | None) -> int | None:
+    """The line's tax in piasters from the tax of ONE pack in milli-piastres: rounded once across the line.
+
+    The only conversion between what a person types and what every total reads. 31.345 on two boxes is 62.69,
+    not 62.68: 31345 x 2 / 10 = 6269 exactly, and 31.345 on one box is 31.35 (3134.5 rounded half up).
+    """
+    if unit_tax_milli is None or not qty:
+        return None
+    return half_up_div(unit_tax_milli * qty, MILLI_PER_PIASTRE)
+
+
+def unit_tax_milli_from_line(tax: int | None, qty: int | None) -> int | None:
+    """The reverse: the tax of one pack in milli-piastres from the line's tax in piasters.
+
+    A line of 62.69 over two boxes is 31.345 a box, which is the figure the paper shows and the figure a person
+    would type. Nothing is lost when the two boxes on the line are edited in either order.
+    """
+    if tax is None or not qty:
+        return None
+    return half_up_div(tax * MILLI_PER_PIASTRE, qty)
+
+
+def line_tax_tolerance(qty: int | None, expected: int) -> tuple[int, int]:
+    """(narrow, wide) in piasters for a line's tax: rounding is half a piastre a pack, a per-unit tax is off by 1/qty.
+
+    Inside `narrow` nothing is said; between the two the difference is reported as a warning, not a refusal, because
+    a long line's rounding and a partly taxed line look the same from here; beyond `wide` (0.5% of the expected tax)
+    it is the per-unit mistake the Ibn Sina invoice cost 31.33.
+    """
+    narrow = max(2, half_up_div(qty or 0, 2))
+    return narrow, max(narrow, expected * VAT_TOLERANCE_BP // 10000)
+
+
+def line_tax_expected(net: int | None, qty: int | None, vat_bp: int) -> int | None:
+    """The line's VAT in piasters at the item's own rate, rounded once across the line, half up."""
+    if not net or not qty or vat_bp <= 0:
+        return None
+    return half_up_div(net * qty * vat_bp, 10000)
+
+
+def line_tax_mismatch(line: dict, item: dict | None) -> dict | None:
+    """None when the line's tax is the item's rate over the whole line's net, or when there is nothing to check.
+
+    Checked only for an item that carries a rate and a line that has a tax of its own: no tax on the lines is a
+    legitimate way to bill the tax once at the invoice (`extra_tax`), and an item with no rate says nothing.
+    """
+    vat_bp = int((item or {}).get("vat_bp") or 0)
+    tax, net, qty = line.get("tax_amount") or 0, line.get("unit_net_price"), line.get("qty")
+    expected = line_tax_expected(net, qty, vat_bp)
+    if expected is None or tax <= 0:
+        return None
+    narrow, wide = line_tax_tolerance(qty, expected)
+    diff = abs(tax - expected)
+    if diff <= narrow:
+        return None
+    return {"expected": expected, "actual": tax, "net_total": net * qty, "vat_bp": vat_bp,
+            "per_unit": half_up_div(net * vat_bp, 10000), "qty": qty, "difference": tax - expected,
+            "level": "warning" if diff <= wide else "error"}
+
+
+def _egp(piasters: int) -> str:
+    """62.69, for a message a person reads (never part of a calculation)."""
+    return f"{piasters // 100}.{piasters % 100:02d}"
+
+
+def line_tax_message(m: dict) -> str:
+    return (f"ضريبة السطر {_egp(m['actual'])} مش {m['vat_bp'] / 100:g}% من صافي السطر ({_egp(m['expected'])})."
+            f" لو الرقم ده ضريبة العلبة الواحدة ({_egp(m['per_unit'])}) اضربه في الكمية {m['qty']}")
 
 
 def line_amount(line: dict, *, draft: bool = False) -> int | None:
@@ -353,6 +436,12 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
             # Codex audit 10/12/2026 P5: approving the line posted a purchase movement for a service, so the item
             # got a shelf balance and an average cost that can never be sold and never runs out.
             add("error", "service_item", lid, "item_id")
+        tax_bad = line_tax_mismatch(l, item)
+        if tax_bad:
+            details = {k: v for k, v in tax_bad.items() if k != "level"}
+            add(tax_bad["level"], "line_tax_not_vat_rate" if tax_bad["level"] == "error" else "line_tax_rounding",
+                lid, "tax_amount", **details)
+            issues[-1].message = line_tax_message(tax_bad)
         if item and pub is not None and item.get("public_price") is not None \
                 and item["public_price"] != pub:
             add("warning", "public_price_changed", lid, "public_price",
