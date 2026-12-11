@@ -206,6 +206,22 @@ class TestLegalRules(SalesCase):
         done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
         self.assertEqual(done["status"], "completed")
 
+    def test_an_abandoned_answer_on_an_invoice_that_sold_something_else_does_not_count(self):
+        it = self._item("Sinutab 20 tab", "pseudoephedrine")
+        other = self._item("Panadol 24 tab")
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, it, units=1)
+        f = self.s.safety_check(self.ctx, sid)
+        self.s.safety.resolve(self.ctx, f, {0: "منى 01005556667"}, context_type="sale", context_id=sid)
+        line = self.s.get(self.ctx, sid)["lines"][0]                     # Codex P2 on #789: the item leaves,
+        self.s.remove_line(self.ctx, sid, line["id"])                    # the invoice sells something else
+        d = self.s.add_line(self.ctx, sid, other, units=1)
+        self.s.complete(self.ctx, sid, paid_cash=d["total"])
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
+        self.assertEqual(done["status"], "completed")                    # she never got pseudoephedrine
+
     def test_infusion_is_injectable_and_one_patient_per_invoice(self):
         bag = self._item("Linezolid 2mg/ml infusion 300ml", "linezolid", dosage_form="solution")
         sid = self.s.create(self.ctx)

@@ -233,6 +233,15 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
     return out
 
 
+def _sold(db: Database, org_id: str, sale_id: str, name: str, v: dict) -> bool:
+    """The completed invoice really sold the ingredient: an answer typed on an attempt whose item was later taken off
+    the invoice is not a dispensing (Codex P2 on #789)."""
+    rows = db.all("SELECT DISTINCT i.name_en, i.name_ar, i.active_ingredient, i.ingredient_key FROM sale_lines l"
+                  " JOIN items i ON i.id=l.item_id AND i.org_id=?"
+                  " WHERE l.sale_id=? AND l.qty_base>0", (org_id, sale_id))
+    return any(_matches(dict(r), name, v) for r in rows)
+
+
 def _bought_lately(db: Database, org_id: str, customer_id: str, name: str, v: dict, days: int) -> bool:
     from datetime import timedelta
 
@@ -298,5 +307,6 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
                       " AND e.at>=? AND s.status='completed' AND s.id<>? ORDER BY e.at, e.rowid",
                       (org_id, f.rule_id, since, sale_id))
         last = {r["context_id"]: r["reason"] for r in rows}   # the answer the sale finally completed with (Codex P2)
-        if any(mine & _phones(reason) for reason in last.values()):
+        v = notes.get(name) or {}
+        if any(mine & _phones(reason) and _sold(db, org_id, sid, name, v) for sid, reason in last.items()):
             raise Conflict(msg("sale.dispense_repeat"), code="dispense_repeat")
