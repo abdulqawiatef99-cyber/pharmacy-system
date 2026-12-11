@@ -183,16 +183,17 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
     for l in lines:
         qty[l["item"]["id"]] = qty.get(l["item"]["id"], 0) + int(l["qty_base"])
     # packs of each ingredient on the whole invoice: two different items with pseudoephedrine count together
-    first = {}
+    # a compound item counts for every listed ingredient it carries, not only the first one (Codex P2 #776)
+    carried: dict[str, list[str]] = {}
     for l in lines:
         it = l["item"]
-        if it["id"] not in first:
-            first[it["id"]] = next((n for n, v in notes.items() if _matches(it, n, v)), None)
+        if it["id"] not in carried:
+            carried[it["id"]] = [n for n, v in notes.items() if _matches(it, n, v)]
     from fractions import Fraction
     packs: dict[str, Fraction] = {}       # exact: one pack is one pack, no rounding (AGENTS.md quantities)
-    for iid, n in first.items():
-        if n:
-            it = next(l["item"] for l in lines if l["item"]["id"] == iid)
+    for iid, names in carried.items():
+        it = next(l["item"] for l in lines if l["item"]["id"] == iid)
+        for n in names:
             packs[n] = packs.get(n, Fraction(0)) + Fraction(qty[iid], max(1, int(it.get("pack_size") or 1)))
     done = set()
     for l in lines:
@@ -211,7 +212,7 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
                                    basis="owner", source=src,
                                    message=f"{name_shown}: {title} حقن — ممنوع صرفه من الصيدلية، يُصرف عن طريق منشأة"
                                            " طبية مرخصة بس. لو هيتصرف لازم موافقة المالك أو المدير وسبب مكتوب."))
-                break
+                continue                # this ingredient is decided; the item's other listed ingredients still apply
             if v.get("max_packs") and packs.get(name, 0) > v["max_packs"]:
                 out.append(Finding(code="reg_quantity", severity="critical", item_ids=[it["id"]], requires="forbid",
                                    basis="owner", source=src,
@@ -228,7 +229,7 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
             out.append(Finding(code="reg_rx" if v.get("rx") else "reg_patient", severity="high", item_ids=[it["id"]],
                                requires="confirm", basis="owner", source=src, ask=ask, rule_id=f"reg:{name}",
                                message=f"{name_shown}: {title} — " + " · ".join(v["rules"])))
-            break                       # one rule per item: the first listed ingredient it carries
+            # no break: every listed ingredient of a compound item applies its own limits (Codex P2 #776)
     return out
 
 

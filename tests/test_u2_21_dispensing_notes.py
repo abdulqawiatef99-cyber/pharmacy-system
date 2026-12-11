@@ -147,6 +147,18 @@ class TestLegalRules(SalesCase):
         self.s.add_line(self.ctx, sid, b, units=1)
         self.assertIn("reg_quantity", [f.code for f in self.s.safety_check(self.ctx, sid)])
 
+    def test_a_compound_item_applies_every_listed_ingredient(self):
+        it = self._item("Combo 20 tab", "Gabapentin + Pseudoephedrine")       # Codex P2 on #776
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, it, units=2)                         # two packs
+        f = self.s.safety_check(self.ctx, sid)
+        codes = [x.code for x in f]
+        self.assertIn("reg_rx", codes)                                       # gabapentin: the prescription
+        self.assertIn("reg_quantity", codes)                                 # pseudoephedrine: one pack only
+        self.assertIn("reg_patient", codes)                                  # pseudoephedrine: name and mobile
+        self.assertEqual({x.rule_id for x in f if x.requires == "confirm"},
+                         {"reg:gabapentin", "reg:pseudoephedrine"})
+
     def test_cash_sale_checks_the_patient_phone(self):
         it = self._item("Sinutab 20 tab", "pseudoephedrine")
         sid = self.s.create(self.ctx)
