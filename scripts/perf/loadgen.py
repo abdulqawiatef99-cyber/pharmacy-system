@@ -430,8 +430,9 @@ class Generator:
             return
         total = draft["total"]
         r = rng.random()
-        # a credit sale over the remaining limit is refused (credit_limit), so it is paid in cash instead
-        if (cust in self.credit_customers and r < 0.6
+        # a credit sale over the remaining limit is refused (credit_limit), so it is paid in cash instead;
+        # so is one by a person without the credit-sale permission (owner and manager by default)
+        if (cust in self.credit_customers and r < 0.6 and ctx.can("sales.credit")
                 and self.sales.balance(ctx, cust) + total <= self.a.credit_limit):
             pay = [{"method": "credit", "amount": total}]
         elif r < 0.12:
