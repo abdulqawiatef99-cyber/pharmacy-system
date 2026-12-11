@@ -24,6 +24,15 @@ class TestCreditSalePermission(Base):
         self.assertEqual(self.sell(self.asst, units=2)["status"], "completed")
         self.assertEqual(self.sell(units=2, credit=4000, customer=self.cust)["status"], "completed")
 
+    def test_a_pharmacist_cannot_sell_on_credit_by_default(self):
+        # owner 11/12/2026: credit sale is on for the owner and the manager only; anyone else per person
+        people.add_user(self.db, self.ctx, username="pharm", full_name="P", password=PW, role_code="pharmacist")
+        with self.assertRaises(Forbidden):
+            self.sell(self.login("pharm", PW), units=2, credit=4000, customer=self.cust)
+        people.add_user(self.db, self.ctx, username="mgr", full_name="M", password=PW, role_code="manager")
+        self.assertEqual(self.sell(self.login("mgr", PW), units=2, credit=4000, customer=self.cust)["status"],
+                         "completed")
+
     def test_the_permission_opens_per_user(self):
         uid = self.db.one("SELECT id FROM users WHERE username='asst'")["id"]
         people.set_exception(self.db, self.ctx, uid, "sales.credit", "grant")
@@ -38,6 +47,7 @@ class TestCreditInPinSession(Base):
         cust = self.s.create_customer(self.ctx, name="عميل تجربة", credit_limit=100000)
         uid = people.add_user(self.db, self.ctx, username="pharm-pin", full_name="P", password=PW, role_code="pharmacist",
                               pin="5791")
+        people.set_exception(self.db, self.ctx, uid, "sales.credit", "grant")   # off for a pharmacist by default
         token = people.pin_login(self.db, self.ctx.org_id, uid, "5791")["token"]
         pin_ctx = accounts.resolve_session(self.db, token)
         self.assertTrue(pin_ctx.can("sales.credit"))

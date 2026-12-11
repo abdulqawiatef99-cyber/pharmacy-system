@@ -104,7 +104,7 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str], int]] = {
         "audit.read", "safety.override", "expenses.approve", "balances.correct", "users.permissions",
         "sales.refund_other_method", "sales.below_cost", "sales.credit"], 0),
     "pharmacist": ("صيدلي", _EMPLOYEE + [
-        "items.write", "purchases.approve", "customers.manage", "safety.override", "sales.credit"], 0),
+        "items.write", "purchases.approve", "customers.manage", "safety.override"], 0),
     "assistant": ("مساعد", list(_EMPLOYEE), 0),
 }
 ROLE_ORDER = ["owner", "manager", "pharmacist", "assistant"]
@@ -116,7 +116,7 @@ PIN_SESSION_PERMISSIONS = frozenset({
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-07-return-over-cost-credit"
+ROLES_VERSION = "2026-12-12-credit-owner-manager"
 
 
 @dataclass(frozen=True)
