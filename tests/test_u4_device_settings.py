@@ -23,7 +23,9 @@ from tests.helpers import DBTestCase, OWNER_PW
 ROOT = Path(__file__).resolve().parent.parent
 H = {"X-Requested-With": "pharm"}
 OLD_RECEIPT = {"receipt_target": "win:POS-80C", "label_lang": "driver", "label_target": "win:Xprinter XP-365B",
-               "label_rows": 2, "label_size": "38x25", "drawer_timing": "before", "title": "صيدلية تجربة"}
+               "label_rows": 2, "label_size": "38x25", "drawer_timing": "before", "title": "صيدلية تجربة",
+               "qr_facebook": "https://www.facebook.com/example.pharmacy", "qr_whatsapp": "01000000000",
+               "qr_instapay": "example@instapay"}
 OLD_UI = {"nav_main": ["pos", "sales", "gone-screen"], "pos_keys": {"done": "F10", "pay": "F9", "bogus": "F1"}}
 
 
@@ -86,6 +88,10 @@ class DeviceSettingsCase(DBTestCase):
         users_before = self.db.one("SELECT count(*) n FROM users")["n"]
         res = dvs.restore(self.db, self.ctx, src, ["printing", "logo", "cards", "screen"])
         self.assertEqual(json.loads(self.setting("receipt"))["label_rows"], 2)
+        rc = json.loads(self.setting("receipt"))                  # 741: the social line comes back too
+        self.assertEqual(rc["qr_facebook"], "https://www.facebook.com/example.pharmacy")
+        self.assertEqual(rc["qr_whatsapp"], "01000000000")
+        self.assertEqual(rc["qr_instapay"], "example@instapay")
         self.assertEqual(self.setting("receipt_logo"), "iVBORw0KGgoAAAA=")
         ui = json.loads(self.setting("ui"))
         self.assertEqual(ui["nav_main"], ["pos", "sales"])                 # unknown screen dropped

@@ -412,7 +412,7 @@ class TestRunnerInBrowser(APICase):
         self.assertFalse([k for k, v in res.items() if v != "PASS"], out["open"]["md"])
         self.assertGreaterEqual(len(res), 13)
         # the close as the screen does it: notes and coins, smallest coin 0.25, so 170.50 and a note (-0.16)
-        closed = req("POST", "/api/cash/close", json={"denominations": {"10000": 1, "5000": 1, "2000": 1, "50": 1},
+        closed = req("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "denominations": {"10000": 1, "5000": 1, "2000": 1, "50": 1},
                                                       "note": "تجربة: كسور القروش", "float_ack": True})
         self.assertEqual((closed["counted_cash"], closed["difference"]), (17050, -16))
         out = self.run_plan([{"fn": "day19", "as": "closed"}])
@@ -421,7 +421,7 @@ class TestRunnerInBrowser(APICase):
         self.assertFalse([k for k, v in res.items() if v != "PASS"], out["closed"]["md"])
         # a close with any other difference is a real one: reported, not hidden
         req("POST", "/api/cash/open", expected=201, json={"opening_cash": 0})
-        req("POST", "/api/cash/close", json={"denominations": {"100": 1}, "note": "تجربة: فرق حقيقي", "float_ack": True})
+        req("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "denominations": {"100": 1}, "note": "تجربة: فرق حقيقي", "float_ack": True})
         out = self.run_plan([{"fn": "day19", "as": "short"}])
         self.assertEqual(self.results(out["short"]).get("D-close"), "FAIL", out["short"]["md"])
         # a wrong figure is reported, not hidden

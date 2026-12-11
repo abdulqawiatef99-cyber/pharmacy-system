@@ -20,6 +20,12 @@ log = logging.getLogger("pharm.print")
 
 Rows = list[escpos.ReceiptRow]
 _amount = escpos._receipt_amount
+# A shift that stays open for days carries hundreds of آجل invoices and drawer openings, one line each, and
+# the paper grows past what a receipt printer can be given (owner, 7 Dec: the report of a shift open since
+# 22/11 printed symbols until the power was cut). The first lines are printed one by one and the rest are
+# counted on one line; the totals above them still cover every line, so no money figure changes.
+CREDIT_LINES = 25
+DRAWER_LINES = 20
 
 
 def _width(cfg: dict) -> int:
@@ -33,6 +39,12 @@ def _org(db: Database, ctx: Context) -> str:
 def _when(cfg: dict, iso: str | None) -> str:
     from . import settings as rs
     return rs.fmt_when(accounts.parse_iso(iso).astimezone(), cfg["time_format"]) if iso else "—"
+
+
+def _rest(items: list | None, limit: int, what: str) -> Rows:
+    """One line counting the detail lines left off the paper, or nothing when they all fit."""
+    extra = len(items or []) - limit
+    return [("detail", f"و {extra} {what} كمان (الكشف كامل على الشاشة)", "")] if extra > 0 else []
 
 
 def _name(it: dict, cfg: dict) -> str:
@@ -112,7 +124,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.extend(("row", f"{d / 100:g} × {n}", m(d * n)) for d, n in dens)
     out.append(("total", "المعدود", m(r["counted_cash"])))
     if r["status"] == "closed":
-        out.append(("total", "✓ مطابق" if not diff else ("✕ عجز" if diff < 0 else "⚠ زيادة"), m(abs(diff or 0))))
+        out.append(("total", "مطابق" if not diff else ("عجز" if diff < 0 else "زيادة"), m(abs(diff or 0))))
     if r["by_channel"]:
         out.append(("rule", "", ""))
         for c in r["by_channel"]:
@@ -121,8 +133,10 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
                 out.append(("row", "مرتجع على نفس المحفظة", m(c["refunded"])))
     if r["credit_total"]:
         out.append(("row", "آجل", m(r["credit_total"])))
+        credit = r.get("credit_sales") or []
         out.extend(("row", f"آجل فاتورة {c['sale_no']} — {c['customer'] or 'بدون اسم'}", m(c["on_credit"]))
-                   for c in r.get("credit_sales") or [])
+                   for c in credit[:CREDIT_LINES])
+        out.extend(_rest(credit, CREDIT_LINES, "فاتورة آجلة"))
     disc = r.get("discount_by_user") or []
     if disc:
         out.append(("rule", "", ""))
@@ -134,7 +148,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.extend(("row", f"{int(d) / 100:g} × {n}", m(int(d) * n)) for d, n in sorted(keep.items(), key=lambda kv: -int(kv[0])))
         out.append(("row", "اتحوّل للخزينة الرئيسية", m((r["counted_cash"] or 0) - fl)))
         if r.get("float_short"):
-            out.append(("row", "⚠ الفكة للشيفت الجاي ناقصة", m(r["float_short"])))
+            out.append(("row", "الفكة للشيفت الجاي ناقصة", m(r["float_short"])))
             if r.get("float_target"):
                 out.append(("row", "الفكة المطلوبة للشيفت الجاي", m(r["float_target"])))
             if r.get("float_reason"):
@@ -143,9 +157,10 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.append(("small", f"ملاحظة: {r['close_note']}", ""))
     out.extend([("rule", "", ""), ("row", "فتح الدرج مع البيع النقدي", str(r["drawer_auto_count"])),
                 ("row", "فتح الدرج من غير بيع", str(r["drawer_manual_count"]))])
-    for d in r["drawer_manual"]:
+    for d in r["drawer_manual"][:DRAWER_LINES]:
         why = f"{t(d['at'])} {d.get('by') or ''} — {d.get('reason') or ''}" + (f" : {d['note']}" if d.get("note") else "")
         out.append(("detail", why + (" (فشل)" if d.get("outcome") == "failed" else ""), ""))
+    out.extend(_rest(r["drawer_manual"], DRAWER_LINES, "فتح للخزينة من غير بيع"))
     out.extend([("rule", "", ""), ("small", "توقيع الكاشير: ..................", ""),
                 ("small", "توقيع المستلم: ..................", "")])
     return out

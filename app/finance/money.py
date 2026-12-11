@@ -20,12 +20,13 @@ from __future__ import annotations
 import json
 from datetime import date
 
-from ..core import audit
+from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..core.clock import pharmacy_tz
 
 DRAWER = "drawer"
 OUTSIDE = "outside"
@@ -646,6 +647,18 @@ def owner_movement(db: Database, ctx: Context, source: str, amount: int, kind: s
                         ref_type="owner", ref_id=ref, note=text)
         audit.record(db, ctx, f"money.{kind}", "money_account", source,
                      after={"amount": amount, "note": said, "ref": ref})
+        if not is_owner(ctx):
+            # review full-2026-12-04 M-018 (soft form): the movement carries the owner's name ("مسحوبات المالك",
+            # "إيداع من المالك") and stays out of the profit report, yet anyone with cash.manage may record it.
+            # Who may do so is the owner's decision and is not changed here; what changes is that he is told,
+            # in this transaction, whenever it was not him and his PIN was not typed.
+            # the session's own user (the users table has no org_id; the id comes from ctx, never from the request)
+            who = db.one("SELECT full_name FROM users WHERE id=?", (ctx.user_id,))
+            notify.emit(db, ctx, "money.owner_movement_by_other", "warning",
+                        f"{KINDS[kind]} {amount // 100:,}.{amount % 100:02d} ج سجّلها {who['full_name'] if who else 'مستخدم آخر'}"
+                        " وليس المالك",
+                        f"الحساب: {source_label(db, ctx, source)}." + (f" الملاحظة: {said}." if said else "")
+                        + " الحركة لا تدخل تقرير الأرباح؛ راجعها.", "money_account", source)
     return {"ref_id": ref, "movement_id": mid, "source": source, "amount": amount, "kind": kind}
 
 
@@ -1186,7 +1199,7 @@ def summary(db: Database, ctx: Context, date_from: str | None = None, date_to: s
                     " AND m.kind IN ('sale','customer_payment','refund','void') AND m.created_at>=? AND m.created_at<?"
                     " GROUP BY 1,2", (ctx.org_id, ctx.branch_id, lo, hi)):
         if r["amount"]:
-            at = datetime.strptime(r["h"], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc).astimezone().date()
+            at = datetime.strptime(r["h"], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc).astimezone(pharmacy_tz()).date()
             add(at, DRAWER_NAME, _drawer_kind(r), r["amount"])
     for r in db.all(
             "SELECT m.kind, m.amount, m.created_at, m.note,"

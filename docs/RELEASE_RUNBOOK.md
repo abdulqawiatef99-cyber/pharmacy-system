@@ -86,7 +86,7 @@ git push origin v0.4.0                  # tags trigger no workflow
 لو `gate` فشل أو الرفع فشل (#122): **وقّف.** ماتثبتش أي مثبّت تاني بداله.
 
 ## 5. النسخة الاحتياطية (قبل أي تثبيت)
-على جهاز الصيدلية `DESKTOP-5JVH3QD`، والبرنامج شغال عادي. وصّل الفلاشة (هنفترض `E:`):
+على الكاشير الفرعي `desktop-5jvh3qd` (`DESKTOP-5JVH3QD`)، والبرنامج شغال عادي. وصّل الفلاشة (هنفترض `E:`):
 ```bat
 hostname
 rem must print DESKTOP-5JVH3QD, otherwise stop

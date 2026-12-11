@@ -6,6 +6,7 @@ location, the InstaPay payment link copied from the InstaPay app, ...)."""
 from __future__ import annotations
 
 import re
+from html import escape
 from urllib.parse import urlsplit
 
 _MOBILE = re.compile(r"^(?:\+?20|0020|0)?(1[0125]\d{8})$")
@@ -42,3 +43,64 @@ def auto_caption(link: str) -> str:
 
 def caption(link: str, own: str = "") -> str:
     return (own or "").strip() or auto_caption(link)
+
+
+# The three small codes side by side at the bottom of the receipt (owner 09/12): one setting each, empty by
+# default, a fixed short caption each. Listed right to left, the way the row is read on paper.
+SOCIAL = (
+    ("qr_facebook", "تابعنا على فيسبوك"),
+    ("qr_whatsapp", "اطلب على واتساب"),
+    ("qr_instapay", "ادفع بإنستاباي"),
+)
+SOCIAL_KEYS = tuple(k for k, _ in SOCIAL)
+_BARE_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,}(?:[/?#]\S*)?$")
+
+
+def social_link(key: str, text: str) -> str:
+    """What is stored for one of the three codes: the WhatsApp field takes a mobile number or a link;
+    a link typed without https:// gets it (a phone opens a code only when it holds a full link)."""
+    t = str(text or "").strip()
+    if key == "qr_whatsapp":
+        t = normalize(t)
+    return "https://" + t if _BARE_HOST.match(t) else t
+
+
+def social_qr(cfg: dict) -> tuple[str, str] | None:
+    """The single code on the receipt (manager 09/12, request 741): the pharmacy's WhatsApp, as (link, caption).
+    None when the WhatsApp setting is empty."""
+    text = social_link("qr_whatsapp", cfg.get("qr_whatsapp"))
+    return (text, dict(SOCIAL)["qr_whatsapp"]) if text else None
+
+
+_NOTE = (("qr_facebook", "فيسبوك"), ("qr_instapay", "إنستاباي"))
+_PREFIX = re.compile(r"^https?://", re.I)     # only a leading http:// or https:// is dropped; the rest is printed as typed
+
+
+def social_note(cfg: dict) -> str:
+    """The written lines under the code: "name: text" for Facebook and InstaPay, the text as the owner typed it
+    in the settings (a leading http:// or https:// and a closing "/" are dropped), one setting per line in the settings' own order
+    (manager 09/12, request 741 v3.2). A setting with nothing left leaves out its whole part (no label alone);
+    "" when both are."""
+    parts = []
+    for k, label in _NOTE:
+        value = _PREFIX.sub("", str(cfg.get(k) or "").strip()).strip()   # 741 v3: a space after the prefix goes too
+        value = value.rstrip("/").rstrip()   # a closing "/" jumps to the start of an Arabic line on paper (Codex P2 on #753)
+        if value:
+            parts.append(f"{label}: {value}")
+    return "\n".join(parts)
+
+
+def social_html(cfg: dict) -> str:
+    """The same on the browser receipt: the WhatsApp code and the written line; "" when nothing is set, so the
+    page is unchanged. Uses only classes receipt.css already has: .qr3, figure.qr, p.s."""
+    from . import qr
+    out = ""
+    one = social_qr(cfg)
+    if one:
+        try:
+            code = qr.svg(qr.encode(one[0]), 19 if cfg.get("paper") == 80 else 17)
+            out = f"<div class='qr3'><figure class='qr'>{code}<figcaption>{escape(one[1])}</figcaption></figure></div>"
+        except qr.QRTooLong:
+            pass
+    note = social_note(cfg)
+    return out + (f"<p class='s'><bdi>{escape(note).replace(chr(10), '<br>')}</bdi></p>" if note else "")

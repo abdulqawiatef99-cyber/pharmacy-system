@@ -12,6 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core.errors import ValidationFailed
 from ..core.permissions import Context
 from ..db import Database
+from ..core.clock import pharmacy_tz
 from ..sales.service import line_fixed, line_gross_as_sold, official_prices, outstanding_value, returns_history
 
 TYPES = ("cash", "card", "transfer", "credit", "delivery", "contract", "returned", "discounted", "voided", "draft")
@@ -25,20 +26,21 @@ def _utc(local: str, end: bool = False) -> str:
     The night the clock goes back (Cairo, end of October) one local hour happens twice. The end of a period
     takes the later pass and its start the earlier one, and a whole day ends where the next day begins:
     23:59:59 read as the first pass dropped every sale of the repeated hour from that day (#324 R3)."""
+    tz = pharmacy_tz()      # the wall time typed in the filter is the pharmacy's, whatever the PC's zone is
     try:
         if len(local) == 10:
             if end:      # the last instant before the next local day starts, whatever the day's length
-                nxt = datetime.combine(date.fromisoformat(local) + timedelta(days=1), time.min)
-                return (nxt.astimezone().astimezone(timezone.utc) - timedelta(microseconds=1)).strftime(_F)
+                nxt = datetime.combine(date.fromisoformat(local) + timedelta(days=1), time.min, tzinfo=tz)
+                return (nxt.astimezone(timezone.utc) - timedelta(microseconds=1)).strftime(_F)
             d = datetime.fromisoformat(local + "T00:00")
         else:
             d = datetime.fromisoformat(local)
             if end:
                 d = d.replace(second=59, microsecond=999999)
-        d = d.replace(fold=1 if end else 0)
+        d = d.replace(fold=1 if end else 0, tzinfo=tz)
     except (TypeError, ValueError):
         raise ValidationFailed("التاريخ أو الساعة غير صحيحين")
-    return d.astimezone().astimezone(timezone.utc).strftime(_F)
+    return d.astimezone(timezone.utc).strftime(_F)
 
 
 _CHUNK = 500         # ids per IN (...) query, far below SQLite's limit on bound parameters

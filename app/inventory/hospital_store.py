@@ -21,10 +21,12 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from ..core import audit
+from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import service as inventory
+from ..core.clock import local_today
 
 KEY = "hospital_store"
 REF_TYPE = "hospital_opening"
@@ -77,7 +79,7 @@ def stock(db: Database, ctx: Context) -> dict:
         raise ValidationFailed("لا يوجد فرع محدد")
     if not _has_owner(db):
         return {"enabled": False, "rows": [], "units": 0, "value": None, "lots": 0}
-    today = date.today().isoformat()
+    today = local_today().isoformat()
     rows = []
     for r in db.all(
             "SELECT sb.item_id, sb.qty, b.id batch_id, b.batch_no, b.expiry_date, b.public_price,"
@@ -150,11 +152,7 @@ def _check(db: Database, ctx: Context, lines: list, ref: str) -> list[dict]:
         units = x.get("units")
         if isinstance(units, bool) or not isinstance(units, int) or not 0 < units <= 10 ** 7:
             raise ValidationFailed(f"سطر {n}: الكمية لازم تكون عدد صحيح أكبر من صفر")
-        exp = x.get("expiry_date")
-        try:
-            exp = date.fromisoformat(exp).isoformat()
-        except (TypeError, ValueError):
-            raise ValidationFailed(f"سطر {n}: تاريخ الصلاحية مطلوب وصحيح")
+        exp = read_day_required(x.get("expiry_date"), message=f"سطر {n}: تاريخ الصلاحية مطلوب وصحيح")
         pack_cost = x.get("pack_cost")
         if pack_cost is not None:       # the screen: a box's purchase price in piastres, split exactly here
             if isinstance(pack_cost, bool) or not isinstance(pack_cost, int) or pack_cost < 0:

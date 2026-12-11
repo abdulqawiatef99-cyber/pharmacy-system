@@ -117,8 +117,8 @@ class TestPiastresOnScreen(APICase):
         self.assertIn("الإجمالي", labels, out)
         self.assertIn("المطلوب", labels, out)
         for fig in (labels["الإجمالي"], labels["المطلوب"]):
-            self.assertEqual(fig["text"], "1234.55", out)
-            self.assertEqual((fig["pounds"], fig["piastres"]), ("1234", ".55"), out)
+            self.assertEqual(fig["text"], "1,234.55", out)                     # one shape since 10/12: the separator
+            self.assertEqual((fig["pounds"], fig["piastres"]), ("1,234", ".55"), out)
             self.assertTrue(fig["differs"], out)                               # the piastres look different from the pounds
 
 

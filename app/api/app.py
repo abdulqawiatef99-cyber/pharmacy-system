@@ -39,9 +39,11 @@ from starlette.staticfiles import StaticFiles
 from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
-from ..core import accounts, approvals, audit, idempotency, notify, people
+from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
+from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
+from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
 from ..core.numbers import whole_number
 from ..finance import money, reconcile
 from ..db import Database, new_id
@@ -139,7 +141,10 @@ IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
 AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
-AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"),)     # the account count under /api/money/accounts/{id}/count
+# the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
+# supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
+# stock adjustment (Codex audit 10/12/2026 S2)
+AUTO_ONCE_SUFFIXES = (("/api/money/accounts/", "/count"), ("/api/suppliers/", "/pay"), ("/api/items/", "/adjust"))
 
 
 def auto_once(path: str) -> bool:
@@ -208,7 +213,9 @@ class RateLimiter:
                  store: Path | None = None):
         self.limit, self.window, self.message = limit, window_s, message
         self.hits: dict[Hashable, deque[float]] = defaultdict(deque)
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()   # a lock that can also wake a waiter (SD-04b: reserve below)
+        self.waiting: dict[Hashable, int] = {}   # callers asleep on a full budget, per key (in memory only)
+        self.failed: dict[Hashable, deque[float]] = {}   # attempts that were wrong, per key: they never free a slot
         # a login or PIN budget that forgets itself when the program restarts is not a budget: with a store the
         # attempts are kept in a small file under the data folder (track 10, security finding 2)
         self.store = Path(store) if store is not None else None
@@ -219,6 +226,106 @@ class RateLimiter:
             raise DomainError(self.message, code="rate_limited")
 
     MAX_KEYS = 4096
+    MAX_WAITERS = 12     # how many callers may hold a thread waiting for a slot on one key
+
+    def reserve(self, key: Hashable, wait_s: float = 0.0) -> bool:
+        """Take one attempt from this key's budget in a single step under the lock (SD-04b). Two callers cannot
+        both see the same free attempt, so a burst of parallel tries stops at the limit: asking with `blocked`
+        and recording after the password was hashed let twelve parallel tries all reach the hash.
+        `wait_s` lets a caller that finds the budget full wait for a slot that a right password frees."""
+        deadline = time.monotonic() + wait_s
+        with self.lock:
+            while True:
+                now = self._now()
+                q = self.hits.get(key)
+                if q is None:
+                    if len(self.hits) >= self.MAX_KEYS:
+                        self._drop_expired(now)
+                        if len(self.hits) >= self.MAX_KEYS:
+                            return False
+                    q = self.hits[key] = deque()
+                while q and now - q[0] > self.window:
+                    q.popleft()
+                if len(q) < self.limit:
+                    q.append(now)
+                    self._save()
+                    return True
+                wrong = self.failed.get(key)
+                if wrong is not None:
+                    while wrong and now - wrong[0] > self.window:
+                        wrong.popleft()
+                left = deadline - time.monotonic()
+                if wrong or left <= 0 or self.waiting.get(key, 0) >= self.MAX_WAITERS:
+                    return False
+                self.waiting[key] = self.waiting.get(key, 0) + 1
+                try:
+                    self.lock.wait(min(left, 0.05))
+                finally:
+                    left_waiting = self.waiting.get(key, 1) - 1
+                    if left_waiting > 0:
+                        self.waiting[key] = left_waiting
+                    else:
+                        self.waiting.pop(key, None)
+
+    def mark_failed(self, key: Hashable) -> None:
+        """Remember that this key's last attempt was wrong. A budget full of wrong attempts is not going to free a
+        slot, so `reserve` refuses at once instead of waiting: the ceiling is the protection, not the delay, and
+        making a refused attempt wait turns a cheap attack into server work."""
+        with self.lock:
+            now = self._now()
+            q = self.failed.get(key)
+            if q is None:
+                if len(self.failed) >= self.MAX_KEYS:
+                    self._drop_expired_failed(now)
+                    if len(self.failed) >= self.MAX_KEYS:
+                        # this map only decides whether a refusal is instant or waits out the short deadline; the
+                        # budget itself is `hits`, which is where the ceiling lives. At capacity the new key is not
+                        # remembered, and no live key is dropped (M-121: dropping one hands a flooder a way to clear
+                        # the marker it is aiming at).
+                        self.lock.notify_all()
+                        return
+                q = self.failed[key] = deque()
+            while q and now - q[0] > self.window:
+                q.popleft()
+            q.append(now)
+            self._save()
+            self.lock.notify_all()
+
+    def has_failures(self, key: Hashable) -> bool:
+        """Did this key already get an attempt wrong inside the window? Then its budget is full of wrong tries and
+        a caller waiting for a slot is waiting for nothing: the ceiling is the protection, not the delay."""
+        with self.lock:
+            q = self.failed.get(key)
+            if not q:
+                return False
+            now = self._now()
+            while q and now - q[0] > self.window:
+                q.popleft()
+            return bool(q)
+
+    def refund(self, key: Hashable) -> None:
+        """Give back one attempt that was taken and never used: a right password, a crash, a cancelled request.
+        A wrong password is NOT a refund - its attempt stays counted, which is what fills the budget."""
+        with self.lock:
+            q = self.hits.get(key)
+            if q:
+                q.pop()
+                if not q:
+                    self.hits.pop(key, None)
+                self._save()
+            self.lock.notify_all()
+
+    def blocked(self, key: Hashable) -> bool:
+        """At the limit right now? A read: it never counts as an attempt itself (SD-04 needs the check before
+        the password is hashed, and hashing is what the attempt is counted for)."""
+        with self.lock:
+            q = self.hits.get(key)
+            if not q:
+                return False
+            now = self._now()
+            while q and now - q[0] > self.window:
+                q.popleft()
+            return len(q) >= self.limit
 
     def record(self, key: Hashable) -> bool:
         with self.lock:
@@ -244,6 +351,10 @@ class RateLimiter:
         for k in [k for k, v in self.hits.items() if not v or now - v[-1] > self.window]:
             del self.hits[k]
 
+    def _drop_expired_failed(self, now: float) -> None:
+        for k in [k for k, v in self.failed.items() if not v or now - v[-1] > self.window]:
+            del self.failed[k]
+
     def _now(self) -> float:
         # a kept budget counts in wall-clock seconds: time.monotonic() starts again at every restart
         return time.time() if self.store is not None else time.monotonic()
@@ -252,38 +363,46 @@ class RateLimiter:
         if self.store is None or not self.store.exists():
             return
         try:
-            rows = json.loads(self.store.read_text("utf-8"))
+            data = json.loads(self.store.read_text("utf-8"))
         except (OSError, ValueError):
             return                       # unreadable: a fresh budget, never a lockout
-        if not isinstance(rows, list):
-            return                       # not a list of rows: a fresh budget, never a crash on the way in
+        if isinstance(data, dict):
+            rows = data.get("hits") or []
+            wrong = data.get("failed") or []
+        elif isinstance(data, list):
+            rows, wrong = data, []       # a file written before the wrong-attempt markers were kept: counters only
+        else:
+            return                       # not rows: a fresh budget, never a crash on the way in
         now = self._now()
-        for row in rows:
-            try:
-                ts, key = row
-                if isinstance(ts, bool) or not isinstance(ts, (int, float)):
-                    continue
-                if isinstance(key, list):
-                    key = tuple(key)
-                hash(key)                # an unhashable key is a damaged row, not a reason to refuse to start
-            except (TypeError, ValueError):
-                continue                 # one bad row must not throw away the good rows beside it
-            if ts > now:
-                ts = now                 # a row dated ahead (a clock set back) must not hold the budget open
-            if now - float(ts) <= self.window:
-                self.hits[key].append(float(ts))
+        for table, batch in ((self.hits, rows), (self.failed, wrong)):
+            for row in batch:
+                try:
+                    ts, key = row
+                    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+                        continue
+                    if isinstance(key, list):
+                        key = tuple(key)
+                    hash(key)            # an unhashable key is a damaged row, not a reason to refuse to start
+                except (TypeError, ValueError):
+                    continue             # one bad row must not throw away the good rows beside it
+                if ts > now:
+                    ts = now             # a row dated ahead (a clock set back) must not hold the budget open
+                if now - float(ts) <= self.window:
+                    table.setdefault(key, deque()).append(float(ts))
         self.hits = defaultdict(deque, {k: v for k, v in self.hits.items() if v})
+        self.failed = {k: v for k, v in self.failed.items() if v}
         self._trim()                     # MAX_KEYS holds for what is loaded too, not only for what is saved
 
     def _trim(self) -> None:
         """A file edited to hold thousands of counters cannot grow the table without bound. The counters closest
         to expiring go first; the in-memory rule (M-121: at capacity a new key is refused, never an old one
         dropped) is unchanged for the running program."""
-        if len(self.hits) <= self.MAX_KEYS:
-            return
-        order = sorted(self.hits, key=lambda k: self.hits[k][-1] if self.hits[k] else 0.0)
-        for k in order[:len(self.hits) - self.MAX_KEYS]:
-            del self.hits[k]
+        for table in (self.hits, self.failed):
+            if len(table) <= self.MAX_KEYS:
+                continue
+            order = sorted(table, key=lambda k: table[k][-1] if table[k] else 0.0)
+            for k in order[:len(table) - self.MAX_KEYS]:
+                del table[k]
 
     def _save(self) -> None:
         """One small file, replaced in one step: a power cut leaves the old one, never half of a new one."""
@@ -292,9 +411,12 @@ class RateLimiter:
         try:
             self.store.parent.mkdir(parents=True, exist_ok=True)
             os.chmod(self.store.parent, 0o700)
-            rows = [[ts, list(k) if isinstance(k, tuple) else k] for k, v in self.hits.items() for ts in v]
+            payload = {"hits": [[ts, list(k) if isinstance(k, tuple) else k]
+                                for k, v in self.hits.items() for ts in v],
+                       "failed": [[ts, list(k) if isinstance(k, tuple) else k]
+                                  for k, v in self.failed.items() for ts in v]}
             side = self.store.with_name(self.store.name + ".tmp")
-            side.write_text(json.dumps(rows), "utf-8")
+            side.write_text(json.dumps(payload), "utf-8")
             os.chmod(side, 0o600)        # the rows carry a username and an address: the owner's eyes only
             os.replace(side, self.store)
         except OSError:
@@ -336,7 +458,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     counting = Counting(db)
     password_workers = CapacityLimiter(2)
     security_dir = s.data_dir / "security"          # the attempt budgets outlive a restart (track 10, security 2)
-    password_failures = RateLimiter(5, 60, store=security_dir / "password.json")
+    # SD-04a: the guessing budgets, and the account itself is never locked (owner decision 09/12 16:24). A wrong
+    # password counts against the address it came from. Over the network the answer is a 429 at 5 on one
+    # (address, account) and at 50 on the address alone. This PC itself is never locked out, but it is not left
+    # without a ceiling either: 200 wrong passwords a minute, then a 429 that lifts by itself when the minute is
+    # over - a brake, not a lock - so the person at the counter waits out a minute at worst. Without that ceiling
+    # a local forwarder that adds no proxy header (`ssh -L`, `netsh interface portproxy`) is this PC and could
+    # guess as fast as the disk allows.
+    ip_password_failures = RateLimiter(50, 60, "محاولات دخول كثيرة من الشبكة دي، انتظر دقيقة",
+                                       store=security_dir / "password_ip.json")
+    loopback_failures = RateLimiter(200, 60, "محاولات كثيرة من الجهاز ده، انتظر دقيقة",
+                                    store=security_dir / "password_loopback.json")
+    # SD-04: the address alone punished the wrong person. Every cashier behind one router shared a single
+    # budget, so a colleague's typos slowed the next cashier down. The budget is now per (address, account),
+    # with the address kept as a ceiling above it: the pair budget stops a run on one account without
+    # touching a colleague, and the ceiling stops a run that walks through the account list instead.
+    password_pair_failures = RateLimiter(5, 60, "محاولات كثيرة على الحساب ده من الجهاز ده، انتظر دقيقة",
+                                         store=security_dir / "password_pair.json")
     pin_limiter = RateLimiter(10, 60, store=security_dir / "pin.json")
     setup_limiter = RateLimiter(10, 60)
     approver_limiter = RateLimiter(20, 60, store=security_dir / "approver.json")
@@ -356,6 +494,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     def client_ip(req: Request) -> str:
         return req.client.host if req.client else "?"
+
+    def direct_peer(req: Request) -> bool:
+        """Nothing in front of us rewrote the address, so the peer is the real client and not a local proxy."""
+        return not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-")
+                       for h in req.headers)
+
+    def own_pc(req: Request) -> bool:
+        """This PC itself: a loopback peer with nothing in front of it. The guessing lock is on the network side
+        (owner decision 09/12 16:24): over the network the answer is a 429 at 10 on one (address, account) and at
+        50 on the address, and the account is never locked. The person standing at this machine is never locked
+        out of his own program either, but his machine has a ceiling of 200 wrong passwords a minute, a brake
+        that lifts by itself after a minute. A loopback peer that arrived behind a proxy header is a remote
+        client and is refused like one; the test client stands in for this PC (as it already does in health)."""
+        peer = normalise_address(client_ip(req))
+        return (peer in LOOPBACK or peer == "testclient") and direct_peer(req)
 
     def approver_access(org_id: str, who: str) -> dict:
         """The approver's permissions now; nothing once he is disabled (#137: a token never outlives that)."""
@@ -382,8 +535,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
-        local = (peer in ("127.0.0.1", "::1")
-                 and not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-") for h in req.headers))
+        local = peer in ("127.0.0.1", "::1") and direct_peer(req)
         ctx = registers.for_request(db, ctx, req.cookies.get(registers.COOKIE), local=local)
         req.state.session_token = token
         req.scope.setdefault("state", {})["org_id"] = ctx.org_id    # the slow-request log keeps each pharmacy apart
@@ -528,8 +680,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def reserve():
             with db.transaction():
-                idempotency.drop_stale_auto(db, ctx, key)
-                hit = db.one("SELECT * FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?", ident)
+                hit = db.one("SELECT *, created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?) AS stale"
+                             " FROM idempotency_keys WHERE org_id=? AND user_id=? AND key=?",
+                             (f"-{idempotency.AUTO_KEY_SECONDS} seconds", *ident))
+                if hit and idempotency.stale(hit, key):
+                    idempotency.refuse_duplicate(key)
                 if not hit:
                     if replay_only:
                         raise Forbidden("الموافقة استُخدمت بالفعل", code="approval_used")
@@ -696,20 +851,82 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 or (screen_only or origin is not None) and not marker):
             raise Unauthorized("طلب غير موثّق", code="csrf")
 
+    PASSWORD_WAIT_S = 0.5        # how long a sign-in waits for a slot before it is refused (SD-04b)
+
+    async def _reserve_login(limiter, key) -> bool:
+        """Take one attempt, and if the budget is full wait for a slot that a right password frees. The wait is a
+        sleep, never a blocked thread: `reserve` is synchronous, so waiting inside it would stop the event loop
+        for every other request (measured: a 40-request burst took 15.1 s that way and 0.07 s without)."""
+        deadline = limiter._now() + PASSWORD_WAIT_S
+        while True:
+            if limiter.reserve(key):
+                return True
+            if limiter.has_failures(key) or limiter._now() >= deadline:
+                return False
+            await asyncio.sleep(0.02)
+
+    async def _count_login_attempt(ip: str, account: str, kind: str) -> None:
+        # the count is one pharmacy's business (SD-04b): the attempt is filed under the pharmacy the account
+        # belongs to, and under none when the name belongs to no pharmacy or to more than one
+        if kind == "refused":
+            # Codex audit 4, P1 7: a refused sign-in writes nothing. It is counted in memory and written in one
+            # go later (login_attempts.flush), so a stream of guesses never touches the till's write lock - and the
+            # owner's screen still shows the tries the ceiling refused (it flushes before it reads).
+            login_attempts.note_refusal(db, ip, account)
+            return
+        org_id = await run_in_threadpool(login_attempts.org_for, db, account)
+        await run_in_threadpool(login_attempts.bump, db, ip, account, org_id, kind)
+
     @handler
     async def login(req):
         _auth_screen(req)
         b = await body(req)
         username = str(b.get("username", "")).strip()
         peer = client_ip(req)
+        # SD-04a: the budget is answered before the password is hashed, so a guess costs the PC no scrypt work
+        # at all. The pair budget (5 a minute) is the network's only: this PC is never refused for guessing at
+        # one account. Its own ceiling is the address budget below - 200 a minute for loopback, a brake that
+        # lifts by itself after a minute (owner decision 09/12 16:24).
+        peer = normalise_address(peer)
+        pair = (peer, username.strip().lower())     # username is UNIQUE COLLATE NOCASE: Owner and owner are one account
+        local = own_pc(req)
+        address_failures = loopback_failures if local else ip_password_failures
+        # SD-04b: the attempt is taken in the same step that counts it, BEFORE the request queues on
+        # password_workers and before the password is hashed. Asking (`blocked`) and recording after the hash let
+        # a parallel burst through: every request in the burst saw the same free attempt.
+        account = username.strip().lower()
+        if not local and not await _reserve_login(password_pair_failures, pair):
+            await _count_login_attempt(peer, account, "refused")
+            raise DomainError(password_pair_failures.message, code="rate_limited")
+        if not await _reserve_login(address_failures, peer):
+            if not local:
+                password_pair_failures.refund(pair)      # this request never ran: the pair slot goes back
+            await _count_login_attempt(peer, account, "refused")
+            raise DomainError(address_failures.message, code="rate_limited")
         try:
             res = await to_thread.run_sync(functools.partial(
                 accounts.login, db, username, str(b.get("password", "")), org_id=b.get("org_id"),
                 ip=peer, user_agent=req.headers.get("user-agent")), limiter=password_workers)
         except Unauthorized:
-            if password_failures.record((peer, username)):
-                await asyncio.sleep(1)
+            # No delay on a failed sign-in. `await asyncio.sleep` does give the loop back and this one sat
+            # outside to_thread, so it held no worker either - the honest reason it is gone is that it kept the
+            # request and its socket open for a second on every wrong password and bought nothing. The 429
+            # above does the work: over the network ten tries a minute on one account and the eleventh is
+            # refused at once, and this PC's own 200 a minute is the only brake on it.
+            await _count_login_attempt(peer, account, "failed")
+            if not local:
+                password_pair_failures.mark_failed(pair)     # a full budget of wrong tries never frees a slot
+            address_failures.mark_failed(peer)
+            raise                       # a wrong password keeps both attempts: that is what fills the budgets
+        except BaseException:
+            # a crash or a cancelled request is not a guess: give the attempts back
+            if not local:
+                password_pair_failures.refund(pair)
+            address_failures.refund(peer)
             raise
+        if not local:
+            password_pair_failures.refund(pair)      # a right password is not a guess
+        address_failures.refund(peer)
         ctx = accounts.resolve_session(db, res["token"])
         out = {"me": accounts.me(db, ctx), "expires_at": res["expires_at"]}
         if b.get("token_in_body"):        # mobile/integration clients
@@ -837,7 +1054,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         cur = info.get("sha")
         token = None if offline else updater.read_token()
         # Review installs follow main only after their commit reaches it.
-        chan = updater.channel(info) if offline else updater.follow(info, updater.DEFAULT_REPO, token)
+        chan = updater.channel(info) if offline else updater.follow(info, updater.code_repo(), token)
         out = {"version": __version__, "installed": cur, "latest": None, "available": False, "channel": chan,
                "restarts_itself": os.environ.get("PHARM_LAUNCHER") == "1", "smart": _smart_status(None if offline else chan, info)}
         if offline:
@@ -868,10 +1085,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return out
         token = updater.read_token()
         try:
-            m = su.read_manifest(su.GitHubSource(updater.DEFAULT_REPO, chan, token), keys)
+            m = su.read_manifest(su.GitHubSource(updater.update_repo(), chan, token), keys)   # M-063
             if m["channel"] != chan:
                 raise updater.UpdateError("حزمة التحديث لقناة تانية")
-            forward = su.meets_version_floor(home, m, info, updater.DEFAULT_REPO, token)   # never an older bundle
+            forward = su.meets_version_floor(home, m, info, updater.code_repo(), token)   # never an older bundle
         except (releases.ReleaseError, updater.UpdateError) as e:
             out["error"] = str(e)
             return out
@@ -1189,6 +1406,30 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                 limit=_qlimit(req, 200, 1_000_000)))
 
     @handler
+    async def distribution_report(req):
+        from ..reports import distribution as dist
+        return J(await off_loop(dist.distribution, db, ctx_of(req)))
+
+    @handler
+    async def distribution_xlsx(req):
+        """«جدول التوزيع» as an Excel file, built on the server from the same permission as the screen: the items
+        sheet of a 30,000-item catalogue is too big to send to the screen and back (QA-29).
+
+        The language is the person's own screen language when the link does not say one: a screen switched to
+        English after it was drawn still hands over an English file, so the link is never the only word on it
+        (the CI run that turned red on d97aaa0 caught exactly that race)."""
+        from urllib.parse import quote
+        from ..core import people
+        from ..reports import distribution as dist
+        ctx = ctx_of(req)
+        lang = req.query_params.get("lang") or people.get_prefs(db, ctx.user_id).get("lang") or "ar"
+        data = await off_loop(dist.workbook, db, ctx, lang)
+        name = "distribution-table.xlsx" if lang == "en" else "جدول التوزيع.xlsx"
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename=distribution.xlsx; filename*=UTF-8''{quote(name)}",
+                                 "Cache-Control": "no-store"})
+
+    @handler
     async def item_pack_preview(req):
         from ..catalog import repack
         return J(repack.preview(db, ctx_of(req), req.path_params["id"],
@@ -1264,7 +1505,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def audit_list(req):
         qp = req.query_params
-        return J(await off_loop(audit.listing, db, ctx_of(req), qp.get("from", ""), qp.get("to", ""),
+        ctx = ctx_of(req)
+        # the refusals counted since the last flush are written before the read snapshot opens (a write inside one
+        # is refused): the screen the owner reads must show the tries that really happened (SD-04b)
+        await run_in_threadpool(login_attempts.flush, db)
+        return J(await off_loop(audit.listing, db, ctx, qp.get("from", ""), qp.get("to", ""),
                                 qp.get("user") or None, qp.get("group") or None))
 
     @handler
@@ -1420,7 +1665,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def item_moves(req):
         qp = req.query_params
         return J(item_card.movements(db, ctx_of(req), req.path_params["id"], qp.get("from", ""), qp.get("to", ""),
-                                     qp.get("type")))
+                                     qp.get("type"), scope=qp.get("scope") or "all"))
 
     @handler
     async def item_action(req):
@@ -2161,17 +2406,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise Conflict(msg("backup.restore_warnings"), code="restore_warnings",
                            details={"warnings": backup_mod.warnings_ar(warned[:5])})
         pending = s.data_dir / "pending_restore.zip"
+        # the file is staged under a name the launcher never runs; only a committed request moves it to
+        # `pending_restore.zip`, so a power cut before the audit row exists leaves nothing runnable
+        # (Codex audit 2026-12-10, U5)
+        staging = s.data_dir / backup_mod.RESTORE_STAGING
         marker = s.data_dir / backup_mod.RESTORE_ACCEPTED
+        staging.unlink(missing_ok=True)
         try:
-            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
-                              encoding="utf-8")
-        except OSError:
-            log.exception("the restore confirmation marker could not be written")
-            raise ValidationFailed(msg("backup.confirm_not_saved")) from None
-        try:
-            candidate.replace(pending)
+            candidate.replace(staging)
         except OSError as e:
-            marker.unlink(missing_ok=True)          # a go-ahead without its file would accept the next one
+            staging.unlink(missing_ok=True)
             raise ValidationFailed(msg("backup.stage_failed").format(detail=str(e))) from e
         try:
             with db.transaction():
@@ -2179,11 +2423,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                              after={"backup_at": info.get("created_at"), "bytes": info.get("bytes"),
                                     "items": (info.get("counts") or {}).get("items"),
                                     "warnings": len(warned)})
-        except Exception:      # an unaudited restore does not run: the two files go, so the next start is normal
+        except BaseException:   # a power cut too: an unrecorded restore must never become runnable
             log.exception("the restore request could not be recorded in the audit log; nothing was staged")
-            marker.unlink(missing_ok=True)
-            pending.unlink(missing_ok=True)
+            staging.unlink(missing_ok=True)
             raise
+        try:
+            staging.replace(pending)                 # from here the next start runs it
+            marker.write_text(json.dumps({"sha256": token, "warnings": warned}, ensure_ascii=False),
+                              encoding="utf-8")
+        except OSError as e:
+            # without the owner's go-ahead the file must not run: it goes back out rather than restore on a guess
+            log.exception("the restore could not be put in place for the next start")
+            pending.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            raise ValidationFailed(msg("backup.confirm_not_saved")) from e
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
@@ -2751,20 +3004,25 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def counts_items(req):
-        """The items an items-scope count covers, by name (Codex P2 on #418: the daily count's picks stay visible)."""
+        """One page of the items the count covers, with whether each was counted, plus the counter over the
+        whole scope («جُرد X من Y»). Paged from the server: a full count of 30,000 items answers the first page
+        in the time 379 takes, instead of one 9 MB answer that freezes the screen (review P2). The old answer
+        had no list at all above 50 items, so the list vanished exactly where it was needed."""
         ctx = ctx_of(req)
         ctx.require("inventory.count")
-        s = db.one("SELECT scope, scope_filter FROM count_sessions WHERE id=? AND org_id=?", (req.path_params["id"], ctx.org_id))
-        if not s:
-            raise NotFound("الجرد غير موجود")
-        ids = (json.loads(s["scope_filter"] or "{}").get("item_ids") or []) if s["scope"] == "items" else []
-        names = []
-        for k in range(0, len(ids), 500):
-            part = ids[k:k + 500]
-            hide = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"     # Codex P1 on #418
-            names += [dict(r) for r in db.all(f"SELECT id, coalesce(name_en, name_ar) name, location FROM items"
-                                              f" WHERE org_id=? AND id IN ({','.join('?' * len(part))}){hide}", (ctx.org_id, *part))]
-        return J({"items": names if len(ids) <= 50 else []})
+        try:
+            offset = int(req.query_params.get("offset") or 0)
+            limit = int(req.query_params.get("limit") or counting.PAGE)
+        except (TypeError, ValueError):
+            raise ValidationFailed("رقم الصفحة غير صحيح")
+        return J(await off_loop(counting.progress, ctx, req.path_params["id"], offset=offset, limit=limit))
+
+    @handler
+    async def counts_next(req):
+        """The first item of the scope not counted yet: the screen's «التالي الذي لم يُجرد بعد» button."""
+        ctx = ctx_of(req)
+        ctx.require("inventory.count")
+        return J(await off_loop(counting.next_uncounted, ctx, req.path_params["id"]))
 
     @handler
     async def safety_rule_create(req):
@@ -2887,6 +3145,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
+    async def counts_line_batch(req):
+        """Request (أ): the lot an item-level increase is booked on, picked on the count screen."""
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(counting.assign_surplus_batch, ctx, req.path_params["id"],
+                                         item_id=str(b.get("item_id") or ""),
+                                         batch_id=str(b.get("batch_id") or "")))
+
+    @handler
     async def counts_variances(req):
         report = await off_loop(counting.variances, ctx_of(req), req.path_params["id"])
         # The count screen echoes these IDs from the report it is displaying. Carry the
@@ -2896,6 +3163,28 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             first["stock_item_id"] = first["item_id"]
             first["item_id"] = f'{first["stock_item_id"]}:{report["uncounted_confirmation"]}'
         return J(report)
+
+    @handler
+    async def counts_precheck(req):
+        """The pre-approval check (owner 08/12/2026): what stops the approval and what would leave its money or
+        its shelf unclear, one line at a time, before the money step. Reads only — approve() keeps every rule."""
+        ctx = ctx_of(req)
+        b = await body(req)
+        reasons = b.get("reasons") if isinstance(b.get("reasons"), dict) else None
+        ids = b.get("uncounted_item_ids")
+        confirmation = b.get("uncounted_confirmation")
+        if isinstance(ids, list) and ids and isinstance(ids[0], str):
+            item_id, separator, revision = ids[0].partition(":")     # the same revision echo approve() takes
+            if separator:
+                ids = [item_id, *ids[1:]]
+                if confirmation is None:
+                    confirmation = revision
+        return J(await off_loop(counting.precheck, ctx, req.path_params["id"], reasons=reasons,
+                                shortage_reason=b.get("shortage_reason") or None,
+                                zero_uncounted=b.get("zero_uncounted", False), reason=b.get("reason"),
+                                zero_reason=b.get("zero_reason") or None, uncounted_item_ids=ids,
+                                uncounted_confirmation=confirmation,
+                                lines_confirmation=b.get("lines_confirmation") or None))
 
     @handler
     async def counts_approve(req):
@@ -2913,10 +3202,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ids = [item_id, *ids[1:]]
                 if confirmation is None:
                     confirmation = revision
+        lines_confirmation = b.get("lines_confirmation")
+        if not isinstance(lines_confirmation, str) or not lines_confirmation.strip():
+            # Codex audit 10/12/2026 S3: the approval posts the figures in the report the approver read. A recount
+            # or a correction recorded after he opened it used to be posted unseen; the route now names the report.
+            raise ValidationFailed("افتح «تقرير الجرد والفروق» قبل الاعتماد: الاعتماد يتم على الأرقام التي شاهدتها",
+                                   code="count_preview_required")
         return J(await run_in_threadpool(counting.approve, ctx, req.path_params["id"], zero_uncounted=zero,
                                          reason=b.get("reason"), reasons=reasons,
                                          shortage_reason=b.get("shortage_reason") or None, zero_reason=b.get("zero_reason") or None,
-                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation))
+                                         uncounted_item_ids=ids, uncounted_confirmation=confirmation,
+                                         lines_confirmation=lines_confirmation.strip()))
 
     @handler
     async def counts_cancel(req):
@@ -3071,8 +3367,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_consumption(req):
         ctx = ctx_of(req)
         data, name, fields = await _upload(req)
-        return J(import_consumption(db, ctx, data, name, period_start=str(fields.get("period_start", "")),
-                                    period_end=str(fields.get("period_end", "")),
+        return J(import_consumption(db, ctx, data, name,
+                                    period_start=read_day_required(str(fields.get("period_start", "")),
+                                                                    required_message="تاريخ بداية الفترة مطلوب"),
+                                    period_end=read_day_required(str(fields.get("period_end", "")),
+                                                                  required_message="تاريخ نهاية الفترة مطلوب"),
                                     qty_unit=fields.get("qty_unit") or "pack",
                                     dry_run=fields.get("apply") != "1"))
 
@@ -3462,6 +3761,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))
+        # The count belongs to the shift the screen showed, and a close that names none closed whichever shift was
+        # open when it arrived: a screen left open for a shift another till closed since then closed the NEXT
+        # shift with the earlier count, and that shift showed a shortage it never had (Codex C2; #324 M2-06
+        # guarded only the close that names its shift). The screen always sends it.
+        if not shift:
+            raise ValidationFailed(msg("cash.shift_required"), code="shift_required")
         # a count is a map of notes or an amount, never an empty list or nothing at all (#324 M2-19)
         if "denominations" in b:
             if not isinstance(b["denominations"], dict):
@@ -3604,7 +3909,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def hikma_claim_api(req):
         from ..reports import hikma_claim as hk
         ctx, q = ctx_of(req), req.query_params
-        return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or ""))
+        return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or "",
+                                q.get("regen") or None))
+
+    @handler
+    async def hikma_claim_issue_api(req):
+        """Record the claim as issued (or correct an issued one with `regen` + the reason in `note`)."""
+        from ..reports import hikma_claim as hk
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(hk.issue, db, ctx, str(b.get("branch") or ""), str(b.get("from") or ""),
+                                         str(b.get("to") or ""), str(b.get("note") or ""), b.get("regen") or None,
+                                         str(b.get("expected") or "")))
 
     @handler
     async def hospital_store_settings_api(req):
@@ -3646,8 +3962,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             b = await body(req)
+            # Codex H8: the advance is fixed at the agreed 10,000 a branch, so the screen need not send it
+            adv = b.get("advance")
             return J(hk.save_settings(db, ctx, str(b.get("branch") or ""), b.get("customer_id") or None,
-                                      _int(b.get("advance"), "advance")))
+                                      None if adv is None else _int(adv, "advance")))
         ctx.require("costs.read")
         ctx.require("sales.totals")
         return J(hk.settings(db, ctx.org_id))
@@ -3758,7 +4076,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'✓ مطابق' if not diff else ('✕ عجز' if diff < 0 else '⚠ زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
         # #81: drawer-open commands (the printer cannot confirm the drawer physically opened)
         drawer = "".join(f"<tr><td><small>{t(d['at'])} {e(d.get('by') or '')} — {e(d.get('reason') or '')}"
                          f"{(' : ' + e(d['note'])) if d.get('note') else ''}{' (فشل)' if d.get('outcome') == 'failed' else ''}</small></td><td></td></tr>"
@@ -3784,7 +4102,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # the drawer short of the change the next shift needs says so here too, with what was wanted
             short = ""
             if r.get("float_short"):
-                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                short = (f"<tr class='t'><td>الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
@@ -4017,6 +4335,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         hd = [x for x in hd if x]
         header = f'<div class="hd{" one" if len(hd) == 1 else ""}">{"".join(hd)}</div>' if hd else ""
         bottom_qr = f"<div class='hd one'>{qr_fig(cfg['qr2_text'], cfg['qr2_caption'])}</div>" if cfg["qr2_text"] else ""
+        bottom_qr += qrlinks.social_html(cfg)        # owner 09/12: the row of small codes; "" when none is set
         d = sale.get("delivery") or {}
         head = "".join(f"<p>{e(x)}</p>" for x in cfg["lines"] if x)
         head += "".join(f"<p>{lbl}: {e(cfg[k])}</p>" for k, lbl in
@@ -4252,7 +4571,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review full-2026-12-04 M-123: a phone or any other machine on the LAN reads this without a login, so
         # it is told the program is up and nothing about which build it runs. The launcher, the local scripts
         # and a signed-in screen still get the detail (the reload after an update reads the web build).
-        local = client_ip(req) in ("127.0.0.1", "::1", "testclient")
+        local = own_pc(req)      # this PC itself: loopback with nothing in front of it, or the test client
         try:
             ctx_of(req)
             signed_in = True
@@ -4399,6 +4718,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/reports/distribution", distribution_report),
+        Route("/api/reports/distribution.xlsx", distribution_xlsx),
         Route("/api/items/{id}/branch-stock", item_branch_stock),
         Route("/api/items/{id}/movements", item_moves),
         Route("/api/audit", audit_list),
@@ -4566,6 +4887,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/slow-requests", slow_requests),
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
+        Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
@@ -4596,8 +4918,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/counts/daily-pick", counts_daily_pick),
         Route("/api/counts", counts_create, methods=["POST"]),
         Route("/api/counts/{id}/entries", counts_entry, methods=["POST"]),
+        Route("/api/counts/{id}/lines/batch", counts_line_batch, methods=["POST"]),
         Route("/api/counts/{id}/variances", counts_variances),
+        Route("/api/counts/{id}/precheck", counts_precheck, methods=["POST"]),
         Route("/api/counts/{id}/items", counts_items),
+        Route("/api/counts/{id}/next", counts_next),
         Route("/api/counts/{id}/approve", counts_approve, methods=["POST"]),
         Route("/api/counts/{id}/cancel", counts_cancel, methods=["POST"]),
         Route("/api/recalls/extract", recall_extract, methods=["POST"]),
@@ -4614,9 +4939,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def lifespan(_app):
         from ..core.daily import DailyChecks
         daily = DailyChecks(db)
+        refusals = login_attempts.RefusalFlusher(db)
         if auto_backup:
             autob.start()
             daily.start()
+            refusals.start()
             from ..catalog import matching
             threading.Thread(target=matching.prewarm, args=(db,), daemon=True, name="catalog-search").start()
             # #202: stock integrity check on every start, in the background so the screens open at once
@@ -4628,6 +4955,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         finally:
             if auto_backup:
                 daily.stop()
+                refusals.stop()
                 await run_in_threadpool(autob.stop)
 
     from .hostcheck import HostAllowlist

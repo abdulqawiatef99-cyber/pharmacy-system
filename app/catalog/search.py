@@ -164,6 +164,30 @@ def _exact_code(db: Database, org_id: str, q: str) -> list[dict]:
                                     " ORDER BY code=? DESC", (org_id, q, f"E{q}", q))]
 
 
+_LABEL_KEY = re.compile(r"[0-9a-f]{12}")
+
+
+def _own_label(db: Database, org_id: str, q: str) -> dict | None:
+    """#292: an item with no barcode and no code gets a label whose bars hold the last 12 characters of its id
+    (printing/labels.label_value). Scanning that label found nothing, so the program refused its own label. The
+    scanner types those 12 characters, on the Arabic keyboard too (the letters a-f come as Arabic letters), so
+    the query and its other-layout reading are both tried. Asked only for an exact 12-character key that no
+    barcode answered (a real barcode is looked up first); ids end in 62 random bits, so two items never share
+    one. Like a barcode, the key finds a stopped item too: the sale says why it cannot be sold."""
+    from ..core.numbers import DIGIT_TABLE
+    q = q.strip()
+    if not 12 <= len(q) <= 24:                   # 12 keys; «لا» is one key typed as two letters
+        return None
+    for text in (q, *(layout_variants(q) if _ARABIC.search(q) else ())):
+        key = text.translate(DIGIT_TABLE).lower()
+        if not _LABEL_KEY.fullmatch(key):
+            continue
+        rows = db.all("SELECT * FROM items WHERE org_id=? AND substr(id, -12)=? LIMIT 2", (org_id, key))
+        if len(rows) == 1:                   # two items on one key (never by design): no silent pick
+            return dict(rows[0])
+    return None
+
+
 def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | None = None) -> dict:
     """{'items': [...], 'hint': None | {'kind': 'layout', 'query': 'aspocid'}}.
     Hidden items are left out for people without items.hidden."""
@@ -205,6 +229,9 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
                    f" WHERE b.org_id=? AND b.barcode IN ({','.join('?' * len(keys))})", (ctx.org_id, *keys))
         if r:
             return {"items": [dict(r)], "hint": None}
+    own = _own_label(db, ctx.org_id, q)
+    if own:                                      # a label this program printed for an item with no barcode (#292)
+        return {"items": [own], "hint": None}
     codes = _exact_code(db, ctx.org_id, q)
     if re.fullmatch(r"[0-9]{3,5}", q) and codes and codes[0]["code"] == q:
         # Printed short codes are exact identifiers, even if another item's name contains the digits.

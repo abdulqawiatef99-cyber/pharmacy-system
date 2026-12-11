@@ -34,6 +34,14 @@ from .settings import fmt_month
 
 DOTS_80MM = 576          # 72 mm printable at 203 dpi (typical 80 mm printer)
 DOTS_58MM = 384          # 48 mm printable (58 mm printer)
+# The receipt is one picture, but it is not one printer command. `GS v 0` carries the height in two bytes,
+# and the printer keeps the whole image in its own memory, so a tall picture either wraps that field or
+# overruns the printer's buffer: it then reads the rest of the data as commands and prints symbols that
+# never stop (owner, 7 Dec: the report of a shift open since 22/11). Epson's own reference caps one raster
+# command at 2303 dots on the 80 mm family; a band well under that is safe on the clones we support too.
+BAND_ROWS = 1024         # rows per raster command (128 mm of paper, 72 KB at 576 dots wide)
+GS_V0_MAX_ROWS = 65535   # the command's height field: a taller picture cannot be described at all
+MAX_JOB_ROWS = 10000     # the tallest paper one job may be (1.25 m); longer is a report to read on screen
 ESC, GS = b"\x1b", b"\x1d"
 THRESHOLD = 160          # grey above this prints white, at or below black (thermal heads have no grey)
 INIT = ESC + b"@"
@@ -50,6 +58,20 @@ FONT_CANDIDATES = [
 
 class PrinterError(RuntimeError):
     pass
+
+
+class PrinterTooLong(PrinterError):
+    """The paper asked for is longer than the printer can be given (check_length).
+
+    Its own class, so a caller that shows a message of its own says *this* on the screen: the sale receipt
+    used to answer every printer failure with «الإيصال لم يطبع» and the cashier could not tell a paper that
+    was too long from a printer that was off (review of PR 703, owner 8 Dec). `rows` and `limit` are the dots
+    asked for and the ceiling, so the message can carry both in metres."""
+
+    def __init__(self, message: str, rows: int, limit: int):
+        super().__init__(message)
+        self.rows = rows
+        self.limit = limit
 
 
 def find_font() -> str:
@@ -225,12 +247,12 @@ def render_receipt(lines: list[ReceiptRow], width: int = DOTS_80MM, font_path: s
 
 
 def qr_block(width: int, text: str, caption: str = "", font_path: str | None = None,
-             max_w: int | None = None) -> Image.Image:
+             max_w: int | None = None, module: int | None = None) -> Image.Image:
     """A QR code with its caption under it (F27), so the customer knows what scanning it does."""
     from . import qr
     m = qr.encode(text)
     target = 168 if width >= DOTS_80MM else 136          # ~21 / 17 mm at 203 dpi
-    module = max(2, min(6, target // (len(m) + 8)))
+    module = module or max(2, min(6, target // (len(m) + 8)))
     q = qr.image(m, module=module, quiet=4)
     if not caption:
         return q
@@ -288,43 +310,122 @@ def receipt_footer_qr(width: int, text: str, caption: str = "", font_path: str |
     return img
 
 
-def stack(*parts: Image.Image | None) -> Image.Image:
-    parts = [p for p in parts if p is not None]
-    out = Image.new("L", (max(p.width for p in parts), sum(p.height for p in parts)), 255)
-    y = 0
-    for p in parts:
-        out.paste(p, (0, y))
-        y += p.height
+def _note_lines(width: int, text: str, f, draw, rtl: str | None = None) -> list[str]:
+    """The lines the footer note draws: one per line of `text`, wrapped on spaces; a word wider than the paper
+    is broken by character and carried on to the next line, so nothing is ever clipped (manager 09/12, 741 v3.3).
+    `rtl` is the base direction the lines are drawn with, so measuring and drawing agree: Pillow without raqm
+    raises on direction="rtl", and a line measured one way and drawn another is a line that can vanish
+    (manager 09/12, 741 v3.4)."""
+    limit = width - 16
+
+    def fits(s: str) -> bool:
+        return draw.textlength(s, font=f, direction=rtl) <= limit
+
+    lines: list[str] = []
+    for part in text.split("\n"):
+        cur = ""
+        for word in part.split():
+            if fits(f"{cur} {word}".strip()):
+                cur = f"{cur} {word}".strip()
+                continue
+            if cur:
+                lines.append(cur)
+                cur = ""
+            while not fits(word):                 # a word wider than the paper: break it by character
+                cut = max(1, next((n for n in range(len(word) - 1, 0, -1) if fits(word[:n])), 0))
+                lines.append(word[:cut])
+                word = word[cut:]
+            cur = word
+        if cur:
+            lines.append(cur)
+    return lines
+
+
+def receipt_footer_note(width: int, text: str, font_path: str | None = None) -> Image.Image | None:
+    """The short written lines centred under the footer code (741): Facebook and InstaPay, each on its own line
+    (one per line of `text`), so a long link wraps inside its own part and never runs into the next one. A part
+    that does not fit goes name first and the link under it, and a link wider than the paper is broken by
+    character instead of being clipped. No text gives no image."""
+    if not text or not text.strip():
+        return None
+    rtl = "rtl" if shaping_available() else None
+    f = ImageFont.truetype(font_path or find_font(), 20 if width >= DOTS_80MM else 18)
+    draw = ImageDraw.Draw(Image.new("L", (1, 1), 255))
+    lines = _note_lines(width, text, f, draw, rtl)
+    if not lines:
+        return None
+    step = f.size + 6
+    img = Image.new("L", (width, step * len(lines) + 12), 255)
+    d = ImageDraw.Draw(img)
+    for i, line in enumerate(lines):
+        tw = d.textlength(line, font=f, direction=rtl)
+        d.text((max(0, (width - tw) / 2), 6 + i * step), line, font=f, fill=0, direction=rtl)
+    return img
+
+
+def paper_meters(rows: int) -> float:
+    """The paper a raster of `rows` dots takes at 203 dpi (8 dots a millimetre)."""
+    return rows / 8 / 1000
+
+
+def check_length(img: Image.Image, copies: int = 1) -> None:
+    """Refuse a job longer than MAX_JOB_ROWS before a byte of it reaches the printer.
+
+    A picture past the printer's own limits is not something the printer survives: `GS v 0` describes the
+    height in two bytes and the printer holds the whole image in memory, so past either the rest of the data
+    is read as commands (random symbols that never stop, the owner's report of 7 Dec). Long papers are cut
+    down where they are built — the shift report summarises its detail lines (documents.shift_rows)."""
+    rows = img.height * max(1, copies)
+    if rows > MAX_JOB_ROWS:
+        raise PrinterTooLong(
+            f"الطباعة أطول من الحد المسموح ({paper_meters(rows):.1f} متر، والحد {paper_meters(MAX_JOB_ROWS):.1f} متر) — "
+            "اطبع التقرير من صفحته على الشاشة، أو اطبعه مختصر", rows=rows, limit=MAX_JOB_ROWS)
+
+
+def raster_bands(img: Image.Image, rows: int = BAND_ROWS) -> list[bytes]:
+    """The image as several short `GS v 0` commands of at most `rows` dots each (1 bit per dot, MSB first,
+    black = 1). The bands join into the same picture: the printer feeds one line at a time, so where the
+    picture is cut into commands makes no difference on paper."""
+    bw = img.convert("L").point(lambda p: 255 if p > THRESHOLD else 0, mode="1")
+    w, h = bw.size
+    if h > GS_V0_MAX_ROWS:
+        raise PrinterTooLong(
+            f"صورة الطباعة أطول من اللي أمر الطابعة يقدر يوصفه ({h} سطر طباعة، والحد {GS_V0_MAX_ROWS}) — "
+            "اطبع التقرير من صفحته على الشاشة، أو اطبعه مختصر", rows=h, limit=GS_V0_MAX_ROWS)
+    wb = (w + 7) // 8
+    px = bw.load()
+    out: list[bytes] = []
+    for top in range(0, h, rows):
+        band = min(rows, h - top)
+        data = bytearray()
+        for yy in range(top, top + band):
+            for xb in range(wb):
+                byte = 0
+                for bit in range(8):
+                    x = xb * 8 + bit
+                    if x < w and px[x, yy] == 0:
+                        byte |= 0x80 >> bit
+                data.append(byte)
+        out.append(GS + b"v0" + b"\x00" + bytes([wb & 0xFF, wb >> 8, band & 0xFF, band >> 8]) + bytes(data))
     return out
 
 
 def raster_bytes(img: Image.Image) -> bytes:
-    """ESC/POS `GS v 0` raster image (1 bit per dot, MSB first, black = 1)."""
-    bw = img.convert("L").point(lambda p: 255 if p > THRESHOLD else 0, mode="1")
-    w, h = bw.size
-    wb = (w + 7) // 8
-    px = bw.load()
-    data = bytearray()
-    for yy in range(h):
-        for xb in range(wb):
-            byte = 0
-            for bit in range(8):
-                x = xb * 8 + bit
-                if x < w and px[x, yy] == 0:
-                    byte |= 0x80 >> bit
-            data.append(byte)
-    return GS + b"v0" + b"\x00" + bytes([wb & 0xFF, wb >> 8, h & 0xFF, h >> 8]) + bytes(data)
+    """ESC/POS `GS v 0` raster image as one command (1 bit per dot, MSB first, black = 1)."""
+    return b"".join(raster_bands(img, rows=GS_V0_MAX_ROWS))
 
 
 def receipt_job(img: Image.Image, open_drawer: bool = False, timing: str = "after", copies: int = 1) -> bytes:
     """One print job; the drawer pulse goes before the receipt, between the image and the cut, or after
     the cut (the owner's setting, #81), and only once whatever the number of copies."""
+    check_length(img, copies)
+    bands = b"".join(raster_bands(img))          # short commands: a tall picture is more than the printer holds
     kick = DRAWER_KICK if open_drawer else b""
-    one = raster_bytes(img) + b"\n\n\n" + CUT
+    one = bands + b"\n\n\n" + CUT
     if timing == "before":
         return INIT + kick + one * copies
     if timing == "with":
-        return INIT + raster_bytes(img) + kick + b"\n\n\n" + CUT + one * (copies - 1)
+        return INIT + bands + kick + b"\n\n\n" + CUT + one * (copies - 1)
     return INIT + one * copies + kick
 
 
@@ -555,8 +656,10 @@ def policy_text(n: int, restricted: bool) -> str:
 
 
 def _receipt_amount(piasters: int) -> str:
+    """The amount as every screen and every message shows it: 1,234.56. Measured on 58 mm: "1,234.56" is 78 of the
+    368 printable dots at the receipt's font size, so the separator costs 5 dots and breaks nothing (10/12)."""
     pounds, remainder = divmod(abs(piasters), 100)
-    return f"{'-' if piasters < 0 else ''}{pounds}.{remainder:02d}"
+    return f"{'-' if piasters < 0 else ''}{pounds:,}.{remainder:02d}"
 
 
 def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None, *, seller: str = "",
