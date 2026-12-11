@@ -71,6 +71,7 @@ class TestStocktake(APICase):
             return self.c.post(f"{url}/approve", headers=H, json={
                 "zero_uncounted": True, "zero_reason": "lost", "reason": "Synthetic stocktake confirmation",
                 "uncounted_item_ids": [row["item_id"] for row in view["uncounted_with_stock"]],
+                "lines_confirmation": view.get("lines_confirmation"),     # the lines the approver saw (S3)
             })
 
         old = preview()

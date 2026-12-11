@@ -102,7 +102,7 @@ class TestOpeningStock(Base):
     def test_impossible_lines_refused_and_nothing_posts(self):
         good = {"item_id": self.pan, "units": 2, "expiry_date": EXP, "unit_cost": "5"}
         for bad in ({"units": 0}, {"units": -1}, {"units": 1.5}, {"units": True}, {"expiry_date": None},
-                    {"expiry_date": "31/12/2027"}, {"unit_cost": "-1"}, {"unit_cost": "x"}, {"pack_price": 0},
+                    {"expiry_date": "32/12/2027"}, {"expiry_date": "13/2027"}, {"unit_cost": "-1"}, {"unit_cost": "x"}, {"pack_price": 0},
                     {"pack_cost": 1.5}, {"pack_cost": -1}):
             with self.subTest(bad=bad), self.assertRaises(ValidationFailed):
                 hs.post_opening(self.db, self.ctx, [good, {**good, **bad}], hs.new_ref())

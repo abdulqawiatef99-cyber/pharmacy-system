@@ -10,6 +10,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales import cash
+from ..core.clock import local_today
 
 TYPES = ("company", "warehouse", "distributor", "other")
 
@@ -299,7 +300,8 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
             raise ValidationFailed("الكمية لازم رقم صحيح")
         if not 1 <= q <= QTY_MAX:
             raise ValidationFailed("الكمية لازم من 1 لـ 100000")
-    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+    it = db.one("SELECT hidden FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):         # review M-040: as the shortage list
         raise NotFound("الصنف غير موجود")
     with db.transaction():
         notes = _notes(db, ctx.org_id)
@@ -307,7 +309,7 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
         if not text and q is None:
             notes.pop(item_id, None)
         else:
-            notes[item_id] = {"note": text or None, "qty": q, "at": date.today().isoformat(), "by": ctx.user_id}
+            notes[item_id] = {"note": text or None, "qty": q, "at": local_today().isoformat(), "by": ctx.user_id}
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
                    " DO UPDATE SET value=excluded.value",
                    (ctx.org_id, SHORTAGE_NOTES_KEY, json.dumps(notes, ensure_ascii=False)))
@@ -319,7 +321,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     """Items to order: marked short by someone, at/below their reorder level, or sold out while
     they sold in the last 60 days."""
     ctx.require("inventory.read")
-    day = today or date.today()
+    day = today or local_today()
     since = (day - timedelta(days=60)).isoformat()
     # stock: what can still be sold (expired lots are not on the shelf, as in the order plan); sold: this
     # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
@@ -338,7 +340,9 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         "   ON sp.id=p.supplier_id WHERE pl.item_id=i.id AND p.org_id=i.org_id AND p.branch_id=? AND p.status='approved'"
         "   ORDER BY p.approved_at DESC LIMIT 1) last_supplier"
         " FROM items i LEFT JOIN st ON st.item_id=i.id LEFT JOIN sold ON sold.item_id=i.id"
-        " WHERE i.org_id=? AND i.status='active' AND i.is_service=0 AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
+        " WHERE i.org_id=? AND i.status='active' AND i.is_service=0"
+        + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0") +       # review M-040, as search
+        " AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
         (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since,
@@ -373,7 +377,7 @@ def _last_purchase(db: Database, ctx: Context, out: list[dict], today: date | No
     sups = {r["id"]: dict(r) for r in db.all(
         "SELECT id, name, supplier_type, is_active FROM suppliers WHERE org_id=?", (ctx.org_id,))}
     try:
-        last, _ = _purchases(db, ctx, today or date.today(), sups, {d["id"] for d in out})
+        last, _ = _purchases(db, ctx, today or local_today(), sups, {d["id"] for d in out})
     except Exception:                                   # never lose the shortages list over the history read
         last = {}
     see = ctx.can("costs.read")

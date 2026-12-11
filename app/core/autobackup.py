@@ -42,6 +42,7 @@ from . import audit, backup, notify, responsive
 from .errors import ValidationFailed
 from .numbers import whole_number
 from .permissions import Context
+from ..core.clock import local_today
 
 log = logging.getLogger("pharm.backup")
 
@@ -90,7 +91,7 @@ def _stamp(p: Path) -> datetime | None:
 def plan_retention(files: list[Path], keep_last: int, keep_daily: int, keep_weekly: int,
                    today: date | None = None) -> set[Path]:
     """Which automatic backups to keep."""
-    today = today or date.today()
+    today = today or local_today()
     dated = sorted(((t, f) for f in files if (t := _stamp(f))), reverse=True)
     keep = {f for _, f in dated[:max(1, keep_last)]}
     days: dict[date, Path] = {}
@@ -131,6 +132,9 @@ def prune(folder: Path, cfg: dict) -> list[str]:
     files = [f for pattern in ("pharmacy-backup-*-auto.zip", "pharmacy-backup-*" + INCOMPLETE)
              for f in folder.glob(pattern) if f.is_file()]
     keep = plan_retention(files, cfg["keep_last"], cfg["keep_daily"], cfg["keep_weekly"])
+    # a file whose name carries no date is never deleted: it may be the only complete copy in the folder, and
+    # retention could not tell (Codex audit 2026-12-10, U6)
+    keep |= {f for f in files if not _stamp(f)}
     # the newest complete backup may hold the only copy of a file that later went missing: incomplete
     # backups, however many, never push it out
     complete = sorted(((t, f) for f in files if (t := _stamp(f)) and not f.name.endswith(INCOMPLETE)), reverse=True)
@@ -315,7 +319,7 @@ class AutoBackup:
         # nothing to do. A newest file deleted by hand or lost with its disk is made again now (F114); before,
         # an unchanged database was never backed up again.
         if (not force and st.get("last_ok") and st.get("fingerprint") == fp and st.get("db_changes") == self._clean
-                and not self._newest_missing(st)):
+                and not self._newest_missing(st) and not self._audit_chain_broken_today()):
             st["last_check_at"] = datetime.now().isoformat(timespec="seconds")
             # the disk is measured here too: the warning must clear when space is freed, and appear when it
             # runs low, without waiting for the next change to the data (Codex P2 on #350)
@@ -403,6 +407,23 @@ class AutoBackup:
             if row:
                 names.setdefault(row["org_id"], []).append(row["filename"] or str(sid))
         return names
+
+    def _audit_chain_broken_today(self) -> bool:
+        """M-061 (Codex P2 on #780): a backup checks only the audit rows added since the last clean full walk, and the
+        full walk runs once a day. A quiet day makes no backup, so the day's full walk runs here: when it finds the
+        chain broken, the backup is made after all and records it in its warnings, as the first backup after the
+        edit always did. Never a reason for the run to fail."""
+        from . import audit
+        if not audit.full_walk_due():
+            return False
+        try:
+            problems = audit.verify_chain_recent(self.db)
+        except Exception:
+            log.exception("audit chain check failed; the backup run continues")
+            return False
+        if problems:
+            log.error("audit chain broken at seq %s (%s)", problems[0]["seq"], problems[0]["problem"])
+        return bool(problems)
 
     def _check_stock(self) -> None:
         from ..inventory import integrity

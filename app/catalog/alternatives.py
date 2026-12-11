@@ -18,6 +18,7 @@ from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import FORM_GROUP, ingredient_key, normalize_text
+from ..core.clock import local_today
 
 SOON_DAYS = 180          # "قرب يخلص": اتباع الأول
 MAX_MEMBERS = 200
@@ -37,7 +38,7 @@ def rank(db: Database, ctx: Context, rows: list[dict], today: date | None = None
     """Adds stock, nearest expiry and (for costs.read) margin, then sorts best-to-offer first."""
     if not rows:
         return rows
-    today = today or date.today()
+    today = today or local_today()
     soon = (today + timedelta(days=SOON_DAYS)).isoformat()
     ids = [r["id"] for r in rows]
     marks = ",".join("?" * len(ids))
@@ -282,7 +283,7 @@ def quick_items(db: Database, ctx: Context, today: date | None = None) -> dict:
     (by number of sales), up to QUICK_LIMIT."""
     ctx.require("sales.create")
     from ..sales.service import local_day_bounds
-    today = today or date.today()
+    today = today or local_today()
     pinned = _visible(ctx, db.all(f"SELECT {_COLS} FROM items WHERE org_id=? AND status='active' AND quick_pin=1"
                                   " ORDER BY coalesce(name_en, name_ar)", (ctx.org_id,)))[:QUICK_LIMIT]
     start = local_day_bounds(today - timedelta(days=QUICK_DAYS - 1))[0]

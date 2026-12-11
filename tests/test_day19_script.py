@@ -14,6 +14,7 @@ from app.catalog import service as cat
 from app.inventory import service as inventory
 from app.core import audit
 from tests.test_api import APICase, H
+from app.core.clock import local_today
 
 
 class TestDay19Script(APICase):
@@ -42,7 +43,7 @@ class TestDay19Script(APICase):
         b = cat.create_item(self.db, self.ctx, {"name_ar": "صنف تجربة ب", "pack_size": 1, "public_price": 5000})
         sup = cat.create_supplier(self.db, self.ctx, name="مورد تجربة")
         self.http_login()
-        expiry = (date.today() + timedelta(days=700)).isoformat()
+        expiry = (local_today() + timedelta(days=700)).isoformat()
 
         # 1. purchase: A 10 boxes + 2 bonus at 20.00, B 5 boxes at 40.00
         inv = self.req("POST", "/api/purchases", expected=201, json={"supplier_id": sup, "invoice_no": "TEST-19"})
@@ -96,12 +97,12 @@ class TestDay19Script(APICase):
         # 12. the close screen counts notes and coins (smallest coin 0.25), so 170.66 is counted as 170.50:
         # one each of 100, 50, 20 and a half pound. A difference needs a note; with it the shift closes 0.16 short.
         count = {"10000": 1, "5000": 1, "2000": 1, "50": 1}
-        refused = self.c.post("/api/cash/close", json={"denominations": count}, headers=H)
+        refused = self.c.post("/api/cash/close", json={"shift_id": self.open_shift_id(), "denominations": count}, headers=H)
         self.assertEqual((refused.status_code, refused.json()["error"]["code"]), (422, "difference_note_required"), refused.text)
-        closed = self.req("POST", "/api/cash/close", json={"denominations": count, "note": "تجربة كسور القروش", "float_ack": True})
+        closed = self.req("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "denominations": count, "note": "تجربة كسور القروش", "float_ack": True})
         self.assertEqual((closed["status"], closed["expected_cash"], closed["counted_cash"], closed["difference"]),
                          ("closed", 17066, 17050, -16))
-        day = date.today().isoformat()
+        day = local_today().isoformat()
         t = self.req("GET", f"/api/reports/sales?from={day}&to={day}")["totals"]
         self.assertEqual((t["n"], t["total"], t["returns"], t["discount"]), (3, 12600, 1034, 500))
         losses = self.req("GET", f"/api/reports/losses?from={day}&to={day}")

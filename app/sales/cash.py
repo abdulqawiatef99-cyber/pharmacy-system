@@ -57,13 +57,39 @@ def _report_access(db: Database, ctx: Context, s) -> None:
         raise Forbidden(msg("cash.other_register_shift"), code="other_register_shift")
 
 
+def _pounds(piasters: int) -> str:
+    """Integer piasters as pounds for a sentence, with no float on the way: 500001 -> 5,000.01"""
+    return f"{piasters // 100:,}.{piasters % 100:02d}"
+
+
+def _movement_shift(db: Database, ctx: Context, shift_id: str | None, branch_id: str | None) -> str:
+    """The drawer a movement belongs to. A movement that names the shift its event belongs to (a courier's cash
+    handed in for a delivery) goes there while that shift is still open, and otherwise to the open shift of the
+    register that shift was on: the money belongs to the till that sold the sale, never to another till's drawer,
+    whose expected cash would then grow by money it never received (Codex C3). With no shift named, the caller's
+    own open drawer, as before. The device check comes first either way: an unbound browser on the LAN touches
+    no drawer, the selling till's or its own (Codex P1 on #767)."""
+    if shift_id:
+        registers.require_current(db, ctx, branch_id)
+        s = db.one("SELECT id, register_id, branch_id, status FROM cash_shifts WHERE id=? AND org_id=?",
+                   (shift_id, ctx.org_id))
+        if s and s["status"] == "open":
+            return s["id"]
+        if s:
+            row = db.one("SELECT id FROM cash_shifts WHERE org_id=? AND branch_id=? AND register_id=?"
+                         " AND status='open'", (ctx.org_id, s["branch_id"], s["register_id"]))
+            if row:
+                return row["id"]
+    return require_open_shift(db, ctx, branch_id)
+
+
 def record(db: Database, ctx: Context, amount: int, kind: str, ref_id: str | None = None,
            note: str | None = None, branch_id: str | None = None, *,
-           exchange_sale_id: str | None = None) -> str | None:
+           exchange_sale_id: str | None = None, shift_id: str | None = None) -> str | None:
     """Call inside the business transaction. amount 0 is a no-op."""
     if amount == 0:
         return None
-    shift = require_open_shift(db, ctx, branch_id)
+    shift = _movement_shift(db, ctx, shift_id, branch_id)
     offset = 0
     if amount < 0 and exchange_sale_id is not None:
         offset = db.one("SELECT coalesce(sum(amount),0) FROM cash_movements"
@@ -208,6 +234,15 @@ def handover_pin_on(db: Database, org_id: str) -> bool:
 
 # Egyptian notes and coins, in piasters
 DENOMINATIONS = [20000, 10000, 5000, 2000, 1000, 500, 100, 50, 25]
+# The most one drawer entry can be: 1,000,000 EGP, the ceiling a public price (catalog.service.PRICE_MAX) and the
+# cash a customer hands over already have. No drawer holds more, so a bigger number is a typing accident (a
+# barcode read into the amount box opened a shift with 6,221,234,567,890.00 EGP) and is refused.
+DRAWER_MAX = 100_000_000
+
+
+def _too_large() -> ValidationFailed:
+    return ValidationFailed(msg("cash.amount_too_large").format(limit=f"{DRAWER_MAX // 100:,}"),
+                            code="amount_too_large", details={"limit": DRAWER_MAX})
 
 
 def count_total(detail: dict) -> tuple[int, dict]:
@@ -233,7 +268,10 @@ def redact_summary(ctx: Context, summary: dict) -> dict:
         return summary
     out = dict(summary)
     for key in ("expected_cash", "cash_by_kind", "difference", "card_total", "credit_total", "transfer_total",
-                "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments"):
+                "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments",
+                # the cash in the courier's hand is drawer money too (review of the shift line, 10/12): a blind
+                # shift keeps the count of invoices, never the amount
+                "with_courier"):
         out.pop(key, None)
     out["blind"] = True
     return out
@@ -261,8 +299,10 @@ class CashDrawer:
 
     def open(self, ctx: Context, opening_cash: int) -> str:
         ctx.require("sales.create")
-        if not isinstance(opening_cash, int) or opening_cash < 0:
-            raise ValidationFailed(msg("cash.opening_invalid"))
+        if isinstance(opening_cash, bool) or not isinstance(opening_cash, int) or opening_cash < 0:
+            raise ValidationFailed(msg("cash.opening_invalid"))      # true is not 1 piaster
+        if opening_cash > DRAWER_MAX:
+            raise _too_large()
         with self.db.transaction():
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
@@ -305,15 +345,19 @@ class CashDrawer:
         by_channel = _channels_of(self.db, where, args, refund_payments)
         rets = _returns_of(refund_payments)
         # from the deliveries still with a courier (few), not from every sale of the branch (#113)
-        with_courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c FROM sale_deliveries d CROSS JOIN sales s"
-                                   " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
-                                   " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))["c"]
+        courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c, coalesce(sum(CASE WHEN d.cash_due > 0 THEN 1"
+                              " ELSE 0 END),0) n FROM sale_deliveries d CROSS JOIN sales s"
+                              " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
+                              " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))
+        with_courier, courier_count = courier["c"], courier["n"]      # how many invoices, not only how much
         expected = s["opening_cash"] + sum(by_kind.values())
         out = {**dict(s), "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
                else s["expected_cash"], "card_total": card["c"], "transfer_total": card["t"], "credit_total": card["cr"],
                # U2-14: the shift's cash rounding, less what its returns gave back (review P2)
                "rounding_total": card["rd"] - sum(r.pop("rounding") for r in rets.values()) - _voided_elsewhere(self.db, s),
                "sales_count": card["n"], "by_channel": by_channel, "with_courier": with_courier,
+               # the shift screen says «كاش مع المندوب — N فاتورة» and links to the open deliveries (owner 10/12)
+               "with_courier_count": courier_count,
                "card_refunds": rets["card"]["total"], "credit_refunds": rets["credit"]["total"],
                "transfer_refunds": rets["transfer"]["total"], "refund_payments": refund_payments}
         return redact_summary(ctx, out)
@@ -328,11 +372,22 @@ class CashDrawer:
         ctx.require("cash.manage")
         if kind not in ("payout", "deposit") or type(amount) is not int or amount <= 0:
             raise ValidationFailed(msg("cash.movement_invalid"))
+        if amount > DRAWER_MAX:
+            raise _too_large()
         if len((note or "").strip()) < 3:
             raise ValidationFailed("اكتب سبب الحركة")
         with self.db.transaction():
             shift = record(self.db, ctx, -amount if kind == "payout" else amount, kind, note=note.strip())
             audit.record(self.db, ctx, f"cash.{kind}", "cash_shift", shift, after={"amount": amount, "note": note})
+            if kind == "deposit":
+                # review full-2026-12-04 M-016 (soft form, like the opening-balance gap): a deposit names no
+                # account the money came from, so the drawer grows while nothing else shrinks. Nothing is
+                # refused here (whether it should be is the owner's decision); it is no longer silent: the
+                # notification is written in this transaction, so the deposit cannot exist without it.
+                notify.emit(self.db, ctx, "cash.deposit", "warning",
+                            f"إيداع في الخزينة {_pounds(amount)} ج من غير حساب مقابل",
+                            f"السبب المكتوب: {note.strip()}. المبلغ دخل الخزينة ولم يخرج من أي حساب آخر؛"
+                            " راجعه مع من سجّله.", "cash_shift", shift)
 
     def _for_close(self, ctx: Context, shift_id: str | None):
         register = registers.require_current(self.db, ctx)
@@ -360,8 +415,10 @@ class CashDrawer:
         detail = None
         if denominations is not None:
             counted_cash, detail = count_total(denominations)
-        if not isinstance(counted_cash, int) or counted_cash < 0:
+        if isinstance(counted_cash, bool) or not isinstance(counted_cash, int) or counted_cash < 0:
             raise ValidationFailed(msg("cash.counted_invalid"))
+        if counted_cash > DRAWER_MAX:
+            raise _too_large()
         from ..finance import money
         from . import shift_tools
         with self.db.transaction():

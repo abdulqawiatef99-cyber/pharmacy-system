@@ -19,6 +19,7 @@ from ..catalog.matching import name_similarity
 from ..catalog.normalize import parse_name
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.days import read_day
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -69,6 +70,7 @@ class Recalls:
                    notice_no: str | None = None, notice_date: str | None = None,
                    url: str | None = None, raw_text: str | None = None) -> str:
         ctx.require("inventory.adjust")     # writes a notice: the same right as deciding on an alert
+        notice_date = read_day(notice_date)      # the field sends its own ISO; typed text is read day-first here
         if not title.strip():
             raise ValidationFailed("عنوان المنشور مطلوب")
         clean = []

@@ -17,6 +17,7 @@ from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import expenses as fin
+from ..core.clock import local_today
 
 EVERY = (1, 2, 3, 6, 12)
 
@@ -58,7 +59,7 @@ def next_open(db: Database, s: dict, today: date) -> dict | None:
 
 def listing(db: Database, ctx: Context, today: date | None = None) -> list[dict]:
     ctx.require("expenses.approve")
-    today = today or date.today()
+    today = today or local_today()
     out = []
     for r in db.all("SELECT s.*, c.name category FROM expense_schedules s JOIN expense_categories c ON c.id=s.category_id"
                     " WHERE s.org_id=? ORDER BY s.is_active DESC, s.day_of_month, s.name", (ctx.org_id,)):
@@ -80,7 +81,7 @@ def save(db: Database, ctx: Context, data: dict, sid: str | None = None) -> dict
         if not cur:
             raise NotFound("البند المجدول غير موجود")
     v = dict(cur) if cur else {"remind_days": 3, "every_months": 1, "paid_from": "outside", "account_id": None, "is_active": 1,
-                               "start_month": date.today().strftime("%Y-%m"), "amount": None, "note": None}
+                               "start_month": local_today().strftime("%Y-%m"), "amount": None, "note": None}
     for k in ("name", "category_id", "amount", "day_of_month", "every_months", "start_month", "remind_days",
               "paid_from", "account_id", "note", "is_active"):
         if k in data:
@@ -168,7 +169,7 @@ def pay(db: Database, ctx: Context, sid: str, amount: int | None = None, paid_fr
     if period is not None:
         period = _own_period(s, period)
     else:
-        period = (next_open(db, s, date.today()) or {}).get("period")
+        period = (next_open(db, s, local_today()) or {}).get("period")
     if not period:
         raise ValidationFailed("لا يوجد موعد مفتوح لهذا البند")
     amount = amount if amount is not None else s["amount"]

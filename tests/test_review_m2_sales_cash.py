@@ -183,12 +183,12 @@ class TestM2_08ContractChangedUnderThePosting(Base):
 class TestM2_19MalformedMoneyInputs(ApiBase):
     def test_an_empty_list_of_notes_is_not_a_count(self):
         self.cd.open(self.ctx, 30000)
-        r = self.post("/api/cash/close", {"denominations": [], "note": "عد الخزينة"}, "m-1")
+        r = self.post("/api/cash/close", {"shift_id": self.open_shift_id(), "denominations": [], "note": "عد الخزينة"}, "m-1")
         self.assertEqual(r.status_code, 422, r.text)
-        r = self.post("/api/cash/close", {"note": "عد الخزينة"}, "m-2")          # no count at all
+        r = self.post("/api/cash/close", {"shift_id": self.open_shift_id(), "note": "عد الخزينة"}, "m-2")          # no count at all
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(self.db.one("SELECT count(*) n FROM cash_shifts WHERE status='open'")["n"], 1)
-        r = self.post("/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 30000, "float_ack": True}, "m-3")
+        r = self.post("/api/cash/close", {"shift_id": self.open_shift_id(), "note": "فكة ناقصة", "counted_cash": 30000, "float_ack": True}, "m-3")
         self.assertEqual(r.status_code, 200, r.text)
 
     def test_true_is_not_an_amount(self):
@@ -251,7 +251,7 @@ class TestM2_26OpenerWithoutTheSummary(ApiBase):
         self.assertEqual((r.json()["status"], r.json()["opening_cash"]), ("open", 10000))
         self.assertNotIn("cash_by_kind", r.json())
         self.login_as("owner", OWNER_PW)
-        r = self.post("/api/cash/close", {"note": "فكة ناقصة", "counted_cash": 10000, "float_ack": True}, "o-2")
+        r = self.post("/api/cash/close", {"shift_id": self.open_shift_id(), "note": "فكة ناقصة", "counted_cash": 10000, "float_ack": True}, "o-2")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("cash_by_kind", self.post("/api/cash/open", {"opening_cash": 0}, "o-3").json())
 

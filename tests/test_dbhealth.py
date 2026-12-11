@@ -9,6 +9,7 @@ from unittest import mock
 
 from app.catalog import service as cat
 from app.core import audit, backup, daily, dbhealth, notify, retention
+from app.sales.service import local_today
 from app.core.autobackup import AutoBackup
 from tests.helpers import DBTestCase
 
@@ -170,9 +171,9 @@ class TestDailyMaintenance(_Case):
         self.assertGreater(first["logs"]["server.log"], 0)
         self.assertIsNone(again)                                                   # same day: nothing
         st = json.loads((Path(self.db.path).parent / "db_health.json").read_text(encoding="utf-8"))
-        self.assertEqual(st["last"], date.today().isoformat())
+        self.assertEqual(st["last"], local_today().isoformat())
         self.assertIn("db_bytes", st["report"])
-        tomorrow = date.today() + timedelta(days=1)
+        tomorrow = local_today() + timedelta(days=1)
         self.assertIsNotNone(dbhealth.daily_maintenance(self.db, log_dir=logs, today=tomorrow))
 
     def test_the_daily_checks_run_it_and_survive_its_failure(self):

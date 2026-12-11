@@ -9,6 +9,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import pack_question, valid_gtin
+from ..core.clock import local_today
 
 DEFAULT_CATEGORIES = [            # name, no_return, mark — the owner edits these freely
     ("أدوية", 0, None), ("حقن", 0, "injection"), ("ثلاجة", 1, "fridge"),
@@ -124,7 +125,7 @@ def set_shortage(db: Database, ctx: Context, item_id: str, on: bool) -> None:
     ctx.require("items.write")
     with db.transaction():
         n = db.execute("UPDATE items SET shortage_at=?, shortage_by=? WHERE id=? AND org_id=?",
-                       ((date.today().isoformat(), ctx.user_id) if on else (None, None)) + (item_id, ctx.org_id)).rowcount
+                       ((local_today().isoformat(), ctx.user_id) if on else (None, None)) + (item_id, ctx.org_id)).rowcount
         if not n:
             raise NotFound("الصنف غير موجود")
         audit.record(db, ctx, "item.shortage", "item", item_id, after={"on": bool(on)})
@@ -185,7 +186,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
         # person who may change the price is asked about exactly what it would touch, not about this branch alone.
         from .service import stock_price_batches
         out["reprice_stock"] = stock_price_batches(db, ctx, item_id)
-    months = _months_back(today or date.today(), 12)
+    months = _months_back(today or local_today(), 12)
     sold = {r["ym"]: r["q"] for r in db.all(
         "SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
         " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id"
@@ -261,6 +262,17 @@ MOVE_LABELS = {"purchase": "شراء", "purchase_reversal": "إلغاء شراء
                "transfer_in": "تحويل وارد", "transfer_out": "تحويل صادر", "damage": "تالف / إعدام"}
 
 
+def _hospital_move(alias: str) -> str:
+    """SQL for «this movement belongs to the Hikma hospital's store, not the pharmacy's» (owner 07/12/2026).
+
+    A movement belongs to the hospital when its lot does (batches.owner='hospital', 0039/0045) or when it is the
+    hospital's own opening load (ref_type='hospital_opening'). A movement with no lot of its own is the pharmacy's.
+    The card's «الرصيد» counts the pharmacy's lots only, so the movement report's balances must count the same ones;
+    otherwise the same item reads 5 packs above and 7 packs below."""
+    return (f"(coalesce({alias}.ref_type,'')='hospital_opening' OR EXISTS (SELECT 1 FROM batches hb"
+            f" WHERE hb.id={alias}.batch_id AND hb.org_id={alias}.org_id AND hb.owner='hospital'))")
+
+
 def _movement_doc(r: dict, reason_label) -> tuple[str | None, str]:
     """The document behind one movement: its number (رقم الفاتورة) and the statement that belongs in «البيان».
 
@@ -293,20 +305,32 @@ def _movement_doc(r: dict, reason_label) -> tuple[str | None, str]:
 
 
 def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to: str,
-              move_type: str | None = None) -> dict:
+              move_type: str | None = None, *, scope: str = "all") -> dict:
     """Everything that moved this item in a period: balance at the start, each movement with its
     invoice / count and who did it, and the balance at the end (in base units).
 
     Reads like E-Stock's item movement (owner request و): one signed quantity, the balance before and after
     every movement, the invoice number in its own column, and a movement-type filter. The filter runs after
     every balance is computed, so a filtered row still shows the balance it really left behind; the totals
-    follow what is shown, and the closing balance stays the item's balance at the end of the period."""
+    follow what is shown, and the closing balance stays the item's balance at the end of the period.
+
+    The hospital's store is shown, never added in (owner 07/12/2026): its movements stay in the list, marked
+    «مخزن المستشفى» and carrying the hospital's own running balance, while «رصيد أول المدة» and «الرصيد آخر
+    المدة» are the pharmacy's alone — the same number as the card's «الرصيد» — and the hospital's closing
+    balance has its own line under the table.
+
+    Which branches it reads (manager 08/12/2026, review P2 on #704): «all» is every branch of the pharmacy — the
+    number this report has always shown — and «branch» is this branch alone, the same stock the card's «الرصيد»
+    counts. The default stays «all», so no number on an existing install moves. Display only: nothing here writes
+    stock or a movement."""
     from ..inventory.adjust import label as reason_label
     from ..sales.service import local_day_bounds
     ctx.require("inventory.read")
-    it = db.one("SELECT id, name_en, name_ar, pack_size, base_unit_name FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-    if not it:
+    it = db.one("SELECT id, name_en, name_ar, pack_size, base_unit_name, hidden FROM items WHERE id=? AND org_id=?",
+                (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):        # review M-040: as the item card
         raise NotFound("الصنف غير موجود")
+    it = {k: it[k] for k in ("id", "name_en", "name_ar", "pack_size", "base_unit_name")}
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except (TypeError, ValueError):
@@ -314,10 +338,24 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     if d2 < d1:
         raise ValidationFailed("تاريخ النهاية قبل البداية")
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
+    scope = (scope or "all").strip() or "all"
+    if scope not in ("all", "branch"):
+        raise ValidationFailed("نطاق التقرير غير معروف")
     # every branch of the pharmacy, spelled out so the (org, branch, item) index is used instead of reading all movements
     branches = "branch_id IN (SELECT id FROM branches WHERE org_id=?)"
-    opening = db.one(f"SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND {branches} AND item_id=?"
-                     " AND created_at<?", (ctx.org_id, ctx.org_id, item_id, lo))["q"]
+    # this branch alone reads the card's own stock (manager 08/12/2026, review P2 on #704). The default is every
+    # branch, the number this report has always shown, so the switch never moves a number by itself; an install
+    # with no branch at all has nothing to filter and reads every branch.
+    if scope == "branch" and ctx.branch_id:
+        where, where_p = "m.branch_id=?", (ctx.branch_id,)
+    else:
+        scope, where, where_p = "all", f"m.{branches}", (ctx.org_id,)
+    hospital = _hospital_move("m")
+    start = db.one(f"SELECT coalesce(sum(CASE WHEN {hospital} THEN 0 ELSE m.qty_delta END),0) q,"
+                   f" coalesce(sum(CASE WHEN {hospital} THEN m.qty_delta ELSE 0 END),0) h"
+                   f" FROM stock_movements m WHERE m.org_id=? AND {where} AND m.item_id=? AND m.created_at<?",
+                   (ctx.org_id, *where_p, item_id, lo))
+    opening, hospital_opening = start["q"], start["h"]
     move_type = (move_type or "").strip() or None
     if move_type and move_type not in MOVE_LABELS:
         raise ValidationFailed("نوع الحركة غير معروف")
@@ -325,7 +363,7 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         "SELECT m.created_at, m.movement_type, m.qty_delta, m.ref_type, m.ref_id, m.note, m.reason,"
         " b.batch_no, b.expiry_date, b.expiry_precision, u.full_name by_name, s.sale_no, p.invoice_no,"
         " sp.name supplier, cs.title count_title, sr.return_no supplier_return_no,"
-        " sp2.name supplier_return_supplier FROM stock_movements m"
+        f" sp2.name supplier_return_supplier, {hospital} hospital FROM stock_movements m"
         " LEFT JOIN batches b ON b.id=m.batch_id LEFT JOIN users u ON u.id=m.created_by"
         " LEFT JOIN sales s ON s.id=m.ref_id AND m.movement_type IN ('sale','sale_return')"
         " LEFT JOIN purchase_invoices p ON p.id=m.ref_id AND m.movement_type IN ('purchase','purchase_reversal')"
@@ -333,14 +371,24 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
         " LEFT JOIN count_sessions cs ON cs.id=m.ref_id AND m.ref_type='count_session'"
         " LEFT JOIN supplier_returns sr ON sr.id=m.ref_id AND m.ref_type='supplier_return'"
         " LEFT JOIN suppliers sp2 ON sp2.id=sr.supplier_id"
-        f" WHERE m.org_id=? AND m.{branches} AND m.item_id=? AND m.created_at>=? AND m.created_at<? ORDER BY m.created_at, m.rowid",
-        (ctx.org_id, ctx.org_id, item_id, lo, hi))
-    bal, out = opening, []
+        f" WHERE m.org_id=? AND {where} AND m.item_id=? AND m.created_at>=? AND m.created_at<?"
+        " ORDER BY m.created_at, m.rowid",
+        (ctx.org_id, *where_p, item_id, lo, hi))
+    bal, hbal, out = opening, hospital_opening, []
     for r in rows:
         d = dict(r)
-        d["balance_before"] = bal                       # the balance this movement started from
-        bal += r["qty_delta"]
-        d["label"], d["balance"] = MOVE_LABELS.get(r["movement_type"], r["movement_type"]), bal
+        d.pop("hospital", None)
+        if r["hospital"]:
+            # the hospital's own store: its own running balance, never the pharmacy's (owner 07/12/2026)
+            d["store"] = "hospital"
+            d["balance_before"], hbal = hbal, hbal + r["qty_delta"]
+            d["balance"] = hbal
+        else:
+            d["store"] = "pharmacy"
+            d["balance_before"] = bal                   # the balance this movement started from
+            bal += r["qty_delta"]
+            d["balance"] = bal
+        d["label"] = MOVE_LABELS.get(r["movement_type"], r["movement_type"])
         d["doc_no"], d["statement"] = _movement_doc(d, reason_label)
         out.append(d)
     counts: dict[str, int] = {}
@@ -349,9 +397,18 @@ def movements(db: Database, ctx: Context, item_id: str, date_from: str, date_to:
     shown = [r for r in out if not move_type or r["movement_type"] == move_type]
     by = {}
     for r in shown:
+        if r["store"] == "hospital":
+            continue                     # the pharmacy's totals only; the hospital has its own line below
         by[r["movement_type"]] = by.get(r["movement_type"], 0) + r["qty_delta"]
+    here = db.one("SELECT name FROM branches WHERE id=? AND org_id=?", (ctx.branch_id, ctx.org_id)) if ctx.branch_id else None
     return {"item": dict(it), "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": bal,
             "rows": shown, "filter": move_type,
+            # which branches these numbers read, and what the switch offers (manager 08/12/2026, review P2 on #704)
+            "scope": scope, "branch_name": here["name"] if here else None,
+            "branches": db.one("SELECT count(*) n FROM branches WHERE org_id=? AND is_active=1", (ctx.org_id,))["n"],
+            # the hospital's own store for the same period, so the information is never lost (owner 07/12/2026)
+            "hospital": {"opening": hospital_opening, "closing": hbal, "moved": hbal - hospital_opening,
+                         "rows": sum(1 for r in out if r["store"] == "hospital")},
             "types": [{"type": k, "label": MOVE_LABELS.get(k, k), "count": n} for k, n in counts.items()],
             "totals": [{"type": k, "label": MOVE_LABELS.get(k, k), "qty": v} for k, v in by.items()]}
 
@@ -361,9 +418,10 @@ def branch_stock(db: Database, ctx: Context, item_id: str) -> dict:
     the pharmacy's own batches only (a hospital-owned batch is not ours to sell). One branch today; the same
     answer lists the others when they exist. Every PC of a branch shares its stock."""
     ctx.require("items.read")
-    it = db.one("SELECT id, name_en, name_ar, pack_size FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-    if not it:
+    it = db.one("SELECT id, name_en, name_ar, pack_size, hidden FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):        # review M-040: as the item card
         raise NotFound("الصنف غير موجود")
+    it = {k: it[k] for k in ("id", "name_en", "name_ar", "pack_size")}
     own = " AND coalesce(b.owner,'pharmacy')='pharmacy'" if any(
         r["name"] == "owner" for r in db.all("PRAGMA table_info(batches)")) else ""
     rows = db.all(

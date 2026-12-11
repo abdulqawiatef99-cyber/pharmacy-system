@@ -113,7 +113,7 @@ class TestApi(PlanCase):
         sp = self.call("POST", "/api/cash/float-preview", json={"denominations": {"10000": 4, "100": 3}})
         self.assertEqual(sp["keep"], {"10000": 3, "100": 3})
         self.call("POST", "/api/cash/float-preview", 422, json={"denominations": {"100": -1}})
-        r = self.call("POST", "/api/cash/close", json={"float_ack": True, "denominations": {"10000": 4}, "note": "فرق تجربة",
+        r = self.call("POST", "/api/cash/close", json={"shift_id": self.open_shift_id(), "float_ack": True, "denominations": {"10000": 4}, "note": "فرق تجربة",
                                                        "float_left": 30000, "handover": False})
         self.call("GET", f"/api/cash/shifts/{r['id']}/hunt")
         page = self.c.get(f"/shift-report/{r['id']}", headers={"X-Requested-With": "pharm"}).text
@@ -164,7 +164,7 @@ class TestNewShiftButton(PlanCase):
         self.assertEqual(out["dialog"], "هيفضل في الخزينة 300.00 ج، ويتحوّل للخزينة الرئيسية 200.00 ج. تكمّل التقفيل؟")  # QA-31
         # the confirmation the owner's rule asks for names both numbers: what is short and what the next shift needs
         self.assertIn("850.00", out["floatWhy"], out)
-        self.assertIn("1150.00", out["floatWhy"], out)
+        self.assertIn("1,150.00", out["floatWhy"], out)
 
 
 class TestCodexRound1(PlanCase):

@@ -8,8 +8,9 @@ from app.inventory import service as inv
 from app.safety.engine import SafetyEngine
 from app.sales.service import Sales, unit_price
 from tests.helpers import DBTestCase
+from app.core.clock import local_today
 
-TODAY = date.today()
+TODAY = local_today()      # the pharmacy's day, not the PC's
 
 
 class SalesCase(DBTestCase):

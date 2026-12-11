@@ -37,7 +37,7 @@ class TestRules(unittest.TestCase):
                "const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };"
                "let ME = { user: { id: 'u1' } };"
                "const DISC_MODES = ['egp', 'pct'];"
-               + _const("ASCII_OF") + _const("digits") + _const("discText") + "".join(_fn(n) for n in ("exactPiasters", "discMode", "setDiscMode", "discOther", "discBody", "discAsk"))
+               + _const("ASCII_OF") + _const("digits") + _const("discText") + _fn("readNumber") + "".join(_fn(n) for n in ("exactPiasters", "discMode", "setDiscMode", "discOther", "discBody", "discAsk"))
                + body)
         r = subprocess.run([shutil.which("node"), "-e", src], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)

@@ -292,3 +292,92 @@ strictest answer, but it turns a return the supplier has already agreed to into 
 person then hands the stock back without recording it, which is worse than a capped credit he can explain.
 **Rollback:** one line — the last line of `_value_cap` in app/procurement/returns.py returns 0 instead of the public
 price per unit, and the no-cost case goes back to the rejected alternative above.
+
+## ADR-025 The item card's movement report counts the pharmacy's stock alone; the hospital's store gets its own line (owner 07/12/2026)
+**Context.** The card's «الرصيد» counts the pharmacy's lots only (`coalesce(b.owner,'pharmacy')='pharmacy'` in
+`app/catalog/card.py`), but the movement report under it filtered by branch alone. Since the hospital's store is a
+branch's lots owned by the hospital (0039/0045) and its opening load is posted as `movement_type='opening'` /
+`ref_type='hospital_opening'`, the same item read «الرصيد 5 علبة» above and «الرصيد آخر المدة 7 علبة + 2 وحدة»
+below: the hospital's 2 units were added into the pharmacy's «رصيد افتتاحي» and closing balance (third QA round,
+07/12/2026, item with HK-QA-R2-1 lots).
+**Decision.** Every movement stays in the list — nothing is hidden — but a movement that belongs to the hospital's
+store is marked «مخزن المستشفى» in its الحركة cell and carries the hospital's own running balance. «رصيد أول المدة»,
+the per-type totals and «الرصيد آخر المدة» are the pharmacy's alone and match the card's «الرصيد». The hospital's
+closing balance for the same period has its own line under the table, so the information is never lost. A movement
+belongs to the hospital when its lot does or when it is the hospital's own opening load; a movement with no lot is
+the pharmacy's. Display and reads only: no migration, no new column on `stock_movements`, no write of any kind.
+**Consequences.** The two numbers on one screen finally agree, and the hospital's stock stays visible where a person
+looks for it. The totals row and the closing line no longer include the hospital, so a reader who used to add every
+row by hand now sees the hospital's own line instead. Any future store (a third owner) needs the same treatment,
+not a silent filter.
+**Rejected:** filtering the hospital's movements out of the list — the movement history would stop being the whole
+history, and the owner asked for a visible line, not a silent exception. Also rejected: a `store_id` column on
+`stock_movements` — a schema change and a backfill to answer a display question.
+**Rollback:** `_hospital_move` in `app/catalog/card.py` returning `0` puts every movement back into the pharmacy's
+balances; the row mark and the hospital line then show nothing.
+
+**Amendment — which branches the report reads (manager 08/12/2026, review P2 on #704).** The card's «الرصيد» counts
+this branch's stock, but `movements` read every branch of the pharmacy. With one branch the two numbers agree; with a
+second branch the report's «رصيد أول المدة» and «الرصيد آخر المدة» would add the other branch in and stop matching the
+card, and its running balance would belong to no single store. The report now takes a `scope`: «all» — every branch,
+and **the default, the number the report has always shown**, so no number on an existing install moves — and
+«branch» — this branch alone, the same stock the card counts. The screen offers both under «الفرع» and, only on an
+install with more than one branch, says under the table that the view adds every branch up and how to read the card's
+own number. **Known limit, kept on purpose:** the default view is still every branch and its rows name no branch, so
+on a multi-branch install a person reconciles with the card by switching to «الفرع الحالي». Display and reads only:
+no stock, money or movement is written, and every money and stock rule is untouched. Revisit when a second branch is
+opened, or when the owner wants the branch view as the default: then `scope="all"` in `movements` and
+`value="all"` on the screen's `#mvScopeSel` each become `branch`.
+
+## ADR-026 The count says what stops its approval, line by line, before the money step (owner 08/12/2026, request ج)
+**Context.** Approving a count is the one press that writes stock off. What stopped it was a single vague
+sentence («توجد أصناف تحتاج إلى مراجعة قبل الاعتماد») or, with problems, the first line's message only; a line
+counted with no place, a line with no recorded cost (its value silently left out of the adjustment total) and a
+large difference were not named anywhere before the press, and the owner asked for one check that says
+everything that will stop the approval or make its money wrong, each problem on its own line with where it is
+fixed.
+**Decision.** `Counting.precheck` (POST `/api/counts/{id}/precheck`) reports two lists before the approval:
+`blocking` — exactly the lines today's `approve()` refuses (a line `problem`, a shortage with no chosen reason, a
+reason the approval would reject) — and `warnings` — lines it accepts today that still leave the money or the
+shelf unclear: a line counted with no place while the same item was counted in one (request ج-2), a line with a
+difference and no recorded cost, a difference at the ADR-021 gate (100 EGP on the line, or a full pack / 20 base
+units), and the approver not being allowed to see the values at all. Each item carries its code, its line
+(item + lot), the server's own message, `fix` and `fix_where`. The count screen prints both lists above the
+approve button, re-runs the check when a reason is chosen, and disables the button only while `blocking` is
+non-empty. The approval's own refusals keep their words and their codes exactly as they were: this is a check
+added in front of the money step, not new wording for anything.
+**One rule, two readers (v2, independent review 08/12/2026).** The blocking list is not a second copy of the
+approval's rules: `Counting._refusals` returns every refusal `approve()` would raise (same order, same codes) as a
+list, and `approve()` raises the first of that same list — with the code and the message it has always raised (a refusal
+the approval has no code for is reported under `validation_failed`, its default); a shortage's stock question is asked by
+`adjust.plan_take`, the function `take()` itself posts from. The review found the first version disagreeing with
+the approval on one case — a shortage whose chosen reason is «منتهي الصلاحية» while the expired stock is smaller
+than the shortage: `approve()` refused it (`expired_exceeds_expired_stock`) and the check called it approvable.
+The session blocks (a closed count, a zeroing without its reason or note, an out-of-date uncounted list) and a
+reason the approval rejects on any line, surplus included, are reported the same way.
+**Consequences.** A person sees the whole list instead of one sentence, and a line with no place or no cost is
+visible before the press rather than after the money moved. No approval rule, no money rule and no stock rule
+changes: the check reads only (`variances` under one read snapshot), posts nothing, writes no audit row, and
+`approve()` stays the only judge. A check that fails to load leaves the button enabled, so a screen bug can
+never lock a count.
+**Rejected:** making the warnings block (it would change today's approval rules and refuse counts the owner
+approves now, e.g. an item whose cost was never recorded). Also rejected: a second copy of the blocking rules in
+the screen — the screen prints the server's list, so the two cannot drift.
+**Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
+route restores the previous screen, and `approve()` is untouched.
+
+## ADR-030 The hourly backup reads only the audit rows added since the last clean full walk (review M-061, 10/12/2026)
+**Context.** Every backup verified the audit chain of its snapshot from row 1. The log is never trimmed, so the check grew
+without end on the disk the till sells from (finding M-061 of the 04/12 full review).
+**Decision.** `audit.verify_chain_recent()`: after a clean full walk the process keeps a checkpoint in memory (the
+newest verified row) and later checks walk only the rows after it, once that row is unchanged. A full walk runs
+again at least every 24 hours (also on a quiet day, from the backup's `no_changes` path) and every time while the
+chain is broken. `backup.create` uses it for every backup it writes (scheduled, before an update, a database
+update or an E-Stock move, or by hand); opening a backup to restore it and the update's before / after comparison
+walk everything (`verify_chain`).
+**Consequences.** An old row edited without re-hashing is found within a day instead of at the next backup
+(`docs/SECURITY.md`, *How often the whole chain is read*). A consistent re-hash and the newest rows deleted are
+still caught only by the audit anchor at the next backup, as before. Every program start walks the whole chain.
+**Rejected:** a checkpoint stored in the database or a file beside it (whoever edits a row can edit it too).
+**Rollback:** `logical_problems(..., recent_audit=True)` back to `logical_problems(...)` in `backup.create` and the
+`_audit_chain_broken_today()` call out of `AutoBackup._run`; nothing is stored, so nothing has to be undone.

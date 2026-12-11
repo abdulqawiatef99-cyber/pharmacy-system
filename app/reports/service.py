@@ -11,6 +11,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
+from ..core.clock import pharmacy_tz
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -33,7 +34,7 @@ def local_buckets(db: Database, column: str, cols: str, from_where: str, params:
                     f"{from_where} GROUP BY 1, 2 ORDER BY 1, 2", params):
         d = dict(r)
         utc = datetime.strptime(d.pop("h"), "%Y-%m-%dT%H").replace(tzinfo=timezone.utc) + timedelta(minutes=15 * d.pop("q"))
-        out.append((utc.astimezone(), d))
+        out.append((utc.astimezone(pharmacy_tz()), d))
     return out
 
 
@@ -247,9 +248,14 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
         # cost summed in Decimal from the stored decimal cost (not SQLite REAL) and rounded once per category
         # by the sale's cost rule; retail priced per balance row by the sale's own pricing rule (exact integers)
         cats: dict[str, list] = {}
-        # what this panel valued at nothing: an item with no recorded cost adds 0 to the shelf, and the screen
-        # used to say nothing about it while every other money screen prints «بدون تكلفة» (track 10, money 2)
+        # an item with no recorded cost (or a 0.00, below) is not part of the cost figure and is not added to it
+        # as 0 (owner 05/12/2026 18:32): it keeps its place in the item count and in the public-price value, it
+        # is counted apart here so the screen can say how many, and it stays out of the expected profit below
         no_cost: dict[str, int] = {}
+        # the retail value of each item, priced the way its category is priced below (one quantity per item,
+        # price and pack size): the part of the total standing on a costless item is the same money, not a
+        # second reading of it
+        retail_of_item: dict[str, int] = {}
         # the price of the lot when it has its own (an older pack bought before a price rise is still sold at
         # its printed price): the item's current price for every pack overstated the stock against the sale
         # screen and the expiry list above (#324 R4)
@@ -261,9 +267,15 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
                         " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND coalesce(b.owner,'pharmacy')='pharmacy'",
                         (ctx.org_id, ctx.branch_id)):
             g = cats.setdefault(r["category"], [Decimal(0), {}])
-            g[0] += r["qty"] * Decimal(r["avg_cost"] or 0) * 100
-            if r["avg_cost"] is None:
+            # a stored 0.00 is not a cost this panel can answer with: the E-Stock import posts a line the
+            # pharmacy accepted as zero-cost at 0.00 (app/dataimport/estock_job.py, accept_zero_cost) and
+            # app/inventory/service.py stores exactly that as the average cost, so a 0.00 reads here like no
+            # cost at all - a 70.00 item would otherwise show 70.00 of expected profit
+            cost = None if r["avg_cost"] is None else Decimal(r["avg_cost"])
+            if not cost:
                 no_cost[r["item_id"]] = no_cost.get(r["item_id"], 0) + r["qty"]
+            else:
+                g[0] += r["qty"] * cost * 100
             # an item's balances over several batches are one quantity, as a sale prices them (line_gross):
             # one unit here and two there of a pack of 3 is a whole pack, not three loose units
             k = (r["item_id"], r["price"], r["pack_size"])
@@ -277,6 +289,15 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
         out["value_retail"] = sum(r["retail"] for r in out["value_by_category"])
         out["value_no_cost_items"] = len(no_cost)
         out["value_no_cost_qty"] = sum(no_cost.values())
+        for group in cats.values():
+            for (item, price, ps), q in group[1].items():
+                retail_of_item[item] = retail_of_item.get(item, 0) + retail_value(q, price, ps)
+        # the money the cost figure cannot answer for, and what is left of the public-price value once it is
+        # taken out: 190.00 of shelf with 90.00 of it costless carries 80.00 of expected profit, not the
+        # 170.00 that retail minus cost reads when the costless items are quietly counted as zero
+        out["value_no_cost_retail"] = sum(retail_of_item.get(item, 0) for item in no_cost)
+        out["value_retail_priced"] = out["value_retail"] - out["value_no_cost_retail"]
+        out["value_profit_expected"] = out["value_retail_priced"] - out["value_cost"]
     return out
 
 

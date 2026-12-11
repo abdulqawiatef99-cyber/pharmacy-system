@@ -13,6 +13,7 @@ from ..db import Database, new_id
 
 
 from ..catalog.normalize import spelling_key, spelling_sql
+from ..core.clock import local_today
 
 # update 1: a name also matches by its Arabic spelling key (جالهوم = جلهوم, ى/ي, ة/ه), every word of the query
 SEARCH_SQL = ("c.name LIKE ? OR coalesce(c.name_alt,'') LIKE ? OR coalesce(c.phone,'') LIKE ?"
@@ -159,7 +160,7 @@ def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, to
     """only: debt (they owe us) / credit (we owe them, biggest first; zero is in neither) / refill. Every customer is listed (owner 21/11: none hidden for E-Stock's flags). sort: code (the
     E-Stock code, default) / name / balance; a search puts the exact code first, then names starting with it."""
     ctx.require("sales.read")
-    today = today or date.today()
+    today = today or local_today()
     rank, rank_params = "1", []
     sql = (f"SELECT c.*, {_bal_sql()} balance,"
            " (SELECT min(date(coalesce(r.last_at, r.created_at), '+' || r.every_days || ' days')) FROM customer_refills r"
@@ -249,7 +250,7 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
         "SELECT s.id, s.sale_no, s.total, s.completed_at, s.status FROM sales s WHERE s.org_id=? AND s.customer_id=?"
         f" AND s.status<>'draft'{mine} ORDER BY s.completed_at DESC LIMIT 30",
         (ctx.org_id, cid) + (() if not mine else (ctx.user_id,)))]
-    today = today or date.today()
+    today = today or local_today()
     refills = []
     for r in db.all("SELECT r.*, i.name_en, i.name_ar, i.pack_size, i.base_unit_name,"
                     " coalesce((SELECT sum(qty) FROM stock_balances b WHERE b.item_id=i.id AND b.org_id=r.org_id),0) stock"
@@ -339,7 +340,7 @@ def whatsapp_reminder(db: Database, ctx: Context, cid: str, today: date | None =
     org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))
     pharmacy = ps.get(db, ctx.org_id).get("title") or (org["name"] if org else "الصيدلية")
     due = min((r["due"] for r in p["refills"]), default=None)
-    today = today or date.today()
+    today = today or local_today()
     base = f"موعد طلبك الشهري من {pharmacy}"
     when = (f"اليوم {base}" if due == today.isoformat() else f"{base} مرّ" if due and due < today.isoformat()
             else f"{base} يوم {due}" if due else f"{base} اقترب")
@@ -357,7 +358,7 @@ def usual_items(db: Database, ctx: Context, cid: str, months: int = 6, today: da
     ctx.require("customers.manage")
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id)):
         raise NotFound(msg("sale.customer_not_found"))
-    today = today or date.today()
+    today = today or local_today()
     since = (today - timedelta(days=31 * months)).isoformat()
     rows = db.all(
         "SELECT l.item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.is_service, count(DISTINCT s.id) times,"

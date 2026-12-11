@@ -86,6 +86,13 @@ class DBTestCase(unittest.TestCase):
         self.db.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def open_shift_id(self):
+        """The register's open shift. A close names the shift it counted (Codex C2), so a test that closes over
+        the API asks for it here instead of writing the number in by hand."""
+        row = self.db.one("SELECT id FROM cash_shifts WHERE org_id=? AND status='open' ORDER BY opened_at DESC",
+                          (self.ctx.org_id,))
+        return row["id"] if row else None
+
     def login(self, username, password, org_id=None):
         tok = accounts.login(self.db, username, password, org_id=org_id)["token"]
         return accounts.resolve_session(self.db, tok)

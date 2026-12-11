@@ -303,7 +303,12 @@ def adopt_installer(legacy: Path, home: Path) -> dict | None:
                         {"protocol": PROTOCOL, "legacy_root": str(legacy.resolve()),
                          "active": None, "previous": None, "pending": False})
         atomic_json(marker, {"sha": sha, "ref": build.get("ref")})
-    return {"sha": sha, "ref": build.get("ref")}
+    out = {"sha": sha, "ref": build.get("ref")}
+    # the build's commit time, when the installer wrote one: the first smart update after it compares times and
+    # never has to ask GitHub to compare two commits (a private repository answers that only with a key, M-063)
+    if type(build.get("commit_time")) is int and build["commit_time"] > 0:
+        out["commit_time"] = build["commit_time"]
+    return out
 
 
 def data_dir() -> Path:
@@ -359,12 +364,23 @@ def journal_path(home: Path) -> Path:
 
 
 def read_journal(home: Path) -> dict:
+    """The journal, or {} when there is none. A journal that is there but cannot be read is an error, never an
+    empty one: it may be a swap written halfway, and calling it "nothing to do" starts a program on a database
+    that is being moved (Codex audit 2026-12-10, U1)."""
     p = journal_path(home)
     try:
-        value = json.loads(p.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise ReleaseError(f"The update journal could not be read: {exc}") from exc
+    try:
+        value = json.loads(text)
+    except ValueError as exc:
+        raise ReleaseError("The update journal is damaged: an update may be half applied") from exc
+    if not isinstance(value, dict):
+        raise ReleaseError("The update journal is damaged: an update may be half applied")
+    return value
 
 
 def write_journal(home: Path, value: dict) -> None:
@@ -549,7 +565,10 @@ def _swapped_files(j: dict) -> bool:
 
 def settled(home: Path) -> bool:
     """True when no program may be harmed by starting now: no swap half-done or awaiting its undo."""
-    j = read_journal(home)
+    try:
+        j = read_journal(home)
+    except ReleaseError:
+        return False                                        # cannot read the journal: never start on a guess
     if j.get("state") in ("ready", "undoing"):
         return False
     return all(Path(s.get("live", "")).exists() for s in j.get("swaps", [])) if j.get("state") == "swapped" else True

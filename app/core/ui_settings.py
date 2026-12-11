@@ -1,5 +1,5 @@
 """تخصيص الواجهة لكل صيدلية (المالك أو من معه settings.manage): الشاشات الظاهرة في الشريط العلوي
-وترتيبها، أزرار الصفحة الرئيسية، اختصارات Alt+رقم، والأعمدة المخفية في الجداول الكبيرة.
+وترتيبها، موضع الشريط نفسه (فوق/تحت/يمين/شمال)، أزرار الصفحة الرئيسية، اختصارات Alt+رقم، والأعمدة المخفية في الجداول الكبيرة.
 تُحفظ كقيمة JSON واحدة في org_settings (المفتاح 'ui')؛ لا يوجد أي تغيير في بنية قاعدة البيانات."""
 from __future__ import annotations
 
@@ -17,11 +17,14 @@ SCREENS = ("pos", "sales", "purchases", "items", "counts", "shift", "customers",
 TABLES = {"invoices": 17, "items": 7}            # table -> number of columns that can be hidden (by position)
 MAX_MAIN = 8
 MAX_HOME = 8
+# «شريط الأزرار»: where the bar sits (owner 10/12). "top" is what the program always had.
+TOPBAR_POSITIONS = ("top", "bottom", "right", "left")
 DEFAULTS = {
     "nav_main": ["pos", "sales", "purchases", "items", "counts"],
     "home": ["pos", "purchases", "items", "counts", "shift"],
     "shortcuts": {"1": "pos", "2": "sales", "3": "items", "4": "purchases", "5": "shift", "6": "customers", "7": "reports"},
     "columns": {},
+    "topbar": "top",            # where the bar sits: top / bottom / right / left (owner 10/12)
     "pos_keys": {},              # only the keys changed from POS_KEYS_DEFAULT (U2-19)
 }
 # U2-19: the sale screen's keys, changeable in «تخصيص الواجهة». The arrows, Delete, Esc, F12 (the scanner sends it)
@@ -71,6 +74,10 @@ def save(db: Database, ctx: Context, changes: dict) -> dict:
         new["nav_main"] = _screens(changes["nav_main"], MAX_MAIN, "الشريط العلوي")
     if "home" in changes:
         new["home"] = _screens(changes["home"], MAX_HOME, "أزرار الصفحة الرئيسية")
+    if "topbar" in changes:
+        if changes["topbar"] not in TOPBAR_POSITIONS:
+            raise ValidationFailed("موضع الشريط: اختيار غير صحيح")
+        new["topbar"] = changes["topbar"]
     if "shortcuts" in changes:
         sc = changes["shortcuts"]
         if not isinstance(sc, dict) or any(k not in "123456789" or len(k) != 1 or v not in SCREENS for k, v in sc.items()):
