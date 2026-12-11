@@ -868,6 +868,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def _count_login_attempt(ip: str, account: str, kind: str) -> None:
         # the count is one pharmacy's business (SD-04b): the attempt is filed under the pharmacy the account
         # belongs to, and under none when the name belongs to no pharmacy or to more than one
+        if kind == "refused":
+            # Codex audit 4, P1 7: a refused sign-in writes nothing. It is counted in memory and written in one
+            # go later (login_attempts.flush), so a stream of guesses never touches the till's write lock - and the
+            # owner's screen still shows the tries the ceiling refused (it flushes before it reads).
+            login_attempts.note_refusal(db, ip, account)
+            return
         org_id = await run_in_threadpool(login_attempts.org_for, db, account)
         await run_in_threadpool(login_attempts.bump, db, ip, account, org_id, kind)
 
@@ -1048,7 +1054,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         cur = info.get("sha")
         token = None if offline else updater.read_token()
         # Review installs follow main only after their commit reaches it.
-        chan = updater.channel(info) if offline else updater.follow(info, updater.DEFAULT_REPO, token)
+        chan = updater.channel(info) if offline else updater.follow(info, updater.code_repo(), token)
         out = {"version": __version__, "installed": cur, "latest": None, "available": False, "channel": chan,
                "restarts_itself": os.environ.get("PHARM_LAUNCHER") == "1", "smart": _smart_status(None if offline else chan, info)}
         if offline:
@@ -1079,10 +1085,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return out
         token = updater.read_token()
         try:
-            m = su.read_manifest(su.GitHubSource(updater.DEFAULT_REPO, chan, token), keys)
+            m = su.read_manifest(su.GitHubSource(updater.update_repo(), chan, token), keys)   # M-063
             if m["channel"] != chan:
                 raise updater.UpdateError("حزمة التحديث لقناة تانية")
-            forward = su.meets_version_floor(home, m, info, updater.DEFAULT_REPO, token)   # never an older bundle
+            forward = su.meets_version_floor(home, m, info, updater.code_repo(), token)   # never an older bundle
         except (releases.ReleaseError, updater.UpdateError) as e:
             out["error"] = str(e)
             return out
@@ -1499,7 +1505,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def audit_list(req):
         qp = req.query_params
-        return J(await off_loop(audit.listing, db, ctx_of(req), qp.get("from", ""), qp.get("to", ""),
+        ctx = ctx_of(req)
+        # the refusals counted since the last flush are written before the read snapshot opens (a write inside one
+        # is refused): the screen the owner reads must show the tries that really happened (SD-04b)
+        await run_in_threadpool(login_attempts.flush, db)
+        return J(await off_loop(audit.listing, db, ctx, qp.get("from", ""), qp.get("to", ""),
                                 qp.get("user") or None, qp.get("group") or None))
 
     @handler
@@ -4066,7 +4076,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'✓ مطابق' if not diff else ('✕ عجز' if diff < 0 else '⚠ زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
         # #81: drawer-open commands (the printer cannot confirm the drawer physically opened)
         drawer = "".join(f"<tr><td><small>{t(d['at'])} {e(d.get('by') or '')} — {e(d.get('reason') or '')}"
                          f"{(' : ' + e(d['note'])) if d.get('note') else ''}{' (فشل)' if d.get('outcome') == 'failed' else ''}</small></td><td></td></tr>"
@@ -4092,7 +4102,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # the drawer short of the change the next shift needs says so here too, with what was wanted
             short = ""
             if r.get("float_short"):
-                short = (f"<tr class='t'><td>⚠ الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
+                short = (f"<tr class='t'><td>الفكة للشيفت الجاي ناقصة</td><td>{m(r.get('float_short'))}</td></tr>"
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
@@ -4929,9 +4939,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def lifespan(_app):
         from ..core.daily import DailyChecks
         daily = DailyChecks(db)
+        refusals = login_attempts.RefusalFlusher(db)
         if auto_backup:
             autob.start()
             daily.start()
+            refusals.start()
             from ..catalog import matching
             threading.Thread(target=matching.prewarm, args=(db,), daemon=True, name="catalog-search").start()
             # #202: stock integrity check on every start, in the background so the screens open at once
@@ -4943,6 +4955,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         finally:
             if auto_backup:
                 daily.stop()
+                refusals.stop()
                 await run_in_threadpool(autob.stop)
 
     from .hostcheck import HostAllowlist

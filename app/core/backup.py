@@ -260,7 +260,7 @@ def logical_details(db: Database) -> dict:
     return {"stock": stock, "audit": chain}
 
 
-def logical_problems(db: Database) -> list[str]:
+def logical_problems(db: Database, *, recent_audit: bool = False) -> list[str]:
     """Stock balances that differ from the ledger, a broken audit chain. They are reported (the stock check
     after every backup run alerts the owner), never a reason to stop backing up or updating: one difference
     used to stop every backup and with it the update that could fix it (review e-backup 1)."""
@@ -271,7 +271,9 @@ def logical_problems(db: Database) -> list[str]:
         diffs = inventory.verify_balances(db, org["id"])
         if diffs:
             problems.append(f"{org['name']}: {len(diffs)} stock balance differences")
-    chain = audit.verify_chain(db)
+    # recent_audit: only the audit rows added since this process last walked the whole chain clean (M-061); the
+    # hourly backup's check. A restore, an update and the update's before/after comparison walk it all.
+    chain = audit.verify_chain_recent(db) if recent_audit else audit.verify_chain(db)
     if chain:
         problems.append(f"audit chain broken at seq {chain[0]['seq']} ({chain[0]['problem']})")
     return problems
@@ -744,7 +746,7 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "",
         try:
             from . import audit
             problems = file_problems(check)
-            warnings = logical_problems(check) if not problems else []
+            warnings = logical_problems(check, recent_audit=True) if not problems else []
             counts = _counts(check)
             head = audit.head(check)
         finally:

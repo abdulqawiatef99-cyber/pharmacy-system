@@ -113,8 +113,113 @@ const normExpiry = (v) => {
   const m = t.match(/^(\d{1,2})(\d{2}|\d{4})$/);              // 628, 1128, 112028 (U2-2)
   return m && t.length >= 3 ? `${m[1]}-${m[2]}` : t;
 };
+// ------------------------------------------------------------------ emoji map (design 10/12/2026)
+// One meaning, one shape. The ten symbols below are the whole allowed set; everything else is decoration.
+// The switch is per person (المظهر واللغة → رموز الحالات) and starts on (owner 10/12/2026: «الإيموجي شغالة من
+// الأول، وفيه مفتاح في الإعدادات يقفلها»). Off puts back every text this pass rewrote, so the screen reads as the
+// source wrote it; what the patch changed in the source itself (the arrows, the one ⚠ taken out of a regex) stays
+// changed either way. On: the four check
+// marks become ✓ and the four cross marks ✕, ⚠️ becomes ⚠, and any symbol that is not in the ten is taken out
+// of the text — the word beside it always carries the meaning (design §5). A person's own item or customer
+// name is theirs: a symbol inside it comes off the screen, and the stored name is not touched.
+// The arrows are not touched here: some of them are data direction («69 ← 75», a time range), so each one
+// was decided in the source, not stripped from the screen.
+const EMOJI_ALLOWED = new Set(["✓", "⚠", "✕", "⛔", "🖨", "🧾", "💰", "🛵", "🔔", "⚡"]);
+const EMOJI_SAME = new Map([["✅", "✓"], ["✔", "✓"], ["❌", "✕"], ["✖", "✕"], ["✗", "✕"]]);
+const EMOJI_KEEP = new Set(["★", "💬"]);        // ★ = «آخر صنف مُضاف» على سطر الفاتورة، مش «تم»؛ و💬 زر «ملاحظة»
+                                                // في الشريط: من غير الرمز الزر بيقصر 10 بكسل وكل الشريط بيتزحزح (owner 10/12)
+const EMOJI_DROP = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2139}\u{23F0}\u{2699}\u{FE0F}]/u;
+const EMOJI_SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA"]);
+const EMOJI = { on: false, obs: null, src: new WeakMap(), attr: new WeakMap() };
+function emojiText(s) {
+  if (!s) return s;
+  let out = "";
+  for (const ch of s) {
+    const same = EMOJI_SAME.get(ch);
+    if (same) out += same;
+    else if (EMOJI_ALLOWED.has(ch) || EMOJI_KEEP.has(ch)) out += ch;
+    else if (EMOJI_DROP.test(ch)) continue;
+    else out += ch;
+  }
+  return out;
+}
+// The pass never overwrites the screen's own text: the original of every text node and attribute it touches is kept
+// beside it, so the switch going off puts the screen back exactly as the source wrote it (owner 10/12/2026: the 💬 of
+// «ملاحظة» was gone for good, and the top bar's buttons had moved 10px — which is what broke the tour on 1024×700).
+function emojiSetText(n, v) {
+  const src = EMOJI.src.get(n);
+  if (src == null || n.nodeValue !== emojiText(src)) EMOJI.src.set(n, n.nodeValue);   // a new text on a reused node
+  n.nodeValue = v;
+}
+function emojiSetAttr(el, a, x) {
+  let m = EMOJI.attr.get(el);
+  if (!m) { m = {}; EMOJI.attr.set(el, m); }
+  if (!(a in m)) m[a] = el.getAttribute(a);
+  el.setAttribute(a, x);
+}
+function emojiRestore(root) {
+  if (!root) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (n.nodeType === 3) {
+      const src = EMOJI.src.get(n);
+      if (src != null && n.nodeValue === emojiText(src)) { n.nodeValue = src; EMOJI.src.delete(n); }
+      continue;
+    }
+    const m = EMOJI.attr.get(n);
+    if (!m) continue;
+    for (const a of Object.keys(m)) if (n.getAttribute(a) === emojiText(m[a])) n.setAttribute(a, m[a]);
+    EMOJI.attr.delete(n);
+  }
+}
+function emojiNode(root) {
+  if (!EMOJI.on || !root) return;
+  const attrs = (el) => {
+    for (const a of ["placeholder", "title", "aria-label"]) {
+      const v = el.getAttribute?.(a);
+      if (v) { const x = emojiText(v); if (x !== v) emojiSetAttr(el, a, x); }
+    }
+  };
+  if (root.nodeType === 3) {
+    if (root.parentElement?.closest("[data-raw], .iname-ar")) return;
+    const v = emojiText(root.nodeValue); if (v !== root.nodeValue) emojiSetText(root, v);
+    return;
+  }
+  if (root.nodeType !== 1 || root.closest?.("[data-raw], .iname-ar")) return;
+  attrs(root);
+  if (EMOJI_SKIP.has(root.tagName)) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (n) => {
+      if (n.nodeType !== 1) return NodeFilter.FILTER_ACCEPT;
+      if (n.hasAttribute("data-raw") || n.classList.contains("iname-ar")) return NodeFilter.FILTER_REJECT;
+      if (EMOJI_SKIP.has(n.tagName)) { attrs(n); return NodeFilter.FILTER_REJECT; }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (n.nodeType === 3) { const v = emojiText(n.nodeValue); if (v !== n.nodeValue) emojiSetText(n, v); }
+    else attrs(n);
+  }
+}
+function setEmoji(on) {
+  EMOJI.on = !!on;
+  if (!EMOJI.obs && typeof document !== "undefined" && document.body) {
+    EMOJI.obs = new MutationObserver((muts) => {
+      if (!EMOJI.on) return;
+      for (const m of muts) {
+        if (m.type === "characterData") emojiNode(m.target);
+        else if (m.type === "attributes") emojiNode(m.target);
+        else m.addedNodes.forEach(emojiNode);
+      }
+    });
+    EMOJI.obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ["placeholder", "title", "aria-label"] });
+  }
+  if (EMOJI.on) emojiNode(document.body); else emojiRestore(document.body);
+}
+
 // ------------------------------------------------------------------ person's screen preferences
-const PREFS_DEFAULT = { theme: "light", accent: null, font: "m", lang: "ar", names: "both", help: "on", logout_confirm: "on", density: "compact" };
+const PREFS_DEFAULT = { theme: "light", accent: null, font: "m", lang: "ar", names: "both", help: "on", logout_confirm: "on", density: "compact", emoji: "on" };
 const FONT_STEPS = ["s", "m", "l", "xl"];
 let PREFS = { ...PREFS_DEFAULT };
 try { PREFS = { ...PREFS_DEFAULT, ...JSON.parse(localStorage.getItem("prefs") || "{}") }; } catch { /* storage blocked */ }
@@ -122,6 +227,8 @@ function applyPrefs(p) {
   PREFS = { ...PREFS_DEFAULT, ...(p || {}) };
   const h = document.documentElement;
   h.dataset.theme = PREFS.theme; h.dataset.font = PREFS.font; h.dataset.density = PREFS.density;
+  h.dataset.emoji = PREFS.emoji === "on" ? "on" : "off";
+  setEmoji(PREFS.emoji === "on");
   if (PREFS.accent && PREFS.theme !== "dark") h.style.setProperty("--brand", PREFS.accent);
   else h.style.removeProperty("--brand");
   try { localStorage.setItem("prefs", JSON.stringify(PREFS)); } catch { /* storage blocked */ }
@@ -262,7 +369,20 @@ async function setLanguage(lang) {
       const m = k.match(/^([⚠✓✕ℹ⛔✅❗❔]\uFE0F?)\s+(.+)$/u);
       if (m && !I18N.map.has(m[2])) I18N.map.set(m[2], v.replace(/^([⚠✓✕ℹ⛔✅❗❔]\uFE0F?)\s+/u, ""));
     }
-    const multi = Object.keys(dict).filter((k) => k.includes(" ") && k.length > 4).sort((a, b) => b.length - a.length)
+    // The emoji pass (design 10/12) rewrites the screen's own text, and it can run before this dictionary is
+    // ready or on a node this pass has already translated. So a key written with a symbol the screen no
+    // longer shows has to answer for the text as it now reads: «⬇ استخراج ملف Excel» → «استخراج ملف Excel»,
+    // «✔ كل الأرصدة مطابقة» → «✓ كل الأرصدة مطابقة». Without this the exact-key lookup misses and Arabic
+    // stays on an English screen.
+    // (a page that loads this block alone has no emoji pass, so there is nothing to normalise)
+    const norm = typeof emojiText === "function" ? (s) => emojiText(s).replace(/\s+/g, " ").trim() : (s) => s;
+    for (const [k, v] of Object.entries(dict)) {
+      const n = norm(k);
+      if (n !== k && !I18N.map.has(n)) I18N.map.set(n, v);
+    }
+    const multiKeys = new Set(Object.keys(dict).filter((k) => k.includes(" ") && k.length > 4));
+    for (const k of [...multiKeys]) { const n = norm(k); if (n !== k) multiKeys.add(n); }   // same reason
+    const multi = [...multiKeys].sort((a, b) => b.length - a.length)
       .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     I18N.re = multi.length ? new RegExp(`(?<![\\u0600-\\u06FF])(?:${multi.join("|")})(?![\\u0600-\\u06FF])`, "g") : null;
   }
@@ -321,6 +441,9 @@ function upperEn(t) {
 const itemText = (it) => upperEn((PREFS.names === "ar" ? it.name_ar || it.name_en : it.name_en || it.name_ar) || "");
 // UX-26 (owner 26/11): each name in its own direction, so an English name reads left to right in Arabic screens
 const bidi = (t) => `<bdi>${esc(t)}</bdi>`;
+// a direction arrow inside a plain-text string: invisible bidi isolates keep an RTL line from turning the two numbers
+// around, and no markup ever reaches esc(), a printout or a sheet — «09/12 10:00 ← 09/12 23:59» is data, not a tag
+const isoDir = (t) => `\u2068${t}\u2069`;
 const itemHtml = (it) => (PREFS.names === "both" && it.name_en && it.name_ar
   ? `${bidi(upperEn(it.name_en))}<span class="iname-ar">${bidi(it.name_ar)}</span>` : bidi(itemText(it)));
 // 0059 (owner 06/12/2026 22:23): «الأكواد المستخدمة المفروض تظهر بلون أخضر». An item is used when it has a
@@ -822,10 +945,10 @@ function renderAlertBar(a) {
 }
 // minutes left until a shift end «HH:MM» seen from `now` (the end after midnight when it is still ahead)
 function shiftEndLeft(now, endHHMM) {
-  const [eh, em] = endHHMM.split(":").map(Number), end = new Date(now);
-  end.setHours(eh, em, 0, 0);
-  if (end - now < -12 * 3600000) end.setDate(end.getDate() + 1);
-  return (end - now) / 60000;
+  const [eh, em] = endHHMM.split(":").map(Number), p = cairoParts(now);     // the shift's hours are Cairo's
+  let left = (eh * 60 + em) - (p.H * 60 + p.M);
+  if (left < -12 * 60) left += 24 * 60;                                      // the end is after midnight
+  return left;
 }
 async function staffUi(force = false) {
   const uid = ME?.user?.id;
@@ -1790,7 +1913,7 @@ async function viewCustomize() {
         <button type="button" class="btn small secondary" data-dn="${field}:${i}" ${i < ui[field].length - 1 ? "" : "disabled"} aria-label="لأسفل">↓</button>
         <button type="button" class="btn small danger" data-rm="${field}:${i}" aria-label="إزالة">✕</button></span></li>`).join("")}</ol>
       ${ui[field].length < max ? `<div class="row"><select data-add="${field}"><option value="">أضف شاشة…</option>${keys.filter((k) => !ui[field].includes(k)).map((k) => `<option value="${k}">${esc(SCREENS[k][0])}</option>`).join("")}</select></div>` : `<p class="muted">الحد الأقصى ${max}.</p>`}</section>`;
-    app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/system">← البرنامج</a><h1>تخصيص الواجهة</h1></div>
+    app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/system">البرنامج</a><h1>تخصيص الواجهة</h1></div>
         <button class="btn secondary" id="cuReset">رجوع للافتراضي</button></div>
       <p class="muted">هذه الإعدادات لهذه الصيدلية وتظهر لكل المستخدمين. كل شخص يرى فقط الشاشات المسموحة له.</p></section>
       ${pick("nav_main", 8, "الشريط العلوي", "الشاشات الظاهرة مباشرة في الشريط العلوي بالترتيب. الباقي تحت \"المزيد\".")}
@@ -1976,8 +2099,8 @@ async function viewSetupPrinters() {
         <button type="button" class="btn secondary" id="spLabel">اطبع ملصق تجربة</button>
         <button type="button" class="btn secondary" id="spRcpt">اطبع إيصال تجربة</button></div>
     </form>
-    ${carried ? "" : `<p class="muted">كان البرنامج شغال قبل كده؟ ممكن ترجع الإعدادات القديمة كلها من «البرنامج والنسخ الاحتياطي» ← «رجّع إعدادات الأجهزة والطباعة من نسخة قديمة».</p>`}
-    <div class="row mt"><button type="button" class="btn" id="spNext">كمّل ← نقل البيانات من إي ستوك</button>
+    ${carried ? "" : `<p class="muted">كان البرنامج شغال قبل كده؟ ممكن ترجع الإعدادات القديمة كلها من «البرنامج والنسخ الاحتياطي»: «رجّع إعدادات الأجهزة والطباعة من نسخة قديمة».</p>`}
+    <div class="row mt"><button type="button" class="btn" id="spNext">كمّل: نقل البيانات من إي ستوك</button>
       <button type="button" class="btn secondary" id="spImport">برنامج تاني أو ملفات إكسيل</button></div></section>`;
   const f = $("#spForm");
   const vals = () => {
@@ -2440,7 +2563,7 @@ function renderInvoice(keepPicker = true) {
           ? `<button class="btn small secondary" data-ack="${esc(i.code)}" data-ackline="${esc(i.line_id || "")}">${i.code.startsWith("unusual_") ? "تأكيد القيمة مع ذكر السبب" : "قبول الفرق مع ذكر السبب"}</button>` : ""}</li>`).join("")}
       ${warns.map((i) => `<li class="${i.level === "info" ? "muted" : "warn"}">${i.line_id ? `سطر ${lineNo[i.line_id]}: ` : ""}${esc(i.message)}${i.details?.other_line ? ` (سطر ${lineNo[i.details.other_line]})` : ""}
         ${i.details?.mergeable && draft ? `<button class="btn small secondary" data-merge="${esc(i.details.other_line)}" data-mergewith="${esc(i.line_id)}">دمج السطرين</button>` : ""}
-        ${i.code === "public_price_changed" ? ` (${money(i.details.old)} ← ${money(i.details.new)})` : ""}
+        ${i.code === "public_price_changed" ? ` (${money(i.details.old)} <bdi>←</bdi> ${money(i.details.new)})` : ""}
 </li>`).join("")}
     </ul>` : ""}
     </div>
@@ -2817,7 +2940,7 @@ function bindQuickAdd() {
   });
   $("#qaExp").addEventListener("input", (e) => {
     const m = normExpiry(e.target.value).match(/^(\d{1,2})-(\d{2}|\d{4})$/);
-    $("#qaExpSee").textContent = m && +m[1] >= 1 && +m[1] <= 12 ? `← ${String(+m[1]).padStart(2, "0")}/${m[2].length === 2 ? `20${m[2]}` : m[2]}` : "";
+    $("#qaExpSee").textContent = m && +m[1] >= 1 && +m[1] <= 12 ? `${String(+m[1]).padStart(2, "0")}/${m[2].length === 2 ? `20${m[2]}` : m[2]}` : "";
   });
 }
 
@@ -3620,7 +3743,7 @@ async function viewItems() {
       <td>${itemHtml(it)}${it.shortage_at ? ` <span class="badge b-warn">⚠ في النواقص</span>` : ""}</td>
       <td>${esc(it.category || "—")} ${markChip(it.mark)}${it.no_return ? ` <span class="chip mk-nr">لا يُقبل إرجاعه</span>` : ""}</td>
       <td>${it.pack_size} ${esc(unitName(it))}</td><td>${money(it.public_price)}</td>
-      <td><b>${esc(fmtStock(it.on_hand_qty ?? it.stock_qty, it)) || "0"}</b>${it.expired_qty > 0 ? ` <span class="badge b-err" title="رصيد موجود لكنه منتهي الصلاحية: مش بيت باع ولا بيتحسب في المتاح للبيع">منها ${esc(fmtStock(it.expired_qty, it))} منتهية</span>` : ""}${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
+      <td><b>${esc(fmtStock(it.on_hand_qty ?? it.stock_qty, it)) || "0"}</b>${it.expired_qty > 0 ? ` <span class="badge b-err" title="رصيد موجود لكنه منتهي الصلاحية: مش بيت باع ولا بيتحسب في المتاح للبيع">${PREFS.emoji === "on" ? "✕ " : ""}منها ${esc(fmtStock(it.expired_qty, it))} منتهية</span>` : ""}${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
       <td>${codeCell(it)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد نتائج</td></tr>`;
     applyCols($("#itTable"), "items");
     $("#itemsBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", (e) => {
@@ -3684,7 +3807,7 @@ function askStockPrice(itemId, newPrice) {
       <label class="f"><select data-sp-mode>${Object.entries(QP_MODES).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
       <div data-sp-batches hidden>${stock.map((b) => `<label class="chk"><input type="checkbox" value="${esc(b.batch_id || "")}">
         ${esc(b.batch_no || (b.batch_id ? "تشغيلة بدون رقم" : "رصيد من غير تشغيلة"))} · ${esc(b.expiry_date || "—")}
-        · ${esc(fmtStock(b.qty, pack))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} ← ${money(newPrice)} ج</label>`).join("")}</div>
+        · ${esc(fmtStock(b.qty, pack))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} <bdi>←</bdi> ${money(newPrice)} ج</label>`).join("")}</div>
       <div class="row"><button class="btn" value="save">حفظ السعر</button>
         <button class="btn secondary" value="cancel">رجوع</button></div></form>`;
     const mode = $("[data-sp-mode]", d), box = $("[data-sp-batches]", d);
@@ -3727,7 +3850,7 @@ function mountQuickPrice(root, c, after) {
         <select data-qp-mode>${Object.entries(QP_MODES).map(([k, t]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <div data-qp-batches ${mode === "per_batch" ? "" : "hidden"}>${stock.map((b) => `<label class="chk"><input type="checkbox" value="${esc(b.batch_id || "")}" ${keep.has(b.batch_id || "") ? "checked" : ""}>
         ${esc(b.batch_no || (b.batch_id ? "تشغيلة بدون رقم" : "رصيد من غير تشغيلة"))} · ${esc(b.expiry_date || "—")}
-        · ${esc(fmtStock(b.qty, c))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} ← ${money(target)} ج</label>`).join("")}</div>`;
+        · ${esc(fmtStock(b.qty, c))} · ${money((b.batch_id ? b.public_price : c.untracked_public_price) ?? c.public_price)} <bdi>←</bdi> ${money(target)} ج</label>`).join("")}</div>`;
     $("[data-qp-mode]", box).addEventListener("change", (e) => { $("[data-qp-batches]", box).hidden = e.target.value !== "per_batch"; });
   };
   form.qp.addEventListener("input", drawStock);
@@ -3779,7 +3902,7 @@ async function viewItem(id) {
   const expCls = (d) => (!d ? "b-plain" : d < today ? "b-err" : d < soon ? "b-warn" : "b-ok");
   app.innerHTML = `
   <section class="panel"><div class="row between">
-    <div><a href="#/items">← الأصناف</a>
+    <div><a href="#/items">الأصناف</a>
       <h1 class="ltr-name">${esc(c.name_en || c.name_ar)}</h1>
       ${c.name_en && c.name_ar ? `<p class="muted">${esc(c.name_ar)}</p>` : ""}
       <div class="row tags">${c.category ? `<span class="chip">${esc(c.category)}</span>` : `<span class="chip">بدون قسم</span>`}${markChip(c.mark)}${c.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${c.hidden ? `<span class="badge b-warn">🔒 مخفي</span>` : ""}${c.hide_on_receipt ? `<span class="badge">🙈 لا يظهر في الإيصال</span>` : ""}${c.rx_required ? `<span class="badge b-err">📋 بوصفة طبية فقط</span>` : ""}${c.misuse_risk ? `<span class="badge b-warn">⚠ يُساء استخدامه</span>` : ""}${c.sale_note ? `<span class="badge b-info">📝 ${esc(c.sale_note)}</span>` : ""}
@@ -3821,7 +3944,7 @@ async function viewItem(id) {
       ${c.suppliers ? `<h2 class="mt">الموردون وآخر أسعار الشراء</h2><table><thead><tr><th>المورد</th><th>آخر مرة</th><th>الخصم</th><th>سعر الشراء</th></tr></thead><tbody>
         ${c.suppliers.map((sp, i) => `<tr${i === 0 && c.suppliers.length > 1 ? ` class="best"` : ""}><td>${esc(sp.supplier)}${i === 0 && c.suppliers.length > 1 ? ` <span class="badge b-ok">✓ الأرخص</span>` : ""}</td>
           <td>${esc(sp.last_date || "")}</td><td>${sp.discount_bp != null ? pct(sp.discount_bp) + "%" : "—"}</td><td>${money(sp.unit_net_price)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا يوجد شراء مسجل بعد</td></tr>`}</tbody></table>` : ""}
-      ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayOf(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} ← ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : h.source === "revert" ? "رجوع" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
+      ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayOf(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} <bdi>←</bdi> ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : h.source === "revert" ? "رجوع" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
     </section></div>
   ${c.is_service ? "" : `<div id="altBox"></div>`}
   ${ME.permissions.includes("inventory.adjust") && c.batches ? `<section class="panel" id="adjBox"><h2>تسوية الرصيد (تصفير، تالف، منتهي، مفقود…)</h2>
@@ -4212,7 +4335,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
   const unitVal = (v, def) => (v === "unit" ? "" : v === "pack" ? "" : v) || def;
   root.innerHTML = `<form class="panel" id="itemForm">${modal
     ? '<h3>تعديل الصنف</h3>'
-    : `<div class="row between"><div><a href="${id ? `#/items/${esc(id)}` : "#/items"}">← رجوع</a>
+    : `<div class="row between"><div><a href="${id ? `#/items/${esc(id)}` : "#/items"}">رجوع</a>
       <h1>${id ? "تعديل صنف" : "صنف جديد"}</h1></div></div>`}
     <div class="formgrid">
       <label class="f">الاسم بالإنجليزي <input name="name_en" lang="en" data-upper dir="ltr" value="${esc(it.name_en || "")}"></label>
@@ -4403,7 +4526,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
 async function viewGroups() {
   const can = ME.permissions.includes("items.groups");
   const [{ groups }, ing] = await Promise.all([api("/api/therapeutic-groups"), api("/api/ingredients")]);
-  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">← الأصناف</a><h1>المجموعات العلاجية (البدائل)</h1></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>المجموعات العلاجية (البدائل)</h1></div>
       ${can ? `<button class="btn" id="gNew">+ مجموعة جديدة</button>` : ""}</div>
     <p class="muted">كل مجموعة تضم مواد فعالة أو أصنافًا تعتبرها بدائل لبعضها (مثال: Omeprazole وEsomeprazole وPantoprazole).
       إذا كانت مادة الصنف في مجموعة، يعرض البرنامج بقية أعضائها بدائلَ في شاشة البيع وفي بطاقة الصنف. ولا يخمّن البرنامج أي بديل من تلقاء نفسه.</p>
@@ -4466,7 +4589,7 @@ async function viewGroups() {
 
 async function viewCategories() {
   const cats = await loadCats(true), owner = ME.permissions.includes("items.no_return");
-  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">← الأصناف</a><h1>الأقسام</h1></div></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>الأقسام</h1></div></div>
     <p class="muted">الأقسام تنظّم الأصناف. القسم الذي "لا يُقبل إرجاعه" لا يستطيع أحد إرجاع أصنافه إلا المالك (أو من منحه المالك هذه الصلاحية). تظهر العلامة بجوار الصنف في الفواتير.</p>
     <table><thead><tr><th>القسم</th><th>عدد الأصناف</th><th>مرتجع</th><th>علامة في الفاتورة</th><th>مفعّل</th><th></th></tr></thead>
     <tbody>${cats.map((c) => `<tr data-id="${esc(c.id)}"><td><input name="name" value="${esc(c.name)}" ${canW() ? "" : "disabled"}></td><td>${c.items}</td>
@@ -4477,7 +4600,7 @@ async function viewCategories() {
     ${owner ? "" : `<p class="muted">تغيير "يُقبل إرجاعه / لا يُقبل إرجاعه" للمالك فقط.</p>`}</section>
     ${canW() ? `<form class="panel row" id="catNew"><label class="f">قسم جديد <input name="name" required></label><button class="btn">أضف</button></form>
     <section class="panel"><h2>توزيع الأصناف التي بدون قسم</h2>
-      <p class="muted">يقترح البرنامج قسمًا لكل صنف من كلمات اسمه وشكله الدوائي (مثال: AMP / VIAL ← حقن، INSULIN ← ثلاجة، SHAMPOO ← عناية). <b>هذا اقتراح فقط:</b> راجع كل مجموعة وأزِل العلامة عن الخطأ، ثم "انقلها إلى القسم". ما ليس واضحًا يبقى بدون قسم.</p>
+      <p class="muted">يقترح البرنامج قسمًا لكل صنف من كلمات اسمه وشكله الدوائي (مثال: AMP / VIAL = حقن، INSULIN = ثلاجة، SHAMPOO = عناية). <b>هذا اقتراح فقط:</b> راجع كل مجموعة وأزِل العلامة عن الخطأ، ثم "انقلها إلى القسم". ما ليس واضحًا يبقى بدون قسم.</p>
       <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>` : ""}`;
   document.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", async () => {
     const tr = b.closest("tr"), g = (n) => tr.querySelector(`[name=${n}]`);
@@ -4552,7 +4675,7 @@ function viewImport() {
   app.innerHTML = `
   <section class="panel">
     <h1>نقل البيانات من برنامج آخر</h1>
-    <p class="muted">الخطوات: رفع الملف ← تقرير مسبق (بدون أي تعديل) ← مراجعة ← تطبيق مرة واحدة. الترتيب: الأصناف ← الأرصدة الافتتاحية ← الموردون ← العملاء.</p>
+    <p class="muted">الخطوات: رفع الملف، ثم تقرير مسبق (بدون أي تعديل)، ثم مراجعة، ثم تطبيق مرة واحدة. الترتيب: الأصناف، ثم الأرصدة الافتتاحية، ثم الموردون، ثم العملاء.</p>
     <p>قوالب جاهزة: <a href="/api/imports/templates/items.xlsx">الأصناف</a> · <a href="/api/imports/templates/opening_stock.xlsx">الأرصدة</a> ·
       <a href="/api/imports/templates/suppliers.xlsx">الموردون</a> · <a href="/api/imports/templates/customers.xlsx">العملاء</a></p>
     <form id="impForm" class="row">
@@ -4694,7 +4817,7 @@ async function viewRecalls() {
     <tbody>${alerts.map((a) => `<tr class="${a.qty_in_stock > 0 ? "has-err" : ""}">
       <td>${esc(a.item_label)}</td><td>${esc(a.batch_no)}</td><td>${a.qty_in_stock}</td>
       <td>${esc(a.title)}${a.notice_no ? ` (${esc(a.notice_no)})` : ""}<div class="raw">${esc(a.product_name)}</div></td>
-      <td>${a.match_basis === "batch+name" ? `<span class="badge b-err">تشغيلة + اسم</span>` : `<span class="badge b-warn">رقم التشغيلة فقط — تأكد</span>`}</td>
+      <td>${a.match_basis === "batch+name" ? `<span class="badge b-err">${PREFS.emoji === "on" ? "⛔ " : ""}تشغيلة + اسم</span>` : `<span class="badge b-warn">${PREFS.emoji === "on" ? "⚠ " : ""}رقم التشغيلة فقط — تأكد</span>`}</td>
       <td><button class="btn small" data-rc="${esc(a.id)}" data-st="confirmed">مؤكد — سحب الكمية</button>
         <button class="btn small secondary" data-rc="${esc(a.id)}" data-st="not_ours">ليست نفس المستحضر</button></td></tr>`).join("")
       || `<tr><td colspan="6" class="muted">لا توجد تشغيلات مطابقة</td></tr>`}</tbody></table></div></section>`;
@@ -5214,6 +5337,8 @@ function countQtyCell(q, l) {
 function countDiffCell(l) {
   const d = l.difference || 0;
   if (!d) return "<bdi>0</bdi>";
+  // no cross mark here: this cell is inside #cntVarBox, and that box is what reportTools("count") prints — a symbol on a
+  // count report is the defect the design found on the shift report; the row keeps its has-err colour on screen
   const units = `${d > 0 ? "+" : "−"}${Math.abs(d)} وحدة`;
   if (Math.max(1, l.pack_size || 1) <= 1) return `<bdi>${units}</bdi>`;
   return `<bdi>${esc(fmtStockSigned(d, l))}</bdi><div class="muted small">${units}</div>`;
@@ -5770,7 +5895,7 @@ async function renderReceiptCfg(c) {
       <div class="lbprev"><img id="rcLogoPrev" alt="معاينة اللوجو" ${c.has_logo ? `src="/api/settings/receipt/logo?t=${Date.now()}"` : "hidden"}>
         <p class="muted small" id="rcLogoMsg">${c.has_logo ? "" : "لا يوجد لوجو"}</p>
         <button type="button" class="btn small secondary" id="rcLogoDel" ${c.has_logo ? "" : "hidden"}>احذف اللوجو</button></div>
-      <p class="muted">في كل كود: اكتب <b>رقم الهاتف المحمول للصيدلية</b> (للواتساب — يحوّله البرنامج تلقائيًا)، أو الصق رابط صفحة الفيسبوك، أو رابط الموقع من خرائط جوجل (مشاركة ← نسخ الرابط)، أو رابط الدفع من تطبيق إنستاباي. تُكتب الكلمة التي تحت الكود تلقائيًا حسب الرابط، أو اكتبها بنفسك.</p>
+      <p class="muted">في كل كود: اكتب <b>رقم الهاتف المحمول للصيدلية</b> (للواتساب — يحوّله البرنامج تلقائيًا)، أو الصق رابط صفحة الفيسبوك، أو رابط الموقع من خرائط جوجل (مشاركة، نسخ الرابط)، أو رابط الدفع من تطبيق إنستاباي. تُكتب الكلمة التي تحت الكود تلقائيًا حسب الرابط، أو اكتبها بنفسك.</p>
       <label class="f">الكود الأول أسفل الإيصال <input name="qr_text" dir="ltr" maxlength="213" value="${esc(c.qr_text || "")}" placeholder="01xxxxxxxxx"></label>
       <label class="f">الكلمة تحته (فارغ = تلقائي) <input name="qr_caption" maxlength="40" value="${esc(c.qr_caption || "")}" placeholder="اطلب على واتساب"></label>
       <label class="f">كود ثانٍ أسفل الإيصال (اختياري) <input name="qr2_text" dir="ltr" maxlength="213" value="${esc(c.qr2_text || "")}" placeholder="https://maps.app.goo.gl/..."></label>
@@ -6123,11 +6248,26 @@ if (BUILD) {
 
 // ------------------------------------------------------------------ sales history / returns
 const SALE_ST = { completed: "مكتملة", voided: "ملغاة" };
-const localDay = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-const LOC = () => (I18N.on ? "en-GB" : "ar-EG");   // dates and times follow the screen language
+// the pharmacy's own clock for everything a screen shows: the PC's zone never decides what day or time a screen
+// says (a sale at 22:30 UTC on 1 November is 00:30 on the 2nd in Cairo, and must read so on a PC set elsewhere)
+const TZ = "Africa/Cairo";
+const cairoParts = (d = new Date()) => {
+  const p = {};
+  new Intl.DateTimeFormat("en-GB", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d).forEach((x) => { p[x.type] = x.value; });
+  return { y: +p.year, m: +p.month, d: +p.day, H: +p.hour % 24, M: +p.minute };
+};
+const cairoIsoDay = (d = new Date()) => {
+  const p = cairoParts(d);
+  return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
+};
+const localDay = (d = new Date()) => cairoIsoDay(d);
+// dates and times follow the screen language; in Arabic the digits are Latin (-u-nu-latn), because a time read
+// «١٠:٠٦ ص» next to «1,234.56» is the same program in two number systems (owner 10/12). The 12/24 setting is H12()
+const LOC = () => (I18N.on ? "en-GB" : "ar-EG-u-nu-latn");
 // #206: every time shown follows the pharmacy's setting (12-hour with ص/م by default, or 24-hour); stored values unchanged
 const H12 = () => (ME?.time_format ?? "12") !== "24";
-const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit", hour12: H12() }) : "");
+const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString(LOC(), { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: H12() }) : "");
 const hourLabel = (h) => (H12() ? `${h % 12 || 12}${h < 12 ? "ص" : "م"}` : String(h));
 const dayOf = (iso) => (iso ? isoDay(new Date(iso)) : "");   // local day of a UTC timestamp
 
@@ -6157,8 +6297,11 @@ const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oc
 // shape, so the screen and the file never disagree (review P2-4)
 const enDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ""))
   ? `${String(v).slice(8, 10)} ${MON3[+String(v).slice(5, 7) - 1]} ${String(v).slice(0, 4)}` : v);
-const enStamp = (d) => `${String(d.getDate()).padStart(2, "0")} ${MON3[d.getMonth()]} ${d.getFullYear()}`
-  + ` ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const enStamp = (d) => {
+  const p = cairoParts(d);                       // the printed moment is the pharmacy's, whatever the PC says
+  return `${String(p.d).padStart(2, "0")} ${MON3[p.m - 1]} ${p.y}`
+    + ` ${String(p.H).padStart(2, "0")}:${String(p.M).padStart(2, "0")}`;
+};
 const dmyDays = (y, m) => new Date(y, m, 0).getDate();                   // days in month m (1-12)
 // the field's own three parts as ISO: no dialect and no guessing, and a day that does not exist in that month
 // (31/02) gives "" so nothing wrong is ever sent
@@ -6365,7 +6508,7 @@ async function viewSalesAdvanced() {
   const sel = new Set(), types = new Set();
   let R = null, item = null, open = null, loadSeq = 0;
   let marks = [""];     // where each listed page starts: "" = the newest invoice, else the last invoice of the page before
-  app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك ←</a></div>
+  app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك</a></div>
     <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "today" ? "on" : ""}">${t}</button>`).join("")}</div>
       <label class="f">من ${dmyField('id="iF"', isoDay(now))}${timeField('id="iFh" aria-label="من الساعة"', "00:00")}</label>
       <label class="f">إلى ${dmyField('id="iT"', isoDay(now))}${timeField('id="iTh" aria-label="إلى الساعة"', "23:59")}</label></div>
@@ -6416,11 +6559,11 @@ async function viewSalesAdvanced() {
     if ($("#iUser").options.length === 1) $("#iUser").insertAdjacentHTML("beforeend", R.sellers.map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join(""));
     draw();
   };
-  const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ← ${dayDmy(R.to)} ${hhmm(R.to)}`;
+  const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ${isoDir("←")} ${dayDmy(R.to)} ${hhmm(R.to)}`;
   // a file or a printout of a capped list says so, as the screen does (#324 R22)
   const paged = () => R.truncated || R.page > 0;
   const pageText = () => `الفواتير ${R.offset + 1} إلى ${R.offset + R.rows.length} من ${R.total_rows}`;
-  const subOut = () => sub() + (paged() ? ` — ⚠ ${pageText()} — الإجماليات لكل الفترة` : "");
+  const subOut = () => sub() + (paged() ? ` — ${pageText()} — الإجماليات لكل الفترة` : "");
   // every match of the period, page by page in the server's stable order; the totals came with the first answer (#461)
   // The file is its own fresh answer: totals and rows asked together, each page strictly after the last invoice
   // of the one before and nothing newer than the first answer. A void or a return at the till while the pages
@@ -6453,7 +6596,7 @@ async function viewSalesAdvanced() {
         <button class="btn small secondary" data-pr="full">🖨 كامل بالأصناف</button><button class="btn small secondary" data-pr="sel" disabled>🖨 المحدد</button>
         ${can("items.write") ? `<button class="btn small secondary" id="iShort" disabled>📝 أضف أصناف الفواتير المحددة إلى النواقص</button>` : ""}</span></div>
       ${paged() ? `<p class="row noprint"><span class="badge b-info">${pageText()} — <span>الإجماليات لكل فواتير الفترة، وملف Excel فيه كل الفواتير</span></span>
-        <button class="btn small secondary" id="iPrev" ${R.page ? "" : "disabled"}>→ السابق</button><button class="btn small secondary" id="iNext" ${R.truncated ? "" : "disabled"}>التالي ←</button></p>` : ""}
+        <button class="btn small secondary" id="iPrev" ${R.page ? "" : "disabled"}>السابق</button><button class="btn small secondary" id="iNext" ${R.truncated ? "" : "disabled"}>التالي</button></p>` : ""}
       <div class="totals"><div>الفواتير<b>${T.n}</b><span>${T.returned_n} <span>عليها مرتجع</span> · ${T.discounted_n} <span>عليها خصم</span></span></div><div>قبل الخصم<b>${money(T.subtotal)}</b></div>
         <div>خصم الأصناف<b>${money(T.item_discount)}</b></div><div>خصم العميل (تعاقد)<b>${money(T.customer_discount)}</b></div><div>بعد الخصم<b>${money(T.total)}</b>${T.delivery_fee ? `<span>منها توصيل ${money(T.delivery_fee)}</span>` : ""}</div>
         <div>المرتجع<b>${money(T.returned_total)}</b></div><div class="t-ok">الصافي<b>${money(T.net)}</b></div><div>النقدي<b>${money(T.paid_cash)}</b></div>
@@ -6464,7 +6607,7 @@ async function viewSalesAdvanced() {
       <div class="tablewrap mt"><table class="inv" id="iTable"><thead><tr><th class="noprint" data-c="sel"><input type="checkbox" id="iAll" aria-label="اختر الكل"></th><th data-c="no">رقم</th><th data-c="time">الوقت</th><th data-c="customer">العميل</th><th data-c="seller">الموظف</th><th data-c="lines">أصناف</th>
         <th data-c="gross">قبل الخصم</th><th data-c="item_disc">خصم الأصناف</th><th data-c="cust_disc">خصم العميل</th><th data-c="total">بعد الخصم</th><th data-c="returns">المرتجع</th><th data-c="net">الصافي</th><th data-c="cash">نقدي</th><th data-c="card">بطاقة</th><th data-c="transfer">تحويل</th><th data-c="credit">آجل</th>${cost ? `<th data-c="profit">الربح</th>` : ""}</tr></thead><tbody>
         ${R.rows.map((r, i) => `<tr class="clickable ${cls(r)}" data-i="${i}"><td class="noprint"><input type="checkbox" data-s="${i}" aria-label="اختر"></td>
-          <td><b>${r.sale_no ?? "—"}</b>${r.kind === "delivery" ? ` <span class="badge b-info" title="توصيل">🛵</span>` : ""}${r.contract ? ` <span class="chip" title="تعاقد">🤝 ${esc(r.contract)}</span>` : ""}${r.status === "voided" ? ` <span class="badge b-err">ملغاة</span>` : r.status === "draft" ? ` <span class="badge b-warn">معلقة</span>` : ""}</td>
+          <td><b>${r.sale_no ?? "—"}</b>${r.kind === "delivery" ? ` <span class="badge b-info" title="توصيل">${PREFS.emoji === "on" ? "توصيل 🛵" : "🛵"}</span>` : ""}${r.contract ? ` <span class="chip" title="تعاقد">🤝 ${esc(r.contract)}</span>` : ""}${r.status === "voided" ? ` <span class="badge b-err">ملغاة</span>` : r.status === "draft" ? ` <span class="badge b-warn">معلقة</span>` : ""}</td>
           <td>${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)}</td><td>${esc(r.customer || "—")}</td><td>${esc(r.seller || "")}</td><td>${r.lines}</td>
           <td class="num">${money(r.subtotal)}</td><td class="num">${r.item_discount ? money(r.item_discount) : ""}</td><td class="num">${r.customer_discount ? money(r.customer_discount) : ""}</td>
           <td class="num"><b>${money(r.total)}</b></td><td class="num">${r.returned_total ? money(r.returned_total) : ""}</td><td class="num"><b>${money(r.net)}</b></td>
@@ -6898,7 +7041,7 @@ async function viewSale(id) {
       ${s.status === "completed" && can("sales.return") && !courierPending ? `<td>${returnable(l) ? `<input type="number" min="0" max="${returnable(l)}" step="1" value="" placeholder="0" inputmode="numeric" data-ret="${l.id}" class="narrow">
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
-    ${courierPending ? `<p class="mt courier-wait">${courierOut ? (can("sales.void") ? "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه والأصناف رجعت الصيدلية، استخدم «العميل لغى الأوردر» تحت." : "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه، إلغاء الأوردر محتاج صلاحية إلغاء الفواتير، اطلبه من المالك.") : "الأوردر اتسلّم والمبلغ لسه مع المندوب: شاشة البيع ← التوصيلات المفتوحة ← وصل المبلغ إلى الخزينة، وبعدها المرتجع."}</p>` : ""}
+    ${courierPending ? `<p class="mt courier-wait">${courierOut ? (can("sales.void") ? "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه والأصناف رجعت الصيدلية، استخدم «العميل لغى الأوردر» تحت." : "الأوردر لسه ماتسلّمش للعميل: لو العميل لغاه، إلغاء الأوردر محتاج صلاحية إلغاء الفواتير، اطلبه من المالك.") : "الأوردر اتسلّم والمبلغ لسه مع المندوب: شاشة البيع، ثم التوصيلات المفتوحة، ثم وصل المبلغ إلى الخزينة، وبعدها المرتجع."}</p>` : ""}
     ${s.status === "completed" && can("sales.return") && !courierPending ? refundRow(s, wallets) : ""}
     ${courierOut && s.status === "completed" && can("sales.void") && !s.returned_total && !(s.returns || []).length ? `<div class="panel mt" id="coBox"><h2>العميل لغى الأوردر</h2>
       <p>اللي هيحصل لما تأكد:</p><ul>
@@ -7040,7 +7183,7 @@ async function viewDeadstock() {
 // owner 04/12/2026: the Hikma hospital's own store — on/off (owner), what it holds, and its opening stock
 async function viewHospitalStore() {
   const P = ME.permissions;
-  app.innerHTML = `<section class="panel"><div class="row between"><h1>مخزن مستشفى الحكمة</h1><a href="#/hikma-claim">مطالبة الحكمة ←</a></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>مخزن مستشفى الحكمة</h1><a href="#/hikma-claim">مطالبة الحكمة</a></div>
     <p class="muted">رصيد المستشفى مش من رصيد الصيدلية ولا قيمتها. بيتباع بس على فاتورة «مخزن البيع: مخزن مستشفى الحكمة» لعميل فرع شبين أو ميت خلف.</p>
     <div id="hsOn" class="row"></div>
     ${P.includes("inventory.adjust") ? `<details id="hsLoad"><summary>إدخال الرصيد من ملف نقل إي ستوك (hospital-stock.csv)</summary>
@@ -7052,7 +7195,7 @@ async function viewHospitalStore() {
     <h2>الرصيد دلوقتي</h2><div id="hsOut" class="muted">…</div></section>`;
   const drawOn = async () => {
     const st = await api("/api/settings/hospital-store");
-    $("#hsOn").innerHTML = `<b>${st.enabled ? "✓ مفتوح: البيع منه متاح" : "⚠ مقفول"}</b>${P.includes("settings.manage") ? ` <button class="btn small ${st.enabled ? "secondary" : ""}" id="hsTog">${st.enabled ? "اقفله" : "افتحه"}</button>` : ""}`;
+    $("#hsOn").innerHTML = `<b${st.enabled ? "" : ' class="muted"'}>${st.enabled ? "✓ مفتوح: البيع منه متاح" : "مقفول"}</b>${P.includes("settings.manage") ? ` <button class="btn small ${st.enabled ? "secondary" : ""}" id="hsTog">${st.enabled ? "اقفله" : "افتحه"}</button>` : ""}`;
     $("#hsTog")?.addEventListener("click", async () => {
       try { await api("/api/settings/hospital-store", { method: "PUT", body: { enabled: !st.enabled } }); toast("اتحفظ"); drawOn(); }
       catch (er) { toast(er.message, true); }
@@ -7121,10 +7264,10 @@ async function viewHospitalStore() {
 }
 
 async function viewHikmaClaim() {
-  const t = new Date(), first = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-01`;
+  const day = cairoIsoDay(), first = `${day.slice(0, 7)}-01`;      // the pharmacy's month, not the PC's
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
     <div class="row"><label class="f">الفرع <select id="hkB"><option value="shibin">شبين</option><option value="mitkhalaf">ميت خلف</option></select></label>
-      <label class="f">من ${dmyField('id="hkF"', first)}</label><label class="f">إلى ${dmyField('id="hkT"', isoDay(t))}</label>
+      <label class="f">من ${dmyField('id="hkF"', first)}</label><label class="f">إلى ${dmyField('id="hkT"', day)}</label>
       <button class="btn" id="hkGo">اعرض</button><button class="btn" id="hkSave" disabled>سجّل المطالبة</button><button class="btn secondary" id="hkXH" disabled>Excel للمستشفى</button><button class="btn secondary" id="hkXI" disabled>Excel داخلي</button></div>
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
@@ -7310,7 +7453,7 @@ function packFix(id, suggest, ask = null) {
       if (!p) { box.innerHTML = ""; return; }
       const unit = unitOf();
       const lines = [`العبوة هتتغير من ${p.old_pack} لـ ${p.new_pack} ${unit}.`,
-        ...p.lots.map((l) => `رصيد ${l.qty} ← ${l.new_qty} ${unit} (نفس عدد العلب)`)];
+        ...p.lots.map((l) => `رصيد ${l.qty} ${isoDir("←")} ${l.new_qty} ${unit} (نفس عدد العلب)`)];
       if (p.not_whole.length) lines.push("⚠ فيه علبة مفتوحة مش هتتحول لوحدات كاملة: اعمل جرد للصنف الأول.");
       if (p.drafts) lines.push(`⚠ الصنف في ${p.drafts} فاتورة بيع مفتوحة: اقفلها الأول.`);
       if (p.counting) lines.push("⚠ الصنف في جرد مفتوح: اعتمده أو الغيه الأول.");
@@ -7377,7 +7520,7 @@ async function viewPackReview() {
   if (ME.role !== "owner") { app.textContent = "المراجعة دي للمالك فقط"; return; }
   const { items } = await api("/api/estock/pack-review");
   const current = onThisScreen();
-  app.innerHTML = `<section class="panel"><a href="#/items">← الأصناف</a><h1>${PACK_REVIEW_TITLE}</h1>
+  app.innerHTML = `<section class="panel"><a href="#/items">الأصناف</a><h1>${PACK_REVIEW_TITLE}</h1>
     <p class="muted">القائمة مرتبة بقيمة الرصيد بسعر التكلفة. العدد في الاسم يساعدك تلاقي الصنف. راجع العلبة نفسها قبل اعتماد الوحدة اللي بتتباع.</p>
     <div id="packReviewRows">${items.map((it) => `<form class="row" data-item="${esc(it.id)}">
       <div class="grow"><a href="#/items/${esc(it.id)}">${itemHtml(it)}</a> <bdi>${esc(it.code || "")}</bdi>
@@ -7415,7 +7558,7 @@ async function viewCustomerNameReview() {
   if (ME.role !== "owner") { app.textContent = "المراجعة دي للمالك فقط"; return; }
   const { customers } = await api("/api/estock/customer-name-review");
   const current = onThisScreen();
-  app.innerHTML = `<section class="panel"><a href="#/customers">← العملاء</a><h1>${NAME_REVIEW_TITLE}</h1>
+  app.innerHTML = `<section class="panel"><a href="#/customers">العملاء</a><h1>${NAME_REVIEW_TITLE}</h1>
     <div id="nameReviewRows">${customers.map((row) => `<form class="row">
       <div class="grow"><a href="#/customers/${esc(row.customer_id)}">${esc(row.current_name)}</a> <bdi>${esc(row.estock_code || "")}</bdi>
         ${row.name_ar ? `<div>إي ستوك (عربي): <bdi>${esc(row.name_ar)}</bdi></div>` : ""}
@@ -7514,7 +7657,7 @@ async function viewDayReview() {
 // sat still, what ends soon and what sells with nothing on the shelf. Read only. The cost and value columns are
 // not drawn at all for a person without costs.read, and the Excel file is built on the server with the same rule.
 async function viewDistribution() {
-  app.innerHTML = `<section class="panel" id="distRep"><div class="row between noprint"><div><a href="#/reports">← التقارير</a><h1>جدول التوزيع</h1></div>
+  app.innerHTML = `<section class="panel" id="distRep"><div class="row between noprint"><div><a href="#/reports">التقارير</a><h1>جدول التوزيع</h1></div>
       <span class="row noprint"><a class="btn small secondary" id="distXl" href="#">⬇ استخراج ملف Excel</a><button type="button" class="btn small secondary" id="distPv">🖨 معاينة الطباعة / PDF</button></span></div>
     <p class="muted noprint" id="distSub">جارٍ الحساب…</p><div id="distOut" class="muted">جارٍ الحساب…</div></section>`;
   let data;
@@ -7762,7 +7905,7 @@ async function viewProcurement() {
   const drawPrices = () => {
     const p = PR_PRICES.get(), ks = Object.keys(p);
     $("#prPrices").className = ks.length ? "" : "muted";
-    $("#prPrices").innerHTML = ks.length ? `<ul>${ks.map((id) => `<li>${esc(p[id].label)}: ${money(p[id].old)} ← <b>${money(p[id].price)}</b> ج
+    $("#prPrices").innerHTML = ks.length ? `<ul>${ks.map((id) => `<li>${esc(p[id].label)}: ${money(p[id].old)} <bdi>←</bdi> <b>${money(p[id].price)}</b> ج
       <button type="button" class="btn small prPriceSave" data-id="${esc(id)}">حدّث السعر</button>
       <button type="button" class="chip tgl prPriceDel" data-id="${esc(id)}">شيل</button></li>`).join("")}</ul>` : "مفيش.";
   };
@@ -7876,7 +8019,7 @@ async function viewProcurement() {
       : a.why === "old_sent" ? `طلبية ${esc(a.supplier || "")} من ${esc(a.since || "")} لسه «اتبعتت» (${a.missing_packs} علبة)؛ عدّى أسبوعين فمش محسوبة في الطريق. علّم عليها أو اسأل المورد`
       : `ناقص ${a.missing_packs} علبة من ${esc(a.supplier || "")}`}</li>`).join("")}</ul>` : "مفيش.";
     $("#prCheck").className = out.check_names.length ? "" : "muted";
-    $("#prCheck").innerHTML = out.check_names.length ? `<ul>${out.check_names.map((c) => `<li>${esc(c.label)} ← اسمه في آخر فاتورة: «${esc(c.raw_name)}» · العبوة ${c.pack_size}</li>`).join("")}</ul>` : "مفيش.";
+    $("#prCheck").innerHTML = out.check_names.length ? `<ul>${out.check_names.map((c) => `<li>${esc(c.label)} — اسمه في آخر فاتورة: «${esc(c.raw_name)}» · العبوة ${c.pack_size}</li>`).join("")}</ul>` : "مفيش.";
     draw();
   };
   $("#prPeriod").addEventListener("change", (e) => { st.period = e.target.value; st.qty = {}; draw(); });
@@ -8057,6 +8200,10 @@ const SEV = {
   critical: ["⛔ حرجة", "b-err"], high: ["❗ مرتفعة", "b-err"], moderate: ["⚠️ متوسطة", "b-warn"],
   low: ["ℹ️ منخفضة", "b-warn"], info: ["ℹ️ معلومة", "b-ok"], insufficient: ["❔ لا توجد بيانات كافية", "b-ai"],
 };
+// emoji map: with the switch on only «حرجة» keeps a symbol (⛔); the rest are a word and a colour.
+const SEV_WORD = { critical: "⛔ حرجة", high: "مرتفعة", moderate: "متوسطة", low: "منخفضة",
+  info: "معلومة", insufficient: "لا توجد بيانات كافية" };
+const sevLabel = (k) => (PREFS.emoji === "on" ? (SEV_WORD[k] || (SEV[k] || SEV.info)[0]) : (SEV[k] || SEV.info)[0]);
 let SALE = null;
 let CHANNELS = null;
 const POS_COMPACT = matchMedia("(max-width: 1000px), (max-height: 650px)");
@@ -8411,7 +8558,7 @@ async function renderQuick() {
   if (!$("#posQuick") || box.dataset.wide !== String(open) || quickWide() !== open) return;   // a newer state draws itself
   const list = QUICK?.items || [];
   box.innerHTML = `<section class="panel qsale ${open ? "" : "shrunk"}"><div class="row between"><h2>⚡ البيع السريع</h2>
-      <span class="row">${open ? `<button class="btn small secondary" id="qkPos" title="مكان البيع السريع على الجهاز ده">${quickAbove() ? "⬇ تحت الفاتورة" : "⬆ فوق الفاتورة"}</button><button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}"><span>${open ? "صغّر ▴" : "افتح ▾"}</span><span>البيع السريع</span></button></span></div>
+      <span class="row">${open ? `<button class="btn small secondary" id="qkPos" title="مكان البيع السريع على الجهاز ده">${quickAbove() ? (PREFS.emoji === "on" ? "تحت الفاتورة" : "⬇ تحت الفاتورة") : (PREFS.emoji === "on" ? "فوق الفاتورة" : "⬆ فوق الفاتورة")}</button><button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}"><span>${open ? "صغّر ▴" : "افتح ▾"}</span><span>البيع السريع</span></button></span></div>
     ${open ? `<div class="quick-content">${(list.length || (QUICK?.services || []).length ? `<div class="qgrid qrow">${list.map((x, i) => {
       const can = x.is_service || x.stock_qty == null || x.stock_qty > 0;
       return `<button class="qbtn ${can ? "" : "out"}" data-q="${i}" ${can ? "" : "disabled"} title="${esc(x.name_en || x.name_ar)}">
@@ -9250,7 +9397,7 @@ function renderFindings(findings) {
   const needs = (f) => ["override", "block", "acknowledge", "confirm"].includes(f.requires);
   const legal = findings.some((f) => f.code?.startsWith("reg_"));
   $("#posSafety").innerHTML = `<div class="panel mt ${legal ? "reg-gate" : ""}"><h2>${legal ? "⛔ تحذير قانوني قبل الحفظ: أصناف ليها شروط صرف" : "فحص السلامة الدوائية"}</h2>
-    ${findings.map((f, i) => `<div class="mt ${f.code?.startsWith("reg_") ? "reg-item" : ""}"><span class="badge ${SEV[f.severity][1]}">${{ item_rx: "📋 بوصفة طبية فقط", item_misuse: "⚠ يُساء استخدامه", item_note: "📝 ملاحظة", item_recall_pending: "⚠ منشور سحب لم يُراجَع", reg_rx: "📋 بروشتة بس", reg_patient: "🪪 بيانات المريض", reg_quantity: "⛔ الكمية أكبر من المسموح", reg_repeat: "⛔ اتصرفله قريب", reg_injectable: "⛔ ممنوع من الصيدلية" }[f.code] || SEV[f.severity][0]}</span> ${esc(f.message)}
+    ${findings.map((f, i) => `<div class="mt ${f.code?.startsWith("reg_") ? "reg-item" : ""}"><span class="badge ${SEV[f.severity][1]}">${{ item_rx: "📋 بوصفة طبية فقط", item_misuse: "⚠ يُساء استخدامه", item_note: "📝 ملاحظة", item_recall_pending: "⚠ منشور سحب لم يُراجَع", reg_rx: "📋 بروشتة بس", reg_patient: "🪪 بيانات المريض", reg_quantity: "⛔ الكمية أكبر من المسموح", reg_repeat: "⛔ اتصرفله قريب", reg_injectable: "⛔ ممنوع من الصيدلية" }[f.code] || sevLabel(f.severity)}</span> ${esc(f.message)}
       ${f.requires === "forbid" ? `<p class="badge b-err">⛔ ممنوع قانونًا: عدّل الفاتورة، مفيش تأكيد يعدّيها</p>` : ""}
       ${f.source ? `<div class="muted">المرجع: ${esc(f.source.name)} ${esc(f.source.version)} ${esc(f.source.ref || "")}</div>` : ""}
       ${f.basis === "heuristic" ? `<div class="muted">تنبيه مبني على تشابه الأسماء</div>` : ""}
@@ -9569,7 +9716,7 @@ function checkoutDeviceNotice(sale, receipt, drawer, message) {
   const warn = [];
   if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — لم تُفتح صفحة طباعة، فاطبع الفاتورة من المتصفح أو أعد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
-  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»");
+  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي» ثم «طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");
   // QA-29: the sale IS saved: say that first; a printer or drawer problem is a yellow note, not a red failure
   if (warn.length) toast(`✓ اتحفظ البيع — فاتورة ${sale.sale_no}
@@ -9713,7 +9860,7 @@ async function viewShift(opts = {}) {
     return;
   }
   if (!sh) {
-    app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>الشيفت</h1>${deviceLink}</div>${drawer?.register_name ? `<p>${esc(drawer.register_name)}</p>` : ""}${seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات ←</a></p>` : ""}<p class="badge b-warn">⚠ لا يوجد شيفت مفتوح — البيع النقدي متوقف</p>
+    app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>الشيفت</h1>${deviceLink}</div>${drawer?.register_name ? `<p>${esc(drawer.register_name)}</p>` : ""}${seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات</a></p>` : ""}<p class="badge b-warn">⚠ لا يوجد شيفت مفتوح — البيع النقدي متوقف</p>
       <form id="shOpen" class="row mt"><label class="f">النقدية في الخزينة الآن (ج) <input name="v" type="number" step="0.25" min="0" value="${lastFloat != null ? moneyInput(lastFloat) : "0"}" class="big"></label>
       <button class="btn">افتح الشيفت</button></form></section>${hist}`;
     wireHist();
@@ -9736,7 +9883,7 @@ async function viewShift(opts = {}) {
     return;
   }
   const k = sh.cash_by_kind || {};
-  const moneyLink = seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات ←</a></p>` : "";
+  const moneyLink = seeAll ? `<p class="noprint"><a href="#/money">الخزينة الرئيسية والحسابات</a></p>` : "";
   // owner 10/12: the courier's invoices were only findable from the sales screen. The shift says how many invoices
   // carry cash and opens the same screen; with none it says so and stays plain text.
   const nCourier = sh.with_courier_count || 0;
@@ -9972,7 +10119,7 @@ async function viewMoney() {
   const accs = await moneyAccounts(true), owner = isOwnerMe(), canM = ME.permissions.includes("cash.manage");
   const drawers = MONEY.drawer_totals?.registers;
   const total = accs.reduce((x, a) => x + (a.id === "drawer" && drawers ? MONEY.drawer_totals.balance : a.balance || 0), 0);
-  app.innerHTML = `<section class="panel"><div class="row between"><h1>الخزينة الرئيسية والحسابات</h1><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء ←</a>${ME.permissions.includes("balances.correct") ? ` · <a href="#/opening-fix">تصحيح الأرصدة بعد النقل ←</a>` : ""}</div>
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>الخزينة الرئيسية والحسابات</h1><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء</a>${ME.permissions.includes("balances.correct") ? ` · <a href="#/opening-fix">تصحيح الأرصدة بعد النقل</a>` : ""}</div>
     <div class="totals"><div>كل الفلوس في البرنامج<b>${money(total)} ج</b><span>عدد الأماكن: ${accs.length}</span></div></div>
     <table><thead><tr><th>المكان</th><th>النوع</th><th>الرصيد</th><th></th></tr></thead><tbody>
     ${accs.map((a) => `<tr><td><b>${esc(drawers?.length > 1 ? a.register_name || a.name : a.name)}</b>${a.is_active ? "" : ` <span class="badge b-plain">موقوف</span>`}${a.allow_negative ? ` <span class="chip">مسموح بالسالب</span>` : ""}</td>
@@ -10065,7 +10212,7 @@ async function viewMoney() {
 
 async function viewMoneyAccount(id) {
   const owner = isOwnerMe();
-  app.innerHTML = `<section class="panel"><a href="#/money">← الخزينة الرئيسية والحسابات</a><div id="maHead"></div></section>
+  app.innerHTML = `<section class="panel"><a href="#/money">الخزينة الرئيسية والحسابات</a><div id="maHead"></div></section>
     <section class="panel" id="maRep"><div class="row between"><h2>كشف الحساب</h2>${reportTools("mast")}</div>${rangeBar("maRange", "month")}<div id="maBox"></div></section>`;
   let st = null;
   const head = (a) => {
@@ -10259,7 +10406,7 @@ async function viewEstock() {
 async function viewEstockInvoice(kind, id) {
   const inv = await api(`/api/estock/invoices/${kind}/${id}`), canRet = ME.permissions.includes("sales.return");
   const cost = inv.lines.some((l) => "cost" in l);
-  app.innerHTML = `<section class="panel"><a href="#/estock?kind=${kind}">← تاريخ إي ستوك</a>
+  app.innerHTML = `<section class="panel"><a href="#/estock?kind=${kind}">تاريخ إي ستوك</a>
     <div class="row between"><h1>فاتورة قديمة: ${ES_KIND[kind]} — رقم ${esc(inv.bill_number || inv.estock_id)}</h1>${ES_BADGE}</div>
     <div class="totals"><div>التاريخ<b>${esc(inv.day)}</b></div><div>${kind === "purchase" ? "المورد" : "العميل"}<b>${esc(inv.party || "—")}</b></div>
       <div>الإجمالي<b>${esMoney(inv.total)}</b></div>${kind === "purchase" ? "" : `<div>نقدي<b>${esMoney(inv.cash)}</b></div><div>فيزا ومحفظة<b>${esMoney(inv.network)}</b></div>`}
@@ -10306,7 +10453,7 @@ async function viewEstockStatement(kind, id) {
   const st = await api(`/api/estock/statement/${kind}/${id}`);
   const items = kind === "customer" ? (await api(`/api/estock/customers/${id}/items`)).items : [];
   const back = kind === "customer" ? `#/customers/${id}` : `#/suppliers/${id}`;
-  app.innerHTML = `<section class="panel"><a href="${back}">← ${kind === "customer" ? "العميل" : "المورد"}</a>
+  app.innerHTML = `<section class="panel"><a href="${back}">${kind === "customer" ? "العميل" : "المورد"}</a>
     <div class="row between"><h1>كشف الحساب القديم</h1>${ES_BADGE}</div>
     <p class="muted">كشف الحساب زي ما كان في إي ستوك قبل سطر رصيد أول المدة في البرنامج.</p>
     <div class="totals"><div>آخر رصيد في إي ستوك<b>${esMoney(st.estock_last_total) || "—"}</b></div>
@@ -10316,12 +10463,12 @@ async function viewEstockStatement(kind, id) {
       <td class="num">${esMoney(l.total)}</td><td>${esc(l.notes || "")}</td><td>${ES_BADGE}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">مفيش حركات قديمة</td></tr>`}</tbody></table></div>
     ${kind === "customer" ? `<h2 class="mt">اشترى إيه في إي ستوك</h2><table><thead><tr><th>الصنف</th><th>الكمية</th><th>عدد الفواتير</th><th>أول مرة</th><th>آخر مرة</th></tr></thead><tbody>
       ${items.map((i) => `<tr><td>${i.item_id ? `<a href="#/items/${esc(i.item_id)}">${esc(i.item)}</a>` : "—"}</td><td class="num">${esc(i.qty)}</td><td class="num">${i.invoices}</td><td>${esc(i.first_day)}</td><td>${esc(i.last_day)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">مفيش</td></tr>`}</tbody></table>` : ""}
-    <p class="mt"><a href="#/estock?kind=${kind === "customer" ? "sale" : "purchase"}&party=${esc(id)}">فواتيره القديمة في إي ستوك ←</a></p></section>`;
+    <p class="mt"><a href="#/estock?kind=${kind === "customer" ? "sale" : "purchase"}&party=${esc(id)}">فواتيره القديمة في إي ستوك</a></p></section>`;
 }
 
 async function viewEstockItem(id) {
   const rows = (await api(`/api/estock/items/${id}/history`)).history, cost = rows.some((r) => "cost" in r);
-  app.innerHTML = `<section class="panel"><a href="#/items/${esc(id)}">← الصنف</a><div class="row between"><h1>حركة الصنف في إي ستوك</h1>${ES_BADGE}</div>
+  app.innerHTML = `<section class="panel"><a href="#/items/${esc(id)}">الصنف</a><div class="row between"><h1>حركة الصنف في إي ستوك</h1>${ES_BADGE}</div>
     <div class="tablewrap"><table><thead><tr><th>التاريخ</th><th>النوع</th><th>الفاتورة</th><th>العميل أو المورد</th><th>الكمية</th><th>السعر</th>${cost ? "<th>التكلفة</th>" : ""}<th>الصلاحية</th></tr></thead><tbody>
     ${rows.map((r) => `<tr class="clickable" data-go="${esc(r.kind)}/${esc(r.estock_id)}"><td>${esc(r.day)}</td><td>${ES_KIND[r.kind]}</td><td>${esc(r.bill_number || r.estock_id)}</td><td>${esc(r.party || "—")}</td>
       <td class="num">${esc(r.qty ?? "")}</td><td class="num">${esMoney(r.price)}</td>${cost ? `<td class="num">${esMoney(r.cost)}</td>` : ""}<td>${esc(r.expiry || "")}</td></tr>`).join("")
@@ -10503,7 +10650,7 @@ async function viewSuppliers() {
       <td>${esc(x.last_invoice || "—")}</td>${showBal ? `<td class="num">${x.balance > 0 ? `<b>${money(x.balance)}</b>` : x.balance < 0 ? `<span class="ok">مستحق لنا عنده ${money(-x.balance)}</span>` : "—"}</td>` : ""}</tr>`).join("")
       || `<tr><td colspan="4" class="muted">لا يوجد موردون</td></tr>`}</tbody></table>
     <p class="muted">نوع المورد (شركة أو مخزن) يؤثر في الضرائب، ويُحفظ مع كل فاتورة شراء.</p>
-    ${ME.permissions.includes("cash.see_expected") ? `<p><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء ←</a></p>` : ""}</section>
+    ${ME.permissions.includes("cash.see_expected") ? `<p><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء</a></p>` : ""}</section>
   ${showBal ? `<section class="panel" id="stRep"><div class="row between"><h2>مطالبات الموردين (تقفيل الحسابات)</h2>${reportTools("stall")}</div>
     <div class="row noprint">${rangeBar("stRange", "last")}<label class="f">النوع <select id="stType"><option value="">الكل</option>${Object.entries(SUP_TYPE).map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label></div>
     <div id="stBox"></div></section>` : ""}`;
@@ -10539,7 +10686,7 @@ async function viewSuppliers() {
 
 async function viewSupplier(id) {
   const [a, accs] = await Promise.all([api(`/api/suppliers/${id}`), moneyAccounts(true)]), canW = ME.permissions.includes("suppliers.write"), canPay = ME.permissions.includes("suppliers.pay");
-  app.innerHTML = `<section class="panel"><a href="#/suppliers">← الموردون</a>
+  app.innerHTML = `<section class="panel"><a href="#/suppliers">الموردون</a>
     <div class="row between"><h1>${esc(a.name)}</h1>
       <span class="seg2 small" id="supType">${Object.entries(SUP_TYPE).map(([v, t]) => `<button type="button" class="${a.supplier_type === v ? "on" : ""}" data-st="${v}" ${canW ? "" : "disabled"}>${a.supplier_type === v ? "✓ " : ""}${t}</button>`).join("")}</span></div>
     <div class="row"><label class="f">الهاتف <input id="supPhone" value="${esc(a.phone || "")}" ${canW ? "" : "disabled"}></label>
@@ -10664,7 +10811,7 @@ async function srCap(l, byBox = ME.permissions.includes("purchases.return_by_box
 async function viewSupplierReturnInvoice() {
   const [sups, R] = await Promise.all([api("/api/suppliers"), stockReasons()]);
   const money_ = ME.permissions.includes("suppliers.pay") || ME.permissions.includes("costs.read");
-  app.innerHTML = `<section class="panel"><a href="#/supplier-returns">← المرتجعات</a><h1>مرتجع من فاتورة شراء</h1>
+  app.innerHTML = `<section class="panel"><a href="#/supplier-returns">المرتجعات</a><h1>مرتجع من فاتورة شراء</h1>
     <form class="row" id="siF"><label class="f">المورد <select name="sup" required><option value="">— اختر —</option>${sups.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
       <label class="f">رقم الفاتورة <input name="no" required></label><button class="btn small">هات الفاتورة</button></form>
     <div class="row mt"><label class="f grow">مش فاكر الرقم؟ ابحث بالصنف (اختياري) <input id="siQ" placeholder="اسم أو باركود" autocomplete="off"></label><span id="siItem"></span></div>
@@ -10740,7 +10887,7 @@ async function viewSupplierReturns(arg) {
   const canNew = ME.permissions.includes("purchases.approve"), money_ = ME.permissions.includes("suppliers.pay") || ME.permissions.includes("costs.read");
   const byBox = ME.permissions.includes("purchases.return_by_box");   // owner rule 06/12: off for every role but his
   const [sups, R] = await Promise.all([api("/api/suppliers"), stockReasons()]);
-  app.innerHTML = `${canNew ? `<section class="panel" id="srNew"><div class="row between"><h1>مرتجع جديد للمورد</h1><a class="btn secondary" href="#/supplier-returns/invoice">مرتجع من فاتورة شراء ←</a></div>
+  app.innerHTML = `${canNew ? `<section class="panel" id="srNew"><div class="row between"><h1>مرتجع جديد للمورد</h1><a class="btn secondary" href="#/supplier-returns/invoice">مرتجع من فاتورة شراء</a></div>
       <div class="row"><label class="f">المورد <select id="srSup"><option value="">— اختر —</option>${sups.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
         <label class="f grow">الصنف <input id="srQ" placeholder="اسم أو باركود" autocomplete="off"></label></div>
       <div id="srRes" class="cands"></div>
@@ -10863,7 +11010,7 @@ async function viewSupplierReturns(arg) {
 }
 async function viewSupplierReturn(id) {
   const r = await api(`/api/supplier-returns/${id}`);
-  app.innerHTML = `<section class="panel"><a href="#/supplier-returns">← المرتجعات</a><div class="row between"><h1>مرتجع رقم ${r.return_no} — ${esc(r.supplier)}</h1>
+  app.innerHTML = `<section class="panel"><a href="#/supplier-returns">المرتجعات</a><div class="row between"><h1>مرتجع رقم ${r.return_no} — ${esc(r.supplier)}</h1>
     <button type="button" class="btn secondary" data-print="supplier-return" data-id="${esc(r.id)}">🖨 اطبع الإذن</button></div>
     <p class="muted">${esc(dayOf(r.created_at))} ${hhmm(r.created_at)} · سجّله ${esc(r.by_name || "")}${r.note ? ` · ${esc(r.note)}` : ""}</p>
     ${r.credit_note_no ? `<p>إشعار المورد: <b>${esc(r.credit_note_no)}</b></p>` : ""}
@@ -11097,7 +11244,7 @@ async function viewCustomer(id) {
   const chans = canM && c.balance > 0 && ME.permissions.includes("sales.create")
     ? (await api("/api/payment-channels")).channels.filter((x) => x.is_active) : [];
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
-  app.innerHTML = `<section class="panel"><a href="#/customers">← العملاء</a><div class="row between"><h1>${esc(c.name)}</h1>
+  app.innerHTML = `<section class="panel"><a href="#/customers">العملاء</a><div class="row between"><h1>${esc(c.name)}</h1>
       ${ME.permissions.includes("sales.create") ? `<button class="btn" id="cuSale">فاتورة له</button>` : ""}</div>
     <div class="formgrid"><label class="f">الاسم بالعربي <input id="cName" value="${esc(c.name)}" ${canM ? "" : "disabled"}></label>
       <label class="f">اسم آخر (بالإنجليزية أو اسم الزوجة) <input id="cName2" value="${esc(c.name_alt || "")}" ${canM ? "" : "disabled"}></label>
@@ -11225,7 +11372,7 @@ async function viewExpenses(period) {
   ${canA && pending.length ? `<section class="panel"><h2>⚠ بانتظار موافقتك (${pending.length})</h2>${exTable(pending, true)}</section>` : ""}
   ${canA ? `<section class="panel" id="scBox"></section>` : ""}
   <section class="panel" id="exRep"><div class="row between"><h2>المصروفات — ${subSpan(pf, pt)}</h2>${reportTools("exp")}</div>
-    <div class="row between noprint"><div id="exRangeBox"></div>${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</div>
+    <div class="row between noprint"><div id="exRangeBox"></div>${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح</a>` : ""}</div>
     ${exTable(r.expenses, false)}
     <p><b>الإجمالي المعتمد: ${money(r.totals ? r.totals.approved : r.expenses.filter((e) => e.status === "approved").reduce((a, e) => a + e.amount, 0))} ج</b></p>
     ${canA ? `<form class="row mt" id="exCat"><input name="n" placeholder="بند جديد" required><button class="btn small secondary">أضف بند</button></form>` : ""}</section>`;
@@ -11409,7 +11556,7 @@ async function viewHome() {
 
 // ------------------------------------------------------------------ reports
 // ------------------------------------------------------------------ periods, Excel export, print preview
-const isoDay = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const isoDay = (d) => cairoIsoDay(d);
 // the pharmacy's calendar day (Cairo), whatever the device clock's zone; days are counted on the calendar, never as
 // 24 hours, so the night the clocks go back has a yesterday (#324 R24). Noon local keeps isoDay() on that date.
 function cairoDay() {
@@ -11483,7 +11630,7 @@ function printPreview(el, title, subtitle = "") {
   let area = $("#printArea");
   if (!area) { area = document.createElement("div"); area.id = "printArea"; document.body.append(area); }
   const now = I18N.on ? enStamp(new Date())
-    : new Date().toLocaleString(LOC(), { dateStyle: "medium", timeStyle: "short", hour12: H12() });
+    : new Date().toLocaleString(LOC(), { timeZone: TZ, dateStyle: "medium", timeStyle: "short", hour12: H12() });
   area.dir = I18N.on ? "ltr" : "rtl";       // a printed page in English reads left to right, with an English date
   area.innerHTML = `<header class="print-head"><b>${esc(ME.organization.name)}</b><h1>${esc(title)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}
     <small>${I18N.on ? "Printed" : "طُبع"} ${esc(now)} — ${esc(ME.user.full_name)}</small></header>`;
@@ -11630,10 +11777,10 @@ const OWNER_REPORTS = [
   { key: "units", title: "تغيير وحدات البيع", perm: "sales.totals",
     html: (r) => `<div class="tablewrap"><table><thead><tr><th>الوقت</th><th>الصنف</th><th>ما تغيّر</th><th>بواسطة</th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td>
-        <td>${x.changes.map((c) => `${esc(c.label)}: <bdi>${esc(c.before ?? "—")}</bdi> ← <b><bdi>${esc(c.after ?? "—")}</bdi></b>`).join("<br>")}</td><td>${esc(x.by_name || "")}</td></tr>`).join("")
+        <td>${x.changes.map((c) => `${esc(c.label)}: <bdi>${esc(c.before ?? "—")}</bdi> <bdi>←</bdi> <b><bdi>${esc(c.after ?? "—")}</bdi></b>`).join("<br>")}</td><td>${esc(x.by_name || "")}</td></tr>`).join("")
         || `<tr><td colspan="4" class="muted">لا يوجد تغيير في وحدات البيع في هذه الفترة</td></tr>`}</tbody></table></div>`,
     sheets: (r) => [{ name: "تغيير الوحدات", columns: [Tx("الوقت"), Tx("الصنف"), Tx("ما تغيّر"), Tx("بواسطة")],
-      rows: r.rows.map((x) => [stamp(x.at), x.name_en || x.name_ar, x.changes.map((c) => `${c.label}: ${c.before ?? "—"} ← ${c.after ?? "—"}`).join(" / "), x.by_name || ""]) }] },
+      rows: r.rows.map((x) => [stamp(x.at), x.name_en || x.name_ar, x.changes.map((c) => `${c.label}: ${c.before ?? "—"} إلى ${c.after ?? "—"}`).join(" / "), x.by_name || ""]) }] },
   { key: "unsold", title: "أصناف لم تُبع", perm: "sales.totals",
     html: (r) => `<div class="totals"><div>أصناف لها رصيد ولم تُبع<b>${r.totals.n}</b></div>${r.totals.cost_value != null ? `<div>قيمتها بالتكلفة<b>${money(r.totals.cost_value)}</b>${r.totals.unknown_cost ? `<span>${r.totals.unknown_cost} بدون تكلفة</span>` : ""}</div>` : ""}
       <div>قيمتها بسعر الجمهور<b>${money(r.totals.price_value)}</b></div></div>
@@ -11659,7 +11806,7 @@ const STOCK_KINDS = {
 const CHECK_REASONS = { startup: "تشغيل البرنامج", backup: "بعد النسخة الاحتياطية", manual: "من هذا التقرير" };
 async function viewStockCheck() {
   if (!ME.permissions.includes("audit.read")) { app.innerHTML = `<section class="panel"><p>هذا التقرير للمالك والمدير.</p></section>`; return; }
-  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">← التقارير</a><h1>مطابقة الأرصدة</h1></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">التقارير</a><h1>مطابقة الأرصدة</h1></div>
     <span class="row noprint"><button type="button" class="btn" id="scRun">افحص الآن</button><button type="button" class="btn small secondary" id="scPrint">🖨 طباعة</button></span></div>
     <p class="muted">يحسب البرنامج رصيد كل صنف وكل تشغيلة من جديد من سجل حركات المخزون ويقارنه بالرصيد المعروض. يجري هذا الفحص تلقائيًا عند تشغيل البرنامج وبعد كل نسخة احتياطية. ولا يغيّر هذا التقرير أي رصيد.</p>
     <div id="scBox"><p class="muted">جارٍ الفحص…</p></div></section>`;
@@ -11709,7 +11856,7 @@ async function viewOwnerReports() {
   if (!list.length) { app.innerHTML = `<section class="panel"><p>هذه التقارير للمالك والمدير.</p></section>`; return; }
   let cur = (() => { try { return localStorage.getItem("ownerRep"); } catch { return null; } })();
   if (!list.some((x) => x.key === cur)) cur = list[0].key;
-  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">← التقارير</a><h1>تقارير المالك</h1></div>${reportTools("own")}</div>
+  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">التقارير</a><h1>تقارير المالك</h1></div>${reportTools("own")}</div>
     <nav class="seg2 wrap noprint" aria-label="التقرير">${list.map((x) => `<button type="button" data-or="${x.key}" class="${x.key === cur ? "on" : ""}">${x.title}</button>`).join("")}</nav>
     ${rangeBar("orRange")}</section><section class="panel" id="orBox"></section>`;
   let R = null, F = null, T = null;
@@ -11735,7 +11882,7 @@ async function viewOwnerReports() {
 
 async function viewReports() {
   const can = (p) => ME.permissions.includes(p);
-  app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/distribution">جدول التوزيع</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح ←</a>` : ""}</span></div>
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/distribution">جدول التوزيع</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح</a>` : ""}</span></div>
     ${can("sales.totals") ? rangeBar("rRange") : `<p class="muted">تقارير المبيعات للمدير والمالك.</p>`}
     <p class="muted noprint">تقارير أخرى: ${can("audit.read") ? `<a href="#/stock-check">مطابقة الأرصدة</a> · ` : ""}<a href="#/customers">العملاء</a> · <a href="#/sales">فواتير البيع</a> · <a href="#/expenses">المصروفات</a> · <a href="#/suppliers">مطالبات الموردين</a> · <a href="#/transfers">مراجعة التحويلات</a> · <a href="#/supplier-returns">مرتجعات للموردين</a> · <a href="#/counts">الجرد</a> · <a href="#/deadstock">الرواكد</a> · <a href="#/shortages">النواقص</a></p></section>
   <div id="rSales"></div>${can("sales.totals") ? `<section class="panel mt" id="rWarn"><div class="row between"><h2>تحذيرات الأصناف المؤكدة وقت البيع</h2>${reportTools("warn")}</div>${rangeBar("warnRange", "week")}<div id="warnBox"></div></section>` : ""}${can("costs.read") ? `<section class="panel mt" id="rLoss"><div class="row between"><h2>خسائر المخزون (منتهي، تالف، مفقود، تسويات الجرد) والمرتجع للموردين</h2>${reportTools("loss")}</div>${rangeBar("lossRange")}<div id="lossBox"></div></section>` : ""}<div id="rStock"></div>`;
@@ -11907,7 +12054,7 @@ async function viewStaff(month) {
         <button class="btn small secondary" data-a="advance">سجّل السلفة</button></div>
       <div class="row mt"><label class="f">اليوم ${dmyField('data-f="day"')}</label><label class="f">حضور <input type="time" data-f="in" value="10:00"></label>
         <label class="f">انصراف <input type="time" data-f="out" value="18:00"></label><label class="f grow">السبب <input data-f="why" placeholder="مثال: نسي التسجيل"></label><button class="btn small secondary" data-a="fix">سجّل اليوم</button></div>
-      <table class="mt"><tbody>${p.attendance.map((x) => `<tr><td>${esc(x.day)}</td><td>${tm(x.check_in)} ← ${tm(x.check_out)}</td><td>${x.source === "owner" ? `<span class="badge b-warn">⚠ تعديل: ${esc(x.note || "")}</span>` : x.source === "phone" ? "هاتف" : "الكمبيوتر"}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table></details>
+      <table class="mt"><tbody>${p.attendance.map((x) => `<tr><td>${esc(x.day)}</td><td>${tm(x.check_in)} <bdi>←</bdi> ${tm(x.check_out)}</td><td>${x.source === "owner" ? `<span class="badge b-warn">⚠ تعديل: ${esc(x.note || "")}</span>` : x.source === "phone" ? "هاتف" : "الكمبيوتر"}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table></details>
   </section>`; }).join("") || `<section class="panel"><p class="muted">لا يوجد موظفون — أضفهم من «المستخدمون».</p></section>`}`;
   $("#stM").addEventListener("change", (e) => viewStaff(e.target.value));
   wireTools("pay", () => ({ title: "الحضور والرواتب", subtitle: `شهر ${month}`, el: app, sheets: [
@@ -11987,6 +12134,9 @@ function viewMe() {
     <p class="muted">اختصار: Ctrl و + أو Ctrl و −</p>
     <h2 class="mt">كثافة الصفوف</h2>
     <div class="seg">${radio("density", "comfortable", "مريح")}${radio("density", "compact", "مضغوط")}</div>
+    <h2 class="mt">رموز الحالات</h2>
+    <div class="seg">${radio("emoji", "off", "مقفولة")}${radio("emoji", "on", "مفتوحة (الافتراضي)")}</div>
+    <p class="muted small">مفتوحة: رمز الحالة جنب الكلمة، والكلمة تفضل موجودة دايماً. مقفولة: زي ما هي دلوقتي.</p>
     <h2 class="mt">أسماء الأصناف</h2>
     <div class="seg">${radio("names", "both", "الاثنان (الافتراضي)")}${radio("names", "en", "إنجليزي فقط")}${radio("names", "ar", "عربي فقط")}</div>
     <h2 class="mt">تأكيد الخروج</h2>
@@ -12010,7 +12160,7 @@ function viewMe() {
       <label class="f">كلمة المرور الجديدة <input name="password" type="password" autocomplete="new-password" required></label>
       <label class="f">أعد كتابة الجديدة <input name="again" type="password" autocomplete="new-password" required></label>
       <button class="btn">غيّر كلمة المرور</button></form></section>`;
-  const save = async (ch) => { try { await savePrefs(ch); viewMe(); } catch (err) { toast(err.message, true); viewMe(); } };
+  const save = async (ch) => { try { await savePrefs(ch); if ("emoji" in ch) { location.reload(); return; } viewMe(); } catch (err) { toast(err.message, true); viewMe(); } };
   document.querySelectorAll("input[type=radio][name]").forEach((r) => r.addEventListener("change", () => save({ [r.name]: r.value })));
   document.querySelectorAll("[data-acc]").forEach((b) => b.addEventListener("click", () => save({ accent: b.dataset.acc === "#0F5E54" ? null : b.dataset.acc })));
   $("#accPick").addEventListener("change", (e) => {
@@ -12199,7 +12349,7 @@ async function viewUser(id) {
     </select>`;
   };
   app.innerHTML = `<section class="panel"><div class="row between">
-      <div><a href="#/users">← المستخدمون</a><h1>${esc(u.full_name)} <span class="badge ${ROLE_CLS[u.role] || ""}">${esc(u.role_name)}</span></h1>
+      <div><a href="#/users">المستخدمون</a><h1>${esc(u.full_name)} <span class="badge ${ROLE_CLS[u.role] || ""}">${esc(u.role_name)}</span></h1>
       <p class="muted">${owner ? "للمالك كل الصلاحيات، ولا يستطيع أحد منعه من شيء." : "صلاحياته مأخوذة من نوعه. أي تعديل هنا يخصه وحده."}</p></div>
       ${owner ? "" : `<button class="btn secondary" id="uReset">↺ أعده إلى الافتراضي</button>`}</div>
     ${owner ? "" : `<div class="row">

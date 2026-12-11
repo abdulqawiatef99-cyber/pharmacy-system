@@ -15,7 +15,7 @@ from app.purchasing.service import Purchasing
 from app.sales.service import local_today
 from tests.helpers import DBTestCase
 
-T = date.today()
+T = local_today()
 
 
 def _batch(db, ctx, item, qty, batch="B1", cost="15", days=400, mtype="purchase"):

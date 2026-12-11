@@ -33,6 +33,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..core.clock import local_today
 
 SEVERITY_ORDER = {"critical": 4, "high": 3, "moderate": 2, "low": 1, "info": 0}
 SEVERITY_AR = {"critical": "حرجة", "high": "مرتفعة", "moderate": "متوسطة", "low": "منخفضة",
@@ -46,7 +47,7 @@ _logged_lock = threading.Lock()
 
 
 def _today() -> date:
-    return date.today()
+    return local_today()
 
 
 def forget_logged_notices() -> None:

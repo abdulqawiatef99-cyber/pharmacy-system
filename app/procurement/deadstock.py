@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta
 
 from ..core.errors import ValidationFailed
 from ..dataimport import estock
+from ..core.clock import local_today
 
 SEGMENTS = [("dead", "ديد ستوك"), ("stagnant", "راكد"), ("slow", "بطيء"), ("new", "جديد")]
 
@@ -51,7 +52,7 @@ def compute(stock: bytes, sales: bytes, purchases: bytes, *, as_of: date | None 
         raise ValidationFailed(f"المخزن '{store}' غير موجود في ملف الأرصدة")
     sales_t, sales_sum = estock.parse_sales(files["sales"])
     plines, psum = estock.parse_purchases(files["purchases"])
-    as_of = as_of or date.today()
+    as_of = as_of or local_today()
     cut3, cut6 = as_of - timedelta(days=91), as_of - timedelta(days=182)
     month_start = datetime(as_of.year, as_of.month, 1)
     soon = (month_start + timedelta(days=31 * 6)).replace(day=1)
