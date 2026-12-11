@@ -263,6 +263,26 @@ def _phones(text: str | None) -> set[str]:
     return set(re.findall(r"(?=(01[0125]\d{8}))", digits))
 
 
+SOLD_CODE = "reg_patient_sold"
+
+
+def record_patients(db: Database, ctx, findings: list, decisions: dict, sale_id: str) -> None:
+    """Inside the posting transaction: the patient answer the invoice really completed with, written once. An
+    answer from a request that lost the race (the invoice was no longer a draft) rolls back with it, so the
+    repeat-days check reads only these (Codex P2 on #789). decision 'shown' keeps them out of the confirm counts."""
+    from ..db import new_id
+    for i, f in enumerate(findings):
+        if f.code != "reg_patient" or not (f.rule_id or "").startswith("reg:"):
+            continue
+        answer = decisions.get(i) if i in decisions else decisions.get(str(i))
+        if not (answer or "").strip():
+            continue
+        db.execute("INSERT INTO safety_events (id, org_id, user_id, context_type, context_id, rule_id, rule_version,"
+                   " finding_code, severity, message, decision, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (new_id(), ctx.org_id, ctx.user_id, "sale", sale_id, f.rule_id, f.rule_version, SOLD_CODE,
+                    f.severity, f.message, "shown", answer.strip()))
+
+
 def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sale_id: str,
                   customer_id: str | None = None) -> None:
     """Save time, for a rule with a repeat interval (pseudoephedrine): the patient's mobile number is required and
@@ -303,10 +323,10 @@ def check_answers(db: Database, org_id: str, findings: list, decisions: dict, sa
         since = (utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
         rows = db.all("SELECT e.context_id, e.reason FROM safety_events e"
                       " JOIN sales s ON s.id=e.context_id AND s.org_id=e.org_id"
-                      " WHERE e.org_id=? AND e.finding_code='reg_patient' AND e.rule_id=? AND e.decision='acknowledged'"
+                      " WHERE e.org_id=? AND e.finding_code=? AND e.rule_id=?"
                       " AND e.at>=? AND s.status='completed' AND s.id<>? ORDER BY e.at, e.rowid",
-                      (org_id, f.rule_id, since, sale_id))
-        last = {r["context_id"]: r["reason"] for r in rows}   # the answer the sale finally completed with (Codex P2)
+                      (org_id, SOLD_CODE, f.rule_id, since, sale_id))
+        last = {r["context_id"]: r["reason"] for r in rows}   # the answer the sale completed with (Codex P2 x2)
         v = notes.get(name) or {}
         if any(mine & _phones(reason) and _sold(db, org_id, sid, name, v) for sid, reason in last.items()):
             raise Conflict(msg("sale.dispense_repeat"), code="dispense_repeat")

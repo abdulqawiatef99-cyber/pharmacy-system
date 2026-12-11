@@ -64,3 +64,51 @@ class TestRegDialogInBrowser(APICase):
         self.assertFalse(out["afterMore"])                # one more box of the same item: no second dialog
         self.assertFalse(out["afterSecond"])              # another item, same ingredient, same invoice: none either
         self.assertEqual(out["lines"], 2)
+
+
+EXCHANGE = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, saleNo] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/exchange');
+  await p.waitForSelector('#exF');
+  await p.locator('#exF input[name=q]').fill(saleNo);
+  await p.locator('#exF button').click();
+  await p.waitForSelector('#exList [data-xs]');
+  await p.locator('#exList [data-xs]').first().click();
+  await p.waitForSelector('#exAdd');
+  await p.locator('#exAdd input[name=q]').fill('Gabatest');
+  const saved = p.waitForResponse((r) => r.url().includes('/lines') && r.request().method() === 'POST');
+  await p.locator('#exAdd button').click();
+  await saved;
+  await p.waitForSelector('#regDlg[open]', { timeout: 10000 });
+  const text = await p.locator('#regDlg').innerText();
+  console.log(JSON.stringify({ opened: true, text }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestRegDialogOnExchange(APICase):
+    def test_a_regulated_replacement_item_warns_when_added(self):      # Codex P2 on #789
+        from app.sales.cash import CashDrawer
+        from app.sales.service import Sales
+        ids = {}
+        for name, ingredient in (("Panatest 24 tab", None), ("Gabatest 300mg 50 cap", "Gabapentin")):
+            it = cat.create_item(self.db, self.ctx, {"name_en": name, "active_ingredient": ingredient,
+                                                     "public_price": 10000})
+            with self.db.transaction():
+                b = inv.get_or_create_batch(self.db, self.ctx, it, "G1", (date.today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=9, batch_id=b, movement_type="purchase",
+                                  unit_cost=Decimal("20"))
+            ids[name] = it
+        CashDrawer(self.db).open(self.ctx, 0)
+        s = Sales(self.db)
+        sid = s.create(self.ctx)
+        d = s.add_line(self.ctx, sid, ids["Panatest 24 tab"], units=1)
+        done = s.complete(self.ctx, sid, paid_cash=d["total"])
+        out = run_node(self, EXCHANGE, "owner", OWNER_PW, str(done["sale_no"]))
+        self.assertTrue(out["opened"])
+        self.assertIn("Gabatest", out["text"])

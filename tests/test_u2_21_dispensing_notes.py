@@ -222,6 +222,22 @@ class TestLegalRules(SalesCase):
         done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
         self.assertEqual(done["status"], "completed")                    # she never got pseudoephedrine
 
+    def test_the_answer_of_a_losing_completion_does_not_count(self):
+        it = self._item("Sinutab 20 tab", "pseudoephedrine")
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        f = self.s.safety_check(self.ctx, sid)
+        self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
+        # Codex P2 on #789: a second request for the same invoice records its answer, then loses (not a draft)
+        self.s.safety.resolve(self.ctx, f, {0: "أحمد 01001234567"}, context_type="sale", context_id=sid)
+        sid = self.s.create(self.ctx)
+        d = self.s.add_line(self.ctx, sid, it, units=1)
+        with self.assertRaises(Conflict) as e:                            # Mona really got it
+            self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "منى 01005556667"})
+        self.assertEqual(e.exception.code, "dispense_repeat")
+        done = self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={0: "أحمد 01001234567"})
+        self.assertEqual(done["status"], "completed")                    # Ahmed never did
+
     def test_infusion_is_injectable_and_one_patient_per_invoice(self):
         bag = self._item("Linezolid 2mg/ml infusion 300ml", "linezolid", dosage_form="solution")
         sid = self.s.create(self.ctx)

@@ -6894,6 +6894,7 @@ async function viewExchange() {
   const drawDraft = () => {
     // the replacement changed: decisions typed for the old findings never carry over (Codex P1 on #396)
     findings = []; if ($("#exSafe")) $("#exSafe").innerHTML = "";
+    regAlertFresh(draft);            // a regulated replacement item warns the moment it is added, as on the sale screen
     $("#exNew").innerHTML = draft && draft.lines.length ? `<table><tbody>${draft.lines.map((l) => `<tr><td>${bidi(upperEn(l.item.name))}</td><td>${l.qty_base}</td><td class="num">${money(l.net)}</td>
       <td><button class="btn small secondary" data-xdel="${esc(l.id)}">✕</button></td></tr>`).join("")}</tbody></table>` : H("مفيش أصناف استبدال لسه");
     $("#exNew").querySelectorAll("[data-xdel]").forEach((b) => b.addEventListener("click", async () => {
@@ -8933,6 +8934,18 @@ function lineDiscount(l) {
 
 // owner 10/12/2026 (the inspectors' test purchase): an item with a legal dispensing rule opens a full-screen red
 // warning the cashier must close himself; the second warning comes on saving (renderFindings, reg_* findings)
+// the red warning once per ingredient per invoice, for the sale screen and the exchange screen (Codex P2 on #789)
+function regAlertFresh(s) {
+  const dn = (s && s.dispensing_notes) || [];
+  if (!s) return dn;
+  POS.dnSeen ||= {};
+  const seen = (POS.dnSeen[s.id] ||= new Set());
+  const fresh = dn.filter((n) => !seen.has(n.ingredient));
+  fresh.forEach((n) => seen.add(n.ingredient));
+  if (fresh.length) regAlert(fresh);
+  return dn;
+}
+
 function regAlert(notes) {
   let dlg = $("#regDlg");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "regDlg"; dlg.className = "reg-dlg"; document.body.append(dlg); }
@@ -8957,12 +8970,7 @@ function renderCart(findings = null) {
   refreshTabLabel();
   const lastNo = Math.max(0, ...s.lines.map((l) => l.line_no));
   // U2-21: dispensing notes, shown once per invoice (a toast the first time) and kept as one line above the items
-  const dn = s.dispensing_notes || [];
-  POS.dnSeen ||= {};
-  const seen = (POS.dnSeen[s.id] ||= new Set());
-  const fresh = dn.filter((n) => !seen.has(n.ingredient));
-  fresh.forEach((n) => seen.add(n.ingredient));
-  if (fresh.length) regAlert(fresh);   // owner 10/12/2026: the first warning, the moment the item enters the invoice
+  const dn = regAlertFresh(s);       // owner 10/12/2026: the first warning, the moment the item enters the invoice
   POS.redrawing = true;              // the old fields leave the page: their focusout is not the cashier leaving them
   try { $("#posCart").innerHTML = `
     ${dn.length ? `<div class="badge b-err dnotes reg-strip" role="alert">${dn.map((n) => `⛔ <b>${esc(n.item || n.ingredient)}</b>${n.group ? ` (${esc(n.group)})` : ""}: ${esc(n.injectable_banned ? "حقن ممنوع صرفها من الصيدلية" : n.rules.join(" · "))}${n.source ? ` <span class="small">(${esc(n.source)})</span>` : ""}`).join("<br>")}</div>` : ""}

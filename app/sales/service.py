@@ -1181,6 +1181,7 @@ class Sales:
             # the week rule again under the write lock: two cashiers at once cannot both pass it (Codex P1 #776)
             dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid,
                                      customer_id=s["customer_id"])
+            dispensing.record_patients(self.db, ctx, findings, safety_decisions or {}, sid)
             self._hospital_customer_check(ctx, s)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
