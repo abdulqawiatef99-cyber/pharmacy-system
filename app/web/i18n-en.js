@@ -2467,6 +2467,7 @@ window.I18N_EN = {
 "الحضور والرواتب والسلف": "Attendance, salaries and advances",
 "عرض سجل العمليات": "View the activity log",
 "فتح فواتير البيع": "Open sale invoices",
+"البيع الآجل على حساب العميل": "Credit sale on the customer's account",
 "البيع (البائع)": "Selling (the seller)",
 "عرض إجمالي المبيعات وفواتير كل الموظفين": "View total sales and all employees' invoices",
 "خصم يوصّل الصنف لسعر التكلفة بالضبط (بسبب مكتوب؛ تحت التكلفة ممنوع لأي حد)": "A discount that brings the item exactly to its cost (with a written reason; below cost is not allowed for anyone)",
