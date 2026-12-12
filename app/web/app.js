@@ -6894,6 +6894,7 @@ async function viewExchange() {
   const drawDraft = () => {
     // the replacement changed: decisions typed for the old findings never carry over (Codex P1 on #396)
     findings = []; if ($("#exSafe")) $("#exSafe").innerHTML = "";
+    regAlertFresh(draft);            // a regulated replacement item warns the moment it is added, as on the sale screen
     $("#exNew").innerHTML = draft && draft.lines.length ? `<table><tbody>${draft.lines.map((l) => `<tr><td>${bidi(upperEn(l.item.name))}</td><td>${l.qty_base}</td><td class="num">${money(l.net)}</td>
       <td><button class="btn small secondary" data-xdel="${esc(l.id)}">✕</button></td></tr>`).join("")}</tbody></table>` : H("مفيش أصناف استبدال لسه");
     $("#exNew").querySelectorAll("[data-xdel]").forEach((b) => b.addEventListener("click", async () => {
@@ -6925,7 +6926,7 @@ async function viewExchange() {
     const showFindings = (fs) => {
       findings = fs || [];
       $("#exSafe").innerHTML = findings.length ? `<div class="panel"><h3>فحص السلامة الدوائية</h3>${findings.map((f, i) => `<div class="mt"><b>${esc(f.message || f.title || "")}</b>
-        ${["override", "block", "acknowledge"].includes(f.requires) ? `<input data-xdec="${i}" placeholder="${f.requires === "acknowledge" ? "ملاحظة (اختياري) ثم تأكيد" : "اكتب سبب الاستمرار (يُسجَّل باسمك)"}">` : ""}</div>`).join("")}</div>` : "";
+        ${f.requires === "forbid" ? `<p class="badge b-err">⛔ ممنوع قانونًا: عدّل الفاتورة</p>` : ""}${["override", "block", "acknowledge", "confirm"].includes(f.requires) ? `<input data-xdec="${i}" placeholder="${f.requires === "confirm" ? esc(f.ask || "اكتب بيانات الروشتة") : f.requires === "acknowledge" ? "ملاحظة (اختياري) ثم تأكيد" : "اكتب سبب الاستمرار (يُسجَّل باسمك)"}">` : ""}</div>`).join("")}</div>` : "";
     };
     const decisions = () => {
       const d = {};
@@ -8931,6 +8932,36 @@ function lineDiscount(l) {
   return `<span class="line-note line-disc"><span>خصم</span> <bdi>${money(l.line_discount)}</bdi> <span>ج</span> <bdi>(${pct(l.line_discount_bp)}%)</bdi>${l.invoice_share ? ` <span>+ نصيبه من خصم الفاتورة</span> <bdi>${money(l.invoice_share)}</bdi>` : ""}</span>`;
 }
 
+// owner 10/12/2026 (the inspectors' test purchase): an item with a legal dispensing rule opens a full-screen red
+// warning the cashier must close himself; the second warning comes on saving (renderFindings, reg_* findings)
+// the red warning once per ingredient per invoice, for the sale screen and the exchange screen (Codex P2 on #789)
+function regAlertFresh(s) {
+  const dn = (s && s.dispensing_notes) || [];
+  if (!s) return dn;
+  POS.dnSeen ||= {};
+  const seen = (POS.dnSeen[s.id] ||= new Set());
+  const fresh = dn.filter((n) => !seen.has(n.ingredient));
+  fresh.forEach((n) => seen.add(n.ingredient));
+  if (fresh.length) regAlert(fresh);
+  return dn;
+}
+
+function regAlert(notes) {
+  let dlg = $("#regDlg");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "regDlg"; dlg.className = "reg-dlg"; document.body.append(dlg); }
+  if (dlg.open) dlg.close();
+  dlg.innerHTML = `<form method="dialog">
+    <h2>⛔ تحذير: صنف ليه شروط صرف قانونية</h2>
+    ${notes.map((n) => `<div class="reg-note"><h3><bdi>${esc(n.item || n.ingredient)}</bdi>${n.group ? ` — ${esc(n.group)}` : ""}</h3>
+      ${n.injectable_banned ? `<p class="reg-ban">حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس</p>` : ""}
+      <ul>${n.rules.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+      ${n.source ? `<p class="small">المرجع: ${esc(n.source)}</p>` : ""}</div>`).join("")}
+    <p><b>قبل الحفظ هيتطلب منك تكتب بيانات الروشتة أو المريض.</b></p>
+    <button class="btn danger" value="ok" autofocus>فهمت</button></form>`;
+  dlg.showModal();
+  dlg.querySelector("button").focus();
+}
+
 function renderCart(findings = null) {
   const s = SALE, canDisc = ME.max_discount_bp > 0 || ME.role === "owner";
   const restoreTyped = keepTypedQty();
@@ -8939,13 +8970,10 @@ function renderCart(findings = null) {
   refreshTabLabel();
   const lastNo = Math.max(0, ...s.lines.map((l) => l.line_no));
   // U2-21: dispensing notes, shown once per invoice (a toast the first time) and kept as one line above the items
-  const dn = s.dispensing_notes || [];
-  POS.dnSeen ||= {};
-  const seen = (POS.dnSeen[s.id] ||= new Set());
-  dn.filter((n) => !seen.has(n.ingredient)).forEach((n) => { seen.add(n.ingredient); toast(`📋 ${n.item}: ${n.rules.join(" · ")}`); });
+  const dn = regAlertFresh(s);       // owner 10/12/2026: the first warning, the moment the item enters the invoice
   POS.redrawing = true;              // the old fields leave the page: their focusout is not the cashier leaving them
   try { $("#posCart").innerHTML = `
-    ${dn.length ? `<div class="badge b-info dnotes" role="note">${dn.map((n) => `📋 <b>${esc(n.item || n.ingredient)}</b>: ${esc(n.rules.join(" · "))}${n.source ? ` <span class="muted small">(${esc(n.source)})</span>` : ""}`).join("<br>")}</div>` : ""}
+    ${dn.length ? `<div class="badge b-err dnotes reg-strip" role="alert">${dn.map((n) => `⛔ <b>${esc(n.item || n.ingredient)}</b>${n.group ? ` (${esc(n.group)})` : ""}: ${esc(n.injectable_banned ? "حقن ممنوع صرفها من الصيدلية" : n.rules.join(" · "))}${n.source ? ` <span class="small">(${esc(n.source)})</span>` : ""}`).join("<br>")}</div>` : ""}
     ${s.lines.length > 1 ? `<p class="muted small">${s.line_order === "entry" ? "الأصناف بترتيب إدخالها" : "الأصناف مرتبة أبجديًا A→Z (أسرع في التحضير)"} — آخر صنف مُضاف عليه علامة ★ ورقم كل صنف هو ترتيب إدخاله</p>` : ""}
     <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
@@ -9374,12 +9402,14 @@ function refreshTabLabel() {
 }
 
 function renderFindings(findings) {
-  const needs = (f) => ["override", "block", "acknowledge"].includes(f.requires);
-  $("#posSafety").innerHTML = `<div class="panel mt"><h2>فحص السلامة الدوائية</h2>
-    ${findings.map((f, i) => `<div class="mt"><span class="badge ${SEV[f.severity][1]}">${{ item_rx: "📋 بوصفة طبية فقط", item_misuse: "⚠ يُساء استخدامه", item_note: "📝 ملاحظة", item_recall_pending: "⚠ منشور سحب لم يُراجَع" }[f.code] || sevLabel(f.severity)}</span> ${esc(f.message)}
+  const needs = (f) => ["override", "block", "acknowledge", "confirm"].includes(f.requires);
+  const legal = findings.some((f) => f.code?.startsWith("reg_"));
+  $("#posSafety").innerHTML = `<div class="panel mt ${legal ? "reg-gate" : ""}"><h2>${legal ? "⛔ تحذير قانوني قبل الحفظ: أصناف ليها شروط صرف" : "فحص السلامة الدوائية"}</h2>
+    ${findings.map((f, i) => `<div class="mt ${f.code?.startsWith("reg_") ? "reg-item" : ""}"><span class="badge ${SEV[f.severity][1]}">${{ item_rx: "📋 بوصفة طبية فقط", item_misuse: "⚠ يُساء استخدامه", item_note: "📝 ملاحظة", item_recall_pending: "⚠ منشور سحب لم يُراجَع", reg_rx: "📋 بروشتة بس", reg_patient: "🪪 بيانات المريض", reg_quantity: "⛔ الكمية أكبر من المسموح", reg_repeat: "⛔ اتصرفله قريب", reg_injectable: "⛔ ممنوع من الصيدلية" }[f.code] || sevLabel(f.severity)}</span> ${esc(f.message)}
+      ${f.requires === "forbid" ? `<p class="badge b-err">⛔ ممنوع قانونًا: عدّل الفاتورة، مفيش تأكيد يعدّيها</p>` : ""}
       ${f.source ? `<div class="muted">المرجع: ${esc(f.source.name)} ${esc(f.source.version)} ${esc(f.source.ref || "")}</div>` : ""}
       ${f.basis === "heuristic" ? `<div class="muted">تنبيه مبني على تشابه الأسماء</div>` : ""}
-      ${needs(f) ? `<input class="mt" data-dec="${i}" placeholder="${f.requires === "acknowledge" ? "ملاحظة (اختياري) ثم تأكيد" : "اكتب سبب الاستمرار (يُسجَّل باسمك)"}" autocomplete="off">` : ""}</div>`).join("") || "<p>لا توجد تنبيهات</p>"}
+      ${needs(f) ? `<input class="mt" data-dec="${i}" placeholder="${f.requires === "confirm" ? esc(f.ask || "اكتب بيانات الروشتة") : f.requires === "acknowledge" ? "ملاحظة (اختياري) ثم تأكيد" : "اكتب سبب الاستمرار (يُسجَّل باسمك)"}" ${f.requires === "confirm" ? "required minlength=\"3\"" : ""} autocomplete="off">` : ""}</div>`).join("") || "<p>لا توجد تنبيهات</p>"}
     <button class="btn mt" id="posConfirm">تأكيد وإتمام البيع</button></div>`;
   $("#posConfirm").addEventListener("click", () => complete(findings));
   // الكاشير الرئيسي `desktop-gqgl6uf` 17/11 (S1): the panel opens under the cart; on a short window «إتمام البيع» seemed to do nothing.
@@ -9518,7 +9548,7 @@ async function finishSale(findings, sid) {
   if (!findings) {
     const r = await api(`/api/sales/${sid}/check`, { method: "POST", body: {} });
     if (SALE?.id !== sid || !$("#posDone")) return;
-    const blocking = r.findings.filter((f) => ["override", "block", "acknowledge"].includes(f.requires));
+    const blocking = r.findings.filter((f) => ["override", "block", "acknowledge", "confirm", "forbid"].includes(f.requires));
     // launch day 21/11 (owner): only a real risk stops the sale; «no data» notes (no active ingredient, no
     // interaction list) and look-alike hints never ask for a click
     if (blocking.length || r.findings.some((f) => f.code === "item_recall_pending")) {   // a recall: always shown
@@ -9527,12 +9557,22 @@ async function finishSale(findings, sid) {
     findings = r.findings;
   }
   const decisions = {};
+  let missing = null;
   document.querySelectorAll("input[data-dec]").forEach((inp) => {
     const f = findings[+inp.dataset.dec];
     if (!f) return;
     if (f.requires === "acknowledge") decisions[inp.dataset.dec] = inp.value || "تمت المراجعة";
     else if (inp.value.trim()) decisions[inp.dataset.dec] = inp.value.trim();
+    else if (f.requires === "confirm") missing ||= inp;
   });
+  if (findings.some((f) => f.requires === "forbid")) {          // the law's limit: say it here, no round trip
+    toast("⛔ في الفاتورة صنف ممنوع بهذه الكمية أو قبل مرور المدة القانونية. عدّل الفاتورة أولًا", true);
+    app.inert = false; return;
+  }
+  if (missing) {               // owner 10/12/2026: the prescription / patient is typed, never skipped
+    toast(`⛔ ${missing.placeholder}`, true);
+    app.inert = false; missing.focus(); return;
+  }
   // F27: what the customer handed over — printed with the change due, never stored
   const gv = toPiasters($("#payGiven")?.value), given = Number.isFinite(gv) && gv > 0 ? gv : 0;
   // a typed amount below the cash part is a short tender, not a full payment (#324 M2-03)

@@ -1013,8 +1013,13 @@ class Sales:
         found = self.safety.check(ctx, [{"item_id": l["item_id"], "base_qty": l["qty_base"],
                                          "partial_pack": bool(l["partial_pack"])} for l in s["lines"]],
                                   context_type="sale", context_id=sid)
-        return item_warnings(self.db, [l["item_id"] for l in s["lines"]], org_id=ctx.org_id,
-                             branch_id=s["branch_id"]) + found   # the owner's marks first
+        from ..safety import dispensing
+        # the law's dispensing rules first (owner 10/12/2026: the inspectors' test purchase), then the owner's marks
+        reg = dispensing.findings(self.db, ctx.org_id, [
+            {"item": dict(self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))),
+             "qty_base": l["qty_base"]} for l in s["lines"]], customer_id=s.get("customer_id"))
+        return reg + item_warnings(self.db, [l["item_id"] for l in s["lines"]], org_id=ctx.org_id,
+                                   branch_id=s["branch_id"]) + found
 
     def complete(self, ctx: Context, sid: str, *, paid_cash: int = 0, paid_card: int = 0,
                  on_credit: int = 0, safety_decisions: dict[int, str] | None = None,
@@ -1167,6 +1172,8 @@ class Sales:
                 raise Conflict(msg("sale.credit_limit"), code="credit_limit",
                                details={"balance": c["balance"], "limit": c["credit_limit"]})
         findings = self.safety_check(ctx, sid)
+        from ..safety import dispensing
+        dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
             raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",
@@ -1175,6 +1182,10 @@ class Sales:
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
                 raise Conflict(msg("sale.invoice_changed"), code="stale_version")
+            # the week rule again under the write lock: two cashiers at once cannot both pass it (Codex P1 #776)
+            dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid,
+                                     customer_id=s["customer_id"])
+            dispensing.record_patients(self.db, ctx, findings, safety_decisions or {}, sid)
             self._hospital_customer_check(ctx, s)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
