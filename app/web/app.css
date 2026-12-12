@@ -858,3 +858,18 @@ body[data-topbar="left"] .alertbar { left: var(--topbar-size); }
 body[data-topbar="right"] .topbar .helpbtn, body[data-topbar="left"] .topbar .helpbtn { align-self: center; flex: 0 0 auto; width: 40px; }
 body[data-topbar="right"] .topbar { box-shadow: -1px 0 0 rgba(0,0,0,.10); }
 body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
+
+/* owner 10/12/2026: the two legal dispensing warnings, impossible to miss */
+.reg-dlg { inline-size: min(760px, 96vw); border: 6px solid #c62828; border-radius: 14px; padding: 1.2rem; background: #fff5f5; color: #3b0000; }
+.reg-dlg::backdrop { background: rgb(120 0 0 / .55); }
+.reg-dlg h2 { color: #b71c1c; font-size: 1.6rem; margin-block: 0 .6rem; }
+.reg-dlg h3 { font-size: 1.25rem; margin-block: .4rem; }
+.reg-dlg li { font-size: 1.15rem; margin-block: .25rem; }
+.reg-dlg .reg-ban { background: #c62828; color: #fff; padding: .5rem .8rem; border-radius: 8px; font-size: 1.2rem; font-weight: 700; }
+.reg-dlg .btn { font-size: 1.2rem; min-inline-size: 10rem; }
+#posCart .reg-strip { font-size: 1.05rem; font-weight: 600; white-space: normal; }
+.reg-gate { border: 4px solid #c62828; background: #fff5f5; }
+.reg-gate h2 { color: #b71c1c; }
+.reg-item { border-inline-start: 6px solid #c62828; padding-inline-start: .6rem; }
+[data-theme="dark"] .reg-dlg, [data-theme="dark"] .reg-gate { background: #2a0d0d; color: #ffecec; }
+[data-theme="dark"] .reg-dlg h2, [data-theme="dark"] .reg-gate h2 { color: #ff8a80; }
