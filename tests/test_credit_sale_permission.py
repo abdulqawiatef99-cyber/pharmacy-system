@@ -45,6 +45,18 @@ class TestCreditSalePermission(Base):
             self.sell(self.asst, units=2, credit=2000, customer=self.cust)
         self.assertEqual(self.s.balance(self.ctx, self.cust), -1000)
 
+    def test_an_exchange_onto_credit_counts_the_refund_it_spends(self):
+        # Codex P1 on #790: the refund to credit is spent by the exchange itself; it is not a prepaid balance
+        done = self.sell(self.asst, units=2, customer=self.cust)         # his own sale, paid in cash
+        line = self.s.get(self.ctx, done["id"])["lines"][0]["id"]
+        new = self.s.create(self.asst, self.cust)
+        self.s.add_line(self.asst, new, self.pan, units=3)               # one unit more than the refund
+        with self.assertRaises(Forbidden) as refused:
+            self.s.exchange(self.asst, done["id"], {line: 2}, new, refund_method="credit", pay_method="credit",
+                            reason="غيّر الصنف")
+        self.assertEqual(refused.exception.details["permission"], "sales.credit")
+        self.assertEqual(self.s.balance(self.ctx, self.cust), 0)          # both or neither
+
     def test_the_permission_opens_per_user(self):
         uid = self.db.one("SELECT id FROM users WHERE username='asst'")["id"]
         people.set_exception(self.db, self.ctx, uid, "sales.credit", "grant")
