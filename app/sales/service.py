@@ -509,6 +509,14 @@ class Sales:
                          after={"name": name, "credit_limit": credit_limit})
         return cid
 
+    def _needs_credit_permission(self, ctx: Context, sale: dict, fresh_credit: int) -> bool:
+        """New debt needs sales.credit; spending what the customer paid ahead (a negative balance, kept change)
+        does not (Codex P2 on #790). Asked again under the posting lock, where the balance cannot move."""
+        if not fresh_credit or sale.get("contract_id") or ctx.can("sales.credit"):
+            return False
+        cust = sale.get("customer_id")
+        return not cust or self.balance(ctx, cust) + fresh_credit > 0
+
     def balance(self, ctx: Context, customer_id: str) -> int:
         return int(self.db.one("SELECT coalesce(sum(amount),0) b FROM customer_ledger WHERE org_id=?"
                                " AND customer_id=?", (ctx.org_id, customer_id))["b"])
@@ -1060,7 +1068,7 @@ class Sales:
         paid_transfer = sum(p["amount"] for p in payments if p["method"] == "transfer")
         on_credit = sum(p["amount"] for p in payments if p["method"] == "credit")
         preview = self.get(ctx, sid)
-        if fresh_credit and not preview.get("contract_id"):
+        if self._needs_credit_permission(ctx, preview, fresh_credit):
             # owner 29/11: selling on credit is a permission of its own, per user (review a-money 3); a contract
             # customer's sale is the contract's claim, not the cashier's credit decision
             ctx.require("sales.credit")
@@ -1192,6 +1200,8 @@ class Sales:
             if self._reprice_contract(ctx, sid):
                 raise Conflict(msg("sale.contract_discount_changed"),
                                code="price_changed", details={"reason": "contract"})
+            if self._needs_credit_permission(ctx, s, fresh_credit):   # the prepaid balance, under the lock
+                ctx.require("sales.credit")
             if fresh_credit:         # #143: again inside the write lock, so two cashiers cannot pass it together
                 c = self.db.one("SELECT credit_limit FROM customers WHERE id=? AND org_id=?",
                                 (s["customer_id"], ctx.org_id))
