@@ -5,6 +5,20 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+"اكتب بيانات الروشتة": "Type the prescription details",
+"حقن ممنوع صرفها من الصيدلية": "Injections may not be dispensed by the pharmacy",
+"حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس": "Injection: may not be dispensed by the pharmacy, only through a licensed medical facility",
+"فهمت": "Understood",
+"قبل الحفظ هيتطلب منك تكتب بيانات الروشتة أو المريض.": "Before saving you will be asked for the prescription or patient details.",
+"⛔ اتصرفله قريب": "⛔ Dispensed to him recently",
+"⛔ الكمية أكبر من المسموح": "⛔ Quantity above the legal limit",
+"⛔ تحذير قانوني قبل الحفظ: أصناف ليها شروط صرف": "⛔ Legal warning before saving: items with dispensing conditions",
+"⛔ تحذير: صنف ليه شروط صرف قانونية": "⛔ Warning: an item with legal dispensing conditions",
+"⛔ في الفاتورة صنف ممنوع بهذه الكمية أو قبل مرور المدة القانونية. عدّل الفاتورة أولًا": "⛔ An item on the invoice is not allowed in this quantity or before the legal interval. Correct the invoice first",
+"⛔ ممنوع قانونًا: عدّل الفاتورة": "⛔ Not allowed by law: correct the invoice",
+"⛔ ممنوع قانونًا: عدّل الفاتورة، مفيش تأكيد يعدّيها": "⛔ Not allowed by law: correct the invoice, no confirmation can pass it",
+"⛔ ممنوع من الصيدلية": "⛔ Not from the pharmacy",
+"🪪 بيانات المريض": "🪪 Patient details",
 "✓ أُرسل الإيصال للطابعة": "✓ Receipt sent to the printer",
 "✓ أُرسل إيصال المرتجع للطابعة": "✓ Return slip sent to the printer",
 "✓ أُرسل تقرير الشيفت للطابعة": "✓ Shift report sent to the printer",
