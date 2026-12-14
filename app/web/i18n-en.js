@@ -4432,4 +4432,12 @@ window.I18N_EN = {
 "فوق الفاتورة": "Above the invoice",
 "رموز الحالات": "State symbols",
 "مفتوحة: رمز الحالة جنب الكلمة، والكلمة تفضل موجودة دايماً. مقفولة: زي ما هي دلوقتي.": "On: the state symbol beside the word, and the word is always there. Off: exactly as it is now.",
+"تقفيل الشيفت وفيه كاش مع المندوب": "Closing the shift while the courier holds cash",
+"المبلغ مع المندوب": "Cash with the courier",
+"الاستثناء بيتسجل باسم اللي وافق وسببه، وبيوصل إشعار للمالك، والشيفت بيفضل مفتوح لو ألغيت": "The exception is recorded with who approved it and why, the owner is told, and the shift stays open if you cancel",
+"سبب الإغلاق": "Reason for the close",
+"اعتماد وتقفيل الشيفت": "Approve and close the shift",
+"اكتب سبب الإغلاق (٣ حروف على الأقل)": "Write the reason for the close (at least 3 characters)",
+"الشخص الذي اخترته لا يملك هذه الصلاحية": "The person you chose does not have this permission",
+"لا يوجد مالك أو مدير لديه رقم سري للموافقة — يضبط المالك رقمه من صفحة حسابي": "No owner or manager has an approval PIN — the owner sets his from My account",
 };

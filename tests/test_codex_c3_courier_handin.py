@@ -11,12 +11,15 @@ from starlette.testclient import TestClient
 
 from app import config
 from app.api.app import create_app
+from app.core import accounts, people
 from app.purchasing.service import Purchasing
 from tests.helpers import OWNER_PW
 from tests.test_api import H
 from tests.test_cashier_acceptance import Base
 
 SETTINGS = "/api/settings/registers"
+PW = "Staff-Pass-2026"
+MANAGER_PIN = "2468"
 
 
 class TestCourierHandInStaysWithItsDrawer(Base):
@@ -68,6 +71,7 @@ class TestCourierHandInStaysWithItsDrawer(Base):
     def test_a_hand_in_from_another_till_lands_on_the_shift_that_sold_the_sale(self):
         sold_in = self.open_shift(self.main, 10000)
         sid, cash_due = self.delivery_on_the_road()
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})   # owner 10/12
         other_till = self.open_shift(self.sub, 5000)
         self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})
         self.assertEqual(self.movements(sid), [(sold_in, cash_due)])
@@ -76,9 +80,16 @@ class TestCourierHandInStaysWithItsDrawer(Base):
         self.assertNotEqual(sold_in, other_till)
 
     def test_a_hand_in_after_its_shift_closed_stays_in_that_registers_drawer(self):
+        """Owner 10/12: the close now waits for the courier's money, so the shift that sold the sale closes only
+        with the owner's or the manager's approval and a written reason (the exception). The state is reachable, and
+        the hand-in that comes afterwards still lands on the successor shift of the register that sold the sale."""
         sold_in = self.open_shift(self.main, 10000)
         sid, cash_due = self.delivery_on_the_road()
-        self.cd.close(self.ctx, 10000, note="فكة ناقصة", float_ack=True)
+        manager = people.add_user(self.db, self.ctx, username="mgr-c3", full_name="مدير", password=PW,
+                                  role_code="manager", pin=MANAGER_PIN)
+        approved = accounts.with_approval(self.db, self.ctx, manager, MANAGER_PIN)
+        self.cd.close(approved, 10000, note="المندوب لسه معه الفلوس", float_ack=True, shift_id=sold_in)
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})   # owner 10/12
         successor = self.open_shift(self.main, 10000)
         self.open_shift(self.sub, 5000)
         self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})
@@ -86,6 +97,19 @@ class TestCourierHandInStaysWithItsDrawer(Base):
         self.assertEqual(self.expected(self.sub), 5000)
         self.assertEqual(self.expected(self.main), 10000 + cash_due)
         self.assertNotEqual(sold_in, successor)
+
+    def test_a_shift_holding_the_couriers_cash_no_longer_closes(self):
+        """Owner 10/12: this used to close, and the hand-in then landed on the successor shift of the same register.
+        The close now waits for the courier's money, so that state is never reached: the close is refused, and
+        nothing is written. The successor case is covered where the sale has no shift at all (B2 tests)."""
+        sold_in = self.open_shift(self.main, 10000)
+        sid, cash_due = self.delivery_on_the_road()
+        refused = self.request(self.main, "POST", "/api/cash/close",
+                               {"shift_id": sold_in, "counted_cash": 10000, "note": "فكة ناقصة", "float_ack": True},
+                               409).json()
+        self.assertEqual(refused["error"]["code"], "deliveries_unsettled")
+        self.assertEqual(self.movements(sid), [])
+        self.assertEqual(self.expected(self.main), 10000)
 
     def test_an_unbound_lan_browser_cannot_settle_a_hand_in_into_the_selling_shift(self):
         # Codex P1 on #767: the shift named by the sale was used before the device check, so a signed-in browser on
