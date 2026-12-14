@@ -939,6 +939,9 @@ class Sales:
             s["manual_rounding_limit"] = manual_limit(self.db, ctx.org_id)      # UX-27: the payment's round button
         d = self.db.one("SELECT * FROM sale_deliveries WHERE sale_id=?", (sid,))
         s["delivery"] = dict(d) if d else None
+        if d:        # a delivery saved as cash by mistake and corrected to credit (delivery_credit.py)
+            from . import delivery_credit
+            s["payment_correction"] = delivery_credit.state(self.db, ctx, sid)
         from .attachments import listing as att_listing, transfer_state
         s["attachments"] = att_listing(self.db, ctx, sid)
         # Codex P1 on #597: what came in by transfer, which is all that can go back

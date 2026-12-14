@@ -131,7 +131,11 @@ def report_extras(db: Database, ctx: Context, s: dict) -> dict:
                " AND action='cash.float_split' ORDER BY at DESC LIMIT 1", (ctx.org_id, s["id"]))
     if a:
         kept = json.loads(a["after_json"] or "{}")
+    from . import delivery_credit
     return {"credit_sales": credit, "discount_by_user": disc, "float_split": kept,
+            # delivery cash recorded in this shift by mistake and corrected after its close: that much of the
+            # recorded difference is no real shortage
+            "delivery_corrections": delivery_credit.of_shift(db, ctx.org_id, s["id"]),
             "float_short": float_short(db, ctx.org_id, s["id"]),
             "float_target": float_target(db, ctx.org_id, s["id"]),
             "float_reason": float_reason(db, ctx.org_id, s["id"])}
@@ -281,8 +285,14 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         hints.append(f"الدرج اتفتح باليد {len(manual)} مرة: راجع الأسباب")
     if moves:
         hints.append(f"{len(moves)} حركة مرتجع أو إلغاء أو صرف أو إيداع في الشيفت")
+    from . import delivery_credit
+    fixed = delivery_credit.of_shift(db, ctx.org_id, shift_id)
+    if fixed:
+        hints.insert(0, msg("delivery_credit.hunt_hint").format(
+            amount=delivery_credit._egp(sum(x["cash_amount"] for x in fixed)), n=len(fixed)))
     if not hints:
         hints.append("مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الخزينة من غير ما تتسجل")
     return {"shift_id": shift_id, "difference": s["difference"], "fractions": fractions,
             "fractions_piasters": frac_total, "noncash_drawer_open": noncash_open, "mismatch": mismatch, "edited_after_payment": edits,
-            "manual_openings": manual, "movements": moves, "hints": hints}
+            "manual_openings": manual, "movements": moves, "hints": hints,
+            "delivery_corrections": fixed}

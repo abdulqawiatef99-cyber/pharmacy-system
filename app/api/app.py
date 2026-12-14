@@ -3490,6 +3490,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          str((await body(req)).get("status", ""))))
 
     @handler
+    async def sales_delivery_to_credit(req):
+        """A delivery saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026)."""
+        from ..sales import delivery_credit
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(lambda: delivery_credit.to_credit(
+            db, ctx, req.path_params["id"], b.get("reason"),
+            confirm_over_limit=b.get("confirm_over_limit", False))))
+
+    @handler
     async def deliveries_open(req):
         return J({"deliveries": Sales(db).open_deliveries(ctx_of(req))})
 
@@ -4087,6 +4097,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
                f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+        # delivery cash recorded in this shift by mistake and corrected to credit after its close: the figures
+        # above are final, this line says how much of the difference is no real shortage
+        res += "".join(f"<tr><td><small>من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل</small></td>"
+                       f"<td>{m(c['cash_amount'])}</td></tr>" for c in r.get("delivery_corrections") or [])
         # #81: drawer-open commands (the printer cannot confirm the drawer physically opened)
         drawer = "".join(f"<tr><td><small>{t(d['at'])} {e(d.get('by') or '')} — {e(d.get('reason') or '')}"
                          f"{(' : ' + e(d['note'])) if d.get('note') else ''}{' (فشل)' if d.get('outcome') == 'failed' else ''}</small></td><td></td></tr>"
@@ -4831,6 +4845,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/sales/{id}", sales_details, methods=["PATCH"]),
         Route("/api/sales/{id}/discard", sales_discard, methods=["POST"]),
         Route("/api/sales/{id}/delivery", sales_delivery, methods=["POST"]),
+        Route("/api/sales/{id}/delivery/to-credit", sales_delivery_to_credit, methods=["POST"]),
         Route("/api/sales/{id}/lines/{line_id}", sales_update_line, methods=["PATCH"]),
         Route("/api/sales/{id}/invoice-discount", sales_invoice_discount, methods=["PUT"]),
         Route("/api/sales/{id}", sales_get),
