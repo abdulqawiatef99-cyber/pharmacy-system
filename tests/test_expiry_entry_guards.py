@@ -21,6 +21,8 @@ from app.purchasing import entry_settings
 from app.purchasing.service import Purchasing
 from app.reports import service as rep
 from app.sales.service import local_today
+from tests.helpers import OWNER_PW, needs_browser
+from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase, H
 
 T = local_today()
@@ -359,6 +361,55 @@ class TestCorrectExpiry(Base):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["after"], "2027-05-31")
         self.assertEqual(self.c.post(url, json={"expiry": "05/2028", "reason": "غلطة كتابة واضحة"}).status_code, 401)
+
+
+SCREEN = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, itemId] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/items/' + itemId);
+  await p.waitForSelector('[data-expfix]');
+  await p.locator('[data-expfix]').first().click();
+  await p.waitForSelector('dialog [name=ne]');
+  await p.locator('dialog [name=ne]').fill('0562');
+  await p.locator('dialog [name=why]').fill('غلطة كتابة واضحة');
+  await p.locator('dialog [data-ef-save]').click();
+  await p.waitForFunction(() => document.querySelector('dialog [data-ef-msg]').textContent.length > 0);
+  const refused = await p.evaluate(() => document.querySelector('dialog [data-ef-msg]').textContent);
+  await p.locator('dialog [name=ne]').fill('05/2027');
+  const [r] = await Promise.all([p.waitForResponse((r) => r.url().includes('/expiry') && r.request().method() === 'POST'),
+    p.locator('dialog [data-ef-save]').click()]);
+  await p.waitForFunction(() => !document.querySelector('dialog [data-ef-save]'));
+  // the adjust form: the two new-lot fields show for an increase with no lot chosen, and only then
+  await p.waitForSelector('#adjForm');
+  const shown = () => p.evaluate(() => [...document.querySelectorAll('#adjForm [data-adj-new]')].map((x) => !x.hidden));
+  const out0 = await shown();
+  await p.locator('#adjForm [name=mode]').selectOption('in');
+  const in1 = await shown();
+  await p.locator('#adjForm [name=b]').selectOption({ index: 1 });
+  const in2 = await shown();
+  console.log(JSON.stringify({ refused, status: r.status(), out0, in1, in2 })); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestScreen(Base):
+    def setUp(self):
+        super().setUp()
+        with self.db.transaction():
+            self.lot = inv.get_or_create_batch(self.db, self.ctx, self.drug, "SLIP1", "2030-05-31", "month")
+            inv.post_movement(self.db, self.ctx, item_id=self.drug, qty_delta=5, batch_id=self.lot,
+                              movement_type="purchase", unit_cost=Decimal("10"))
+
+    def test_the_card_corrects_a_date_and_the_adjust_form_offers_a_new_lot(self):
+        out = run_node(self, SCREEN, "owner", OWNER_PW, self.drug)
+        self.assertIn("10", out["refused"], out)                 # the server's refusal is shown in the dialog
+        self.assertEqual(out["status"], 200, out)
+        self.assertEqual(self.db.one("SELECT expiry_date FROM batches WHERE id=?", (self.lot,))["expiry_date"],
+                         "2027-05-31")
+        self.assertEqual((out["out0"], out["in1"], out["in2"]), ([False, False], [True, True], [False, False]), out)
 
 
 if __name__ == "__main__":
