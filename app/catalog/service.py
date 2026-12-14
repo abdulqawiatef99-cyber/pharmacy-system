@@ -350,7 +350,43 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
     saved = get_item(db, ctx, item_id)
     if reprice is not None:
         saved["stock_reprice"] = reprice
+    elif "public_price" in d and d["public_price"] != before.get("public_price"):
+        # review 14/12/2026 F1 (owner: «تعديل السعر من كارت الصنف مبيتطبقش على الرصيد الحالي»): with the owner's
+        # switch off, or from a caller that never asked the shelf question, only the card price moved. The answer
+        # used to be a bare "saved", which reads as "applied". It now says how much stock still sells at another
+        # price. Nothing is repriced here: this is a notice, not a price rule.
+        left = stock_price_left(db, ctx, item_id, d["public_price"])
+        if left:
+            saved["stock_price_left"] = left
+            saved["warning"] = stock_price_left_warning(d["public_price"], left, stock_reprice_on(db, ctx.org_id))
     return saved
+
+
+def stock_price_left(db: Database, ctx: Context, item_id: str, card_price: int | None) -> dict | None:
+    """The pharmacy's own stock of an item that sells at a price of its own, different from `card_price`: how many
+    batches, how many base units, and at which prices. None when all the stock follows the card."""
+    rows = [b for b in stock_price_batches(db, ctx, item_id)
+            if b["public_price"] is not None and b["public_price"] != card_price]
+    if not rows:
+        return None
+    return {"batches": len(rows), "qty": sum(int(b["qty"]) for b in rows),
+            "prices": sorted({int(b["public_price"]) for b in rows})}
+
+
+def _egp(piasters: int | None) -> str:
+    p = int(piasters or 0)
+    return f"{p // 100:,}.{p % 100:02d}"
+
+
+def stock_price_left_warning(card_price: int | None, left: dict, switch_on: bool) -> str:
+    n = left["batches"]
+    lots = "تشغيلة واحدة" if n == 1 else f"{n} تشغيلة"
+    prices = " و".join(_egp(p) for p in left["prices"][:3]) + (" وأسعار تانية" if len(left["prices"]) > 3 else "")
+    text = (f"السعر الجديد {_egp(card_price)} ج اتحفظ على بطاقة الصنف فقط. الرصيد الموجود ({lots}) لسه هيتباع"
+            f" بسعره القديم ({prices} ج)")
+    if not switch_on:
+        text += ". لتغيير سعر الرصيد كمان: شغّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات وعدّل السعر تاني"
+    return text
 
 
 STOCK_REPRICE_KEY = "stock_reprice"
