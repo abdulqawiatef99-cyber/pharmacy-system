@@ -1513,3 +1513,79 @@ MESSAGES.update({
         "en": "Only the latest price change can be reverted",
     },
 })
+
+# A delivery invoice saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026).
+MESSAGES.update({
+    "delivery_credit.reason_required": {
+        "ar": "اكتب سبب التصحيح في خمسة حروف على الأقل، ثم أعد المحاولة",
+        "en": "Write the reason for the correction, five characters at least, then try again",
+    },
+    "delivery_credit.confirm_invalid": {
+        "ar": "تأكيد تجاوز حد الآجل غير صحيح: أعد المحاولة من زر «حوّل النقدي إلى آجل» في صفحة الفاتورة",
+        "en": "The credit-limit confirmation is not valid: try again from the Move cash to credit button on the invoice page",
+    },
+    "delivery_credit.already_done": {
+        "ar": "هذه الفاتورة تم تصحيحها إلى آجل من قبل: راجع حساب العميل في «العملاء والآجل»",
+        "en": "This invoice was already corrected to credit: check the customer's account in Customers and credit",
+    },
+    "delivery_credit.not_completed": {
+        "ar": "التصحيح إلى آجل لفاتورة مكتملة فقط: هذه الفاتورة معلقة أو ملغاة",
+        "en": "Only a completed invoice can be corrected to credit: this invoice is a draft or voided",
+    },
+    "delivery_credit.not_delivery": {
+        "ar": "التصحيح إلى آجل لفواتير التوصيل فقط: هذه الفاتورة ليست توصيلًا قائمًا",
+        "en": "Only a delivery invoice can be corrected to credit: this invoice is not an active delivery",
+    },
+    "delivery_credit.no_cash": {
+        "ar": "لا يوجد مبلغ نقدي في هذه الفاتورة لتحويله إلى آجل",
+        "en": "This invoice has no cash amount to move to credit",
+    },
+    "delivery_credit.no_customer": {
+        "ar": "الفاتورة بدون عميل: التصحيح إلى آجل يحتاج فاتورة مسجّلة باسم عميل، ولا يمكن إضافة عميل لفاتورة مكتملة",
+        "en": "The invoice has no customer: a correction to credit needs an invoice saved for a customer, and a customer cannot be added to a completed invoice",
+    },
+    "delivery_credit.has_return": {
+        "ar": "الفاتورة عليها مرتجع: لا يمكن تصحيح طريقة دفعها. راجع المرتجع في صفحة الفاتورة أولًا",
+        "en": "The invoice has a return: its payment cannot be corrected. Check the return on the invoice page first",
+    },
+    "delivery_credit.needs_review": {
+        "ar": "مبالغ هذه الفاتورة لا تطابق خطأ «نقدي مع مندوب التوصيل» المعتاد، فلم يُغيَّر شيء: أبلغ المالك لمراجعتها",
+        "en": "This invoice's amounts do not match the usual cash-with-the-courier mistake, so nothing was changed: tell the owner to review it",
+    },
+    "delivery_credit.over_limit": {
+        "ar": "رصيد العميل {balance} ج، وبعد إضافة {amount} ج يتجاوز حد الآجل {limit} ج. أكّد التجاوز لإتمام التصحيح، وسيُبلَّغ المالك",
+        "en": "The customer's balance is {balance} EGP, and adding {amount} EGP passes the credit limit of {limit} EGP. Confirm to finish the correction; the owner will be told",
+    },
+    "delivery_credit.ledger_note": {
+        "ar": "تصحيح طريقة دفع فاتورة التوصيل {no}: من نقدي مع مندوب التوصيل إلى آجل — {reason}",
+        "en": "Payment correction of delivery invoice {no}: from cash with the courier to credit — {reason}",
+    },
+    "delivery_credit.drawer_note": {
+        "ar": "عكس مبلغ توصيل الفاتورة {no} المسجّل بالخطأ (المبلغ لم يصل؛ الفاتورة أصبحت آجل) — {reason}",
+        "en": "Reversal of the delivery cash of invoice {no} recorded by mistake (the cash never came; the invoice is now on credit) — {reason}",
+    },
+    "delivery_credit.notify_title": {
+        "ar": "تصحيح فاتورة التوصيل {no} من نقدي إلى آجل",
+        "en": "Delivery invoice {no} corrected from cash to credit",
+    },
+    "delivery_credit.notify_body": {
+        "ar": "أُضيف {amount} ج إلى حساب العميل. السبب: {reason}.",
+        "en": "{amount} EGP was added to the customer's account. Reason: {reason}.",
+    },
+    "delivery_credit.notify_reversed": {
+        "ar": "خرج {amount} ج من متوقع الخزينة في الشيفت المفتوح الذي سُجّل فيه المبلغ بالخطأ.",
+        "en": "{amount} EGP left the expected cash of the open shift that had recorded it by mistake.",
+    },
+    "delivery_credit.notify_closed": {
+        "ar": "الشيفت الذي سُجّل فيه المبلغ بالخطأ مغلق: أرقامه لا تتغير، و{amount} ج من فرقه المسجّل سببه هذه الفاتورة. لم يتغير شيء في خزينة اليوم.",
+        "en": "The shift that recorded the cash by mistake is closed: its figures do not change, and {amount} EGP of its recorded difference is this invoice. Today's drawer was not touched.",
+    },
+    "delivery_credit.notify_over_limit": {
+        "ar": "رصيد العميل أصبح {balance} ج وهو فوق حد الآجل {limit} ج.",
+        "en": "The customer's balance is now {balance} EGP, above the credit limit of {limit} EGP.",
+    },
+    "delivery_credit.hunt_hint": {
+        "ar": "{amount} ج من الفرق سببه مبلغ توصيل سُجّل بالخطأ في هذا الشيفت ثم صُحّح إلى آجل ({n} فاتورة): ليس عجزًا حقيقيًا",
+        "en": "{amount} EGP of the difference is delivery cash recorded by mistake in this shift and later corrected to credit ({n} invoices): not a real shortage",
+    },
+})
