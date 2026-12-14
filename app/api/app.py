@@ -2048,6 +2048,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(rep_svc.stock_report, db, ctx_of(req)))
 
     @handler
+    async def reports_expiry(req):
+        """The whole shelf by expiry (review 14/12 F2/F3): expired, month by month, and stock with no date."""
+        from ..reports import expiry as exp_svc
+        return J(await off_loop(exp_svc.expiry_overview, db, ctx_of(req)))
+
+    @handler
+    async def reports_expiry_list(req):
+        from ..reports import expiry as exp_svc
+        qp = req.query_params
+
+        def whole(name, default):
+            raw = qp.get(name)
+            if raw is None or raw == "":
+                return default
+            if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+                raise ValidationFailed("رقم الصفحة غير صحيح", code="expiry_page_invalid")
+            return int(raw)
+        return J(await off_loop(exp_svc.expiry_list, db, ctx_of(req), qp.get("group", ""), month=qp.get("month") or None,
+                                offset=whole("offset", 0), limit=whole("limit", exp_svc.PAGE_DEFAULT)))
+
+    @handler
     async def expiry_alert(req):
         """The bottom strip on every screen: the near-expiry count with the owner's months (read only)."""
         from ..core import staff_ui
@@ -4697,6 +4718,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/profit", profit_report),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
+        Route("/api/reports/expiry", reports_expiry),
+        Route("/api/reports/expiry/list", reports_expiry_list),
         Route("/api/alerts/expiry", expiry_alert),
         Route("/api/home", home_view),
         Route("/api/feedback", feedback_view, methods=["GET", "POST"]),
