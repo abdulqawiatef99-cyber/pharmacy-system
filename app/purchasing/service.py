@@ -424,7 +424,8 @@ class Purchasing:
         out = validation.validate(inv, lines, items=items, today=local_today(),
                                   short_expiry_days=self.s.short_expiry_days,
                                   total_tolerance=self.s.total_tolerance_piasters,
-                                  duplicate_no=dup_no, duplicate_content=dup_content)
+                                  duplicate_no=dup_no, duplicate_content=dup_content,
+                                  require_expiry=entry_settings.require_expiry(self.db, ctx.org_id))
         out += self._slow_before_expiry(ctx, inv, lines)
         if inv["supplier_id"] and any((l["bonus_qty"] or 0) > 0 for l in lines):
             # The screen hides bonus for a warehouse supplier (DEV-PUR); a bonus already on a line (supplier switched
@@ -1010,6 +1011,8 @@ class Purchasing:
         from ..sales.service import local_today
         if date.fromisoformat(iso) < local_today():
             raise ValidationFailed(validation.MESSAGES["expired"], code="expired")
+        if validation.expiry_reach(iso, local_today()) == "too_far":
+            raise ValidationFailed(validation.MESSAGES["expiry_too_far"], code="expiry_too_far")
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             a = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",

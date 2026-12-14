@@ -1594,7 +1594,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qd, st = b.get("qty_delta"), b.get("set_to")
         return J(adjust.adjust(db, ctx_of(req), req.path_params["id"], qty_delta=_int(qd, "qty") if qd not in (None, "") else None,
                                set_to=_int(st, "qty") if st not in (None, "") else None, batch_id=b.get("batch_id") or None,
-                               reason=str(b.get("reason") or ""), note=b.get("note")))
+                               reason=str(b.get("reason") or ""), note=b.get("note"),
+                               new_batch=b.get("new_batch") if isinstance(b.get("new_batch"), dict) else None))
+
+    @handler
+    async def batch_expiry_correct(req):
+        """Review 14/12/2026 F7: correct a wrong expiry date on an existing lot (reason, audit row, notice)."""
+        from ..inventory import adjust
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed("البيانات غير صحيحة")
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(lambda: adjust.correct_expiry(
+            db, ctx, req.path_params["id"], req.path_params["batch_id"],
+            expiry=b.get("expiry"), reason=str(b.get("reason") or ""))))
 
     @handler
     async def losses_report(req):
@@ -4734,6 +4747,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/owner/{kind}", owner_report),
         Route("/api/reports/invoices", invoices_report),
         Route("/api/items/{id}/adjust", item_adjust, methods=["POST"]),
+        Route("/api/items/{id}/batches/{batch_id}/expiry", batch_expiry_correct, methods=["POST"]),
         Route("/api/reports/losses", losses_report),
         Route("/api/supplier-returns", supplier_returns_api, methods=["GET", "POST"]),
         Route("/api/supplier-returns/{id}", supplier_returns_api),
