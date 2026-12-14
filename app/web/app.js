@@ -9928,8 +9928,9 @@ async function viewShift(opts = {}) {
     $("#shDeliv")?.addEventListener("click", async (e) => { e.preventDefault(); await openDeliveries("#shDelivBox"); });
     $("#shOpen").addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const r = await api("/api/cash/open", { method: "POST", body: { opening_cash: toPiasters(e.target.v.value) || 0 } }), w = r.opening_warning;
+      const openBody = { opening_cash: toPiasters(e.target.v.value) || 0 };
+      const opened = (r) => {
+        const w = r.opening_warning;
         if (w) {
           const d = money(Math.abs(w.difference)), f = money(w.float_left);
           toast(w.difference < 0
@@ -9938,9 +9939,15 @@ async function viewShift(opts = {}) {
         }
         else toast("✓ تم فتح الشيفت");
         viewShift();
-      }
-      catch (err) { toast(err.message, true); }
-    });
+      };
+      try { opened(await api("/api/cash/open", { method: "POST", body: openBody })); }
+      catch (err) {
+        if (err.code === "deliveries_unchecked_open") {
+          await openWithDeliveryOverride(openBody, err.details, err.message, opened);
+          return;
+        }
+        toast(err.message, true);
+      }    });
     return;
   }
   const k = sh.cash_by_kind || {};
@@ -10149,8 +10156,6 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
   let dlg = $("#delivWhy");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "delivWhy"; document.body.append(dlg); }
   const n = details?.count || 0;
-  // the amount only for whoever may read the drawer's figures: the refusal keeps it from a blind cashier, and the
-  // box must not hand it back to him
   const cash = ME.permissions.includes("cash.see_expected") && details?.amount != null
     ? `<p class="small"><b>المبلغ مع المندوب</b> <span>${money(details.amount)} ج</span></p>` : "";
   dlg.innerHTML = `<form method="dialog" class="approve">
@@ -10173,33 +10178,110 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
       const err = dlg.querySelector("[data-err]");
       const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
-      const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value.trim();
+      let why = form.why.value.trim();
+      const who = form.who.value, pin = form.pin.value.trim();
       if (why.length < 3) { say("اكتب سبب الإغلاق (٣ حروف على الأقل)"); form.why.focus(); return; }
-      // step 1: the same close, the reason in its note, a new key. Refused again before any write, and this time
-      // with the challenge this box needs; an answer that is not that refusal is said here and nothing else is sent.
+      let stopped = false;
+      const floatAgain = async (e) => {
+        if (e.code !== "float_short_needs_ack" && e.code !== "float_short_needs_reason") return false;
+        const short = await askFloatReason(e.details, why);
+        if (!short) { stopped = true; say(e.message); return true; }
+        why = short;
+        return true;
+      };
+      const payload = { ...body, note: why };
+      let key = newKey();
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass) { payload.note = why; payload.float_ack = true; key = newKey(); }
+        let challenge = null;
+        try {
+          showClosed(await api("/api/cash/close", { method: "POST", body: payload, _key: key }));
+          dlg.close(); resolve(true); return;
+        } catch (e1) {
+          if (await floatAgain(e1)) { if (stopped) return; continue; }
+          if (e1.code !== "deliveries_unsettled" || !e1.details?.challenge) { say(e1.message); return; }
+          challenge = e1.details.challenge;
+        }
+        const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
+          headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
+          body: JSON.stringify({ permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/close", challenge }) });
+        const d = await r.json().catch(() => ({}));
+        if (!(r.ok && d.ok && d.token)) {
+          say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
+          form.pin.value = ""; form.pin.focus(); return;
+        }
+        APPROVAL = { id: who, action: "POST /api/cash/close", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
+        try {
+          const out = await api("/api/cash/close", { method: "POST", body: payload, _key: key });
+          APPROVAL = null; dlg.close(); showClosed(out); resolve(true); return;
+        } catch (e3) {
+          APPROVAL = null;
+          if (await floatAgain(e3)) { if (stopped) return; continue; }
+          say(e3.message); return;
+        }
+      }
+      say("مقدرناش نكمل: الفكة الناقصة وفواتير المندوب محتاجين إقرارين — راجع الفكة في الشاشة وأعد المحاولة");
+    });
+    dlg.addEventListener("cancel", () => resolve(false), { once: true });
+  });
+}
+
+// Owner 10/12: the open is refused over a delivery the courier never marked «تم التسليم» (409
+// deliveries_unchecked_open), and a guard with no way out shuts the shop: the only way left is to record a hand-over
+// that never happened. The same exception the close has — the owner's or the manager's PIN and a written reason, an
+// audit row and a notice — on the same three steps, because the approval is bound to the exact body.
+async function openWithDeliveryOverride(body, details, refusal, opened) {
+  let list = [];
+  try { list = (await api("/api/approvers")).approvers; } catch { /* offline */ }
+  if (!list.length) {
+    toast("لا يوجد مالك أو مدير لديه رقم سري للموافقة — يضبط المالك رقمه من صفحة حسابي", true);
+    return false;
+  }
+  let dlg = $("#openWhy");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "openWhy"; document.body.append(dlg); }
+  dlg.innerHTML = `<form method="dialog" class="approve">
+    <h2>فتح الشيفت وفواتير توصيل لسه ما اتسلمتش</h2>
+    <p class="badge b-warn">⚠ ${esc(refusal)}</p>
+    <p class="small"><b>عدد الفواتير</b> <span>${details?.count || 0}</span></p>
+    <p class="muted small">الاستثناء بيتسجل باسم اللي وافق وسببه، وبيوصل إشعار للمالك، والشيفت بيفضل مقفول لو ألغيت</p>
+    <label class="f">سبب الفتح <input name="why" minlength="3" maxlength="120" required></label>
+    <label class="f">من سيوافق <select name="who">${list.map((a) => `<option value="${esc(a.id)}">${esc(a.full_name)} — ${esc(a.role_name)}</option>`).join("")}</select></label>
+    <label class="f">رقمه السري <input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label>
+    <p class="badge b-err" data-err hidden></p>
+    <div class="row mt"><button class="btn" value="ok">اعتماد وفتح الشيفت</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
+  </form>`;
+  dlg.showModal();
+  dlg.querySelector("[name=why]").focus();
+  return await new Promise((resolve) => {
+    const form = dlg.querySelector("form");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = dlg.querySelector("[data-err]");
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
+      if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
+      const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value.trim();
+      if (why.length < 3) { say("اكتب سبب الفتح (٣ حروف على الأقل)"); form.why.focus(); return; }
       const payload = { ...body, note: why }, key = newKey();
       let challenge = null;
       try {
-        showClosed(await api("/api/cash/close", { method: "POST", body: payload, _key: key }));
+        opened(await api("/api/cash/open", { method: "POST", body: payload, _key: key }));
         dlg.close(); resolve(true); return;
       } catch (e1) {
-        if (e1.code !== "deliveries_unsettled" || !e1.details?.challenge) { say(e1.message); return; }
+        if (e1.code !== "deliveries_unchecked_open" || !e1.details?.challenge) { say(e1.message); return; }
         challenge = e1.details.challenge;
       }
-      // step 2: his PIN, on the challenge the server just handed for this exact body
       const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
         headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
-        body: JSON.stringify({ permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/close", challenge }) });
+        body: JSON.stringify({ permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/open", challenge }) });
       const d = await r.json().catch(() => ({}));
       if (!(r.ok && d.ok && d.token)) {
         say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
         form.pin.value = ""; form.pin.focus(); return;
       }
-      // step 3: the same body and the same key, with the token on it
-      APPROVAL = { id: who, action: "POST /api/cash/close", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
+      APPROVAL = { id: who, action: "POST /api/cash/open", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
       try {
-        const out = await api("/api/cash/close", { method: "POST", body: payload, _key: key });
-        APPROVAL = null; dlg.close(); showClosed(out); resolve(true);
+        const out = await api("/api/cash/open", { method: "POST", body: payload, _key: key });
+        APPROVAL = null; dlg.close(); opened(out); resolve(true);
       } catch (e3) { APPROVAL = null; say(e3.message); }
     });
     dlg.addEventListener("cancel", () => resolve(false), { once: true });

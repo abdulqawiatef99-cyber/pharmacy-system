@@ -649,7 +649,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         when it names cash.close, so every other refusal hands nothing, exactly as before."""
         if e.code == "approval_required":
             return True
-        return e.code == "deliveries_unsettled" and permission == "cash.close"
+        # the open over a delivery nobody checked is the same exception as the close (owner 10/12): without a
+        # challenge the screen could never ask for the PIN, and a guard with no way out shuts the shop
+        return e.code in ("deliveries_unsettled", "deliveries_unchecked_open") and permission == "cash.close"
 
     async def _idempotent(req: Request, fn):
         """Replay the stored response for a repeated POST with the same
@@ -3723,7 +3725,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review a-money 1 (soft): a balance that differs from the float the drawer was left with is recorded and
         # warned about, never refused; the screen shows it and the owner is notified
         warn = await run_in_threadpool(CashDrawer(db).opening_warning, ctx, opening)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening)
+        note = b.get("note") if isinstance(b.get("note"), str) else None
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening, note=note)
         extra = {"opening_warning": warn} if warn else {}
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",

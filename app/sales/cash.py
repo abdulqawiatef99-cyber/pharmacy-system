@@ -343,7 +343,7 @@ class CashDrawer:
             return None
         return {"float_left": left, "opening_cash": opening_cash, "difference": opening_cash - left}
 
-    def open(self, ctx: Context, opening_cash: int) -> str:
+    def open(self, ctx: Context, opening_cash: int, note: str | None = None) -> str:
         ctx.require("sales.create")
         if isinstance(opening_cash, bool) or not isinstance(opening_cash, int) or opening_cash < 0:
             raise ValidationFailed(msg("cash.opening_invalid"))      # true is not 1 piaster
@@ -356,10 +356,22 @@ class CashDrawer:
             # Owner 10/12: no shift opens before every delivery that went out has been checked («تم التسليم») or
             # cancelled, cash or not. An invoice that is delivered and still waiting for its cash is not here on
             # purpose: taking that money needs an open shift, and blocking the open on it would lock the drawer.
+            #
+            # The same escape the close has, because a guard with no way out shuts the shop: one delivery the
+            # courier never marked (a card one, or yesterday evening's) refuses every open, and the only way left
+            # is to record a hand-over that never happened. The owner or a manager passes it with his PIN on this
+            # request and a written reason; the row is audited and the owner is told.
             unchecked = deliveries_not_checked(self.db, ctx.org_id, ctx.branch_id)
+            override = None
             if unchecked:
-                raise Conflict(msg("cash.deliveries_unchecked_open", count=unchecked),
-                               code="deliveries_unchecked_open", details={"count": unchecked})
+                override = _delivery_override(ctx)
+                if override is None:
+                    raise Conflict(msg("cash.deliveries_unchecked_open", count=unchecked),
+                                   code="deliveries_unchecked_open",
+                                   details={"count": unchecked, "permission": "cash.close"})
+                if len((note or "").strip()) < 3:
+                    raise Conflict(msg("cash.deliveries_unchecked_open_reason"),
+                                   code="deliveries_unchecked_open_reason", details={"count": unchecked})
             warn = self.opening_warning(ctx, opening_cash)
             sid = new_id()
             self.db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, register_id, opening_cash, opened_by, opened_at)"
@@ -369,6 +381,13 @@ class CashDrawer:
             if warn:
                 after.update({"float_left": warn["float_left"], "difference": warn["difference"]})
             audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after=after)
+            if override:      # the open went through over deliveries nobody checked: named, reasoned, and told
+                audit.record(self.db, ctx, "cash.delivery_override_open", "cash_shift", sid,
+                             after={"count": unchecked, "reason": (note or "").strip(),
+                                    "authorized_by": override})
+                notify.emit(self.db, ctx, "cash_delivery_override", "warning",
+                            f"فتح شيفت وفيه {unchecked} فاتورة توصيل تسليمها لم يُسجَّل",
+                            f"السبب: {(note or '').strip()}", "cash_shift", sid)
             if warn:      # the gap used to vanish into the new shift's "expected"; now the owner hears about it
                 notify.emit(self.db, ctx, "cash.opening_difference", "warning",
                             f"شيفت فتح {'بأكثر من' if warn['difference'] > 0 else 'بأقل من'} الفكة المتبقية"

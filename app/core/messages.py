@@ -543,6 +543,11 @@ MESSAGES.update({
         "en": "Write the reason for the close (at least 3 characters) before closing the shift with delivery "
               "invoices whose cash has not been received, or take the money first and then close",
     },
+    "cash.deliveries_unchecked_open_reason": {
+        "ar": "اكتب سبب فتح الشيفت (٣ حروف على الأقل) وفيه فواتير توصيل لم يُسجَّل تسليمها، أو سجّل «تم التسليم» في كل فاتورة ثم افتح الشيفت",
+        "en": "Write the reason for the open (at least 3 characters) with delivery invoices whose hand-over was "
+              "never recorded, or record 'Delivered' on each invoice and then open the shift",
+    },
     "customer.phone_invalid": {
         "ar": "رقم الهاتف غير صحيح: {phone}. راجع الرقم واكتبه من جديد",
         "en": "Phone number is not valid: {phone}. Check the number and type it again",
