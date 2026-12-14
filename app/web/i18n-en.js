@@ -4432,4 +4432,10 @@ window.I18N_EN = {
 "فوق الفاتورة": "Above the invoice",
 "رموز الحالات": "State symbols",
 "مفتوحة: رمز الحالة جنب الكلمة، والكلمة تفضل موجودة دايماً. مقفولة: زي ما هي دلوقتي.": "On: the state symbol beside the word, and the word is always there. Off: exactly as it is now.",
+"تحديد عميل «آجل فقط»، وقبول دفع غير الآجل منه بسبب مكتوب": "Mark a customer credit only, and accept another payment from him with a written reason",
+"توصيل: النقدي مع مندوب التوصيل ولم يصل إلى الخزينة": "Delivery: the cash is with the courier and has not reached the drawer",
+"عميل آجل فقط: الفاتورة على حسابه": "Credit-only customer: the invoice goes on his account",
+"هذا العميل «آجل فقط». قبول دفع آخر يحتاج موافقة المالك أو المدير. اكتب السبب (خمسة حروف على الأقل):": "This customer is credit only. Another payment needs the owner's or a manager's approval. Write the reason (five characters at least):",
+"هذا العميل «آجل فقط»: الفاتورة تُسجَّل على حسابه": "This customer is credit only: the invoice goes on his account",
+"عميل آجل فقط: فاتورته تُسجَّل على حسابه، وأي دفع آخر يحتاج موافقة المالك أو المدير وسببًا مكتوبًا": "Credit-only customer: his invoice goes on his account, and any other payment needs the owner's or a manager's approval and a written reason",
 };

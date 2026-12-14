@@ -106,6 +106,9 @@ def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: l
             " s.paid_transfer, s.on_credit, s.returned_total, s.created_at, s.completed_at, s.voided_at, s.void_reason, s.contract_id,"
             " c.name customer, c.phone, u.full_name seller, k.name contract,"
             " (SELECT count(*) FROM sale_lines l WHERE l.sale_id=s.id) lines"
+            # the details panel says how the invoice was paid, and whether a delivery's cash is still with the courier
+            ", (SELECT d.status FROM sale_deliveries d WHERE d.sale_id=s.id) delivery_status"
+            ", (SELECT d.cash_due FROM sale_deliveries d WHERE d.sale_id=s.id) delivery_cash_due"
             " FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.created_by"
             " LEFT JOIN contracts k ON k.id=s.contract_id")
     sql = [f"SELECT s.id, {when} at FROM sales s LEFT JOIN customers c ON c.id=s.customer_id"]

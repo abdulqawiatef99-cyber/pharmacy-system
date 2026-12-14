@@ -515,6 +515,9 @@ class Sales:
         offset of its own refund too (Codex P1 on #790). Asked again under the posting lock."""
         if not fresh_credit or sale.get("contract_id") or ctx.can("sales.credit"):
             return False
+        from . import credit_only
+        if credit_only.is_marked(self.db, ctx.org_id, sale.get("customer_id")):
+            return False        # «آجل فقط» is the owner's standing decision for this customer, like a contract
         cust = sale.get("customer_id")
         return not cust or self.balance(ctx, cust) + all_credit > 0
 
@@ -969,7 +972,7 @@ class Sales:
             s["refund_plan"] = _refunds.plan(self.db, ctx, s, rules=_refunds.rule_settings(self.db, ctx.org_id))
         if s["customer_id"]:
             from .customers import CODE_SQL
-            c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, {CODE_SQL} estock_code"
+            c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, c.credit_only, {CODE_SQL} estock_code"
                             " FROM customers c WHERE c.id=?", (s["customer_id"],))
             s["customer"] = {**dict(c), "balance": self.balance(ctx, c["id"])}
             if s["status"] == "completed" and s.get("on_credit"):
@@ -1035,7 +1038,8 @@ class Sales:
                  version: int | None = None, request_id: str | None = None,
                  confirm_below_cost: bool = False, payments: list[dict] | None = None,
                  cost_reason: str | None = None, round_cash: bool = True, change_to_credit: int = 0,
-                 manual_rounding: int | None = None, _offsets: list[dict] | None = None) -> dict:
+                 manual_rounding: int | None = None, _offsets: list[dict] | None = None,
+                 credit_only_reason: str | None = None) -> dict:
         """request_id: generated once per 'complete' click. Retrying with the same
         id after a lost response returns the completed sale instead of failing,
         and can never complete it twice."""
@@ -1069,6 +1073,10 @@ class Sales:
         paid_transfer = sum(p["amount"] for p in payments if p["method"] == "transfer")
         on_credit = sum(p["amount"] for p in payments if p["method"] == "credit")
         preview = self.get(ctx, sid)
+        # a customer marked «آجل فقط»: any other fresh payment is refused, or accepted by the owner / a manager
+        # with a written reason (credit_only.py)
+        from . import credit_only
+        credit_only.check(self.db, ctx, preview["customer_id"], fresh_payments, credit_only_reason)
         if self._needs_credit_permission(ctx, preview, fresh_credit, on_credit):
             # owner 29/11: selling on credit is a permission of its own, per user (review a-money 3); a contract
             # customer's sale is the contract's claim, not the cashier's credit decision
@@ -1196,6 +1204,9 @@ class Sales:
                                      customer_id=s["customer_id"])
             dispensing.record_patients(self.db, ctx, findings, safety_decisions or {}, sid)
             self._hospital_customer_check(ctx, s)
+            # again under the posting lock: the mark may have been set since the check above
+            credit_only_override = credit_only.check(self.db, ctx, s["customer_id"], fresh_payments,
+                                                     credit_only_reason)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
             if self._reprice_contract(ctx, sid):
@@ -1332,6 +1343,14 @@ class Sales:
                                 "change_to_credit": change_to_credit or None,
                                 "transfer": paid_transfer, "credit": on_credit, "kind": s["kind"],
                                 "at_cost": at_cost or None, "cost_reason": cost_reason if at_cost else None})
+            if credit_only_override:
+                audit.record(self.db, ctx, "sale.credit_only_override", "sale", sid,
+                             after={"no": no, "customer_id": s["customer_id"], **credit_only_override})
+                notify.emit(self.db, ctx, "credit_only_override", "warning",
+                            msg("credit_only.notify_title").format(no=no),
+                            msg("credit_only.notify_body").format(amount=egp(credit_only_override["amount"]),
+                                                                  reason=credit_only_override["reason"]),
+                            "sale", sid)
             from . import customers as _cust
             _cust.mark_refilled(self.db, sid)
             disc_lines = [l for l in preview["lines"] if (l["discount_bp"] or l["discount_amount"])

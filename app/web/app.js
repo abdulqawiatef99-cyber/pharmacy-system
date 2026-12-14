@@ -6502,6 +6502,16 @@ async function viewSales() {
 // تقرير فواتير المبيعات المتقدم: فلاتر بالنوع والساعة والصنف، ألوان، إجماليات، تفاصيل تحت الجدول، طباعة مختصر/كامل/المحدد
 const INV_TYPES = [["cash", "نقدي"], ["card", "بطاقة"], ["transfer", "تحويل"], ["credit", "آجل"], ["delivery", "توصيل"], ["contract", "تعاقد"],
   ["returned", "عليها مرتجع"], ["discounted", "عليها خصم"], ["voided", "ملغاة"], ["draft", "معلقة (ما زالت مفتوحة)"]];
+// The invoice details panel says how the invoice was paid (review 14/12, A6): each method with its amount, and for
+// a delivery whether its cash is still with the courier.
+function invoicePaidLine(r) {
+  if (r.status === "draft") return "";
+  const parts = [["نقدي", r.paid_cash], ["بطاقة", r.paid_card], ["تحويل", r.paid_transfer], ["آجل", r.on_credit]]
+    .filter(([, v]) => v > 0).map(([t, v]) => `${t} ${money(v)}`);
+  const courier = r.kind === "delivery" && ["out", "delivered"].includes(r.delivery_status) && r.delivery_cash_due > 0;
+  return `<p id="iDetPay"><b>طريقة الدفع:</b> ${parts.join(" · ") || "—"}${r.kind === "delivery" ? ` <span class="badge ${courier ? "b-warn" : "b-info"}">${courier ? "توصيل: النقدي مع مندوب التوصيل ولم يصل إلى الخزينة" : "توصيل"}</span>` : ""}</p>`;
+}
+
 async function viewSalesAdvanced() {
   const can = (p) => ME.permissions.includes(p);
   const now = new Date();
@@ -6657,6 +6667,7 @@ async function viewSalesAdvanced() {
     $("#iDetail").innerHTML = `<section class="panel" id="iDet"><div class="row between"><h2>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(r.customer || "بدون عميل")}</h2>
       <span class="row noprint">${r.status !== "draft" ? `<a class="btn small secondary" href="#/sales/${esc(r.id)}">افتح الفاتورة</a>` : ""}<button class="btn small secondary" id="iDetClose">✕ إغلاق</button></span></div>
       <p class="muted">${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} · ${esc(r.seller || "")}${r.void_reason ? ` · سبب الإلغاء: ${esc(r.void_reason)}` : ""}</p>
+      ${invoicePaidLine(r)}
       <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>المُرتجع منها</th><th>سعر الجمهور</th><th>قبل الخصم</th><th>الخصم</th><th>بعد الخصم</th>${can("items.write") ? `<th class="noprint"></th>` : ""}</tr></thead><tbody>
       ${(r.items || []).map((x) => `<tr><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x))}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td>
         <td>${(x.official_prices || []).map((p) => `${salePriceQty(p, { pack_unit: x.pack_unit_name, base_unit: x.base_unit_name })} × ${money(p.price)}`).join("<br>")}</td>
@@ -8220,7 +8231,8 @@ const POS = { rcpt: {}, saving: null, adding: new Map(), completing: false };
 // so moving to another invoice and back finds it as it was left (owner at the machine: a credit invoice came back
 // as cash). POS.method & co. read and write the open invoice's own entry; a new invoice starts as cash.
 const POS_PAY = new Map();
-const newPay = () => ({ method: "cash", channel: null, split: false, parts: [] });
+// why: the written reason for a payment other than credit from a customer marked «آجل فقط» (asked once per invoice)
+const newPay = () => ({ method: "cash", channel: null, split: false, parts: [], why: null });
 // With no open invoice (SALE is null: while a draft is being fetched, or right after a sale) there is no entry to
 // keep: reads give a cash default and writes land on a throwaway object, never on a shared entry.
 const posPay = () => {
@@ -9112,6 +9124,8 @@ function invDiscFields(s) {
 }
 
 function renderSide() {
+  // a customer marked «آجل فقط»: his invoice is credit by itself; another method only after a written reason
+  if (SALE?.customer?.credit_only && !posPay().why && (POS.split || POS.method !== "credit")) { POS.split = false; POS.parts = []; POS.method = "credit"; POS.channel = null; }
   const s = SALE, d = s.delivery || {};
   if (!POS.split) POS.parts = [];
   const remaining = dueNow(s) - POS.parts.reduce((a, p) => a + (p.amount || 0), 0);
@@ -9136,6 +9150,7 @@ function renderSide() {
     <div class="pos-details ${POS.details ? "on" : ""}" id="posDetails">
     <section class="panel pos-invoice-details">
       ${s.customer ? `<p class="muted">رصيده ${money(s.customer.balance)} / حد الآجل ${money(s.customer.credit_limit)} <a href="#" id="custClear">إزالة العميل</a></p>
+        ${s.customer.credit_only ? `<p><span class="badge b-info" id="posCreditOnly">عميل آجل فقط: الفاتورة على حسابه</span></p>` : ""}
         ${s.customer.balance < 0 && s.lines.length && s.kind !== "delivery" ? `<p><button class="btn small" id="useCredit" type="button">💰 له رصيد ${money(-s.customer.balance)} ج — استخدمه في الفاتورة</button></p>` : ""}
         ${s.contract ? `<p><span class="chip">🤝 تعاقد ${esc(s.contract.name)}: محلي ${pct(s.contract.discount_local_bp)}% / مستورد ${pct(s.contract.discount_imported_bp)}%</span></p>` : ""}
         <div id="posUsual" class="usual"></div>` : `<p><a href="#" id="posCustNew">+ عميل جديد</a></p>`}
@@ -9246,7 +9261,7 @@ function renderSide() {
       renderSide();
     }));
   });
-  $("#custClear")?.addEventListener("click", async (e) => { e.preventDefault(); SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: null } }); if (POS.method === "credit") POS.method = "cash"; renderSide(); });
+  $("#custClear")?.addEventListener("click", async (e) => { e.preventDefault(); SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: null } }); posPay().why = null; if (POS.method === "credit") POS.method = "cash"; renderSide(); });
   $("#posCustNew")?.addEventListener("click", (e) => { e.preventDefault(); newCustomerDialog(); });
   $("#posSide").querySelectorAll("[data-mround]").forEach((b) => b.addEventListener("click", () => {
     POS.manual ||= {};
@@ -9277,6 +9292,11 @@ function renderSide() {
     inp.addEventListener("change", () => invDisc(mode));
   });
   document.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
+    if (SALE?.customer?.credit_only && b.dataset.m !== "credit" && !posPay().why) {
+      const why = (prompt("هذا العميل «آجل فقط». قبول دفع آخر يحتاج موافقة المالك أو المدير. اكتب السبب (خمسة حروف على الأقل):", "") || "").trim();
+      if (why.length < 5) { toast("هذا العميل «آجل فقط»: الفاتورة تُسجَّل على حسابه", "warn"); return; }
+      posPay().why = why;
+    }
     POS.method = b.dataset.m; POS.channel = CHANNELS.find((c) => c.kind === POS.method)?.id || null; renderSide();
   }));
   $("#posSide [data-ch]")?.addEventListener("change", (e) => { POS.channel = e.target.value; });
@@ -9592,7 +9612,7 @@ async function finishSale(findings, sid) {
     const done = await api(`/api/sales/${sid}/complete`, { method: "POST",
       body: { payments, safety_decisions: decisions, version: SALE.version, request_id: SALE.request_id, cash_given: given, keep_change: keepIt,
               ...(posManual(SALE) != null ? { manual_rounding: posManual(SALE) } : {}),
-              cost_reason: SALE.cost_reason || null, receipt: receiptWanted(SALE, RCFG, POS.rcpt[sid]), defer_devices: true } });
+              cost_reason: SALE.cost_reason || null, credit_only_reason: posPay().why || null, receipt: receiptWanted(SALE, RCFG, POS.rcpt[sid]), defer_devices: true } });
     delete POS.rcpt[sid]; POS.noCoinsAsked = false; posPayFree(sid);
     // what the panel keeps: read before the invoice is cleared from the screen
     // the change on the panel is the cash part's: 100 paid 60 card + 50 cash hands back 10, not 50 - 100
@@ -9631,6 +9651,9 @@ async function finishSale(findings, sid) {
         SALE = await api(`/api/sales/${SALE.id}`); renderCart(); renderSide();
         if (er.code === "payment_mismatch" && SALE.total !== was) toast("تغيّر إجمالي الفاتورة، راجع الإجمالي الجديد ثم أتمم البيع", true);
       } catch { /* the message is already shown */ }
+    }
+    if (er.code === "credit_only_customer") {      // marked «آجل فقط» since the screen was drawn: show it as it is now
+      try { posPay().why = null; SALE = await api(`/api/sales/${SALE.id}`); renderCart(); renderSide(); } catch { /* the message is already shown */ }
     }
     if (er.code === "no_open_shift") $("#posShift").click();
     if (er.code === "at_cost_reason") {        // U2-33: down to cost only, by the owner or a manager, with a reason
@@ -11263,6 +11286,7 @@ async function viewCustomer(id) {
       <label class="f">العنوان 2 (اختياري) <input id="cAddr2" value="${esc(c.address2 || "")}" ${canM ? "" : "disabled"}></label>
       <label class="f">حد الآجل (ج) <input id="cLim" type="number" min="0" value="${moneyInput(c.credit_limit)}" ${canM ? "" : "disabled"}></label>
       <label class="f">ملاحظات <input id="cNotes" value="${esc(c.notes || "")}" ${canM ? "" : "disabled"}></label></div>
+    <label class="chk mt"><input type="checkbox" id="cCreditOnly" ${c.credit_only ? "checked" : ""} ${canM && ME.permissions.includes("customers.credit_only") ? "" : "disabled"}> عميل آجل فقط: فاتورته تُسجَّل على حسابه، وأي دفع آخر يحتاج موافقة المالك أو المدير وسببًا مكتوبًا</label>
     <label class="chk mt"><input type="checkbox" id="cWa" ${c.whatsapp_ok ? "checked" : ""} ${canM ? "" : "disabled"}> يوافق على تلقي رسائل واتساب منا (تذكير الطلب الشهري)</label>
     <div class="row mt" id="cKt">${c.contract ? `<span class="chip">🤝 تعاقد: ${esc(c.contract.name)} — محلي ${pct(c.contract.discount_local_bp)}% / مستورد ${pct(c.contract.discount_imported_bp)}%</span>` : `<span class="muted">ليس على تعاقد</span>`}
       ${ME.permissions.includes("contracts.manage") ? `<select id="cKtSel"><option value="">— بدون تعاقد —</option></select><button class="btn small secondary" id="cKtSave">اربط</button>` : ""}</div>
@@ -11293,7 +11317,8 @@ async function viewCustomer(id) {
       <h2 class="mt">آخر الفواتير</h2><ul class="plain">${c.sales.map((x) => `<li><a href="#/sales/${esc(x.id)}">فاتورة ${x.sale_no}</a> — ${money(x.total)} ج — ${esc(dayOf(x.completed_at))}</li>`).join("") || `<li class="muted">لا يوجد</li>`}</ul></section>
   </div>`;
   $("#cSave")?.addEventListener("click", async () => {
-    try { await api(`/api/customers/${id}`, { method: "PATCH", body: { name: $("#cName").value, name_alt: $("#cName2").value || null, phone: $("#cPhone").value || null, phone2: $("#cPhone2").value || null, phone3: $("#cPhone3").value || null, address1: $("#cAddr1").value || null, address2: $("#cAddr2").value || null, notes: $("#cNotes").value || null, credit_limit: toPiasters($("#cLim").value) || 0, whatsapp_ok: $("#cWa").checked } }); toast("تم الحفظ"); viewCustomer(id); }
+    try { await api(`/api/customers/${id}`, { method: "PATCH", body: { name: $("#cName").value, name_alt: $("#cName2").value || null, phone: $("#cPhone").value || null, phone2: $("#cPhone2").value || null, phone3: $("#cPhone3").value || null, address1: $("#cAddr1").value || null, address2: $("#cAddr2").value || null, notes: $("#cNotes").value || null, credit_limit: toPiasters($("#cLim").value) || 0, whatsapp_ok: $("#cWa").checked,
+      ...($("#cCreditOnly") && !$("#cCreditOnly").disabled && $("#cCreditOnly").checked !== !!c.credit_only ? { credit_only: $("#cCreditOnly").checked } : {}) } }); toast("تم الحفظ"); viewCustomer(id); }
     catch (err) { toast(err.message, true); }
   });
   const cp = $("#cPay");

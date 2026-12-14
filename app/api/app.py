@@ -3527,7 +3527,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     payments=b.get("payments") if isinstance(b.get("payments"), list) else None,
                                     # «خليها رصيد للعميل»: the change he leaves, kept as his credit in the same posting
                                     change_to_credit=(given - cash_part) if b.get("keep_change") is True and given > cash_part else 0,
-                                    manual_rounding=b.get("manual_rounding"))
+                                    manual_rounding=b.get("manual_rounding"),
+                                    credit_only_reason=b.get("credit_only_reason"))
         receipt = b.get("receipt") is True
         kept = given - cash_part if b.get("keep_change") is True and given > cash_part else 0
         if b.get("defer_devices") is True:
@@ -3653,7 +3654,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales import customers as cu
         where, wp, rank, rp = cu.search_clause(req.query_params.get("q", ""))   # update 1: code, titles, spelling
         # every customer, none hidden for E-Stock's flags (owner 21/11); a deleted one is tagged
-        rows = db.all("SELECT c.id, c.name, c.name_alt, c.phone, c.phone2, c.phone3, c.address1, c.credit_limit,"
+        rows = db.all("SELECT c.id, c.name, c.name_alt, c.phone, c.phone2, c.phone3, c.address1, c.credit_limit, c.credit_only,"
                       f" {cu.CODE_SQL} estock_code FROM customers c"
                       f" WHERE c.org_id=? AND ({where}) ORDER BY {rank}, c.name LIMIT 30",
                       (ctx.org_id, *wp, *rp))
