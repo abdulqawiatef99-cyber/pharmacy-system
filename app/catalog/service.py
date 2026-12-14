@@ -379,14 +379,10 @@ def _egp(piasters: int | None) -> str:
 
 
 def stock_price_left_warning(card_price: int | None, left: dict, switch_on: bool) -> str:
-    n = left["batches"]
-    lots = "تشغيلة واحدة" if n == 1 else f"{n} تشغيلة"
-    prices = " و".join(_egp(p) for p in left["prices"][:3]) + (" وأسعار تانية" if len(left["prices"]) > 3 else "")
-    text = (f"السعر الجديد {_egp(card_price)} ج اتحفظ على بطاقة الصنف فقط. الرصيد الموجود ({lots}) لسه هيتباع"
-            f" بسعره القديم ({prices} ج)")
-    if not switch_on:
-        text += ". لتغيير سعر الرصيد كمان: شغّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات وعدّل السعر تاني"
-    return text
+    # the sentence comes from the catalog (ar/en) so the English screen reads it in English (review of #792)
+    key = "catalog.stock_price_left_" + ("one" if left["batches"] == 1 else "many") + ("" if switch_on else "_off")
+    prices = "، ".join(_egp(p) for p in left["prices"][:3]) + (" …" if len(left["prices"]) > 3 else "")
+    return msg(key, price=_egp(card_price), n=left["batches"], prices=prices)
 
 
 STOCK_REPRICE_KEY = "stock_reprice"

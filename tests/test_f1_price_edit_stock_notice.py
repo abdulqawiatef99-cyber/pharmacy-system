@@ -71,6 +71,19 @@ class TestSwitchOff(Base):
         self.assertEqual(self.sale_line_total(it), 5000)
         self.assertEqual(self.db.all("SELECT 1 FROM audit_log WHERE action='batch.price_change'"), [])
 
+    def test_the_english_screen_reads_the_notice_in_english(self):
+        """Independent review of #792 (P2): the sentence was built in Arabic on the server and reached the English
+        screen as it was."""
+        it = self.make()
+        self.http_login()
+        r = self.c.patch(f"/api/items/{it}", headers={**H, "X-UI-Lang": "en"}, json={"public_price": 6000})
+        w = r.json()["warning"]
+        self.assertIn("60.00", w)
+        self.assertIn("2 lots", w)
+        self.assertIn("50.00", w)
+        self.assertIn("Settings", w)
+        self.assertFalse(any("\u0600" <= ch <= "\u06ff" for ch in w.replace("«", "").replace("»", "")), w)
+
     def test_one_lot_is_said_as_one_and_each_old_price_is_named(self):
         it = self.make(lots=(("B1", 400, 5000),))
         self.assertIn("تشغيلة واحدة", self.patch(it, {"public_price": 6000})["warning"])
