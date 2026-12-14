@@ -7026,6 +7026,37 @@ async function viewExchange() {
   });
 }
 
+// A delivery invoice saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026).
+// The box is on the invoice page for who holds the permission; the same action is on the open deliveries row.
+function deliveryCreditBox(s) {
+  const c = s.payment_correction;
+  if (c) return `<p class="muted" id="dcDone">تم تصحيح طريقة الدفع من نقدي إلى آجل على حساب العميل (${money(c.credit_amount)} ج) يوم ${esc(dayDmy(c.created_at))} — ${esc(c.by_name || "")} — السبب: ${esc(c.reason)}</p>`;
+  if (!(s.kind === "delivery" && s.status === "completed" && s.customer && s.paid_cash > 0 && !(s.returns || []).length
+        && ["out", "delivered", "settled"].includes(s.delivery?.status) && ME.permissions.includes("sales.delivery_to_credit"))) return "";
+  return `<div class="panel mt" id="dcBox"><h2>تصحيح طريقة الدفع: من نقدي مع مندوب التوصيل إلى آجل</h2>
+    <p>يُستخدم عندما يكون العميل عميل آجل والفاتورة حُفظت نقدي بالخطأ. ما سيحدث عند التأكيد:</p><ul>
+      <li>يُضاف ${money(s.paid_cash - (s.rounding || 0))} ج إلى حساب العميل ${esc(s.customer.name || "")}، والفاتورة تبقى برقمها وتاريخها.</li>
+      <li>المخزون لا يتغير.</li>
+      <li>${s.delivery.status === "settled" ? `المبلغ ${money(s.paid_cash)} ج المسجّل في الخزينة بالخطأ: يخرج من متوقع الخزينة إذا كان الشيفت الذي سُجّل فيه مفتوحًا، وإذا كان مغلقًا تبقى أرقامه كما هي ويُكتب في تقريره أن هذا المبلغ من فرقه.` : "الخزينة لا تتغير، والفاتورة تخرج من «فلوس مع المندوب»."}</li>
+      <li>يُسجَّل التصحيح باسمك مع السبب، ويصل إشعار إلى المالك.</li></ul>
+    <div class="row"><label class="f grow">السبب (خمسة حروف على الأقل)<input id="dcReason" lang="ar" maxlength="300"></label>
+    <button class="btn" id="dcGo">حوّل النقدي إلى آجل</button></div></div>`;
+}
+async function deliveryToCredit(saleId, reason, after) {
+  const send = (confirmOver) => api(`/api/sales/${saleId}/delivery/to-credit`, { method: "POST", body: { reason, confirm_over_limit: confirmOver } });
+  try {
+    let r;
+    try { r = await send(false); }
+    catch (er) {
+      if (er.code !== "credit_limit_confirm" || !confirm(er.message)) throw er;
+      r = await send(true);
+    }
+    toast(`✓ تم التصحيح: أُضيف ${money(r.credit_amount)} ج إلى حساب العميل`
+      + (r.drawer === "reversed" ? ` · خرج ${money(r.cash_amount)} ج من متوقع الخزينة` : r.drawer === "closed_shift" ? " · الشيفت مغلق: أرقامه لم تتغير" : ""), false, 12000);
+    await after();
+  } catch (er) { toast(er.message, true); }
+}
+
 async function viewSale(id) {
   const s = await api(`/api/sales/${id}`);
   const can = (p) => ME?.permissions?.includes(p);
@@ -7054,7 +7085,8 @@ async function viewSale(id) {
       <div>المطلوب<b>${moneyParts(s.total + (s.rounding || 0))}</b>${s.rounding ? `<span>تقريب النقدي ${s.rounding > 0 ? "+" : "−"}${money(Math.abs(s.rounding))} (مش مبيعات)</span>` : ""}</div><div>نقدي<b>${money(s.paid_cash)}</b></div>
       <div>بطاقة<b>${money(s.paid_card)}</b></div>${s.paid_transfer ? `<div>تحويل<b>${money(s.paid_transfer)}</b></div>` : ""}<div>آجل<b>${money(s.on_credit)}</b></div><div>مرتجع<b>${money(s.returned_total)}</b></div>
       <div>العميل<b>${esc(s.customer?.name || "—")}</b></div></div>
-    ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}</section>
+    ${s.void_reason ? `<p class="muted">سبب الإلغاء: ${esc(s.void_reason)}</p>` : ""}
+    ${deliveryCreditBox(s)}</section>
   ${s.returns.length ? `<section class="panel"><h2>المرتجعات</h2><table><thead><tr><th>اليوم</th><th>المبلغ</th><th>رُدّ</th><th>السبب</th><th>سجّله</th><th></th></tr></thead><tbody>
     ${[...returns.values()].map((r) => `<tr><td>${esc(dayDmy(r.created_at))} ${hhmm(r.created_at)}</td><td class="num">${money(r.total)}</td><td>${esc(refundParts(r.parts))}</td>
       <td>${esc(r.reason)}</td><td>${esc(r.by_name || "")}</td><td><button type="button" class="btn small secondary" data-print="return" data-id="${esc(r.id)}">🖨 إيصال المرتجع</button></td></tr>`).join("")}</tbody></table></section>` : ""}
@@ -7096,6 +7128,14 @@ async function viewSale(id) {
   </section>`;
   // owner 18/11: the field started at 0 and typing 3 gave 30; it starts empty and a click selects what is there
   app.querySelectorAll("[data-ret]").forEach((i) => i.addEventListener("focus", () => i.select()));
+  $("#dcGo")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget, reason = ($("#dcReason").value || "").trim();
+    if (btn.disabled) return;
+    if (reason.length < 5) { toast("اكتب سبب التصحيح في خمسة حروف على الأقل", true); $("#dcReason").focus(); return; }
+    btn.disabled = true;
+    await deliveryToCredit(s.id, reason, () => viewSale(id));
+    btn.disabled = false;
+  });
   const showWallet = () => {
     const choice = $("#rWalletChoice");
     // a one-way wallet sale has no list to change: its wallet stays visible (review of part 2, finding 4)
@@ -9785,7 +9825,8 @@ async function openDeliveries(host) {
       ${cashRows.map((d) => `<tr>${who(d)}<td class="num">${money(d.cash_due)}</td><td><span class="badge ${ST[d.status][0]}">${ST[d.status][1]}</span></td>
         <td>${d.status === "out" ? `<button class="btn small secondary" data-dst="delivered" data-id="${esc(d.sale_id)}">تم التسليم</button>
           ${can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}` : ""}
-          <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
+          <button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">وصل المبلغ إلى الخزينة</button>
+          ${can("sales.delivery_to_credit") && d.customer ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">عميل آجل — حوّلها إلى حسابه</a>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">مفيش فلوس مع المندوب</td></tr>`}</tbody></table>
       ${noCash.length ? `<h2 class="mt">في الطريق، مدفوعة من غير نقدي (مفيش فلوس مع المندوب)</h2><table id="dlvNoCash"><thead><tr><th>فاتورة</th><th>العميل / العنوان</th><th>مندوب التوصيل</th><th></th></tr></thead><tbody>
       ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
         ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
