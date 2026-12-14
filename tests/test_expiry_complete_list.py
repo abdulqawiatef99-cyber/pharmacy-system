@@ -15,7 +15,8 @@ from app.core.errors import Forbidden, ValidationFailed
 from app.inventory import service as inv
 from app.reports import expiry as exp
 from app.reports import service as rep
-from tests.helpers import DBTestCase
+from tests.helpers import OWNER_PW, DBTestCase, needs_browser
+from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase, H
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -243,6 +244,76 @@ class TestRoutes(Shelf, APICase):
         for bad in ("group=nope", "group=near&limit=abc", "group=near&offset=-1", "group=near&limit=5000",
                     "group=near&month=2027-99", "group=near&limit=٥"):
             self.assertEqual(self.c.get(f"/api/reports/expiry/list?{bad}", headers=H).status_code, 422, bad)
+
+
+SCREEN = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, month, shot] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.setViewportSize({ width: 1366, height: 900 });
+  await p.goto(base + '/#/reports');
+  await p.waitForSelector('#rExpAllBody [data-exp]');
+  const summary = await p.evaluate(() => [...document.querySelectorAll('#rExpAllBody [data-exp]')].map((tr) =>
+    [tr.dataset.exp, ...[...tr.children].slice(1, 3).map((td) => td.textContent.trim())]));
+  const note = await p.evaluate(() => !!document.querySelector('#rExpAllBody p.badge.b-warn'));
+  const counts = () => p.evaluate(() => [document.querySelector('[data-exp-shown]').textContent,
+    document.querySelector('[data-exp-total]').textContent, document.querySelectorAll('#rExpAllList tbody tr').length,
+    !!document.querySelector('[data-exp-more]')]);
+  await p.locator('[data-exp="near|' + month + '"]').click();
+  await p.waitForSelector('[data-exp-more]');
+  const first = await counts();
+  await p.locator('[data-exp-more]').click();
+  await p.waitForFunction(() => document.querySelector('[data-exp-shown]').textContent !== '200');
+  const second = await counts();
+  await p.locator('[data-exp="no_expiry"]').click();
+  await p.waitForFunction(() => document.querySelector('#rExpAllList h3')?.textContent.includes('بدون تاريخ'));
+  const none = await p.evaluate(() => [...document.querySelectorAll('#rExpAllList tbody tr')].map((tr) => tr.textContent.replace(/\s+/g, ' ').trim()));
+  await p.locator('[data-exp="expired"]').click();
+  await p.waitForFunction(() => document.querySelector('#rExpAllList h3')?.textContent.trim() === 'منتهي الصلاحية');
+  const expired = await counts();
+  // the file carries every lot: the request the Excel button sends is read here, not a download
+  const [req] = await Promise.all([p.waitForRequest((r) => r.url().endsWith('/api/export/xlsx')), p.locator('#rExpAllXl').click()]);
+  const sheets = JSON.parse(req.postData()).sheets.map((s) => [s.name, s.rows.length]);
+  if (shot) { await p.locator('[data-exp="no_expiry"]').click(); await p.waitForTimeout(300);
+    await p.locator('#rExpAll').screenshot({ path: shot }); }
+  console.log(JSON.stringify({ summary, note, first, second, none, expired, sheets })); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestScreen(Shelf, APICase):
+    def test_the_panel_shows_every_group_pages_a_long_month_and_exports_all_of_it(self):
+        import os
+        today = date.today()
+        end = exp.horizon_end(today, 6)
+        a, drug, other = self.item("Synthetic Many Lots"), self.item("Synthetic Undated Drug"), \
+            self.item("Synthetic Undated Brush", is_drug=0)
+        with self.db.transaction():
+            for i in range(250):
+                b = inv.get_or_create_batch(self.db, self.ctx, a, f"L{i:04d}", end.isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=a, qty_delta=1, batch_id=b, movement_type="purchase",
+                                  unit_cost=Decimal("1"))
+        self.stock(a, "OLD1", (today - timedelta(days=40)).isoformat())
+        self.stock(drug, None, None, qty=3)
+        self.stock(other, "NODATE", None, qty=2)
+        month = end.isoformat()[:7]
+        out = run_node(self, SCREEN, "owner", OWNER_PW, month, os.environ.get("PHARM_EXPIRY_SHOT", ""))
+        rows = {r[0]: r[1:] for r in out["summary"]}
+        self.assertEqual(len(out["summary"]), 1 + 7 + 1, out)             # expired, seven months, no expiry
+        self.assertEqual(rows["expired"], ["1", "1"], out)
+        self.assertEqual(rows[f"near|{month}"], ["250", "1"], out)
+        self.assertEqual(rows["no_expiry"], ["2", "2"], out)
+        self.assertTrue(out["note"], out)                                 # a drug with no date is said in words
+        self.assertEqual(out["first"], ["200", "250", 200, True], out)    # the page says it is a part
+        self.assertEqual(out["second"], ["250", "250", 250, False], out)  # and the rest is one press away
+        self.assertEqual(len(out["none"]), 2, out)
+        self.assertIn("Undated Drug".upper(), out["none"][0].upper(), out)       # the drug first
+        self.assertIn("بدون تشغيلة", out["none"][0], out)
+        self.assertEqual(out["expired"][:3], ["1", "1", 1], out)
+        self.assertEqual(out["sheets"], [["الملخص", 9], ["منتهي الصلاحية", 1], ["الشهور القادمة", 250],
+                                         ["بدون تاريخ صلاحية", 2]], out)
 
 
 if __name__ == "__main__":
