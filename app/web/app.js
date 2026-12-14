@@ -11963,9 +11963,9 @@ async function mountExpiryAll() {
   if (!$("#rExpAllBody")) return;                       // the person left the screen while it loaded
   const cost = o.with_cost;
   const line = (key, label, t, extra = "") => `<tr class="clickable" data-exp="${key}"><td>${label}${extra}</td><td class="num">${t.lots}</td>
-    <td class="num">${t.items}</td><td class="num">${money(t.value)}</td>${cost ? `<td class="num">${money(t.value_cost)}</td>` : ""}</tr>`;
+    <td class="num">${t.items}</td>${cost ? `<td class="num">${money(t.value)}</td><td class="num">${money(t.value_cost)}</td>` : ""}</tr>`;
   body.innerHTML = `<p class="muted">كل تشغيلات الرصيد بدون حد أقصى للعدد. اضغط على أي سطر لعرض تشغيلاته.</p>
-    <table><thead><tr><th>المجموعة</th><th>تشغيلات</th><th>أصناف</th><th>القيمة (جمهور)</th>${cost ? "<th>القيمة (تكلفة)</th>" : ""}</tr></thead><tbody>
+    <table><thead><tr><th>المجموعة</th><th>تشغيلات</th><th>أصناف</th>${cost ? "<th>القيمة (جمهور)</th><th>القيمة (تكلفة)</th>" : ""}</tr></thead><tbody>
     ${line("expired", `<span class="badge ${o.expired.lots ? "b-err" : "b-ok"}">منتهي الصلاحية</span>`, o.expired)}
     ${o.by_month.map((m) => line(`near|${m.month}`, `<bdi dir="ltr">${expMonth(m.month)}</bdi>`, m)).join("")}
     ${line("no_expiry", `<span class="badge ${o.no_expiry.drug_lots ? "b-warn" : "b-info"}">رصيد بدون تاريخ صلاحية</span>`, o.no_expiry,
@@ -12001,11 +12001,11 @@ async function mountExpiryAll() {
   xl.addEventListener("click", busy(xl, async () => {
     const all = await everything();
     const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
-    const sum = (label, t) => [label, t.lots, t.items, t.qty, t.value, ...(cost ? [t.value_cost] : [])];
+    const sum = (label, t) => [label, t.lots, t.items, t.qty, ...(cost ? [t.value, t.value_cost] : [])];
     const dated = (r) => [r.name_en || r.name_ar, r.batch_no || "", r.expiry_date, r.days_left, r.qty, fmtStock(r.qty, it(r)), r.value];
     const cols = [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")];
     await exportXlsx(title, sub(), [
-      { name: "الملخص", columns: [Tx("المجموعة"), N("تشغيلات"), N("أصناف"), N("الكمية بالوحدة"), M("القيمة (جمهور)"), ...(cost ? [M("القيمة (تكلفة)")] : [])],
+      { name: "الملخص", columns: [Tx("المجموعة"), N("تشغيلات"), N("أصناف"), N("الكمية بالوحدة"), ...(cost ? [M("القيمة (جمهور)"), M("القيمة (تكلفة)")] : [])],
         rows: [sum("منتهي الصلاحية", o.expired), ...o.by_month.map((m) => sum(expMonth(m.month), m)), sum("رصيد بدون تاريخ صلاحية", o.no_expiry)] },
       { name: "منتهي الصلاحية", columns: cols, rows: all.expired.map(dated) },
       { name: "الشهور القادمة", columns: [Tx("الشهر"), ...cols], rows: all.near.map((r) => [expMonth(r.expiry_date.slice(0, 7)), ...dated(r)]) },

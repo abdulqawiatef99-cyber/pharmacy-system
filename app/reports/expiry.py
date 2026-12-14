@@ -104,8 +104,12 @@ class _Sum:
                 self.cost += cost * r["qty"] * 100
 
     def out(self, with_cost: bool) -> dict:
-        d = {"lots": self.lots, "items": len(self.items), "qty": self.qty, "value": self.value}
+        d = {"lots": self.lots, "items": len(self.items), "qty": self.qty}
         if with_cost:
+            # a group's money total is held back with the costs, as the stock-value panel is: the undated group
+            # alone can be most of the shelf. A lot's own value at the public price stays on its row, as in the
+            # short list (tests/test_stock_value_panel_browser.py)
+            d["value"] = self.value
             d["value_cost"] = cost_piasters(self.cost)
             d["no_cost_lots"] = self.no_cost_lots
         return d

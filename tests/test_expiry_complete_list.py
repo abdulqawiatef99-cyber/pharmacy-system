@@ -161,6 +161,9 @@ class TestMonthByMonth(Shelf, DBTestCase):
         o = exp.expiry_overview(self.db, blind, today=TODAY, months=6)
         self.assertFalse(o["with_cost"])
         self.assertNotIn("value_cost", o["by_month"][2])
+        self.assertNotIn("value", o["by_month"][2])          # a group's money total goes with the costs
+        self.assertNotIn("value", o["no_expiry"])
+        self.assertEqual(o["by_month"][2]["lots"], 2)        # the counts stay
         self.assertNotIn("value_cost", exp.expiry_list(self.db, blind, "near", today=TODAY, months=6)["rows"][0])
 
 
