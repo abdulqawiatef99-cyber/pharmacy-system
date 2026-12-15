@@ -1930,6 +1930,62 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import suppliers as sup
         return J({"items": sup.shortages(db, ctx_of(req))})
 
+    # ------------------------------------------------------------- كشكول النواقص (the shortage book)
+    # The staff write from their own accounts; each message keeps its author and its time. Nothing leaves
+    # the device: the pictures are files under this pharmacy's own upload folder.
+    async def _book_upload(req) -> tuple[str, list[tuple[bytes, str]]]:
+        from ..procurement import shortage_book as book
+        ctype = req.headers.get("content-type", "").lower()
+        if "json" in ctype:                    # a client with no picture: the text alone as JSON
+            b = await body(req)
+            if b.get("images"):
+                raise ValidationFailed("الصور تُرفع كـ multipart/form-data")
+            return str(b.get("text") or ""), []
+        if "multipart/form-data" not in ctype and "application/x-www-form-urlencoded" not in ctype:
+            raise ValidationFailed("ارفع الصور كـ multipart/form-data")
+        # the book's own ceiling, not the generic upload one: a bigger request is refused from its Content-Length
+        # before a single byte is read (review 14/12, P2)
+        _length_guard(req, book.MAX_IMAGES * book.MAX_IMAGE_BYTES + 64 * 1024, required=True)
+        # one more than the book takes, so the fifth picture is refused by the service with its Arabic message
+        form = await req.form(max_files=book.MAX_IMAGES + 1, max_fields=4)
+        ups = form.getlist("image") if hasattr(form, "getlist") else []
+        images = []
+        for up in ups:
+            if not hasattr(up, "read"):
+                continue
+            try:
+                data = await up.read(s.max_upload_bytes + 1)
+            finally:
+                await up.close()
+            if len(data) > s.max_upload_bytes:
+                raise ValidationFailed(msg("api.file_too_big"))
+            images.append((data, up.filename or ""))
+        return str(form.get("text") or ""), images
+
+    @handler
+    async def shortage_book_view(req):
+        from ..procurement import shortage_book as book
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            text, images = await _book_upload(req)
+            return J(await run_in_threadpool(book.post, db, s.upload_dir, ctx, text, images))
+        return J({"items": await off_loop(book.listing, db, ctx, _qlimit(req, 200, 500))})
+
+    @handler
+    async def shortage_book_convert(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.convert, db, ctx_of(req), req.path_params["id"],
+                                         str(b.get("item_id") or ""), b.get("qty")))
+
+    @handler
+    async def shortage_book_image(req):
+        from ..procurement import shortage_book as book
+        data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
+        return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
+                                                        "Cache-Control": "private, max-age=3600",
+                                                        "X-Content-Type-Options": "nosniff"})
+
     @handler
     async def customers_all(req):
         from ..sales import customers as cu
@@ -4787,6 +4843,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/suppliers/{id}/statement", supplier_statement),
         Route("/api/export/xlsx", export_xlsx, methods=["POST"]),
         Route("/api/shortages", shortages_list),
+        Route("/api/shortage-book", shortage_book_view, methods=["GET", "POST"]),
+        Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
+        Route("/api/shortage-book/images/{id}", shortage_book_image),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
         Route("/api/purchases/import", purchases_import, methods=["POST"]),

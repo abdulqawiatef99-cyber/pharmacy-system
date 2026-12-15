@@ -284,6 +284,12 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
     """What is written next to the shortage: a note and/or the quantity asked for. Empty note + no quantity
     clears it. items.write, the same permission that marks an item short."""
     ctx.require("items.write")
+    return save_shortage_note(db, ctx, item_id, note, qty)
+
+
+def save_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) -> dict | None:
+    """The write itself, without a permission of its own: each caller checks the permission its own screen
+    needs first (the shortage list: items.write; a message in the shortage book: shortages.convert)."""
     if note is not None and not isinstance(note, str):
         raise ValidationFailed("الملاحظة لازم تكون نص")      # a list or a flag is a mistake, not a note
     text = (note or "").strip()
