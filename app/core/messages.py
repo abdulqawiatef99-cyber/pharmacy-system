@@ -351,6 +351,15 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Invoice {sale_no} is not from the open shift: {amount} EGP will be counted in the drawer that is open "
               "now. Check the sale date and the amount before you confirm",
     },
+    # Review of 15/12/2026 (P1-3): the cashier answered a question about a drawer that is no longer the one that
+    # would receive the money. The lead-in says what actually happened, so the second question is not read as a
+    # repeat of the first.
+    "sale.old_delivery_drawer_changed": {
+        "ar": "فاتورة {sale_no}: خزينة استلام المبلغ اتغيّرت بعد ظهور السؤال، و{amount} ج هتتحسب على الخزينة المفتوحة الآن. "
+              "راجع الخزينة مرة أخرى قبل ما تأكد",
+        "en": "Invoice {sale_no}: the drawer receiving the money changed after the question was shown, and {amount} EGP "
+              "will be counted in the drawer that is open now. Check the drawer again before you confirm",
+    },
     "sale.hospital_batch_no_cost": {
         "ar": "تشغيلة مخزن المستشفى هذه بلا تكلفة مسجلة، فلا يمكن بيعها: سجّل رصيدها بتكلفتها أولًا",
         "en": "This hospital-store batch has no cost recorded and cannot be sold: record its balance with its cost first",

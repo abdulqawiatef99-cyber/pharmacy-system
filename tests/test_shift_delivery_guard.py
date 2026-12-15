@@ -249,7 +249,7 @@ class TestOpen(Guard):
             self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, d["id"], "delivered")
         self.cd.open(self.ctx, 0)                       # the lock this guard must not create
-        # owner 15/12 (review P1-1): an invoice sold in no shift settles into the first shift opened after it,
+        # review of 15/12 (P1-1): an invoice sold in no shift settles into the first shift opened after it,
         # so it asks first; the cashier's yes is what the screen sends back
         self.s.delivery_status(self.ctx, d["id"], "settled", confirm_old=True)
         self.assertEqual(self.expected(), 5000)

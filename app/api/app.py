@@ -3240,13 +3240,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if str(b.get("expiry") or "").strip() and not iso:
                 raise ValidationFailed(msg("count.expiry_invalid"))
             new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
                                          qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
-                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         reason=reason[:300] if isinstance(reason, str) else reason,
                                          confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
@@ -3254,9 +3255,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Request (أ): the lot an item-level increase is booked on, picked on the count screen."""
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.assign_surplus_batch, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id") or ""),
-                                         batch_id=str(b.get("batch_id") or "")))
+                                         batch_id=str(b.get("batch_id") or ""),
+                                         reason=reason[:300] if isinstance(reason, str) else reason))
 
     @handler
     async def counts_variances(req):
@@ -3586,8 +3589,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # amount. A missing flag is False, so nothing changes for the same-shift hand-in and an old invoice is
         # refused until the screen asks; the flag opens no permission — the same sales.create and the same device
         # check run before it either way.
+        # The yes carries the drawer the question named (confirm_shift). A yes without it is not accepted over HTTP,
+        # and the service compares it with the receiving shift resolved inside the posting transaction: the client
+        # says which drawer it saw, never which one gets the money.
+        shift = b.get("confirm_shift")
+        shift = shift if isinstance(shift, str) and shift else None
         return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
-                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True))
+                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True and shift is not None,
+                                         confirm_shift=shift))
 
     @handler
     async def sales_delivery_to_credit(req):
@@ -4044,6 +4053,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          str(b.get("expected") or "")))
 
     @handler
+    async def hikma_claim_issued_api(req):
+        """The claims this branch issued, and — for a period — the one that covers it beside a fresh read of its own
+        days (review of 15/12/2026: a claim recorded under the old rule is named with its difference). Read only:
+        nothing is issued or corrected here."""
+        from ..reports import hikma_claim as hk
+        ctx, q = ctx_of(req), req.query_params
+        return J(await off_loop(hk.issued_claims, db, ctx, q.get("branch") or "", q.get("from") or None,
+                                q.get("to") or None))
+
+    @handler
     async def hospital_store_settings_api(req):
         from ..inventory import hospital_store as hs
         ctx = await run_in_threadpool(ctx_of, req)
@@ -4181,11 +4200,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        rows = [("رصيد البداية", r["opening_cash"]), ("مبيعات نقدي", k.get("sale", 0)),
+        sale_rows = ([("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+                     if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
+        rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
-        cash_rows = "".join(f"<tr><td>{a}</td><td>{m(v)}</td></tr>" for a, v in rows if v or a == "رصيد البداية")
+        cash_rows = "".join(
+            f"<tr><td>{a}</td><td>{m(v)}</td></tr>"
+            + (f"<tr><td><small>منها من شيفتات قديمة ({r['delivery_in_old_count']})</small></td><td>{m(r['delivery_in_old'])}</td></tr>"
+               if a == "فلوس توصيل استلمتها" and r.get("delivery_in_old_count") else "")
+            for a, v in rows if v or a == "رصيد البداية")
         ch_rows = "".join(
             f"<tr><td>{'بطاقة' if c['method'] == 'card' else 'تحويل'} — {e(c['channel'])}</td>"
             f"<td>{m(c['amount'] - c.get('refunded', 0))}</td></tr>"
@@ -5020,6 +5045,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
+        Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
