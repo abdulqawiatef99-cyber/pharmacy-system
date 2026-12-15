@@ -1517,8 +1517,13 @@ function tourMark(part) {
   try { localStorage.setItem(tourStoreKey(), JSON.stringify(s)); } catch { /* storage blocked: kept for this tab */ }
 }
 const tourVisible = (el) => !!el && el.getClientRects().length > 0 && !el.closest("[hidden]");
+// a link inside the closed «المزيد» menu still has a box in today's browsers (the closed menu is kept laid out,
+// only not painted), so the box alone said "on screen": the tour ringed a link nobody could see, far down the
+// page, and when the menu grew by one entry the bubble left the window and «التالي» could not be pressed (1366x768).
+// What the browser itself calls visible decides, so such a step falls back to «المزيد» as it was written to.
+const tourShown = (el) => tourVisible(el) && (!el.checkVisibility || el.checkVisibility());
 function tourTarget(step) {
-  for (const sel of step[0].split("|")) { const el = [...document.querySelectorAll(sel)].find(tourVisible); if (el) return el; }
+  for (const sel of step[0].split("|")) { const el = [...document.querySelectorAll(sel)].find(tourShown); if (el) return el; }
   return null;
 }
 const tourAllowed = (step) => !step[3] || !!ME?.permissions?.includes(step[3]);
