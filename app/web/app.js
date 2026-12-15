@@ -7377,6 +7377,8 @@ async function viewHikmaClaim() {
     <details id="hkSet"><summary>عميل كل فرع والدفعة المقدمة</summary><div id="hkSetBox" class="muted">…</div></details>
     <div id="hkOut"></div></section>`;
   let R = null, REGEN = null, WHY = "";
+  // Display only: keep the signed amounts used by issue, regeneration and export.
+  const hospitalCredit = (total) => total < 0 ? `<p class="t-ok">رصيد لصالح المستشفى <b>${money(-total)}</b></p>` : "";
   // review P1: the owner picks each branch's customer (E-Stock codes 50 / 10 are only the default) and the advance
   const drawSet = async () => {
     const st = await api("/api/settings/hikma-claim");
@@ -7416,7 +7418,9 @@ async function viewHikmaClaim() {
     const moved = (want[0] && want[1] && (want[0] !== d.from || want[1] !== d.to))
       ? `<p class="muted small">التواريخ هتتغير لـ ${esc(dmy(want[0]))} → ${esc(dmy(want[1]))} بدل ${esc(dmy(d.from || ""))} → ${esc(dmy(d.to || ""))}.</p>` : "";
     $("#hkOut").innerHTML = `<h2>الفترة دي اتسجلت قبل كده</h2>
-      <p class="t-warn">مطالبة من ${esc(d.from || "")} إلى ${esc(d.to || "")} بإجمالي ${money(d.total || 0)} ج مسجلة${d.note ? ` — سبب آخر تعديل: ${esc(d.note)}` : ""}. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.</p>
+      <p class="t-warn">مطالبة من ${esc(d.from || "")} إلى ${esc(d.to || "")} بإجمالي ${money(Math.max(0, d.total || 0))} ج مسجلة${d.note ? ` — سبب آخر تعديل: ${esc(d.note)}` : ""}. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.</p>
+      ${hospitalCredit(d.total)}
+      <p class="t-warn" id="hkStale" hidden></p>
       ${moved}
       <label class="f">سبب إعادة التوليد <input id="hkWhy" maxlength="300" value="${esc(WHY)}"></label>
       <p class="t-warn small" id="hkWhyErr" hidden>اكتب سبب إعادة التوليد (٣ حروف على الأقل)</p>
@@ -7431,6 +7435,27 @@ async function viewHikmaClaim() {
       try { await load(d.claim_id); toast("المطالبة اتولدت تاني — راجع الأرقام واحفظها"); }
       catch (e2) { toast(e2.message, true); }
     }));
+    // Review of 15/12/2026 (Instinct, item 2): the stored total beside the same days read today, so a claim
+    // recorded before the counter-paid rule names its own difference before the owner regenerates it. Read only: the
+    // route writes nothing, and the block above still refuses the period until the reason is written.
+    if (d.claim_id && d.from && d.to) {
+      api(`/api/reports/hikma-claim/issued?branch=${$("#hkB").value}&from=${encodeURIComponent(d.from)}&to=${encodeURIComponent(d.to)}`)
+        .then((r) => {
+          const c = r.compare, el = $("#hkStale");
+          if (!el || !c || !c.comparable) return;
+          if (c.changed) {
+            el.hidden = false;
+            el.textContent = `⚠ الأرقام اتغيرت بعد ما المطالبة اتسجلت: المسجل ${money(c.stored.total)} ج، وإعادة الحساب`
+              + ` دلوقتي ${money(c.fresh.total)} ج — الفرق ${money(Math.abs(c.delta))} ج ${c.delta < 0 ? "أقل" : "أكتر"}.`
+              + " راجع الفرق قبل ما تعيد التوليد.";
+          } else if (!c.figures_agree) {
+            el.hidden = false;
+            el.textContent = "⚠ أرقام المطالبة المسجلة مش متسقة مع بعضها (الإجمالي والدفعة المقدمة والصافي):"
+              + " راجعها قبل ما تعيد التوليد.";
+          }
+        })
+        .catch(() => {});          // a warning that could not be read stays quiet; the block itself is unchanged
+    }
   };
   // Codex P2 on M-109 (the issue order): a claim for a period before the last one issued for the branch is refused,
   // and the message names that claim's period and the period to use instead. It stays on the screen where the
@@ -7452,16 +7477,58 @@ async function viewHikmaClaim() {
       <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
       ${sec("مخزن الصيدلية", R.pharmacy, "المطلوب")}${sec("مخزن مستشفيات الحكمة", R.hospital, "نصيبنا")}
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
-      <div class="totals"><div>إجمالي مستحقات الفترة<b>${money(R.due)}</b></div><div>− الدفعة المقدمة<b>${money(R.advance)}</b></div>
-        <div>صافي الفترة<b>${money(R.net)}</b></div><div>+ دفعة الفترة الجاية<b>${money(R.next_advance)}</b></div><div>إجمالي المطلوب<b>${money(R.total)}</b></div></div>
+      <div class="totals"><div>إجمالي مستحقات الفترة<b>${money(Math.max(0, R.due))}</b></div><div>− الدفعة المقدمة<b>${money(R.advance)}</b></div>
+        <div>صافي الفترة<b>${money(R.net)}</b></div><div>+ دفعة الفترة الجاية<b>${money(R.next_advance)}</b></div><div>إجمالي المطلوب<b>${money(Math.max(0, R.total))}</b></div></div>
+      ${hospitalCredit(R.total)}
       <p class="${a.matched_bp === 10000 ? "t-ok" : "t-warn"}">مطابقة حساب العميل: الفواتير على الحساب ${money(a.debit)} − مرتجع ${money(a.returns)} = ${money(a.net)} · قيمة المطالبة ${money(R.pharmacy.value + R.hospital.value)} · التطابق ${pct(a.matched_bp)}%${a.paid_not_on_account ? ` · اتدفع نقدي/بطاقة ومش على الحساب ${money(a.paid_not_on_account)}` : ""}</p>
       ${R.paid_at_counter ? `<p class="t-warn">⚠ ${R.invoices_list.filter((i) => i.settled).length} فاتورة اتدفعت كلها عند الكاشير (${money(R.paid_at_counter)} ج): المستشفى دفعها خلاص، فمش محسوبة في المطالبة. لو واحدة منها المفروض تبقى آجل، راجعها قبل ما تبعت المطالبة (فاتورة التوصيل تتحول من صفحتها: «حوّل النقدي إلى آجل»).</p>` : ""}
       ${R.part_paid_at_counter ? `<p class="t-err">⚠ ${R.invoices_list.filter((i) => i.paid && !i.settled).length} فاتورة اتدفع جزء منها عند الكاشير (${money(R.part_paid_at_counter)} ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.</p>` : ""}
       <details class="mt" ${R.paid_at_counter || R.part_paid_at_counter ? "open" : ""}><summary>فواتير الفترة (${R.invoices_list.length}) وطريقة دفعها</summary>
         <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الإجمالي</th><th>اتدفع عند الكاشير</th><th>على الحساب</th></tr></thead>
         <tbody>${R.invoices_list.map((i) => `<tr class="${i.paid && !i.settled ? "has-err" : ""}"><td>${i.sale_no}</td><td>${esc(dmy(dayOf(i.completed_at)))}</td><td class="num">${money(i.total)}</td><td class="num">${i.paid ? `${money(i.paid)}${i.tender ? ` <span class="muted small">${esc(i.tender)}</span>` : ""}` : "—"}</td><td class="num">${money(i.due - i.paid)}</td></tr>`).join("")}</tbody></table></div></details>
-      ${R.payments.length ? `<p class="muted">تحصيلات من المستشفى في الفترة: ${R.payments.map((p) => `${money(p.amount)}${p.note ? ` (${esc(p.note)})` : ""}`).join(" · ")}</p>` : ""}`;
+      ${R.payments.length ? `<p class="muted">تحصيلات من المستشفى في الفترة: ${R.payments.map((p) => `${money(p.amount)}${p.note ? ` (${esc(p.note)})` : ""}`).join(" · ")}</p>` : ""}
+      <details class="mt" id="hkIssuedBox"><summary>المطالبات المسجلة للفرع (<span id="hkIssuedN">…</span>)</summary><div id="hkIssued" class="muted small">…</div></details>`;
     $("#hkXH").disabled = $("#hkXI").disabled = false;
+    drawIssued();                    // the branch's issued claims, and each one's stored total beside today's read
+  };
+  // Review of 15/12/2026 (Instinct, item 2): «تنبيه لما إجمالي مطالبة مسجلة يختلف عن إعادة حسابها». Each issued
+  // claim of the branch is listed with what it stored, and «قارن» reads the same days again (read only, one claim at a
+  // time). «افتح وأعد التوليد» takes the owner to the block screen, where the reason is written and the figures are
+  // replaced on purpose.
+  const drawIssued = async () => {
+    const box = $("#hkIssued");
+    if (!box) return;
+    try {
+      const r = await api(`/api/reports/hikma-claim/issued?branch=${$("#hkB").value}`);
+      if (!$("#hkIssued")) return;                        // the screen moved on while the list was read
+      $("#hkIssuedN").textContent = r.claims.length;
+      box.className = "";
+      box.innerHTML = r.claims.length ? `<div class="tablewrap"><table><thead><tr><th>الفترة</th><th>المسجل</th><th>آخر تسجيل</th><th></th></tr></thead><tbody>
+        ${r.claims.map((c) => `<tr data-c="${esc(c.id)}"><td>${esc(dmy(c.from))} → ${esc(dmy(c.to))}</td><td class="num">${money(c.total)}</td>
+          <td class="muted">${esc(dmy(dayOf(c.corrected_at || c.issued_at)))}${c.corrected_at ? " (معدّلة)" : ""}</td>
+          <td><button class="btn small secondary" data-cmp>قارن</button> <button class="btn small secondary" data-open>افتح وأعد التوليد</button><div data-out class="small"></div></td></tr>`).join("")}
+        </tbody></table></div>` : `<p class="muted">مفيش مطالبات مسجلة للفرع ده.</p>`;
+      box.querySelectorAll("tr[data-c]").forEach((tr) => {
+        const c = r.claims.find((x) => x.id === tr.dataset.c);
+        tr.querySelector("[data-cmp]").addEventListener("click", () => withBusy(tr.querySelector("[data-cmp]"), async () => {
+          const out = tr.querySelector("[data-out]");
+          try {
+            const q = await api(`/api/reports/hikma-claim/issued?branch=${$("#hkB").value}&from=${c.from}&to=${c.to}`);
+            const k = q.compare;
+            if (!k || !k.comparable) { out.className = "small t-warn"; out.textContent = "مش ممكن تتقارن دلوقتي."; return; }
+            out.className = k.changed || !k.figures_agree ? "small t-warn" : "small t-ok";
+            out.textContent = k.changed
+              ? `المسجل ${money(k.stored.total)} · إعادة الحساب ${money(k.fresh.total)} · الفرق ${money(Math.abs(k.delta))} ${k.delta < 0 ? "أقل" : "أكتر"}`
+              : k.figures_agree ? "المسجل مطابق لإعادة الحساب." : "أرقام السطر المسجل مش متسقة مع بعضها.";
+          } catch (er) { out.className = "small t-warn"; out.textContent = er.message; }
+        }));
+        tr.querySelector("[data-open]").addEventListener("click", () => {
+          setDmy($("#hkF"), c.from);
+          setDmy($("#hkT"), c.to);
+          $("#hkGo").click();                              // the block screen, with the reason and the figures
+        });
+      });
+    } catch (er) { box.className = "small t-warn"; box.textContent = er.message; }
   };
   const sheets = (internal) => {
     const sh = [];
@@ -9905,19 +9972,24 @@ async function openDeliveries(host) {
       ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
         ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
     document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
-      const send = (confirmOld) => api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: confirmOld ? { status: b.dataset.dst, confirm_old: true } : { status: b.dataset.dst } });
+      // the yes names the drawer the question showed (confirm_shift); the server never takes a drawer from here
+      const send = (shiftSeen) => api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: shiftSeen ? { status: b.dataset.dst, confirm_old: true, confirm_shift: shiftSeen } : { status: b.dataset.dst } });
       try {
-        try { await send(false); }
-        catch (er) {
-          // review of 15/12/2026 (P1-1): an invoice from outside the open shift asks first, showing its sale date
-          // and amount; nothing was written by the refusal, and cancelling leaves it exactly as it was
-          if (er.code !== "old_delivery_confirm") throw er;
-          const dt = er.details || {};
-          // a native dialog is outside the page the translator walks: its labels go through the same dictionary here
-          // (the server's sentence already comes in the screen's language, X-UI-Lang)
-          const L = (ar) => (I18N.on ? trString(ar) || ar : ar);
-          if (!confirm(`${er.message}\n\n${L("تاريخ البيع")}: ${dayDmy(dt.sale_date)}\n${L("المبلغ")}: ${money(dt.amount)} ${L("ج")}`)) return;
-          await send(true);
+        let shiftSeen = null;
+        for (;;) {
+          try { await send(shiftSeen); break; }
+          catch (er) {
+            // review of 15/12/2026 (P1-1/P1-3): an invoice from outside the open shift asks first, showing its sale
+            // date, amount and the receiving drawer; nothing was written by the refusal, and cancelling leaves it
+            // exactly as it was. If the receiving drawer changed after the question, the server asks again.
+            if (er.code !== "old_delivery_confirm") throw er;
+            const dt = er.details || {};
+            // a native dialog is outside the page the translator walks: its labels go through the same dictionary here
+            // (the server's sentence already comes in the screen's language, X-UI-Lang)
+            const L = (ar) => (I18N.on ? trString(ar) || ar : ar);
+            if (!confirm(`${er.message}\n\n${L("تاريخ البيع")}: ${dayDmy(dt.sale_date)}\n${L("المبلغ")}: ${money(dt.amount)} ${L("ج")}${dt.register_name ? `\n${L("الخزينة")}: ${dt.register_name}` : ""}`)) return;
+            shiftSeen = dt.shift_id;
+          }
         }
         toast("تم التسجيل"); await openDeliveries(host);
       } catch (er) { toast(er.message, true); }
@@ -10101,7 +10173,7 @@ async function viewShift(opts = {}) {
     : `<span class="muted">مفيش كاش مع المندوب</span>`}</p><div id="shDelivBox"></div>`;
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح — ${esc(sh.register_name)}</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span>${deviceLink}</div>${moneyLink}
     ${sh.blind ? `<p class="badge b-info">ℹ عُدّ النقدية في الخزينة فئةً فئة واكتب العدد. تظهر النتيجة بعد الإغلاق.</p>`
-    : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div><div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>
+    : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div>${sh.delivery_in_count ? `<div>مبيعات المحل النقدية<b>${money(sh.store_cash_sales)}</b></div><div>فلوس توصيل استلمتها<b>${money(sh.delivery_in)}</b><span>${sh.delivery_in_count} ${sh.delivery_in_count === 1 ? "فاتورة" : "فواتير"}${sh.delivery_in_old_count ? ` · <span>منها من شيفتات قديمة</span> ${money(sh.delivery_in_old)}` : ""}</span></div>` : `<div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>`}
       <div>مرتجع وإلغاء<b>${money((k.refund || 0) + (k.void || 0))}</b></div><div>تحصيل آجل<b>${money(k.customer_payment || 0)}</b></div>
       <div>مصروفات<b>${money(k.payout || 0)}</b></div>${sh.rounding_total ? `<div>منها تقريب النقدي<b>${money(sh.rounding_total)}</b></div>` : ""}<div>المتوقع في الخزينة<b>${money(sh.expected_cash)}</b></div>
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}
