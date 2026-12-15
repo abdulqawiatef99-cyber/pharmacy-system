@@ -318,7 +318,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         hints.append(f"{len(moves)} حركة مرتجع أو إلغاء أو صرف أو إيداع في الشيفت")
     if old_shift_settlements:
         hints.append(f"{len(old_shift_settlements)} فاتورة توصيل اتسجل «وصل المبلغ» وهي من شيفت قديم: "
-                     f"مبلغها اتضاف على المتوقع في الشيفت ده. لو الفلوس ماتحطتش في الدرج في الشيفت ده، هتبان عجز بقيمتها")
+                     f"مبلغها اتضاف على المتوقع في الشيفت ده. لو الفلوس ماتحطتش في الخزينة في الشيفت ده، هتبان عجز بقيمتها")
     from . import delivery_credit
     fixed = delivery_credit.of_shift(db, ctx.org_id, shift_id)
     if fixed:
