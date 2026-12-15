@@ -35,6 +35,35 @@ def open_shift_id(db: Database, ctx: Context, branch_id: str | None = None) -> s
     return _register_shift(db, ctx, register["id"]) if register else None
 
 
+def shift_cash_lines(db: Database, s) -> tuple[dict, dict]:
+    """The shift's cash by kind and the display split of its `sale` cash, from ONE statement, so both come from the
+    same snapshot: a courier's hand-in recorded between two reads (the screen is read while sales keep writing)
+    cannot land in one figure and not the other (review blocker on P1-2).
+
+    Review of 15/12/2026 (P1-2): `sale` cash is what the store sold over the counter plus what couriers handed in
+    for delivery invoices; of the latter, the part from invoices that are not of this shift (its own shift is another
+    one, or it was completed before this shift opened: the same test as P1-1 and the hunt screen). Read from the
+    `cash_movements` rows `_expected` sums, so store_cash_sales + delivery_in == by_kind['sale'] by construction and
+    the expected cash is not touched."""
+    rows = db.all(
+        "SELECT m.kind, CASE WHEN m.kind='sale' AND x.kind='delivery' THEN m.ref_id END dref,"
+        " x.shift_id sold_shift, x.completed_at, sum(m.amount) amount FROM cash_movements m"
+        " LEFT JOIN sales x ON x.id=m.ref_id AND x.org_id=m.org_id AND m.kind='sale'"
+        " WHERE m.shift_id=? AND m.org_id=?"
+        " GROUP BY m.kind, dref, CASE WHEN m.kind='sale' AND x.kind='delivery' THEN x.shift_id END,"
+        " CASE WHEN m.kind='sale' AND x.kind='delivery' THEN x.completed_at END",
+        (s["id"], s["org_id"]))
+    by_kind: dict = {}
+    for r in rows:
+        by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + r["amount"]
+    held = [r for r in rows if r["dref"] and r["amount"]]
+    old = [r for r in held if r["sold_shift"] != s["id"] or (r["completed_at"] or "") < (s["opened_at"] or "")]
+    delivery_in = sum(r["amount"] for r in rows if r["dref"])
+    return by_kind, {"store_cash_sales": by_kind.get("sale", 0) - delivery_in, "delivery_in": delivery_in,
+                     "delivery_in_count": len(held), "delivery_in_old": sum(r["amount"] for r in old),
+                     "delivery_in_old_count": len(old)}
+
+
 def courier_cash(db: Database, org_id: str, branch_id: str) -> tuple[int, int]:
     """The delivery invoices whose cash is still with the courier: how many, and how much (piasters).
 
@@ -317,7 +346,7 @@ def redact_summary(ctx: Context, summary: dict) -> dict:
                 "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments",
                 # the cash in the courier's hand is drawer money too (review of the shift line, 10/12): a blind
                 # shift keeps the count of invoices, never the amount
-                "with_courier"):
+                "with_courier", "store_cash_sales", "delivery_in", "delivery_in_old"):
         out.pop(key, None)
     out["blind"] = True
     return out
@@ -408,8 +437,7 @@ class CashDrawer:
         if not s:
             raise NotFound(msg("cash.shift_not_found"))
         _report_access(self.db, ctx, s)
-        by_kind = {r["kind"]: r["t"] for r in self.db.all(
-            "SELECT kind, sum(amount) t FROM cash_movements WHERE shift_id=? GROUP BY kind", (shift_id,))}
+        by_kind, split = shift_cash_lines(self.db, s)
         where, args = _sales_of(s)
         card = self.db.one("SELECT coalesce(sum(paid_card),0) c, coalesce(sum(paid_transfer),0) t, coalesce(sum(rounding),0) rd,"
                            f" coalesce(sum(on_credit),0) cr, count(*) n FROM sales x WHERE {where}", args)
@@ -427,6 +455,7 @@ class CashDrawer:
                "sales_count": card["n"], "by_channel": by_channel, "with_courier": with_courier,
                # the shift screen says «كاش مع المندوب — N فاتورة» and links to the open deliveries (owner 10/12)
                "with_courier_count": courier_count,
+               **split,
                "card_refunds": rets["card"]["total"], "credit_refunds": rets["credit"]["total"],
                "transfer_refunds": rets["transfer"]["total"], "refund_payments": refund_payments}
         return redact_summary(ctx, out)
@@ -651,8 +680,7 @@ class CashDrawer:
         if not (ctx.can("cash.see_expected") or own_closed):
             raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
         full = {**dict(s)}
-        k = {r["kind"]: r["t"] for r in self.db.all(
-            "SELECT kind, sum(amount) t FROM cash_movements WHERE shift_id=? GROUP BY kind", (shift_id,))}
+        k, split = shift_cash_lines(self.db, s)
         where, args = _sales_of(s)
         sales = self.db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(paid_card),0) card,"
                             " coalesce(sum(paid_transfer),0) transfer, coalesce(sum(on_credit),0) credit,"
@@ -675,7 +703,7 @@ class CashDrawer:
                            " AND a.entity_type='sale' AND a.entity_id=x.id"
                            " WHERE +x.org_id=? AND x.shift_id=? AND a.action='cash.drawer_auto'"   # +: shift index
                            " AND json_extract(a.after_json, '$.outcome')='sent'", (ctx.org_id, shift_id))["n"]
-        expected = s["expected_cash"] if s["status"] == "closed" else self._expected(shift_id)
+        expected = s["expected_cash"] if s["status"] == "closed" else s["opening_cash"] + sum(k.values())   # the same rows as `k`
         full.update(cash_by_kind=k, sales_count=sales["n"], sales_total=sales["total"], card_total=sales["card"],
                     transfer_total=sales["transfer"], credit_total=sales["credit"], discount_total=sales["discount"],
                     rounding_total=sales["rounding"] - sum(r.pop("rounding") for r in rets.values())
@@ -687,7 +715,8 @@ class CashDrawer:
                     expected_cash=expected, opened_by_name=names.get(s["opened_by"]),
                     closed_by_name=names.get(s["closed_by"]),
                     counted_detail=json.loads(s["counted_detail"]) if s["counted_detail"] else None,
-                    drawer_manual=manual, drawer_manual_count=len(manual), drawer_auto_count=auto)
+                    drawer_manual=manual, drawer_manual_count=len(manual), drawer_auto_count=auto,
+                    **split)
         from . import shift_tools
         full.update(shift_tools.report_extras(self.db, ctx, dict(s)))
         return full

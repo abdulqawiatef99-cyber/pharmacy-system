@@ -35,7 +35,7 @@ class TestM9DeliverySettledLater(Base):
         sale = self._delivery()                                              # no shift open: shift_id NULL
         self.s.delivery_status(self.ctx, sale["id"], "delivered")   # the open waits for the check (owner 10/12)
         b = self.cd.open(self.ctx, 0)
-        self.s.delivery_status(self.ctx, sale["id"], "settled")
+        self.s.delivery_status(self.ctx, sale["id"], "settled", confirm_old=True)   # P1-1: no shift at sale time
         rb = self.cd.report(self.ctx, b)
         self.assertEqual((rb["cash_by_kind"].get("sale"), rb["sales_count"], rb["sales_total"]), (4000, 1, 4000))
 
@@ -51,7 +51,7 @@ class TestM9DeliverySettledLater(Base):
         self.cd.close(approved, 0, note="المندوب لسه معه الفلوس", float_ack=True)
         self.s.delivery_status(self.ctx, sale["id"], "delivered")   # the check the open waits for
         self.cd.open(self.ctx, 0)
-        self.s.delivery_status(self.ctx, sale["id"], "settled")
+        self.s.delivery_status(self.ctx, sale["id"], "settled", confirm_old=True)   # P1-1: another shift, asks first
         self.assertEqual(self.db.one("SELECT shift_id FROM sales WHERE id=?", (sale["id"],))["shift_id"], a)
 
 

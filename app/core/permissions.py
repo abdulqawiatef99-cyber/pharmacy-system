@@ -40,6 +40,8 @@ PERMISSIONS: dict[str, str] = {
     "purchases.return_by_box": "مرتجع مورد بالعلبة",
     "purchases.return_over_cost": "مرتجع للمورد من غير فاتورة بقيمة أعلى من التكلفة (بسبب مكتوب)",
     "inventory.read": "عرض المخزون",
+    "shortages.book": "كشكول النواقص: كتابة الرسائل والصور",
+    "shortages.convert": "تحويل رسالة في كشكول النواقص إلى صنف ناقص",
     "inventory.adjust": "تسويات المخزون",
     "inventory.count": "تسجيل الجرد",
     "costs.read": "عرض التكلفة والربح",
@@ -85,6 +87,7 @@ GROUPS: list[tuple[str, list[str]]] = [
                          "purchases.cancel", "purchases.return_bonus_part", "purchases.return_by_box", "purchases.return_over_cost", "items.read", "items.write", "items.add_duplicate", "items.price", "items.import", "items.no_return", "items.hidden",
                          "items.groups", "suppliers.read", "suppliers.write", "suppliers.pay", "suppliers.pay_advance"]),
     ("المخزون", ["inventory.read", "inventory.count", "inventory.adjust"]),
+    ("كشكول النواقص", ["shortages.book", "shortages.convert"]),
     ("النقدية", ["cash.close", "cash.manage", "expenses.record", "expenses.approve", "balances.correct"]),
     ("السلامة الدوائية", ["safety.read", "safety.override", "safety.override_critical",
                           "safety.manage", "safety.approve"]),
@@ -93,7 +96,7 @@ GROUPS: list[tuple[str, list[str]]] = [
 assert sorted(p for _, ps in GROUPS for p in ps) == sorted(PERMISSIONS), "every permission in one group"
 
 _EMPLOYEE = ["items.read", "suppliers.read", "purchases.read", "purchases.create", "purchases.edit",
-             "inventory.read", "inventory.count", "safety.read", "sales.read", "sales.create",
+             "inventory.read", "inventory.count", "shortages.book", "safety.read", "sales.read", "sales.create",
              "sales.return", "cash.close", "expenses.record"]
 
 # code -> (display name, permissions, default max discount in basis points)
@@ -104,9 +107,9 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str], int]] = {
         "sales.totals", "customers.manage", "cash.see_expected", "cash.manage", "notifications.read",
         "audit.read", "safety.override", "expenses.approve", "balances.correct", "users.permissions",
         "sales.refund_other_method", "sales.below_cost", "sales.credit",
-        "sales.delivery_to_credit"], 0),
+        "sales.delivery_to_credit", "shortages.convert"], 0),
     "pharmacist": ("صيدلي", _EMPLOYEE + [
-        "items.write", "purchases.approve", "customers.manage", "safety.override"], 0),
+        "items.write", "purchases.approve", "customers.manage", "safety.override", "shortages.convert"], 0),
     "assistant": ("مساعد", list(_EMPLOYEE), 0),
 }
 ROLE_ORDER = ["owner", "manager", "pharmacist", "assistant"]
@@ -115,10 +118,11 @@ PIN_LOGIN_ROLES = ("assistant", "pharmacist")
 PIN_SESSION_PERMISSIONS = frozenset({
     "items.read", "inventory.read", "safety.read", "sales.read", "sales.create", "sales.return", "cash.close",
     "sales.credit",      # kept only when the person has it (role or per-person grant): Codex P2 on #525
+    "shortages.book",    # the notebook is the staff's own: a PIN login keeps it (converting an item does not)
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-12-credit-owner-manager"
+ROLES_VERSION = "2026-12-14-shortage-book"
 
 
 @dataclass(frozen=True)

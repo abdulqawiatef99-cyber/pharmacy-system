@@ -10,11 +10,13 @@ from decimal import Decimal
 from openpyxl import Workbook
 
 from app.catalog import alternatives, gs1, service as cat
+from app.core.clock import local_today
 from app.inventory import service as inv
 from app.procurement.service import Procurement, import_consumption
 from tests.helpers import DBTestCase
 
-T = date.today()
+T = local_today()       # the pharmacy's day (Cairo), never the PC's: a machine in another zone
+                        # was asking the report for yesterday while the sale was filed under today
 GTIN = "0106221025012345"
 G = "\x1d"
 

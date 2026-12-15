@@ -249,7 +249,9 @@ class TestOpen(Guard):
             self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, d["id"], "delivered")
         self.cd.open(self.ctx, 0)                       # the lock this guard must not create
-        self.s.delivery_status(self.ctx, d["id"], "settled")
+        # review of 15/12 (P1-1): an invoice sold in no shift settles into the first shift opened after it,
+        # so it asks first; the cashier's yes is what the screen sends back
+        self.s.delivery_status(self.ctx, d["id"], "settled", confirm_old=True)
         self.assertEqual(self.expected(), 5000)
 
     def test_a_delivery_sold_with_no_shift_does_not_lock_the_drawer(self):
@@ -260,7 +262,7 @@ class TestOpen(Guard):
             self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, d["id"], "delivered")
         self.cd.open(self.ctx, 0)
-        self.s.delivery_status(self.ctx, d["id"], "settled")
+        self.s.delivery_status(self.ctx, d["id"], "settled", confirm_old=True)   # P1-1: sold in no shift, asks first
         row = self.db.one("SELECT status, settled_at FROM sale_deliveries WHERE sale_id=?", (d["id"],))
         self.assertEqual(row["status"], "settled")
         self.assertEqual(self.db.one("SELECT shift_id FROM sales WHERE id=?", (d["id"],))["shift_id"],

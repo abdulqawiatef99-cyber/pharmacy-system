@@ -1606,7 +1606,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qd, st = b.get("qty_delta"), b.get("set_to")
         return J(adjust.adjust(db, ctx_of(req), req.path_params["id"], qty_delta=_int(qd, "qty") if qd not in (None, "") else None,
                                set_to=_int(st, "qty") if st not in (None, "") else None, batch_id=b.get("batch_id") or None,
-                               reason=str(b.get("reason") or ""), note=b.get("note")))
+                               reason=str(b.get("reason") or ""), note=b.get("note"),
+                               new_batch=b.get("new_batch") if isinstance(b.get("new_batch"), dict) else None))
+
+    @handler
+    async def batch_expiry_correct(req):
+        """Review 14/12/2026 F7: correct a wrong expiry date on an existing lot (reason, audit row, notice)."""
+        from ..inventory import adjust
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed("البيانات غير صحيحة")
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(lambda: adjust.correct_expiry(
+            db, ctx, req.path_params["id"], req.path_params["batch_id"],
+            expiry=b.get("expiry"), reason=str(b.get("reason") or ""))))
 
     @handler
     async def losses_report(req):
@@ -1930,6 +1943,62 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import suppliers as sup
         return J({"items": sup.shortages(db, ctx_of(req))})
 
+    # ------------------------------------------------------------- كشكول النواقص (the shortage book)
+    # The staff write from their own accounts; each message keeps its author and its time. Nothing leaves
+    # the device: the pictures are files under this pharmacy's own upload folder.
+    async def _book_upload(req) -> tuple[str, list[tuple[bytes, str]]]:
+        from ..procurement import shortage_book as book
+        ctype = req.headers.get("content-type", "").lower()
+        if "json" in ctype:                    # a client with no picture: the text alone as JSON
+            b = await body(req)
+            if b.get("images"):
+                raise ValidationFailed("الصور تُرفع كـ multipart/form-data")
+            return str(b.get("text") or ""), []
+        if "multipart/form-data" not in ctype and "application/x-www-form-urlencoded" not in ctype:
+            raise ValidationFailed("ارفع الصور كـ multipart/form-data")
+        # the book's own ceiling, not the generic upload one: a bigger request is refused from its Content-Length
+        # before a single byte is read (review 14/12, P2)
+        _length_guard(req, book.MAX_IMAGES * book.MAX_IMAGE_BYTES + 64 * 1024, required=True)
+        # one more than the book takes, so the fifth picture is refused by the service with its Arabic message
+        form = await req.form(max_files=book.MAX_IMAGES + 1, max_fields=4)
+        ups = form.getlist("image") if hasattr(form, "getlist") else []
+        images = []
+        for up in ups:
+            if not hasattr(up, "read"):
+                continue
+            try:
+                data = await up.read(s.max_upload_bytes + 1)
+            finally:
+                await up.close()
+            if len(data) > s.max_upload_bytes:
+                raise ValidationFailed(msg("api.file_too_big"))
+            images.append((data, up.filename or ""))
+        return str(form.get("text") or ""), images
+
+    @handler
+    async def shortage_book_view(req):
+        from ..procurement import shortage_book as book
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            text, images = await _book_upload(req)
+            return J(await run_in_threadpool(book.post, db, s.upload_dir, ctx, text, images))
+        return J({"items": await off_loop(book.listing, db, ctx, _qlimit(req, 200, 500))})
+
+    @handler
+    async def shortage_book_convert(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.convert, db, ctx_of(req), req.path_params["id"],
+                                         str(b.get("item_id") or ""), b.get("qty")))
+
+    @handler
+    async def shortage_book_image(req):
+        from ..procurement import shortage_book as book
+        data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
+        return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
+                                                        "Cache-Control": "private, max-age=3600",
+                                                        "X-Content-Type-Options": "nosniff"})
+
     @handler
     async def customers_all(req):
         from ..sales import customers as cu
@@ -2058,6 +2127,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def reports_stock(req):
         from ..reports import service as rep_svc
         return J(await off_loop(rep_svc.stock_report, db, ctx_of(req)))
+
+    @handler
+    async def reports_expiry(req):
+        """The whole shelf by expiry (review 14/12 F2/F3): expired, month by month, and stock with no date."""
+        from ..reports import expiry as exp_svc
+        return J(await off_loop(exp_svc.expiry_overview, db, ctx_of(req)))
+
+    @handler
+    async def reports_expiry_list(req):
+        from ..reports import expiry as exp_svc
+        qp = req.query_params
+
+        def whole(name, default):
+            raw = qp.get(name)
+            if raw is None or raw == "":
+                return default
+            if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+                raise ValidationFailed(msg("api.limit_invalid"), code="expiry_page_invalid")
+            return int(raw)
+        return J(await off_loop(exp_svc.expiry_list, db, ctx_of(req), qp.get("group", ""), month=qp.get("month") or None,
+                                offset=whole("offset", 0), limit=whole("limit", exp_svc.PAGE_DEFAULT)))
 
     @handler
     async def expiry_alert(req):
@@ -2661,6 +2751,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
             saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
                      + (f" — و{n} من الرصيد الحالي اتسعّر صفر كمان" if n else "")}
+        elif saved.get("stock_price_left") and req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+            # review of #792: the notice rides a 200 body, so the refusal hook never translates it
+            saved = {**saved, "warning": translate(saved.get("warning")) or saved.get("warning")}
         return J(saved)
 
     @handler
@@ -3147,13 +3240,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if str(b.get("expiry") or "").strip() and not iso:
                 raise ValidationFailed(msg("count.expiry_invalid"))
             new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
                                          qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
-                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         reason=reason[:300] if isinstance(reason, str) else reason,
                                          confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
@@ -3161,9 +3255,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Request (أ): the lot an item-level increase is booked on, picked on the count screen."""
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.assign_surplus_batch, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id") or ""),
-                                         batch_id=str(b.get("batch_id") or "")))
+                                         batch_id=str(b.get("batch_id") or ""),
+                                         reason=reason[:300] if isinstance(reason, str) else reason))
 
     @handler
     async def counts_variances(req):
@@ -3488,8 +3584,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def sales_delivery(req):
         ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        # review of 15/12/2026 (P1-1): the cashier's yes after the screen showed him the sale's date and the
+        # amount. A missing flag is False, so nothing changes for the same-shift hand-in and an old invoice is
+        # refused until the screen asks; the flag opens no permission — the same sales.create and the same device
+        # check run before it either way.
+        # The yes carries the drawer the question named (confirm_shift). A yes without it is not accepted over HTTP,
+        # and the service compares it with the receiving shift resolved inside the posting transaction: the client
+        # says which drawer it saw, never which one gets the money.
+        shift = b.get("confirm_shift")
+        shift = shift if isinstance(shift, str) and shift else None
         return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
-                                         str((await body(req)).get("status", ""))))
+                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True and shift is not None,
+                                         confirm_shift=shift))
 
     @handler
     async def sales_delivery_to_credit(req):
@@ -3946,6 +4053,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          str(b.get("expected") or "")))
 
     @handler
+    async def hikma_claim_issued_api(req):
+        """The claims this branch issued, and — for a period — the one that covers it beside a fresh read of its own
+        days (review of 15/12/2026: a claim recorded under the old rule is named with its difference). Read only:
+        nothing is issued or corrected here."""
+        from ..reports import hikma_claim as hk
+        ctx, q = ctx_of(req), req.query_params
+        return J(await off_loop(hk.issued_claims, db, ctx, q.get("branch") or "", q.get("from") or None,
+                                q.get("to") or None))
+
+    @handler
     async def hospital_store_settings_api(req):
         from ..inventory import hospital_store as hs
         ctx = await run_in_threadpool(ctx_of, req)
@@ -4083,11 +4200,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        rows = [("رصيد البداية", r["opening_cash"]), ("مبيعات نقدي", k.get("sale", 0)),
+        sale_rows = ([("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+                     if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
+        rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
-        cash_rows = "".join(f"<tr><td>{a}</td><td>{m(v)}</td></tr>" for a, v in rows if v or a == "رصيد البداية")
+        cash_rows = "".join(
+            f"<tr><td>{a}</td><td>{m(v)}</td></tr>"
+            + (f"<tr><td><small>منها من شيفتات قديمة ({r['delivery_in_old_count']})</small></td><td>{m(r['delivery_in_old'])}</td></tr>"
+               if a == "فلوس توصيل استلمتها" and r.get("delivery_in_old_count") else "")
+            for a, v in rows if v or a == "رصيد البداية")
         ch_rows = "".join(
             f"<tr><td>{'بطاقة' if c['method'] == 'card' else 'تحويل'} — {e(c['channel'])}</td>"
             f"<td>{m(c['amount'] - c.get('refunded', 0))}</td></tr>"
@@ -4724,6 +4847,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/profit", profit_report),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
+        Route("/api/reports/expiry", reports_expiry),
+        Route("/api/reports/expiry/list", reports_expiry_list),
         Route("/api/alerts/expiry", expiry_alert),
         Route("/api/home", home_view),
         Route("/api/feedback", feedback_view, methods=["GET", "POST"]),
@@ -4761,6 +4886,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/owner/{kind}", owner_report),
         Route("/api/reports/invoices", invoices_report),
         Route("/api/items/{id}/adjust", item_adjust, methods=["POST"]),
+        Route("/api/items/{id}/batches/{batch_id}/expiry", batch_expiry_correct, methods=["POST"]),
         Route("/api/reports/losses", losses_report),
         Route("/api/supplier-returns", supplier_returns_api, methods=["GET", "POST"]),
         Route("/api/supplier-returns/{id}", supplier_returns_api),
@@ -4784,6 +4910,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/suppliers/{id}/statement", supplier_statement),
         Route("/api/export/xlsx", export_xlsx, methods=["POST"]),
         Route("/api/shortages", shortages_list),
+        Route("/api/shortage-book", shortage_book_view, methods=["GET", "POST"]),
+        Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
+        Route("/api/shortage-book/images/{id}", shortage_book_image),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
@@ -4916,6 +5045,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
+        Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),

@@ -344,6 +344,22 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "هذه الحالة مسجلة من قبل: حدّث الشاشة لترى الحالة الحالية",
         "en": "That state is already recorded: refresh the screen to see the current state",
     },
+    # Review of 15/12/2026 (P1-1): the hand-in of an invoice that is not from the open shift asks first, with the
+    # sale's date and the amount, instead of quietly adding the cash to the drawer that happens to be open now.
+    "sale.old_delivery_confirm": {
+        "ar": "فاتورة {sale_no} من خارج الشيفت المفتوح: {amount} ج هتتحسب على الخزينة المفتوحة الآن. راجع تاريخ البيع والمبلغ قبل ما تأكد",
+        "en": "Invoice {sale_no} is not from the open shift: {amount} EGP will be counted in the drawer that is open "
+              "now. Check the sale date and the amount before you confirm",
+    },
+    # Review of 15/12/2026 (P1-3): the cashier answered a question about a drawer that is no longer the one that
+    # would receive the money. The lead-in says what actually happened, so the second question is not read as a
+    # repeat of the first.
+    "sale.old_delivery_drawer_changed": {
+        "ar": "فاتورة {sale_no}: خزينة استلام المبلغ اتغيّرت بعد ظهور السؤال، و{amount} ج هتتحسب على الخزينة المفتوحة الآن. "
+              "راجع الخزينة مرة أخرى قبل ما تأكد",
+        "en": "Invoice {sale_no}: the drawer receiving the money changed after the question was shown, and {amount} EGP "
+              "will be counted in the drawer that is open now. Check the drawer again before you confirm",
+    },
     "sale.hospital_batch_no_cost": {
         "ar": "تشغيلة مخزن المستشفى هذه بلا تكلفة مسجلة، فلا يمكن بيعها: سجّل رصيدها بتكلفتها أولًا",
         "en": "This hospital-store batch has no cost recorded and cannot be sold: record its balance with its cost first",
@@ -1534,6 +1550,22 @@ MESSAGES.update({
     "catalog.reprice_already_reverted": {
         "ar": "تم التراجع عن هذا التعديل من قبل",
         "en": "This price change was already reverted",
+    },
+    "catalog.stock_price_left_one": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_one_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
+    },
+    "catalog.stock_price_left_many": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_many_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
     },
     "catalog.stock_price_required": {
         "ar": "الصنف له رصيد حالي: اختر هل يتغير سعره مع سعر الجمهور قبل الحفظ",
