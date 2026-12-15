@@ -246,7 +246,8 @@ class AutoBackup:
                     # drive letter the owner mapped himself (Z:) is still allowed.
                     raise ValidationFailed("مسار شبكة (\\\\server\\share) مرفوض للنسخ الاحتياطي؛ استخدم قرصًا "
                                            "متصلًا بالجهاز (زي Z:) أو فلاشة، وبعدين اضبطه من هنا")
-                if p.resolve() == self.backup_dir.resolve():
+                off, local = p.resolve(), self.backup_dir.resolve()
+                if off == local or backup_location._inside(off, local) or backup_location._inside(local, off):
                     raise ValidationFailed("هذا هو مجلد النسخ نفسه على الجهاز؛ اختر ذاكرة فلاش أو قرصًا آخر")
             new["offsite_dir"] = d
         with self.db.transaction():
@@ -290,7 +291,11 @@ class AutoBackup:
                              before={"folder": str(old)},
                              after={"folder": str(target), "copied": done["copied"], "already": done["already"],
                                     "files": done["files"], "bytes": done["bytes"]})
-                backup_location.save(self.state_dir, target, old)
+                try:
+                    backup_location.save(self.state_dir, target, old)
+                except OSError as e:
+                    raise ValidationFailed(f"مش قادر أحفظ الاختيار في فولدر البيانات ({e.__class__.__name__})؛ "
+                                           "ماغيرتش حاجة، والنسخ اللي اتنسخت فاضلة في الفولدر الجديد")
         self.wake.set()
         log.info("backups folder moved from %s to %s (%d copied)", old, target, done["copied"])
         return {"changed": True, "folder": str(target), "previous": str(old), **done}

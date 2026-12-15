@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 from datetime import datetime
@@ -25,6 +26,13 @@ FILE = "backup_location.json"
 SKIP_SUFFIXES = (".part", ".tmp")            # a half-written file is not a backup; never copied
 MARGIN = 256 * 1024 ** 2                     # left free on the new disk after the copy
 PROGRAM_ROOT = Path(__file__).resolve().parents[2]
+# The program's own files in a backups folder: only these are copied and counted (a folder the owner also keeps
+# other files in, or a drive root, never gets those copied or scanned). Files: every backup, the plain copy before a
+# database update, the E-Stock history copies, the launcher's restore files. Folders: the copies before a restore,
+# and the damaged database a restore set aside.
+OWN_FILES = re.compile(r"^(pharmacy-backup-.*\.zip|pre-migrate-UNVERIFIED-.*\.db|estock-archive-.*\.sqlite"
+                       r"|restored-.*\.zip|restore-FAILED-.*\.zip|restore-applied-.*\.zip)$")
+OWN_DIRS = re.compile(r"^(pre-restore|RAW-damaged-database-.*)$")
 
 
 def default_dir(data_dir: Path) -> Path:
@@ -86,6 +94,11 @@ def _existing(p: Path) -> Path:
     return p
 
 
+def disk_present(p: Path) -> bool:
+    """The folder's drive is there (D: may be unplugged or have another letter after a change of disks)."""
+    return Path(Path(p).anchor or "/").exists()
+
+
 def same_disk(a: Path, b: Path) -> bool | None:
     """Are the two folders on one disk? None when it cannot be told."""
     try:
@@ -110,6 +123,11 @@ def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -
     if _drive_type(p) == 4:
         raise ValidationFailed("القرص ده قرص شبكة؛ اختر قرصًا على الجهاز نفسه زي D:")
     target, data = p.resolve(), Path(data_dir).resolve()
+    if str(target).startswith(("\\\\", "//")) or _drive_type(target) == 4:
+        # a junction or a link on D: that leads to another machine's share
+        raise ValidationFailed("الفولدر ده بيوصل لجهاز تاني على الشبكة؛ اختر فولدر على قرص الجهاز نفسه زي D:")
+    if target.parent == target:
+        raise ValidationFailed("اختر فولدر جوه القرص مش القرص كله، مثلًا D:\\PharmacyBackups")
     if _inside(target, data) or _inside(data, target):
         raise ValidationFailed("ده فولدر بيانات البرنامج أو فيه؛ اختر فولدر تاني للنسخ زي D:\\PharmacyBackups")
     if offsite:
@@ -132,11 +150,26 @@ def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -
 
 
 def files_in(folder: Path) -> list[Path]:
-    """Every finished file under the folder (backups, pre-restore copies, raw copies), never a .part file."""
+    """The program's own finished files in the folder (backups, pre-restore copies, raw copies), never a .part
+    file and never anything else the folder holds: only the top level and the program's own sub-folders are read."""
     folder = Path(folder)
-    if not folder.is_dir():
+    out: list[Path] = []
+    try:
+        entries = list(folder.iterdir()) if folder.is_dir() else []
+    except OSError:
         return []
-    return sorted(f for f in folder.rglob("*") if f.is_file() and not f.name.endswith(SKIP_SUFFIXES))
+    for e in entries:
+        try:
+            if e.is_symlink():
+                continue
+            if e.is_file() and OWN_FILES.match(e.name):
+                out.append(e)
+            elif e.is_dir() and OWN_DIRS.match(e.name):
+                out += [f for f in e.rglob("*") if f.is_file() and not f.is_symlink()
+                        and not f.name.endswith(SKIP_SUFFIXES)]
+        except OSError:
+            continue
+    return sorted(out)
 
 
 def usage(folder: Path) -> dict:

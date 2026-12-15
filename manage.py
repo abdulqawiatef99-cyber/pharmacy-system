@@ -225,7 +225,8 @@ def _backups(chosen: str | None, s: config.Settings, sub: str = "") -> Path:
         from app.core import backup_location
         old = backup_location.default_dir(s.data_dir)
         named = Path(chosen)
-        if (s.backup_path != old and named.is_absolute()
+        # a chosen disk that is not there (unplugged, letter changed) must not stop a restore: the named folder then
+        if (s.backup_path != old and named.is_absolute() and backup_location.disk_present(s.backup_path)
                 and named.resolve() == (old / sub if sub else old).resolve()):
             return s.backup_path / sub if sub else s.backup_path
         return named

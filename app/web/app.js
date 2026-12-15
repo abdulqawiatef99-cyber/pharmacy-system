@@ -668,7 +668,7 @@ const FAST_API = /^\/api\/sales\/[^/]+\/devices$/;
 // import, printing, an export, a purchase plan, approving a stock count
 const SLOW_API = /^\/api\/(reports|backup|imports|print|export|procurement)(\/|$)|^\/api\/(purchases|hospital-store)\/import$|^\/api\/counts\/[^/]+\/approve$|^\/api\/contracts\/[^/]+\/report$/;
 // moving a whole database or package through the server: minutes, and a restore can be gigabytes
-const LONG_API = /^\/api\/(setup\/restore|settings\/device-restore\/(preview|apply))$/;
+const LONG_API = /^\/api\/(setup\/restore|settings\/device-restore\/(preview|apply)|backup\/local-dir)$/;
 const UPDATE_API = /^\/api\/system\/update$/;            // POST prepares and installs an update; GET is just the status
 function apiWait(method, apiPath) {
   if (FAST_API.test(apiPath)) return API_FAST_MS;

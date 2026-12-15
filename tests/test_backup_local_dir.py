@@ -172,6 +172,57 @@ class TestCopyAndSwitch(LocalDirCase):
         self.assertIn("backup.local_dir", audit.ACTION_LABELS)
 
 
+class TestReviewFixes(LocalDirCase):
+    """Independent review 15/12: a drive root or a folder holding other files is never copied or scanned whole;
+    the flash folder may not sit inside the local folder; a link to a share is refused; a missing chosen disk does
+    not stop a restore; a failed save of the choice is an Arabic refusal."""
+
+    def test_a_drive_root_is_refused(self):
+        root = Path(self.tmp.anchor)
+        with self.assertRaises(ValidationFailed) as cm:
+            backup_location.validate(str(root), data_dir=self.data, current=self.old, offsite=None)
+        self.assertIn("القرص كله", str(cm.exception))
+
+    def test_only_the_programs_own_files_are_copied_and_counted(self):
+        before = self.seed_old()
+        (self.old / "other").mkdir()
+        (self.old / "other" / "personal.txt").write_text("x")
+        (self.old / "notes.txt").write_text("x")
+        out = self.ab.change_local_dir(self.ctx, str(self.new))
+        self.assertEqual(out["copied"], len(before))
+        self.assertFalse((self.new / "other").exists())
+        self.assertFalse((self.new / "notes.txt").exists())
+        self.assertEqual(self.ab.status(self.ctx)["local"]["old"][0]["count"], len(before))
+
+    def test_the_flash_folder_may_not_be_inside_the_local_folder(self):
+        self.ab.change_local_dir(self.ctx, str(self.new))
+        with self.assertRaises(ValidationFailed):
+            self.ab.update_settings(self.ctx, {"offsite_dir": str(self.new / "flash")})
+
+    def test_a_folder_that_resolves_to_a_share_is_refused(self):
+        with mock.patch.object(backup_location, "_drive_type", side_effect=lambda p: 4 if p == self.new.resolve() else None), \
+                self.assertRaises(ValidationFailed):
+            self.ab.change_local_dir(self.ctx, str(self.new))
+        self.assert_unchanged()
+
+    def test_a_failed_save_is_refused_in_arabic_and_changes_nothing(self):
+        self.seed_old()
+        with mock.patch.object(backup_location, "save", side_effect=PermissionError("denied")), \
+                self.assertRaises(ValidationFailed):
+            self.ab.change_local_dir(self.ctx, str(self.new))
+        self.assert_unchanged()
+        self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action='backup.local_dir'"))
+
+    def test_a_missing_chosen_disk_keeps_the_restore_copy_where_the_launcher_said(self):
+        import manage
+        backup_location.save(self.data, Path("/no-such-disk-xyz/PharmacyBackups"), self.old)   # only written, never made
+        s = replace(config.load(), data_dir=self.data, backup_dir=None)
+        self.assertEqual(manage._backups(str(self.old / "pre-restore"), s, "pre-restore"),
+                         Path("/no-such-disk-xyz/PharmacyBackups/pre-restore"))
+        with mock.patch.object(backup_location, "disk_present", return_value=False):
+            self.assertEqual(manage._backups(str(self.old / "pre-restore"), s, "pre-restore"), self.old / "pre-restore")
+
+
 class TestEveryUserFollows(LocalDirCase):
     def switch(self):
         self.seed_old()
@@ -318,3 +369,17 @@ class TestLocalDirAPI(DBTestCase):
         self.assertFalse((self.data / backup_location.FILE).exists())
         r = self.c.post("/api/backup/local-dir", json={"folder": "relative"}, headers=H)
         self.assertEqual(r.status_code, 422, r.text)
+
+    def test_not_from_another_pc(self):
+        app = self.c.app
+
+        async def from_another_pc(scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope, client=("192.168.1.50", 51515))
+            await app(scope, receive, send)
+        c = TestClient(from_another_pc, base_url="http://127.0.0.1:8000")
+        r = c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        r = c.post("/api/backup/local-dir", json={"folder": str(self.new)}, headers=H)
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertFalse(self.new.exists())

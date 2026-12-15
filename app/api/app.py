@@ -2395,7 +2395,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             autob.update_settings(ctx, await body(req))
-        out = autob.status(ctx)
+        out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
         return J(out)
@@ -2406,9 +2406,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         folder. The copy (every backup, checked by sha256) can take minutes: off the event loop."""
         ctx = ctx_of(req)
         ctx.require("settings.manage")
+        # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
+        # screen, as the restore (security review 15/12)
+        _own_screen_only(req)
+        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise Forbidden(msg("backup.local_dir_local_only"))
         b = await body(req)
         done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
-        out = autob.status(ctx)
+        out = await run_in_threadpool(autob.status, ctx)
         out["moved"] = done
         out["last_restore"] = restore_report()
         out["restore_failure"] = restore_failure()
