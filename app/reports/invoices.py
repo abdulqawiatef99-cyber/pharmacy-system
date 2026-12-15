@@ -62,8 +62,11 @@ def _lines_and_allocations(db: Database, sale_ids: list[str]) -> tuple[dict, dic
             line_ids.append(l["id"])
     for k in range(0, len(line_ids), _CHUNK):
         part = line_ids[k:k + _CHUNK]
-        for a in db.all("SELECT sale_line_id, id, rowid rid, qty_base, returned_qty, unit_price, pack_price, pack_size, unit_cost"
-                        f" FROM sale_allocations WHERE sale_line_id IN ({','.join('?' * len(part))}) ORDER BY rowid", tuple(part)):
+        # the batch's expiry rides along (owner 15/12: the invoice preview shows which box went out); the batch is
+        # the sale's own org's, as the allocation it is joined to
+        for a in db.all("SELECT a.sale_line_id, a.id, a.rowid rid, a.qty_base, a.returned_qty, a.unit_price, a.pack_price,"
+                        " a.pack_size, a.unit_cost, b.expiry_date FROM sale_allocations a LEFT JOIN batches b ON b.id=a.batch_id"
+                        f" WHERE a.sale_line_id IN ({','.join('?' * len(part))}) ORDER BY a.rowid", tuple(part)):
             a = dict(a)
             allocs_of.setdefault(a.pop("sale_line_id"), []).append(a)
     return lines_of, allocs_of
@@ -251,6 +254,8 @@ def _figures(r: dict, lines_of: dict, allocs_of: dict, history: dict, show_cost:
                           "base_unit_name": l["base_unit_name"], "pack_unit_name": l["pack_unit_name"], "qty": l["qty_base"], "returned": returned, "gross": gross,
                           "discount_bp": l["discount_bp"], "invoice_share": l["invoice_share"] or 0,
                           "official_prices": prices, "net": net, "contract": l["discount_source"] == "contract",
+                          # expiry and quantity of each batch the line was sold from; never its cost
+                          "expiries": [{"expiry_date": a["expiry_date"], "qty": a["qty_base"]} for a in allocs],
                           "hidden": bool(l["hidden"]) and not hidden_ok})
     if show_cost:
         # exact costs are added up and rounded once per invoice (and once for the period by the caller)
