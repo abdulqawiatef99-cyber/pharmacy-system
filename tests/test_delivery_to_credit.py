@@ -341,16 +341,51 @@ class TestHospitalClaim(Case):
                             (hosp, self.ctx.org_id, "مستشفى تجربة شبين", 10_000_000, "كود إي ستوك: 50"))
         d = self.delivery(customer=hosp)
         before = hk.claim(self.db, self.ctx, "shibin", today(), today())
-        self.assertEqual(before["invoices"], 1)
+        self.assertEqual(before["invoices"], 1)                   # the invoice is in the period's list
         self.assertEqual((before["account"]["debit"], before["account"]["paid_not_on_account"]), (0, 4000))
-        self.assertLess(before["account"]["matched_bp"], 10000)
+        # the claim reads the invoice's tender (hikma-claim-payment): paid at the counter means the hospital already
+        # paid it, so nothing is claimed for it — the two sides of the account agree at zero, and the invoice is owed
+        # only after it is corrected to credit
+        self.assertEqual(before["due"], 0)
+        self.assertEqual(before["account"]["matched_bp"], 10000)
         dc.to_credit(self.db, self.ctx, d["id"], REASON)
         after = hk.claim(self.db, self.ctx, "shibin", today(), today())
         self.assertEqual((after["account"]["debit"], after["account"]["net"], after["account"]["paid_not_on_account"]),
                          (4000, 4000, 0))
         self.assertEqual(after["account"]["matched_bp"], 10000)
-        # what is claimed from the hospital is the same invoice, the same value
-        self.assertEqual((after["invoices"], after["due"]), (before["invoices"], before["due"]))
+        # the same invoice, now owed by the hospital: it is the claim's to collect
+        self.assertEqual((after["invoices"], before["invoices"]), (1, 1))
+        self.assertGreater(after["due"], before["due"])
+
+
+    def test_a_correction_after_the_claim_was_issued_reverses_nothing_until_that_claim_is_regenerated(self):
+        """Codex P1 on 807. January left the cash delivery out as paid. It is corrected to credit after January was
+        issued, then returned: January never charged it, so nothing comes off this period for it. Once January is
+        regenerated - it now charges the invoice - the same return is reversed."""
+        import time
+        hosp = new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO customers (id, org_id, name, credit_limit, notes) VALUES (?,?,?,?,?)",
+                            (hosp, self.ctx.org_id, "مستشفى تجربة شبين", 10_000_000, "كود إي ستوك: 50"))
+        d = self.delivery(customer=hosp)
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET completed_at='2026-01-05T10:00:00.000000Z' WHERE id=?", (d["id"],))
+        jan = hk.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31")
+        self.assertEqual(jan["due"], 0)                                  # paid at the counter: not in the claim
+        saved = hk.issue(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", expected=jan["fingerprint"])["saved"]
+        time.sleep(0.01)                                                 # the correction is stamped after the issue
+        dc.to_credit(self.db, self.ctx, d["id"], REASON)
+        self.s.return_items(self.ctx, d["id"], {d["lines"][0]["id"]: 2}, refund_method="credit", reason="مرتجع تجربة")
+        now = hk.claim(self.db, self.ctx, "shibin", today(), today())
+        self.assertEqual((now["previous_returns"]["due"], now["previous_returns"]["rows"]), (0, []))
+        self.assertGreaterEqual(now["due"], 0)                           # and never a negative claim out of it
+        time.sleep(0.01)
+        again = hk.claim(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", regen=saved["id"])
+        self.assertGreater(again["due"], 0)                              # January now charges the corrected invoice
+        hk.issue(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", note="تصحيح طريقة الدفع بعد التسجيل",
+                 regen=saved["id"], expected=again["fingerprint"])
+        after = hk.claim(self.db, self.ctx, "shibin", today(), today())
+        self.assertEqual(after["previous_returns"]["due"], again["due"])  # what January charged comes back off
 
 
 class TestAPI(APICase):

@@ -6554,8 +6554,8 @@ async function viewSalesAdvanced() {
   let R = null, item = null, open = null, loadSeq = 0;
   let marks = [""];     // where each listed page starts: "" = the newest invoice, else the last invoice of the page before
   app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك</a></div>
-    <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "today" ? "on" : ""}">${t}</button>`).join("")}</div>
-      <label class="f">من ${dmyField('id="iF"', isoDay(now))}${timeField('id="iFh" aria-label="من الساعة"', "00:00")}</label>
+    <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "week" ? "on" : ""}">${t}</button>`).join("")}</div>
+      <label class="f">من ${dmyField('id="iF"', isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 12)))}${timeField('id="iFh" aria-label="من الساعة"', "00:00")}</label>
       <label class="f">إلى ${dmyField('id="iT"', isoDay(now))}${timeField('id="iTh" aria-label="إلى الساعة"', "23:59")}</label></div>
     <div class="row tags mt" role="group" aria-label="نوع الفاتورة">${INV_TYPES.map(([k, t]) => `<button type="button" class="chip tgl" data-it="${k}" aria-pressed="false">${t}</button>`).join("")}</div>
     <p class="muted small">بدون اختيار = كل الفواتير المكتملة. إذا اخترت أكثر من نوع تظهر الفواتير من أي منها. "ملغاة" و"معلقة" كل منهما بمفردها.</p>
@@ -6775,7 +6775,7 @@ async function viewSalesSimple() {
   const all = ME.permissions.includes("sales.totals");
   app.innerHTML = `
   <section class="panel"><h1>فواتير البيع</h1>
-    ${all ? rangeBar("sRange", "today") : `<div class="row"><label class="f">اليوم${dmyField('id="sDay"', localDay(), { readonly: true, calendar: false })}</label></div>`}
+    ${all ? rangeBar("sRange", "week") : `<div class="row"><label class="f">اليوم${dmyField('id="sDay"', localDay(), { readonly: true, calendar: false })}</label></div>`}
     <div class="row"><label class="f">أو رقم الفاتورة<input id="sNo" inputmode="numeric" placeholder="مثال: 125"></label>
       <button class="btn secondary" id="sGo">عرض</button></div></section>
   <section class="panel" id="sRep"><div class="row between"><h2 id="sTitle"></h2>${reportTools("sales-list")}</div>
@@ -7429,7 +7429,7 @@ async function viewHikmaClaim() {
     const a = R.account;
     $("#hkSave").disabled = false;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
-    $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(R.from)} إلى ${esc(R.to)} (${R.invoices} فاتورة)</h2>
+    $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
       ${R.saved ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>` : ""}
       ${R.no_cost_lines ? `<p class="t-err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر. راجعها قبل ما تبعت المطالبة.</p>` : ""}
       <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
@@ -7437,7 +7437,13 @@ async function viewHikmaClaim() {
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
       <div class="totals"><div>إجمالي مستحقات الفترة<b>${money(R.due)}</b></div><div>− الدفعة المقدمة<b>${money(R.advance)}</b></div>
         <div>صافي الفترة<b>${money(R.net)}</b></div><div>+ دفعة الفترة الجاية<b>${money(R.next_advance)}</b></div><div>إجمالي المطلوب<b>${money(R.total)}</b></div></div>
-      <p class="${a.matched_bp === 10000 ? "t-ok" : "t-warn"}">مطابقة حساب العميل: الفواتير على الحساب ${money(a.debit)} − مرتجع ${money(a.returns)} = ${money(a.net)} · قيمة المطالبة ${money(R.pharmacy.value + R.hospital.value)} · التطابق ${pct(a.matched_bp)}%${a.paid_not_on_account ? ` · اتدفع نقدي/بطاقة ومش على الحساب ${money(a.paid_not_on_account)}` : ""}</p>`;
+      <p class="${a.matched_bp === 10000 ? "t-ok" : "t-warn"}">مطابقة حساب العميل: الفواتير على الحساب ${money(a.debit)} − مرتجع ${money(a.returns)} = ${money(a.net)} · قيمة المطالبة ${money(R.pharmacy.value + R.hospital.value)} · التطابق ${pct(a.matched_bp)}%${a.paid_not_on_account ? ` · اتدفع نقدي/بطاقة ومش على الحساب ${money(a.paid_not_on_account)}` : ""}</p>
+      ${R.paid_at_counter ? `<p class="t-warn">⚠ ${R.invoices_list.filter((i) => i.settled).length} فاتورة اتدفعت كلها عند الكاشير (${money(R.paid_at_counter)} ج): المستشفى دفعها خلاص، فمش محسوبة في المطالبة. لو واحدة منها المفروض تبقى آجل، راجعها قبل ما تبعت المطالبة (فاتورة التوصيل تتحول من صفحتها: «حوّل النقدي إلى آجل»).</p>` : ""}
+      ${R.part_paid_at_counter ? `<p class="t-err">⚠ ${R.invoices_list.filter((i) => i.paid && !i.settled).length} فاتورة اتدفع جزء منها عند الكاشير (${money(R.part_paid_at_counter)} ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.</p>` : ""}
+      <details class="mt" ${R.paid_at_counter || R.part_paid_at_counter ? "open" : ""}><summary>فواتير الفترة (${R.invoices_list.length}) وطريقة دفعها</summary>
+        <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الإجمالي</th><th>اتدفع عند الكاشير</th><th>على الحساب</th></tr></thead>
+        <tbody>${R.invoices_list.map((i) => `<tr class="${i.paid && !i.settled ? "has-err" : ""}"><td>${i.sale_no}</td><td>${esc(dmy(dayOf(i.completed_at)))}</td><td class="num">${money(i.total)}</td><td class="num">${i.paid ? `${money(i.paid)}${i.tender ? ` <span class="muted small">${esc(i.tender)}</span>` : ""}` : "—"}</td><td class="num">${money(i.due - i.paid)}</td></tr>`).join("")}</tbody></table></div></details>
+      ${R.payments.length ? `<p class="muted">تحصيلات من المستشفى في الفترة: ${R.payments.map((p) => `${money(p.amount)}${p.note ? ` (${esc(p.note)})` : ""}`).join(" · ")}</p>` : ""}`;
     $("#hkXH").disabled = $("#hkXI").disabled = false;
   };
   const sheets = (internal) => {
@@ -8299,7 +8305,30 @@ POS_COMPACT.addEventListener("change", () => {
     tools.open = !POS_COMPACT.matches;
     syncQuick();
   }
+  placePosActions();
 });
+// The buttons row («التوصيلات المفتوحة», «اطبع آخر إيصال», «الخزينة», «ملخص اليوم») is on the screen where there is
+// room for it and inside «روابط البيع» on the small cashier layout (15/12/2026: the layout review that
+// found the invoice pane at 0 on a phone). It is the same element either way — never a second copy, so the ids and
+// their listeners stay one per screen — and the move costs the invoice no height.
+let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
+function placePosActions() {
+  const row = $(".pos-actions");
+  if (!row) return;
+  if (!POS_ACTIONS_HOME) {                    // where the row is drawn: kept once, so it goes back to its own place
+    POS_ACTIONS_HOME = row.parentElement;
+    POS_ACTIONS_AFTER = row.previousElementSibling;
+  }
+  const want = POS_COMPACT.matches ? $("#posTools .pos-tools-content") : POS_ACTIONS_HOME;
+  if (!want || row.parentElement === want) return;
+  if (want === POS_ACTIONS_HOME && POS_ACTIONS_AFTER && POS_ACTIONS_AFTER.parentElement === want) {
+    want.insertBefore(row, POS_ACTIONS_AFTER.nextSibling);      // exactly where it was, not at the top of the screen
+  } else if (want === POS_ACTIONS_HOME) {
+    want.append(row);
+  } else {
+    want.prepend(row);                                          // first thing in «روابط البيع»
+  }
+}
 const POS = { rcpt: {}, saving: null, adding: new Map(), completing: false };
 // The payment of an open invoice (method, wallet/card channel, split and its parts) is kept WITH that invoice, by its id,
 // so moving to another invoice and back finds it as it was left (owner at the machine: a credit invoice came back
@@ -8475,11 +8504,17 @@ function drawPos(tabs) {
       </div>
       <div id="posSafety"></div>
       ${quickAbove() ? "" : `<div id="posQuick"></div>`}
+      <div class="row pos-actions noprint">
+        <button type="button" class="btn secondary" id="posDeliv">📋 التوصيلات المفتوحة</button>
+        ${lastSale() ? `<button type="button" class="btn secondary" id="posLast">🧾 اطبع آخر إيصال (رقم ${esc(lastSale().no)})</button>` : ""}
+        <button type="button" class="btn secondary" id="posShift">💰 الخزينة</button>
+        ${ME.permissions.includes("sales.totals") ? `<button type="button" class="btn secondary" id="posSummary">ملخص اليوم</button>` : ""}
+      </div>
       <details id="posTools" ${POS_COMPACT.matches ? "" : "open"}>
         <summary>روابط البيع</summary>
         <div class="pos-tools-content">
       <p class="keys"><kbd>Enter</kbd> يضيف علبة · <kbd>Shift+Enter</kbd> يضيف وحدة · <kbd>Alt+Enter</kbd> علبة + شريط مع بعض · <kbd>Enter</kbd> على البحث الفاضي: للدفع، و<kbd>Enter</kbd> تاني: إتمام البيع · ${posKeysHtml()}</p>
-          <p class="muted mt">${ME.permissions.includes("sales.totals") ? `<a href="#" id="posSummary">ملخص اليوم</a> · ` : ""}<a href="#" id="posShift">الخزينة</a> · <a href="#" id="posDeliv">التوصيلات المفتوحة</a>${lastSale() ? ` · <a href="#" id="posLast">🧾 اطبع إيصال آخر فاتورة (رقم ${esc(lastSale().no)})</a>` : ""}${ME.permissions.includes("cash.manage") ? ` · <a href="#" id="posKick">فتح الدرج (F8)</a>` : ""}</p><div id="posSum"></div>
+          <p class="muted mt">${ME.permissions.includes("cash.manage") ? `<a href="#" id="posKick">فتح الدرج (F8)</a>` : ""}</p><div id="posSum"></div>
         </div>
       </details>
     </section>
@@ -8609,6 +8644,12 @@ function drawPos(tabs) {
       return r;
     }));
   };
+  // every render writes a new row into new markup, so the place it belongs is read again here: keeping the parent from
+  // the previous render pointed at a detached node, and the row was moved into it and vanished from the screen on the
+  // second render (Codex P1 on 803).
+  POS_ACTIONS_HOME = null;
+  POS_ACTIONS_AFTER = null;
+  placePosActions();
   bindPosExtras();
 }
 
@@ -9216,6 +9257,7 @@ function renderSide() {
         ${s.stock_owner === "hospital" ? `<p class="badge b-warn">البيع من مخزن المستشفى، على حساب المستشفى</p>` : ""}` : ""}
       <label class="f mt">العميل ${s.kind === "delivery" ? "" : "(اختياري)"}
         <input id="posCust" placeholder="الاسم أو الموبايل أو الكود" value="${s.customer ? esc(s.customer.name) : ""}" autocomplete="off"></label>
+      ${s.hikma_branch ? `<p class="badge b-warn">🏥 عميل الحكمة (${s.hikma_branch === "shibin" ? "شبين" : "ميت خلف"}): الفاتورة بتتحسب في المطالبة آجل على حساب الفرع — الفاتورة اللي تتدفع كلها عند الكاشير مابتدخلش المطالبة</p>` : ""}
       <div id="posCustRes" class="cands"></div>
     </section>
     <div class="pos-details ${POS.details ? "on" : ""}" id="posDetails">
@@ -9326,7 +9368,14 @@ function renderSide() {
     const cs = await api(`/api/customers?q=${encodeURIComponent(v)}`);
     $("#posCustRes").innerHTML = cs.map((c) => `<button class="btn small secondary" data-cust="${esc(c.id)}">${esc(c.name)}${c.name_alt ? ` / ${esc(c.name_alt)}` : ""}${c.phone ? ` — ${esc(c.phone)}` : ""}${c.estock_code != null ? ` <span class="muted">كود ${esc(c.estock_code)}</span>` : ""}</button>`).join("") || `<p class="muted">لا يوجد عميل بهذا الاسم</p>`;
     $("#posCustRes").querySelectorAll("[data-cust]").forEach((b) => b.addEventListener("click", async () => {
-      try { SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: b.dataset.cust } }); await fillFromCustomer(); }
+      try {
+        SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: b.dataset.cust } });
+        await fillFromCustomer();
+        // a Hikma branch's invoice is the claim's: it starts on credit, so the cashier has to mean it to take cash.
+        // A delivery is no different (review of 15/12/2026, not an owner rule): the branch's account pays for it, not the courier — cash on
+        // a Hikma delivery is the mistake that made the November claim wrong, so the screen no longer starts one.
+        if (SALE.hikma_branch && !POS.split && POS.method === "cash") POS.method = "credit";
+      }
       catch (er) { toast(er.message, true); }
       renderSide();
     }));
@@ -9857,13 +9906,18 @@ function bindPosExtras() {
     try { await printDoc("receipt", last.id); }
     finally { delete a.dataset.busy; }
   });
+  // owner 14/12/2026: these are buttons on the screen now, so the panel they fill has to be in sight: on a compact
+  // screen the tools block starts closed, and the answer would land where nobody sees it
+  const showTools = () => { const d = $("#posTools"); if (d) d.open = true; };
   $("#posDeliv").addEventListener("click", async (e) => {
     e.preventDefault();
+    showTools();
     await openDeliveries("#posSum");
   });
 
   $("#posSummary")?.addEventListener("click", async (e) => {
     e.preventDefault();
+    showTools();
     const s = await api("/api/sales/summary");
     $("#posSum").innerHTML = `<div class="totals"><div>فواتير<b>${s.n}</b></div><div>مبيعات<b>${money(s.total)}</b></div>
       <div>نقدي<b>${money(s.cash)}</b></div><div>بطاقة<b>${money(s.card)}</b></div><div>تحويل<b>${money(s.transfer || 0)}</b></div><div>آجل<b>${money(s.credit)}</b></div>
