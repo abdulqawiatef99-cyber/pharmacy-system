@@ -140,7 +140,8 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
 IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
-AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
+AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner",
+                   "/api/stock/expired-bulk-zero")      # one adjustment for many expired lots: never posted twice
 # the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
 # supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
 # stock adjustment (Codex audit 10/12/2026 S2)
@@ -1608,6 +1609,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                set_to=_int(st, "qty") if st not in (None, "") else None, batch_id=b.get("batch_id") or None,
                                reason=str(b.get("reason") or ""), note=b.get("note"),
                                new_batch=b.get("new_batch") if isinstance(b.get("new_batch"), dict) else None))
+
+    @handler
+    async def expired_bulk_api(req):
+        """Owner 15/12/2026: every expired lot with a balance on one screen (GET), zeroed as ONE adjustment (POST)."""
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "GET":
+            return J(await off_loop(eb.candidates, db, ctx))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(eb.execute, db, ctx, b.get("lines"), b.get("reason"), b.get("value_cost")))
+
+    @handler
+    async def expired_bulk_preview_api(req):
+        """What the zeroing would post (lots, items, units, value at cost); writes nothing."""
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(eb.preview, db, ctx, b.get("lines"), b.get("reason")))
+
+    @handler
+    async def expired_bulk_settings_api(req):
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            if not isinstance(b, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            return J(await run_in_threadpool(eb.set_enabled, db, ctx, b.get("enabled")))
+        ctx.require(eb.PERMISSION)
+        return J({"enabled": eb.enabled(db, ctx.org_id)})
 
     @handler
     async def batch_expiry_correct(req):
@@ -5050,6 +5085,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
+        Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
+        Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
         Route("/api/hospital-store/opening", hospital_store_opening_api, methods=["POST"]),
         Route("/api/hospital-store/import", hospital_store_import_api, methods=["POST"]),
