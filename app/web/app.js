@@ -12662,16 +12662,19 @@ function contrastWhite(hex) {
 }
 function viewMe() {
   const p = PREFS, cur = (p.accent || "#0F5E54").toUpperCase();
+  const themeChoice = p.estock_preview === "on" ? "estock" : p.theme;
   const radio = (name, v, label, extra = "") => `<label><input type="radio" name="${name}" value="${v}" ${p[name] === v ? "checked" : ""} ${extra}> ${label}</label>`;
   app.innerHTML = `<section class="panel narrowpanel"><div class="row between"><h1>المظهر واللغة</h1>
       <button class="btn small secondary" id="prReset">↺ أعد كل شيء إلى الافتراضي</button></div>
     <p class="muted">هذه الإعدادات خاصة بك وحدك، وتُحفظ على حسابك. الافتراضي هو الأريح للعمل طوال اليوم.</p>
     <h2 class="mt">الألوان</h2>
     <div class="themes">
-      <label><span class="swatch sw-light"><i></i><i></i></span><span><input type="radio" name="theme" value="light" ${p.theme === "light" ? "checked" : ""}> فاتح دافئ (الافتراضي)</span></label>
-      <label><span class="swatch sw-dark"><i></i><i></i></span><span><input type="radio" name="theme" value="dark" ${p.theme === "dark" ? "checked" : ""}> ليلي</span></label>
-      <label><span class="swatch sw-contrast"><i></i><i></i></span><span><input type="radio" name="theme" value="contrast" ${p.theme === "contrast" ? "checked" : ""}> تباين عالي</span></label>
+      <label><span class="swatch sw-light"><i></i><i></i></span><span><input type="radio" name="theme" value="light" ${themeChoice === "light" ? "checked" : ""}> فاتح دافئ (الافتراضي)</span></label>
+      <label><span class="swatch sw-dark"><i></i><i></i></span><span><input type="radio" name="theme" value="dark" ${themeChoice === "dark" ? "checked" : ""}> ليلي</span></label>
+      <label><span class="swatch sw-contrast"><i></i><i></i></span><span><input type="radio" name="theme" value="contrast" ${themeChoice === "contrast" ? "checked" : ""}> تباين عالي</span></label>
+      <label><span class="swatch" aria-hidden="true">E-Stock</span><span><input type="radio" name="theme" value="estock" aria-describedby="estockPreviewNote" ${themeChoice === "estock" ? "checked" : ""}> إي ستوك (تجريبي)</span></label>
     </div>
+    <p id="estockPreviewNote" class="muted small">الاختيار بيتحفظ، والمظهر الحالي بيفضل زي ما هو لحد ما شكل إي ستوك يجهز.</p>
     <h2 class="mt">لون البرنامج</h2>
     <div class="accents">${ACCENTS.map(([c, n]) => `<button type="button" class="acc-${c.slice(1).toLowerCase()} ${cur === c ? "on" : ""}" data-acc="${c}" title="${n}" aria-label="${n}"></button>`).join("")}
       <label class="f">لون آخر <input type="color" id="accPick" value="${cur.toLowerCase()}"></label></div>
@@ -12708,7 +12711,12 @@ function viewMe() {
       <label class="f">أعد كتابة الجديدة <input name="again" type="password" autocomplete="new-password" required></label>
       <button class="btn">غيّر كلمة المرور</button></form></section>`;
   const save = async (ch) => { try { await savePrefs(ch); if ("emoji" in ch) { location.reload(); return; } viewMe(); } catch (err) { toast(err.message, true); viewMe(); } };
-  document.querySelectorAll("input[type=radio][name]").forEach((r) => r.addEventListener("change", () => save({ [r.name]: r.value })));
+  document.querySelectorAll("input[type=radio][name]").forEach((r) => r.addEventListener("change", () => {
+    if (r.name === "theme") {
+      return save(r.value === "estock" ? { estock_preview: "on" } : { theme: r.value, estock_preview: "off" });
+    }
+    return save({ [r.name]: r.value });
+  }));
   document.querySelectorAll("[data-acc]").forEach((b) => b.addEventListener("click", () => save({ accent: b.dataset.acc === "#0F5E54" ? null : b.dataset.acc })));
   $("#accPick").addEventListener("change", (e) => {
     const c = e.target.value.toUpperCase(), cr = contrastWhite(c);
