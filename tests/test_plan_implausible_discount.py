@@ -1,0 +1,262 @@
+"""Plan item 11 = full review 15/12/2026 (purchasing and stock), findings N1 + N9. Synthetic data only.
+
+N1: a purchase discount that cannot be right never wins the purchases plan or the order cost: a real discount above
+the pharmacy's ceiling (a setting, 60% by default), a net price of 0, or more than 20 points above the item's next
+best supplier. Such a quote stays on the screen, is never the best supplier and never «أرخص», the row says
+«خصم غير منطقي — راجع» with its invoice and date, and the line goes to the plan's discount check list. Archive lines
+with a net price of 0 or less are skipped like a quantity of 0.
+N9: an archive line saved without a list price has no discount (it was measured against today's price).
+The first three tests are the review's probes (N1ImplausibleDiscount x2, N1Archive)."""
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+
+from app.catalog import service as catalog
+from app.core.errors import Forbidden, ValidationFailed
+from app.procurement import purchase_plan as pp
+from tests.test_procurement_estock_quotes import ArchiveBase
+from tests.test_u4_purchase_plan import MONTHS12, TODAY, PlanBase
+
+ODD = "خصم غير منطقي — راجع"
+
+
+def _dmy(days_ago: int) -> str:
+    d = TODAY - timedelta(days=days_ago)
+    return f"{d.day:02d}/{d.month:02d}/{d.year}"
+
+
+class N1ImplausibleDiscount(PlanBase):
+    def setUp(self):
+        super().setUp()
+        self.it = self.item("Probe 40 Tab", public_price=10000)
+        self.months(self.it, {m: 30 for m in MONTHS12})
+        self.buy(self.it, self.s1, public=10000, net=7500, qty=10, days_ago=5)        # usual: 25%
+
+    def row(self, ctx=None):
+        return {r["item_id"]: r for r in self.plan(ctx=ctx)["rows"]}[self.it]
+
+    def side(self, row):
+        return {s["supplier_id"]: s["implausible"] for s in row["suppliers"]}
+
+    # ---- the review's probes
+    def test_one_percent_net_does_not_win(self):
+        self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=40)         # a slip: 99%
+        row = self.row()
+        self.assertNotEqual(row["best"]["supplier_id"], self.s2)
+
+    def test_no_fake_saving_in_order_cost(self):
+        self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=40)
+        out = pp.order_cost(self.db, self.ctx, [{"supplier_id": self.s1, "lines": [{"item_id": self.it, "packs": 10}]}],
+                            today=TODAY)
+        self.assertIsNone(out["groups"][0]["items"][0]["cheaper"])                    # develop: diff 74000 (740.00)
+
+    # ---- the flag, the check list, the invoice and the date
+    def test_the_slip_is_flagged_with_its_invoice_and_date(self):
+        inv = self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=40)
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoices SET invoice_no='SYN-77' WHERE id=?", (inv,))
+        out = self.plan()
+        row = {r["item_id"]: r for r in out["rows"]}[self.it]
+        self.assertEqual(row["best"]["supplier_id"], self.s1)
+        self.assertTrue(row["implausible_discount"])
+        self.assertEqual(self.side(row), {self.s1: None, self.s2: "ceiling"})
+        (check,) = out["check_discounts"]
+        self.assertEqual((check["item_id"], check["supplier_id"], check["why"], check["discount_bp"], check["source"],
+                          check["invoice_no"], check["inv"], check["date"]),
+                         (self.it, self.s2, "ceiling", 9900, "program", "SYN-77", inv,
+                          (TODAY - timedelta(days=40)).isoformat()))
+        for text in (check["text"], next(x for x in row["reasons"] if ODD in x)):
+            self.assertIn(ODD, text)
+            self.assertIn("مورد ب", text)
+            self.assertIn("99.00%", text)
+            self.assertIn("60.00%", text)                                            # the ceiling it went over
+            self.assertIn("SYN-77", text)
+            self.assertIn(_dmy(40), text)
+        self.assertEqual(out["discount_ceiling_bp"], 6000)
+
+    def test_a_net_price_of_zero_is_never_the_best(self):
+        self.buy(self.it, self.s2, public=10000, net=0, qty=5, days_ago=3)            # goods typed in at 0.00
+        row = self.row()
+        self.assertEqual(row["best"]["supplier_id"], self.s1)
+        self.assertEqual(self.side(row)[self.s2], "zero_price")
+
+    def test_more_than_20_points_above_the_next_supplier_is_flagged_not_ranked(self):
+        self.buy(self.it, self.s2, public=10000, net=5400, qty=10, days_ago=3)        # 46%: 21 points above 25%
+        row = self.row()
+        self.assertEqual(row["best"]["supplier_id"], self.s1)
+        self.assertEqual(self.side(row)[self.s2], "gap")
+        self.assertTrue(row["implausible_discount"])
+        self.assertTrue(any(ODD in x and "46.00%" in x for x in row["reasons"]))
+
+    def test_20_points_exactly_is_still_a_real_offer(self):
+        self.buy(self.it, self.s2, public=10000, net=5500, qty=10, days_ago=3)        # 45%: 20 points above 25%
+        out = self.plan()
+        row = {r["item_id"]: r for r in out["rows"]}[self.it]
+        self.assertEqual(row["best"]["supplier_id"], self.s2)
+        self.assertFalse(row["implausible_discount"])
+        self.assertEqual(out["check_discounts"], [])
+        self.assertFalse([x for x in row["reasons"] if ODD in x])
+
+    # ---- the ceiling is a pharmacy setting
+    def test_the_ceiling_is_a_setting_60_percent_by_default(self):
+        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
+        self.buy(self.it, self.s1, public=10000, net=3500, qty=10, days_ago=1)        # 65% from the only supplier
+        row = self.row()
+        self.assertIsNone(row["best"])                                                 # not recommended unchecked
+        self.assertEqual(self.side(row), {self.s1: "ceiling"})
+        pp.set_discount_ceiling(self.db, self.ctx, 7000)
+        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 7000)
+        row = self.row()
+        self.assertEqual((row["best"]["supplier_id"], row["best"]["discount_bp"]), (self.s1, 6500))
+        self.assertFalse(row["implausible_discount"])
+        a = self.db.one("SELECT before_json, after_json FROM audit_log WHERE action='settings.purchase_discount_ceiling'")
+        self.assertIn("6000", a["before_json"])
+        self.assertIn("7000", a["after_json"])
+
+    def test_the_ceiling_refuses_impossible_values_and_needs_the_settings_right(self):
+        for bad in (0, 99, 10001, -6000, "abc", "", 55.5, None, True):
+            with self.subTest(bad=bad), self.assertRaises(ValidationFailed):
+                pp.set_discount_ceiling(self.db, self.ctx, bad)
+        staff = replace(self.ctx, permissions=self.ctx.permissions - {"settings.manage"})
+        with self.assertRaises(Forbidden):
+            pp.set_discount_ceiling(self.db, staff, 7000)
+        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
+        self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action='settings.purchase_discount_ceiling'"))
+        with self.db.transaction():                                                    # a damaged stored value
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?)",
+                            (self.ctx.org_id, pp.DISCOUNT_CEILING_KEY, "abc"))
+        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
+
+    # ---- nothing for whoever may not read costs
+    def test_staff_without_costs_read_learn_nothing_from_the_check(self):
+        self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=40)
+        staff = replace(self.ctx, permissions=self.ctx.permissions - {"costs.read"})
+        out = self.plan(ctx=staff)
+        row = {r["item_id"]: r for r in out["rows"]}[self.it]
+        self.assertFalse(row["implausible_discount"])
+        self.assertEqual(out["check_discounts"], [])
+        self.assertIsNone(out["discount_ceiling_bp"])
+        self.assertTrue(all(s["implausible"] is None for s in row["suppliers"]))
+        self.assertFalse([x for x in row["reasons"] if ODD in x])
+
+    # ---- the downward flags no longer compare with a slip
+    def test_a_slip_on_the_last_purchase_does_not_say_below_last(self):
+        self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=1)          # the newest purchase: a slip
+        row = self.row()
+        self.assertEqual(row["last"]["supplier_id"], self.s2)
+        self.assertEqual(row["best"]["supplier_id"], self.s1)
+        self.assertNotIn("below_last", row["flags"])
+
+    def test_a_slip_on_the_previous_invoice_does_not_say_below_last(self):
+        self.buy(self.it, self.s1, public=10000, net=100, qty=1, days_ago=30)         # the same supplier, before
+        row = self.row()
+        self.assertEqual((row["best"]["discount_bp"], row["best"]["prev_bp"]), (2500, 9900))   # shown as recorded
+        self.assertNotIn("below_last", row["flags"])
+
+    # ---- order cost: the price nobody believes is not a price
+    def test_order_cost_counts_an_implausible_price_as_unknown(self):
+        self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=40)
+        out = pp.order_cost(self.db, self.ctx, [{"supplier_id": self.s2, "lines": [{"item_id": self.it, "packs": 10}]}],
+                            today=TODAY)
+        line = out["groups"][0]["items"][0]
+        self.assertEqual((line["cost"], line["cheaper"], out["total"], out["unknown"]), (None, None, 0, 1))
+        self.assertEqual((line["implausible"]["why"], line["implausible"]["bp"]), ("ceiling", 9900))
+        self.assertIn(ODD, line["implausible"]["text"])
+
+    def test_order_cost_still_names_a_real_cheaper_supplier(self):
+        self.buy(self.it, self.s2, public=10000, net=7000, qty=10, days_ago=3)        # 30%: a real offer
+        out = pp.order_cost(self.db, self.ctx, [{"supplier_id": self.s1, "lines": [{"item_id": self.it, "packs": 10}]}],
+                            today=TODAY)
+        line = out["groups"][0]["items"][0]
+        self.assertEqual((line["cost"], line["implausible"]), (75000, None))
+        self.assertEqual((line["cheaper"]["supplier"], line["cheaper"]["diff"]), ("مورد ب", 5000))
+
+
+class N1N9Archive(ArchiveBase):
+    def _other(self):
+        other = catalog.create_supplier(self.db, self.ctx, name="مصادر متفرقة تجريبي")
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("INSERT INTO map_suppliers VALUES ('85', ?)", (other,))
+        return other
+
+    def _two(self, net):
+        other = self._other()
+        self.old_buy("1", vendor="84", price="100.00", net="75.00", qty="10", bonus="0", days_ago=5)
+        self.old_buy("2", vendor="85", price="100.00", net=net, qty="1", bonus="0", days_ago=60)
+        return other, self.rows()[self.it]
+
+    def test_archive_net_zero_does_not_win(self):
+        other, row = self._two("0")                                                  # develop: 100% wins
+        self.assertNotEqual(row["best"]["supplier_id"], other)
+
+    def test_archive_net_zero_is_skipped_like_a_zero_quantity(self):
+        _, row = self._two("0")
+        self.assertEqual([s["supplier_id"] for s in row["suppliers"]], [self.ibn])
+
+    def test_archive_negative_net_is_skipped_too(self):
+        _, row = self._two("-5.00")
+        self.assertEqual([s["supplier_id"] for s in row["suppliers"]], [self.ibn])
+
+    def test_archive_line_without_a_list_price_has_no_discount(self):
+        """N9: bought at 75.00 when the box was 100.00 (25%), saved without the list price; against today's 120.00
+        it read 37.50% and won the plan."""
+        other = self._other()
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE e_Products SET sell_price='120.00' WHERE product_id='901'")
+        self.old_buy("1", vendor="84", price="100.00", net="80.00", qty="10", bonus="0", days_ago=5)   # 20%
+        self.old_buy("2", vendor="85", price=None, net="75.00", qty="10", bonus="0", days_ago=8)
+        row = self.rows()[self.it]
+        self.assertEqual({s["supplier_id"]: s["discount_bp"] for s in row["suppliers"]}, {self.ibn: 2000, other: None})
+        self.assertEqual(row["best"]["supplier_id"], self.ibn)
+
+    def test_archive_line_with_a_zero_list_price_has_no_discount(self):
+        other = self._other()
+        self.old_buy("1", vendor="84", price="100.00", net="80.00", qty="10", bonus="0", days_ago=5)   # 20%
+        self.old_buy("2", vendor="85", price="0", net="75.00", qty="10", bonus="0", days_ago=8)
+        row = self.rows()[self.it]
+        self.assertEqual({s["supplier_id"]: s["discount_bp"] for s in row["suppliers"]}, {self.ibn: 2000, other: None})
+        self.assertEqual(row["best"]["supplier_id"], self.ibn)
+
+    def test_an_archive_slip_says_its_old_invoice(self):
+        other = self._other()
+        self.old_buy("1", vendor="84", price="100.00", net="75.00", qty="10", bonus="0", days_ago=5)   # 25%
+        self.old_buy("2", vendor="85", price="100.00", net="1.00", qty="1", bonus="0", days_ago=60)    # 99%
+        with closing(sqlite3.connect(self.path)) as con, con:              # E-Stock's own paper number, padded
+            con.execute("ALTER TABLE e_Purchase_header ADD COLUMN bill_number TEXT")
+            con.execute("UPDATE e_Purchase_header SET bill_number=' B-55 ' WHERE purchase_id='2'")
+        out = self.plan()
+        row = {r["item_id"]: r for r in out["rows"]}[self.it]
+        self.assertEqual(row["best"]["supplier_id"], self.ibn)
+        (check,) = out["check_discounts"]
+        self.assertEqual((check["supplier_id"], check["why"], check["source"], check["invoice_no"], check["date"]),
+                         (other, "ceiling", "estock", "B-55", (TODAY - timedelta(days=60)).isoformat()))
+        self.assertIn("فاتورة إي ستوك B-55", check["text"])
+        self.assertIn(_dmy(60), check["text"])
+
+
+class PortedFromTheSmartOrder(PlanBase):
+    """smart_order() was deleted with N1 (no route used it). Its supplier rules that still matter, on the plan."""
+    def setUp(self):
+        super().setUp()
+        self.it = self.item("Fast Tab 20")
+        self.months(self.it, {m: 30 for m in MONTHS12})
+
+    def test_an_unknown_latest_discount_hides_the_older_deals(self):
+        self.buy(self.it, self.s1, public=5000, net=3000, qty=10, days_ago=60)        # old 40%
+        self.buy(self.it, self.s1, public=None, net=4000, qty=10, days_ago=5)         # latest: discount unknown
+        self.buy(self.it, self.s2, public=5000, net=4000, qty=10, days_ago=10)        # 20%
+        self.assertEqual(self.rows()[self.it]["best"]["supplier_id"], self.s2)
+
+    def test_the_last_purchase_says_if_the_supplier_is_stopped(self):
+        self.buy(self.it, self.s1, public=5000, net=4000, qty=10, days_ago=5)
+        with self.db.transaction():
+            self.db.execute("UPDATE suppliers SET is_active=0 WHERE id=?", (self.s1,))
+        r = self.rows()[self.it]
+        self.assertIsNone(r["best"])
+        self.assertFalse(r["last"]["active"])
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

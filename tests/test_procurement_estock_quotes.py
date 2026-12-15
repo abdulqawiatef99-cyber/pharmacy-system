@@ -39,7 +39,8 @@ def archive(path, org_id):
     return con
 
 
-class TestArchiveQuotes(PlanBase):
+class ArchiveBase(PlanBase):
+    """A synthetic archive with one mapped item and supplier; no tests of its own (reused by other test files)."""
     def setUp(self):
         super().setUp()
         self.it = self.item("Synthetic Order Item", public_price=11000, pack_size=4)
@@ -61,6 +62,8 @@ class TestArchiveQuotes(PlanBase):
             con.execute("INSERT INTO e_Purchase_details VALUES (?, ?, '901', ?, ?, ?, ?)",
                         (inv, inv, qty, bonus, price, net))
 
+
+class TestArchiveQuotes(ArchiveBase):
     def test_ibn_sina_archive_only_has_real_discount(self):
         self.old_buy("1")
         before = self.path.read_bytes()
