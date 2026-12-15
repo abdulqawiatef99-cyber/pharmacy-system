@@ -10,7 +10,7 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
-from tests.helpers import OWNER_PW, needs_browser
+from tests.helpers import OWNER_PW, needs_browser, today
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase, H
 
@@ -65,7 +65,7 @@ class TestInvoicesReportExpiries(Base):
     def test_each_line_lists_its_batches_expiry_and_qty_without_cost(self):
         self.sale_from_two_batches()
         self.http_login()
-        day = date.today().isoformat()
+        day = today()  # the pharmacy (Cairo) day, as the report reads from/to
         r = self.c.get(f"/api/reports/invoices?from={day}T00:00&to={day}T23:59&lines=1", headers=H)
         self.assertEqual(r.status_code, 200, r.text)
         row = next(x for x in r.json()["rows"] if x["items"] and x["items"][0]["name_en"].startswith("Expiro"))
