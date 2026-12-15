@@ -89,7 +89,7 @@ class TestSplit(Base):
         r = self.cd.report(self.ctx, shift)
         rows = documents.shift_rows("صيدلية", r, {"time_format": "24"})
         labels = {row[1]: row[2] for row in rows}
-        self.assertIn("مبيعات المحل النقدية", labels)
+        self.assertIn("مبيعات الصيدلية النقدية", labels)
         self.assertIn("فلوس توصيل استلمتها", labels)
         self.assertTrue(all("(" not in row[1] and ")" not in row[1] for row in rows
                             if row[1].startswith("منها من شيفتات")))     # the receipt font draws brackets as boxes
@@ -149,9 +149,9 @@ class TestScreen(unittest.TestCase):
     def test_the_open_shift_screen_shows_the_split_and_keeps_the_plain_line_without_deliveries(self):
         js = Path("app/web/app.js").read_text(encoding="utf-8")
         self.assertIn("sh.delivery_in_count ?", js)
-        self.assertIn("مبيعات المحل النقدية", js)
+        self.assertIn("مبيعات الصيدلية النقدية", js)
         self.assertIn("فلوس توصيل استلمتها", js)
         self.assertIn("<div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>", js)   # the old line, when no delivery
         en = Path("app/web/i18n-en.js").read_text(encoding="utf-8")
-        for ar in ("مبيعات المحل النقدية", "فلوس توصيل استلمتها"):
+        for ar in ("مبيعات الصيدلية النقدية", "فلوس توصيل استلمتها"):
             self.assertIn(f'"{ar}":', en)

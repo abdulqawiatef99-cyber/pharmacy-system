@@ -4202,7 +4202,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        sale_rows = ([("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+        sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
                      if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
         rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
