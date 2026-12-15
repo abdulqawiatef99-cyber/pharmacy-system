@@ -70,6 +70,7 @@ class TestShiftPapers(APICase):
         body = src[src.index("async def shift_slip_page(req):"):]
         body = body[:body.index("return Response(page")]
         self.assertIn("cash_mod._report_access(db, ctx, row)", body)
+        self.assertIn('ctx.require("sales.read")', body)
         self.assertIn('<script src="/static/print.js"></script>', body)
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
                       float_ack=True, float_left=5000)
@@ -77,6 +78,18 @@ class TestShiftPapers(APICase):
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("frame-ancestors 'self'", r.headers["content-security-policy"])
+
+    def test_a_shift_with_no_recorded_float_prints_no_made_up_zero(self):
+        self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
+                      float_ack=True, float_left=5000)
+        with self.db.transaction():
+            self.db.execute("UPDATE cash_shifts SET float_left=NULL WHERE id=?", (self.shift,))
+        self.http_login()
+        r = self.c.get(f"/shift-slip/{self.shift}")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("اللي اتعده في الخزينة", r.text)
+        self.assertNotIn("الفكة اللي فضلت", r.text)
+        self.assertNotIn("بيتسلّم", r.text)
 
     def test_the_close_screen_wires_the_slip_and_prints_it_for_a_blind_cashier(self):
         from pathlib import Path

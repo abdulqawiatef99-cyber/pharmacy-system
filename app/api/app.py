@@ -4180,6 +4180,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..printing import settings as rs
         ctx = ctx_of(req)
         ctx.require("cash.close")
+        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
         row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
                      " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
                      " LEFT JOIN users o ON o.id=s.opened_by"
@@ -4199,9 +4200,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         counted = row["counted_cash"]
         left = row["float_left"]
         handed = (counted - left) if (counted is not None and left is not None) else None
+        # a shift closed before the float was recorded (float_left NULL) shows no float and no hand-over line,
+        # never a made-up 0.00 — the same condition the full report uses
         counted_rows = (f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{m(counted)}</td></tr>'
-                        f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{m(left)}</td></tr>'
-                        f'<tr class="t"><td>اللي بيتسلّم</td><td>{m(handed)}</td></tr>') \
+                        + (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{m(left)}</td></tr>'
+                           f'<tr class="t"><td>اللي بيتسلّم</td><td>{m(handed)}</td></tr>' if left is not None else "")) \
             if counted is not None else '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
 
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
