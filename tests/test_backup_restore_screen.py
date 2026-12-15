@@ -25,7 +25,6 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 from app import config
-from app.core.clock import pharmacy_tz
 from app.api.app import create_app
 from app.catalog import service as cat
 from app.core import accounts, backup
@@ -205,8 +204,7 @@ class TestHomeCardIsNotGreenWithoutAnOffDeviceCopy(_RestoreCase):
         self.assertEqual(off["link"], 1, "no way to the backup screen from the card")
         # a verified copy that landed off the device today: green, and only then
         from datetime import datetime
-        # the pharmacy's wall clock: the card asks whether the copy landed today in Cairo, whatever the PC is set to
-        now = datetime.now(pharmacy_tz()).replace(tzinfo=None).isoformat(timespec="seconds")
+        now = datetime.now().isoformat(timespec="seconds")
         self.settings(offsite_dir=str(self.tmp / "flash"))
         self.state(offsite_at=now, last_at=now, last_check_at=now, last_ok=True)
         on = run_node(self, SCRIPT_HOME, "owner", OWNER_PW)
