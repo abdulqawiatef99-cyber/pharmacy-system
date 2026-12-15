@@ -3958,7 +3958,8 @@ async function viewItem(id) {
       ${c.expired_qty > 0 ? `<span class="badge b-err">منها ${esc(packs(c.expired_qty, c))} منتهية — للبيع ${esc(packs(c.stock_qty, c)) || "0"}</span>` : ""}
       ${low ? `<span class="badge b-warn">⚠ تحت حد الطلب (${esc(packs(c.min_stock, c))})</span>` : c.min_stock ? `<span class="muted">حد الطلب ${esc(packs(c.min_stock, c))}</span>` : `<span class="muted">لا يوجد حد طلب</span>`}</div>
     ${c.hospital_qty ? `<div>مخزن مستشفى الحكمة<b>${esc(packs(c.hospital_qty, c)) || "0"}</b><span class="muted">مش من رصيد الصيدلية</span></div>` : ""}
-    <div>سعر الجمهور<b>${money(c.public_price)} ج</b>${c.pack_size > 1 && c.public_price ? `<span class="muted">${esc(unitName(c))}: ${money(Math.round(c.public_price / c.pack_size))} ج</span>` : ""}</div>
+    <div>سعر الجمهور${c.public_price == null && c.last_price ? lastPriceHtml(c.last_price) : `<b>${money(c.public_price)} ج</b>`}${c.pack_size > 1 && c.public_price ? `<span class="muted">${esc(unitName(c))}: ${money(Math.round(c.public_price / c.pack_size))} ج</span>` : ""}
+      ${c.public_price != null && c.last_price && c.stock_qty === 0 ? lastPriceHtml({ ...c.last_price, price: undefined, dates_only: true }) : ""}</div>
     ${c.avg_cost_pack != null ? `<div>متوسط التكلفة<b>${money(c.avg_cost_pack)} ج</b><span class="badge ${c.margin_pct >= 0 ? "b-ok" : "b-err"}">ربح ${c.margin_pct}%</span></div>` : ""}
     <div>المكان<b>${esc(c.location || "—")}</b></div>
   </div>
@@ -6351,6 +6352,12 @@ const dmy = (iso) => {
   const mo = /^(\d{4})-(\d{2})$/.exec(s);
   return mo ? `${mo[2]}/${mo[1]}` : s;
 };
+// owner 15/12/2026: an item that ran out shows its last known price (dimmed: it cannot be sold) and when it was last
+// bought / sold; with no price anywhere, «—» and «مفيش سعر متسجل». Each Arabic piece is its own text for English.
+const lastPriceHtml = (lp) => `<div class="last-price">${lp.dates_only ? "" : lp.price != null
+    ? `<b class="price"><span>آخر سعر:</span> ${money(lp.price)} ج</b>` : `<b class="price">— ج</b><div class="small">مفيش سعر متسجل</div>`}
+  ${lp.last_bought ? `<div class="small"><span>آخر شراء</span> <bdi>${esc(dmy(lp.last_bought))}</bdi></div>` : ""}
+  ${lp.last_sold ? `<div class="small"><span>آخر بيع</span> <bdi>${esc(dmy(lp.last_sold))}</bdi></div>` : ""}</div>`;
 const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
 const dmyStamp = (iso) => (iso ? `${dayDmy(iso)} ${hhmm(iso)}` : "");       // the same moment, day-first, with its time
 const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
@@ -8656,7 +8663,8 @@ function drawPos(tabs) {
       ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>` : hintHtml(found.hint))
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
         <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
-        <div><b class="price">${money(r.next_pack_price ?? r.next_unit_price) || "—"} ج</b>
+        <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)
+          : `<b class="price">${money(r.next_pack_price ?? r.next_unit_price) || "—"} ج</b>`}
           ${r.pack_size > 1 && r.next_unit_price != null && r.next_pack_price != null ? `<div class="muted small">${money(r.next_unit_price)} ج / ${esc(unitName(r))}</div>` : ""}
           ${r.price_stock?.length > 1 ? `<div class="muted small">${r.price_stock.map((p) => `${money(p.price) || "بدون سعر"} ج · ${esc(fmtStock(p.qty, r))}`).join(" / ")}</div>` : ""}</div>
         ${r.is_service || r.available_qty >= r.pack_size ? `<button class="btn small" data-add="${i}" data-kind="pack">علبة${i === 0 ? " ↵" : ""}</button>` : ""}

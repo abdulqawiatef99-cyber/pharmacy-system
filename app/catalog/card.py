@@ -228,6 +228,11 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     if it["shortage_by"]:
         u = db.one("SELECT full_name FROM users WHERE id=?", (it["shortage_by"],))
         out["shortage_by_name"] = u["full_name"] if u else None
+    if not it["is_service"]:
+        # owner 15/12/2026: the last known price and when it was last bought / sold (the card shows it when the item
+        # has run out or has no price of its own)
+        from .last_price import last_price
+        out["last_price"] = last_price(db, ctx.org_id, item_id, it["public_price"])
     out["price_history"] = [dict(r) for r in db.all(
         "SELECT public_price, previous_price, source, observed_at FROM item_price_history WHERE org_id=? AND item_id=?"
         " ORDER BY observed_at DESC LIMIT 5", (ctx.org_id, item_id))]
