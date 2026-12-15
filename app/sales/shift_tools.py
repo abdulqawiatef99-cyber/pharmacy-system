@@ -273,9 +273,10 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         " ORDER BY m.created_at", (shift_id, ctx.org_id))]
     # Owner 14/12/2026 («نراجع العجز ده كله بالتفصيل»): every row that made up the expected cash, named one by one,
     # so what he reads here adds up to the figure on the close — the same rows `_expected()` sums. And the delivery
-    # invoices whose cash was recorded into THIS shift: a settlement lands in the shift the SALE belongs to
-    # (app/sales/service.py: `cash.record(..., shift_id=d["shift_id"])`), so an invoice sold in an older shift puts
-    # its money in that closed shift — it is in no open drawer's expected, and today's till shows it as a surplus.
+    # invoices of an OLDER shift whose cash was recorded into THIS one: once the sale's own shift is closed, the
+    # settlement lands on the open shift of the same register (`cash._movement_shift`, Codex C3), so this shift's
+    # expected cash grows by it. That is right when the courier's money really went into this drawer now; when the
+    # money had gone in long before (28 old invoices marked on 10/12/2026), the count comes short by exactly it.
     ledger = [dict(r) for r in db.all(
         "SELECT m.kind, m.amount, m.ref_id, m.note, m.created_at, u.full_name by_name FROM cash_movements m"
         " LEFT JOIN users u ON u.id=m.created_by WHERE m.shift_id=? AND m.org_id=? ORDER BY m.created_at, m.rowid",
@@ -317,7 +318,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         hints.append(f"{len(moves)} حركة مرتجع أو إلغاء أو صرف أو إيداع في الشيفت")
     if old_shift_settlements:
         hints.append(f"{len(old_shift_settlements)} فاتورة توصيل اتسجل «وصل المبلغ» وهي من شيفت قديم: "
-                     f"الفلوس دخلت على الشيفت القديم مش الشيفت ده، فبتبان هنا زيادة أو نقص غلط")
+                     f"مبلغها اتضاف على المتوقع في الشيفت ده. لو الفلوس ماتحطتش في الدرج في الشيفت ده، هتبان عجز بقيمتها")
     from . import delivery_credit
     fixed = delivery_credit.of_shift(db, ctx.org_id, shift_id)
     if fixed:

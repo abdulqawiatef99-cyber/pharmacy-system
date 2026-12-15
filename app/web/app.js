@@ -9877,7 +9877,7 @@ function wireHunt() {
         ${h.manual_openings.length ? `<h4>فتح الدرج من غير بيع</h4><ul>${h.manual_openings.map((m) => `<li>${esc(stamp(m.at))} ${esc(m.by_name || "")} — ${esc(m.reason || "")}</li>`).join("")}</ul>` : ""}
         ${h.movements.length ? `<h4>مرتجعات وإلغاء وصرف وإيداع</h4><ul>${h.movements.map((m) => `<li>${esc(stamp(m.created_at))} ${esc(m.by_name || "")}: ${money(m.amount)} ${esc(m.note || "")}</li>`).join("")}</ul>` : ""}
         ${h.old_shift_settlements.length ? `<h4>⚠ فواتير توصيل اتسجل «وصل المبلغ» وهي من شيفت قديم (${h.old_shift_settlements.length})</h4>
-          <p class="t-warn">الفلوس دي دخلت على شيفت الفاتورة القديم، مش على الشيفت ده — عشان كده بتفرق في العد.</p>
+          <p class="t-warn">مبلغ الفواتير دي اتضاف على المتوقع في الشيفت ده. لو الفلوس ماتحطتش في الدرج في الشيفت ده، هتبان عجز بقيمتها.</p>
           <ul>${h.old_shift_settlements.map((x) => `<li>فاتورة ${esc(x.sale_no)}: ${money(x.amount)} — اتباعت ${esc(stamp(x.sold_at || ""))}، واتسجلت ${esc(stamp(x.settled_at || x.created_at))} (${esc(x.by_name || "")})</li>`).join("")}</ul>` : ""}
         ${h.ledger.length ? `<h4>كل حركة دخلت في المتوقع (${h.ledger.length})</h4>
           <p class="muted small">رصيد البداية ${money(h.opening_cash)} + حركات ${money(h.ledger_total)} = ${money(h.expected_from_ledger)} ج${h.expected_saved != null && h.expected_saved !== h.expected_from_ledger ? ` · المحفوظ على الشيفت ${money(h.expected_saved)} ج` : ""}</p>
