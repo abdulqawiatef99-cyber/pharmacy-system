@@ -4,7 +4,8 @@ Every suggestion carries the numbers it used, plain-language reasons and a
 confidence level. Nothing is ordered automatically; a big discount is never a
 reason by itself (evaluate_offer() weighs cover, cash and expiry risk).
 
-Consumption sources: our own 'sale' movements, plus consumption_history
+Consumption sources: our own 'sale' movements of the pharmacy's own lots (a hospital-owned lot's sales are the
+hospital store's), plus consumption_history
 (imported monthly sales from the old system until the Sales phase exists).
 Seasonality needs >= 12 months of history and is reported as unavailable
 until then rather than guessed.
@@ -21,13 +22,19 @@ from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
-from ..core.clock import local_today
+from ..core.clock import local_date_of, local_today
+from ..inventory.service import PHARMACY_OWNED
 
 
 # Stock that is not the pharmacy's cover when buying (review b-stock 4): a hospital-owned lot (0039, E-Stock's
 # store 2) and a lot under a recall the pharmacy confirmed. The sale screen never sells either.
-NOT_COVER = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND NOT EXISTS (SELECT 1 FROM recall_matches rm"
-             " WHERE rm.org_id=sb.org_id AND rm.batch_id=sb.batch_key AND rm.status='confirmed')")
+# The owner half (PHARMACY_OWNED) also keeps a hospital lot's sales out of the demand (review 15/12 N5).
+NOT_COVER = PHARMACY_OWNED + (" AND NOT EXISTS (SELECT 1 FROM recall_matches rm"
+                              " WHERE rm.org_id=sb.org_id AND rm.batch_id=sb.batch_key AND rm.status='confirmed')")
+# The sales and returns the pharmacy's demand is read from: its own lots and the movements with no lot. A hospital
+# lot's are the hospital store's (review 15/12 N5), as its stock is not the pharmacy's cover (NOT_COVER above).
+# For stock_movements aliased m: the lot joined as b, then PHARMACY_OWNED asks its owner.
+OWN_LOT = " LEFT JOIN batches b ON b.id=m.batch_id"
 
 
 @dataclass
@@ -69,9 +76,9 @@ class Procurement:
     def _usage(self, ctx: Context, item_id: str, window_days: int) -> dict:
         start = self.today - timedelta(days=window_days)
         sold = -int(self.db.one(
-            "SELECT coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND branch_id=?"
-            " AND item_id=? AND movement_type IN ('sale','sale_return') AND created_at >= ?",
-            (ctx.org_id, ctx.branch_id, item_id, start.isoformat()))["q"])
+            "SELECT coalesce(sum(m.qty_delta),0) q FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=?"
+            " AND m.branch_id=? AND m.item_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
+            + PHARMACY_OWNED, (ctx.org_id, ctx.branch_id, item_id, start.isoformat()))["q"])
         periods = [dict(r) for r in self.db.all(
             "SELECT period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
             " branch_id=? AND item_id=? AND period_end >= ? ORDER BY period_start",
@@ -108,15 +115,16 @@ class Procurement:
     def _all_items(self, ctx: Context, window_days: int) -> dict:
         """What suggest() and stock_health() need for every item, in four questions instead of four per item
         (#253 / #304 B6: 16,000 to 180,000 small queries took 12-25 s and held every other screen meanwhile).
-        Same figures as _usage / _sellable / _on_order give for one item."""
+        Same figures as _usage / _sellable / _on_order give for one item; "stale_drafts" are the drafts too old
+        to count as coming, for the purchases plan's «اسأل عنها» (_stale_drafts)."""
         o, b, start = ctx.org_id, ctx.branch_id, (self.today - timedelta(days=window_days)).isoformat()
         sold = {r["item_id"]: -int(r["q"]) for r in self.db.all(
             # the window's sales are read through (org, type, time) and only then grouped. Asked in one plain
             # GROUP BY, SQLite walks an index that starts with the item to save the sort: every movement the
-            # pharmacy ever made, instead of the last 90 days
-            "WITH w AS MATERIALIZED (SELECT item_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
-            " AND movement_type IN ('sale','sale_return') AND created_at >= ?)"
-            " SELECT item_id, sum(qty_delta) q FROM w GROUP BY item_id", (o, b, start))}
+            # pharmacy ever made, instead of the last 90 days. Each movement's lot is then one key lookup.
+            "WITH w AS MATERIALIZED (SELECT m.item_id, m.qty_delta FROM stock_movements m" + OWN_LOT +
+            " WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
+            + PHARMACY_OWNED + ") SELECT item_id, sum(qty_delta) q FROM w GROUP BY item_id", (o, b, start))}
         periods: dict[str, list] = {}
         for r in self.db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
                              " AND branch_id=? AND period_end >= ? ORDER BY item_id, period_start", (o, b, start)):
@@ -126,12 +134,49 @@ class Procurement:
             " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
             " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + NOT_COVER + " GROUP BY sb.item_id",
             (self.today.isoformat(), o, b))}
+        since = self._draft_since()
         on_order = {r["item_id"]: int(r["q"]) for r in self.db.all(
             "SELECT l.item_id, coalesce(sum((l.qty + l.bonus_qty) * i.pack_size),0) q"
             " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id"
             " JOIN items i ON i.id=l.item_id WHERE p.org_id=? AND p.branch_id=? AND p.status='draft'"
-            " AND l.item_id IS NOT NULL AND l.qty IS NOT NULL GROUP BY l.item_id", (o, b))}
-        return {"sold": sold, "periods": periods, "stock": stock, "on_order": on_order}
+            " AND p.created_at >= ? AND l.item_id IS NOT NULL AND l.qty IS NOT NULL GROUP BY l.item_id", (o, b, since))}
+        return {"sold": sold, "periods": periods, "stock": stock, "on_order": on_order,
+                "stale_drafts": self._stale_drafts(ctx, since)}
+
+    def _draft_since(self) -> str:
+        """A draft purchase invoice entered from this time on counts as goods coming; an older one was left half
+        done and counts no more, until someone approves or cancels it (review 15/12 N4: a draft saved 200 days
+        ago hid its items from the purchases plan for good). The limit, and the way it is measured, are an order
+        line's marked sent (purchase_plan.SENT_DAYS in _tracked): a draft and an order age alike."""
+        from .purchase_plan import SENT_DAYS, _now      # here, not on top: purchase_plan -> smart_order -> this module
+        return _now(self.today - timedelta(days=SENT_DAYS))
+
+    def _stale_drafts(self, ctx: Context, since: str) -> list[dict]:
+        """The drafts entered before `since`, for the purchases plan's «اسأل عنها»: one line per draft and item,
+        oldest draft first, in the shape the list's other lines have. "missing_packs" are the boxes on the draft
+        (paid + free) that no longer count as coming; "since" is the day it was entered, as the purchases list
+        shows it («تاريخ الإدخال على السيستم»), and the «مسلسل» there finds it."""
+        out = []
+        for r in self.db.all(
+                "SELECT p.id, p.serial_no, p.invoice_no, p.created_at, coalesce(s.name, p.supplier_name_raw) supplier,"
+                " l.item_id, coalesce(nullif(i.name_en,''), i.name_ar) label, sum(l.qty + l.bonus_qty) packs"
+                " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id"
+                " JOIN items i ON i.id=l.item_id LEFT JOIN suppliers s ON s.id=p.supplier_id"
+                " WHERE p.org_id=? AND p.branch_id=? AND p.status='draft' AND p.created_at < ?"
+                " AND l.item_id IS NOT NULL AND l.qty IS NOT NULL GROUP BY p.id, l.item_id"
+                " HAVING sum(l.qty + l.bonus_qty) > 0 ORDER BY p.created_at, p.id, min(l.line_no)",
+                (ctx.org_id, ctx.branch_id, since)):
+            try:
+                day = local_date_of(r["created_at"]).isoformat()
+            except (TypeError, ValueError):
+                day = str(r["created_at"] or "")[:10]
+            who = "، ".join(x for x in (r["supplier"], None if r["serial_no"] is None else f"مسلسل {r['serial_no']}")
+                           if x)
+            out.append({"item_id": r["item_id"], "label": r["label"], "supplier": r["supplier"],
+                        "missing_packs": int(r["packs"]), "why": "old_draft", "since": day, "invoice_id": r["id"],
+                        "invoice_no": r["invoice_no"], "serial_no": r["serial_no"],
+                        "text": f"مسودة شراء قديمة من {day}" + (f" ({who})" if who else "") + ": اعتمدها أو ألغيها"})
+        return out
 
     def _on_hand(self, ctx: Context, item_id: str) -> int:
         return int(self.db.one("SELECT coalesce(sum(sb.qty),0) q FROM stock_balances sb LEFT JOIN batches b"
@@ -158,9 +203,10 @@ class Procurement:
             ids = item_ids[i:i + self.BATCH]
             ph = ",".join("?" * len(ids))
             for r in self.db.all(
-                    "SELECT item_id, coalesce(sum(qty_delta),0) q FROM stock_movements WHERE org_id=? AND branch_id=?"
-                    f" AND item_id IN ({ph}) AND movement_type IN ('sale','sale_return') AND created_at >= ?"
-                    " GROUP BY item_id", (ctx.org_id, ctx.branch_id, *ids, start)):
+                    "SELECT m.item_id, coalesce(sum(m.qty_delta),0) q FROM stock_movements m" + OWN_LOT +
+                    f" WHERE m.org_id=? AND m.branch_id=? AND m.item_id IN ({ph}) AND m.movement_type IN"
+                    " ('sale','sale_return') AND m.created_at >= ?" + PHARMACY_OWNED + " GROUP BY m.item_id",
+                    (ctx.org_id, ctx.branch_id, *ids, start)):
                 sold[r["item_id"]] = -int(r["q"])
             for r in self.db.all(
                     "SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
@@ -184,12 +230,12 @@ class Procurement:
         return out
 
     def _on_order(self, ctx: Context, item_id: str) -> int:
-        """Draft purchase invoices = goods arriving / being entered."""
+        """Draft purchase invoices = goods arriving / being entered; a draft older than _draft_since() no more."""
         r = self.db.one("SELECT coalesce(sum((l.qty + l.bonus_qty) * i.pack_size),0) q"
                         " FROM purchase_invoice_lines l JOIN purchase_invoices p ON p.id=l.invoice_id"
                         " JOIN items i ON i.id=l.item_id WHERE p.org_id=? AND p.branch_id=? AND"
-                        " p.status='draft' AND l.item_id=? AND l.qty IS NOT NULL",
-                        (ctx.org_id, ctx.branch_id, item_id))
+                        " p.status='draft' AND p.created_at >= ? AND l.item_id=? AND l.qty IS NOT NULL",
+                        (ctx.org_id, ctx.branch_id, self._draft_since(), item_id))
         return int(r["q"])
 
     # ------------------------------------------------------------ suggestions
