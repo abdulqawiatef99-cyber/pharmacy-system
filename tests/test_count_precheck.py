@@ -58,7 +58,7 @@ class TestPrecheck(CountCase):
         self.cnt.cancel(self.ctx, sid)
         sid2 = self.cnt.create(self.ctx, title="جرد تاني")
         self.cnt.record(self.ctx, sid2, item_id=self.a, qty=20)
-        self.cnt.record(self.ctx, sid2, item_id=self.b, batch_id=self.gone, qty=6)
+        self.cnt.record(self.ctx, sid2, item_id=self.b, batch_id=self.gone, qty=6, reason="العلب المنتهية اتعدت على الرف")
         p2 = self.cnt.precheck(self.ctx, sid2)
         self.assertEqual(p2["blocking"], [])
         self.assertTrue(p2["can_approve"])
