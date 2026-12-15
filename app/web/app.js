@@ -9875,7 +9875,14 @@ function wireHunt() {
         ${h.mismatch.length ? `<h4>النقدي مش زي اللي دخل الخزينة</h4><ul>${h.mismatch.map(row).join("")}</ul>` : ""}
         ${h.edited_after_payment.length ? `<h4>اتعدلت بعد الدفع</h4><ul>${h.edited_after_payment.map(row).join("")}</ul>` : ""}
         ${h.manual_openings.length ? `<h4>فتح الدرج من غير بيع</h4><ul>${h.manual_openings.map((m) => `<li>${esc(stamp(m.at))} ${esc(m.by_name || "")} — ${esc(m.reason || "")}</li>`).join("")}</ul>` : ""}
-        ${h.movements.length ? `<h4>مرتجعات وإلغاء وصرف وإيداع</h4><ul>${h.movements.map((m) => `<li>${esc(stamp(m.created_at))} ${esc(m.by_name || "")}: ${money(m.amount)} ${esc(m.note || "")}</li>`).join("")}</ul>` : ""}</section>`;
+        ${h.movements.length ? `<h4>مرتجعات وإلغاء وصرف وإيداع</h4><ul>${h.movements.map((m) => `<li>${esc(stamp(m.created_at))} ${esc(m.by_name || "")}: ${money(m.amount)} ${esc(m.note || "")}</li>`).join("")}</ul>` : ""}
+        ${h.old_shift_settlements.length ? `<h4>⚠ فواتير توصيل اتسجل «وصل المبلغ» وهي من شيفت قديم (${h.old_shift_settlements.length})</h4>
+          <p class="t-warn">الفلوس دي دخلت على شيفت الفاتورة القديم، مش على الشيفت ده — عشان كده بتفرق في العد.</p>
+          <ul>${h.old_shift_settlements.map((x) => `<li>فاتورة ${esc(x.sale_no)}: ${money(x.amount)} — اتباعت ${esc(stamp(x.sold_at || ""))}، واتسجلت ${esc(stamp(x.settled_at || x.created_at))} (${esc(x.by_name || "")})</li>`).join("")}</ul>` : ""}
+        ${h.ledger.length ? `<h4>كل حركة دخلت في المتوقع (${h.ledger.length})</h4>
+          <p class="muted small">رصيد البداية ${money(h.opening_cash)} + حركات ${money(h.ledger_total)} = ${money(h.expected_from_ledger)} ج${h.expected_saved != null && h.expected_saved !== h.expected_from_ledger ? ` · المحفوظ على الشيفت ${money(h.expected_saved)} ج` : ""}</p>
+          <div class="tablewrap"><table><thead><tr><th>الوقت</th><th>النوع</th><th>الفاتورة</th><th>المبلغ</th><th>مين</th><th>ملاحظة</th></tr></thead><tbody>
+          ${h.ledger.map((m) => `<tr class="${m.old_shift ? "has-err" : ""}"><td>${esc(stamp(m.created_at))}</td><td>${esc(m.label || m.kind)}${m.delivery ? ` <span class="badge">توصيل</span>` : ""}</td><td>${m.sale_id ? `<a href="#/sales/${esc(m.sale_id)}">${esc(m.sale_no)}</a>` : "—"}</td><td class="num">${money(m.amount)}</td><td>${esc(m.by_name || "")}</td><td>${esc(m.note || "")}</td></tr>`).join("")}</tbody></table></div>` : ""}</section>`;
     } catch (err) { toast(err.message, true); }
   });
 }
