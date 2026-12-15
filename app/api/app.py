@@ -2661,6 +2661,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
             saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
                      + (f" — و{n} من الرصيد الحالي اتسعّر صفر كمان" if n else "")}
+        elif saved.get("stock_price_left") and req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+            # review of #792: the notice rides a 200 body, so the refusal hook never translates it
+            saved = {**saved, "warning": translate(saved.get("warning")) or saved.get("warning")}
         return J(saved)
 
     @handler
