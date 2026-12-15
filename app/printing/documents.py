@@ -110,12 +110,18 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     if r["voided_count"]:
         out.append(("row", "فواتير ملغاة", str(r["voided_count"])))
     out.append(("rule", "", ""))
-    for label, v in (("رصيد البداية", r["opening_cash"]), ("مبيعات نقدي", k.get("sale", 0)),
+    split = r.get("delivery_in_count")        # review of 15/12: courier hand-ins apart from the store's cash sales
+    sale_rows = ((("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"]))
+                 if split else (("مبيعات نقدي", k.get("sale", 0)),))
+    for label, v in (("رصيد البداية", r["opening_cash"]), *sale_rows,
                      ("تحصيل من العملاء", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                      ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)),
                      ("إيداع", k.get("deposit", 0)), ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))):
         if v or label == "رصيد البداية":
             out.append(("row", label, m(v)))
+            if label == "فلوس توصيل استلمتها" and r.get("delivery_in_old_count"):
+                # no brackets: the receipt font draws them as boxes. The count stays, the amount sits in the amount column
+                out.append(("row", f"منها من شيفتات قديمة، عدد {r['delivery_in_old_count']}", m(r["delivery_in_old"])))
     out.append(("total", "المتوقع في الخزينة", m(r["expected_cash"])))
     den = r["counted_detail"] or {}
     dens = [(d, den[str(d)]) for d in DENOMINATIONS if den.get(str(d))]
