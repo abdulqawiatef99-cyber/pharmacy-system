@@ -442,6 +442,12 @@ def _extract_db(z: zipfile.ZipFile, tmp: str) -> Path:
     return target
 
 
+# The folders a registered original can live in under its pharmacy's own folder: a transfer screenshot, and a
+# picture sent to the shortage book (14/12/2026). A folder that is not named here is not a known layout, and a
+# backup carrying it is refused rather than guessed at.
+ORG_FOLDERS = ("transfers", "shortage-book")
+
+
 def _member_of(row: dict) -> str | None:
     """The archive member of a registered original (the layout _attachment_checks accepts), or None."""
     org = str(row["org_id"])
@@ -450,8 +456,8 @@ def _member_of(row: dict) -> str | None:
         return None
     if stored.parent.name == org:
         return f"uploads/{org}/{stored.name}"
-    if stored.parent.name == "transfers" and stored.parent.parent.name == org:
-        return f"uploads/{org}/transfers/{stored.name}"
+    if stored.parent.name in ORG_FOLDERS and stored.parent.parent.name == org:
+        return f"uploads/{org}/{stored.parent.name}/{stored.name}"
     return None
 
 
@@ -459,7 +465,7 @@ def _attachment_checks(db: Database, z: zipfile.ZipFile) -> list[tuple[dict, str
     """(source row, problem or None) for every registered original, legacy ZIPs included.
 
     Stored paths are metadata only: never open an old machine's absolute path.
-    Both writers use org/name or org/transfers/name beneath the upload root.
+    Every writer uses org/name or org/<folder>/name beneath the upload root (ORG_FOLDERS).
     """
     out = []
     for row in db.all("SELECT id, org_id, filename, storage_path, size_bytes, sha256 FROM source_files"):
@@ -473,8 +479,8 @@ def _attachment_checks(db: Database, z: zipfile.ZipFile) -> list[tuple[dict, str
             continue
         if parent.name == org:
             member = f"uploads/{org}/{stored.name}"
-        elif parent.name == "transfers" and parent.parent.name == org:
-            member = f"uploads/{org}/transfers/{stored.name}"
+        elif parent.name in ORG_FOLDERS and parent.parent.name == org:
+            member = f"uploads/{org}/{parent.name}/{stored.name}"
         else:
             out.append((row, f"unknown attachment layout for source {row['id']}"))
             continue

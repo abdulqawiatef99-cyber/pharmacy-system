@@ -873,3 +873,12 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
 .reg-item { border-inline-start: 6px solid #c62828; padding-inline-start: .6rem; }
 [data-theme="dark"] .reg-dlg, [data-theme="dark"] .reg-gate { background: #2a0d0d; color: #ffecec; }
 [data-theme="dark"] .reg-dlg h2, [data-theme="dark"] .reg-gate h2 { color: #ff8a80; }
+
+/* كشكول النواقص: a message per line, the author and time above it, its pictures under it */
+.sbk-list .sbk-text { white-space: pre-wrap; margin-block: .25rem; }
+.sbk-list .proofs { margin-block: .4rem; }
+.sbk-list .proofs figure { width: 160px; }
+.sbk-list .sbk-conv { margin-block-start: .35rem; }
+.sbk-res { display: grid; gap: 4px; max-block-size: 240px; overflow: auto; margin-block: .4rem; }
+.sbk-res .chip { text-align: start; }
+.sbk-res .chip.on { outline: 2px solid var(--accent); }

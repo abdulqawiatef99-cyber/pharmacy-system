@@ -1052,6 +1052,7 @@ const routes = [
   [/^#\/estock-statement\/(customer|supplier)\/([\w-]+)$/, viewEstockStatement],
   [/^#\/estock-item\/([\w-]+)$/, viewEstockItem],
   [/^#\/shortages$/, viewShortages],
+  [/^#\/shortage-book$/, viewShortageBook],
   [/^#\/transfers$/, viewTransfers],
   [/^#\/audit$/, viewAudit],
   [/^#\/supplier-returns\/invoice$/, viewSupplierReturnInvoice],
@@ -1237,6 +1238,7 @@ async function route() {
     $("#navTransfers").hidden = !ME.permissions.includes("sales.totals");
     $("#navAudit").hidden = !ME.permissions.includes("audit.read");
     $("#navSupRet").hidden = !ME.permissions.includes("purchases.read");
+    $("#navShortageBook").hidden = !ME.permissions.includes("shortages.book");
     $("#navOwnerRep").hidden = !ME.permissions.includes("sales.totals");
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
     if (!ME.ui) { try { ME.ui = await api("/api/settings/ui"); } catch { ME.ui = null; } }   // login answers without it
@@ -1312,7 +1314,7 @@ const SCREENS = {
   items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"],
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
   expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
-  shortages: ["النواقص", "items.read"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
+  shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
   procurement: ["الطلبية", "purchases.read"], deadstock: ["الرواكد", "purchases.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
   staff: ["الحضور والرواتب", "payroll.manage"], system: ["البرنامج والنسخ الاحتياطي", null], me: ["المظهر واللغة ورقمي السري", null],
@@ -1348,6 +1350,7 @@ const HELP = {
   shift: ["الشيفت والخزينة: افتح الشيفت برصيد البداية، وأغلقه بعدّ النقدية فئةً فئة.", ["لا يظهر المتوقع للموظف إلا بعد الإغلاق.", "أي فرق يحتاج إلى سبب مكتوب."]],
   suppliers: ["الموردون: الحسابات والدفعات وكشف الحساب.", ["اضغط على المورد لعرض كشف حسابه وتسجيل دفعة."]],
   shortages: ["النواقص: ما سُجّل ناقصًا، أو وصل إلى حد الطلب، أو نفد وكان يُباع.", ["تُزال العلامة تلقائيًا عند اعتماد فاتورة شراء الصنف."]],
+  "shortage-book": ["كشكول النواقص: ما ينقص على الرف يكتبه الموظف أو يصوّره من حسابه، وكل رسالة باسم صاحبها ووقتها.", ["«حوّل إلى صنف في النواقص» يسجّل الصنف ناقصًا ويكتب نص الرسالة ملاحظةً عليه.", "الصور تُحفظ على جهاز الصيدلية، ولا تُرسل إلى أي مكان."]],
   transfers: ["مراجعة التحويلات: قارن كل تحويل برسائل البنك أو المحفظة.", ["حدد \"وصل المبلغ\" أو \"بها مشكلة\" من الفاتورة."]],
   audit: ["سجل العمليات: كل عملية باسم من قام بها ووقتها، ولا يمكن تعديله.", []],
   "supplier-returns": ["مرتجعات للموردين: تخرج الكمية من المخزون وتُخصم قيمتها من حساب المورد.", ["اطبع الإذن ليوقّعه مندوب المورد."]],
@@ -11313,7 +11316,7 @@ const shPct = (bp) => `${(bp / 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 async function viewShortages() {
   const items = (await api("/api/shortages")).items;
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
-  app.innerHTML = `<section class="panel" id="shRep"><div class="row between"><h1>النواقص (${items.length})</h1>${reportTools("short")}</div>
+  app.innerHTML = `<section class="panel" id="shRep"><div class="row between"><h1>النواقص (${items.length})</h1><div class="row">${ME.permissions.includes("shortages.book") ? `<a class="btn secondary" href="#/shortage-book">كشكول النواقص</a>` : ""}${reportTools("short")}</div></div>
     <p class="muted">أصناف سجّلها أحد ناقصة، أو وصلت إلى حد الطلب، أو نفدت وكانت تُباع في آخر 60 يومًا. تُزال العلامة تلقائيًا عند اعتماد فاتورة شراء الصنف.</p>
     <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>السبب</th><th>الرصيد</th><th>حد الطلب</th><th>المبيع في 60 يومًا</th><th>المقترح</th><th>سعر الجمهور</th><th>آخر مورد</th><th>خصم آخر مرة</th><th>سعر الصيدلي آخر مرة</th><th>ملاحظة النواقص</th></tr></thead><tbody>
     ${items.map((r) => `<tr class="clickable" data-go="${esc(r.id)}"><td>${itemHtml(r)}</td><td>${r.reasons.map((x) => `<span class="badge ${SH_REASON[x][0]}">${SH_REASON[x][1]}</span>`).join(" ")}</td>
@@ -11341,6 +11344,105 @@ async function viewShortages() {
       rows: items.map((r) => [r.name_en || r.name_ar, r.reasons.map((x) => SH_REASON[x][1].replace(/^[⚠✕] /, "")).join("، "), fmtStock(r.stock, it(r)) || "0",
         r.min_stock ? fmtStock(r.min_stock, it(r)) : "", fmtStock(r.sold_60d, it(r)) || "0", r.suggest_base ? fmtStock(r.suggest_base, it(r)) : "", r.suggest_base || "", r.public_price ?? "", r.last_supplier || "", r.last_date || "",
         r.last_discount_bp != null ? r.last_discount_bp / 100 : "", r.last_net_price ?? "", r.note || "", r.asked_qty ?? ""]) }] }));
+}
+
+// ------------------------------------------------------------------ كشكول النواقص (the shortage book)
+// The owner, 14/12/2026: «هنضيف عليه شيء زي مجموعة الواتساب، اسمه كشكول النواقص». A message from any account,
+// with its author and its time and up to four pictures, and one button that turns it into an item on the
+// shortage list that already exists: the item is marked short and the message becomes its note. Nothing is sent
+// anywhere: the text is in the program's database and the pictures are files on the pharmacy's own PC.
+const sbkItemName = (m) => (PREFS.names === "both" && m.item_name_en && m.item_name_ar
+  ? `${m.item_name_ar} / ${m.item_name_en}` : (m.item_name_ar || m.item_name_en || ""));
+async function viewShortageBook() {
+  const r = await api("/api/shortage-book?limit=500"), msgs = r.items || [];
+  const canConv = ME.permissions.includes("shortages.convert");
+  app.innerHTML = `<section class="panel" id="sbk">
+    <div class="row between"><h1>كشكول النواقص (${msgs.length})</h1><a class="btn secondary" href="#/shortages">شاشة النواقص</a></div>
+    <p class="muted">كل ما ينقص على الرف: اكتبه أو صوّره. كل رسالة باسم صاحبها ووقتها، والصور تُحفظ على جهاز الصيدلية ولا تُرسل إلى أي مكان.</p>
+    ${msgs.length >= 500 ? `<p class="muted small">يظهر هنا آخر ٥٠٠ رسالة، والأقدم منها لا يظهر في الشاشة.</p>` : ""}
+    <ul class="notes sbk-list">${msgs.map((m) => `<li data-msg="${esc(m.id)}"><div class="grow">
+      <div><b>${esc(m.by_name || "")}</b> <span class="muted">· ${esc(stamp(m.created_at))}</span>
+        ${m.converted_item_id ? `<span class="badge b-ok">✓ في النواقص <bdi>${esc(sbkItemName(m))}</bdi></span>` : ""}</div>
+      ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}
+      ${(m.images || []).length ? `<div class="proofs">${m.images.map((im) => `<figure><a href="/api/shortage-book/images/${esc(im.id)}" target="_blank"><img src="/api/shortage-book/images/${esc(im.id)}" alt="صورة في كشكول النواقص" loading="lazy"></a></figure>`).join("")}</div>` : ""}
+      ${canConv && !m.converted_item_id ? `<button type="button" class="btn small secondary sbk-conv" data-id="${esc(m.id)}">حوّل إلى صنف في النواقص</button>` : ""}
+    </div></li>`).join("") || `<li class="muted">لا توجد رسائل بعد: أول رسالة تكتبها تظهر هنا.</li>`}</ul></section>
+  <form class="panel" id="sbkForm"><h2>رسالة جديدة</h2>
+    <label class="f mt">الرسالة <textarea name="text" rows="3" maxlength="500" placeholder="مثال: أموكسيسيلين 500 خلص من الرف"></textarea></label>
+    <label class="f mt">صور (حتى 4) <input type="file" name="image" accept="image/png,image/jpeg,image/webp" multiple></label>
+    <div class="row mt"><button class="btn" type="submit">إرسال</button><span id="sbkState" class="muted"></span></div></form>`;
+  const fileIn = $("#sbkForm input[type=file]");
+  fileIn.addEventListener("change", () => {
+    const n = (fileIn.files || []).length;
+    $("#sbkState").textContent = n ? `${n} صورة مختارة` : "";
+  });
+  $("#sbkForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const files = [...(e.target.image.files || [])];
+    if (!e.target.text.value.trim() && !files.length) { toast("اكتب الرسالة أو أضف صورة", true); return; }
+    if (files.length > 4) { toast("أقصى عدد صور في الرسالة الواحدة 4", true); return; }
+    const fd = new FormData();
+    fd.append("text", e.target.text.value);
+    files.forEach((f) => fd.append("image", f, f.name));
+    const btn = e.target.querySelector("button[type=submit]");
+    btn.disabled = true;
+    try { await api("/api/shortage-book", { method: "POST", form: fd }); toast("✓ تم إرسال الرسالة"); viewShortageBook(); }
+    catch (err) { toast(err.message, true); btn.disabled = false; }
+  });
+  document.querySelectorAll(".sbk-conv").forEach((b) => b.addEventListener("click", () => sbkConvert(b.dataset.id)));
+}
+// one message -> one item on the shortage list: pick the item, and the quantity asked for if it is known
+function sbkConvert(messageId) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "approve";
+  dlg.innerHTML = `<form method="dialog"><h2>حوّل الرسالة إلى صنف في النواقص</h2>
+    <label class="f mt">الصنف <input id="sbkQ" autocomplete="off" placeholder="اسم الصنف أو الباركود"></label>
+    <div id="sbkRes" class="sbk-res"></div>
+    <label class="f mt">الكمية المطلوبة (علب) — اختياري <input id="sbkQty" inputmode="numeric"></label>
+    <p class="muted">يُسجَّل الصنف ناقصًا، ويُكتب نص الرسالة ملاحظةً عليه في شاشة النواقص. لو الرسالة أطول من ٢٠٠ حرف، الملاحظة تأخذ أول ٢٠٠ حرف، والنص كامل يبقى في الكشكول.</p>
+    <div class="row mt"><button class="btn" value="ok" id="sbkGo" disabled>حوّل</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.addEventListener("close", () => dlg.remove(), { once: true });
+  let picked = null, seq = 0, timer = null;
+  const box = dlg.querySelector("#sbkRes");
+  const search = async () => {
+    const q = dlg.querySelector("#sbkQ").value.trim(), mine = ++seq;
+    if (!q) { box.innerHTML = ""; return; }
+    try {
+      const res = await api(`/api/items?q=${encodeURIComponent(q)}&limit=20`);
+      if (mine !== seq) return;
+      const found = Array.isArray(res) ? res : (res.items || []);   // the items search answers with a list
+      box.innerHTML = found.map((it) => `<button type="button" class="chip sbk-pick" data-id="${esc(it.id)}">${esc(it.name_ar || it.name_en || "")}${it.name_en && it.name_ar ? ` <span class="muted">${esc(it.name_en)}</span>` : ""}</button>`).join("")
+        || `<p class="muted">لا يوجد صنف بهذا الاسم</p>`;
+      box.querySelectorAll(".sbk-pick").forEach((b) => b.addEventListener("click", () => {
+        box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
+        b.classList.add("on");
+        picked = b.dataset.id;
+        dlg.querySelector("#sbkGo").disabled = false;
+      }));
+    } catch (err) { if (mine === seq) toast(err.message, true); }
+  };
+  dlg.querySelector("#sbkQ").addEventListener("input", () => {
+    // a pick belongs to the search it came from: changing the words clears it, so the button never converts to an
+    // item the person is no longer looking at (Codex on the merged patch, 14/12)
+    picked = null;
+    dlg.querySelector("#sbkGo").disabled = true;
+    box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
+    clearTimeout(timer); timer = setTimeout(search, 250);
+  });
+  dlg.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (e.submitter?.value === "cancel") { dlg.close(); return; }
+    if (!picked) return;
+    const btn = dlg.querySelector("#sbkGo");
+    btn.disabled = true;
+    try {
+      await api(`/api/shortage-book/${encodeURIComponent(messageId)}/convert`,
+        { method: "POST", body: { item_id: picked, qty: dlg.querySelector("#sbkQty").value || null } });
+      dlg.close(); toast("✓ أُضيف إلى النواقص"); viewShortageBook();
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  });
 }
 
 // ------------------------------------------------------------------ customers
