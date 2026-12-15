@@ -1090,3 +1090,95 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             "gap": uncovered_gap(db, org, branch, cid, d1, exclude=regen),
             "account": {"debit": acct["debit"], "returns": -acct["back"], "net": account_net, "paid_not_on_account": paid,
                         "matched_bp": (min(sold, account_net) * 10000 // max(sold, account_net)) if max(sold, account_net) > 0 else 10000}}
+
+
+def _row_figures_agree(row) -> bool:
+    """Whether an issued row's own figures describe a claim the program could have written: the total is the
+    period's due (both were written from the same figure), the net is the total less the advance, and the two
+    stores the snapshot kept add up to that due. A row that fails this is reported without a fresh read: its own
+    figures already disagree, whatever the days read today."""
+    if row["total"] != row["due"] or row["net"] != row["total"] - row["advance"]:
+        return False
+    try:
+        snap = json.loads(row["snapshot"] or "{}")
+    except ValueError:
+        return False
+    stores = [snap.get(o) for o in OWNERS]
+    if not all(isinstance(x, dict) and "due" in x for x in stores):
+        return True                  # an older row whose snapshot did not carry the two stores: nothing to check
+    back = (snap.get("previous_returns") or {}).get("due") or 0
+    return stores[0]["due"] + stores[1]["due"] - back == row["due"]
+
+
+def issued_claims(db: Database, ctx: Context, branch: str, date_from: str | None = None,
+                  date_to: str | None = None) -> dict:
+    """The claims this branch issued, and — when a period is given — the issued claim that covers it beside a fresh
+    read of that claim's own days.
+
+    Review of 15/12/2026 (Instinct, item 2): a claim recorded before an invoice paid in full at the counter
+    stopped being charged keeps the figures of the old rule, and its returns reverse nothing until it is regenerated.
+    The screen says so from the figures themselves: the stored total against the same days read today, so a claim
+    that is still right says nothing and an old one names its own difference.
+
+    Read only, and every guard stays where it is: `claim` still refuses a period already issued, `issue` still asks
+    for the regeneration id, the written reason and the fingerprint, and the fresh read here is the read a
+    regeneration itself makes (`claim(..., regen=<the issued row>)`). Nothing is written, audited or re-issued; the
+    row's own figures are checked first, so a row whose total, due or snapshot disagree is named without any read.
+
+    The fresh read is the claim's own stored days, never the days typed on the screen: the stored total was written
+    for those days, and a wider or narrower period would compare two different claims. A row of another customer
+    (the branch's customer was changed) or one the read cannot reproduce is reported as not comparable rather than
+    compared against something else."""
+    ctx.require("costs.read")
+    ctx.require("sales.totals")
+    if branch not in BRANCHES:
+        raise ValidationFailed("الفرع غير معروف")
+    org = ctx.org_id
+    cid = settings(db, org)[branch]["customer_id"]
+    rows = [dict(r) for r in db.all(
+        "SELECT id, customer_id, date_from, date_to, total, due, previous_returns, advance, net, invoices, note,"
+        " snapshot, created_at, updated_at FROM hikma_claims WHERE org_id=? AND branch=?"
+        " ORDER BY date_from, created_at", (org, branch))]
+    out = {"branch": branch, "customer_id": cid, "claims": [
+        {"id": r["id"], "customer_id": r["customer_id"], "from": r["date_from"], "to": r["date_to"],
+         "total": r["total"], "net": r["net"], "advance": r["advance"],
+         "previous_returns": r["previous_returns"], "invoices": r["invoices"], "note": r["note"],
+         "issued_at": r["created_at"], "corrected_at": r["updated_at"], "figures_agree": _row_figures_agree(r)}
+        for r in rows], "compare": None}
+    if not date_from or not date_to:
+        return out
+    try:
+        d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
+    except (TypeError, ValueError):
+        return out
+    if d2 < d1 or (d2 - d1).days > _MAX_PERIOD_DAYS:
+        return out                 # `claim` itself refuses these, with its own words; a read adds no refusal
+    row = saved_claim(db, org, branch, d1.isoformat(), d2.isoformat(), cid)
+    if row is None:
+        return out
+    stored = {"total": row["total"], "due": row["due"], "net": row["net"], "advance": row["advance"],
+              "previous_returns": row["previous_returns"], "invoices": row["invoices"]}
+    cmp = {"claim_id": row["id"], "from": row["date_from"], "to": row["date_to"], "note": row["note"],
+           "issued_at": row["created_at"], "corrected_at": row["updated_at"], "stored": stored,
+           "figures_agree": _row_figures_agree(row), "fresh": None, "delta": None, "fields": [],
+           "changed": False, "comparable": False, "why": None}
+    out["compare"] = cmp
+    if row["customer_id"] != cid:
+        # the branch's customer was changed after this claim was issued: a regeneration would write today's customer
+        # onto the row, so the claim's own days are not read against a different customer's invoices
+        cmp["why"] = "customer_changed"
+        return out
+    try:
+        fresh = claim(db, ctx, branch, row["date_from"], row["date_to"], regen=row["id"])
+    except (Conflict, ValidationFailed, NotFound) as exc:
+        cmp["why"] = getattr(exc, "code", None) or "not_readable"
+        return out
+    fresh_figures = {"total": fresh["total"], "due": fresh["due"], "net": fresh["net"],
+                     "advance": fresh["advance"], "previous_returns": fresh["previous_returns"]["due"],
+                     "invoices": fresh["invoices"]}
+    cmp["fresh"] = fresh_figures
+    cmp["delta"] = fresh_figures["total"] - stored["total"]
+    cmp["fields"] = [k for k in stored if stored[k] != fresh_figures[k]]
+    cmp["changed"] = fresh_figures["total"] != stored["total"]
+    cmp["comparable"] = True
+    return out

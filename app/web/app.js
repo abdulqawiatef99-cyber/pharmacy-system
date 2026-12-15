@@ -7403,6 +7403,7 @@ async function viewHikmaClaim() {
     $("#hkOut").innerHTML = `<h2>الفترة دي اتسجلت قبل كده</h2>
       <p class="t-warn">مطالبة من ${esc(d.from || "")} إلى ${esc(d.to || "")} بإجمالي ${money(Math.max(0, d.total || 0))} ج مسجلة${d.note ? ` — سبب آخر تعديل: ${esc(d.note)}` : ""}. مش هتتولد تاني لوحدها، وكده مرتجعاتها مش هتتخصم مرتين.</p>
       ${hospitalCredit(d.total)}
+      <p class="t-warn" id="hkStale" hidden></p>
       ${moved}
       <label class="f">سبب إعادة التوليد <input id="hkWhy" maxlength="300" value="${esc(WHY)}"></label>
       <p class="t-warn small" id="hkWhyErr" hidden>اكتب سبب إعادة التوليد (٣ حروف على الأقل)</p>
@@ -7417,6 +7418,27 @@ async function viewHikmaClaim() {
       try { await load(d.claim_id); toast("المطالبة اتولدت تاني — راجع الأرقام واحفظها"); }
       catch (e2) { toast(e2.message, true); }
     }));
+    // Review of 15/12/2026 (Instinct, item 2): the stored total beside the same days read today, so a claim
+    // recorded before the counter-paid rule names its own difference before the owner regenerates it. Read only: the
+    // route writes nothing, and the block above still refuses the period until the reason is written.
+    if (d.claim_id && d.from && d.to) {
+      api(`/api/reports/hikma-claim/issued?branch=${$("#hkB").value}&from=${encodeURIComponent(d.from)}&to=${encodeURIComponent(d.to)}`)
+        .then((r) => {
+          const c = r.compare, el = $("#hkStale");
+          if (!el || !c || !c.comparable) return;
+          if (c.changed) {
+            el.hidden = false;
+            el.textContent = `⚠ الأرقام اتغيرت بعد ما المطالبة اتسجلت: المسجل ${money(c.stored.total)} ج، وإعادة الحساب`
+              + ` دلوقتي ${money(c.fresh.total)} ج — الفرق ${money(Math.abs(c.delta))} ج ${c.delta < 0 ? "أقل" : "أكتر"}.`
+              + " راجع الفرق قبل ما تعيد التوليد.";
+          } else if (!c.figures_agree) {
+            el.hidden = false;
+            el.textContent = "⚠ أرقام المطالبة المسجلة مش متسقة مع بعضها (الإجمالي والدفعة المقدمة والصافي):"
+              + " راجعها قبل ما تعيد التوليد.";
+          }
+        })
+        .catch(() => {});          // a warning that could not be read stays quiet; the block itself is unchanged
+    }
   };
   // Codex P2 on M-109 (the issue order): a claim for a period before the last one issued for the branch is refused,
   // and the message names that claim's period and the period to use instead. It stays on the screen where the
@@ -7447,8 +7469,49 @@ async function viewHikmaClaim() {
       <details class="mt" ${R.paid_at_counter || R.part_paid_at_counter ? "open" : ""}><summary>فواتير الفترة (${R.invoices_list.length}) وطريقة دفعها</summary>
         <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الإجمالي</th><th>اتدفع عند الكاشير</th><th>على الحساب</th></tr></thead>
         <tbody>${R.invoices_list.map((i) => `<tr class="${i.paid && !i.settled ? "has-err" : ""}"><td>${i.sale_no}</td><td>${esc(dmy(dayOf(i.completed_at)))}</td><td class="num">${money(i.total)}</td><td class="num">${i.paid ? `${money(i.paid)}${i.tender ? ` <span class="muted small">${esc(i.tender)}</span>` : ""}` : "—"}</td><td class="num">${money(i.due - i.paid)}</td></tr>`).join("")}</tbody></table></div></details>
-      ${R.payments.length ? `<p class="muted">تحصيلات من المستشفى في الفترة: ${R.payments.map((p) => `${money(p.amount)}${p.note ? ` (${esc(p.note)})` : ""}`).join(" · ")}</p>` : ""}`;
+      ${R.payments.length ? `<p class="muted">تحصيلات من المستشفى في الفترة: ${R.payments.map((p) => `${money(p.amount)}${p.note ? ` (${esc(p.note)})` : ""}`).join(" · ")}</p>` : ""}
+      <details class="mt" id="hkIssuedBox"><summary>المطالبات المسجلة للفرع (<span id="hkIssuedN">…</span>)</summary><div id="hkIssued" class="muted small">…</div></details>`;
     $("#hkXH").disabled = $("#hkXI").disabled = false;
+    drawIssued();                    // the branch's issued claims, and each one's stored total beside today's read
+  };
+  // Review of 15/12/2026 (Instinct, item 2): «تنبيه لما إجمالي مطالبة مسجلة يختلف عن إعادة حسابها». Each issued
+  // claim of the branch is listed with what it stored, and «قارن» reads the same days again (read only, one claim at a
+  // time). «افتح وأعد التوليد» takes the owner to the block screen, where the reason is written and the figures are
+  // replaced on purpose.
+  const drawIssued = async () => {
+    const box = $("#hkIssued");
+    if (!box) return;
+    try {
+      const r = await api(`/api/reports/hikma-claim/issued?branch=${$("#hkB").value}`);
+      if (!$("#hkIssued")) return;                        // the screen moved on while the list was read
+      $("#hkIssuedN").textContent = r.claims.length;
+      box.className = "";
+      box.innerHTML = r.claims.length ? `<div class="tablewrap"><table><thead><tr><th>الفترة</th><th>المسجل</th><th>آخر تسجيل</th><th></th></tr></thead><tbody>
+        ${r.claims.map((c) => `<tr data-c="${esc(c.id)}"><td>${esc(dmy(c.from))} → ${esc(dmy(c.to))}</td><td class="num">${money(c.total)}</td>
+          <td class="muted">${esc(dmy(dayOf(c.corrected_at || c.issued_at)))}${c.corrected_at ? " (معدّلة)" : ""}</td>
+          <td><button class="btn small secondary" data-cmp>قارن</button> <button class="btn small secondary" data-open>افتح وأعد التوليد</button><div data-out class="small"></div></td></tr>`).join("")}
+        </tbody></table></div>` : `<p class="muted">مفيش مطالبات مسجلة للفرع ده.</p>`;
+      box.querySelectorAll("tr[data-c]").forEach((tr) => {
+        const c = r.claims.find((x) => x.id === tr.dataset.c);
+        tr.querySelector("[data-cmp]").addEventListener("click", () => withBusy(tr.querySelector("[data-cmp]"), async () => {
+          const out = tr.querySelector("[data-out]");
+          try {
+            const q = await api(`/api/reports/hikma-claim/issued?branch=${$("#hkB").value}&from=${c.from}&to=${c.to}`);
+            const k = q.compare;
+            if (!k || !k.comparable) { out.className = "small t-warn"; out.textContent = "مش ممكن تتقارن دلوقتي."; return; }
+            out.className = k.changed || !k.figures_agree ? "small t-warn" : "small t-ok";
+            out.textContent = k.changed
+              ? `المسجل ${money(k.stored.total)} · إعادة الحساب ${money(k.fresh.total)} · الفرق ${money(Math.abs(k.delta))} ${k.delta < 0 ? "أقل" : "أكتر"}`
+              : k.figures_agree ? "المسجل مطابق لإعادة الحساب." : "أرقام السطر المسجل مش متسقة مع بعضها.";
+          } catch (er) { out.className = "small t-warn"; out.textContent = er.message; }
+        }));
+        tr.querySelector("[data-open]").addEventListener("click", () => {
+          setDmy($("#hkF"), c.from);
+          setDmy($("#hkT"), c.to);
+          $("#hkGo").click();                              // the block screen, with the reason and the figures
+        });
+      });
+    } catch (er) { box.className = "small t-warn"; box.textContent = er.message; }
   };
   const sheets = (internal) => {
     const sh = [];
