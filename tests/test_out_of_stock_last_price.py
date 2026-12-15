@@ -123,6 +123,21 @@ class TestPriceSources(LastPriceCase):
             self.db.execute("UPDATE sale_allocations SET returned_qty=qty_base")
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["last_sold"], None)
 
+    def test_a_hospital_store_sale_is_not_the_pharmacy_last_sale(self):
+        """Codex P2 on #825: an invoice of the Hikma hospital's store (0055) and one of the pharmacy's own stock keep
+        their own «آخر بيع» and their own sale-price fallback."""
+        self.http_login()
+        CashDrawer(self.db).open(self.ctx, 0)
+        it = cat.create_item(self.db, self.ctx, {"name_en": "Testhosp amp", "public_price": 2200})
+        self.stock(it, 1)
+        self.sell_all(it, 1)
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET stock_owner='hospital' WHERE org_id=?", (self.ctx.org_id,))
+        self.assertEqual(last_price(self.db, self.ctx.org_id, it, None),
+                         {"price": None, "source": None, "last_bought": None, "last_sold": None})
+        self.assertEqual(last_price(self.db, self.ctx.org_id, it, None, "hospital"),
+                         {"price": 2200, "source": "sale", "last_bought": None, "last_sold": TODAY})
+
     def test_cancelled_purchase_is_not_a_purchase(self):
         it = cat.create_item(self.db, self.ctx, {"name_en": "Testcancel tab"})
         self.approved_purchase(it, 4400, "2026-12-01", status="cancelled")
