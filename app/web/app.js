@@ -12446,7 +12446,7 @@ async function viewExpiredZero() {
     <p class="muted">كل التشغيلات المنتهية التي ما زال لها رصيد (نفس قائمة «منتهي الصلاحية» في تقرير الصلاحية). اختر التشغيلات التي عددتها ووضعتها في علبة المنتهي، واكتب السبب، واعرض المعاينة، ثم نفّذ.</p>
     <p class="muted">إذا كان الموجود على الرف أقل من الرصيد، سجّل الفرق أولًا من بطاقة الصنف بسبب «مفقود / غير موجود».</p>
     <div id="ezOn" class="row"></div><div id="ezBody" class="mt"><p class="muted">جارٍ التحميل…</p></div></section>`;
-  let D = null, armed = null;
+  let D = null, armed = null, gen = 0;   // gen: bumped by every change of the choice or the reason
   const draw = () => {
     const on = D.enabled, cost = D.with_cost;
     $("#ezOn").innerHTML = `<b${on ? "" : ' class="muted"'}>${on ? "✓ الميزة مفتوحة" : "الميزة مغلقة: لا يمكن التصفير حتى يفتحها المالك"}</b>${isOwner && P.includes("settings.manage") ? ` <button type="button" class="btn small ${on ? "secondary" : ""}" id="ezTog">${on ? "أغلق الميزة" : "افتح الميزة"}</button>` : ""}`;
@@ -12468,15 +12468,18 @@ async function viewExpiredZero() {
       : `<p class="muted">✓ لا توجد تشغيلات منتهية لها رصيد.</p>`;
     const boxes = () => [...document.querySelectorAll("[data-ez]")];
     const picked = () => boxes().filter((b) => b.checked).map((b) => D.lots[+b.dataset.ez]);
-    const reset = () => { armed = null; $("#ezPv").innerHTML = ""; $("#ezPicked").textContent = picked().length; };
+    const reset = () => { gen++; armed = null; $("#ezPv").innerHTML = ""; $("#ezPicked").textContent = picked().length; };
     $("#ezAll")?.addEventListener("change", (e) => { boxes().forEach((b) => { b.checked = e.currentTarget.checked; }); reset(); });
     boxes().forEach((b) => b.addEventListener("change", reset));
-    $("#ezWhy")?.addEventListener("input", () => { armed = null; $("#ezPv").innerHTML = ""; });
+    $("#ezWhy")?.addEventListener("input", () => { gen++; armed = null; $("#ezPv").innerHTML = ""; });
     $("#ezPrev")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget, lines = picked().map((l) => ({ batch_id: l.batch_id, qty: l.qty })), reason = $("#ezWhy").value;
+      const asked = gen;
       btn.disabled = true;
       try {
         const v = await api("/api/stock/expired-bulk-zero/preview", { method: "POST", body: { lines, reason } });
+        // Codex on #819: the choice or the reason changed while the preview loaded; this answer is for the old one
+        if (asked !== gen || !$("#ezPv")) return;
         armed = { lines, reason, ...(v.with_cost ? { value_cost: v.value_cost } : {}) };   // what he saw is what is posted
         $("#ezPv").innerHTML = `<div class="panel"><h3>المعاينة</h3><div class="totals"><div>التشغيلات<b data-ez-lots>${v.lots}</b></div><div>الأصناف<b>${v.items}</b></div><div>الوحدات<b data-ez-units>${v.units}</b></div>${v.with_cost ? `<div>القيمة بالتكلفة<b data-ez-value>${money(v.value_cost)}</b></div>` : ""}</div>
           ${v.with_cost && v.no_cost_lots ? `<p class="badge b-warn"><span>تشغيلات بدون تكلفة مسجلة (خارج القيمة)</span> <b>${v.no_cost_lots}</b></p>` : ""}

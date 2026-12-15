@@ -386,6 +386,9 @@ class TestScreenWiring(unittest.TestCase):
         body = js[js.index("async function viewExpiredZero()"):js.index("async function viewReports()")]
         self.assertIn("confirmInline(go)", body)                             # a two-press confirmation
         self.assertIn("/api/stock/expired-bulk-zero/preview", body)
+        # Codex on #819: a preview answered after the choice changed never arms the confirmation
+        self.assertIn("if (asked !== gen || !$(\"#ezPv\")) return;", body)
+        self.assertEqual(body.count("gen++"), 2)
         for t in ("تصفير المنتهي جماعي", PERMISSIONS[eb.PERMISSION], "اعرض المعاينة", "نفّذ التصفير",
                   "سبب التصفير (إجباري)"):
             self.assertIn(json.dumps(t, ensure_ascii=False) + ": ", en, t)
