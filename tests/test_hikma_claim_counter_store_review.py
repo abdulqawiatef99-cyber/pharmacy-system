@@ -6,7 +6,8 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.reports import hikma_claim as hk
 from tests.helpers import today
-from tests.test_hikma_claim_counter_store import CounterStoreCase, TestWalletNotReceived
+from tests import test_hikma_claim_counter_store as t1
+from tests.test_hikma_claim_counter_store import CounterStoreCase
 from tests.test_sales import TODAY
 
 
@@ -79,7 +80,12 @@ class Probes(CounterStoreCase):
         self.assertEqual(rb["counter_store"]["back"] + rc["counter_store"]["back"], 1600)
 
 
-class WalletProbe(TestWalletNotReceived):
+class WalletProbe(CounterStoreCase):
+    # the helpers only, not the class: importing or subclassing TestWalletNotReceived ran its 4 tests twice more
+    _transfer_sale = t1.TestWalletNotReceived._transfer_sale
+    _proof = t1.TestWalletNotReceived._proof
+    _not_received = t1.TestWalletNotReceived._not_received
+
     def test_problem_marked_after_claim_then_returned(self):
         """Switch on. A transfer invoice is settled when claim A reads it (not reviewed), so A leaves it out.
         Afterwards the reviewer marks «ماوصلتش», and the customer returns 1 of the 2 units in the next period.
