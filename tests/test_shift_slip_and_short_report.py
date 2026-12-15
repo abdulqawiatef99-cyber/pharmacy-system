@@ -32,10 +32,16 @@ class TestShiftPapers(APICase):
                             role_code="assistant")
         self.http_login("cashier1", PW, client)
 
+    def cashier_closes(self, float_left=5000, client=None):
+        """The cashier closes the shift himself, at this till, the way the screen does."""
+        c = client or self.c
+        r = c.post("/api/cash/close", json={"shift_id": self.shift, "counted_cash": 10000, "note": "تقفيل",
+                                             "float_ack": True, "float_left": float_left}, headers=H)
+        self.assertIn(r.status_code, (200, 201), r.text)
+
     def test_the_cashier_gets_a_short_slip_without_the_expected_figures(self):
-        self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
-                      float_ack=True, float_left=5000)
         self.cashier()
+        self.cashier_closes()
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("إيصال تسليم خزينة", r.text)
@@ -51,9 +57,8 @@ class TestShiftPapers(APICase):
         self.assertEqual(self.c.get(f"/shift-report/{self.shift}").status_code, 200)
 
     def test_the_slip_names_what_is_handed_in(self):
-        self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
-                      float_ack=True, float_left=3000)
         self.cashier()
+        self.cashier_closes(float_left=3000)
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("بيتسلّم", r.text)
@@ -71,10 +76,17 @@ class TestShiftPapers(APICase):
         self.assertIn("frame-ancestors 'self'", r.headers["content-security-policy"])
         self.assertIn('<script src="/static/print.js"></script>', r.text)
 
-    def test_a_cashier_whose_sales_read_is_closed_gets_no_slip(self):
+    def test_a_colleague_at_the_same_till_does_not_read_the_closers_slip(self):
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
-                      float_ack=True, float_left=5000)
-        self.cashier()                                    # same till (loopback): allowed with sales.read
+                      float_ack=True, float_left=5000)    # the owner closed it
+        self.cashier()                                    # same till, may not see the drawer's figures
+        r = self.c.get(f"/shift-slip/{self.shift}")
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertNotIn("اللي اتعده", r.text)
+
+    def test_a_cashier_whose_sales_read_is_closed_gets_no_slip(self):
+        self.cashier()
+        self.cashier_closes()                             # his own close: allowed with sales.read
         self.assertEqual(self.c.get(f"/shift-slip/{self.shift}").status_code, 200)
         uid = self.db.one("SELECT id FROM users WHERE username='cashier1'")["id"]
         people.set_exception(self.db, self.ctx, uid, "sales.read", "deny")

@@ -4206,6 +4206,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
         from ..sales import cash as cash_mod
         cash_mod._report_access(db, ctx, row)
+        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
+        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
+        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
+            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
