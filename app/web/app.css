@@ -8,6 +8,7 @@
   --bg: #f5f4f0; --panel: #ffffff; --ink: #1f2328; --muted: #5b6168; --line: #d9d6ce; --line-soft: #ecead4;
   --brand: #0f5e54; --brand-ink: #ffffff; --brand-soft: #e8f2f0;
   --err: #b42318; --err-bg: #fdecea; --warn: #9a4a00; --warn-bg: #fff1df;
+  --err-ink: #7d130b; --warn-ink: #663000;
   --ok: #1e7b3a; --ok-bg: #e7f4ea; --info: #1d5fa8; --info-bg: #e6effa;
   --ai: #4a3aa8; --ai-bg: #efecfb; --focus: #1a73e8; --radius: 12px; --zebra: #f8f7f3;
   color-scheme: light;
@@ -16,6 +17,7 @@
   --bg: #1b1e21; --panel: #24282c; --ink: #e8eaed; --muted: #a9b0b8; --line: #3a3f45; --line-soft: #30353a;
   --brand: #4fb3a3; --brand-ink: #0b1f1c; --brand-soft: #1d3632;
   --err: #ff9a8f; --err-bg: #3b1d1a; --warn: #ffc27a; --warn-bg: #3a2a12;
+  --err-ink: #ffc0b8; --warn-ink: #ffd9a8;
   --ok: #8fd3a0; --ok-bg: #173222; --info: #9cc3f5; --info-bg: #17263a;
   --ai: #b9adff; --ai-bg: #262043; --focus: #8ab4f8; --zebra: #272b30;
   color-scheme: dark;
@@ -24,6 +26,7 @@
   --bg: #ffffff; --panel: #ffffff; --ink: #000000; --muted: #1f2328; --line: #000000; --line-soft: #6b6b6b;
   --brand: #003d35; --brand-ink: #ffffff; --brand-soft: #dff0ec;
   --err: #8a0000; --err-bg: #ffe5e5; --warn: #6b3200; --warn-bg: #fff1df;
+  --err-ink: #5c0000; --warn-ink: #4a2200;
   --ok: #0b4d1f; --ok-bg: #e2f3e6; --info: #0b3b78; --info-bg: #e3edfa; --zebra: #f2f2f2;
 }
 html { font-size: 1rem; }
@@ -113,19 +116,27 @@ input.ai { border-color: var(--ai); }
 .stale-bar[hidden] { display: none; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
 .stock-alert[hidden] { display: none; }
-/* the near-expiry strip: one thin line above the dhikr bar on every screen. Its height is reserved by the layout
-   (--alertbar-h, set from the rendered bar), so it never sits over a button or the payment panel. */
+/* the near-expiry strip: one line above the dhikr bar on every screen. Its height is reserved by the layout
+   (--alertbar-h, set from the rendered bar), so it never sits over a button or the payment panel.
+   Owner 14/12/2026: it read as a faint smudge at the bottom of the screen — «تشغيلة تنتهي» was read as two
+   words repeated — so the line is a size up, bold, and its ink is the theme's darker --*-ink (>= 4.5:1 on the
+   strip's own background in every theme). Still one line, still the same reserved height mechanism. */
 .alertbar {
   position: fixed; inset-inline: 0; bottom: var(--dhikr-h, 0px); z-index: 3;
-  display: block; block-size: 1.8em; line-height: 1.8em; font-size: .8em; padding: 0 16px;
+  display: block; block-size: 2em; line-height: 2em; font-size: .95em; font-weight: 700; padding: 0 16px;
   text-align: center; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  background: var(--warn-bg); color: var(--warn); border-block-start: 1px solid var(--warn);
+  background: var(--warn-bg); color: var(--warn-ink); border-block-start: 2px solid var(--warn);
 }
 .alertbar[hidden] { display: none; }
-.alertbar.err { background: var(--err-bg); color: var(--err); border-block-start-color: var(--err); }
+.alertbar.err { background: var(--err-bg); color: var(--err-ink); border-block-start-color: var(--err); }
 .alertbar .narrow { display: none; }
 .alertbar:hover, .alertbar:focus-visible { text-decoration: underline; }
-@media (max-width: 700px) { .alertbar .wide { display: none; } .alertbar .narrow { display: inline; } }
+@media (max-width: 700px) {
+  .alertbar .wide { display: none; } .alertbar .narrow { display: inline; }
+  /* a phone-width screen keeps the short English line on one line (test_expiry_bar_layout at 412 px): a little
+     smaller than the desktop size, still bold and still the darker ink */
+  .alertbar { font-size: .85em; padding: 0 8px; }
+}
 /* the dhikr strip's own line and its stop button (owner 10/12). The line is pinned inside the strip's fixed
    1.4em box and moves with transform and opacity only, so the motion never changes the strip's height, the
    page's reserve (--dhikr-h) or the place of anything on the screen. The strip stays pointer-events: none and
@@ -272,7 +283,8 @@ tr.has-err > td { background: var(--err-bg) !important; }
 #toast.error::before { content: "✕ "; font-weight: 700; }
 .muted { font-size: 0.875rem; }
 a { color: var(--brand); }
-[data-theme="dark"] a:not(.topbar a) { color: #7fd0c3; }
+[data-theme="dark"] a:not(.topbar a):not(.alertbar) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
+   warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
 .search-hint { margin: 6px 0; }
 .iname-ar { display: block; color: var(--muted); font-size: 0.875rem; font-weight: 400; }
 /* appearance settings */
@@ -347,6 +359,8 @@ input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand)
 .res:first-child { background: var(--info-bg); }
 .res.out { background: var(--err-bg); }
 .res .price { font-size: 1.1rem; white-space: nowrap; }
+.last-price { color: var(--muted); }
+.last-price .price { font-weight: 500; }
 .cart td { vertical-align: middle; }
 .cart tr.m-fridge > td:first-child { box-shadow: inset -5px 0 0 #1c6e8c; }
 .cart tr.m-injection > td:first-child { box-shadow: inset -5px 0 0 #6b4fa0; }

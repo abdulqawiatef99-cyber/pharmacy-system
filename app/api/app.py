@@ -39,6 +39,7 @@ from starlette.staticfiles import StaticFiles
 from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
+from ..catalog.last_price import add_last_prices
 from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
@@ -140,7 +141,8 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
 IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
-AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
+AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner",
+                   "/api/stock/expired-bulk-zero")      # one adjustment for many expired lots: never posted twice
 # the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
 # supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
 # stock adjustment (Codex audit 10/12/2026 S2)
@@ -158,8 +160,22 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+
+
+def shift_slip_rows(counted: int | None, left: int | None) -> str:
+    """The figures of the cashier's hand-over slip, in integer piasters. A shift closed before the float was
+    recorded (float_left NULL) shows no float and no hand-over line, never a made-up 0.00 — the same condition the
+    full report uses; an open shift says so instead of printing figures."""
+    from ..sales.cash import _pounds
+    if counted is None:
+        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+    if left is not None:
+        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+    return rows
 
 
 def _json_default(o):
@@ -449,7 +465,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..finance import expenses as fin
     fin.ensure_defaults(db)
     from ..core.autobackup import AutoBackup
-    autob = AutoBackup(db, s.upload_dir, s.backup_path, s.data_dir)
+    # the backups folder is read on every use: a folder chosen on the backup screen applies with no restart
+    autob = AutoBackup(db, s.upload_dir, lambda: s.backup_path, s.data_dir, env_dir=s.backup_dir)
     purch = purchasing or Purchasing(db, s)
     dimp = DataImport(db)
     estock_move = EstockMove(db, s.data_dir)
@@ -1610,6 +1627,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                new_batch=b.get("new_batch") if isinstance(b.get("new_batch"), dict) else None))
 
     @handler
+    async def expired_bulk_api(req):
+        """Owner 15/12/2026: every expired lot with a balance on one screen (GET), zeroed as ONE adjustment (POST)."""
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "GET":
+            return J(await off_loop(eb.candidates, db, ctx))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(eb.execute, db, ctx, b.get("lines"), b.get("reason"), b.get("value_cost")))
+
+    @handler
+    async def expired_bulk_preview_api(req):
+        """What the zeroing would post (lots, items, units, value at cost); writes nothing."""
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(eb.preview, db, ctx, b.get("lines"), b.get("reason")))
+
+    @handler
+    async def expired_bulk_settings_api(req):
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            if not isinstance(b, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            return J(await run_in_threadpool(eb.set_enabled, db, ctx, b.get("enabled")))
+        ctx.require(eb.PERMISSION)
+        return J({"enabled": eb.enabled(db, ctx.org_id)})
+
+    @handler
     async def batch_expiry_correct(req):
         """Review 14/12/2026 F7: correct a wrong expiry date on an existing lot (reason, audit row, notice)."""
         from ..inventory import adjust
@@ -2096,7 +2147,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def run():
             return {"day": dayhealth.day_checks(db, ctx, backup=backup_health()),
-                    "pc": dayhealth.pc_checks(db, s.data_dir, org_id=ctx.org_id)}
+                    "pc": dayhealth.pc_checks(db, s.data_dir, org_id=ctx.org_id, backup_dir=s.backup_path)}
         return J(await off_loop(run))
 
     @handler
@@ -2394,9 +2445,28 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             autob.update_settings(ctx, await body(req))
-        out = autob.status(ctx)
+        out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
+        return J(out)
+
+    @handler
+    async def backup_local_dir(req):
+        """Owner 15/12/2026: the backups on D, nothing of the program on C. Same permission as the flash-drive
+        folder. The copy (every backup, checked by sha256) can take minutes: off the event loop."""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
+        # screen, as the restore (security review 15/12)
+        _own_screen_only(req)
+        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise Forbidden(msg("backup.local_dir_local_only"))
+        b = await body(req)
+        done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
+        out = await run_in_threadpool(autob.status, ctx)
+        out["moved"] = done
+        out["last_restore"] = restore_report()
+        out["restore_failure"] = restore_failure()
         return J(out)
 
     @handler
@@ -2685,6 +2755,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = rows[:limit]
         if query.get("sale"):
             Sales(db).quote_items(ctx, query["sale"], rows)
+        # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
+        if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
+            add_last_prices(db, ctx.org_id, rows, store)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
@@ -4188,6 +4261,55 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
 
     @handler
+    async def shift_slip_page(req):
+        """«إيصال تسليم الخزينة» — the short paper the cashier who closes the shift keeps (owner 14/12/2026).
+
+        The full closing report is for the owner and the manager (`cash.see_expected`) and, by the existing rule,
+        for the cashier who closed that shift; it is long: expected cash, difference, refunds, channels, drawer
+        openings, credit sales, discounts per seller. The person who hands the drawer over needs one line of it:
+        what he counted, the float he left, and what he is handing in. No expected, no difference, no breakdown —
+        a cashier who may not see the drawer's figures cannot read them here either."""
+        from ..printing import settings as rs
+        ctx = ctx_of(req)
+        ctx.require("cash.close")
+        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
+        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
+                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
+                     " LEFT JOIN users o ON o.id=s.opened_by"
+                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
+        if not row:
+            raise NotFound(msg("shift.not_found"))
+        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
+        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        from ..sales import cash as cash_mod
+        cash_mod._report_access(db, ctx, row)
+        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
+        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
+        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
+            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
+        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        e = _html.escape
+        m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
+        tf = rs.get(db, ctx.org_id)["time_format"]
+        t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
+        counted_rows = shift_slip_rows(row["counted_cash"], row["float_left"])
+
+        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>تسليم الخزينة</title>
+<link rel="stylesheet" href="{_static_v('receipt.css')}"></head><body>
+<div class="r"><h1>{e(org)}</h1><p>إيصال تسليم خزينة — {e(row['register_name'] or '')}<br>
+من {t(row['opened_at'])} ({e(row['opened_by_name'] or '')})<br>إلى {t(row['closed_at'])} ({e(row['closed_by_name'] or '')})</p>
+<table>
+<tr><td>رصيد البداية (الفكة)</td><td>{m(row['opening_cash'])}</td></tr>
+{counted_rows}
+</table>
+<p>الاسم والتوقيع: ............................</p>
+<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+</div><script src="/static/print.js"></script></body></html>"""
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
         from ..sales.cash import DENOMINATIONS
@@ -4200,7 +4322,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        sale_rows = ([("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+        sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
                      if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
         rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
@@ -4856,6 +4978,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/staff", staff_sheet, methods=["GET", "POST"]),
         Route("/api/backup", backup_status, methods=["GET", "PUT"]),
         Route("/api/backup/run", backup_run, methods=["POST"]),
+        Route("/api/backup/local-dir", backup_local_dir, methods=["POST"]),
         Route("/api/backup/inspect", backup_inspect, methods=["POST"]),
         Route("/api/backup/restore", backup_restore, methods=["POST"]),
         Route("/api/backup/restore-result", backup_restore_result, methods=["GET", "POST"]),
@@ -5048,6 +5171,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
+        Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
+        Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
         Route("/api/hospital-store/opening", hospital_store_opening_api, methods=["POST"]),
         Route("/api/hospital-store/import", hospital_store_import_api, methods=["POST"]),
@@ -5072,6 +5198,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/opening-balances/{kind}", opening_corrections_view),
         Route("/api/opening-balances/{kind}/{id}", opening_correct_view, methods=["GET", "POST"]),
         Route("/shift-report/{id}", shift_report_page),
+        Route("/shift-slip/{id}", shift_slip_page),
         Route("/api/counts", counts_list),
         Route("/api/counts/daily-pick", counts_daily_pick),
         Route("/api/counts", counts_create, methods=["POST"]),
