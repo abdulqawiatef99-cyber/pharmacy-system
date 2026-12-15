@@ -4044,6 +4044,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          str(b.get("expected") or "")))
 
     @handler
+    async def hikma_claim_issued_api(req):
+        """The claims this branch issued, and — for a period — the one that covers it beside a fresh read of its own
+        days (review of 15/12/2026: a claim recorded under the old rule is named with its difference). Read only:
+        nothing is issued or corrected here."""
+        from ..reports import hikma_claim as hk
+        ctx, q = ctx_of(req), req.query_params
+        return J(await off_loop(hk.issued_claims, db, ctx, q.get("branch") or "", q.get("from") or None,
+                                q.get("to") or None))
+
+    @handler
     async def hospital_store_settings_api(req):
         from ..inventory import hospital_store as hs
         ctx = await run_in_threadpool(ctx_of, req)
@@ -5020,6 +5030,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
+        Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
