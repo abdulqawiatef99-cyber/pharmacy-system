@@ -854,9 +854,12 @@ def remember_name(db: Database, ctx: Context, supplier_id: str, item_id: str, na
 
 
 def _lines(db: Database, ctx: Context, supplier_id, lines) -> list[tuple[str, int, int]]:
-    """[(supplier's name, packs, public price)] dearest first."""
+    """[(supplier's name, packs, public price)] dearest first. A hidden item's name is «صنف مخفي» for who lacks
+    items.hidden (re-review of #779, P2): the message and the Excel file are built here from the item ids, so the
+    masking on the order screen did not reach them and staff got the real name back."""
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         raise ValidationFailed("الطلبية فاضية أو كبيرة")
+    hidden = _hidden_of(db, ctx, [ln.get("item_id") for ln in lines if isinstance(ln, dict)])
     out = []
     for ln in lines:
         if not isinstance(ln, dict):
@@ -866,7 +869,7 @@ def _lines(db: Database, ctx: Context, supplier_id, lines) -> list[tuple[str, in
         it = db.one("SELECT public_price FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
         if not it:
             raise NotFound("الصنف غير موجود")
-        name = supplier_names(db, ctx, supplier_id, [iid])[iid]
+        name = HIDDEN_LABEL if iid in hidden else supplier_names(db, ctx, supplier_id, [iid])[iid]
         out.append((name, packs, int(it["public_price"] or 0)))
     out.sort(key=lambda x: (-x[2], x[0]))
     return out

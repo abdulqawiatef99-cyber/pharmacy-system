@@ -15,6 +15,14 @@ from ..sales.service import line_fixed, line_gross_as_sold, retail_value
 from . import sales_split
 from .service import _period, local_buckets
 
+
+def _per(total: int, by) -> int:
+    """total / by in piasters, rounded half up (audit 10/12/2026, F3): «//» and int() cut it down, so 3 sales of
+    116.00 showed an average of 38.66 instead of 38.67. The same rounding as the sales split (#763)."""
+    if not by:
+        return 0
+    return int((Decimal(total) / Decimal(by)).quantize(Decimal(1), ROUND_HALF_UP))
+
 MAX_ROWS = 5000
 SOURCES = {"manual": "يدوي", "purchase_invoice": "فاتورة شراء", "import": "استيراد"}
 UNIT_FIELDS = {"pack_size": "عدد الوحدات في العبوة", "pack_unit_name": "اسم العبوة", "base_unit_name": "اسم الوحدة"}
@@ -88,7 +96,7 @@ def customer_sales(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         " GROUP BY s.customer_id", (ctx.org_id, ctx.branch_id, lo, hi))]
     for r in rows:
         r["net"] = r["total"] - r["returns"]
-        r["avg"] = r["total"] // r["n"] if r["n"] else 0
+        r["avg"] = _per(r["total"], r["n"])
         if not r["customer_id"]:
             r["balance"] = None
     walk_in = next((r for r in rows if not r["customer_id"]), None)
@@ -145,10 +153,10 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
     for uid, x in people.items():
         x["name"], x["role"] = names.get(uid, ("—", None))
         x["net"] = x["total"] - x["returned_on_his"]
-        x["avg"] = x["total"] // x["n"] if x["n"] else 0
+        x["avg"] = _per(x["total"], x["n"])
         x["items_per_sale"] = round(x["lines"] / x["n"], 1) if x["n"] else 0
         x["discount_bp"] = int(round(x["discount"] * 10000 / x["gross"])) if x["gross"] else 0
-        x["per_hour"] = int(x["total"] / x["hours"]) if x["hours"] else None
+        x["per_hour"] = _per(x["total"], Decimal(str(x["hours"]))) if x["hours"] else None
         if not see_cash:
             x.pop("difference"), x.pop("short_n")
         rows.append(x)

@@ -509,6 +509,15 @@ class Sales:
                          after={"name": name, "credit_limit": credit_limit})
         return cid
 
+    def _needs_credit_permission(self, ctx: Context, sale: dict, fresh_credit: int, all_credit: int) -> bool:
+        """New debt needs sales.credit; spending what the customer paid ahead (a negative balance, kept change)
+        does not (Codex P2 on #790). The balance after posting counts every credit the sale posts, an exchange's
+        offset of its own refund too (Codex P1 on #790). Asked again under the posting lock."""
+        if not fresh_credit or sale.get("contract_id") or ctx.can("sales.credit"):
+            return False
+        cust = sale.get("customer_id")
+        return not cust or self.balance(ctx, cust) + all_credit > 0
+
     def balance(self, ctx: Context, customer_id: str) -> int:
         return int(self.db.one("SELECT coalesce(sum(amount),0) b FROM customer_ledger WHERE org_id=?"
                                " AND customer_id=?", (ctx.org_id, customer_id))["b"])
@@ -930,6 +939,9 @@ class Sales:
             s["manual_rounding_limit"] = manual_limit(self.db, ctx.org_id)      # UX-27: the payment's round button
         d = self.db.one("SELECT * FROM sale_deliveries WHERE sale_id=?", (sid,))
         s["delivery"] = dict(d) if d else None
+        if d:        # a delivery saved as cash by mistake and corrected to credit (delivery_credit.py)
+            from . import delivery_credit
+            s["payment_correction"] = delivery_credit.state(self.db, ctx, sid)
         from .attachments import listing as att_listing, transfer_state
         s["attachments"] = att_listing(self.db, ctx, sid)
         # Codex P1 on #597: what came in by transfer, which is all that can go back
@@ -1013,8 +1025,13 @@ class Sales:
         found = self.safety.check(ctx, [{"item_id": l["item_id"], "base_qty": l["qty_base"],
                                          "partial_pack": bool(l["partial_pack"])} for l in s["lines"]],
                                   context_type="sale", context_id=sid)
-        return item_warnings(self.db, [l["item_id"] for l in s["lines"]], org_id=ctx.org_id,
-                             branch_id=s["branch_id"]) + found   # the owner's marks first
+        from ..safety import dispensing
+        # the law's dispensing rules first (owner 10/12/2026: the inspectors' test purchase), then the owner's marks
+        reg = dispensing.findings(self.db, ctx.org_id, [
+            {"item": dict(self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))),
+             "qty_base": l["qty_base"]} for l in s["lines"]], customer_id=s.get("customer_id"))
+        return reg + item_warnings(self.db, [l["item_id"] for l in s["lines"]], org_id=ctx.org_id,
+                                   branch_id=s["branch_id"]) + found
 
     def complete(self, ctx: Context, sid: str, *, paid_cash: int = 0, paid_card: int = 0,
                  on_credit: int = 0, safety_decisions: dict[int, str] | None = None,
@@ -1055,6 +1072,10 @@ class Sales:
         paid_transfer = sum(p["amount"] for p in payments if p["method"] == "transfer")
         on_credit = sum(p["amount"] for p in payments if p["method"] == "credit")
         preview = self.get(ctx, sid)
+        if self._needs_credit_permission(ctx, preview, fresh_credit, on_credit):
+            # owner 29/11: selling on credit is a permission of its own, per user (review a-money 3); a contract
+            # customer's sale is the contract's claim, not the cashier's credit decision
+            ctx.require("sales.credit")
         delivery = preview["kind"] == "delivery"
         if preview["status"] != "draft":
             raise Conflict(msg("sale.invoice_closed"), code="not_draft")
@@ -1163,6 +1184,8 @@ class Sales:
                 raise Conflict(msg("sale.credit_limit"), code="credit_limit",
                                details={"balance": c["balance"], "limit": c["credit_limit"]})
         findings = self.safety_check(ctx, sid)
+        from ..safety import dispensing
+        dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
             raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",
@@ -1171,12 +1194,18 @@ class Sales:
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
                 raise Conflict(msg("sale.invoice_changed"), code="stale_version")
+            # the week rule again under the write lock: two cashiers at once cannot both pass it (Codex P1 #776)
+            dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid,
+                                     customer_id=s["customer_id"])
+            dispensing.record_patients(self.db, ctx, findings, safety_decisions or {}, sid)
             self._hospital_customer_check(ctx, s)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
             if self._reprice_contract(ctx, sid):
                 raise Conflict(msg("sale.contract_discount_changed"),
                                code="price_changed", details={"reason": "contract"})
+            if self._needs_credit_permission(ctx, s, fresh_credit, on_credit):   # the prepaid balance, under the lock
+                ctx.require("sales.credit")
             if fresh_credit:         # #143: again inside the write lock, so two cashiers cannot pass it together
                 c = self.db.one("SELECT credit_limit FROM customers WHERE id=? AND org_id=?",
                                 (s["customer_id"], ctx.org_id))
@@ -1895,8 +1924,13 @@ class Sales:
                     if take <= 0:
                         continue
                     if not is_service:
+                        # the units go back at the cost they left with (the sale's own allocation), so the shelf
+                        # cost is reweighed the way a purchase reweighs it (owner 05/12/2026); a line whose cost was
+                        # never known passes None and changes nothing
                         inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=take,
                                                 batch_id=a["batch_id"], movement_type="sale_return",
+                                                unit_cost=(Decimal(a["unit_cost"])
+                                                           if a["unit_cost"] is not None else None),
                                                 ref_type="sale", ref_id=sid, ref_line_id=line_id,
                                                 branch_id=s["branch_id"], note=reason)
                     self.db.execute("UPDATE sale_allocations SET returned_qty=returned_qty+? WHERE id=?",
@@ -2382,8 +2416,11 @@ class Sales:
             for a in self.db.all("SELECT a.*, l.item_id FROM sale_allocations a JOIN sale_lines l"
                                  " ON l.id=a.sale_line_id JOIN items i ON i.id=l.item_id WHERE l.sale_id=? AND i.is_service=0",
                                  (sid,)):
+                # a void puts the units back exactly as a return does, at the cost they left with
                 inventory.post_movement(self.db, ctx, item_id=a["item_id"], qty_delta=a["qty_base"],
                                         batch_id=a["batch_id"], movement_type="sale_return",
+                                        unit_cost=(Decimal(a["unit_cost"])
+                                                   if a["unit_cost"] is not None else None),
                                         ref_type="sale_void", ref_id=sid, branch_id=s["branch_id"], note=reason)
             # the courier branch only for a delivery sale: a store sale may still carry a delivery draft row
             # (made delivery, then back to store), and its cash IS in the drawer and must leave it on void

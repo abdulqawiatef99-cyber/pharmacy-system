@@ -35,6 +35,14 @@ class TestUpdateRepoSetting(unittest.TestCase):
         self.assertEqual(updater.update_repo(), MIRROR)
         self.assertEqual(updater.code_repo(), updater.DEFAULT_REPO)     # comparing commits stays on the code
 
+    def test_a_file_written_by_windows_tools_is_read(self):
+        # Notepad / PowerShell 5.1: UTF-8 with a byte-order mark, and UTF-16 (`echo name > file`)
+        for data in (b"\xef\xbb\xbf" + MIRROR.encode() + b"\r\n", MIRROR.encode("utf-16") + "\r\n".encode("utf-16-le"),
+                     ("\ufeff" + MIRROR + "\r\n").encode("utf-16-be")):
+            with self.subTest(data=data[:4]):
+                self.file.write_bytes(data)
+                self.assertEqual(updater.update_repo(), MIRROR)
+
     def test_the_environment_wins_over_the_file(self):
         self.file.write_text("someone/else\n", encoding="utf-8")
         with mock.patch.dict(os.environ, {"PHARM_UPDATE_REPO": MIRROR}):

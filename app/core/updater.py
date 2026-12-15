@@ -67,7 +67,11 @@ def update_repo() -> str:
     if env:
         return env
     try:
-        first = update_repo_path().read_text(encoding="utf-8").splitlines()
+        raw = update_repo_path().read_bytes()
+        # the file is written by hand on a Windows PC: Notepad and PowerShell 5.1 may add a byte-order mark or
+        # write UTF-16, and a name they wrote must still be read (independent review of #778)
+        text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
+        first = text.splitlines()
     except (OSError, UnicodeDecodeError):
         first = []
     return _repo_name(first[0] if first else None) or DEFAULT_REPO

@@ -1,8 +1,12 @@
 """#324 part 1, the three P2s verified on 18/11 and queued for tonight (19/11): M8 a void in a later shift,
 M9 a delivery settled in a shift it was not completed in, M11 a sale worth nothing with no payment line.
 Each test failed on develop `4d6db99`. Synthetic data only."""
+from app.core import accounts, people
 from app.core.errors import ValidationFailed
 from tests.test_cashier_acceptance import Base
+
+PW = "Staff-Pass-2026"
+MANAGER_PIN = "2468"
 
 
 class TestM8VoidInALaterShift(Base):
@@ -29,15 +33,23 @@ class TestM9DeliverySettledLater(Base):
 
     def test_a_delivery_completed_with_no_shift_belongs_to_the_shift_that_got_its_cash(self):
         sale = self._delivery()                                              # no shift open: shift_id NULL
+        self.s.delivery_status(self.ctx, sale["id"], "delivered")   # the open waits for the check (owner 10/12)
         b = self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, sale["id"], "settled")
         rb = self.cd.report(self.ctx, b)
         self.assertEqual((rb["cash_by_kind"].get("sale"), rb["sales_count"], rb["sales_total"]), (4000, 1, 4000))
 
     def test_a_delivery_already_in_a_shift_stays_there(self):
+        """The close waits for the courier's money (owner 10/12), so shift A closes over it only with the owner's or
+        the manager's approval and a written reason. The sale keeps the shift it was made in all the same: the
+        delivery is settled later, in the next shift, and the sale still belongs to A."""
         a = self.cd.open(self.ctx, 0)
         sale = self._delivery()
-        self.cd.close(self.ctx, 0, note="فكة ناقصة", float_ack=True)
+        manager = people.add_user(self.db, self.ctx, username="mgr-324", full_name="مدير", password=PW,
+                                  role_code="manager", pin=MANAGER_PIN)
+        approved = accounts.with_approval(self.db, self.ctx, manager, MANAGER_PIN)
+        self.cd.close(approved, 0, note="المندوب لسه معه الفلوس", float_ack=True)
+        self.s.delivery_status(self.ctx, sale["id"], "delivered")   # the check the open waits for
         self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, sale["id"], "settled")
         self.assertEqual(self.db.one("SELECT shift_id FROM sales WHERE id=?", (sale["id"],))["shift_id"], a)
