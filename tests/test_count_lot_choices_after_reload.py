@@ -85,7 +85,7 @@ class TestTheChosenLotStaysOnTheLine(LotCase):
     def test_a_second_choice_moves_the_mark_and_keeps_one_list(self):
         sid = self.counted()
         self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.new_lot)
-        self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.old_lot)
+        self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.old_lot, reason="العلب المنتهية اتعدت على الرف")
         line = self.line(sid)
         self.assertEqual(len(line["batch_choices"]), 2)                     # no list per choice, one list
         self.assertEqual(self.marked(line), ["OLD1"])

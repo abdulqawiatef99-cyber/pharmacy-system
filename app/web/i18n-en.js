@@ -1922,7 +1922,7 @@ window.I18N_EN = {
 "مبيعات اليوم": "Today's sales",
 "مبيعات النهارده": "Today's sales",
 "مبيعات نقدي": "Cash sales",
-"مبيعات المحل النقدية": "Store cash sales",
+"مبيعات الصيدلية النقدية": "Store cash sales",
 "فلوس توصيل استلمتها": "Delivery cash received",
 "منها من شيفتات قديمة": "of which from earlier shifts",
 "متأكد؟ اضغط مرة أخرى": "Sure? Press again",

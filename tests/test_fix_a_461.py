@@ -40,7 +40,9 @@ class TestStocktake(APICase):
 
         counts.cancel(self.ctx, sid)
         sid = counts.create(self.ctx, title="Synthetic lot count")
-        counts.record(self.ctx, sid, item_id=self.pan, qty=2, batch_id=batch)
+        # an expired lot counted on the shelf needs its written reason (expired-stock-written-reason, 15/12)
+        counts.record(self.ctx, sid, item_id=self.pan, qty=2, batch_id=batch,
+                      reason="العلب موجودة فعلا وهتتعزل عن البيع")
         counts.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, batch), 2)
         sales = Sales(self.db)
@@ -293,5 +295,6 @@ class TestManualAdjustSurplus(APICase):
         sales = Sales(self.db)
         with self.assertRaises(Conflict):
             sales.add_line(self.ctx, sales.create(self.ctx), self.pan, units=1)
-        adjust.adjust(self.db, self.ctx, self.pan, qty_delta=1, batch_id=batch, reason="found")   # by lot: allowed
+        adjust.adjust(self.db, self.ctx, self.pan, qty_delta=1, batch_id=batch, reason="found",
+                      note="العلب موجودة فعلا وهتتعزل عن البيع")   # by lot, with the expired lot's written reason
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, self.pan, batch), 2)

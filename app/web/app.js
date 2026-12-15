@@ -5326,11 +5326,25 @@ async function viewCountSession(id, knownPage = null) {
         const batchId = sel?.value || "";
         if (!batchId) { toast("اختر التشغيلة التي عليها الزيادة أولاً", true); sel?.focus(); return; }
         btn.disabled = true;
+        sel.disabled = true;
+        const current = onThisScreen();
+        const saveLot = (reason) => api(`/api/counts/${id}/lines/batch`, { method: "POST",
+          body: { item_id: btn.dataset.lotgo, batch_id: batchId, ...(reason ? { reason } : {}) } });
         try {
-          const r = await api(`/api/counts/${id}/lines/batch`, { method: "POST", body: { item_id: btn.dataset.lotgo, batch_id: batchId } });
+          let r;
+          try { r = await saveLot(); }
+          catch (err) {
+            if (err.code !== "count_reason_required") throw err;
+            if (!current() || !btn.isConnected) return;
+            const why = prompt(err.message)?.trim();
+            if (!why) return;
+            r = await saveLot(why);
+          }
+          if (!current() || !btn.isConnected) return;
           toast(`تم: الزيادة تتسجل على تشغيلة ${r.batch_no || ""} عند اعتماد الجرد`);
           await showVariances();
-        } catch (err) { btn.disabled = false; toast(err.message, true); }
+        } catch (err) { if (current() && btn.isConnected) toast(err.message, true); }
+        finally { btn.disabled = false; sel.disabled = false; }
       }));
     } catch (err) { toast(err.message, true); }
   };
@@ -5435,6 +5449,9 @@ function countLineStatus(l, R, open = true) {
   // badge that says what it is — no list, and no «اختر التشغيلة … واعتمد» instruction to send him looking for one
   if (l.problem === "surplus_requires_batch") {
     return open ? countLotPicker(l) : `<span class="badge">زيادة من غير تشغيلة</span>`;
+  }
+  if (open && l.problem === "expired_choice_reason_required") {
+    return `<span class="badge b-err">${esc(l.problem_message)}</span>${countLotPicker(l)}`;
   }
   if (l.problem) return `<span class="badge b-err" title="${esc(l.problem_message || l.problem)}">${esc(countProblemLabel(l.problem, l.problem_message))}</span>`;
   if (l.surplus_batch && l.difference > 0) {
@@ -10183,7 +10200,7 @@ async function viewShift(opts = {}) {
     : `<span class="muted">مفيش كاش مع المندوب</span>`}</p><div id="shDelivBox"></div>`;
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح — ${esc(sh.register_name)}</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span>${deviceLink}</div>${moneyLink}
     ${sh.blind ? `<p class="badge b-info">ℹ عُدّ النقدية في الخزينة فئةً فئة واكتب العدد. تظهر النتيجة بعد الإغلاق.</p>`
-    : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div>${sh.delivery_in_count ? `<div>مبيعات المحل النقدية<b>${money(sh.store_cash_sales)}</b></div><div>فلوس توصيل استلمتها<b>${money(sh.delivery_in)}</b><span>${sh.delivery_in_count} ${sh.delivery_in_count === 1 ? "فاتورة" : "فواتير"}${sh.delivery_in_old_count ? ` · <span>منها من شيفتات قديمة</span> ${money(sh.delivery_in_old)}` : ""}</span></div>` : `<div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>`}
+    : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div>${sh.delivery_in_count ? `<div>مبيعات الصيدلية النقدية<b>${money(sh.store_cash_sales)}</b></div><div>فلوس توصيل استلمتها<b>${money(sh.delivery_in)}</b><span>${sh.delivery_in_count} ${sh.delivery_in_count === 1 ? "فاتورة" : "فواتير"}${sh.delivery_in_old_count ? ` · <span>منها من شيفتات قديمة</span> ${money(sh.delivery_in_old)}` : ""}</span></div>` : `<div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>`}
       <div>مرتجع وإلغاء<b>${money((k.refund || 0) + (k.void || 0))}</b></div><div>تحصيل آجل<b>${money(k.customer_payment || 0)}</b></div>
       <div>مصروفات<b>${money(k.payout || 0)}</b></div>${sh.rounding_total ? `<div>منها تقريب النقدي<b>${money(sh.rounding_total)}</b></div>` : ""}<div>المتوقع في الخزينة<b>${money(sh.expected_cash)}</b></div>
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}

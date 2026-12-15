@@ -3260,13 +3260,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if str(b.get("expiry") or "").strip() and not iso:
                 raise ValidationFailed(msg("count.expiry_invalid"))
             new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
                                          qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
-                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         reason=reason[:300] if isinstance(reason, str) else reason,
                                          confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
@@ -3274,9 +3275,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Request (أ): the lot an item-level increase is booked on, picked on the count screen."""
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.assign_surplus_batch, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id") or ""),
-                                         batch_id=str(b.get("batch_id") or "")))
+                                         batch_id=str(b.get("batch_id") or ""),
+                                         reason=reason[:300] if isinstance(reason, str) else reason))
 
     @handler
     async def counts_variances(req):
@@ -4217,7 +4220,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        sale_rows = ([("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+        sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
                      if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
         rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
