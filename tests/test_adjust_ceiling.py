@@ -25,6 +25,7 @@ from app.inventory import adjust, counting, service as inv
 from app.inventory.counting import Counting
 from tests.helpers import DBTestCase, today
 from tests.test_api import APICase, H
+from tests.test_rejection_messages import banned_hits
 
 MAX = counting.COUNT_HARD_MAX            # base units: above this a counted quantity is refused
 ABOVE = counting.COUNT_REASON_ABOVE      # base units: above this a counted quantity needs a written reason
@@ -195,6 +196,19 @@ class TestTheReasonThreshold(Base):
                       new_batch={"batch_no": "NEW-BIG", "expiry": lot_expiry()})
         self.assertEqual(len(self.notices(LARGE)), 1)
         self.assertEqual(self.qty(), ABOVE + 1)
+
+
+class TestTheWords(Base):
+    def test_the_two_refusals_and_the_notice_use_the_glossary_words(self):
+        # docs/GLOSSARY.md: program messages in simple standard Arabic, the same banned list the refusal test uses
+        over = self.refused("adjust_qty_over_ceiling", qty_delta=MAX + 1, note=REASON)
+        need = self.refused("adjust_reason_required", qty_delta=ABOVE + 1)
+        adjust.adjust(self.db, self.ctx, self.item, qty_delta=ABOVE + 1, reason="found", note=REASON)
+        n = self.notices(LARGE)[0]
+        for text in (over.message, need.message, n["title"], n["body"]):
+            with self.subTest(text=text):
+                self.assertEqual(banned_hits(text), [])
+                self.assertNotIn("الدرج", text)
 
 
 class TestSmallAdjustmentsAreUnchanged(Base):
