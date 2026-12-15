@@ -299,8 +299,8 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, s
                 r["cash"] = (r["cash"] or 0) + undo[r["id"]]["cash_amount"]
                 r["rounding"] = undo[r["id"]]["rounding"] or 0
             if received_only and r["transfer"]:
-                from ..sales.attachments import transfer_state
-                r["transfer"] = min(r["transfer"], transfer_state(db, org, r["id"], r["transfer"])["received"])
+                r["transfer"] = min(r["transfer"], _transfer_received(db, org, r["id"], r["transfer"],
+                                                                      (then or {}).get(r["id"])))
             paid = (r["cash"] or 0) + (r["card"] or 0) + (r["transfer"] or 0)
             due = (r["total"] or 0) + (r["rounding"] or 0)
             paid = (min(paid, due) if due > 0 else paid) if paid > 0 else 0
@@ -309,6 +309,21 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, s
                             "sale_no": r["sale_no"], "completed_at": r["completed_at"],
                             "cash": r["cash"] or 0, "card": r["card"] or 0, "transfer": r["transfer"] or 0}
     return out
+
+
+def _transfer_received(db: Database, org: str, sale_id: str, transfer: int, at: str | None) -> int:
+    """What came in of this invoice's wallet transfer: today, or as an issued claim saw it at `at`. A review written
+    after that moment did not exist for that claim (independent review of item 9, P1): a transfer marked «ماوصلتش»
+    after the claim left the invoice out as settled must not make the claim look as if it had charged it, or the
+    invoice's later return would come off a claim that never asked for it - the same reason `then` exists."""
+    from ..sales.attachments import _transfer_state, transfer_state
+    if not at:
+        return transfer_state(db, org, sale_id, transfer)["received"]
+    rows = [{"review": r["review"] if r["reviewed_at"] and r["reviewed_at"] <= at else "pending",
+             "confirmed_amount": r["confirmed_amount"] if r["reviewed_at"] and r["reviewed_at"] <= at else None}
+            for r in db.all("SELECT review, confirmed_amount, reviewed_at, created_at FROM sale_attachments"
+                            " WHERE org_id=? AND sale_id=?", (org, sale_id)) if (r["created_at"] or "") <= at]
+    return _transfer_state(db, org, sale_id, transfer, {}, rows)["received"]
 
 
 def _tender(info: dict) -> str:
@@ -998,7 +1013,6 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # Owner 14/12/2026: an invoice settled at the counter carries nothing on the claim, so its returns and its void
     # reverse nothing here.
     paid_sales = {s for s, p in unpaid_then(sorted({r["sid"] for r in period})).items() if p.get("settled")}
-    counter_returned = set(paid_sales)       # settled invoices returned in the period (the counter line's reversal)
     carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period}, skip=paid_sales)
     period = [r for r in period if r["sid"] in carried]
     in_period = {r["id"]: r for r in period}
@@ -1010,7 +1024,6 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     voids = _voided_after_their_claim(db, org, branch, cid, lo, hi)
     paid_voids = {s for s, p in unpaid_then(sorted({v["sid"] for v in voids})).items() if p.get("settled")}
     paid_sales |= paid_voids
-    counter_returned |= paid_voids
     voids = [v for v in voids if v["sid"] not in paid_sales]
     prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
@@ -1164,28 +1177,41 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     c_value, c_cost, c_lines = _hospital_at(db, org, settled_now, hi)
     counter_due = _hospital_right(c_value, c_cost)
     counter_back = 0
-    if on and counter_returned:
+    if on:
+        # Measured like every reversal (M-109): the line as the claim that carried it charged it - all of that claim's
+        # counter-paid hospital invoices, rounded once - less the same line without the returns and voids since,
+        # rounded once. The start is the last claim that carried the line, not the last claim of any kind: a claim
+        # issued while the switch was off put nothing back, so its days' returns are still owed here (independent
+        # review of item 9, P2).
         spans = _counter_spans(db, org, branch, cid, exclude=regen)
-        stamps = {r["id"]: (r["completed_at"] or "", r["status"], r["voided_at"] or "") for r in db.all(
-            f"SELECT id, completed_at, status, voided_at FROM sales WHERE org_id=? AND id IN"
-            f" ({','.join('?' * len(counter_returned))})", (org, *sorted(counter_returned)))}
-        by_start: dict[str, list[str]] = defaultdict(list)
-        for sid, (done_at, _, _) in stamps.items():
-            ends = [e for b, e in spans if b <= done_at < e]
-            if ends:
-                by_start[max(max(ends), measured or "")].append(sid)
-        for start, sids in sorted(by_start.items()):
-            v0, c0, _ = _hospital_at(db, org, sids, start)
-            kept = [x for x in sids if not (stamps[x][1] == "voided" and stamps[x][2] < hi)]
-            v1, c1, _ = _hospital_at(db, org, kept, hi)
+        last_line = max((e for _, e in spans if e <= lo), default="")
+        for b, e in sorted(set(spans)):
+            start = max(e, last_line)
+            if start >= hi:
+                continue
+            moved = db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND s.customer_id=? AND s.completed_at>=?"
+                           " AND s.completed_at<? AND ((s.status='voided' AND s.voided_at>=? AND s.voided_at<?)"
+                           " OR EXISTS (SELECT 1 FROM sale_returns r WHERE r.org_id=s.org_id AND r.sale_id=s.id"
+                           " AND r.created_at>=? AND r.created_at<?)) LIMIT 1", (org, cid, b, e, start, hi, start, hi))
+            if not moved:
+                continue
+            group = [dict(r) for r in db.all(
+                "SELECT id, status, coalesce(voided_at,'') voided_at FROM sales WHERE org_id=? AND customer_id=?"
+                " AND status IN ('completed','voided') AND completed_at>=? AND completed_at<?", (org, cid, b, e))]
+            settled_then = unpaid_then([g["id"] for g in group])
+            group = [g for g in group if settled_then.get(g["id"], {}).get("settled")]
+            before = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < start)]
+            after = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < hi)]
+            v0, c0, _ = _hospital_at(db, org, before, start)
+            v1, c1, _ = _hospital_at(db, org, after, hi)
             counter_back += _hospital_right(v0, c0) - _hospital_right(v1, c1)
     if on:
         due = due - counter_due + counter_back
-    for line in c_lines:
-        line["cost"] = _p(line["cost"])
+    for line, line_cost in zip(c_lines, _split_cost([l["cost"] for l in c_lines], _p(c_cost))):
+        line["cost"] = line_cost
     counter_store = {"applied": on, "value": c_value, "cost": _p(c_cost), "due": counter_due,
                      "back": counter_back if on else 0,
-                     "invoices": len({s for s in settled_now}) if c_value else 0,
+                     "invoices": sum(1 for s in settled_now if _hospital_at(db, org, [s], hi)[0]) if c_value else 0,
                      "lines": sorted(c_lines, key=lambda r: (-r["value"], r["name"] or ""))}
     adv = st["advance"]
     # The customer's account for the period's own invoices, including refunds posted through the period end.
