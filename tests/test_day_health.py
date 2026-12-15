@@ -137,5 +137,6 @@ class TestDayHealthAPI(Base):
         self.assertEqual(c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H).status_code, 200)
         r = c.get("/api/health/day", headers=H)
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual({x["key"] for x in r.json()["pc"]}, {"disk", "db", "sqlite", "clock", "windows"})
+        self.assertEqual({x["key"] for x in r.json()["pc"]}, {"disk", "db", "sqlite", "clock", "windows",
+                                                             "backup_disk", "backup_place"})   # owner 15/12: the backups' disk
         self.assertIn("backup", {x["key"] for x in r.json()["day"]})

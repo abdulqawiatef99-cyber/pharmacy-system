@@ -26,8 +26,11 @@ class Settings:
 
     @property
     def backup_path(self) -> Path:
-        """Automatic backups: next to the data folder (installed: %LOCALAPPDATA%\\PharmacyPlatform\\backups)."""
-        return self.backup_dir or self.data_dir.parent / "backups"
+        """Where the backups go, read on every use so a folder chosen on the backup screen applies at once:
+        PHARM_BACKUP_DIR when set, else the folder chosen on the screen (backup_location.json in the data folder,
+        owner 15/12: D:), else next to the data folder (installed: %LOCALAPPDATA%\\PharmacyPlatform\\backups)."""
+        from .core import backup_location
+        return backup_location.resolve(self.data_dir, self.backup_dir)
 
 
 def default_data_dir() -> Path:

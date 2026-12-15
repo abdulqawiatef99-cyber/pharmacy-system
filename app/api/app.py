@@ -465,7 +465,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..finance import expenses as fin
     fin.ensure_defaults(db)
     from ..core.autobackup import AutoBackup
-    autob = AutoBackup(db, s.upload_dir, s.backup_path, s.data_dir)
+    # the backups folder is read on every use: a folder chosen on the backup screen applies with no restart
+    autob = AutoBackup(db, s.upload_dir, lambda: s.backup_path, s.data_dir, env_dir=s.backup_dir)
     purch = purchasing or Purchasing(db, s)
     dimp = DataImport(db)
     estock_move = EstockMove(db, s.data_dir)
@@ -2146,7 +2147,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def run():
             return {"day": dayhealth.day_checks(db, ctx, backup=backup_health()),
-                    "pc": dayhealth.pc_checks(db, s.data_dir, org_id=ctx.org_id)}
+                    "pc": dayhealth.pc_checks(db, s.data_dir, org_id=ctx.org_id, backup_dir=s.backup_path)}
         return J(await off_loop(run))
 
     @handler
@@ -2444,9 +2445,28 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "PUT":
             autob.update_settings(ctx, await body(req))
-        out = autob.status(ctx)
+        out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
+        return J(out)
+
+    @handler
+    async def backup_local_dir(req):
+        """Owner 15/12/2026: the backups on D, nothing of the program on C. Same permission as the flash-drive
+        folder. The copy (every backup, checked by sha256) can take minutes: off the event loop."""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
+        # screen, as the restore (security review 15/12)
+        _own_screen_only(req)
+        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise Forbidden(msg("backup.local_dir_local_only"))
+        b = await body(req)
+        done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
+        out = await run_in_threadpool(autob.status, ctx)
+        out["moved"] = done
+        out["last_restore"] = restore_report()
+        out["restore_failure"] = restore_failure()
         return J(out)
 
     @handler
@@ -4960,6 +4980,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/staff", staff_sheet, methods=["GET", "POST"]),
         Route("/api/backup", backup_status, methods=["GET", "PUT"]),
         Route("/api/backup/run", backup_run, methods=["POST"]),
+        Route("/api/backup/local-dir", backup_local_dir, methods=["POST"]),
         Route("/api/backup/inspect", backup_inspect, methods=["POST"]),
         Route("/api/backup/restore", backup_restore, methods=["POST"]),
         Route("/api/backup/restore-result", backup_restore_result, methods=["GET", "POST"]),

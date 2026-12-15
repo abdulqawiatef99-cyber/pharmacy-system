@@ -1095,6 +1095,10 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "backup.local_dir_local_only": {
+        "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
+        "en": "The backups place is changed on the pharmacy's own PC only",
+    },
     "backup.choose_file": {
         "ar": "اختر ملف النسخة الاحتياطية",
         "en": "Choose the backup file",
