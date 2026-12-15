@@ -98,6 +98,9 @@ class TestCashlessReturnNeedsAShift(V2):
         with self.assertRaises(Conflict) as e:
             self.s.refund_method_for(self.ctx, r["id"])
         self.assertIn("شيفت", str(e.exception))
+        # the open waits for the check (owner 10/12): the invoice is marked delivered first, as the cashier must,
+        # and the shift opens on the next call. The refusal this test is about is the shift's, not the courier's.
+        self.s.delivery_status(self.ctx, r["id"], "delivered")
         self.cd.open(self.ctx, 0)
         self.assertEqual(self.s.get(self.ctx, r["id"])["refund_plan"]["mode"], "single")
 
@@ -119,6 +122,7 @@ class TestCashlessReturnNeedsAShift(V2):
         sid, line = r["id"], r["lines"][0]["id"]
         with self.assertRaises(Conflict):
             self.s.return_items(self.ctx, sid, {line: 2}, refund_method="card", reason="العميل رجّع الصنف")
+        self.s.delivery_status(self.ctx, sid, "delivered")   # the open waits for the check (owner 10/12)
         shift = self.cd.open(self.ctx, 0)             # opened after the sale, before the return: the counter order
         out = self.s.return_items(self.ctx, sid, {line: 2}, refund_method="card", reason="العميل رجّع الصنف")
         self.assertEqual(out["refund"], 4000)          # the items; the delivery fee is not given back

@@ -168,6 +168,10 @@ class TestStates(Case):
         d = self.delivery()                                         # a delivery may be saved with no shift open
         self.assertIsNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (d["id"],))["shift_id"])
         self.refused("no_open_shift", d["id"])                      # a credit sale in no shift is in no report
+        with self.assertRaises(Conflict) as e:                      # shift guard: no shift opens over an unchecked delivery
+            self.cd.open(self.ctx, 5000)
+        self.assertEqual(e.exception.code, "deliveries_unchecked_open")
+        self.s.delivery_status(self.ctx, d["id"], "delivered")      # checked: handed over, its cash still to come
         self.cd.open(self.ctx, 5000)
         dc.to_credit(self.db, self.ctx, d["id"], REASON)
         self.assertEqual(self.db.one("SELECT shift_id FROM sales WHERE id=?", (d["id"],))["shift_id"], self.open_shift_id())

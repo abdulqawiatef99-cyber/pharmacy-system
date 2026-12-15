@@ -641,6 +641,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 summary["qty"] = sum(lines.values())
         return summary
 
+    def _may_approve(e, permission) -> bool:
+        """The refusals that may hand an approval challenge to the screen. A permission refusal is the program's own
+        shape. The close refused over the courier's cash (owner 10/12) is the other one, because the exception for it
+        IS an approval — the owner's or the manager's PIN and a written reason — and the screen can only ask for it
+        with a challenge. That refusal keeps its code, its 409 and its sentence: only a challenge is added, and only
+        when it names cash.close, so every other refusal hands nothing, exactly as before."""
+        if e.code == "approval_required":
+            return True
+        # the open over a delivery nobody checked is the same exception as the close (owner 10/12): without a
+        # challenge the screen could never ask for the PIN, and a guard with no way out shuts the shop
+        return e.code in ("deliveries_unsettled", "deliveries_unchecked_open") and permission == "cash.close"
+
     async def _idempotent(req: Request, fn):
         """Replay the stored response for a repeated POST with the same
         Idempotency-Key (client retry after a network drop / double click)."""
@@ -785,14 +797,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ctx = getattr(req.state, "authorization_context", None)
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
-                if (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
+                if (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method == "GET" and approvals.eligible(ctx, permission)):
                     # a read is bound too: the grant is for this method, path and permission only
                     challenge = await run_in_threadpool(
                         approvals.challenge, ctx, req.state.session_token, action, permission, None)
                     details = {**details, "summary": {"method": req.method, "target": req.url.path},
                                "challenge": challenge}
-                elif (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
+                elif (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
                     intent = await _approval_intent(req)
@@ -3713,7 +3725,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review a-money 1 (soft): a balance that differs from the float the drawer was left with is recorded and
         # warned about, never refused; the screen shows it and the owner is notified
         warn = await run_in_threadpool(CashDrawer(db).opening_warning, ctx, opening)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening)
+        note = b.get("note") if isinstance(b.get("note"), str) else None
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening, note=note)
         extra = {"opening_warning": warn} if warn else {}
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
