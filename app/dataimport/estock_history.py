@@ -160,8 +160,10 @@ _KINDS = {
 # An old purchase invoice's money is a purchase price: like the program's own purchase list (review M-039), the
 # total and how it was paid go only to a person with costs.read; the rest of the row stays (review N7, 15/12).
 COST_HEAD_FIELDS = ("total", "cash", "network")
-# a purchase line's discount and line total give its purchase price away (the list price stays, like a draft's)
-COST_PURCHASE_LINE_FIELDS = ("total", "discount")
+# a purchase line without costs.read keeps only these (an allow-list: its discount, line total, return price or any
+# other money column gives its purchase price away; the list price stays, like a draft's)
+PURCHASE_LINE_PUBLIC_FIELDS = ("source", "item_id", "item", "estock_product_id", "qty", "returned", "bonus", "price",
+                               "expiry")
 
 
 def _hide_archive_cost(kind: str, ctx: Context, row: dict) -> dict:
@@ -259,9 +261,7 @@ def invoice(db: Database, ctx: Context, kind: str, estock_id: str) -> dict:
                      "discount": _egp(r["disc"]), "expiry": _day(r["exp"]) or None,
                      **({"cost": _egp(r["cost"])} if show_cost else {})} for r in rows]
     if kind == "purchase" and not show_cost:
-        for line in out["lines"]:
-            for key in COST_PURCHASE_LINE_FIELDS:
-                line.pop(key, None)
+        out["lines"] = [{k: v for k, v in line.items() if k in PURCHASE_LINE_PUBLIC_FIELDS} for line in out["lines"]]
     return out
 
 

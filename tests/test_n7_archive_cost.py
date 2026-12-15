@@ -18,7 +18,8 @@ class N7ArchiveCost(Base):
         t = base_tables()
         t["Purchase_header"][0].update({"insert_date": "2026-10-01T09:00:00.000", "bill_number": "P-77",
                                         "bill_cash": "500.0000"})
-        t["Purchase_details"][0].update({"sell_price": "40.0000", "total_sell": "480.0000", "disc_money": "320.0000"})
+        t["Purchase_details"][0].update({"sell_price": "40.0000", "total_sell": "480.0000", "disc_money": "320.0000",
+                                         "back_price": "24.0000"})
         self.assertTrue(self.run_import(tables=t)["ok"])
         self.sup = self.db.one("SELECT id FROM suppliers WHERE name='مورد تجربة'")["id"]
         people.add_user(self.db, self.ctx, username="ph1", full_name="صيدلي", password=PW, role_code="pharmacist")
@@ -34,7 +35,7 @@ class N7ArchiveCost(Base):
         inv = h.invoice(self.db, self.ph, "purchase", "1")
         self.assertNotIn("total", inv)
         self.assertEqual(inv["lines"][0]["qty"], "20")
-        for k in ("cost", "total", "discount"):
+        for k in ("cost", "total", "discount", "return_price"):
             self.assertNotIn(k, inv["lines"][0])
         hist = [r for r in h.item_history(self.db, self.ph, self.item("100")["id"]) if r["kind"] == "purchase"]
         self.assertTrue(hist)
@@ -63,7 +64,8 @@ class N7ArchiveCost(Base):
         rows = h.invoices(self.db, self.ctx, "purchase")
         self.assertEqual((rows[0]["total"], rows[0]["cash"]), ("500.00", "500.00"))
         line = h.invoice(self.db, self.ctx, "purchase", "1")["lines"][0]
-        self.assertEqual((line["cost"], line["total"], line["discount"]), ("24.00", "480.00", "320.00"))
+        self.assertEqual((line["cost"], line["total"], line["discount"], line["return_price"]),
+                         ("24.00", "480.00", "320.00", "24.00"))
         rows, tot = h.period_with_total(self.db, self.ctx, "2026-01-01", "2026-12-31", supplier_id=self.sup)
         self.assertEqual((rows[0]["purchases"], tot["purchases"], tot["purchases_count"]), ("500.00", "500.00", 1))
         self.assertEqual(h.statement(self.db, self.ctx, "supplier", self.sup)[0]["for_him"], "600.00")
