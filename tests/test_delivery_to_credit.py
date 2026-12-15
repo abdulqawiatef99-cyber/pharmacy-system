@@ -341,16 +341,21 @@ class TestHospitalClaim(Case):
                             (hosp, self.ctx.org_id, "مستشفى تجربة شبين", 10_000_000, "كود إي ستوك: 50"))
         d = self.delivery(customer=hosp)
         before = hk.claim(self.db, self.ctx, "shibin", today(), today())
-        self.assertEqual(before["invoices"], 1)
+        self.assertEqual(before["invoices"], 1)                   # the invoice is in the period's list
         self.assertEqual((before["account"]["debit"], before["account"]["paid_not_on_account"]), (0, 4000))
-        self.assertLess(before["account"]["matched_bp"], 10000)
+        # the claim reads the invoice's tender (hikma-claim-payment): paid at the counter means the hospital already
+        # paid it, so nothing is claimed for it — the two sides of the account agree at zero, and the invoice is owed
+        # only after it is corrected to credit
+        self.assertEqual(before["due"], 0)
+        self.assertEqual(before["account"]["matched_bp"], 10000)
         dc.to_credit(self.db, self.ctx, d["id"], REASON)
         after = hk.claim(self.db, self.ctx, "shibin", today(), today())
         self.assertEqual((after["account"]["debit"], after["account"]["net"], after["account"]["paid_not_on_account"]),
                          (4000, 4000, 0))
         self.assertEqual(after["account"]["matched_bp"], 10000)
-        # what is claimed from the hospital is the same invoice, the same value
-        self.assertEqual((after["invoices"], after["due"]), (before["invoices"], before["due"]))
+        # the same invoice, now owed by the hospital: it is the claim's to collect
+        self.assertEqual((after["invoices"], before["invoices"]), (1, 1))
+        self.assertGreater(after["due"], before["due"])
 
 
 class TestAPI(APICase):
