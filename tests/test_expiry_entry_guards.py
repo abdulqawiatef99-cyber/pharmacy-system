@@ -273,6 +273,23 @@ class TestStocktake(Base):
         self.assertEqual(e.exception.code, "expiry_too_far")
         c.record(self.ctx, sid, item_id=self.drug, qty=2, new_batch=("N1", "2028-05-31", "month"))
 
+    def test_a_new_lot_with_an_unusual_date_needs_a_reason_and_the_owner_is_told(self):
+        """Codex on #798 (P2): 5 to 10 years passed at the count with no question."""
+        c, sid = self.count()
+        far = years(7).isoformat()
+        for why in (None, "ok"):
+            with self.assertRaises(ValidationFailed) as e:
+                c.record(self.ctx, sid, item_id=self.drug, qty=2, new_batch=("N7", far, "month"), reason=why)
+            self.assertEqual(e.exception.code, "count_reason_required")      # the code the screen asks a reason on
+        self.assertEqual(self.db.one("SELECT count(*) n FROM batches WHERE item_id=?", (self.drug,))["n"], 0)
+        c.record(self.ctx, sid, item_id=self.drug, qty=2, new_batch=("N7", far, "month"),
+                 reason="التاريخ مطبوع كده على العلبة")
+        self.assertEqual(len(self.notices("unusual_expiry_accepted")), 1)
+        row = self.db.one("SELECT after_json FROM audit_log WHERE action='count.unusual_expiry'")
+        self.assertIn("مطبوع كده", json.loads(row["after_json"])["reason"])
+        c.record(self.ctx, sid, item_id=self.brush, qty=1, new_batch=("N3", years(3).isoformat(), "month"))
+        self.assertEqual(len(self.notices("unusual_expiry_accepted")), 1)    # a normal date asks nothing
+
     def test_switch_on_a_drug_surplus_counted_with_no_lot_is_held(self):
         c, sid = self.count()
         c.record(self.ctx, sid, item_id=self.drug, qty=3)

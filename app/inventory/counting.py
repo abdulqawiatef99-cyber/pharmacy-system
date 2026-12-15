@@ -398,11 +398,19 @@ class Counting:
             ctx.require("inventory.adjust")
             if batch_id:
                 raise ValidationFailed("اختر تشغيلة موجودة أو اكتب تشغيلة جديدة، مش الاتنين")
-            from ..core.expiry_rules import TOO_FAR_MESSAGE, expiry_reach
+            from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
             from ..sales.service import local_today
-            if expiry_reach(new_batch[1], local_today()) == "too_far":
+            reach = expiry_reach(new_batch[1], local_today())
+            if reach == "too_far":
                 # review 14/12/2026 F5: an impossible date is refused here as on the purchase line
                 raise ValidationFailed(TOO_FAR_MESSAGE, code="expiry_too_far")
+            unusual_expiry = reach == "unusual"
+            if unusual_expiry and len((reason or "").strip()) < 5:
+                # Codex on #798: 5 to 10 years passed here with no question while the purchase line and the hand
+                # adjustment ask for a reason. The code is the one the count screen already answers by asking for
+                # the reason and sending the entry again.
+                raise ValidationFailed(UNUSUAL_MESSAGE, code="count_reason_required",
+                                       details={"expiry": new_batch[1], "why": "unusual_expiry"})
         if mode not in ("set", "add"):
             raise ValidationFailed("وضع غير صحيح")
         if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:        # true is not 1 unit
@@ -419,6 +427,14 @@ class Counting:
             if new_batch:
                 batch_id = inventory.get_or_create_batch(self.db, ctx, item_id, new_batch[0], new_batch[1], new_batch[2])
                 mode = "set"
+                if unusual_expiry:
+                    # accepted with a written reason: recorded, and the owner and the managers are told
+                    audit.record(self.db, ctx, "count.unusual_expiry", "batch", batch_id,
+                                 after={"session_id": sid, "item_id": item_id, "expiry_date": new_batch[1],
+                                        "reason": (reason or "").strip()})
+                    notify.emit(self.db, ctx, "unusual_expiry_accepted", "warning",
+                                f"جرد بتاريخ صلاحية بعيد: {item['name_en'] or item['name_ar']} — {new_batch[1]}",
+                                (reason or "").strip(), "item", item_id)
             if batch_id and not self.db.one("SELECT 1 FROM batches WHERE id=? AND item_id=? AND org_id=?",
                                             (batch_id, item_id, ctx.org_id)):
                 raise NotFound("التشغيلة غير موجودة لهذا الصنف")
