@@ -16,6 +16,12 @@ EXPIRY_MAX_YEARS = 10
 TOO_FAR_MESSAGE = (f"تاريخ الصلاحية بعد أكتر من {EXPIRY_MAX_YEARS} سنين ومش مقبول."
                    " راجع التاريخ (ممكن يكون فيه غلطة كتابة)")
 UNUSUAL_MESSAGE = f"تاريخ الصلاحية بعد أكتر من {EXPIRY_UNUSUAL_YEARS} سنين. راجع التاريخ واكتب سبب قبوله"
+EXPIRED_STOCK_REASON = "التشغيلة منتهية الصلاحية. لو موجودة فعلا على الرف، اكتب سبب واضح لتسجيلها"
+
+
+def is_expired(expiry_iso: str | None, today: date) -> bool:
+    """A recorded ISO expiry is valid through that day, as in purchasing and selling."""
+    return bool(expiry_iso and expiry_iso < today.isoformat())
 
 
 def _years_after(today: date, years: int) -> tuple[int, int, int]:
