@@ -46,8 +46,9 @@ class TestTheSaleScreenSaysIt(unittest.TestCase):
     def test_choosing_the_customer_starts_the_payment_on_credit(self):
         block = JS[JS.index('$("#posCust").addEventListener("input"'):]
         block = block[:block.index('$("#custClear")')]
-        self.assertIn('if (SALE.hikma_branch && SALE.kind !== "delivery" && !POS.split && POS.method === "cash")'
-                      ' POS.method = "credit";', block)
+        # owner 15/12/2026: a delivery is no different — the branch's account pays for it, not the courier, so the
+        # screen starts a Hikma delivery on credit too (Codex P1 on 803 asked for exactly this)
+        self.assertIn('if (SALE.hikma_branch && !POS.split && POS.method === "cash") POS.method = "credit";', block)
 
     def test_the_notice_has_english(self):
         self.assertIn('"🏥 عميل الحكمة (0):', EN)

@@ -244,6 +244,24 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str]) -> dict[str, dict
     return out
 
 
+def _refunded_back(db: Database, org: str, sale_ids: list[str], end: str) -> dict[str, int]:
+    """Money handed back to the customer at the counter for these invoices, up to `end` (Codex P1 on 803).
+
+    A refund in cash, by card or by wallet is money that left the till again: it cannot still count as paid on the
+    invoice, or the claim charges nothing for goods the hospital still owes for. A refund to the account is not
+    here — it never left the counter, it moved the invoice's own debt."""
+    out: dict[str, int] = {}
+    ids = [s for s in sale_ids if s]
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        for r in db.all(f"SELECT sale_id, coalesce(sum(total),0) t FROM sale_returns WHERE org_id=?"
+                        f" AND sale_id IN ({','.join('?' * len(part))})"
+                        f" AND refund_method IN ('cash','card','transfer') AND created_at<?"
+                        f" GROUP BY sale_id", (org, *part, end)):
+            out[r["sale_id"]] = r["t"] or 0
+    return out
+
+
 def _tender(info: dict) -> str:
     """How the invoice was paid at the counter, as the claim screen says it beside the amount: «نقدي · بطاقة»."""
     names = (("cash", "نقدي"), ("card", "بطاقة"), ("transfer", "محفظة"))
@@ -259,7 +277,9 @@ def _still_owed(rows: list[dict], paid: int, rounding: int = 0) -> list[dict]:
     value = sum(r["value"] for r in rows)
     if value <= 0 or paid <= 0:
         return rows
-    keep = max(0, value + max(0, rounding) - paid)
+    # the rounding carries its sign (Codex P2 on 803): an invoice rounded DOWN (18.60 to 18.50) leaves 10
+    # piastres owed on the account, and max(0, rounding) threw that away and charged them instead
+    keep = max(0, value + rounding - paid)
     if keep == value:
         return rows
     if not keep:
@@ -302,12 +322,15 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
                 if not owned:
                     continue
                 by_sale.setdefault(l["sale_id"], []).append(
-                    {"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
+                    {"sale_id": l["sale_id"], "item_id": l["item_id"], "name": l["name"], "code": l["code"],
+                     "owner": owner,
                      "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
                      "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
+        back = _refunded_back(db, org, part, end)          # money the counter handed back is not still paid
         for sid, rows in by_sale.items():
             info = paid.get(sid) or {}
-            out.extend(_still_owed(rows, int(info.get("paid") or 0), int(info.get("rounding") or 0)))
+            net_paid = max(0, int(info.get("paid") or 0) - int(back.get(sid) or 0))
+            out.extend(_still_owed(rows, net_paid, int(info.get("rounding") or 0)))
     return out
 
 
@@ -812,6 +835,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     rows: dict[tuple, dict] = {}
     for x in _lines(db, org, sales, hi, unpaid):
         g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "cost": Decimal(0), "no_cost": False})
+        g.pop("sale_id", None)          # the reversal's own key (Codex P1 on 803): never a field of the claim's line
         g["qty"] += x["qty"]
         g["value"] += x["value"]
         g["cost"] += x["cost"]
@@ -982,20 +1006,25 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     measured = _measured_from(db, org, branch, cid, hi, exclude=regen)
     for group_sales, start, returned in _reversal_groups(db, org, branch, cid, prior_sales, lo, measured):
         opening = {owner: [0, Decimal(0)] for owner in OWNERS}
+        charged: dict[str, dict[str, list]] = {}          # each invoice's own share of what that claim charged
         for row in _lines(db, org, group_sales, start, unpaid):
             opening[row["owner"]][0] += row["value"]
             opening[row["owner"]][1] += row["cost"]
+            per = charged.setdefault(row["sale_id"], {owner: [0, Decimal(0)] for owner in OWNERS})
+            per[row["owner"]][0] += row["value"]
+            per[row["owner"]][1] += row["cost"]
         taken = {owner: [0, Decimal(0)] for owner in OWNERS}
         for sid in returned:
+            own = charged.get(sid) or {}
             for owner, (v, cost) in taken_by_sale.get(sid, {}).items():
-                taken[owner][0] += v
-                taken[owner][1] += cost
-        # Owner 14/12/2026: the reversal takes off what the earlier claim charged for those units and no more. An
-        # invoice paid in part at the counter was charged only for its other part, so a return or a void of it —
-        # refunded whole at the till — cannot come off the claim for more than that part was charged.
-        for owner in OWNERS:
-            taken[owner][0] = min(taken[owner][0], opening[owner][0])
-            taken[owner][1] = min(taken[owner][1], opening[owner][1])
+                # Owner 14/12/2026, and Codex P1 on 803: the cap is THIS invoice's own share of what the earlier claim
+                # charged — its value less what was paid at the counter — never the whole earlier claim's. Capped on
+                # the claim's total, a returned 38.00 invoice (19.00 of it charged) took off the claim's other
+                # invoices too: 34.77 came off a claim whose returned invoice was charged 19.00. The per-invoice
+                # shares are added up first and the total is rounded once, below, the way the claim itself rounds.
+                cap = own.get(owner) or [0, Decimal(0)]
+                taken[owner][0] += min(v, cap[0])
+                taken[owner][1] += min(cost, cap[1])
         # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
         before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
         after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])

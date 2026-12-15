@@ -8259,7 +8259,30 @@ POS_COMPACT.addEventListener("change", () => {
     tools.open = !POS_COMPACT.matches;
     syncQuick();
   }
+  placePosActions();
 });
+// The buttons row («التوصيلات المفتوحة», «اطبع آخر إيصال», «الخزينة», «ملخص اليوم») is on the screen where there is
+// room for it and inside «روابط البيع» on the small cashier layout (15/12/2026: the layout review that
+// found the invoice pane at 0 on a phone). It is the same element either way — never a second copy, so the ids and
+// their listeners stay one per screen — and the move costs the invoice no height.
+let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
+function placePosActions() {
+  const row = $(".pos-actions");
+  if (!row) return;
+  if (!POS_ACTIONS_HOME) {                    // where the row is drawn: kept once, so it goes back to its own place
+    POS_ACTIONS_HOME = row.parentElement;
+    POS_ACTIONS_AFTER = row.previousElementSibling;
+  }
+  const want = POS_COMPACT.matches ? $("#posTools .pos-tools-content") : POS_ACTIONS_HOME;
+  if (!want || row.parentElement === want) return;
+  if (want === POS_ACTIONS_HOME && POS_ACTIONS_AFTER && POS_ACTIONS_AFTER.parentElement === want) {
+    want.insertBefore(row, POS_ACTIONS_AFTER.nextSibling);      // exactly where it was, not at the top of the screen
+  } else if (want === POS_ACTIONS_HOME) {
+    want.append(row);
+  } else {
+    want.prepend(row);                                          // first thing in «روابط البيع»
+  }
+}
 const POS = { rcpt: {}, saving: null, adding: new Map(), completing: false };
 // The payment of an open invoice (method, wallet/card channel, split and its parts) is kept WITH that invoice, by its id,
 // so moving to another invoice and back finds it as it was left (owner at the machine: a credit invoice came back
@@ -8575,6 +8598,12 @@ function drawPos(tabs) {
       return r;
     }));
   };
+  // every render writes a new row into new markup, so the place it belongs is read again here: keeping the parent from
+  // the previous render pointed at a detached node, and the row was moved into it and vanished from the screen on the
+  // second render (Codex P1 on 803).
+  POS_ACTIONS_HOME = null;
+  POS_ACTIONS_AFTER = null;
+  placePosActions();
   bindPosExtras();
 }
 
@@ -9296,8 +9325,10 @@ function renderSide() {
       try {
         SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: b.dataset.cust } });
         await fillFromCustomer();
-        // a Hikma branch's invoice is the claim's: it starts on credit, so the cashier has to mean it to take cash
-        if (SALE.hikma_branch && SALE.kind !== "delivery" && !POS.split && POS.method === "cash") POS.method = "credit";
+        // a Hikma branch's invoice is the claim's: it starts on credit, so the cashier has to mean it to take cash.
+        // A delivery is no different (review of 15/12/2026, not an owner rule): the branch's account pays for it, not the courier — cash on
+        // a Hikma delivery is the mistake that made the November claim wrong, so the screen no longer starts one.
+        if (SALE.hikma_branch && !POS.split && POS.method === "cash") POS.method = "credit";
       }
       catch (er) { toast(er.message, true); }
       renderSide();
