@@ -131,7 +131,12 @@ input.ai { border-color: var(--ai); }
 .alertbar.err { background: var(--err-bg); color: var(--err-ink); border-block-start-color: var(--err); }
 .alertbar .narrow { display: none; }
 .alertbar:hover, .alertbar:focus-visible { text-decoration: underline; }
-@media (max-width: 700px) { .alertbar .wide { display: none; } .alertbar .narrow { display: inline; } }
+@media (max-width: 700px) {
+  .alertbar .wide { display: none; } .alertbar .narrow { display: inline; }
+  /* a phone-width screen keeps the short English line on one line (test_expiry_bar_layout at 412 px): a little
+     smaller than the desktop size, still bold and still the darker ink */
+  .alertbar { font-size: .85em; padding: 0 8px; }
+}
 /* the dhikr strip's own line and its stop button (owner 10/12). The line is pinned inside the strip's fixed
    1.4em box and moves with transform and opacity only, so the motion never changes the strip's height, the
    page's reserve (--dhikr-h) or the place of anything on the screen. The strip stays pointer-events: none and
