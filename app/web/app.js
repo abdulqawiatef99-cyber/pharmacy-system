@@ -9335,7 +9335,8 @@ function invDiscFields(s) {
 
 function renderSide() {
   // a customer marked «آجل فقط»: his invoice is credit by itself; another method only after a written reason
-  if (SALE?.customer?.credit_only && !posPay().why && (POS.split || POS.method !== "credit")) { POS.split = false; POS.parts = []; POS.method = "credit"; POS.channel = null; }
+  // (Object.assign goes through POS's setters, so the open invoice's own entry changes, as with the lines it replaced)
+  if (SALE?.customer?.credit_only && !posPay().why && (POS.split || POS.method !== "credit")) Object.assign(POS, { split: false, parts: [], method: "credit", channel: null });
   const s = SALE, d = s.delivery || {};
   if (!POS.split) POS.parts = [];
   const remaining = dueNow(s) - POS.parts.reduce((a, p) => a + (p.amount || 0), 0);
