@@ -1535,6 +1535,22 @@ MESSAGES.update({
         "ar": "تم التراجع عن هذا التعديل من قبل",
         "en": "This price change was already reverted",
     },
+    "catalog.stock_price_left_one": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_one_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
+    },
+    "catalog.stock_price_left_many": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_many_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
+    },
     "catalog.stock_price_required": {
         "ar": "الصنف له رصيد حالي: اختر هل يتغير سعره مع سعر الجمهور قبل الحفظ",
         "en": "This item has stock on the shelf: choose whether its price follows the public price before saving",
