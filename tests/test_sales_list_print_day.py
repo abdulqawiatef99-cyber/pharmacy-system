@@ -15,6 +15,7 @@ from decimal import Decimal
 from openpyxl import load_workbook
 
 from app.core import people
+from app.core.clock import local_date_of, local_today
 from app.inventory import service as inv
 from app.sales.service import Sales
 from tests.helpers import needs_browser
@@ -96,7 +97,7 @@ class TestTheSalesListLeftOpenPastMidnight(APICase):
         CashDrawer(self.db).open(self.ctx, 50000)
         with self.db.transaction():
             batch = inv.get_or_create_batch(self.db, self.ctx, self.pan, "PDAY",
-                                            (date.today() + timedelta(days=200)).isoformat())
+                                            (local_today() + timedelta(days=200)).isoformat())
             inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=10, batch_id=batch,
                               movement_type="purchase", unit_cost=Decimal("15"))
         sid = self.s.create(self.cashier)
@@ -105,8 +106,8 @@ class TestTheSalesListLeftOpenPastMidnight(APICase):
         self.s.complete(self.cashier, sid, paid_cash=d["total"],
                         safety_decisions={i: "تمت المراجعة" for i in range(len(findings))})
         # the day the server filed this sale under: the machine's own day, the one the screen asks for
-        done = datetime.fromisoformat(self.s.get(self.cashier, sid)["completed_at"].replace("Z", "+00:00"))
-        self.sale_day = done.astimezone().date().isoformat()
+        # the pharmacy's day of that stamp, not the PC's: a machine in another zone read the sale as yesterday's
+        self.sale_day = local_date_of(self.s.get(self.cashier, sid)["completed_at"]).isoformat()
         self.day = date.fromisoformat(self.sale_day).strftime("%d/%m/%Y")
 
     def _run(self):
