@@ -15,14 +15,17 @@ THRESHOLDS = {
 
 def get(db, org_id):
     stored = db.one("SELECT value FROM org_settings WHERE org_id=? AND key='purchase_entry'", (org_id,))
-    defaults = {"field_order": list(FIELD_ORDER), **{k: v[0] for k, v in THRESHOLDS.items()}}
+    # require_expiry (review 14/12/2026 F4/F6): off = today's behaviour, a drug with no expiry only warns
+    defaults = {"field_order": list(FIELD_ORDER), **{k: v[0] for k, v in THRESHOLDS.items()}, "require_expiry": False}
     return {**defaults, **(json.loads(stored["value"]) if stored else {})}
 
 
 def save(db, ctx, changes):
     ctx.require("settings.manage")
-    if not isinstance(changes, dict) or set(changes) - {"field_order", *THRESHOLDS}:
+    if not isinstance(changes, dict) or set(changes) - {"field_order", "require_expiry", *THRESHOLDS}:
         raise ValidationFailed("إعدادات إدخال الشراء غير صحيحة")
+    if "require_expiry" in changes and type(changes["require_expiry"]) is not bool:
+        raise ValidationFailed("اختيار «الدواء لا يدخل بدون صلاحية» لازم يكون مفتوح أو مقفول")
     if "field_order" in changes:
         order = changes["field_order"]
         if (not isinstance(order, list) or not all(isinstance(field, str) for field in order)
@@ -39,3 +42,7 @@ def save(db, ctx, changes):
                    (ctx.org_id, json.dumps(after)))
         audit.record(db, ctx, "purchase.entry_settings", "organization", ctx.org_id, before=before, after=after)
     return after
+
+
+def require_expiry(db, org_id) -> bool:
+    return get(db, org_id).get("require_expiry") is True
