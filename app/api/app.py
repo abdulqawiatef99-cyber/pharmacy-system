@@ -4231,13 +4231,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_float_preview(req):
         """Which notes stay in the drawer and which go to the treasury, for the count on the close screen."""
         from ..sales import shift_tools
-        from ..sales.cash import count_total
+        from ..sales.cash import DRAWER_MAX, _too_large, count_total
         ctx = ctx_of(req)
         ctx.require("cash.close")
         registers.require_current(db, ctx)
         b = await body(req)
         total, clean = count_total(b.get("denominations") or {})
-        target = shift_tools.get_target(db, ctx.org_id)          # the owner's float target: what the dialog names
+        if total > DRAWER_MAX:          # the close refuses this count; the preview refuses it before any work (P1-1)
+            raise _too_large()
         fl = b.get("float_left")
         if fl is not None:              # the closer typed his own float: show the notes for that amount (Codex P2)
             try:
@@ -4246,16 +4247,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise ValidationFailed(msg("cash.float_invalid"))
             if not 0 <= fl <= total:
                 raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large")
-        elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
-            from ..sales.cash import open_shift_id
-            sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
-            sid = sid or open_shift_id(db, ctx)
-            row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=? AND status='open'",
-                         (sid, ctx.org_id, ctx.branch_id)) if sid else None
-            wanted = min(row["opening_cash"] if row else 0, total)
-            fl = shift_tools.default_float(clean, wanted, total)
-            return J({**shift_tools.split_for(clean, target, fl), "wanted": wanted, "target": sum(target.values())})
-        return J({**shift_tools.split_for(clean, target, fl), "target": sum(target.values())})
+
+        def preview():                  # the note search runs off the server loop: one count never stops every till
+            target = shift_tools.get_target(db, ctx.org_id)      # the owner's float target: what the dialog names
+            if fl is None and b.get("empty_float"):    # the closer emptied the box: the close's own default (QA-31)
+                from ..sales.cash import open_shift_id
+                sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
+                sid = sid or open_shift_id(db, ctx)
+                row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=?"
+                             " AND status='open'", (sid, ctx.org_id, ctx.branch_id)) if sid else None
+                wanted = min(row["opening_cash"] if row else 0, total)
+                return {**shift_tools.split_for(clean, target, shift_tools.default_float(clean, wanted, total)),
+                        "wanted": wanted, "target": sum(target.values())}
+            return {**shift_tools.split_for(clean, target, fl), "target": sum(target.values())}
+        return J(await off_loop(preview))
 
     @handler
     async def cash_hunt(req):
