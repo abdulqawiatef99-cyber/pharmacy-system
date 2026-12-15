@@ -159,8 +159,22 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+
+
+def shift_slip_rows(counted: int | None, left: int | None) -> str:
+    """The figures of the cashier's hand-over slip, in integer piasters. A shift closed before the float was
+    recorded (float_left NULL) shows no float and no hand-over line, never a made-up 0.00 — the same condition the
+    full report uses; an open shift says so instead of printing figures."""
+    from ..sales.cash import _pounds
+    if counted is None:
+        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+    if left is not None:
+        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+    return rows
 
 
 def _json_default(o):
@@ -4225,6 +4239,55 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
 
     @handler
+    async def shift_slip_page(req):
+        """«إيصال تسليم الخزينة» — the short paper the cashier who closes the shift keeps (owner 14/12/2026).
+
+        The full closing report is for the owner and the manager (`cash.see_expected`) and, by the existing rule,
+        for the cashier who closed that shift; it is long: expected cash, difference, refunds, channels, drawer
+        openings, credit sales, discounts per seller. The person who hands the drawer over needs one line of it:
+        what he counted, the float he left, and what he is handing in. No expected, no difference, no breakdown —
+        a cashier who may not see the drawer's figures cannot read them here either."""
+        from ..printing import settings as rs
+        ctx = ctx_of(req)
+        ctx.require("cash.close")
+        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
+        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
+                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
+                     " LEFT JOIN users o ON o.id=s.opened_by"
+                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
+        if not row:
+            raise NotFound(msg("shift.not_found"))
+        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
+        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        from ..sales import cash as cash_mod
+        cash_mod._report_access(db, ctx, row)
+        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
+        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
+        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
+            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
+        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        e = _html.escape
+        m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
+        tf = rs.get(db, ctx.org_id)["time_format"]
+        t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
+        counted_rows = shift_slip_rows(row["counted_cash"], row["float_left"])
+
+        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>تسليم الخزينة</title>
+<link rel="stylesheet" href="{_static_v('receipt.css')}"></head><body>
+<div class="r"><h1>{e(org)}</h1><p>إيصال تسليم خزينة — {e(row['register_name'] or '')}<br>
+من {t(row['opened_at'])} ({e(row['opened_by_name'] or '')})<br>إلى {t(row['closed_at'])} ({e(row['closed_by_name'] or '')})</p>
+<table>
+<tr><td>رصيد البداية (الفكة)</td><td>{m(row['opening_cash'])}</td></tr>
+{counted_rows}
+</table>
+<p>الاسم والتوقيع: ............................</p>
+<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+</div><script src="/static/print.js"></script></body></html>"""
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
         from ..sales.cash import DENOMINATIONS
@@ -5112,6 +5175,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/opening-balances/{kind}", opening_corrections_view),
         Route("/api/opening-balances/{kind}/{id}", opening_correct_view, methods=["GET", "POST"]),
         Route("/shift-report/{id}", shift_report_page),
+        Route("/shift-slip/{id}", shift_slip_page),
         Route("/api/counts", counts_list),
         Route("/api/counts/daily-pick", counts_daily_pick),
         Route("/api/counts", counts_create, methods=["POST"]),
