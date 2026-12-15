@@ -4169,6 +4169,52 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
 
     @handler
+    async def shift_slip_page(req):
+        """«إيصال تسليم الخزينة» — the short paper the cashier who closes the shift keeps (owner 14/12/2026).
+
+        The full closing report is the owner's and the manager's (`cash.see_expected`, the refusal
+        `cash.shift_report_for_manager`), and it is long: expected cash, difference, refunds, channels, drawer
+        openings, credit sales, discounts per seller. The person who hands the drawer over needs one line of it:
+        what he counted, the float he left, and what he is handing in. No expected, no difference, no breakdown —
+        a cashier who may not see the drawer's figures cannot read them here either."""
+        from ..printing import settings as rs
+        ctx = ctx_of(req)
+        ctx.require("cash.close")
+        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
+                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
+                     " LEFT JOIN users o ON o.id=s.opened_by"
+                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
+        if not row:
+            raise NotFound(msg("shift.not_found"))
+        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        e = _html.escape
+        m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
+        tf = rs.get(db, ctx.org_id)["time_format"]
+        t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
+        counted = row["counted_cash"]
+        left = row["float_left"]
+        handed = (counted - left) if (counted is not None and left is not None) else None
+        counted_rows = (f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{m(counted)}</td></tr>'
+                        f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{m(left)}</td></tr>'
+                        f'<tr class="t"><td>اللي بيتسلّم</td><td>{m(handed)}</td></tr>') \
+            if counted is not None else '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
+
+        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>تسليم الخزينة</title>
+<link rel="stylesheet" href="{_static_v('receipt.css')}"></head><body>
+<div class="r"><h1>{e(org)}</h1><p>إيصال تسليم خزينة — {e(row['register_name'] or '')}<br>
+من {t(row['opened_at'])} ({e(row['opened_by_name'] or '')})<br>إلى {t(row['closed_at'])} ({e(row['closed_by_name'] or '')})</p>
+<table>
+<tr><td>رصيد البداية (الفكة)</td><td>{m(row['opening_cash'])}</td></tr>
+{counted_rows}
+</table>
+<p>الاسم والتوقيع: ............................</p>
+<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+</div></body></html>"""
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
         from ..sales.cash import DENOMINATIONS
@@ -5046,6 +5092,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/opening-balances/{kind}", opening_corrections_view),
         Route("/api/opening-balances/{kind}/{id}", opening_correct_view, methods=["GET", "POST"]),
         Route("/shift-report/{id}", shift_report_page),
+        Route("/shift-slip/{id}", shift_slip_page),
         Route("/api/counts", counts_list),
         Route("/api/counts/daily-pick", counts_daily_pick),
         Route("/api/counts", counts_create, methods=["POST"]),

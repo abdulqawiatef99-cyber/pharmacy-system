@@ -784,6 +784,8 @@ window.I18N_EN = {
 "اضغط على المورد تشوف كشف حسابه بالتفصيل وطريقة كل دفعة. فواتير الشراء بتتحسب بتاريخ الفاتورة.": "Click a supplier to see the detailed statement and how each payment was made. Purchase invoices count on their invoice date.",
 "اطبع آخر فاتورة كتجربة": "Print the last invoice as a test",
 "اطبع التقرير": "Print report",
+"إيصال التسليم": "Hand-over slip",
+"إيصال التسليم (قصير)": "Hand-over slip (short)",
 "اطبع ملصق باركود": "Print barcode label",
 "اطبع ملصقًا لكل صنف": "Print a label for each",
 "اطبع ملصق لكل واحد": "Print a label for each",
