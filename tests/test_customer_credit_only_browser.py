@@ -34,6 +34,11 @@ const { chromium } = require('playwright');
   await p.locator('#posSide [data-m="cash"]').click();
   await p.waitForTimeout(300);
   out.no_reason = await method();
+  // the split link with no reason (Codex P2 on #822): asked too, and dismissed it stays on credit with no split
+  p.once('dialog', (d) => { out.split_asked = d.message().includes('آجل فقط'); d.dismiss(); });
+  await p.locator('#splitOn').dispatchEvent('click');
+  await p.waitForTimeout(300);
+  out.split_dismissed = { method: await method(), parts: await p.locator('[data-pa]').count() };
   // cash with a written reason: taken
   p.once('dialog', (d) => d.accept('العميل دفع نقدي هذه المرة'));
   await p.locator('#posSide [data-m="cash"]').click();
@@ -61,4 +66,6 @@ class TestCreditOnlyOnTheSaleScreen(APICase):
         self.assertEqual(out["start"], ["credit"])
         self.assertIn("آجل فقط", out["badge"])
         self.assertEqual(out["no_reason"], ["credit"])
+        self.assertTrue(out["split_asked"])
+        self.assertEqual(out["split_dismissed"], {"method": ["credit"], "parts": 0})
         self.assertEqual(out["with_reason"], ["cash"])

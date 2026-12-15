@@ -7031,7 +7031,7 @@ async function viewExchange() {
       await withBusy(btn, async () => {
         try {
           const r = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { lines: got.lines, new_sale_id: draft.id,
-            refund_method: $("#exRm").value, pay_method: $("#exPm").value, channel_id: $("#exCh").value || null, reason: $("#exWhy").value, version: draft.version, request_id: (draft.request_id ||= newKey()), safety_decisions: decisions(), expected_new_total: got.t.new_total, expected_refund_due: got.t.refund_due, cost_reason: draft.cost_reason || null, receipt: true } });
+            refund_method: $("#exRm").value, pay_method: $("#exPm").value, channel_id: $("#exCh").value || null, reason: $("#exWhy").value, version: draft.version, request_id: (draft.request_id ||= newKey()), safety_decisions: decisions(), expected_new_total: got.t.new_total, expected_refund_due: got.t.refund_due, cost_reason: draft.cost_reason || null, credit_only_reason: draft.credit_only_reason || null, receipt: true } });
           exchangeDevices(r);
           toast(r.net >= 0 ? `✓ اتسجل — العميل يدفع ${money(r.net)} ج` : `✓ اتسجل — يرجع للعميل ${refundParts(r.refund_due || got.t.refund_due || [])}`);
           location.hash = `#/sales/${r.sale_id}`;
@@ -7040,6 +7040,10 @@ async function viewExchange() {
             const why = (prompt(`${err.message}\n${(err.details?.lines || []).map((l) => l.name).join("، ")}`, "") || "").trim();
             if (why.length >= 3) { draft.cost_reason = why; setTimeout(() => btn.click(), 0); }
             return;
+          }
+          if (err.code === "credit_only_customer" && !draft.credit_only_reason) {   // «آجل فقط»: the difference other than on credit
+            const why = (prompt(`${err.message}\nاكتب السبب (خمسة حروف على الأقل):`, "") || "").trim();
+            if (why.length >= 5) { draft.credit_only_reason = why; setTimeout(() => btn.click(), 0); return; }
           }
           toast(err.message, true);
           if (err.code === "safety_unresolved") showFindings(err.details?.findings);
@@ -9333,6 +9337,16 @@ function invDiscFields(s) {
   return `<div class="row nowrap mt disc2" id="posInvDiscRow"><span class="f">خصم على الفاتورة</span>${f[m]}${f[m === "egp" ? "pct" : "egp"]}</div>`;
 }
 
+// A customer marked «آجل فقط»: another payment (a method or a split) asks once per invoice for the written reason the
+// server needs; the owner's or a manager's approval comes from the server's own PIN box. False keeps the invoice on credit.
+function creditOnlyWhy() {
+  if (!SALE?.customer?.credit_only || posPay().why) return true;
+  const why = (prompt("هذا العميل «آجل فقط». قبول دفع آخر يحتاج موافقة المالك أو المدير. اكتب السبب (خمسة حروف على الأقل):", "") || "").trim();
+  if (why.length < 5) { toast("هذا العميل «آجل فقط»: الفاتورة تُسجَّل على حسابه", "warn"); return false; }
+  posPay().why = why;
+  return true;
+}
+
 function renderSide() {
   // a customer marked «آجل فقط»: his invoice is credit by itself; another method only after a written reason
   // (Object.assign goes through POS's setters, so the open invoice's own entry changes, as with the lines it replaced)
@@ -9511,11 +9525,7 @@ function renderSide() {
     inp.addEventListener("change", () => invDisc(mode));
   });
   document.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
-    if (SALE?.customer?.credit_only && b.dataset.m !== "credit" && !posPay().why) {
-      const why = (prompt("هذا العميل «آجل فقط». قبول دفع آخر يحتاج موافقة المالك أو المدير. اكتب السبب (خمسة حروف على الأقل):", "") || "").trim();
-      if (why.length < 5) { toast("هذا العميل «آجل فقط»: الفاتورة تُسجَّل على حسابه", "warn"); return; }
-      posPay().why = why;
-    }
+    if (b.dataset.m !== "credit" && !creditOnlyWhy()) return;
     POS.method = b.dataset.m; POS.channel = CHANNELS.find((c) => c.kind === POS.method)?.id || null; renderSide();
   }));
   $("#posSide [data-ch]")?.addEventListener("change", (e) => { POS.channel = e.target.value; });
@@ -9566,7 +9576,7 @@ function renderSide() {
     POS.parts = [{ method: "credit", amount: use }, ...(rest > 0 ? [{ method: "cash", amount: rest + roundNear(rest, s.rounding_step || 0) }] : [])];
     renderSide();
   });
-  $("#splitOn")?.addEventListener("click", (e) => { e.preventDefault(); POS.split = true; POS.parts = [{ method: "cash", amount: s.total + roundNear(s.total, s.rounding_step || 0) }]; renderSide(); });
+  $("#splitOn")?.addEventListener("click", (e) => { e.preventDefault(); if (!creditOnlyWhy()) return; POS.split = true; POS.parts = [{ method: "cash", amount: s.total + roundNear(s.total, s.rounding_step || 0) }]; renderSide(); });
   $("#splitOff")?.addEventListener("click", (e) => { e.preventDefault(); POS.split = false; renderSide(); });
   $("#partAdd")?.addEventListener("click", () => { POS.parts.push({ method: "card", channel_id: CHANNELS.find((c) => c.kind === "card")?.id, amount: Math.max(0, remaining) }); renderSide(); });
   document.querySelectorAll("[data-pm]").forEach((x) => x.addEventListener("change", () => { const p = POS.parts[+x.dataset.pm]; p.method = x.value; p.channel_id = CHANNELS.find((c) => c.kind === x.value)?.id || null; renderSide(); }));

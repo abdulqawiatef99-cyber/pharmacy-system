@@ -4560,4 +4560,5 @@ window.I18N_EN = {
 "المسجل 0 · إعادة الحساب 0 · الفرق 0 0": "Recorded 0 · fresh read 0 · difference 0 0",
 "المسجل مطابق لإعادة الحساب.": "The recorded figures match the fresh read.",
 "أرقام السطر المسجل مش متسقة مع بعضها.": "The recorded row's own figures do not agree.",
+"اكتب السبب (خمسة حروف على الأقل):": "Write the reason (five characters at least):",
 };
