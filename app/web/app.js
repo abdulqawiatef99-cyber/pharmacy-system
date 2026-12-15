@@ -2213,6 +2213,7 @@ function purchaseEntrySettingsHtml(setting) {
         <input name="${key}" type="number" min="1" max="${max}" step="1" required autocomplete="off" value="${esc(setting[key])}">
         </label>`).join("")}
         <button class="btn" type="submit">حفظ إعدادات الشراء</button></div>
+      <label class="chk"><input type="checkbox" name="require_expiry" ${setting.require_expiry ? "checked" : ""}> الدواء لا يدخل المخزون بدون تاريخ صلاحية إلا بسبب مكتوب (مقفول افتراضيًا)</label>
     </form></details>`;
 }
 
@@ -2240,6 +2241,7 @@ function bindPurchaseEntrySettings() {
     withBusy($('button[type="submit"]', form), async () => {
       const changes = { field_order: Array.from(list.children, row => row.dataset.orderField) };
       for (const key of Object.keys(PURCHASE_ENTRY_LIMITS)) changes[key] = form.elements[key].valueAsNumber;
+      changes.require_expiry = form.elements.require_expiry.checked;
       try {
         await api("/api/settings/purchase-entry", { method: "PUT", body: changes });
         toast("تم حفظ إعدادات الشراء");
@@ -3832,6 +3834,35 @@ function askStockPrice(itemId, newPrice) {
   });
 }
 
+// review 14/12/2026 F7: a wrong expiry on a lot is corrected here, with a written reason. The lot keeps its
+// quantity and its movements; the server writes the audit row and tells the owner and the managers.
+function askExpiryFix(itemId, batchId, batchNo, oldDate) {
+  const d = document.createElement("dialog");
+  d.innerHTML = `<form method="dialog" novalidate><h2>تصحيح تاريخ الصلاحية</h2>
+    <p><span>التشغيلة</span> <b>${esc(batchNo || "—")}</b> · <span>التاريخ المسجل</span> <b><bdi dir="ltr">${esc(oldDate ? dmyDay(oldDate) : "—")}</bdi></b></p>
+    <p class="muted">الكمية وحركات التشغيلة لا تتغير. التصحيح يُسجَّل باسمك ويصل إشعار للمالك والمدير.</p>
+    <label class="f">التاريخ الصحيح (شهر/سنة) <input name="ne" autocomplete="off" inputmode="numeric" placeholder="05/2027" dir="ltr" required></label>
+    <label class="f">السبب <input name="why" autocomplete="off" required></label>
+    <p class="err" data-ef-msg role="alert"></p>
+    <div class="row"><button class="btn" data-ef-save>حفظ التصحيح</button>
+      <button type="button" class="btn secondary" data-ef-cancel>رجوع</button></div></form>`;
+  app.appendChild(d);
+  const f = $("form", d), say = $("[data-ef-msg]", d);
+  $("[data-ef-cancel]", d).addEventListener("click", () => d.close());
+  d.addEventListener("close", () => d.remove(), { once: true });
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const save = $("[data-ef-save]", d);
+    if (save.disabled) return;
+    save.disabled = true;
+    try {
+      await api(`/api/items/${encodeURIComponent(itemId)}/batches/${encodeURIComponent(batchId)}/expiry`, { method: "POST", body: { expiry: f.ne.value.trim(), reason: f.why.value.trim() } });
+      d.close(); toast("تم تصحيح تاريخ الصلاحية"); viewItem(itemId);
+    } catch (err) { say.textContent = err.message; save.disabled = false; }
+  });
+  d.showModal();
+}
+
 function quickPriceHtml(c) {
   if (c.is_service || !canW() || !ME.permissions.includes("items.price")) return "";
   const last = c.last_reprice;
@@ -3946,7 +3977,7 @@ async function viewItem(id) {
     </section>
     <section class="panel"><h2>التشغيلات والصلاحية</h2>
       ${c.batches ? `<table><thead><tr><th>الصلاحية</th><th>التشغيلة</th><th>الكمية</th><th>السعر</th><th>وردت من</th></tr></thead><tbody>
-        ${c.batches.map((b) => `<tr><td><span class="badge ${expCls(b.expiry_date)}">${b.expiry_date && b.expiry_date < today ? "✕ " : b.expiry_date && b.expiry_date < soon ? "⚠ " : ""}${esc(b.expiry_date ? b.expiry_date.slice(0, 7) : "غير مسجلة")}</span></td>
+        ${c.batches.map((b) => `<tr><td><span class="badge ${expCls(b.expiry_date)}">${b.expiry_date && b.expiry_date < today ? "✕ " : b.expiry_date && b.expiry_date < soon ? "⚠ " : ""}${esc(b.expiry_date ? b.expiry_date.slice(0, 7) : "غير مسجلة")}</span>${b.batch_id && ME.permissions.includes("inventory.adjust") ? ` <button type="button" class="btn small secondary noprint" data-expfix="${esc(b.batch_id)}" data-expfix-no="${esc(b.batch_no || "")}" data-expfix-old="${esc(b.expiry_date || "")}">تصحيح الصلاحية</button>` : ""}</td>
           <td>${esc(b.batch_no || "—")}</td><td>${esc(packs(b.qty, c))}</td><td>${b.public_price != null ? money(b.public_price) : money(c.public_price)}</td><td>${esc(b.supplier || "—")}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">لا يوجد رصيد</td></tr>`}</tbody></table>
         <p class="badge b-info mt">ℹ كل تشغيلة بسعرها: إذا زاد السعر، يُباع القديم بسعره حتى ينفد.</p>` : ""}
       ${c.suppliers ? `<h2 class="mt">الموردون وآخر أسعار الشراء</h2><table><thead><tr><th>المورد</th><th>آخر مرة</th><th>الخصم</th><th>سعر الشراء</th></tr></thead><tbody>
@@ -3959,6 +3990,8 @@ async function viewItem(id) {
     <form id="adjForm" class="row"><label class="f">التشغيلة <select name="b"><option value="">كل التشغيلات (الأقرب صلاحية الأول)</option>${c.batches.filter((b) => b.qty > 0).map((b) => `<option value="${esc(b.batch_id || "")}">${esc(b.batch_no || "بدون تشغيلة")} — ${esc((b.expiry_date || "").slice(0, 7))} — ${esc(packs(b.qty, c))}</option>`).join("")}</select></label>
       <label class="f">العملية <select name="mode"><option value="out">نقص كمية</option><option value="zero">تصفير</option><option value="in">زيادة كمية</option></select></label>
       <label class="f">الكمية (وحدة) <input name="q" type="number" min="1" step="1" class="narrow"></label>
+      <label class="f" data-adj-new hidden>تشغيلة جديدة <input name="nb" autocomplete="off" class="narrow"></label>
+      <label class="f" data-adj-new hidden>صلاحيتها (شهر/سنة) <input name="ne" autocomplete="off" inputmode="numeric" placeholder="05/2027" class="narrow" dir="ltr"></label>
       <label class="f">السبب <select name="why"></select></label><label class="f grow">ملاحظة <input name="note"></label>
       <button class="btn small">سجّل</button>${ME.permissions.includes("purchases.approve") ? ` <a class="btn small secondary" href="#/supplier-returns/new?item=${esc(id)}">مرتجع للمورد</a>` : ""}</form>
     <p class="muted">يُسجَّل المنتهي والتالف "إعدام". تُسجَّل كل تسوية بسببها واسمك، وتظهر في تقرير خسائر المخزون.</p></section>` : ""}
@@ -3970,12 +4003,15 @@ async function viewItem(id) {
   if ($("#altBox")) altPanel(id, $("#altBox"));
   if ($("#adjForm")) {
     const f = $("#adjForm"), R = await stockReasons();
-    const sync = () => { const up = f.mode.value === "in"; f.why.innerHTML = reasonOpts(R.adjust, up ? "found" : "expired", up); f.q.disabled = f.mode.value === "zero"; };
-    f.mode.addEventListener("change", sync); sync();
+    // review 14/12/2026 F6: units found on the shelf go on a lot with their date, typed here (increase, no lot chosen)
+    const newLot = () => { const on = f.mode.value === "in" && !f.b.value; f.querySelectorAll("[data-adj-new]").forEach((x) => { x.hidden = !on; }); };
+    const sync = () => { const up = f.mode.value === "in"; f.why.innerHTML = reasonOpts(R.adjust, up ? "found" : "expired", up); f.q.disabled = f.mode.value === "zero"; newLot(); };
+    f.mode.addEventListener("change", sync); f.b.addEventListener("change", newLot); sync();
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
       const body = { batch_id: f.b.value || null, reason: f.why.value, note: f.note.value || null };
       if (f.mode.value === "zero") body.set_to = 0; else body.qty_delta = (f.mode.value === "in" ? 1 : -1) * (+f.q.value || 0);
+      if (f.mode.value === "in" && !f.b.value && (f.nb.value.trim() || f.ne.value.trim())) body.new_batch = { batch_no: f.nb.value.trim(), expiry: f.ne.value.trim() };
       if (!confirmInline(f.querySelector("button"))) return;
       // Codex audit 10/12/2026 S2: the button is out of reach while the answer is on its way, so a second press
       // cannot send the same adjustment again (the key above covers the network retry, this covers the finger)
@@ -3985,6 +4021,7 @@ async function viewItem(id) {
       });
     });
   }
+  document.querySelectorAll("[data-expfix]").forEach((b) => b.addEventListener("click", () => askExpiryFix(id, b.dataset.expfix, b.dataset.expfixNo, b.dataset.expfixOld)));
   $("#cardPackFix")?.addEventListener("click", async (e) => {
     const button = e.currentTarget;
     if (await withBusy(button, () => packFix(id, null, packAsk(c))) && button.isConnected) {
@@ -11478,9 +11515,10 @@ function sbkConvert(messageId) {
       const res = await api(`/api/items?q=${encodeURIComponent(q)}&limit=20`);
       if (mine !== seq) return;
       const found = Array.isArray(res) ? res : (res.items || []);   // the items search answers with a list
-      box.innerHTML = found.map((it) => `<button type="button" class="chip sbk-pick" data-id="${esc(it.id)}">${esc(it.name_ar || it.name_en || "")}${it.name_en && it.name_ar ? ` <span class="muted">${esc(it.name_en)}</span>` : ""}</button>`).join("")
+      box.innerHTML = found.map((it) => `<button type="button" class="chip sbk-pick" data-id="${esc(it.id)}" data-q="${esc(q)}">${esc(it.name_ar || it.name_en || "")}${it.name_en && it.name_ar ? ` <span class="muted">${esc(it.name_en)}</span>` : ""}</button>`).join("")
         || `<p class="muted">لا يوجد صنف بهذا الاسم</p>`;
       box.querySelectorAll(".sbk-pick").forEach((b) => b.addEventListener("click", () => {
+        if (b.dataset.q !== dlg.querySelector("#sbkQ").value.trim()) return;   // an answer to words no longer typed
         box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
         b.classList.add("on");
         picked = b.dataset.id;
@@ -11489,11 +11527,13 @@ function sbkConvert(messageId) {
     } catch (err) { if (mine === seq) toast(err.message, true); }
   };
   dlg.querySelector("#sbkQ").addEventListener("input", () => {
-    // a pick belongs to the search it came from: changing the words clears it, so the button never converts to an
-    // item the person is no longer looking at (Codex on the merged patch, 14/12)
+    // a pick belongs to the search it came from: changing the words clears it, drops any answer still on its way
+    // and takes the old answers off the screen at once, so nothing stale can be tapped while the new one loads
+    // (Codex on #800, P2: the old results stayed pickable after the text changed)
     picked = null;
+    seq++;
     dlg.querySelector("#sbkGo").disabled = true;
-    box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
+    box.innerHTML = "";
     clearTimeout(timer); timer = setTimeout(search, 250);
   });
   dlg.querySelector("form").addEventListener("submit", async (e) => {
