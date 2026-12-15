@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ..db import Database
-from . import audit, backup, notify, responsive
+from . import audit, backup, backup_location, notify, responsive
 from .errors import ValidationFailed
 from .numbers import whole_number
 from .permissions import Context
@@ -152,8 +152,12 @@ def prune(folder: Path, cfg: dict) -> list[str]:
 
 
 class AutoBackup:
-    def __init__(self, db: Database, upload_dir: Path, backup_dir: Path, state_dir: Path):
-        self.db, self.upload_dir, self.backup_dir = db, upload_dir, backup_dir
+    def __init__(self, db: Database, upload_dir: Path, backup_dir, state_dir: Path, *, env_dir: Path | None = None):
+        # backup_dir: a folder, or a function giving it (the program passes Settings.backup_path, read on every use).
+        # Either way the folder chosen on the screen (backup_location.json in the data folder) applies at once, and
+        # PHARM_BACKUP_DIR (env_dir) wins over it (owner 15/12/2026: the backups on D, nothing on C).
+        self.db, self.upload_dir, self._backup_dir = db, upload_dir, backup_dir
+        self.state_dir, self.env_dir = Path(state_dir), env_dir
         self.cfg_path, self.state_path = state_dir / "backup_settings.json", state_dir / "backup_state.json"
         self.device_path = state_dir / "backup_device.json"
         self.lock = threading.Lock()
@@ -173,6 +177,12 @@ class AutoBackup:
         self._own = {"a": 0, "n": 0}                 # audit rows / notifications written by the current run
         # Database.change_marker() as it will read once this run's own writes are in, if nobody else wrote (e7)
         self._clean: str | None = None
+
+    @property
+    def backup_dir(self) -> Path:
+        if callable(self._backup_dir):
+            return Path(self._backup_dir())
+        return backup_location.resolve(self.state_dir, self.env_dir, self._backup_dir)
 
     # ----------------------------------------------------------------- settings / state
     def _read(self, path: Path, default: dict) -> dict:
@@ -245,6 +255,45 @@ class AutoBackup:
                          before={k: cfg.get(k) for k in new}, after=new)
         self.wake.set()
         return new
+
+    # ----------------------------------------------------------------- where the backups are kept on this PC
+    def local_info(self) -> dict:
+        """For the screen: the folder in use, whether PHARM_BACKUP_DIR decides it, whether it shares the database's
+        disk, and the older folders that still hold backups (nothing is deleted from them by the program)."""
+        cur = self.backup_dir
+        default = backup_location.default_dir(self.state_dir)
+        picked = backup_location.chosen(self.state_dir)
+        return {"folder": str(cur), "default": str(default), "chosen": str(picked) if picked else "",
+                "env": bool(self.env_dir), "same_disk_as_db": backup_location.same_disk(cur, Path(self.db.path).parent),
+                "old": backup_location.old_folders(self.state_dir, cur)}
+
+    def change_local_dir(self, ctx: Context, folder) -> dict:
+        """Move the backups to another folder on this PC (owner 15/12/2026: D:\\PharmacyBackups). Same permission
+        as the flash-drive folder. Every file of the current folder is copied there and checked by sha256 first;
+        the switch happens only when all of them matched, and nothing is deleted from the old folder. Takes the
+        backup lock, so no backup is written to the old folder halfway through. Empty text = back to the default
+        folder next to the data, by the same copy."""
+        ctx.require("settings.manage")
+        if self.env_dir:
+            raise ValidationFailed("مكان النسخ متحدد من إعداد تشغيل البرنامج (PHARM_BACKUP_DIR) وهو الأقوى؛ "
+                                   "شيله الأول لو عايز تختار من هنا")
+        text = str(folder or "").strip() or str(backup_location.default_dir(self.state_dir))
+        with self.lock:
+            old = self.backup_dir
+            target = backup_location.validate(text, data_dir=self.state_dir, current=old,
+                                              offsite=str(self.settings().get("offsite_dir") or "") or None)
+            if target == old.resolve():
+                return {"changed": False, "folder": str(old), "copied": 0, "already": 0}
+            done = backup_location.copy_all(old, target, backup._sha256)
+            with self.db.transaction():           # the audit row first: a failed file write rolls it back
+                audit.record(self.db, ctx, "backup.local_dir", "system", None,
+                             before={"folder": str(old)},
+                             after={"folder": str(target), "copied": done["copied"], "already": done["already"],
+                                    "files": done["files"], "bytes": done["bytes"]})
+                backup_location.save(self.state_dir, target, old)
+        self.wake.set()
+        log.info("backups folder moved from %s to %s (%d copied)", old, target, done["copied"])
+        return {"changed": True, "folder": str(target), "previous": str(old), **done}
 
     # ----------------------------------------------------------------- one backup
     def _fingerprint(self) -> str:
@@ -753,7 +802,7 @@ class AutoBackup:
         shown = {k: v for k, v in st.items() if k not in ("fingerprint", "db_changes")}
         by_org = shown.get("last_warning_files")
         shown["last_warning_files"] = (by_org or {}).get(ctx.org_id, []) if isinstance(by_org, dict) else []
-        return {"settings": cfg, "state": shown, "health": self.health(detail=True),
+        return {"settings": cfg, "state": shown, "health": self.health(detail=True), "local": self.local_info(),
                 "folder": str(self.backup_dir), "next_at": due.isoformat(timespec="minutes") if due else None,
                 "offsite_stale": bool(cfg.get("offsite_dir")) and (
                     not off or datetime.fromisoformat(off) < datetime.now() - timedelta(days=OFFSITE_STALE_DAYS)),

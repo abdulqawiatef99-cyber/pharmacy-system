@@ -110,10 +110,32 @@ def _windows_ok(system: str, release: str, machine: str, bits64: bool) -> tuple[
     return ok, f"Windows {release} {'64-bit' if bits64 else '32-bit'}"
 
 
+def _backup_disk(db: Database, backup_dir: Path, disk) -> list[dict]:
+    from ..core import backup_location
+    out = []
+    probe = backup_location._existing(backup_dir)
+    try:
+        free = disk(str(probe)).free
+        st = "bad" if free < DISK_BAD else "warn" if free < DISK_WARN else "ok"
+        out.append(_c("backup_disk", st, "مساحة قرص النسخ", f"فاضي {free / GB:.1f} جيجا مكان النسخ الاحتياطي"
+                      + (" — قليل، فضّي مساحة أو غيّر مكان النسخ" if st != "ok" else ""), free_bytes=free))
+    except OSError:
+        out.append(_c("backup_disk", "warn", "مساحة قرص النسخ", "مش قادر أعرف المساحة الفاضية مكان النسخ"))
+    same = backup_location.same_disk(backup_dir, Path(db.path).parent) if str(db.path) != ":memory:" else None
+    if same:
+        out.append(_c("backup_place", "warn", "مكان النسخ الاحتياطي",
+                      "النسخ على نفس قرص البيانات — لو القرص اتفرمط أو باظ تضيع الاتنين. غيّر مكان النسخ من شاشة"
+                      " النسخ الاحتياطي لقرص تاني زي D:"))
+    elif same is False:
+        out.append(_c("backup_place", "ok", "مكان النسخ الاحتياطي", "النسخ على قرص غير قرص البيانات"))
+    return out
+
+
 def pc_checks(db: Database, data_dir: Path, *, org_id: str, now: datetime | None = None, disk=shutil.disk_usage,
-              system: tuple[str, str, str] | None = None) -> list[dict]:
+              system: tuple[str, str, str] | None = None, backup_dir: Path | None = None) -> list[dict]:
     """The PC the program runs on. disk / system are injectable for tests. The clock is compared with this
-    pharmacy's own newest record only (Codex P1 on #395)."""
+    pharmacy's own newest record only (Codex P1 on #395). With `backup_dir`: the free space where the backups are
+    written, and a warning when they sit on the database's own disk (owner 15/12/2026: the backups on D, not C)."""
     out: list[dict] = []
     try:
         free = disk(str(data_dir)).free
@@ -122,6 +144,8 @@ def pc_checks(db: Database, data_dir: Path, *, org_id: str, now: datetime | None
                       + (" — قليل، فضّي مساحة" if st != "ok" else ""), free_bytes=free))
     except OSError:
         out.append(_c("disk", "warn", "مساحة الهارد", "مش قادر أعرف المساحة الفاضية"))
+    if backup_dir is not None:
+        out.extend(_backup_disk(db, Path(backup_dir), disk))
     rep = dbhealth.report(db)
     wal_big = rep["wal_bytes"] > dbhealth.WAL_LIMIT_BYTES
     out.append(_c("db", "warn" if wal_big else "ok", "ملف البيانات",

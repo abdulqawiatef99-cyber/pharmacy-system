@@ -216,9 +216,20 @@ def _backup_before_migration(db: Database, s: config.Settings) -> None:
 
 
 def _backups(chosen: str | None, s: config.Settings, sub: str = "") -> Path:
-    """Where a command writes its backup: the folder given, else the backups folder next to the data
-    (installed: %LOCALAPPDATA%\\PharmacyPlatform\\backups), never the current folder (#80)."""
-    return Path(chosen) if chosen else (s.backup_path / sub if sub else s.backup_path)
+    """Where a command writes its backup: the folder given, else the backups folder (the one chosen on the
+    backup screen, else next to the data: installed %LOCALAPPDATA%\\PharmacyPlatform\\backups), never the current
+    folder (#80). The installed launcher (it is never replaced) always names the old default folder for the copy
+    before a restore; once the owner chose another folder (15/12/2026: D:, nothing on C) that name means "the
+    backups folder", so the copy follows the choice."""
+    if chosen:
+        from app.core import backup_location
+        old = backup_location.default_dir(s.data_dir)
+        named = Path(chosen)
+        if (s.backup_path != old and named.is_absolute()
+                and named.resolve() == (old / sub if sub else old).resolve()):
+            return s.backup_path / sub if sub else s.backup_path
+        return named
+    return s.backup_path / sub if sub else s.backup_path
 
 
 def cmd_init(a, s):

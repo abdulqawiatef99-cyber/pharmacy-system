@@ -1,0 +1,224 @@
+"""Where this PC keeps its backups (owner 15/12/2026: nothing of the program's on C, Windows is reinstalled by
+formatting C; the backups go on D).
+
+The folder is chosen on the backup screen and kept in a small file in the data folder (`backup_location.json`),
+not in the database: it belongs to this PC (another PC restoring a backup may have no D:), and a restore must not
+roll it back. `config.Settings.backup_path` reads it on every use, so every user of the backups folder (the
+automatic and manual backups, the backup before a smart update, the list on the screen, retention, the free-space
+check, the copy to the flash drive, the device-settings and raw-copy scans) follows the new folder at once, with no
+restart. PHARM_BACKUP_DIR, when set, still wins over the choice.
+
+Changing the folder never deletes anything: every file in the current folder is copied to the new one, each copy is
+read back and compared by sha256, and the switch happens only when every copy matched. The old files stay where
+they were; the screen says how many there are, how big, and where, so the owner can remove them himself.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+FILE = "backup_location.json"
+SKIP_SUFFIXES = (".part", ".tmp")            # a half-written file is not a backup; never copied
+MARGIN = 256 * 1024 ** 2                     # left free on the new disk after the copy
+PROGRAM_ROOT = Path(__file__).resolve().parents[2]
+
+
+def default_dir(data_dir: Path) -> Path:
+    """The folder the program always used: next to the data folder (installed: %LOCALAPPDATA%\\PharmacyPlatform)."""
+    return Path(data_dir).parent / "backups"
+
+
+def read(data_dir: Path) -> dict:
+    try:
+        raw = json.loads((Path(data_dir) / FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def chosen(data_dir: Path) -> Path | None:
+    """The folder chosen on the screen, or None (not chosen, or the file is unreadable or edited by hand into
+    something that is not a full local path: then the old default is used, never the current folder)."""
+    d = read(data_dir).get("folder")
+    if not isinstance(d, str) or not d.strip():
+        return None
+    p = Path(d.strip())
+    if not p.is_absolute() or d.strip().startswith(("\\\\", "//")):
+        return None
+    return p
+
+
+def resolve(data_dir: Path, env_dir: Path | None, fallback: Path | None = None) -> Path:
+    """PHARM_BACKUP_DIR first, then the folder chosen on the screen, then `fallback` (default: next to the data)."""
+    if env_dir:
+        return Path(env_dir)
+    return chosen(data_dir) or (Path(fallback) if fallback else default_dir(data_dir))
+
+
+def _inside(a: Path, b: Path) -> bool:
+    """a is b or inside b (both resolved)."""
+    try:
+        a.relative_to(b)
+        return True
+    except ValueError:
+        return False
+
+
+def _drive_type(p: Path) -> int | None:
+    """Windows' drive type for the folder's drive (4 = network), None elsewhere or when unknown."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        root = os.path.splitdrive(str(p))[0] + "\\"
+        return int(ctypes.windll.kernel32.GetDriveTypeW(root))
+    except Exception:
+        return None
+
+
+def _existing(p: Path) -> Path:
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return p
+
+
+def same_disk(a: Path, b: Path) -> bool | None:
+    """Are the two folders on one disk? None when it cannot be told."""
+    try:
+        return _existing(Path(a)).stat().st_dev == _existing(Path(b)).stat().st_dev
+    except OSError:
+        return None
+
+
+def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -> Path:
+    """The folder the owner typed, checked like the flash-drive folder, plus: not the data folder, not the
+    flash-drive folder, not inside the program, and actually writable (a test file is written and removed).
+    Made when missing. Raises ValidationFailed with an Arabic message."""
+    from .errors import ValidationFailed
+    d = str(text or "").strip()
+    if not d:
+        raise ValidationFailed("اكتب مكان النسخ كاملًا، مثلًا D:\\PharmacyBackups")
+    if d.startswith(("\\\\", "//")):
+        raise ValidationFailed("مسار شبكة (\\\\server\\share) مرفوض لمكان النسخ؛ اختر قرصًا على الجهاز نفسه زي D:")
+    p = Path(d)
+    if not p.is_absolute():
+        raise ValidationFailed("اكتب المسار كاملًا، مثلًا D:\\PharmacyBackups")
+    if _drive_type(p) == 4:
+        raise ValidationFailed("القرص ده قرص شبكة؛ اختر قرصًا على الجهاز نفسه زي D:")
+    target, data = p.resolve(), Path(data_dir).resolve()
+    if _inside(target, data) or _inside(data, target):
+        raise ValidationFailed("ده فولدر بيانات البرنامج أو فيه؛ اختر فولدر تاني للنسخ زي D:\\PharmacyBackups")
+    if offsite:
+        off = Path(offsite).resolve()
+        if _inside(target, off) or _inside(off, target):
+            raise ValidationFailed("ده فولدر النسخة اللي بره الجهاز (الفلاشة)؛ مكان النسخ على الجهاز لازم يكون غيره")
+    if _inside(target, PROGRAM_ROOT):
+        raise ValidationFailed("ده جوه فولدر البرنامج نفسه؛ اختر فولدر تاني للنسخ زي D:\\PharmacyBackups")
+    cur = Path(current).resolve()
+    if target != cur and (_inside(target, cur) or _inside(cur, target)):
+        raise ValidationFailed("الفولدر الجديد جوه فولدر النسخ الحالي أو العكس؛ اختر فولدر منفصل")
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        probe = target / f".pharmacy-write-test-{secrets.token_hex(4)}"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+    except OSError as e:
+        raise ValidationFailed(f"مش قادر أكتب في الفولدر ده ({e.__class__.__name__})؛ اختر فولدر تاني أو قرص تاني")
+    return target
+
+
+def files_in(folder: Path) -> list[Path]:
+    """Every finished file under the folder (backups, pre-restore copies, raw copies), never a .part file."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    return sorted(f for f in folder.rglob("*") if f.is_file() and not f.name.endswith(SKIP_SUFFIXES))
+
+
+def usage(folder: Path) -> dict:
+    files = files_in(folder)
+    total = 0
+    for f in files:
+        try:
+            total += f.stat().st_size
+        except OSError:
+            pass
+    return {"folder": str(folder), "count": len(files), "bytes": total}
+
+
+def copy_all(src: Path, dst: Path, sha256) -> dict:
+    """Copy every file of `src` into `dst` (same sub-folders), each read back and compared by sha256.
+    A file already in `dst` with the same bytes counts as copied; one with other bytes stops everything (nothing
+    is overwritten). Raises ValidationFailed (Arabic) on the first problem: the caller then does not switch."""
+    from .errors import ValidationFailed
+    src, dst = Path(src), Path(dst)
+    files = files_in(src)
+    todo, already = [], 0
+    for f in files:
+        out = dst / f.relative_to(src)
+        if out.exists():
+            if out.is_file() and out.stat().st_size == f.stat().st_size and sha256(out) == sha256(f):
+                already += 1
+                continue
+            raise ValidationFailed(f"في الفولدر الجديد ملف بنفس اسم نسخة موجودة ومحتواه مختلف ({f.name})؛ "
+                                   "ماغيرتش حاجة. اختر فولدر فاضي")
+        todo.append((f, out))
+    need = sum(f.stat().st_size for f, _ in todo)
+    try:
+        free = shutil.disk_usage(dst).free
+    except OSError:
+        free = None
+    if free is not None and free < need + MARGIN:
+        mb = 1024 ** 2
+        raise ValidationFailed(f"المساحة الفاضية في الفولدر الجديد {free // mb:,} ميجا والنسخ محتاجة حوالي "
+                               f"{(need + MARGIN) // mb:,} ميجا؛ ماغيرتش حاجة")
+    copied, nbytes = 0, 0
+    for f, out in todo:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        part = out.with_name(out.name + ".part")
+        try:
+            shutil.copy2(f, part)                     # keeps the file's time: the list on the screen sorts by it
+            if sha256(part) != sha256(f):
+                raise ValidationFailed(f"النسخة الجديدة من {f.name} مش مطابقة للأصل؛ ماغيرتش حاجة. جرّب قرص تاني")
+            part.replace(out)
+        except OSError as e:
+            raise ValidationFailed(f"نسخ {f.name} للفولدر الجديد فشل ({e.__class__.__name__})؛ ماغيرتش حاجة")
+        finally:
+            part.unlink(missing_ok=True)
+        copied += 1
+        nbytes += out.stat().st_size
+    return {"copied": copied, "already": already, "bytes": nbytes, "files": len(files)}
+
+
+def save(data_dir: Path, folder: Path, previous: Path) -> dict:
+    """Write the choice (atomic replace). `previous` folders are remembered so the screen can keep saying that
+    old backups are still there; the current folder is never in that list."""
+    old = read(data_dir)
+    prev = [p for p in old.get("previous", []) if isinstance(p, str)] if isinstance(old.get("previous"), list) else []
+    if str(previous) not in prev:
+        prev.append(str(previous))
+    prev = [p for p in prev if Path(p).resolve() != Path(folder).resolve()][-10:]
+    data = {"folder": str(folder), "set_at": datetime.now().isoformat(timespec="seconds"), "previous": prev}
+    path = Path(data_dir) / FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
+    return data
+
+
+def old_folders(data_dir: Path, current: Path) -> list[dict]:
+    """The folders backups were kept in before, that still hold files: count, size and place for the screen."""
+    out = []
+    cur = Path(current).resolve()
+    for p in read(data_dir).get("previous", []) or []:
+        if not isinstance(p, str) or Path(p).resolve() == cur:
+            continue
+        u = usage(Path(p))
+        if u["count"]:
+            out.append(u)
+    return out
