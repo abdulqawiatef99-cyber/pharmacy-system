@@ -111,7 +111,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.append(("row", "فواتير ملغاة", str(r["voided_count"])))
     out.append(("rule", "", ""))
     split = r.get("delivery_in_count")        # review of 15/12: courier hand-ins apart from the store's cash sales
-    sale_rows = ((("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"]))
+    sale_rows = ((("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"]))
                  if split else (("مبيعات نقدي", k.get("sale", 0)),))
     for label, v in (("رصيد البداية", r["opening_cash"]), *sale_rows,
                      ("تحصيل من العملاء", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
