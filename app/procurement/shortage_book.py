@@ -157,6 +157,39 @@ def image(db: Database, upload_dir: Path, ctx: Context, image_id: str) -> tuple[
     return p.read_bytes(), r["mime_type"]
 
 
+_NOTE_SEPARATOR = " · "
+
+
+def _merge_note(had: dict, text: str) -> tuple[str, list]:
+    old = (had.get("note") or "").strip()
+    parts = had.get("_book_parts")
+    # Legacy and manual notes are one part, even if a person typed the separator inside them.
+    if not (isinstance(parts, list) and all(
+        isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and p[0]
+        and (p[1] is None or isinstance(p[1], str)) for p in parts
+    ) and _NOTE_SEPARATOR.join(p[0] for p in parts) == old):
+        parts = [[old, old]] if old else []
+    if not text or any(original == text for _, original in parts):
+        return old, parts
+
+    latest = text[:suppliers.NOTE_MAX].rstrip()
+    room = suppliers.NOTE_MAX - len(latest) - len(_NOTE_SEPARATOR)
+    kept = []
+    for shown, original in parts:
+        if room <= 0:
+            break
+        if len(shown) <= room:
+            kept.append([shown, original])
+            room -= len(shown) + len(_NOTE_SEPARATOR)
+        else:
+            prefix = shown[:room].rstrip()
+            if prefix:
+                kept.append([prefix, None])  # a fragment is not proof of an exact earlier entry
+            break
+    kept.append([latest, text])  # retain exact identity even for new messages longer than the preview
+    return _NOTE_SEPARATOR.join(shown for shown, _ in kept), kept
+
+
 def convert(db: Database, ctx: Context, message_id: str, item_id: str, qty=None) -> dict:
     """Turn one message into an item on the shortage list: the item is marked short, and what the person wrote
     becomes the note written next to it, with the quantity asked for. One message becomes one item once."""
@@ -175,17 +208,10 @@ def convert(db: Database, ctx: Context, message_id: str, item_id: str, qty=None)
                     " AND status='active' AND coalesce(is_service,0)=0", (item_id, ctx.org_id))
         if not it or (it["hidden"] and not ctx.can("items.hidden")):  # as the shortage list: a hidden item is not seen
             raise NotFound("الصنف غير موجود")
-        note = (m["body"] or "").strip()[:suppliers.NOTE_MAX]         # the note has its own, shorter, ceiling
-        # Review of release 35 (15/12/2026, P1): the item may be on the shortage list already, with a note and a
-        # quantity somebody wrote. The message is added to them, never written over them: a picture-only message
-        # keeps the note as it is, a message with text goes after it, an empty quantity keeps the one asked for,
-        # and the day and the person who first marked the item short stay theirs.
+        # The item may already have a note and quantity. Keep these on picture-only transfers, keep an existing
+        # quantity unless explicitly changed, and use the most recent text for the limited note preview.
         had = suppliers._notes(db, ctx.org_id).get(item_id) or {}
-        old_note = (had.get("note") or "").strip()
-        if old_note and note and note not in old_note:
-            note = f"{old_note} · {note}"[:suppliers.NOTE_MAX]
-        elif old_note:
-            note = old_note
+        note, parts = _merge_note(had, (m["body"] or "").strip())
         if (qty is None or (isinstance(qty, str) and not qty.strip())) and had.get("qty"):
             qty = had["qty"]
         n = db.execute("UPDATE items SET shortage_by=CASE WHEN shortage_at IS NULL THEN ? ELSE shortage_by END,"
@@ -194,7 +220,7 @@ def convert(db: Database, ctx: Context, message_id: str, item_id: str, qty=None)
         if not n:
             raise NotFound("الصنف غير موجود")
         audit.record(db, ctx, "item.shortage", "item", item_id, after={"on": True, "book_message": message_id})
-        saved = suppliers.save_shortage_note(db, ctx, item_id, note or None, qty)
+        saved = suppliers.save_shortage_note(db, ctx, item_id, note or None, qty, book_parts=parts)
         taken = db.execute("UPDATE shortage_book_messages SET converted_item_id=?, converted_at=?, converted_by=?"
                            " WHERE id=? AND org_id=? AND converted_item_id IS NULL",
                            (item_id, local_today().isoformat(), ctx.user_id, message_id, ctx.org_id)).rowcount
