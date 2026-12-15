@@ -48,7 +48,14 @@ log = logging.getLogger("pharm.backup")
 
 INTERVALS = (15, 30, 60, 360)
 DEFAULTS = {"interval_min": 60, "keep_last": 10, "keep_daily": 7, "keep_weekly": 4,
-            "offsite_dir": "", "on_shift_close": True}
+            "offsite_dir": "", "on_shift_close": True,
+            # the flash drive keeps its own, smaller retention: the PC may keep a year of backups (keep_daily 60,
+            # keep_weekly 52) and a flash drive filled by them stops getting copies (full review 2026-12-15, P1-3)
+            "offsite_keep_last": 10, "offsite_keep_daily": 7, "offsite_keep_weekly": 4}
+# (setting, lowest, highest) for the retention numbers on the screen
+KEEP_LIMITS = (("keep_last", 1, 100), ("keep_daily", 0, 60), ("keep_weekly", 0, 52),
+               ("offsite_keep_last", 1, 100), ("offsite_keep_daily", 0, 60), ("offsite_keep_weekly", 0, 52))
+OFFSITE_MARGIN_BYTES = 64 * 1024 ** 2   # room left on the flash drive beyond the new backup itself
 OFFSITE_STALE_DAYS = 3
 # "-auto-incomplete": the database inside is good but a registered attachment was missing or changed
 NAME = re.compile(r"^pharmacy-backup-(\d{8})-(\d{6})(?:-\d+)?-auto(-incomplete)?\.zip$")
@@ -128,9 +135,49 @@ def _prune_parts(folder: Path) -> list[str]:
     return removed
 
 
+def offsite_retention(cfg: dict) -> dict:
+    """The retention used on the off-device folder: its own offsite_keep_* settings, never the PC's keep_*."""
+    return {k: cfg.get("offsite_" + k, DEFAULTS["offsite_" + k]) for k in ("keep_last", "keep_daily", "keep_weekly")}
+
+
+def _auto_files(folder: Path) -> list[Path]:
+    return [f for pattern in ("pharmacy-backup-*-auto.zip", "pharmacy-backup-*" + INCOMPLETE)
+            for f in folder.glob(pattern) if f.is_file()]
+
+
+def free_space_for(folder: Path, need: int) -> list[str]:
+    """Delete the oldest automatic backups in `folder` (the off-device subfolder only) until `need` bytes are free.
+    The newest complete backup and files whose name carries no date are never deleted. Returns the names deleted;
+    stops when nothing more may go (the copy then fails and is reported as before)."""
+    removed: list[str] = []
+    try:
+        free = int(shutil.disk_usage(folder).free)
+    except OSError:
+        return removed
+    if free >= need:
+        return removed
+    files = _auto_files(folder)
+    complete = sorted(((t, f) for f in files if (t := _stamp(f)) and not f.name.endswith(INCOMPLETE)), reverse=True)
+    protect = {complete[0][1]} if complete else set()
+    for _, f in sorted((t, f) for f in files if (t := _stamp(f)) and f not in protect):
+        if free >= need:
+            break
+        try:
+            size = f.stat().st_size
+            f.unlink()
+        except OSError as e:
+            log.warning("could not delete old off-device backup %s: %s", f, e)
+            continue
+        removed.append(f.name)
+        try:
+            free = int(shutil.disk_usage(folder).free)
+        except OSError:
+            free += size
+    return removed
+
+
 def prune(folder: Path, cfg: dict) -> list[str]:
-    files = [f for pattern in ("pharmacy-backup-*-auto.zip", "pharmacy-backup-*" + INCOMPLETE)
-             for f in folder.glob(pattern) if f.is_file()]
+    files = _auto_files(folder)
     keep = plan_retention(files, cfg["keep_last"], cfg["keep_daily"], cfg["keep_weekly"])
     # a file whose name carries no date is never deleted: it may be the only complete copy in the folder, and
     # retention could not tell (Codex audit 2026-12-10, U6)
@@ -223,7 +270,7 @@ class AutoBackup:
             if changes["interval_min"] not in INTERVALS:
                 raise ValidationFailed("اختر ربع ساعة أو نصف ساعة أو ساعة أو 6 ساعات")
             new["interval_min"] = changes["interval_min"]
-        for k, lo, hi in (("keep_last", 1, 100), ("keep_daily", 0, 60), ("keep_weekly", 0, 52)):
+        for k, lo, hi in KEEP_LIMITS:
             if k in changes:
                 try:
                     v = whole_number(changes[k])     # 2.5 or true is refused, never truncated
@@ -495,6 +542,17 @@ class AutoBackup:
             folder = root / self.device_folder()
             folder.mkdir(exist_ok=True)
             part = folder / (newest.name + ".part")
+            local, here = self.backup_dir.resolve(), folder.resolve()
+            # the screen refuses an off-device folder that is (or holds) the PC's folder; an older settings file may
+            # still have one, and then nothing here may delete more than the PC's own retention would
+            separate = not (backup_location._inside(here, local) or backup_location._inside(local, here))
+            ret = offsite_retention(cfg) if separate else cfg
+            if separate:
+                # a full flash drive: the oldest copies on it go first, so the new one still gets there
+                prune(folder, ret)
+                gone = free_space_for(folder, newest.stat().st_size + OFFSITE_MARGIN_BYTES)
+                if gone:
+                    log.info("off-device folder was full; removed the oldest copies there: %s", gone)
             try:
                 shutil.copyfile(newest, part)
                 # read the copy back: a failing USB stick must not keep a broken "backup"
@@ -503,7 +561,7 @@ class AutoBackup:
                 part.replace(folder / newest.name)
             finally:
                 part.unlink(missing_ok=True)
-            prune(folder, cfg)
+            prune(folder, ret)                    # the flash drive's own retention, not the PC's
             _prune_parts(root)                    # an old version's unfinished copy; finished files stay
             st.update(offsite_at=datetime.now().isoformat(timespec="seconds"), offsite_error=None,
                       offsite_notified=None)

@@ -6153,6 +6153,10 @@ function renderBackup(b) {
       <div><b>نسخة خارج الجهاز</b>
         <label class="f">ذاكرة فلاش أو قرص خارجي أو مجلد Google Drive على الجهاز (المسار كامل)
           <input name="offsite_dir" value="${esc(c.offsite_dir)}" placeholder="E:\\نسخ الصيدلية" dir="auto"></label>
+        <label class="f">على الفلاشة: آخر <input class="narrow" type="number" name="offsite_keep_last" min="1" max="100" value="${c.offsite_keep_last ?? 10}"> نسخ</label>
+        <label class="f">+ نسخة من كل يوم لآخر <input class="narrow" type="number" name="offsite_keep_daily" min="0" max="60" value="${c.offsite_keep_daily ?? 7}"> يوم</label>
+        <label class="f">+ نسخة من كل أسبوع لآخر <input class="narrow" type="number" name="offsite_keep_weekly" min="0" max="52" value="${c.offsite_keep_weekly ?? 4}"> أسابيع</label>
+        <p class="muted">الفلاشة ليها عدد نسخ لوحدها عشان ماتتمليش؛ ولو اتملت، أقدم نسخة عليها بتتمسح الأول.</p>
         ${!c.offsite_dir ? `<p class="badge b-warn">⚠ لا توجد نسخة خارج الجهاز — إذا تعطل الجهاز ستضيع النسخ معه</p>`
           : b.offsite_stale ? `<p class="badge b-warn">⚠ آخر نسخة خارج الجهاز ${st.offsite_at ? esc(st.offsite_at.slice(0, 10)) : "لا يوجد"}${st.offsite_error ? ` — ${esc(st.offsite_error)}` : ""}</p>`
           : `<p class="badge b-ok">✓ آخر نسخة خارج الجهاز ${esc(stamp(st.offsite_at))}</p>`}</div>
@@ -6168,6 +6172,8 @@ function renderBackup(b) {
       renderBackup(await api("/api/backup", { method: "PUT", body: {
         interval_min: +f.querySelector("[name=interval_min]:checked").value, on_shift_close: f.on_shift_close.checked,
         keep_last: +f.keep_last.value, keep_daily: +f.keep_daily.value, keep_weekly: +f.keep_weekly.value,
+        offsite_keep_last: +f.offsite_keep_last.value, offsite_keep_daily: +f.offsite_keep_daily.value,
+        offsite_keep_weekly: +f.offsite_keep_weekly.value,
         offsite_dir: f.offsite_dir.value } }));
       toast("تم الحفظ");
     } catch (err) { toast(err.message, true); }

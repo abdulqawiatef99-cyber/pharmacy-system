@@ -314,7 +314,8 @@ def _counts(db: Database) -> dict:
 # their non-secret values (never a key or a token) only so a restore can tell the owner which ones did NOT come
 # back with it and must be set again on this PC. They are never applied from a backup.
 DEVICE_FILES = {"backup_settings.json": ("interval_min", "keep_last", "keep_daily", "keep_weekly", "on_shift_close",
-                                         "offsite_dir"),
+                                         "offsite_dir", "offsite_keep_last", "offsite_keep_daily",
+                                         "offsite_keep_weekly"),
                 "network.json": ("lan",)}
 XZ_PRESET = 1          # measured on a real pharmacy: 102 MB -> ~14 MB in ~4 s
 ESTOCK_ARCHIVE = "estock-archive.sqlite"     # owner data next to the database: it goes into every backup
@@ -636,6 +637,9 @@ _SETTING_LINES = {
     "keep_last": ("عدد آخر النسخ المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
     "keep_daily": ("نسخ الأيام المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
     "keep_weekly": ("نسخ الأسابيع المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "offsite_keep_last": ("عدد آخر النسخ على الفلاشة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "offsite_keep_daily": ("نسخ الأيام على الفلاشة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "offsite_keep_weekly": ("نسخ الأسابيع على الفلاشة", str, "من الإعدادات ← النسخ الاحتياطي"),
     "on_shift_close": ("نسخة مع قفل الشيفت", _yes_no, "من الإعدادات ← النسخ الاحتياطي"),
     "lan": ("موبايلات على واي فاي الصيدلية", _yes_no, "من صفحة البرنامج لو محتاجها"),
 }

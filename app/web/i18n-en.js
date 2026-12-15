@@ -4611,4 +4611,7 @@ window.I18N_EN = {
 "النسخ على قرص غير قرص البيانات": "The backups are on a different disk from the data",
 "مش قادر أعرف المساحة الفاضية مكان النسخ": "Cannot read the free space where the backups are",
 "اكتب السبب (خمسة حروف على الأقل):": "Write the reason (five characters at least):",
+"على الفلاشة: آخر": "On the flash drive: the last",
+"نسخ": "backups",
+"الفلاشة ليها عدد نسخ لوحدها عشان ماتتمليش؛ ولو اتملت، أقدم نسخة عليها بتتمسح الأول.": "The flash drive keeps its own number of backups so it does not fill up; if it does fill up, its oldest backup is deleted first.",
 };

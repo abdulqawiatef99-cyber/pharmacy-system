@@ -1,0 +1,175 @@
+"""Full review 2026-12-15, P1-3: the flash drive keeps its own retention (offsite_keep_*), not the PC's keep_*.
+
+With the PC set to keep a year of backups (keep_daily 60, keep_weekly 52) the flash drive filled up and the
+off-device copy stopped. Now the flash drive keeps offsite_keep_* (default 10 / 7 / 4), and a full flash drive
+loses its oldest copies first so the new one still gets there. The PC's folder is never touched by this path.
+"""
+import os
+import shutil
+from collections import namedtuple
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+from app.core import autobackup
+from app.core.autobackup import AutoBackup
+from app.core.errors import ValidationFailed
+from tests.helpers import DBTestCase
+
+Usage = namedtuple("Usage", "total used free")
+NOW = datetime(2026, 12, 15, 10, 0)
+
+
+def auto_name(t: datetime) -> str:
+    return f"pharmacy-backup-{t:%Y%m%d-%H%M%S}-auto.zip"
+
+
+class OffsiteCase(DBTestCase):
+    def setUp(self):
+        super().setUp()
+        self.usb = self.tmp / "usb"
+        self.usb.mkdir()
+        self.ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
+        self.ab.backup_dir.mkdir(parents=True, exist_ok=True)
+        self.flash = self.usb / self.ab.device_folder()
+        self.flash.mkdir()
+        # the PC keeps a year of backups (the plan after the move to D:)
+        self.cfg = {**autobackup.DEFAULTS, "keep_last": 10, "keep_daily": 60, "keep_weekly": 52,
+                    "offsite_dir": str(self.usb)}
+
+    def fill_flash(self, n: int) -> list[Path]:
+        """n backups on the flash drive, one a day going back from yesterday."""
+        out = []
+        for i in range(1, n + 1):
+            f = self.flash / auto_name(NOW - timedelta(days=i))
+            f.write_bytes(b"x" * 100)
+            out.append(f)
+        return out
+
+    def fill_local(self, n: int) -> list[Path]:
+        out = []
+        for i in range(1, n + 1):
+            f = self.ab.backup_dir / auto_name(NOW - timedelta(days=i))
+            f.write_bytes(b"x" * 100)
+            out.append(f)
+        return out
+
+    def new_backup(self) -> Path:
+        f = self.ab.backup_dir / auto_name(NOW)
+        f.write_bytes(os.urandom(1000))
+        return f
+
+    def on_flash(self) -> list[Path]:
+        return sorted(self.flash.glob("pharmacy-backup-*-auto.zip"))
+
+
+class TestOffsiteRetention(OffsiteCase):
+    def test_flash_keeps_its_own_limit_not_the_pcs(self):
+        self.fill_flash(40)
+        newest = self.new_backup()
+        st: dict = {}
+        with patch.object(autobackup, "local_today", return_value=NOW.date()):
+            self.ab._offsite(newest, self.cfg, st)
+        self.assertIsNone(st.get("offsite_error"), st)
+        names = [p.name for p in self.on_flash()]
+        self.assertIn(newest.name, names)
+        # defaults 10 last / 7 days / 4 weeks: at most 10 + 7 + 4, far below the 40 the PC's 60/52 would keep
+        self.assertLessEqual(len(names), 10 + 7 + 4)
+        self.assertLess(len(names), 40)
+
+    def test_flash_numbers_are_the_owners_choice(self):
+        self.fill_flash(40)
+        cfg = {**self.cfg, "offsite_keep_last": 3, "offsite_keep_daily": 0, "offsite_keep_weekly": 0}
+        st: dict = {}
+        self.ab._offsite(self.new_backup(), cfg, st)
+        self.assertIsNone(st.get("offsite_error"), st)
+        self.assertEqual(len(self.on_flash()), 3)
+
+    def test_local_folder_keeps_the_pcs_retention(self):
+        local = self.fill_local(40)
+        self.fill_flash(40)
+        st: dict = {}
+        with patch.object(autobackup, "local_today", return_value=NOW.date()):
+            self.ab._offsite(self.new_backup(), self.cfg, st)
+            self.assertTrue(all(f.exists() for f in local))            # the flash path never deletes on the PC
+            autobackup.prune(self.ab.backup_dir, self.cfg)              # the PC's own prune: 60 days kept
+        self.assertTrue(all(f.exists() for f in local))
+
+
+class TestFullFlash(OffsiteCase):
+    def test_full_flash_drops_the_oldest_and_the_copy_succeeds(self):
+        cfg = {**self.cfg, "offsite_keep_last": 100, "offsite_keep_daily": 60, "offsite_keep_weekly": 52}
+        old = self.fill_flash(8)                               # old[0] newest (yesterday) .. old[-1] oldest
+        newest = self.new_backup()
+        need = newest.stat().st_size + autobackup.OFFSITE_MARGIN_BYTES
+        real = shutil.disk_usage
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                # free space grows by one backup's room for each file deleted; 3 must go
+                gone = 8 - len(self.on_flash())
+                return Usage(10 ** 10, 0, need - max(0, 3 - gone) * 1000)
+            return real(path)
+
+        st: dict = {}
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=usage), \
+                patch.object(autobackup, "local_today", return_value=NOW.date()):
+            self.ab._offsite(newest, cfg, st)
+        self.assertIsNone(st.get("offsite_error"), st)
+        self.assertTrue((self.flash / newest.name).exists())
+        for f in old[-3:]:
+            self.assertFalse(f.exists(), f.name)                 # the three oldest went
+        for f in old[:-3]:
+            self.assertTrue(f.exists(), f.name)                  # the rest stay
+
+    def test_newest_good_copy_on_the_flash_is_never_deleted(self):
+        cfg = {**self.cfg, "offsite_keep_last": 100, "offsite_keep_daily": 60, "offsite_keep_weekly": 52}
+        old = self.fill_flash(3)
+        newest = self.new_backup()
+        real = shutil.disk_usage
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                return Usage(10 ** 10, 0, 0)                     # never enough room
+            return real(path)
+
+        st: dict = {}
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=usage), \
+                patch.object(autobackup.shutil, "copyfile", side_effect=OSError("No space left on device")):
+            self.ab._offsite(newest, cfg, st)
+        self.assertTrue(st.get("offsite_error"))                 # still reported as failed
+        self.assertTrue(old[0].exists())                         # the newest good copy stays on the flash
+        self.assertFalse(old[1].exists())
+        self.assertFalse(old[2].exists())
+
+    def test_space_freeing_never_touches_the_pc_folder(self):
+        local = self.fill_local(5)
+        self.fill_flash(2)
+        removed = autobackup.free_space_for(self.flash, 10 ** 18)   # impossible: deletes what it may on the flash
+        self.assertTrue(removed)
+        self.assertTrue(all(f.exists() for f in local))
+
+
+class TestOffsiteSettings(DBTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ab = AutoBackup(self.db, self.tmp / "uploads", self.tmp / "backups", self.tmp / "state")
+
+    def test_defaults(self):
+        s = self.ab.settings()
+        self.assertEqual((s["offsite_keep_last"], s["offsite_keep_daily"], s["offsite_keep_weekly"]), (10, 7, 4))
+
+    def test_saved_apart_from_the_pcs_numbers(self):
+        out = self.ab.update_settings(self.ctx, {"keep_daily": 60, "keep_weekly": 52,
+                                                           "offsite_keep_daily": 5, "offsite_keep_weekly": 2})
+        self.assertEqual((out["keep_daily"], out["keep_weekly"]), (60, 52))
+        self.assertEqual((out["offsite_keep_daily"], out["offsite_keep_weekly"]), (5, 2))
+        self.assertEqual(self.ab.settings()["offsite_keep_daily"], 5)
+
+    def test_bad_numbers_refused_in_arabic(self):
+        ctx = self.ctx
+        for bad in ({"offsite_keep_last": 0}, {"offsite_keep_daily": 61}, {"offsite_keep_weekly": 2.5},
+                    {"offsite_keep_last": "abc"}):
+            with self.assertRaises(ValidationFailed) as e:
+                self.ab.update_settings(ctx, bad)
+            self.assertRegex(str(e.exception), "[؀-ۿ]")
