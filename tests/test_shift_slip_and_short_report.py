@@ -11,7 +11,7 @@ import unittest
 from app.core import people
 from starlette.testclient import TestClient
 
-from tests.test_api import APICase, H
+from tests.test_api import APICase, H, approval_headers
 from app.sales.cash import CashDrawer
 
 PW = "Staff-Pass-2026"
@@ -33,10 +33,15 @@ class TestShiftPapers(APICase):
         self.http_login("cashier1", PW, client)
 
     def cashier_closes(self, float_left=5000, client=None):
-        """The cashier closes the shift himself, at this till, the way the screen does."""
+        """The cashier closes the shift himself, at this till, the way the screen does: the cash he moves out is
+        received by the owner, who types his PIN (the existing approval for «استلام نقدية الشيفت»)."""
         c = client or self.c
-        r = c.post("/api/cash/close", json={"shift_id": self.shift, "counted_cash": 10000, "note": "تقفيل",
-                                             "float_ack": True, "float_left": float_left}, headers=H)
+        body = {"shift_id": self.shift, "counted_cash": 10000, "note": "تقفيل", "float_ack": True,
+                "float_left": float_left}
+        people.set_pin(self.db, self.ctx, self.ctx.user_id, "9753")
+        headers = approval_headers(c, self.ctx.user_id, "9753", "cash.manage", "/api/cash/close", "POST",
+                                   payload=body)
+        r = c.post("/api/cash/close", json=body, headers=headers)
         self.assertIn(r.status_code, (200, 201), r.text)
 
     def test_the_cashier_gets_a_short_slip_without_the_expected_figures(self):
