@@ -12,6 +12,7 @@ from app import config
 from app.catalog import service as cat
 from app.core.errors import DomainError
 from app.purchasing.service import Purchasing
+from app.core.clock import local_today
 from tests.helpers import DBTestCase
 
 FUT = (date.today() + timedelta(days=400)).isoformat()
@@ -28,7 +29,7 @@ class ServiceLineCase(DBTestCase):
     def invoice(self, item_id, qty=3):
         inv = self.p.create_manual(self.ctx, supplier_id=self.sup)
         v = self.p.get(self.ctx, inv)["invoice"]["version"]
-        self.p.update_header(self.ctx, inv, {"invoice_no": "F-S1", "invoice_date": date.today().isoformat()}, v)
+        self.p.update_header(self.ctx, inv, {"invoice_no": "F-S1", "invoice_date": local_today().isoformat()}, v)
         v = self.p.get(self.ctx, inv)["invoice"]["version"]
         self.p.add_line(self.ctx, inv, {"item_id": item_id, "qty": qty, "bonus_qty": 0, "unit_net_price": 1000,
                                         "line_total": 1000 * qty, "public_price": 5000}, v)

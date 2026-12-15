@@ -22,6 +22,7 @@ from app.api import app as app_mod
 from app.core import audit, people, security
 from app.core.errors import ValidationFailed
 from tests.test_api import APICase, H, OWNER_PW
+from app.core.clock import local_today
 
 REMOTE = ("192.168.1.50", 50000)
 LOCAL = ("127.0.0.1", 50000)
@@ -33,6 +34,11 @@ class TestAddressBudget(APICase):
                            json={"username": "owner", "password": f"Wrong-Pass-{i:03d}"}, headers=H)
 
     def test_fifty_wrong_passwords_from_one_address_end_in_429(self):
+        # The screen keeps one line per minute: a run that crosses a minute boundary rightly shows two lines
+        # (CI 10/12/2026 01:43:59 -> 01:44:00). Start at the top of a minute when the current one is nearly over.
+        second = time.localtime().tm_sec
+        if second >= 45:
+            time.sleep(61 - second)
         c = TestClient(self.app, client=REMOTE)
         self.addCleanup(c.close)
         codes = []
@@ -41,7 +47,7 @@ class TestAddressBudget(APICase):
         self.assertEqual(codes[0], 401)                       # under the budget: the normal refusal
         self.assertTrue(all(x == 429 for x in codes[5:]), codes)    # over the pair budget: refused, before the hash
         # the owner's review screen: one line for the address in this minute, carrying the number of tries
-        today = date.today().isoformat()
+        today = local_today().isoformat()
         rows = [r for r in audit.listing(self.db, self.ctx, today, today)["rows"]
                 if r["action"] == "auth.login_failed" and r.get("ip") == REMOTE[0]]
         self.assertEqual(len(rows), 1, rows)

@@ -8,9 +8,10 @@ from app.inventory import service as inv
 from app.reports import owner
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
+from app.core.clock import local_today
 
 PW = "Staff-Pass-2026"
-D = date.today().isoformat()
+D = local_today().isoformat()
 
 
 class TestOwnerReports(Base):

@@ -13,8 +13,9 @@ from app.procurement import smart_order as so
 from tests.helpers import OWNER_PW, DBTestCase, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
+from app.core.clock import local_today
 
-TODAY = date.today()
+TODAY = local_today()      # the pharmacy's day, not the PC's
 
 
 class SmartCase(DBTestCase):

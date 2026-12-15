@@ -12,7 +12,7 @@ from app.catalog import service as catalog
 from app.core import people, staff_ui
 from app.inventory import service as inventory
 from app.purchasing.service import Purchasing
-from app.sales.service import Sales
+from app.sales.service import Sales, local_today
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
@@ -163,8 +163,8 @@ class TestExpiryBarLayout(APICase):
         supplier = catalog.create_supplier(self.db, self.ctx, name="Synthetic Supplier")
         self.purchase_id = purchase.create_manual(self.ctx, supplier_id=supplier)
         purchase.update_header(self.ctx, self.purchase_id, {"invoice_no": "STRIP-1"}, None)
-        far = (date.today() + timedelta(days=730)).isoformat()
-        soon = (date.today() + timedelta(days=45)).isoformat()
+        far = (local_today() + timedelta(days=730)).isoformat()
+        soon = (local_today() + timedelta(days=45)).isoformat()
         for i in range(24):
             item = catalog.create_item(self.db, self.ctx, {"name_en": f"Synthetic Item {i:02}",
                                                            "pack_size": 2, "public_price": 1000})
@@ -230,7 +230,7 @@ class TestExpiryBarLayout(APICase):
 
     def _expired_items(self, count):
         """`count` lots already expired seven days ago, each with stock on the shelf."""
-        past = (date.today() - timedelta(days=7)).isoformat()
+        past = (local_today() - timedelta(days=7)).isoformat()
         made = []
         for n in range(1, count + 1):
             item = catalog.create_item(self.db, self.ctx, {"name_en": f"Expired Item {n:02}", "pack_size": 1,
@@ -254,7 +254,7 @@ class TestExpiryBarLayout(APICase):
 
     def _drop_near_stock(self):
         """Nothing near: the three lots inside six months leave the shelf, so only expired ones are left."""
-        soon = (date.today() + timedelta(days=45)).isoformat()
+        soon = (local_today() + timedelta(days=45)).isoformat()
         rows = self.db.all("SELECT sb.item_id item_id, sb.batch_key batch_key, sb.qty qty FROM stock_balances sb"
                            " JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
                            " AND b.expiry_date=? AND sb.qty>0", (self.ctx.org_id, self.ctx.branch_id, soon))
@@ -353,7 +353,7 @@ class TestExpiryBarLayout(APICase):
         """An item that carries both names: the English strip says the English one and has no Arabic in it. The
         review of 5/12 found the strip read name_ar first, so an English screen said «nearest أموكسيسيل ٥٠٠ ended
         10 days ago»; the fixtures above have name_en only, which is why they never caught it."""
-        past = (date.today() - timedelta(days=10)).isoformat()
+        past = (local_today() - timedelta(days=10)).isoformat()
         item = catalog.create_item(self.db, self.ctx, {"name_en": "Amoxil 500 Caps",
                                                        "name_ar": "أموكسيسيل ٥٠٠",
                                                        "pack_size": 1, "public_price": 100})

@@ -26,6 +26,7 @@ from datetime import date
 from pathlib import Path
 
 from ..db import Database
+from ..core.clock import local_today
 
 log = logging.getLogger("pharm.dbhealth")
 
@@ -94,7 +95,7 @@ def trim_log(path: Path, max_bytes: int | None = None, keep_bytes: int | None = 
             tail = f.read()
             cut = tail.find(b"\n")
             tail = tail[cut + 1:] if cut >= 0 else tail
-            head = f"--- log trimmed on {date.today().isoformat()}: {size - len(tail)} older bytes removed ---\n".encode()
+            head = f"--- log trimmed on {local_today().isoformat()}: {size - len(tail)} older bytes removed ---\n".encode()
             f.seek(0)
             f.write(head + tail)
             f.truncate()
@@ -124,7 +125,7 @@ def vacuum(db: Database) -> dict:
 def daily_maintenance(db: Database, *, log_dir: Path, today: date | None = None) -> dict | None:
     """Once per local day (state in db_health.json next to the database, so a restore never rolls it back):
     checkpoint, trim the logs, record the sizes. Returns what was done, or None when today is already done."""
-    today = today or date.today()
+    today = today or local_today()
     state_path = Path(db.path).parent / "db_health.json"
     try:
         st = json.loads(state_path.read_text(encoding="utf-8"))

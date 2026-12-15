@@ -25,6 +25,8 @@ from pathlib import Path
 
 from ..core.permissions import Context
 from ..db import Database
+from ..core.clock import local_today
+from ..core.clock import pharmacy_tz
 
 _lock = threading.Lock()
 _cache: dict[tuple, dict] = {}            # (archive path, mtime, org, branch, cut-off) -> archive months
@@ -53,7 +55,7 @@ def _local(utc_iso: str) -> str:
     dt = datetime.fromisoformat(utc_iso.replace("Z", "+00:00"))
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+    return dt.astimezone(pharmacy_tz()).replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def cutoff(db: Database, ctx: Context) -> str | None:
@@ -186,7 +188,7 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     Sources: archive before the cut-off, the program's own sales (net of returns) from it, the manual monthly
     upload only for months before the archive starts."""
     ctx.require("purchases.read")
-    today = today or date.today()
+    today = today or local_today()
     ms = []
     y, m = today.year, today.month
     for _ in range(months):
@@ -251,7 +253,7 @@ def _local_day(local_iso: str) -> str:
 
 def _utc(local_iso: str) -> str:
     """Local wall time -> the program's UTC text, for comparing with created_at."""
-    dt = datetime.fromisoformat(local_iso).astimezone().astimezone(timezone.utc)
+    dt = datetime.fromisoformat(local_iso).astimezone(pharmacy_tz()).astimezone(timezone.utc)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 

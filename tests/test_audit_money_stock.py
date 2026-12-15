@@ -118,9 +118,13 @@ class TestCashDrawer(AuditCase):
         self.complete(sid, [{"method": "cash", "amount": 3600}])
         self.assertEqual(self.drawer(), 10000)
         self.assertEqual(self.call("GET", "/api/cash/current")["with_courier"], 3600)
-        first = self.close_shift()
-        self.assertEqual(first["expected_cash"], 10000)
-        self.open_shift(10000)
+        # owner 10/12: the shift does not close while the courier holds this cash — the refusal, and the drawer
+        # is still 100.00 with the money outside it
+        refused = self.call("POST", "/api/cash/close", 409, json={"shift_id": self.open_shift_id(),
+                                                                  "counted_cash": 10000, "note": "مراجعة",
+                                                                  "float_ack": True})
+        self.assertEqual(refused["error"]["code"], "deliveries_unsettled")
+        self.assertEqual(self.drawer(), 10000)
         self.call("POST", f"/api/sales/{sid}/delivery", json={"status": "settled"})
         self.assertEqual(self.drawer(), 13600)
         self.assertEqual(self.call("GET", "/api/cash/current")["with_courier"], 0)

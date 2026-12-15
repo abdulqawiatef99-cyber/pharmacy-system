@@ -9,8 +9,9 @@ from app.reports import invoices, owner
 from app.reports.service import sales_report
 from app.sales import channels, contracts
 from tests.test_cashier_acceptance import Base
+from app.core.clock import local_today
 
-D = date.today().isoformat()
+D = local_today().isoformat()
 
 
 class TestDay(Base):
@@ -107,7 +108,7 @@ class TestDay(Base):
 class TestReturnNextDay(TestDay):
     def test_return_counted_by_its_own_day_in_the_returns_report(self):
         from datetime import timedelta
-        y = (date.today() - timedelta(days=1)).isoformat()
+        y = (local_today() - timedelta(days=1)).isoformat()
         with self.db.transaction():
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (y + "T10:00:00.000000Z", self.s1["id"]))
         inv = invoices.report(self.db, self.ctx, date_from=D, date_to=D)["totals"]

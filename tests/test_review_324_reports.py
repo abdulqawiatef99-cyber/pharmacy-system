@@ -12,8 +12,9 @@ from app.reports import invoices, owner
 from app.reports.service import stock_report
 from app.sales.service import local_today
 from tests.test_cashier_acceptance import Base
+from app.core.clock import local_today
 
-T = date.today()
+T = local_today()
 
 
 # ---------------------------------------------------------------- R3

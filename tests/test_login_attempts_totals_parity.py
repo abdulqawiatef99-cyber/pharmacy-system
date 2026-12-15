@@ -7,7 +7,7 @@ import copy
 from datetime import date, datetime, timedelta, timezone
 
 from app.core import audit, login_attempts
-from app.sales.service import local_day_bounds
+from app.sales.service import local_day_bounds, local_today
 from tests.helpers import DBTestCase
 
 CAP = 200          # the documented cap (audit.COUNTER_ONLY_LIMIT): a line count, so a tree without the constant
@@ -59,13 +59,18 @@ def v5_lines(db, ctx, rows, d1, d2, *, user_id=None, group=None):
 class CounterReadParity(DBTestCase):
     def setUp(self):
         super().setUp()
-        self.day = date.today()
-        # the rows go back up to ~11 hours: read yesterday and today, so a run just after midnight still holds them
-        self.since = self.day - timedelta(days=1)
+        self.day = local_today()
+        # The minutes are placed inside the pharmacy's own day, not counted back from the PC's clock: a PC whose
+        # date is not Cairo's put the oldest minutes of a run before the day the counters are read for, and the
+        # rows left the screen. Midday leaves room for the longest run (300 minutes) on either side.
+        lo, _hi = local_day_bounds(self.day)
+        self.anchor = (datetime.strptime(lo, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+                       + timedelta(hours=12))
+        self.since = self.day
 
     # -- helpers -------------------------------------------------------------------------------------
     def minute_ago(self, minutes):
-        return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M")
+        return (self.anchor - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M")
 
     def counter(self, rows):
         with self.db.transaction():

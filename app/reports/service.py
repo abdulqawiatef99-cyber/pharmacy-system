@@ -11,6 +11,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
+from ..core.clock import pharmacy_tz
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -33,7 +34,7 @@ def local_buckets(db: Database, column: str, cols: str, from_where: str, params:
                     f"{from_where} GROUP BY 1, 2 ORDER BY 1, 2", params):
         d = dict(r)
         utc = datetime.strptime(d.pop("h"), "%Y-%m-%dT%H").replace(tzinfo=timezone.utc) + timedelta(minutes=15 * d.pop("q"))
-        out.append((utc.astimezone(), d))
+        out.append((utc.astimezone(pharmacy_tz()), d))
     return out
 
 

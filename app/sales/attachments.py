@@ -37,7 +37,9 @@ def _sale(db: Database, ctx: Context, sale_id: str) -> dict:
 def attach(db: Database, upload_dir: Path, ctx: Context, sale_id: str, data: bytes, filename: str = "",
            note: str | None = None) -> dict:
     ctx.require("sales.create")
-    s = _sale(db, ctx, sale_id)
+    s = _sale(db, ctx, sale_id)              # who may see the invoice
+    from .service import Sales
+    Sales._may_edit(ctx, s)                  # ... and who may write on it: its own seller, or sales.totals
     if s["status"] == "voided":
         raise Conflict(msg("sale.invoice_void"))
     if not data:

@@ -12,6 +12,9 @@ Additive: the migration creates one table and touches nothing else.
 """
 from __future__ import annotations
 
+import logging
+import threading
+import weakref
 from datetime import datetime, timedelta
 
 from .accounts import iso, utcnow
@@ -19,6 +22,11 @@ from ..db import Database
 
 RETENTION_MINUTES = 43200      # 30 days: the counter is what gives an old log row its meaning ("10 + 4 refused")
 MAX_ROWS = 50000               # and the table is capped, so a guesser cannot grow the file without limit
+PENDING_MAX_KEYS = 4096        # refusals waiting in memory: bounded like RateLimiter's MAX_KEYS, so a guesser
+                               # cannot grow the process's memory either
+FLUSH_SECONDS = 15             # how often the waiting refusals reach the file (a screen open writes them at once)
+
+log = logging.getLogger("pharm.login")
 
 
 def minute_now() -> str:
@@ -72,6 +80,109 @@ def bump(db: Database, ip: str | None, account: str, org_id: str | None, kind: s
             # when this returns - before it, a fresh row would leave MAX_ROWS + 1 behind.
             db.execute("DELETE FROM login_attempts WHERE rowid IN ("
                        " SELECT rowid FROM login_attempts ORDER BY minute DESC LIMIT -1 OFFSET ?)", (MAX_ROWS,))
+
+
+# ------------------------------------------------------------------ refused attempts, held in memory
+# A refused attempt (the ceiling said no before the password was checked) used to open a write transaction on the
+# till's own database, before the 429 went back: one synchronous write per refused guess, plus a delete of old
+# minutes for every account string that was new. A run of guesses therefore competed with the checkout's writes
+# on the same SQLite file, and each unknown name it typed displaced an older attempt row (Codex audit 4, P1 7).
+# Now the refusal is only counted in memory, and the counts reach the table in one go: every FLUSH_SECONDS, and at
+# once when the owner's audit screen is opened. The count itself is not given up - it is the only trace a refused
+# attempt leaves (it writes no audit row), so the screen still shows the tries the ceiling refused (SD-04b).
+#
+# One bucket per database: a program has one till, and a test process opens a new database per test - refusals
+# counted for one must never be written into another.
+_pending: "weakref.WeakKeyDictionary[Database, dict[tuple[str, str, str], int]]" = weakref.WeakKeyDictionary()
+_pending_lock = threading.Lock()
+
+
+def note_refusal(db: Database, ip: str | None, account: str, minute: str | None = None) -> None:
+    """Count one refused attempt in memory. No database work at all: this runs on the path that answers 429.
+
+    The key is the table's own (address, account, minute) - the account lowercased, as it is stored - so the count
+    is filed in the minute it happened, whatever minute the flush later runs in. A full bucket drops the new
+    refusal instead of growing without limit: the budget itself already refused the request, and the counter is a
+    screen, not the security.
+    """
+    key = ((ip or ""), (account or "").lower(), minute or minute_now())
+    with _pending_lock:
+        bucket = _pending.get(db)
+        if bucket is None:
+            bucket = _pending[db] = {}
+        if key in bucket:
+            bucket[key] += 1
+        elif len(bucket) < PENDING_MAX_KEYS:
+            bucket[key] = 1
+
+
+def pending(db: Database) -> int:
+    """How many refusals are waiting in memory for this database (for a test or a diagnostic)."""
+    with _pending_lock:
+        return sum(_pending.get(db, {}).values())
+
+
+def flush(db: Database) -> int:
+    """Write the refusals counted since the last flush, one row per (pharmacy, address, account, minute).
+
+    One transaction for all of them: the pruning of old minutes and the row cap run once, after the insert, so a
+    guesser's stream never turns into one transaction per guess. The pharmacy is resolved here, not on the refused
+    request's path, and a name that belongs to no pharmacy (or to more than one) is stored under no pharmacy, as
+    before. A failed write puts the counts back, so nothing counted is lost.
+    """
+    with _pending_lock:
+        bucket = _pending.pop(db, None)
+    if not bucket:
+        return 0
+    orgs: dict[str, str | None] = {}
+    rows: list[tuple[str, str, str, str, int]] = []
+    for (ip, account, minute), count in bucket.items():
+        if account not in orgs:
+            orgs[account] = org_for(db, account)
+        rows.append((orgs[account] or "", ip, account, minute, count))
+    now = minute_now()
+    try:
+        with db.transaction():
+            for org, ip, account, minute, count in rows:
+                db.execute(
+                    "INSERT INTO login_attempts (org_id, ip, account, minute, refused, failed)"
+                    " VALUES (?, ?, ?, ?, ?, 0) "
+                    "ON CONFLICT(org_id, ip, account, minute) DO UPDATE SET refused = refused + ?",
+                    (org, ip, account, minute, count, count))
+            db.execute("DELETE FROM login_attempts WHERE minute < ?", (cutoff(now),))
+            db.execute("DELETE FROM login_attempts WHERE rowid IN ("
+                       " SELECT rowid FROM login_attempts ORDER BY minute DESC LIMIT -1 OFFSET ?)", (MAX_ROWS,))
+    except BaseException:
+        with _pending_lock:                      # the counts go back and the next flush tries again
+            again = _pending.setdefault(db, {})
+            for (ip, account, minute), count in bucket.items():
+                again[(ip, account, minute)] = again.get((ip, account, minute), 0) + count
+        raise
+    return len(rows)
+
+
+class RefusalFlusher:
+    """Writes the refusals held in memory every FLUSH_SECONDS, so a guessing run survives a restart even when
+    nobody opened the audit screen. Started with the program's other background work; a failure is logged and the
+    next tick tries again, because the counts are still in memory."""
+
+    def __init__(self, db: Database, seconds: float = FLUSH_SECONDS):
+        self.db, self.seconds = db, seconds
+        self.stop_event, self.thread = threading.Event(), None
+
+    def _loop(self) -> None:
+        while not self.stop_event.wait(self.seconds):
+            try:
+                flush(self.db)
+            except Exception:                    # a busy file must not end the loop: the counts are still held
+                log.exception("the refused sign-in counts could not be written")
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._loop, name="login-refusals", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
 
 
 def totals(db: Database, org_id: str | None, start: str, end: str) -> dict[tuple[str, str, str], dict]:

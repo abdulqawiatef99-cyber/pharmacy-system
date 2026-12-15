@@ -15,6 +15,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales import cash
+from ..core.clock import local_today
 
 DEFAULT_CATEGORIES = ["إيجار", "كهرباء ومياه", "رواتب وأجور", "مستهلكات (أكياس، إيصالات، حبر)", "نظافة",
                       "صيانة", "مواصلات وتوصيل", "تليفون وإنترنت", "ضرائب ورسوم", "أخرى"]
@@ -86,7 +87,7 @@ def record(db: Database, ctx: Context, *, category_id: str, amount: int, paid_fr
         if move_money else money.OUTSIDE
     col = "drawer" if src == money.DRAWER else "outside"
     account_id = None if src in (money.DRAWER, money.OUTSIDE) else src
-    day = read_day(spent_on) or date.today().isoformat()      # typed day-first, stored ISO (app/core/days.py)
+    day = read_day(spent_on) or local_today().isoformat()      # typed day-first, stored ISO (app/core/days.py)
     cat = db.one("SELECT name FROM expense_categories WHERE id=? AND org_id=?", (category_id, ctx.org_id))
     if not cat:
         raise NotFound("البند غير موجود")

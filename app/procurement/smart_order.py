@@ -136,7 +136,8 @@ def smart_order(db: Database, ctx: Context, *, today: date | None = None, scope:
     horizon = lead_days + cover_days + safety_days
     for it in db.all("SELECT i.id, i.code, i.name_en, i.name_ar, i.pack_size, i.public_price, i.min_stock, i.is_imported,"
                      " i.shortage_at, i.rx_required, c.mark FROM items i LEFT JOIN categories c ON c.id=i.category_id"
-                     " WHERE i.org_id=? AND i.status='active' AND i.is_service=0", (o,)):
+                     " WHERE i.org_id=? AND i.status='active' AND i.is_service=0"
+                     + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"), (o,)):      # review M-040
         iid, pack = it["id"], max(int(it["pack_size"] or 1), 1)
         periods = d["periods"].get(iid, [])
         if arch_from:                    # the archive covers these days: never the manual upload as well

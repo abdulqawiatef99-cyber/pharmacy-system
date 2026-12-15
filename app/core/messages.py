@@ -188,6 +188,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تنبيهات السلامة الدوائية تحتاج قرارًا قبل إتمام البيع: افتح كل تنبيه واختر القرار أو اكتب سبب التجاوز، ثم أتمم البيع",
         "en": "Drug safety alerts need a decision before completing the sale: open each alert, choose the decision or type the override reason, then complete the sale",
     },
+    "sale.patient_phone_required": {
+        "ar": "صرف السودوإفيدرين يحتاج رقم الهاتف المحمول للمريض (11 رقمًا) في خانة بيانات المريض، للتحقق من عدم الصرف له خلال أسبوع",
+        "en": "Dispensing pseudoephedrine needs the patient's mobile number (11 digits) in the patient box, to check it was not dispensed to him within a week",
+    },
+    "sale.one_patient_per_invoice": {
+        "ar": "فاتورة السودوإفيدرين لمريض واحد: اكتب رقم الهاتف المحمول نفسه في كل خانات بيانات المريض، واجعل كل مريض في فاتورة مستقلة",
+        "en": "A pseudoephedrine invoice is for one patient: type the same mobile number in every patient box, and give each patient his own invoice",
+    },
+    "sale.dispense_repeat": {
+        "ar": "صُرفت نفس المادة لنفس المريض خلال الأيام السبعة الماضية: لا يُسمح بالصرف مرة أخرى قبل مرور أسبوع",
+        "en": "The same substance was dispensed to this patient within the last seven days: it may not be dispensed again before a week",
+    },
     "sale.keep_change_customer": {
         "ar": "لا يُترك الباقي رصيدًا إلا لعميل مسجل: اختر العميل من خانة العميل",
         "en": "Change is kept as credit only for a registered customer: choose the customer in the customer box",
@@ -433,7 +445,7 @@ MESSAGES.update({
         "en": "This shift belongs to another drawer: open the shift from the drawer you are working on",
     },
     "cash.shift_required": {
-        "ar": "حدّد الشيفت الذي تُغلقه: افتح شاشة الشيفت مرة أخرى، لأن الإغلاق دون رقم الشيفت قد يُغلق شيفتًا آخر",
+        "ar": "حدّد الشيفت الذي تُغلقه: افتح شاشة «الشيفت» مرة أخرى، لأن الإغلاق دون رقم الشيفت قد يُغلق شيفتًا آخر",
         "en": "Name the shift you are closing: open the shift screen again, because a close without the shift's number "
               "can close another shift",
     },
@@ -504,6 +516,37 @@ MESSAGES.update({
     "cash.shift_report_owner": {
         "ar": "تقرير الشيفت للمدير والمالك فقط: اطلب منه طباعته",
         "en": "The shift report is for the manager and the owner only: ask him to print it",
+    },
+    # Owner 10/12/2026: «المفروض منقدرش نعمل تقفيل او فتح شيفت غير لما نعمل تشيك و استلام على فواتير التوصيل».
+    # Three sentences, one per refusal: the close to a cashier who sees the drawer's figures, the same close to
+    # one who may not (never the amount), and the open. Each names the real button and where it is.
+    "cash.deliveries_unsettled": {
+        "ar": "لا يمكن إغلاق الشيفت: ما زالت نقدية فواتير التوصيل ({count}) مع مندوب التوصيل ({amount} ج). استلم المبلغ منه أولًا: افتح «التوصيلات المفتوحة» من شاشة «الشيفت»، واضغط «وصل المبلغ إلى الخزينة» في كل فاتورة، ثم أغلق الشيفت",
+        "en": "The shift cannot be closed: the cash of the delivery invoices ({count}) is still with the courier "
+              "({amount} EGP). Take the money from him first: open 'Open deliveries' from the Shift screen, press "
+              "'The money reached the drawer' on each invoice, then close the shift",
+    },
+    "cash.deliveries_unsettled_blind": {
+        "ar": "لا يمكن إغلاق الشيفت: ما زالت نقدية فواتير التوصيل ({count}) مع مندوب التوصيل. استلم المبلغ منه أولًا: افتح «التوصيلات المفتوحة» من شاشة «الشيفت»، واضغط «وصل المبلغ إلى الخزينة» في كل فاتورة، ثم أغلق الشيفت",
+        "en": "The shift cannot be closed: the cash of the delivery invoices ({count}) is still with the courier. "
+              "Take the money from him first: open 'Open deliveries' from the Shift screen, press "
+              "'The money reached the drawer' on each invoice, then close the shift",
+    },
+    "cash.deliveries_unchecked_open": {
+        "ar": "لا يمكن فتح الشيفت: فواتير توصيل ({count}) خرجت ولم يُسجَّل تسليمها. افتح «التوصيلات المفتوحة» من شاشة البيع، وسجّل «تم التسليم» أو «العميل لغى الأوردر» في كل فاتورة، ثم افتح الشيفت",
+        "en": "The shift cannot be opened: the delivery invoices ({count}) went out and their hand-over was never "
+              "recorded. Open 'Open deliveries' from the Sale screen, record 'Delivered' or 'Customer cancelled "
+              "the order' on each invoice, then open the shift",
+    },
+    "cash.deliveries_override_reason": {
+        "ar": "اكتب سبب الإغلاق (٣ حروف على الأقل) قبل أن تغلق الشيفت وفيه فواتير توصيل لم تُستلم نقديتها، أو استلم المبلغ أولًا ثم أغلق",
+        "en": "Write the reason for the close (at least 3 characters) before closing the shift with delivery "
+              "invoices whose cash has not been received, or take the money first and then close",
+    },
+    "cash.deliveries_unchecked_open_reason": {
+        "ar": "اكتب سبب فتح الشيفت (٣ حروف على الأقل) وفيه فواتير توصيل لم يُسجَّل تسليمها، أو سجّل «تم التسليم» في كل فاتورة ثم افتح الشيفت",
+        "en": "Write the reason for the open (at least 3 characters) with delivery invoices whose hand-over was "
+              "never recorded, or record 'Delivered' on each invoice and then open the shift",
     },
     "customer.phone_invalid": {
         "ar": "رقم الهاتف غير صحيح: {phone}. راجع الرقم واكتبه من جديد",
@@ -1492,6 +1535,22 @@ MESSAGES.update({
         "ar": "تم التراجع عن هذا التعديل من قبل",
         "en": "This price change was already reverted",
     },
+    "catalog.stock_price_left_one": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_one_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
+    },
+    "catalog.stock_price_left_many": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_many_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
+    },
     "catalog.stock_price_required": {
         "ar": "الصنف له رصيد حالي: اختر هل يتغير سعره مع سعر الجمهور قبل الحفظ",
         "en": "This item has stock on the shelf: choose whether its price follows the public price before saving",
@@ -1499,5 +1558,81 @@ MESSAGES.update({
     "catalog.reprice_not_latest": {
         "ar": "التراجع متاح لآخر تعديل سعر فقط",
         "en": "Only the latest price change can be reverted",
+    },
+})
+
+# A delivery invoice saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026).
+MESSAGES.update({
+    "delivery_credit.reason_required": {
+        "ar": "اكتب سبب التصحيح في خمسة حروف على الأقل، ثم أعد المحاولة",
+        "en": "Write the reason for the correction, five characters at least, then try again",
+    },
+    "delivery_credit.confirm_invalid": {
+        "ar": "تأكيد تجاوز حد الآجل غير صحيح: أعد المحاولة من زر «حوّل النقدي إلى آجل» في صفحة الفاتورة",
+        "en": "The credit-limit confirmation is not valid: try again from the Move cash to credit button on the invoice page",
+    },
+    "delivery_credit.already_done": {
+        "ar": "هذه الفاتورة تم تصحيحها إلى آجل من قبل: راجع حساب العميل في «العملاء والآجل»",
+        "en": "This invoice was already corrected to credit: check the customer's account in Customers and credit",
+    },
+    "delivery_credit.not_completed": {
+        "ar": "التصحيح إلى آجل لفاتورة مكتملة فقط: هذه الفاتورة معلقة أو ملغاة",
+        "en": "Only a completed invoice can be corrected to credit: this invoice is a draft or voided",
+    },
+    "delivery_credit.not_delivery": {
+        "ar": "التصحيح إلى آجل لفواتير التوصيل فقط: هذه الفاتورة ليست توصيلًا قائمًا",
+        "en": "Only a delivery invoice can be corrected to credit: this invoice is not an active delivery",
+    },
+    "delivery_credit.no_cash": {
+        "ar": "لا يوجد مبلغ نقدي في هذه الفاتورة لتحويله إلى آجل",
+        "en": "This invoice has no cash amount to move to credit",
+    },
+    "delivery_credit.no_customer": {
+        "ar": "الفاتورة بدون عميل: التصحيح إلى آجل يحتاج فاتورة مسجّلة باسم عميل، ولا يمكن إضافة عميل لفاتورة مكتملة",
+        "en": "The invoice has no customer: a correction to credit needs an invoice saved for a customer, and a customer cannot be added to a completed invoice",
+    },
+    "delivery_credit.has_return": {
+        "ar": "الفاتورة عليها مرتجع: لا يمكن تصحيح طريقة دفعها. راجع المرتجع في صفحة الفاتورة أولًا",
+        "en": "The invoice has a return: its payment cannot be corrected. Check the return on the invoice page first",
+    },
+    "delivery_credit.needs_review": {
+        "ar": "مبالغ هذه الفاتورة لا تطابق خطأ «نقدي مع مندوب التوصيل» المعتاد، فلم يُغيَّر شيء: أبلغ المالك لمراجعتها",
+        "en": "This invoice's amounts do not match the usual cash-with-the-courier mistake, so nothing was changed: tell the owner to review it",
+    },
+    "delivery_credit.over_limit": {
+        "ar": "رصيد العميل {balance} ج، وبعد إضافة {amount} ج يتجاوز حد الآجل {limit} ج. أكّد التجاوز لإتمام التصحيح، وسيُبلَّغ المالك",
+        "en": "The customer's balance is {balance} EGP, and adding {amount} EGP passes the credit limit of {limit} EGP. Confirm to finish the correction; the owner will be told",
+    },
+    "delivery_credit.ledger_note": {
+        "ar": "تصحيح طريقة دفع فاتورة التوصيل {no}: من نقدي مع مندوب التوصيل إلى آجل — {reason}",
+        "en": "Payment correction of delivery invoice {no}: from cash with the courier to credit — {reason}",
+    },
+    "delivery_credit.drawer_note": {
+        "ar": "عكس مبلغ توصيل الفاتورة {no} المسجّل بالخطأ (المبلغ لم يصل؛ الفاتورة أصبحت آجل) — {reason}",
+        "en": "Reversal of the delivery cash of invoice {no} recorded by mistake (the cash never came; the invoice is now on credit) — {reason}",
+    },
+    "delivery_credit.notify_title": {
+        "ar": "تصحيح فاتورة التوصيل {no} من نقدي إلى آجل",
+        "en": "Delivery invoice {no} corrected from cash to credit",
+    },
+    "delivery_credit.notify_body": {
+        "ar": "أُضيف {amount} ج إلى حساب العميل. السبب: {reason}.",
+        "en": "{amount} EGP was added to the customer's account. Reason: {reason}.",
+    },
+    "delivery_credit.notify_reversed": {
+        "ar": "خرج {amount} ج من متوقع الخزينة في الشيفت المفتوح الذي سُجّل فيه المبلغ بالخطأ.",
+        "en": "{amount} EGP left the expected cash of the open shift that had recorded it by mistake.",
+    },
+    "delivery_credit.notify_closed": {
+        "ar": "الشيفت الذي سُجّل فيه المبلغ بالخطأ مغلق: أرقامه لا تتغير، و{amount} ج من فرقه المسجّل سببه هذه الفاتورة. لم يتغير شيء في خزينة اليوم.",
+        "en": "The shift that recorded the cash by mistake is closed: its figures do not change, and {amount} EGP of its recorded difference is this invoice. Today's drawer was not touched.",
+    },
+    "delivery_credit.notify_over_limit": {
+        "ar": "رصيد العميل أصبح {balance} ج وهو فوق حد الآجل {limit} ج.",
+        "en": "The customer's balance is now {balance} EGP, above the credit limit of {limit} EGP.",
+    },
+    "delivery_credit.hunt_hint": {
+        "ar": "{amount} ج من الفرق سببه مبلغ توصيل سُجّل بالخطأ في هذا الشيفت ثم صُحّح إلى آجل ({n} فاتورة): ليس عجزًا حقيقيًا",
+        "en": "{amount} EGP of the difference is delivery cash recorded by mistake in this shift and later corrected to credit ({n} invoices): not a real shortage",
     },
 })

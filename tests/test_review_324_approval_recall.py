@@ -15,8 +15,9 @@ from app.sales.service import Sales
 from tests.helpers import DBTestCase
 from tests.test_api import APICase, H, approval_headers
 from tests.test_review_324_money import PW, _sell
+from app.sales.service import local_today
 
-T = date.today()
+T = local_today()
 
 
 def _receive(db, ctx, item, qty, lot):

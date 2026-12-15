@@ -10,9 +10,10 @@ from app.core.errors import Forbidden, ValidationFailed
 from app.inventory import service as inv
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
+from app.sales.service import local_today
 
 PW = "Staff-Pass-2026"
-T = date.today()
+T = local_today()
 
 
 class TestIngredientKey(Base):

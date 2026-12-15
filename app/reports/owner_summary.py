@@ -8,6 +8,7 @@ from __future__ import annotations
 from ..core.errors import Conflict
 from ..core.permissions import Context
 from ..db import Database
+from ..core.clock import pharmacy_tz
 
 
 def _egp(p: int | None) -> str:
@@ -22,7 +23,7 @@ def _local(utc_iso: str | None, time_format: str) -> str:
     from ..printing import settings as rs
     if not utc_iso:
         return ""
-    return rs.fmt_when(accounts.parse_iso(utc_iso).astimezone(), time_format)
+    return rs.fmt_when(accounts.parse_iso(utc_iso).astimezone(pharmacy_tz()), time_format)
 
 
 def _voids_of(db: Database, s) -> list[dict]:

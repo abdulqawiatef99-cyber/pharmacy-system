@@ -122,3 +122,24 @@ jobs:
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$tag" dist/update/* --prerelease --title "تحديث البرنامج (${{ github.ref_name }})" \
             --notes "حزمة تحديث موقّعة من ${{ github.sha }} للزرار «تحديث». مش مثبّت." --target "${{ github.sha }}"
+
+      # M-063: the same signed files, also on a separate public repository, so the program's own repository can
+      # turn private and the PCs keep updating with no key (the PC trusts the signature, not the download place).
+      # Set the repository variable UPDATE_MIRROR_REPO (owner/name) and the secret UPDATE_MIRROR_TOKEN (a key
+      # that may write releases there and nothing else). Either one missing: nothing is mirrored, the step says so.
+      - name: Mirror update-${{ github.ref_name }} to the updates repository
+        if: steps.key.outputs.ok == 'true' && env.PUBLISH == 'true' && vars.UPDATE_MIRROR_REPO != ''
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_MIRROR_TOKEN }}
+          MIRROR: ${{ vars.UPDATE_MIRROR_REPO }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::UPDATE_MIRROR_TOKEN is unavailable; update-${{ github.ref_name }} was not mirrored to $MIRROR."
+            exit 0
+          fi
+          tag="update-${{ github.ref_name }}"
+          gh release delete "$tag" -R "$MIRROR" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" dist/update/* -R "$MIRROR" --prerelease \
+            --title "تحديث البرنامج (${{ github.ref_name }})" \
+            --notes "حزمة تحديث موقّعة من ${{ github.sha }} للزرار «تحديث». مش مثبّت."

@@ -16,6 +16,7 @@ from app.core.errors import Conflict
 from app.inventory import service as inv
 from app.procurement import returns
 from app.purchasing.service import Purchasing
+from app.core.clock import local_today
 from tests.helpers import DBTestCase
 
 FUT = (date.today() + timedelta(days=400)).isoformat()
@@ -34,7 +35,7 @@ class TwoSuppliers(DBTestCase):
     def buy(self, supplier, qty, invoice_no):
         inv_id = self.p.create_manual(self.ctx, supplier_id=supplier)
         v = self.p.get(self.ctx, inv_id)["invoice"]["version"]
-        self.p.update_header(self.ctx, inv_id, {"invoice_no": invoice_no, "invoice_date": date.today().isoformat()}, v)
+        self.p.update_header(self.ctx, inv_id, {"invoice_no": invoice_no, "invoice_date": local_today().isoformat()}, v)
         v = self.p.get(self.ctx, inv_id)["invoice"]["version"]
         self.p.add_line(self.ctx, inv_id, {"item_id": self.item, "qty": qty, "bonus_qty": 0, "unit_net_price": 1000,
                                            "line_total": 1000 * qty, "batch_no": "B1", "expiry_date": FUT}, v)

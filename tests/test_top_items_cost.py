@@ -9,7 +9,7 @@ from app.finance import expenses
 from app.inventory import service as inv
 from app.reports import service as rep
 from app.sales.cash import CashDrawer
-from app.sales.service import Sales
+from app.sales.service import Sales, local_today
 from tests.helpers import DBTestCase
 
 
@@ -24,7 +24,7 @@ class TopItemsProfit(DBTestCase):
 
     def buy(self, item, batch, cost):
         with self.db.transaction():
-            b = inv.get_or_create_batch(self.db, self.ctx, item, batch, (date.today() + timedelta(days=300)).isoformat())
+            b = inv.get_or_create_batch(self.db, self.ctx, item, batch, (local_today() + timedelta(days=300)).isoformat())
             inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=1, batch_id=b, movement_type="purchase",
                               unit_cost=cost)
 
@@ -35,7 +35,7 @@ class TopItemsProfit(DBTestCase):
         self.buy(other, "T2", None)
         CashDrawer(self.db).open(self.ctx, 0)
         self.sell(it, 1)                                    # cost 0.125 -> 12.5 piasters
-        today = date.today().isoformat()
+        today = local_today().isoformat()
         top = {t["item_id"]: t for t in rep.sales_report(self.db, self.ctx, today, today)["top_items"]}
         self.assertEqual((top[it]["revenue"], top[it]["profit"]), (100, 87))
         self.assertEqual(expenses.profit(self.db, self.ctx, today, today)["gross_profit"], 87)

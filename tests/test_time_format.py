@@ -1,6 +1,7 @@
 """#206: every time shown (screens, receipts, printed pages, exports built from the screens) follows the pharmacy's
 setting `time_format`: 12-hour with ص/م (the default) or 24-hour. Stored values stay UTC/ISO; only display changes."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,7 +34,8 @@ class TestScreensFollowTheSetting(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node not available")
     def test_helpers_in_both_modes(self):
-        code = "const I18N = { on: false }; const isoDay = (d) => d.toISOString().slice(0, 10); let ME = null;\n" + H12_LINES + r"""
+        code = ('const TZ = "Africa/Cairo"; const I18N = { on: false }; const isoDay = (d) => d.toISOString().slice(0, 10);'
+                " let ME = null;\n") + H12_LINES + r"""
 const t = "2026-11-13T22:06:00";   // local time, as the screens get it after parsing
 const out = [];
 for (const tf of [undefined, "12", "24"]) {
@@ -43,7 +45,9 @@ for (const tf of [undefined, "12", "24"]) {
 ME = null; out.push([hhmm(t)]);                                       // before login: the default
 console.log(JSON.stringify(out));
 """
-        r = subprocess.run([shutil.which("node"), "-e", code], capture_output=True, text=True, timeout=30)
+        # the time is a Cairo wall-clock time and the screens show Cairo's time (one clock): run on Cairo's clock
+        r = subprocess.run([shutil.which("node"), "-e", code], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "TZ": "Africa/Cairo"})
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         latin = lambda s: s.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))  # noqa: E731

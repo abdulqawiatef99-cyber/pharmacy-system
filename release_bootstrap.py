@@ -303,7 +303,12 @@ def adopt_installer(legacy: Path, home: Path) -> dict | None:
                         {"protocol": PROTOCOL, "legacy_root": str(legacy.resolve()),
                          "active": None, "previous": None, "pending": False})
         atomic_json(marker, {"sha": sha, "ref": build.get("ref")})
-    return {"sha": sha, "ref": build.get("ref")}
+    out = {"sha": sha, "ref": build.get("ref")}
+    # the build's commit time, when the installer wrote one: the first smart update after it compares times and
+    # never has to ask GitHub to compare two commits (a private repository answers that only with a key, M-063)
+    if type(build.get("commit_time")) is int and build["commit_time"] > 0:
+        out["commit_time"] = build["commit_time"]
+    return out
 
 
 def data_dir() -> Path:

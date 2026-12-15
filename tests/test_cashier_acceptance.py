@@ -13,8 +13,9 @@ from app.sales.cash import CashDrawer
 from app.sales.service import Sales
 from tests.helpers import DBTestCase
 from tests.test_api import APICase, H
+from app.sales.service import local_today
 
-T = date.today()
+T = local_today()
 
 
 class Base(DBTestCase):

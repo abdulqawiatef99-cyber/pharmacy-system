@@ -12,11 +12,11 @@ from app.core import people
 from app.finance import expenses, payroll
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
-from app.sales.service import Sales
+from app.sales.service import Sales, local_today
 from tests.helpers import DBTestCase, today
 from tests.test_api import APICase, H
 
-T = date.today()
+T = local_today()
 PW = "Staff-Pass-2026"
 
 

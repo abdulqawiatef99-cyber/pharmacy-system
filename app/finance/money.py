@@ -26,6 +26,7 @@ from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..core.clock import pharmacy_tz
 
 DRAWER = "drawer"
 OUTSIDE = "outside"
@@ -1198,7 +1199,7 @@ def summary(db: Database, ctx: Context, date_from: str | None = None, date_to: s
                     " AND m.kind IN ('sale','customer_payment','refund','void') AND m.created_at>=? AND m.created_at<?"
                     " GROUP BY 1,2", (ctx.org_id, ctx.branch_id, lo, hi)):
         if r["amount"]:
-            at = datetime.strptime(r["h"], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc).astimezone().date()
+            at = datetime.strptime(r["h"], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc).astimezone(pharmacy_tz()).date()
             add(at, DRAWER_NAME, _drawer_kind(r), r["amount"])
     for r in db.all(
             "SELECT m.kind, m.amount, m.created_at, m.note,"

@@ -398,6 +398,19 @@ class Counting:
             ctx.require("inventory.adjust")
             if batch_id:
                 raise ValidationFailed("اختر تشغيلة موجودة أو اكتب تشغيلة جديدة، مش الاتنين")
+            from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
+            from ..sales.service import local_today
+            reach = expiry_reach(new_batch[1], local_today())
+            if reach == "too_far":
+                # review 14/12/2026 F5: an impossible date is refused here as on the purchase line
+                raise ValidationFailed(TOO_FAR_MESSAGE, code="expiry_too_far")
+            unusual_expiry = reach == "unusual"
+            if unusual_expiry and len((reason or "").strip()) < 5:
+                # Codex on #798: 5 to 10 years passed here with no question while the purchase line and the hand
+                # adjustment ask for a reason. The code is the one the count screen already answers by asking for
+                # the reason and sending the entry again.
+                raise ValidationFailed(UNUSUAL_MESSAGE, code="count_reason_required",
+                                       details={"expiry": new_batch[1], "why": "unusual_expiry"})
         if mode not in ("set", "add"):
             raise ValidationFailed("وضع غير صحيح")
         if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:        # true is not 1 unit
@@ -407,13 +420,21 @@ class Counting:
         with self.db.transaction():
             s = self._session(ctx, sid, open_only=True)
             item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-            if not item:
+            if not item or (item["hidden"] and not ctx.can("items.hidden")):    # review M-040: as the count list
                 raise NotFound("الصنف غير موجود")
             if not self._in_scope(s, dict(item)):
                 raise ValidationFailed("الصنف خارج نطاق هذا الجرد", code="out_of_scope")
             if new_batch:
                 batch_id = inventory.get_or_create_batch(self.db, ctx, item_id, new_batch[0], new_batch[1], new_batch[2])
                 mode = "set"
+                if unusual_expiry:
+                    # accepted with a written reason: recorded, and the owner and the managers are told
+                    audit.record(self.db, ctx, "count.unusual_expiry", "batch", batch_id,
+                                 after={"session_id": sid, "item_id": item_id, "expiry_date": new_batch[1],
+                                        "reason": (reason or "").strip()})
+                    notify.emit(self.db, ctx, "unusual_expiry_accepted", "warning",
+                                f"جرد بتاريخ صلاحية بعيد: {item['name_en'] or item['name_ar']} — {new_batch[1]}",
+                                (reason or "").strip(), "item", item_id)
             if batch_id and not self.db.one("SELECT 1 FROM batches WHERE id=? AND item_id=? AND org_id=?",
                                             (batch_id, item_id, ctx.org_id)):
                 raise NotFound("التشغيلة غير موجودة لهذا الصنف")
@@ -680,6 +701,8 @@ class Counting:
         from ..sales.service import local_today
 
         s = self._session(ctx, sid)
+        from ..purchasing import entry_settings
+        require_expiry = entry_settings.require_expiry(self.db, ctx.org_id)
         entries = [dict(e) for e in self.db.all(
             "SELECT * FROM count_entries WHERE org_id=? AND session_id=? AND superseded_by IS NULL",
             (ctx.org_id, sid))]
@@ -765,14 +788,28 @@ class Counting:
                     r.update(batch_no=b["batch_no"], expiry_date=b["expiry_date"], expiry_precision=b["expiry_precision"],
                              is_new=system == 0)
             item_row = self.db.one("SELECT coalesce(name_en,name_ar) n, pack_size, base_unit_name, pack_unit_name,"
-                                   " coalesce(is_service,0) is_service FROM items WHERE id=? AND org_id=?",
-                                   (item_id, ctx.org_id))
-            r["label"] = item_row["n"]
+                                   " coalesce(is_service,0) is_service, coalesce(hidden,0) hidden, is_drug FROM items"
+                                   " WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+            # a hidden item counted by the owner keeps its line (the figures are the count's), its name masked for
+            # who may not see hidden items (review M-040 on #779)
+            r["label"] = "صنف مخفي" if item_row["hidden"] and not ctx.can("items.hidden") else item_row["n"]
             # the screen reads the difference in the item's own boxes and units, as the sale screen does: «28 علبة + 4»
             # beside the bare base-unit figure, never the number alone. The stored model stays base units (no migration).
             r.update(pack_size=item_row["pack_size"] or 1, base_unit_name=item_row["base_unit_name"],
                      pack_unit_name=item_row["pack_unit_name"], is_service=bool(item_row["is_service"]))
-            if not bk and r["difference"] > 0 and self._has_expired_or_recalled_lot(ctx.org_id, item_id):
+            held = not bk and r["difference"] > 0 and self._has_expired_or_recalled_lot(ctx.org_id, item_id)
+            # review 14/12/2026 F6, behind the pharmacy's switch (off by default): the surplus of a drug counted
+            # with no lot would enter as stock with no expiry date. It is booked on a lot, like the case above.
+            drug_gate = (r["difference"] > 0 and item_row["is_drug"] != 0 and not item_row["is_service"]
+                         and require_expiry)
+            undated = not bk and not held and drug_gate
+            no_date = (f"«{r['label']}»: التشغيلة اللي عليها الزيادة من غير تاريخ صلاحية. صحّح تاريخها من بطاقة"
+                       " الصنف («تصحيح الصلاحية») أو اختر أو عدّ تشغيلة لها تاريخ، وبعدها اعتمد الجرد")
+            if bk and drug_gate and not r.get("expiry_date"):
+                # Codex on #798: the switch looked for a missing lot, not a missing date. A drug counted on a lot
+                # that has a number and no date entered as stock with no expiry all the same.
+                self._problem(r, "surplus_requires_batch", no_date)
+            if held or undated:
                 # request (أ) (owner 08/12/2026): the increase is booked on a lot the counter picks on this screen.
                 # The old message («ألغِ الجرد … أعد العدّ بالتشغيلة») named a path the count screen did not have:
                 # it sent no batch, so the whole count could never be approved.
@@ -788,6 +825,13 @@ class Counting:
                         chosen["batch_no"], chosen["expiry_date"], chosen["expiry_precision"])
                     for c in r["batch_choices"]:
                         c["chosen"] = c["id"] == chosen["id"]
+                    if drug_gate and not chosen["expiry_date"]:      # Codex on #798: the chosen lot has no date
+                        self._problem(r, "surplus_requires_batch", no_date)
+                elif undated:
+                    self._problem(r, "surplus_requires_batch",
+                                  f"«{r['label']}»: زيادة رصيد دواء لازم تتسجل على تشغيلة لها تاريخ صلاحية."
+                                  " في سطر الصنف تحت «الزيادة على تشغيلة» اختر التشغيلة، أو أعد عدّ الصنف"
+                                  " بتشغيلة جديدة بتاريخها، وبعدها اعتمد الجرد")
                 else:
                     self._problem(r, "surplus_requires_batch",
                                   f"«{r['label']}»: فيه تشغيلة منتهية أو مسحوبة، والزيادة لازم تتسجل على تشغيلة."

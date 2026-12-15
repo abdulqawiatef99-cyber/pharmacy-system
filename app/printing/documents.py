@@ -124,7 +124,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.extend(("row", f"{d / 100:g} × {n}", m(d * n)) for d, n in dens)
     out.append(("total", "المعدود", m(r["counted_cash"])))
     if r["status"] == "closed":
-        out.append(("total", "✓ مطابق" if not diff else ("✕ عجز" if diff < 0 else "⚠ زيادة"), m(abs(diff or 0))))
+        out.append(("total", "مطابق" if not diff else ("عجز" if diff < 0 else "زيادة"), m(abs(diff or 0))))
     if r["by_channel"]:
         out.append(("rule", "", ""))
         for c in r["by_channel"]:
@@ -148,7 +148,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.extend(("row", f"{int(d) / 100:g} × {n}", m(int(d) * n)) for d, n in sorted(keep.items(), key=lambda kv: -int(kv[0])))
         out.append(("row", "اتحوّل للخزينة الرئيسية", m((r["counted_cash"] or 0) - fl)))
         if r.get("float_short"):
-            out.append(("row", "⚠ الفكة للشيفت الجاي ناقصة", m(r["float_short"])))
+            out.append(("row", "الفكة للشيفت الجاي ناقصة", m(r["float_short"])))
             if r.get("float_target"):
                 out.append(("row", "الفكة المطلوبة للشيفت الجاي", m(r["float_target"])))
             if r.get("float_reason"):

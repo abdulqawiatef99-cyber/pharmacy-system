@@ -35,7 +35,8 @@ class TestStaffUi(DBTestCase):
             staff_ui.save(self.db, other, {"hours": {self.uid: {"start": "10:00", "end": "18:00"}}})
 
 
-import json as _json                    # noqa: E402
+import json as _json
+import os as _os                    # noqa: E402
 import shutil as _shutil                # noqa: E402
 import subprocess as _sp                # noqa: E402
 import unittest as _ut                  # noqa: E402
@@ -48,11 +49,14 @@ class TestShiftEndClock(_ut.TestCase):
     def test_minutes_left(self):
         js = (_P(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
         fn = js[js.index("function shiftEndLeft("):js.index("async function staffUi(")]
-        code = fn + """
+        clock = js[js.index('const TZ = "Africa/Cairo";'):js.index("const localDay =")]   # the one clock (cairoParts)
+        code = clock + fn + """
 const at = (h, m) => { const d = new Date(2026, 10, 22, h, m, 0, 0); return d; };
 console.log(JSON.stringify([shiftEndLeft(at(17, 50), "18:00"), shiftEndLeft(at(23, 50), "00:00"),
   shiftEndLeft(at(0, 10), "00:30"), shiftEndLeft(at(18, 30), "18:00")]));"""
-        r = _sp.run([_shutil.which("node"), "-e", code], capture_output=True, text=True, timeout=30)
+        # the times are built on Cairo's own clock, so the shift's hours (Cairo's) are compared like for like
+        r = _sp.run([_shutil.which("node"), "-e", code], capture_output=True, text=True, timeout=30,
+                    env={**_os.environ, "TZ": "Africa/Cairo"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(_json.loads(r.stdout), [10, 10, 20, -30])     # in the window, overnight, after the end
 

@@ -26,6 +26,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import service as inventory
+from ..core.clock import local_today
 
 KEY = "hospital_store"
 REF_TYPE = "hospital_opening"
@@ -78,7 +79,7 @@ def stock(db: Database, ctx: Context) -> dict:
         raise ValidationFailed("لا يوجد فرع محدد")
     if not _has_owner(db):
         return {"enabled": False, "rows": [], "units": 0, "value": None, "lots": 0}
-    today = date.today().isoformat()
+    today = local_today().isoformat()
     rows = []
     for r in db.all(
             "SELECT sb.item_id, sb.qty, b.id batch_id, b.batch_no, b.expiry_date, b.public_price,"

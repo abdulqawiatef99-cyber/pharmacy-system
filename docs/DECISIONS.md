@@ -366,7 +366,7 @@ the screen — the screen prints the server's list, so the two cannot drift.
 **Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
 route restores the previous screen, and `approve()` is untouched.
 
-## ADR-027 A purchase line's VAT is checked against the item's own rate over the whole line (owner 09/12/2026)
+## ADR-028 A purchase line's VAT is checked against the item's own rate over the whole line (owner 09/12/2026)
 **Context.** `purchase_invoice_lines.tax_amount` is the tax of the WHOLE line (0003, «piasters for the line») while
 `unit_net_price` is one pack's, so `line_amount` is `net × qty + tax` (`app/purchasing/validation.py:170`). Nothing
 tied the tax to the quantity or to any rate, and the quick-add form shows «هامش الموزع للعلبة» (per pack, multiplied
@@ -396,8 +396,8 @@ different figure for every return already credited.
 **Rollback:** delete the `line_tax_not_vat_rate` block in `validate()` (and its two helpers); the issue disappears, no
 data has to be undone, and the item card's rate and the two buttons can stay or go on their own.
 
-## ADR-028 The tax of one pack is a field of its own, and one button writes the invoice's VAT (owner 09/12/2026, «نفّذ التصميم» 10/12/2026)
-**Context.** ADR-027 caught the per-unit mistake after the fact. The paper of Ibn Sina 2026118435190 has one line of
+## ADR-029 The tax of one pack is a field of its own, and one button writes the invoice's VAT (owner 09/12/2026, «نفّذ التصميم» 10/12/2026)
+**Context.** ADR-028 caught the per-unit mistake after the fact. The paper of Ibn Sina 2026118435190 has one line of
 Centrum Energy, a pack of two boxes, 447.77 net and 62.69 tax; 62.69 is not a number the program can hold as a price
 (whole piastres) but 31.345 a box is what the paper prints, and the person typed the box's share because that is the
 number in front of him. The design of 09/12/2026 (`projects-hub`, `design-purchase-vat-net-3dp-2026-12-09.md`, §٥ and
@@ -415,7 +415,7 @@ twice writes the same figures; `vat_applied_at`/`vat_total` let the screen say �
 net moved after a press. The button ships closed (`org_settings.purchase_vat_button`) and needs `purchases.edit`
 (owner 10/12/2026, 1:48: its name is «ضريبة الأصناف», and whoever may edit a purchase invoice presses it — no new
 permission and not everyone; every press is audited under the person's own name).
-The line-tax rule of ADR-027 keeps its 0.5% refusal and adds a warning band inside it: a difference within half a
+The line-tax rule of ADR-028 keeps its 0.5% refusal and adds a warning band inside it: a difference within half a
 piastre per pack is rounding (silent), above that and within 0.5% of the expected tax is a warning, beyond it the
 `line_tax_not_vat_rate` error.
 **Consequences.** Nothing is migrated and no approved invoice, ledger entry, unit cost or return changes: an old line
@@ -424,8 +424,38 @@ whole piasters. A line of two boxes at 223.89 pays 447.78 + 62.69 = 510.47 where
 piastre is the 3-decimal net of design §أ, not this rule's business, and it is named in the design.
 **Rejected:** storing the line's tax as a decimal or in milli-piastres (every total, the ledger and the cost read
 `tax_amount` in piasters, and the piastre rule is the owner's); a per-line button that multiplies the typed figure by
-the quantity (the program would invent money nobody typed, as ADR-027 says); a general 14% when the item has no rate
+the quantity (the program would invent money nobody typed, as ADR-028 says); a general 14% when the item has no rate
 (drugs are 0%, and an assumed rate is a wrong tax on a legal document).
 **Rollback:** the button is behind its switch, so closing the switch restores today's screen without touching data;
 deleting the per-pack column's input leaves the conversion unused and every figure as it was, because `tax_amount` was
 never derived from it in a stored total.
+
+## ADR-027 Items with a legal dispensing rule: a full-screen warning when added, a typed answer before saving (owner 10/12/2026)
+**Context.** The inspectors run a «محاولة شراء» (test purchase): they ask for a restricted item without the
+conditions the law sets. U2-21 only showed a small toast once per invoice and covered five ingredients.
+**Decision.** `app/safety/dispensing.py` holds the legal list by active ingredient, each with its source
+(`docs/REGULATED_DISPENSING.md`). Warning 1: the item entering the invoice opens a red full-screen dialog the
+cashier closes himself, and a red line stays above the items. Warning 2: on saving, every listed item becomes a
+safety finding: `confirm` (the prescription — doctor and date — or the patient's details, typed, ≥3 letters,
+logged with the cashier's name), `block` for an injectable reserve antibiotic (owner/manager reason, as any
+critical finding), `forbid` for pseudoephedrine over one pack or again to the same customer within 7 days (never
+passes). Settings may switch a rule off or add an ingredient; the legal limits and the source of a built-in rule
+always come from the code. No database change (`safety_events` keeps the answers as `acknowledged` / `blocked`).
+**Rollback:** turning an ingredient off in the dispensing settings removes both warnings for it; reverting the PR
+restores U2-21.
+
+## ADR-030 The hourly backup reads only the audit rows added since the last clean full walk (review M-061, 10/12/2026)
+**Context.** Every backup verified the audit chain of its snapshot from row 1. The log is never trimmed, so the check grew
+without end on the disk the till sells from (finding M-061 of the 04/12 full review).
+**Decision.** `audit.verify_chain_recent()`: after a clean full walk the process keeps a checkpoint in memory (the
+newest verified row) and later checks walk only the rows after it, once that row is unchanged. A full walk runs
+again at least every 24 hours (also on a quiet day, from the backup's `no_changes` path) and every time while the
+chain is broken. `backup.create` uses it for every backup it writes (scheduled, before an update, a database
+update or an E-Stock move, or by hand); opening a backup to restore it and the update's before / after comparison
+walk everything (`verify_chain`).
+**Consequences.** An old row edited without re-hashing is found within a day instead of at the next backup
+(`docs/SECURITY.md`, *How often the whole chain is read*). A consistent re-hash and the newest rows deleted are
+still caught only by the audit anchor at the next backup, as before. Every program start walks the whole chain.
+**Rejected:** a checkpoint stored in the database or a file beside it (whoever edits a row can edit it too).
+**Rollback:** `logical_problems(..., recent_audit=True)` back to `logical_problems(...)` in `backup.create` and the
+`_audit_chain_broken_today()` call out of `AutoBackup._run`; nothing is stored, so nothing has to be undone.
