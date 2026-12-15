@@ -1,6 +1,7 @@
 """كشكول النواقص: a message from every account with its author and its time, pictures, and the button that
 turns a message into an item on the shortage list that already exists (the «أضف إلى النواقص» flag and note).
 """
+import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -111,6 +112,71 @@ class TestConvert(Base):
 
     def row(self):
         return [x for x in sup.shortages(self.db, self.ctx) if x["id"] == self.pan][0]
+
+    def test_long_existing_note_leaves_room_for_the_complete_new_message(self):
+        self.short_already()
+        old, new = "س" * 195, "راجع طلب الصنف مع المورد"
+        sup.save_shortage_note(self.db, self.ctx, self.pan, old, 10)
+        m = book.post(self.db, self.up, self.a, new)
+        book.convert(self.db, self.ctx, m["id"], self.pan)
+        note = self.row()["note"]
+        self.assertEqual(note, old[:sup.NOTE_MAX - len(" · ") - len(new)] + " · " + new)
+        self.assertEqual(len(note), sup.NOTE_MAX)
+        self.assertEqual(self.row()["asked_qty"], 10)
+        latest = self.db.one("SELECT before_json FROM audit_log WHERE action=? AND entity_id=?"
+                             " ORDER BY seq DESC LIMIT 1", ("item.shortage_note", self.pan))
+        self.assertEqual(json.loads(latest["before_json"])["note"], old)
+
+    def test_old_phrase_does_not_suppress_a_distinct_shorter_message(self):
+        self.short_already()
+        sup.save_shortage_note(self.db, self.ctx, self.pan, "الرف فاضي تماما", 10)
+        for text in ("الرف", "الرف"):
+            m = book.post(self.db, self.up, self.a, text)
+            book.convert(self.db, self.ctx, m["id"], self.pan)
+            self.assertEqual(self.row()["note"], "الرف فاضي تماما · الرف")
+
+    def test_a_literal_separator_is_not_a_part_boundary_and_manual_edit_resets_parts(self):
+        self.short_already()
+        manual = "من كلام الموظف · الرف"
+        sup.set_shortage_note(self.db, self.ctx, self.pan, manual, 10)
+
+        def convert_text(text):
+            m = book.post(self.db, self.up, self.a, text)
+            saved = book.convert(self.db, self.ctx, m["id"], self.pan)["note"]
+            self.assertEqual(set(saved), {"note", "qty", "at", "by"})
+            return saved["note"]
+
+        self.assertEqual(convert_text(manual), manual)
+        joined = manual + " · الرف"
+        self.assertEqual(convert_text("الرف"), joined)
+        self.assertEqual(convert_text("الرف"), joined)
+        # Even a manual save with identical visible text is a new, single manual entry.
+        sup.set_shortage_note(self.db, self.ctx, self.pan, joined, 10)
+        self.assertEqual(convert_text("الرف"), joined + " · الرف")
+        latest = self.db.one("SELECT before_json, after_json FROM audit_log WHERE action=? AND entity_id=?"
+                             " ORDER BY seq DESC LIMIT 1", ("item.shortage_note", self.pan))
+        self.assertEqual(json.loads(latest["before_json"])["note"], joined)
+        self.assertEqual(set(json.loads(latest["after_json"])), {"note", "qty", "at", "by"})
+
+    def test_long_messages_with_equal_preview_keep_their_exact_identity(self):
+        shared = "س" * sup.NOTE_MAX
+        for suffix in (" أ", " ب", " ب"):
+            text = shared + suffix
+            m = book.post(self.db, self.up, self.a, text)
+            book.convert(self.db, self.ctx, m["id"], self.pan)
+            self.assertEqual(self.row()["note"], shared)
+            parts = sup._notes(self.db, self.ctx.org_id)[self.pan]["_book_parts"]
+            self.assertEqual(parts, [[shared, text]])
+            self.assertEqual(book.listing(self.db, self.ctx)[-1]["body"], text)
+
+    def test_a_message_that_fills_the_ceiling_has_no_dangling_separator(self):
+        self.short_already()
+        text = "س" * (sup.NOTE_MAX + 10)
+        m = book.post(self.db, self.up, self.a, text)
+        book.convert(self.db, self.ctx, m["id"], self.pan)
+        self.assertEqual(self.row()["note"], text[:sup.NOTE_MAX])
+        self.assertEqual(book.listing(self.db, self.ctx)[0]["body"], text)
+        self.assertEqual(self.row()["asked_qty"], 10)
 
     def test_a_picture_only_message_keeps_the_note_and_the_quantity_already_there(self):
         """Review of release 35, P1: the convert wrote over the item's note and quantity; a picture-only message
