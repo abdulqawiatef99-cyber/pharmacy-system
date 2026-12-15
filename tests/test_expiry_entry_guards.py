@@ -339,6 +339,150 @@ class TestStocktake(Base):
         self.assertIsNone(line.get("problem"))
 
 
+class TestExpiredStock(Base):
+    REASON = "العلب المنتهية موجودة فعلا وهنعزلها عن البيع"
+    PAST = (T - timedelta(days=40)).isoformat()
+
+    def snapshot(self):
+        tables = ("batches", "stock_balances", "stock_movements", "count_sessions", "count_entries",
+                  "count_line_batches", "audit_log", "notifications")
+        return {table: [tuple(r) for r in self.db.all(f"SELECT * FROM {table} ORDER BY rowid")] for table in tables}
+
+    def refusal_without_changes(self, code, call):
+        before = self.snapshot()
+        with self.assertRaises(AppError) as e:
+            call()
+        self.assertEqual(e.exception.code, code)
+        self.assertEqual(self.snapshot(), before)
+
+    def lot(self, expiry=None, number="EXPIRED1"):
+        with self.db.transaction():
+            return inv.get_or_create_batch(self.db, self.ctx, self.drug, number, expiry or self.PAST, "day")
+
+    def assert_not_sellable(self, qty):
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.drug)["total_qty"], qty)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.drug, sellable_only=True)["total_qty"], 0)
+
+    def test_purchasing_still_refuses_and_has_no_written_override(self):
+        before = self.snapshot()
+        iid, lid = self.draft(expiry=years(2).isoformat())
+        with self.assertRaises(ValidationFailed) as e:
+            self.pur.update_line(self.ctx, iid, lid, {"expiry_date": self.PAST}, None)
+        self.assertEqual(e.exception.code, "expired")
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoice_lines SET expiry_date=? WHERE id=? AND org_id=?",
+                            (self.PAST, lid, self.ctx.org_id))
+        self.assertIn("expired", self.codes(iid, "error"))
+        self.refusal_without_changes("validation_failed", lambda: self.pur.acknowledge(
+            self.ctx, iid, "expired", self.REASON, lid, None))
+        with self.assertRaises(AppError):
+            self.pur.approve(self.ctx, iid, None)
+        self.assertEqual(self.snapshot()["stock_movements"], before["stock_movements"])
+        self.assertEqual(self.snapshot()["batches"], before["batches"])
+
+    def test_adjustment_on_new_or_existing_expired_lot_requires_real_note(self):
+        new = {"new_batch": {"batch_no": "NEWEXPIRED", "expiry": self.PAST}}
+        existing = {"batch_id": self.lot()}
+        for lot in (new, existing):
+            for note in (None, "    ", "ok"):
+                with self.subTest(lot=lot, note=note):
+                    self.refusal_without_changes("expired_stock_reason_required", lambda: adjust.adjust(
+                        self.db, self.ctx, self.drug, qty_delta=2, reason="found", note=note, **lot))
+            adjust.adjust(self.db, self.ctx, self.drug, qty_delta=2, reason="found", note="  " + self.REASON, **lot)
+        self.assert_not_sellable(4)
+        movements = self.db.all("SELECT note FROM stock_movements WHERE item_id=? AND org_id=?", (self.drug, self.ctx.org_id))
+        self.assertEqual([r["note"] for r in movements], [self.REASON, self.REASON])
+        self.assertEqual(len(self.notices("expired_stock_accepted")), 2)
+        adjust.adjust(self.db, self.ctx, self.drug, qty_delta=-1, reason="expired", **existing)
+        self.assert_not_sellable(3)
+
+    def test_adjustment_and_count_allow_a_lot_on_its_expiry_day(self):
+        lot = self.lot(T.isoformat())
+        adjust.adjust(self.db, self.ctx, self.drug, qty_delta=1, reason="found", batch_id=lot)
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="جرد يوم نهاية الصلاحية")
+        c.record(self.ctx, sid, item_id=self.drug, qty=2, batch_id=lot)
+        c.approve(self.ctx, sid)
+        self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.drug, sellable_only=True)["total_qty"], 2)
+        self.assertEqual(self.notices("expired_stock_accepted"), [])
+
+    def test_count_on_new_or_existing_expired_lot_requires_reason_and_records_it(self):
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="جرد تشغيلة منتهية")
+        for lot in ({"new_batch": ("NEWEXPIRED", self.PAST, "day")}, {"batch_id": self.lot()}):
+            for reason in (None, "   ", "ok"):
+                self.refusal_without_changes("count_reason_required", lambda: c.record(
+                    self.ctx, sid, item_id=self.drug, qty=2, reason=reason, **lot))
+            c.record(self.ctx, sid, item_id=self.drug, qty=2, reason=self.REASON, **lot)
+        self.assertEqual(self.balances(self.drug), [])
+        self.assertEqual(c.precheck(self.ctx, sid)["blocking"], [])
+        c.approve(self.ctx, sid)
+        self.assert_not_sellable(4)
+        rows = self.db.all("SELECT after_json FROM audit_log WHERE org_id=? AND action='count.expired_entry'",
+                           (self.ctx.org_id,))
+        self.assertEqual([json.loads(r["after_json"])["reason"] for r in rows], [self.REASON, self.REASON])
+        self.assertEqual(len(self.notices("expired_stock_accepted")), 2)
+
+    def test_expired_surplus_choice_needs_reason_and_keeps_previous_choice_on_refusal(self):
+        old, fresh = self.lot(), self.lot(years(2).isoformat(), "FRESH1")
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="اختيار تشغيلة للزيادة")
+        c.record(self.ctx, sid, item_id=self.drug, qty=5)
+        c.assign_surplus_batch(self.ctx, sid, item_id=self.drug, batch_id=fresh)
+        for reason in (None, "   ", "ok"):
+            self.refusal_without_changes("count_reason_required", lambda: c.assign_surplus_batch(
+                self.ctx, sid, item_id=self.drug, batch_id=old, reason=reason))
+        c.assign_surplus_batch(self.ctx, sid, item_id=self.drug, batch_id=old, reason=self.REASON)
+        c.approve(self.ctx, sid)
+        self.assert_not_sellable(5)
+        r = self.db.one("SELECT after_json FROM audit_log WHERE org_id=? AND action='count.surplus_batch' ORDER BY rowid DESC LIMIT 1",
+                        (self.ctx.org_id,))
+        self.assertEqual(json.loads(r["after_json"])["reason"], self.REASON)
+
+    def test_count_routes_require_text_for_expired_stock_and_allow_unexpired_without_reason(self):
+        self.http_login()
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="جرد اختبار مسار السبب")
+        def post(suffix, body):
+            return self.c.post(f"/api/counts/{sid}/{suffix}", headers=H, json={"item_id": self.drug, **body})
+
+        entry = {"qty": 2, "batch_no": "APIEXPIRED", "expiry": self.PAST}
+        before = self.snapshot()
+        for reason in ({"written": "not a text field"}, 123456):
+            self.assertEqual(post("entries", {**entry, "reason": reason}).status_code, 422)
+            self.assertEqual(self.snapshot(), before)
+        self.assertEqual(post("entries", {**entry, "reason": self.REASON}).status_code, 200)
+        self.assertEqual(post("entries", {"qty": 2, "batch_no": "APIFRESH", "expiry": years(2).isoformat()}).status_code, 200)
+        c.cancel(self.ctx, sid)
+        sid = c.create(self.ctx, title="اختبار اختيار تشغيلة")
+        c.record(self.ctx, sid, item_id=self.drug, qty=2)
+        old, fresh = self.lot(), self.lot(years(2).isoformat(), "APIFRESH2")
+        self.assertEqual(post("lines/batch", {"batch_id": fresh}).status_code, 200)
+        before = self.snapshot()
+        r = post("lines/batch", {"batch_id": old, "reason": {"reason": self.REASON}})
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(self.snapshot(), before)
+        r = post("lines/batch", {"batch_id": old, "reason": self.REASON})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["batch_id"], old)
+
+    def test_approval_rechecks_expiry_after_a_direct_count_or_surplus_choice(self):
+        c = Counting(self.db)
+        for select_surplus in (False, True):
+            lot = self.lot(T.isoformat(), "ATEXPIRY" + str(select_surplus))
+            sid = c.create(self.ctx, title="الجرد قبل نهاية الصلاحية")
+            if select_surplus:
+                c.record(self.ctx, sid, item_id=self.drug, qty=3)
+                c.assign_surplus_batch(self.ctx, sid, item_id=self.drug, batch_id=lot)
+            else:
+                c.record(self.ctx, sid, item_id=self.drug, qty=3, batch_id=lot)
+            adjust.correct_expiry(self.db, self.ctx, self.drug, lot, expiry=self.PAST, reason=self.REASON)
+            self.assertEqual([r["code"] for r in c.precheck(self.ctx, sid)["blocking"]],
+                             ["expired_choice_reason_required" if select_surplus else "expired_count_reason_required"])
+            self.refusal_without_changes("count_problems", lambda: c.approve(self.ctx, sid))
+            c.cancel(self.ctx, sid)
+
+
 class TestCorrectExpiry(Base):
     """F7: nothing could change a lot's date; the only way was a loss and a surplus at a stocktake."""
 
@@ -488,6 +632,91 @@ class TestScreen(Base):
         self.assertEqual(self.db.one("SELECT expiry_date FROM batches WHERE id=?", (self.lot,))["expiry_date"],
                          "2027-05-31")
         self.assertEqual((out["out0"], out["in1"], out["in2"]), ([False, False], [True, True], [False, False]), out)
+
+
+EXPIRED_PICKER = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, sid, itemId, lot, reason] = process.argv.slice(1);
+""" + LOGIN + r"""
+  let written = '';
+  const prompts = [];
+  p.on('dialog', async (d) => {
+    prompts.push({ type: d.type(), message: d.message() });
+    if (written) await d.accept(written);
+    else await d.dismiss();
+  });
+  await p.goto(base + '/#/counts/' + sid);
+  await p.locator('#cntVar').click();
+  const selector = p.locator(`select[data-lot="${itemId}"]`);
+  const button = p.locator(`button[data-lotgo="${itemId}"]`);
+  await selector.selectOption(lot);
+  const postStatus = (status) => p.waitForResponse((r) =>
+    r.url().endsWith('/lines/batch') && r.request().method() === 'POST' && r.status() === status);
+  await Promise.all([postStatus(422), button.click()]);
+  await p.waitForFunction(() => !document.querySelector('[data-lotgo]').disabled);
+  written = reason;
+  const [accepted] = await Promise.all([postStatus(200), button.click()]);
+  await p.waitForFunction(() => document.querySelector('.b-ok')?.textContent.includes('التشغيلة المختارة'));
+  console.log(JSON.stringify({ prompts, accepted: accepted.request().postDataJSON(), chosen: await selector.inputValue() }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+EXPIRED_TYPED_ENTRY = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, sid, barcode, expiry, reason] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const prompts = [];
+  p.on('dialog', async (d) => {
+    prompts.push({ type: d.type(), message: d.message() });
+    if (d.type() === 'prompt') await d.accept(reason);
+    else await d.dismiss();
+  });
+  await p.goto(base + '/#/counts/' + sid);
+  await p.locator('#cntQ').fill(barcode);
+  await p.locator('#cntQ').press('Enter');
+  await p.locator('#cntFound').click();
+  await p.locator('#cntQty').fill('3');
+  await p.locator('#cntBatch').fill('typed-old');
+  await p.locator('#cntExp').fill(expiry);
+  const [accepted] = await Promise.all([p.waitForResponse((r) =>
+    r.url().endsWith('/entries') && r.request().method() === 'POST' && r.status() === 200), p.locator('#cntSave').click()]);
+  console.log(JSON.stringify({ prompts, accepted: accepted.request().postDataJSON() }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestExpiredPickerScreen(Base):
+    def test_expired_new_lot_prompts_while_recording_count(self):
+        barcode = "6221043010397"
+        cat.add_barcode(self.db, self.ctx, self.drug, barcode)
+        sid = Counting(self.db).create(self.ctx, title="سبب تسجيل تشغيلة منتهية")
+        out = run_node(self, EXPIRED_TYPED_ENTRY, "owner", OWNER_PW, sid, barcode, TestExpiredStock.PAST,
+                       TestExpiredStock.REASON)
+        self.assertEqual([p["type"] for p in out["prompts"]], ["prompt"], out)
+        self.assertIn("منتهية الصلاحية", out["prompts"][0]["message"])
+        self.assertEqual(out["accepted"]["reason"], TestExpiredStock.REASON)
+        self.assertEqual(self.balances(self.drug), [])
+        self.assertEqual(len(self.notices("expired_stock_accepted")), 1)
+
+    def test_surplus_picker_prompts_and_retries_the_same_expired_lot(self):
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, self.drug, "OLD1", TestExpiredStock.PAST, "day")
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="سبب الجرد للمنتهي")
+        c.record(self.ctx, sid, item_id=self.drug, qty=3)
+        out = run_node(self, EXPIRED_PICKER, "owner", OWNER_PW, sid, self.drug, lot, TestExpiredStock.REASON)
+        self.assertEqual([p["type"] for p in out["prompts"]], ["prompt", "prompt"], out)
+        self.assertTrue(all("منتهية الصلاحية" in p["message"] for p in out["prompts"]), out)
+        self.assertEqual(out["accepted"], {"item_id": self.drug, "batch_id": lot, "reason": TestExpiredStock.REASON})
+        self.assertEqual(out["chosen"], lot)
+        self.assertEqual(self.balances(self.drug), [])  # selecting the lot never approves the count
+        self.assertEqual(len(self.notices("expired_stock_accepted")), 1)
 
 
 if __name__ == "__main__":
