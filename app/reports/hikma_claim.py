@@ -48,6 +48,46 @@ DEFAULT_ADVANCE = 1_000_000            # 10,000.00 EGP
 _MAX_PERIOD_DAYS = 92                  # one claim covers at most three months (the period check below)
 
 
+# Full review 15/12/2026 (sales P1-2 and P2-1, plan item 9): the hospital's share of a hospital-store invoice paid at
+# the counter, and a wallet transfer marked «الفلوس ماوصلتش». Both change an existing money figure, so the claim reads
+# them only once the owner turns this on (OWNER_RULES section 6); off, the claim is what it was and the new line is
+# shown as a figure beside it.
+COUNTER_FLAG = "counter_store_line"
+
+
+def _stored(db: Database, org_id: str) -> dict:
+    r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, KEY))
+    try:
+        st = json.loads(r["value"]) if r else {}
+    except ValueError:
+        st = {}
+    return st if isinstance(st, dict) else {}
+
+
+def counter_line_on(db: Database, org_id: str) -> bool:
+    """Whether the claim carries the counter-paid hospital-store line and reads a wallet transfer as received only."""
+    return _stored(db, org_id).get(COUNTER_FLAG) is True
+
+
+def set_counter_line(db: Database, ctx: Context, on: bool) -> dict:
+    """The owner turns the two review fixes on or off. A money rule that changes an issued figure: the owner only."""
+    ctx.require("settings.manage")
+    if not ctx.is_owner:
+        from ..core.errors import Forbidden
+        raise Forbidden("تشغيل سطر «حق المستشفى» في المطالبة للمالك فقط", code="owner_only")
+    if not isinstance(on, bool):
+        raise ValidationFailed("اختار تشغيل أو إيقاف")
+    with db.transaction():
+        st = _stored(db, ctx.org_id)
+        before = {COUNTER_FLAG: st.get(COUNTER_FLAG) is True}
+        st[COUNTER_FLAG] = on
+        db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
+                   " DO UPDATE SET value=excluded.value", (ctx.org_id, KEY, json.dumps(st)))
+        audit.record(db, ctx, "settings.hikma_claim_counter_line", "organization", ctx.org_id,
+                     before=before, after={COUNTER_FLAG: on})
+    return {COUNTER_FLAG: on}
+
+
 def _dmy(d: date) -> str:
     """A day as the owner reads it: 30/11/2026, the same shape as every date on the screens."""
     return f"{d.day:02d}/{d.month:02d}/{d.year}"
@@ -217,7 +257,8 @@ def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | No
     return settings(db, ctx.org_id)
 
 
-def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, str] | None = None) -> dict[str, dict]:
+def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, str] | None = None,
+                  received_only: bool = False) -> dict[str, dict]:
     """What was paid at the counter for each of these invoices, and how (owner 14/12/2026: «فين طريقة الدفع؟»).
 
     The claim bills the hospital's account. An invoice paid in full at the till is already settled, so it is not in
@@ -232,7 +273,13 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, s
     corrected to credit AFTER that moment (`delivery_credit_corrections`) was cash when the claim read it, so it is
     answered as it stood then - its cash and its rounding put back - and not as it stands today. Without this, an
     invoice a claim left out as paid, corrected to credit afterwards, looked as if that claim had charged it, and
-    its later return came off a claim that never asked for it."""
+    its later return came off a claim that never asked for it.
+
+    `received_only` (full review 15/12/2026, P2-1): a wallet transfer counts for what came in - the amount a reviewer
+    confirmed when the transfer was marked short or «الفلوس ماوصلتش», the whole transfer while nobody has reviewed it
+    (`transfer_state(...)["received"]`, the figure the refunds use). A transfer that never arrived used to settle the
+    invoice, so the claim left it out and the money was neither received nor billed. A transfer not reviewed yet is
+    not taken as missing: billing it again would charge the hospital twice the day it is confirmed."""
     out: dict[str, dict] = {}
     ids = [s for s in sale_ids if s]
     for k in range(0, len(ids), 500):
@@ -251,6 +298,9 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, s
             if r["id"] in undo:               # as the claim saw it: still cash, with the rounding the cash carried
                 r["cash"] = (r["cash"] or 0) + undo[r["id"]]["cash_amount"]
                 r["rounding"] = undo[r["id"]]["rounding"] or 0
+            if received_only and r["transfer"]:
+                from ..sales.attachments import transfer_state
+                r["transfer"] = min(r["transfer"], transfer_state(db, org, r["id"], r["transfer"])["received"])
             paid = (r["cash"] or 0) + (r["card"] or 0) + (r["transfer"] or 0)
             due = (r["total"] or 0) + (r["rounding"] or 0)
             paid = (min(paid, due) if due > 0 else paid) if paid > 0 else 0
@@ -303,6 +353,52 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
                 out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
                             "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
                             "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
+    return out
+
+
+def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple[int, Decimal, list[dict]]:
+    """The hospital-store part of these invoices as it stood at `end` (net of the returns before it): value, exact
+    cost, and the lines per item. The same reading the claim makes of any invoice (`_lines`), the hospital's lots only."""
+    value, cost, lines = 0, Decimal(0), {}
+    for x in _lines(db, org, sorted(set(sale_ids)), end):
+        if x["owner"] != "hospital":
+            continue
+        value += x["value"]
+        cost += x["cost"]
+        g = lines.setdefault(x["item_id"], {"item_id": x["item_id"], "name": x["name"], "code": x["code"], "qty": 0,
+                                            "value": 0, "cost": Decimal(0), "no_cost": False})
+        g["qty"] += x["qty"]
+        g["value"] += x["value"]
+        g["cost"] += x["cost"]
+        g["no_cost"] = g["no_cost"] or x["no_cost"]
+    return value, cost, list(lines.values())
+
+
+def _hospital_right(value: int, cost: Decimal) -> int:
+    """What the hospital is owed for its own goods the pharmacy was paid for at the counter: their cost and its half of
+    the margin = value less the pharmacy's half = (value + cost) / 2, rounded once, half up (the claim's own rounding
+    of the hospital's half). 40.00 sold, 24.00 cost: 32.00."""
+    return _p((Decimal(value) + cost) / 2) if value or cost else 0
+
+
+def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None,
+                   exclude: str | None = None) -> list[tuple[str, str]]:
+    """The days of the issued claims that carried the counter-paid hospital-store line (their snapshot says so): only
+    those charged it, so only their invoices' later returns and voids reverse it. A claim issued while the line was
+    off carried nothing for those invoices, and a return of one of them puts nothing back (H6's own reason)."""
+    from ..sales.service import local_day_bounds
+    out = []
+    for c in db.all("SELECT id, date_from, date_to, snapshot FROM hikma_claims WHERE org_id=? AND branch=?"
+                    " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id)):
+        if c["id"] == exclude:
+            continue
+        try:
+            snap = json.loads(c["snapshot"] or "{}")
+        except ValueError:
+            snap = {}
+        if isinstance(snap, dict) and (snap.get("counter_store") or {}).get("applied") is True:
+            out.append((local_day_bounds(date.fromisoformat(c["date_from"]))[0],
+                        local_day_bounds(date.fromisoformat(c["date_to"]))[1]))
     return out
 
 
@@ -619,7 +715,10 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")},
                            "previous_returns": {"value": r["previous_returns"]["value"],
                                                 "due": r["previous_returns"]["due"],
-                                                "reversed": r["previous_returns"]["reversed"]}}, ensure_ascii=False)
+                                                "reversed": r["previous_returns"]["reversed"]}}
+                          | ({"counter_store": {k: r["counter_store"][k] for k in ("applied", "value", "cost", "due",
+                                                                                     "back")}}
+                             if r["counter_store"]["applied"] else {}), ensure_ascii=False)
         figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
                    r["invoices"], note or None, snap)
         if regen:
@@ -666,7 +765,9 @@ def _fingerprint(r: dict) -> str:
     body = json.dumps({k: r[k] for k in ("from", "to", "due", "net", "total", "advance", "invoices")}
                       | {"pharmacy": [r["pharmacy"][k] for k in ("value", "cost", "margin", "due", "hospital_half")],
                          "hospital": [r["hospital"][k] for k in ("value", "cost", "margin", "due", "hospital_half")],
-                         "previous_returns": [r["previous_returns"][k] for k in ("value", "cost", "due")]},
+                         "previous_returns": [r["previous_returns"][k] for k in ("value", "cost", "due")]}
+                      | ({"counter_store": [r["counter_store"][k] for k in ("value", "cost", "due", "back")]}
+                         if (r.get("counter_store") or {}).get("applied") else {}),
                       sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
@@ -677,7 +778,9 @@ def _audit_figures(r: dict, note) -> dict:
     return {"from": r["from"], "to": r["to"], "due": r["due"], "advance": r["advance"], "net": r["net"],
             "total": r["total"], "previous_returns": r["previous_returns"]["due"],
             "pharmacy": {k: r["pharmacy"][k] for k in ("value", "cost", "margin", "due")},
-            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")}, "note": note or None}
+            "hospital": {k: r["hospital"][k] for k in ("value", "cost", "margin", "due")}, "note": note or None} \
+        | ({"counter_store": {k: r["counter_store"][k] for k in ("value", "cost", "due", "back")}}
+           if (r.get("counter_store") or {}).get("applied") else {})
 
 
 def _row_figures(row) -> dict:
@@ -821,11 +924,12 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # invoice paid in full at the counter was already paid — charging it again took the money from the hospital
     # twice. What each invoice had paid at the counter is read once per batch (see `_counter_paid`).
     paid_cache: dict[str, dict] = {}
+    on = counter_line_on(db, org)            # the review fixes of item 9, off until the owner turns them on
 
     def unpaid(ids: list[str]) -> dict[str, dict]:
         missing = [s for s in ids if s not in paid_cache]
         if missing:
-            found = _counter_paid(db, org, missing)
+            found = _counter_paid(db, org, missing, received_only=on)
             for s in missing:
                 paid_cache[s] = found.get(s) or {"paid": 0, "rounding": 0, "settled": False}
         return {s: paid_cache[s] for s in ids}
@@ -838,7 +942,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     def unpaid_then(ids: list[str]) -> dict[str, dict]:
         missing = [s for s in ids if s not in then_cache]
         if missing:
-            found = _counter_paid(db, org, missing, _read_by_claim_at(db, org, branch, cid, missing, exclude=regen))
+            found = _counter_paid(db, org, missing, _read_by_claim_at(db, org, branch, cid, missing, exclude=regen),
+                                  received_only=on)
             for s in missing:
                 then_cache[s] = found.get(s) or {"paid": 0, "rounding": 0, "settled": False}
         return {s: then_cache[s] for s in ids}
@@ -893,6 +998,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # Owner 14/12/2026: an invoice settled at the counter carries nothing on the claim, so its returns and its void
     # reverse nothing here.
     paid_sales = {s for s, p in unpaid_then(sorted({r["sid"] for r in period})).items() if p.get("settled")}
+    counter_returned = set(paid_sales)       # settled invoices returned in the period (the counter line's reversal)
     carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period}, skip=paid_sales)
     period = [r for r in period if r["sid"] in carried]
     in_period = {r["id"]: r for r in period}
@@ -902,7 +1008,9 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # H1: the invoices voided inside this period, of sales an earlier claim had carried, are reversal events of this
     # period the way returns are. They are replayed and measured with the returns below.
     voids = _voided_after_their_claim(db, org, branch, cid, lo, hi)
-    paid_sales |= {s for s, p in unpaid_then(sorted({v["sid"] for v in voids})).items() if p.get("settled")}
+    paid_voids = {s for s, p in unpaid_then(sorted({v["sid"] for v in voids})).items() if p.get("settled")}
+    paid_sales |= paid_voids
+    counter_returned |= paid_voids
     voids = [v for v in voids if v["sid"] not in paid_sales]
     prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
@@ -1048,6 +1156,37 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         out[owner]["due"] = due
         out[owner]["hospital_half"] = (out[owner]["value"] if owner == "pharmacy" else out[owner]["margin"]) - due
     due = out["pharmacy"]["due"] + out["hospital"]["due"] - back_due
+    # Full review 15/12/2026, P1-2 (recommendation «ب», no rule change): a hospital-store invoice paid in full at the
+    # counter is out of the claim (#807), and the pharmacy holds the hospital's cost and its half of the margin. The
+    # claim says so on its own line, negative. Its later returns and voids put back what they take off, measured
+    # the way every reversal is: the line as the claim that carried it stood, less the same line after them.
+    settled_now = sorted(s for s in sales if paid_cache.get(s, {}).get("settled"))
+    c_value, c_cost, c_lines = _hospital_at(db, org, settled_now, hi)
+    counter_due = _hospital_right(c_value, c_cost)
+    counter_back = 0
+    if on and counter_returned:
+        spans = _counter_spans(db, org, branch, cid, exclude=regen)
+        stamps = {r["id"]: (r["completed_at"] or "", r["status"], r["voided_at"] or "") for r in db.all(
+            f"SELECT id, completed_at, status, voided_at FROM sales WHERE org_id=? AND id IN"
+            f" ({','.join('?' * len(counter_returned))})", (org, *sorted(counter_returned)))}
+        by_start: dict[str, list[str]] = defaultdict(list)
+        for sid, (done_at, _, _) in stamps.items():
+            ends = [e for b, e in spans if b <= done_at < e]
+            if ends:
+                by_start[max(max(ends), measured or "")].append(sid)
+        for start, sids in sorted(by_start.items()):
+            v0, c0, _ = _hospital_at(db, org, sids, start)
+            kept = [x for x in sids if not (stamps[x][1] == "voided" and stamps[x][2] < hi)]
+            v1, c1, _ = _hospital_at(db, org, kept, hi)
+            counter_back += _hospital_right(v0, c0) - _hospital_right(v1, c1)
+    if on:
+        due = due - counter_due + counter_back
+    for line in c_lines:
+        line["cost"] = _p(line["cost"])
+    counter_store = {"applied": on, "value": c_value, "cost": _p(c_cost), "due": counter_due,
+                     "back": counter_back if on else 0,
+                     "invoices": len({s for s in settled_now}) if c_value else 0,
+                     "lines": sorted(c_lines, key=lambda r: (-r["value"], r["name"] or ""))}
     adv = st["advance"]
     # The customer's account for the period's own invoices, including refunds posted through the period end.
     # Cash and card payments are shown separately from the customer account.
@@ -1079,7 +1218,9 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             "fingerprint": _fingerprint({"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv,
                                          "total": due, "advance": adv, "invoices": len(sales),
                                          "pharmacy": out["pharmacy"], "hospital": out["hospital"],
-                                         "previous_returns": {"value": back_v, "cost": back_c, "due": back_due}}),
+                                         "previous_returns": {"value": back_v, "cost": back_c, "due": back_due},
+                                         "counter_store": counter_store}),
+            "counter_store": counter_store,
             "due": due, "advance": adv, "net": due - adv, "next_advance": adv, "total": due - adv + adv,
             "invoices": len(sales), "no_cost_lines": no_cost,
             "invoices_list": invoice_rows, "paid_at_counter": paid_total, "part_paid_at_counter": part_paid_total,
@@ -1107,7 +1248,9 @@ def _row_figures_agree(row) -> bool:
     if not all(isinstance(x, dict) and "due" in x for x in stores):
         return True                  # an older row whose snapshot did not carry the two stores: nothing to check
     back = (snap.get("previous_returns") or {}).get("due") or 0
-    return stores[0]["due"] + stores[1]["due"] - back == row["due"]
+    counter = snap.get("counter_store") or {}
+    line = (counter.get("due") or 0) - (counter.get("back") or 0) if counter.get("applied") else 0
+    return stores[0]["due"] + stores[1]["due"] - back - line == row["due"]
 
 
 def issued_claims(db: Database, ctx: Context, branch: str, date_from: str | None = None,
