@@ -102,6 +102,38 @@ class TestConvert(Base):
         self.assertEqual(row[0]["note"], "أموكسيسيلين ٥٠٠ خلص من الرف")
         self.assertEqual(row[0]["asked_qty"], 3)
 
+    def short_already(self):
+        """The item is on the shortage list already: marked by the assistant's manager on an earlier day, with a
+        note and a quantity."""
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET shortage_at='2026-12-01', shortage_by=? WHERE id=?", (self.aid, self.pan))
+        sup.save_shortage_note(self.db, self.ctx, self.pan, "اطلب من فارما", 10)
+
+    def row(self):
+        return [x for x in sup.shortages(self.db, self.ctx) if x["id"] == self.pan][0]
+
+    def test_a_picture_only_message_keeps_the_note_and_the_quantity_already_there(self):
+        """Review of release 35, P1: the convert wrote over the item's note and quantity; a picture-only message
+        deleted both, and the order plan lost the 10."""
+        self.short_already()
+        m = book.post(self.db, self.up, self.a, "", [(PNG, "shelf.png")])
+        book.convert(self.db, self.ctx, m["id"], self.pan)
+        self.assertEqual((self.row()["note"], self.row()["asked_qty"]), ("اطلب من فارما", 10))
+        it = self.db.one("SELECT shortage_at, shortage_by FROM items WHERE id=?", (self.pan,))
+        self.assertEqual((it["shortage_at"], it["shortage_by"]), ("2026-12-01", self.aid))   # first marked: unchanged
+
+    def test_a_message_with_text_is_added_after_the_note_and_an_empty_quantity_keeps_the_old_one(self):
+        self.short_already()
+        m = book.post(self.db, self.up, self.a, "الرف فاضي", [])
+        book.convert(self.db, self.ctx, m["id"], self.pan, "  ")
+        self.assertEqual((self.row()["note"], self.row()["asked_qty"]), ("اطلب من فارما · الرف فاضي", 10))
+
+    def test_a_typed_quantity_replaces_the_old_one_and_the_same_text_is_not_written_twice(self):
+        self.short_already()
+        m = book.post(self.db, self.up, self.a, "اطلب من فارما", [])
+        book.convert(self.db, self.ctx, m["id"], self.pan, 4)
+        self.assertEqual((self.row()["note"], self.row()["asked_qty"]), ("اطلب من فارما", 4))
+
     def test_one_message_becomes_one_item_once(self):
         m = book.post(self.db, self.up, self.a, "ناقص", [])
         book.convert(self.db, self.ctx, m["id"], self.pan)
