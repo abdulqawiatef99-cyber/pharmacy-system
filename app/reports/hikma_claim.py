@@ -258,7 +258,7 @@ def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | No
 
 
 def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, str] | None = None,
-                  received_only: bool = False) -> dict[str, dict]:
+                  received_only: bool | set[str] = False) -> dict[str, dict]:
     """What was paid at the counter for each of these invoices, and how (owner 14/12/2026: «فين طريقة الدفع؟»).
 
     The claim bills the hospital's account. An invoice paid in full at the till is already settled, so it is not in
@@ -279,7 +279,9 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, s
     confirmed when the transfer was marked short or «الفلوس ماوصلتش», the whole transfer while nobody has reviewed it
     (`transfer_state(...)["received"]`, the figure the refunds use). A transfer that never arrived used to settle the
     invoice, so the claim left it out and the money was neither received nor billed. A transfer not reviewed yet is
-    not taken as missing: billing it again would charge the hospital twice the day it is confirmed."""
+    not taken as missing: billing it again would charge the hospital twice the day it is confirmed. True or False
+    reads every invoice that way; a set reads only the invoices in it that way (F1: each invoice as the issued claim
+    that read it did, see `_read_by_claim_at`)."""
     out: dict[str, dict] = {}
     ids = [s for s in sale_ids if s]
     for k in range(0, len(ids), 500):
@@ -298,7 +300,8 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, s
             if r["id"] in undo:               # as the claim saw it: still cash, with the rounding the cash carried
                 r["cash"] = (r["cash"] or 0) + undo[r["id"]]["cash_amount"]
                 r["rounding"] = undo[r["id"]]["rounding"] or 0
-            if received_only and r["transfer"]:
+            wallet_in = r["id"] in received_only if isinstance(received_only, set) else received_only is True
+            if wallet_in and r["transfer"]:
                 r["transfer"] = min(r["transfer"], _transfer_received(db, org, r["id"], r["transfer"],
                                                                       (then or {}).get(r["id"])))
             paid = (r["cash"] or 0) + (r["card"] or 0) + (r["transfer"] or 0)
@@ -585,29 +588,43 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     return groups
 
 
+def _line_of(snapshot) -> dict | None:
+    """The counter line an issued claim's snapshot kept, if that claim carried it (it was issued with the switch on):
+    `issue` writes `counter_store` into the snapshot only then. None for any other claim, older ones included."""
+    try:
+        snap = json.loads(snapshot or "{}")
+    except (TypeError, ValueError):
+        return None
+    line = snap.get("counter_store") if isinstance(snap, dict) else None
+    return line if isinstance(line, dict) and line.get("applied") is True else None
+
+
 def _read_by_claim_at(db: Database, org: str, branch: str, customer_id: str | None, sale_ids,
-                      exclude: str | None = None) -> dict[str, str]:
-    """Invoice → when the issued claim that holds its day last read it (its issue, or its last regeneration).
-    Invoices no issued claim holds are not in the answer. `exclude`: the claim being regenerated now."""
+                      exclude: str | None = None) -> dict[str, tuple[str, bool]]:
+    """Invoice → when the issued claim that holds its day last read it (its issue, or its last regeneration), and
+    whether that claim carried the counter line (`_line_of`): it then read a wallet transfer for what came in, and
+    otherwise as paid in full (builder's check of item 9, F1). Invoices no issued claim holds are not in the answer.
+    `exclude`: the claim being regenerated now."""
     from ..sales.service import local_day_bounds
     ids = sorted({s for s in sale_ids if s})
     if not ids:
         return {}
     spans = [(local_day_bounds(date.fromisoformat(c["date_from"]))[0],
-              local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["at"])
-             for c in db.all("SELECT id, date_from, date_to, coalesce(updated_at, created_at) at FROM hikma_claims"
-                             " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)",
-                             (org, branch, customer_id)) if c["id"] != exclude]
-    out: dict[str, str] = {}
+              local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["at"], _line_of(c["snapshot"]) is not None)
+             for c in db.all("SELECT id, date_from, date_to, snapshot, coalesce(updated_at, created_at) at"
+                             " FROM hikma_claims WHERE org_id=? AND branch=?"
+                             " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id))
+             if c["id"] != exclude]
+    out: dict[str, tuple[str, bool]] = {}
     if not spans:
         return out
     for k in range(0, len(ids), 500):
         part = ids[k:k + 500]
         for r in db.all(f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})",
                         (org, *part)):
-            at = [a for lo, hi, a in spans if lo <= r["completed_at"] < hi and a]
+            at = [(a, line) for lo, hi, a, line in spans if lo <= r["completed_at"] < hi and a]
             if at:
-                out[r["id"]] = max(at)
+                out[r["id"]] = max(at)       # the latest read (by its moment), with the way that claim read wallets
     return out
 
 
@@ -958,8 +975,14 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     def unpaid_then(ids: list[str]) -> dict[str, dict]:
         missing = [s for s in ids if s not in then_cache]
         if missing:
-            found = _counter_paid(db, org, missing, _read_by_claim_at(db, org, branch, cid, missing, exclude=regen),
-                                  received_only=on)
+            read = _read_by_claim_at(db, org, branch, cid, missing, exclude=regen)
+            # F1 (builder's check of item 9): an invoice an issued claim read is read the way that claim read it. Its
+            # wallet transfer counts for what came in only if that claim carried the line (issued with the switch
+            # on); today's switch decides only for an invoice no claim has read. By today's switch, a claim issued off
+            # that left a «ماوصلتش» invoice out had that invoice's later return taken off a claim that never charged
+            # it, and one issued on lost the return of an invoice it did charge.
+            found = _counter_paid(db, org, missing, {s: at for s, (at, _) in read.items()},
+                                  received_only={s for s in missing if (read[s][1] if s in read else on)})
             for s in missing:
                 then_cache[s] = found.get(s) or {"paid": 0, "rounding": 0, "settled": False}
         return {s: then_cache[s] for s in ids}
