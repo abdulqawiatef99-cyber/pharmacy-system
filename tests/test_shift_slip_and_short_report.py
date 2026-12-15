@@ -9,6 +9,8 @@ Synthetic data only."""
 import unittest
 
 from app.core import people
+from starlette.testclient import TestClient
+
 from tests.test_api import APICase
 from app.sales.cash import CashDrawer
 
@@ -20,11 +22,15 @@ class TestShiftPapers(APICase):
         super().setUp()
         self.cd = CashDrawer(self.db)
         self.shift = self.cd.open(self.ctx, 10000)
+        # the cashier sits at this shift's own till: the pharmacy PC itself (loopback, the legacy register)
+        self.c = TestClient(self.app, client=("127.0.0.1", 41000), base_url="http://127.0.0.1")
 
-    def cashier(self):
+    def cashier(self, client=None):
         """A cashier who may close a shift but may not see the drawer's expected figures."""
-        people.add_user(self.db, self.ctx, username="cashier1", full_name="كاشير", password=PW, role_code="assistant")
-        self.http_login("cashier1", PW)
+        if not self.db.one("SELECT 1 FROM users WHERE username='cashier1'"):
+            people.add_user(self.db, self.ctx, username="cashier1", full_name="كاشير", password=PW,
+                            role_code="assistant")
+        self.http_login("cashier1", PW, client)
 
     def test_the_cashier_gets_a_short_slip_without_the_expected_figures(self):
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
@@ -46,13 +52,24 @@ class TestShiftPapers(APICase):
 
     def test_the_slip_names_what_is_handed_in(self):
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
-                      float_ack=True, float_left=5000)
+                      float_ack=True, float_left=3000)
         self.cashier()
         r = self.c.get(f"/shift-slip/{self.shift}")
+        self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("بيتسلّم", r.text)
-        self.assertIn("50.00", r.text)                  # 10,000 counted − 5,000 float = 50.00 handed in
+        self.assertIn("70.00", r.text)                  # 100.00 counted − 30.00 float = 70.00 handed in
+        self.assertIn("30.00", r.text)
         self.assertIn("الفكة اللي فضلت", r.text)
 
+
+    def test_a_cashier_at_another_till_cannot_open_this_shifts_slip(self):
+        self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
+                      float_ack=True, float_left=5000)
+        other = TestClient(self.app)                    # another device, not bound to this shift's register
+        self.cashier(other)
+        r = other.get(f"/shift-slip/{self.shift}")
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertNotIn("بيتسلّم", r.text)
 
     def test_the_close_screen_wires_the_slip_and_prints_it_for_a_blind_cashier(self):
         from pathlib import Path
