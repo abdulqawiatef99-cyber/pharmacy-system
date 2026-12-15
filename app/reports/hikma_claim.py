@@ -295,6 +295,34 @@ def _still_owed(rows: list[dict], paid: int, rounding: int = 0) -> list[dict]:
     return [{**r, "value": v, "cost": r["cost"] * ratio} for r, v in zip(rows, shares) if v]
 
 
+def _return_units(allocs: list[dict], line_id: str, events: list[dict], only: frozenset,
+                  before: str) -> dict[str, int]:
+    """The units these returns took, allocation by allocation: the invoice's return history replayed oldest first, each
+    return taking the line's newest lots first, the way the return itself took them (`_take`). Putting an invoice's
+    old return back has to put its units back into the lots it took, or the reversal is costed at another lot's cost
+    (Codex P1 on 4fba5a3, line 331)."""
+    room = {a["id"]: a["qty_base"] for a in allocs}
+    order = sorted(allocs, key=lambda a: a["rid"], reverse=True)      # the newest lot first, as the return took it
+    out: dict[str, int] = {}
+    for e in events:
+        left = int((e.get("lines") or {}).get(line_id) or 0)
+        if not left:
+            continue
+        hit: dict[str, int] = {}
+        for a in order:
+            if not left:
+                break
+            t = min(left, room[a["id"]])
+            if t:
+                room[a["id"]] -= t
+                left -= t
+                hit[a["id"]] = t
+        if e.get("return_id") in only and (e.get("returned_at") or "") < before:
+            for a_id, t in hit.items():
+                out[a_id] = out.get(a_id, 0) + t
+    return out
+
+
 def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None,
            ignore: frozenset = frozenset()) -> list[dict]:
     """The claim's lines for these invoices. `unpaid(sale_ids)` answers what was already paid at the counter for
@@ -321,15 +349,11 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None,
             kept = kept_at(allocs, l["id"], events, end)
             if ignore:
                 # `kept_at` starts from what the invoice has returned now and only undoes the returns at or after
-                # `end`, so a return the caller leaves out has to be put back by hand, into the lots it came from.
-                back = sum(int((e.get("lines") or {}).get(l["id"]) or 0) for e in hist.get(l["sale_id"], [])
-                           if e.get("return_id") in ignore and (e.get("returned_at") or "") < end)
-                for a in sorted(allocs, key=lambda a: a["rid"]):
-                    if not back:
-                        break
-                    room = min(back, a["qty_base"] - kept[a["id"]])
-                    kept[a["id"]] += room
-                    back -= room
+                # `end`, so a return the caller leaves out is put back here - into the lots that return actually took,
+                # replayed from the history, never into whichever lot happens to have room.
+                base = {a["id"]: a["qty_base"] for a in allocs}
+                for a_id, qty in _return_units(allocs, l["id"], hist.get(l["sale_id"], []), ignore, end).items():
+                    kept[a_id] = min(kept[a_id] + qty, base[a_id])
             if not any(kept.values()):
                 continue
             fx = {"fixed": line_fixed(l)} if line_fixed(l) else {}
@@ -1045,8 +1069,11 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             own, still = charged.get(sid) or {}, ({} if sid in voided else now.get(sid) or {})
             for owner, (v, cost) in own.items():
                 nv, ncost = still.get(owner) or [0, Decimal(0)]
-                taken[owner][0] += max(0, v - nv)
-                taken[owner][1] += max(Decimal(0), cost - ncost)
+                # the difference keeps its sign: a return can make the claim charge MORE, when the counter's money
+                # goes back on a cheap item and the costlier one is left on the account (owner 15/12/2026: two 19.00
+                # items at 10.00 and 18.00, the cheap one back for 19.00 cash, leaves 18.50 owed where 16.50 was)
+                taken[owner][0] += v - nv
+                taken[owner][1] += cost - ncost
         # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
         before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
         after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
