@@ -285,6 +285,42 @@ class TestStocktake(Base):
         self.assertIn("تاريخ صلاحية", lines[self.drug]["problem_message"])
         self.assertIsNone(lines[self.brush].get("problem"))                 # not a drug
 
+    def test_switch_on_a_lot_with_a_number_and_no_date_does_not_get_round_it(self):
+        """Codex on #798 (P2): both ways through the count ended as stock with no expiry while the switch was on."""
+        self.switch()
+        c, sid = self.count()
+        c.record(self.ctx, sid, item_id=self.drug, qty=2, new_batch=("NODATE", None, None))    # counted on the lot
+        line = [l for l in c.variances(self.ctx, sid)["lines"] if l["item_id"] == self.drug][0]
+        self.assertEqual(line.get("problem"), "surplus_requires_batch")
+        self.assertIn("من غير تاريخ صلاحية", line["problem_message"])
+        with self.assertRaises(AppError):
+            c.approve(self.ctx, sid)
+        self.assertEqual(self.balances(self.drug), [])
+        c.cancel(self.ctx, sid)
+        # the other way: counted with no lot, then an existing lot with no date is chosen for the increase
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, self.drug, "OLDNODATE", None)
+        c2, sid2 = self.count()
+        c2.record(self.ctx, sid2, item_id=self.drug, qty=3)
+        c2.assign_surplus_batch(self.ctx, sid2, item_id=self.drug, batch_id=lot)
+        line = [l for l in c2.variances(self.ctx, sid2)["lines"] if l["item_id"] == self.drug][0]
+        self.assertEqual(line.get("problem"), "surplus_requires_batch")
+        with self.assertRaises(AppError):
+            c2.approve(self.ctx, sid2)
+        self.assertEqual(self.balances(self.drug), [])
+        # a dated lot is taken
+        with self.db.transaction():
+            dated = inv.get_or_create_batch(self.db, self.ctx, self.drug, "DATED", "2028-05-31", "month")
+        c2.assign_surplus_batch(self.ctx, sid2, item_id=self.drug, batch_id=dated)
+        line = [l for l in c2.variances(self.ctx, sid2)["lines"] if l["item_id"] == self.drug][0]
+        self.assertIsNone(line.get("problem"))
+
+    def test_switch_off_a_lot_with_no_date_counts_as_before(self):
+        c, sid = self.count()
+        c.record(self.ctx, sid, item_id=self.drug, qty=2, new_batch=("NODATE", None, None))
+        line = [l for l in c.variances(self.ctx, sid)["lines"] if l["item_id"] == self.drug][0]
+        self.assertIsNone(line.get("problem"))
+
 
 class TestCorrectExpiry(Base):
     """F7: nothing could change a lot's date; the only way was a loss and a surplus at a stocktake."""

@@ -784,8 +784,15 @@ class Counting:
             held = not bk and r["difference"] > 0 and self._has_expired_or_recalled_lot(ctx.org_id, item_id)
             # review 14/12/2026 F6, behind the pharmacy's switch (off by default): the surplus of a drug counted
             # with no lot would enter as stock with no expiry date. It is booked on a lot, like the case above.
-            undated = (not bk and r["difference"] > 0 and not held and item_row["is_drug"] != 0
-                       and not item_row["is_service"] and require_expiry)
+            drug_gate = (r["difference"] > 0 and item_row["is_drug"] != 0 and not item_row["is_service"]
+                         and require_expiry)
+            undated = not bk and not held and drug_gate
+            no_date = (f"«{r['label']}»: التشغيلة اللي عليها الزيادة من غير تاريخ صلاحية. صحّح تاريخها من بطاقة"
+                       " الصنف («تصحيح الصلاحية») أو اختر أو عدّ تشغيلة لها تاريخ، وبعدها اعتمد الجرد")
+            if bk and drug_gate and not r.get("expiry_date"):
+                # Codex on #798: the switch looked for a missing lot, not a missing date. A drug counted on a lot
+                # that has a number and no date entered as stock with no expiry all the same.
+                self._problem(r, "surplus_requires_batch", no_date)
             if held or undated:
                 # request (أ) (owner 08/12/2026): the increase is booked on a lot the counter picks on this screen.
                 # The old message («ألغِ الجرد … أعد العدّ بالتشغيلة») named a path the count screen did not have:
@@ -802,6 +809,8 @@ class Counting:
                         chosen["batch_no"], chosen["expiry_date"], chosen["expiry_precision"])
                     for c in r["batch_choices"]:
                         c["chosen"] = c["id"] == chosen["id"]
+                    if drug_gate and not chosen["expiry_date"]:      # Codex on #798: the chosen lot has no date
+                        self._problem(r, "surplus_requires_batch", no_date)
                 elif undated:
                     self._problem(r, "surplus_requires_batch",
                                   f"«{r['label']}»: زيادة رصيد دواء لازم تتسجل على تشغيلة لها تاريخ صلاحية."
