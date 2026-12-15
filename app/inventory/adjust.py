@@ -10,6 +10,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
+from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -44,6 +45,8 @@ def check_reason(reason: str, note: str | None, up: bool) -> str | None:
         raise ValidationFailed("هذا السبب لنقص الرصيد فقط")
     if not up and reason == "found":
         raise ValidationFailed("هذا السبب لزيادة الرصيد فقط")
+    if note is not None and not isinstance(note, str):
+        raise ValidationFailed("اكتب الملاحظة كنص")
     note = (note or "").strip()[:200] or None
     if reason == "other" and not note:
         raise ValidationFailed("اكتب السبب")
@@ -130,18 +133,19 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
     typed = _typed_lot(new_batch)
     if typed and batch_id:
         raise ValidationFailed("اختر تشغيلة موجودة أو اكتب تشغيلة جديدة، مش الاتنين", code="two_lots")
-    if batch_id:
-        lot = db.one("SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=? AND item_id=?",  # org too (review b-stock 8)
-                     (batch_id, ctx.org_id, item_id))
-        if not lot:
-            raise NotFound("التشغيلة لا تخص هذا الصنف")
-        if lot["o"] != "pharmacy":
-            # independent review 03/12 item 4: the hand adjustment never touches the hospital's own stock
-            raise Conflict("التشغيلة دي ملك المستشفى؛ التسوية اليدوية على بضاعة الصيدلية بس", code="hospital_batch")
     if set_to is not None and (not isinstance(set_to, int) or isinstance(set_to, bool) or set_to < 0):
         raise ValidationFailed("الرصيد الجديد غير صحيح")
     name = item["name_en"] or item["name_ar"]
     with db.transaction():
+        lot = None
+        if batch_id:
+            lot = db.one("SELECT expiry_date, coalesce(owner,'pharmacy') o FROM batches"
+                         " WHERE id=? AND org_id=? AND item_id=?", (batch_id, ctx.org_id, item_id))
+            if not lot:
+                raise NotFound("التشغيلة لا تخص هذا الصنف")
+            if lot["o"] != "pharmacy":
+                # The hand adjustment never touches the hospital's own stock (independent review 03/12).
+                raise Conflict("التشغيلة دي ملك المستشفى؛ التسوية اليدوية على بضاعة الصيدلية بس", code="hospital_batch")
         # read under the write lock: two "set to 12" read before it both added 2 and ended at 14 (#324 S16)
         # the pharmacy's shelf only (independent review 03/12 item 4): a hospital-owned lot is not counted,
         # so «zero the item» zeroes our stock and a typed figure compares with ours, never with the hospital's
@@ -156,10 +160,16 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         note = check_reason(reason, note, qty_delta > 0)
         if typed and qty_delta < 0:
             raise ValidationFailed("التشغيلة الجديدة للزيادة فقط؛ النقص يتسجل على تشغيلة موجودة", code="new_lot_increase_only")
-        if typed and qty_delta > 0:
-            from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
+        expired = False
+        if qty_delta > 0 and (typed or batch_id):
             from ..sales.service import local_today
-            reach = expiry_reach(typed[1], local_today())
+            today = local_today()
+            lot_expiry = typed[1] if typed else lot["expiry_date"]
+            expired = is_expired(lot_expiry, today)
+            if expired and len(note or "") < 5:
+                raise ValidationFailed(EXPIRED_STOCK_REASON + " في خانة الملاحظة", code="expired_stock_reason_required")
+        if typed and qty_delta > 0:
+            reach = expiry_reach(typed[1], today)
             if reach == "too_far":
                 raise ValidationFailed(TOO_FAR_MESSAGE, code="expiry_too_far")
             if reach == "unusual" and not note:
@@ -206,6 +216,9 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
                           pharmacy_only=True)      # independent review 03/12 item 4: never a hospital-owned lot
         audit.record(db, ctx, "stock.adjust", "item", item_id, before={"qty": current},
                      after={"qty": current + qty_delta, "reason": reason, "note": note, "batch": batch_id, "value": value})
+        if expired:
+            notify.emit(db, ctx, "expired_stock_accepted", "warning",
+                        f"زيادة رصيد على تشغيلة منتهية: {name} ({lot_expiry})", note, "batch", batch_id)
         if value < 0 or known_cost is None:
             worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
             # a surplus on an item with no recorded cost adds stock worth nothing on the books, and it used to
@@ -235,7 +248,6 @@ def correct_expiry(db: Database, ctx: Context, item_id: str, batch_id: str, *, e
     date changes, with a written reason, an audit row (old and new date) and a notice to the owner and managers.
     No stock movement is written and none is touched."""
     ctx.require("inventory.adjust")
-    from ..core.expiry_rules import TOO_FAR_MESSAGE, expiry_reach
     from ..purchasing.model import parse_expiry
     from ..sales.service import local_today
     reason = (reason or "").strip()[:200]

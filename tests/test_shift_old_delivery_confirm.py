@@ -136,15 +136,6 @@ class TestOldDeliveryConfirm(Base):
         self.assertEqual(self.movements(sid), [(shift, cash_due)])
         self.assertEqual(self.delivery_state(sid), "settled")
 
-    def test_another_till_settling_while_the_selling_shift_is_open_is_not_asked(self):
-        sold_in = self.open_shift(self.main, 10000)
-        sid, cash_due = self.delivery_on_the_road()
-        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})
-        self.open_shift(self.sub, 5000)
-        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})
-        self.assertEqual(self.movements(sid), [(sold_in, cash_due)])
-        self.assertEqual(self.expected(self.sub), 5000)
-
     def test_an_invoice_from_an_earlier_day_is_asked_even_in_its_own_shift(self):
         shift = self.open_shift(self.main, 10000)
         sid, _ = self.delivery_on_the_road()
@@ -178,7 +169,8 @@ class TestOldDeliveryConfirm(Base):
         self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})
         self.close_with_approval(sold_in, 10000)
         today = self.open_shift(self.main, 10000)
-        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "settled", "confirm_old": True})
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery",
+                     {"status": "settled", "confirm_old": True, "confirm_shift": today})
         self.assertEqual(self.delivery_state(sid), "settled")
         self.assertEqual(self.movements(sid), [(today, cash_due)])
 
@@ -189,10 +181,10 @@ class TestOldDeliveryConfirm(Base):
         sid, _ = self.delivery_on_the_road()
         self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})
         self.close_with_approval(sold_in, 10000)
-        self.open_shift(self.main, 10000)
+        today = self.open_shift(self.main, 10000)
         for flag in ("true", "false", 1):
             refused = self.main.request("POST", f"/api/sales/{sid}/delivery",
-                                        json={"status": "settled", "confirm_old": flag}, headers=H)
+                                        json={"status": "settled", "confirm_old": flag, "confirm_shift": today}, headers=H)
             self.assertEqual(refused.status_code, 409, flag)
             self.assertEqual(refused.json()["error"]["code"], "old_delivery_confirm", flag)
         self.assertEqual(self.movements(sid), [])
@@ -258,9 +250,9 @@ class TestTheScreen(unittest.TestCase):
         self.assertIn("confirm(", self.fn)
 
     def test_the_first_request_carries_no_yes_and_cancel_sends_nothing(self):
-        self.assertIn("confirmOld ? { status: b.dataset.dst, confirm_old: true } : { status: b.dataset.dst }", self.fn)
-        self.assertIn("send(false)", self.fn)
-        self.assertLess(self.fn.index("if (!confirm("), self.fn.index("send(true)"))
+        self.assertIn("shiftSeen ? { status: b.dataset.dst, confirm_old: true, confirm_shift: shiftSeen } : { status: b.dataset.dst }", self.fn)
+        self.assertIn("send(shiftSeen)", self.fn)                     # null the first time: no yes
+        self.assertLess(self.fn.index("if (!confirm("), self.fn.index("shiftSeen = dt.shift_id"))
 
     def test_the_native_dialog_labels_go_through_the_dictionary(self):
         # a native confirm() is outside the page the translator walks: each label is translated by hand here

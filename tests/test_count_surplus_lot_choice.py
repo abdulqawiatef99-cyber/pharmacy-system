@@ -146,7 +146,7 @@ class TestAnExpiredLot(SurplusLotCase):
         sid = self.cnt.create(self.ctx, title="جرد")
         self.cnt.record(self.actx, sid, item_id=self.item, qty=24)
         self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.new_lot)
-        self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.old_lot)
+        self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.old_lot, reason="العلب المنتهية اتعدت على الرف")
         self.cnt.approve(self.ctx, sid)
         self.assertEqual((self.qty(self.item, self.old_lot), self.qty(self.item, self.new_lot)), (14, 10))
 
@@ -355,7 +355,8 @@ class TestTheChoiceIsThisPharmacys(SurplusLotCase):
         self.cnt.record(self.actx, sid, item_id=self.item, qty=24)
         self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item, batch_id=self.new_lot)
         touched = self.capture(lambda: self.cnt.assign_surplus_batch(self.ctx, sid, item_id=self.item,
-                                                                    batch_id=self.old_lot))
+                                                                    batch_id=self.old_lot,
+                                                                    reason="العلب المنتهية اتعدت على الرف"))
         write = [t for t in touched if t[0] == "write"]
         self.assertEqual(len(write), 1, [t[1] for t in touched])
         self.assertIn("org_id=?", write[0][1])              # the change names the pharmacy as well as the row
