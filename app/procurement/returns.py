@@ -409,10 +409,11 @@ def slip_lines(lines: list[dict]) -> list[dict]:
     The box price shown is that sum over the boxes, half up, for reading only; the total is never rebuilt from it."""
     out: list[dict] = []
     for l in lines:
-        key = (l["item_id"], l.get("batch_id"), l.get("reason"), l.get("purchase_line_id"), l.get("is_bonus"))
+        # not by purchase line: a box drawn from two receipts of the same lot is still one box on the slip
+        key = (l["item_id"], l.get("batch_id"), l.get("reason"), bool(l.get("is_bonus")))
         net = (l["unit_value"] * l["qty_base"]) if "unit_value" in l else None
-        if out and out[-1]["key"] == key:
-            g = out[-1]
+        g = next((x for x in out if x["key"] == key), None)
+        if g is not None:
             g["qty_base"] += l["qty_base"]
             if net is not None:
                 g["net"] += net

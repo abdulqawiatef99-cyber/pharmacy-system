@@ -4625,4 +4625,12 @@ window.I18N_EN = {
 "المرتجع للمورد بالعلبة الكاملة بس؛ الشرايط اللي مايكملوش علبة مايترجعوش للمورد.": "A return to the supplier is in whole boxes only; strips that do not make a whole box do not go back to the supplier.",
 "قيمة العلبة غير صحيحة": "The box value is not valid",
 "اكتب قيمة العلبة بس، من غير قيمة الوحدة": "Type the box value only, without a unit value",
+"تشغيلة 0": "Batch 0",
+"— صلاحية 0": "— expiry 0",
+"العلبة فيها 0 وحدة": "0 units in a box",
+"العلبة فيها 0 0": "0 0 in a box",
+"من فواتير المورد ده: فاضل 0 علبة": "From this supplier's invoices: 0 boxes left",
+"فيه 0 0 مايكملوش علبة: مايترجعوش للمورد": "0 0 do not make a whole box: they do not go back to the supplier",
+"لا يوجد علبة كاملة من هذا الصنف (العلبة 0 0): الشرايط التي لا تكمل علبة لا ترجع للمورد": "There is no whole box of this item (a box is 0 0): strips that do not make a whole box do not go back to the supplier",
+"عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي 0 علبة": "More boxes than were bought from this supplier; 0 boxes left",
 };

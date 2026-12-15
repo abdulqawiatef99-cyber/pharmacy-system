@@ -11476,7 +11476,7 @@ async function viewSupplierReturns(arg) {
     if (!batches.length) { toast("هذا الصنف ليس له رصيد", true); return; }
     const ps = c.pack_size || 1, b = batches.find((x) => x.qty >= ps);
     // owner 15/12/2026: only a whole box goes back; strips that make no box stay with us
-    if (!b) { toast(`مفيش علبة كاملة من الصنف ده (العلبة ${ps} ${unitName(c)}): الشرايط اللي مايكملوش علبة مايترجعوش للمورد`, true); return; }
+    if (!b) { toast(`لا يوجد علبة كاملة من هذا الصنف (العلبة ${ps} ${unitName(c)}): الشرايط التي لا تكمل علبة لا ترجع للمورد`, true); return; }
     const l = { item: c, batches, batch_id: b.batch_id || null, qty: 1,
       reason: (b.expiry_date || "9") < isoDay(new Date()) ? "expired" : "near_expiry", unit_value: 0 };
     lines.push(l); draw();
@@ -11505,7 +11505,7 @@ async function viewSupplierReturns(arg) {
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
       const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
-      if (over) { toast(`عدد العلب أكبر من اللي اشتريته من المورد ده؛ الفاضل ${over.cap.left_boxes} علبة`, true); return; }
+      if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,

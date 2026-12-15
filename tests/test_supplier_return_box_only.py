@@ -177,6 +177,45 @@ class TestATypedBoxValueWithoutInvoice(Base):
         self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, it, None), 6)
 
 
+class TestBoxValueRefusals(Base):
+    def test_a_negative_or_broken_box_value_is_refused_and_nothing_moves(self):
+        before = self.state()
+        for bad in (-1, 1.5, "100", True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationFailed) as e:
+                    self.ret(self.ctx, qty_packs=1, box_value=bad)
+                self.assertIn(e.exception.message, ("قيمة العلبة غير صحيحة",))
+        self.assertEqual(self.state(), before)
+
+    def test_a_box_value_from_who_may_not_see_values_is_refused_403(self):
+        c = TestClient(self.app)
+        self.http_login("pharm1", PW, client=c)
+        before = self.state()
+        r = c.post("/api/supplier-returns", headers=H,
+                   json={"supplier_id": self.sup, "lines": [{"item_id": self.item, "batch_id": self.batch(),
+                                                             "qty_packs": 1, "box_value": 99999, "reason": "expired"}]})
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self.state(), before)
+
+
+class TestABoxFromTwoReceiptsIsOneBoxOnTheSlip(Base):
+    def test_one_box_drawn_from_two_invoices_of_the_same_lot_prints_as_one_box(self):
+        # the lot came on two invoices of this supplier; one strip of the first was sold, so the box that goes back
+        # takes 2 strips from the first receipt and 1 from the second: one row, «1 علبة», not «0 علبة + 2 وحدة»
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Two receipts", "pack_size": 3, "public_price": 900})
+        self.buy(self.sup, item, "R-1", "L1", 1, 900)
+        self.buy(self.sup, item, "R-2", "L1", 2, 900)
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=-1, batch_id=self.batch(item),
+                              movement_type="sale", ref_type="sale", ref_id="synthetic")
+        r = returns.create(self.db, self.ctx, self.sup, [{"item_id": item, "batch_id": self.batch(item),
+                                                          "qty_packs": 1, "reason": "expired"}])
+        lines = returns.get(self.db, self.ctx, r["id"])["lines"]
+        self.assertGreater(len({l["purchase_line_id"] for l in lines}), 1)      # it did span two receipts
+        rows = returns.slip_lines(lines)
+        self.assertEqual([(x["qty_text"], x["value"]) for x in rows], [("1 علبة", r["total"])])
+
+
 class TestOneUnitABoxIsUnchanged(Base):
     def test_seven_units_of_a_one_unit_item(self):
         single = cat.create_item(self.db, self.ctx, {"name_en": "Bottle", "pack_size": 1, "public_price": 2000})
