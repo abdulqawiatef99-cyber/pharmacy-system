@@ -14,6 +14,7 @@ from datetime import date
 from starlette.testclient import TestClient
 
 from app.core import audit, login_attempts
+from app.core.clock import local_today
 from tests.test_api import APICase, H
 
 REMOTE = ("192.168.1.50", 50000)
@@ -62,7 +63,7 @@ class TestARefusedSignInWritesNothing(APICase):
         refused = self.db.one("SELECT coalesce(sum(refused), 0) r FROM login_attempts WHERE org_id=?",
                               (self.ctx.org_id,))["r"]
         self.assertEqual(refused, 10, "the refused tries were lost")
-        today = date.today().isoformat()
+        today = local_today().isoformat()      # the day the audit rows are filed under: Cairo's
         rows = [r for r in audit.listing(self.db, self.ctx, today, today)["rows"]
                 if r["action"] == "auth.login_failed" and r.get("ip") == REMOTE[0]]
         self.assertEqual(len(rows), 1, rows)
