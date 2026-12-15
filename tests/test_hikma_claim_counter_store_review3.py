@@ -4,10 +4,11 @@ F1: an invoice an issued claim already read is read the way that claim read it. 
 in only if that claim carried the counter line (it was issued with the switch on, and its snapshot says so); today's
 switch decides only for an invoice no claim has read yet.
 
-F2: a claim that carried the line keeps where its own put-back window started (`counter_store.from` in its snapshot).
-A fresh read of an issued claim (a regeneration, or «قارن») stops its window only where a later carrying claim's window
-began, so in plain use (A, then B putting back 16.00, then C) B keeps its 16.00. A snapshot without `from` is read
-from the other claims as they are stored.
+F2: a claim that carried the line keeps its own put-back window in its snapshot (`counter_store.from` and `.to`). A
+fresh read of an issued claim (a regeneration, or «قارن») starts where the earlier carrying claims' windows reached and
+stops where a later carrying claim's window began, so in plain use (A, then B putting back 16.00, then C) B keeps its
+16.00, and a claim read again keeps the window it was issued with (Codex P2 on 6c01c2f1). A snapshot without them is
+read from the other claims as they are stored.
 """
 import json
 from datetime import timedelta
@@ -102,12 +103,13 @@ class PutBackWindow(Case):
         return fresh, hk.issued_claims(self.db, self.ctx, "shibin", b1, b2)["compare"]
 
     def _forget_from(self):
-        """Every snapshot as one written before `from` was kept."""
+        """Every snapshot as one written before the window (`from`, `to`) was kept."""
         with self.db.transaction():
             for r in self.db.all("SELECT id, snapshot FROM hikma_claims WHERE org_id=?", (self.ctx.org_id,)):
                 snap = json.loads(r["snapshot"])
                 if isinstance(snap.get("counter_store"), dict):
                     snap["counter_store"].pop("from", None)
+                    snap["counter_store"].pop("to", None)
                     self.db.execute("UPDATE hikma_claims SET snapshot=? WHERE id=?",
                                     (json.dumps(snap, ensure_ascii=False), r["id"]))
 
@@ -119,11 +121,56 @@ class PutBackWindow(Case):
         self.assertEqual(fresh["counter_store"]["back"], 1600)
         self.assertEqual((cmp["comparable"], cmp["changed"], cmp["delta"]), (True, False, 0))
 
-    def test_each_carrying_claim_keeps_where_its_window_started(self):
+    def test_each_carrying_claim_keeps_its_window(self):
+        """From the end of the carrying claim before it ("" for none) to its own end."""
         self._plain_use()
-        starts = [json.loads(r["snapshot"])["counter_store"]["from"] for r in self.db.all(
-            "SELECT snapshot FROM hikma_claims WHERE org_id=? ORDER BY date_from", (self.ctx.org_id,))]
-        self.assertEqual(starts, ["", local_day_bounds(JAN)[1], local_day_bounds(JAN + timedelta(days=10))[1]])
+        windows = [(w["from"], w["to"]) for w in (json.loads(r["snapshot"])["counter_store"] for r in self.db.all(
+            "SELECT snapshot FROM hikma_claims WHERE org_id=? ORDER BY date_from", (self.ctx.org_id,)))]
+        ends = [local_day_bounds(JAN + timedelta(days=k))[1] for k in (0, 10, 20)]
+        self.assertEqual(windows, [("", ends[0]), (ends[0], ends[1]), (ends[1], ends[2])])
+
+    def _off_between(self):
+        """Round 2's case: A on; B issued off (carried nothing) with a return of A's invoice in its days; C on puts
+        that return back (its window started at A's end)."""
+        self.turn_on()
+        x = self.sell(2, cash=4000)
+        self._at(x["id"], JAN)
+        self._issue(JAN, JAN)
+        hk.set_counter_line(self.db, self.ctx, False)
+        self._ret(x, JAN + timedelta(days=5))
+        self._issue(JAN + timedelta(days=1), JAN + timedelta(days=10))
+        self.turn_on()
+        c = self._issue(JAN + timedelta(days=11), JAN + timedelta(days=20))
+        self.assertEqual(c["counter_store"]["back"], 1600)
+        return c
+
+    def _fresh(self, k0, k1):
+        a, b = d(JAN + timedelta(days=k0)), d(JAN + timedelta(days=k1))
+        cid = self.db.one("SELECT id FROM hikma_claims WHERE date_from=?", (a,))["id"]
+        return (hk.claim(self.db, self.ctx, "shibin", a, b, regen=cid),
+                hk.issued_claims(self.db, self.ctx, "shibin", a, b)["compare"])
+
+    def test_a_claim_read_again_keeps_its_own_window(self):
+        """Codex P2 on 6c01c2f1: round 2's case, then B regenerated on (it puts back nothing: C covered its days).
+        C read again still starts at A's end and keeps its 16.00 - it started at B's end, so the return fell out of
+        both claims and «قارن» showed C changed by -16.00."""
+        self._off_between()
+        bid = self.db.one("SELECT id FROM hikma_claims WHERE date_from=?", (d(JAN + timedelta(days=1)),))["id"]
+        b2 = self._issue(JAN + timedelta(days=1), JAN + timedelta(days=10), regen=bid, note="تصحيح")
+        fresh, cmp = self._fresh(11, 20)
+        self.assertEqual((b2["counter_store"]["back"], fresh["counter_store"]["back"]), (0, 1600))
+        self.assertEqual((cmp["comparable"], cmp["changed"]), (True, False))
+
+    def test_a_carrying_claim_regenerated_off_hands_its_window_on(self):
+        """Plain use, then B regenerated with the switch off: B no longer carries the line nor puts anything back, so
+        C read again puts back the return in B's days (16.00) and «قارن» names C's difference."""
+        self._plain_use()
+        hk.set_counter_line(self.db, self.ctx, False)
+        bid = self.db.one("SELECT id FROM hikma_claims WHERE date_from=?", (d(JAN + timedelta(days=1)),))["id"]
+        self._issue(JAN + timedelta(days=1), JAN + timedelta(days=10), regen=bid, note="تصحيح")
+        self.turn_on()
+        fresh, cmp = self._fresh(11, 20)
+        self.assertEqual((fresh["counter_store"]["back"], cmp["changed"], cmp["delta"]), (1600, True, 1600))
 
     def test_a_snapshot_without_from_is_read_from_the_claims_as_stored(self):
         """Plain use, every `from` dropped: C's start is read as the end of the last claim before it that carried the
@@ -134,17 +181,8 @@ class PutBackWindow(Case):
         self.assertEqual((fresh["counter_store"]["back"], cmp["changed"]), (1600, False))
 
     def test_a_snapshot_without_from_keeps_round_twos_case(self):
-        """Round 2's case with every `from` dropped: A on; B issued off (carried nothing) with a return in its days;
-        C on puts that return back (its window started at A's end). B regenerated on puts nothing back again."""
-        self.turn_on()
-        x = self.sell(2, cash=4000)
-        self._at(x["id"], JAN)
-        self._issue(JAN, JAN)
-        hk.set_counter_line(self.db, self.ctx, False)
-        self._ret(x, JAN + timedelta(days=5))
-        self._issue(JAN + timedelta(days=1), JAN + timedelta(days=10))
-        self.turn_on()
-        c = self._issue(JAN + timedelta(days=11), JAN + timedelta(days=20))
+        """Round 2's case with every window dropped: B regenerated on puts nothing back again (C did)."""
+        c = self._off_between()
         self._forget_from()
         fresh, _ = self._fresh_b()
         self.assertEqual((c["counter_store"]["back"], fresh["counter_store"]["back"]), (1600, 0))

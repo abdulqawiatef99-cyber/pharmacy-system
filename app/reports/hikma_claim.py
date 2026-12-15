@@ -404,9 +404,9 @@ def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None)
     those charged it, so only their invoices' later returns and voids reverse it. A claim issued while the line was
     off carried nothing for those invoices, and a return of one of them puts nothing back (H6's own reason).
 
-    Each with its days (`b` to `e`), when it was issued or last regenerated (`issued_at`), and `from`: where its own
-    put-back window started, as its snapshot kept it (F2: the end of the last claim before it that carried the line,
-    "" when there was none, so it put nothing back), or None for a snapshot written before `from` was kept."""
+    Each with its days (`b` to `e`), when it was issued or last regenerated (`issued_at`), and its own put-back window
+    as its snapshot kept it (F2): `from`, where it started ("" when no claim before it carried the line, so it put
+    nothing back), and `to`, where it ended. None for a snapshot written before they were kept."""
     from ..sales.service import local_day_bounds
     out = []
     for c in db.all("SELECT id, date_from, date_to, snapshot, coalesce(updated_at, created_at) issued_at"
@@ -414,10 +414,9 @@ def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None)
                     " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id)):
         line = _line_of(c["snapshot"])
         if line is not None:
-            began = line.get("from")
             out.append({"id": c["id"], "b": local_day_bounds(date.fromisoformat(c["date_from"]))[0],
                         "e": local_day_bounds(date.fromisoformat(c["date_to"]))[1], "issued_at": c["issued_at"] or "",
-                        "from": began if isinstance(began, str) else None})
+                        **{k: line[k] if isinstance(line.get(k), str) else None for k in ("from", "to")}})
     return out
 
 
@@ -750,7 +749,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                                 "due": r["previous_returns"]["due"],
                                                 "reversed": r["previous_returns"]["reversed"]}}
                           | ({"counter_store": {k: r["counter_store"][k] for k in ("applied", "value", "cost", "due",
-                                                                                     "back", "from")}}
+                                                                                     "back", "from", "to")}}
                              if r["counter_store"]["applied"] else {}), ensure_ascii=False)
         figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
                    r["invoices"], note or None, snap)
@@ -1201,31 +1200,40 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     c_value, c_cost, c_lines = _hospital_at(db, org, settled_now, hi)
     counter_due = _hospital_right(c_value, c_cost)
     counter_back = 0
-    counter_from = ""                 # where this claim's put-back window starts (kept in its snapshot, F2)
+    counter_from = counter_to = ""   # this claim's own put-back window, kept in its snapshot (F2)
     if on:
         # Measured like every reversal (M-109): the line as the claim that carried it charged it - all of that claim's
         # counter-paid hospital invoices, rounded once - less the same line without the returns and voids since,
-        # rounded once. The start is the last claim that carried the line, not the last claim of any kind: a claim
-        # issued while the switch was off put nothing back, so its days' returns are still owed here (independent
-        # review of item 9, P2).
+        # rounded once. The start is where the claims before it that carried the line stopped putting back, not the
+        # last claim of any kind: a claim issued while the switch was off put nothing back, so its days' returns are
+        # still owed here (independent review of item 9, P2).
+        #
+        # F2 (builder's check of item 9): every claim that carries the line keeps its own window (`from`, `to`), so
+        # the windows of the carrying claims follow one another and no day is put back twice; a day a regeneration
+        # left uncovered shows in «قارن» of the claim that holds it. This claim starts where the earlier carrying
+        # claims' windows reached, as they are stored now (a claim regenerated off reaches nowhere, so the next one
+        # takes its days back), and stops where a later carrying claim's window began: that claim already put back
+        # what moved from there on (independent review, P2). Round 2 stopped the whole window as soon as any later
+        # claim carried the line, so in plain use - A, then B putting back 16.00, then C - a fresh read of B (its
+        # regeneration, or «قارن») lost B's 16.00; and a start read from the earlier claims' ends alone let a claim
+        # read again lose what it had put back once an earlier claim was regenerated on inside its window (Codex P2
+        # on 6c01c2f1). A snapshot written before the window was kept reads `to` as its claim's own end, and `from`
+        # as where the carrying claims before it, as they are stored, reached; "" means none did, so that claim put
+        # nothing back and stops nothing.
         spans = _counter_spans(db, org, branch, cid)
         mine = [sp for sp in spans if sp["id"] != regen]
-        counter_from = max((sp["e"] for sp in mine if sp["e"] <= lo), default="")
-        # A later claim that carried the line already put back what moved from its own window start on, so this
-        # claim's window ends there: regenerating an older claim never puts the same units back twice (independent
-        # review, P2). Only there (F2, builder's check of item 9): round 2 ended the whole window as soon as any later
-        # claim carried the line, so in plain use - A, then B putting back 16.00, then C, whose window started at B's
-        # end - a fresh read of B (its regeneration, or «قارن») put back nothing and showed B changed by -16.00.
-        # A snapshot written before `from` was kept is read from the claims as they are stored: the end of the last
-        # claim before it that carried the line. "" means none did, so that claim put nothing back and ends nothing.
-        end = hi
-        for sp in mine:
-            if sp["e"] <= hi:
-                continue
-            began = sp["from"] if sp["from"] is not None else max(
-                (t["e"] for t in spans if t["id"] != sp["id"] and t["e"] <= sp["b"]), default="")
-            if began:
-                end = min(end, began)
+
+        def reached(sp: dict) -> str:
+            return sp["to"] if sp["to"] is not None else sp["e"]
+
+        def began(sp: dict) -> str:
+            if sp["from"] is not None:
+                return sp["from"]
+            return max((reached(t) for t in spans if t["id"] != sp["id"] and t["e"] <= sp["b"]), default="")
+
+        counter_from = max((reached(sp) for sp in mine if sp["e"] <= lo), default="")
+        end = min([hi] + [began(sp) for sp in mine if sp["e"] > hi and began(sp)])
+        counter_to = end
         for sp in sorted(mine, key=lambda x: (x["b"], x["e"])):
             b, e, issued_at = sp["b"], sp["e"], sp["issued_at"]
             start = max(e, counter_from)
@@ -1256,7 +1264,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     for line, line_cost in zip(c_lines, _split_cost([l["cost"] for l in c_lines], _p(c_cost))):
         line["cost"] = line_cost
     counter_store = {"applied": on, "value": c_value, "cost": _p(c_cost), "due": counter_due,
-                     "back": counter_back if on else 0, "from": counter_from,
+                     "back": counter_back if on else 0, "from": counter_from, "to": counter_to,
                      "invoices": sum(1 for s in settled_now if _hospital_at(db, org, [s], hi)[0]) if c_value else 0,
                      "lines": sorted(c_lines, key=lambda r: (-r["value"], r["name"] or ""))}
     adv = st["advance"]
