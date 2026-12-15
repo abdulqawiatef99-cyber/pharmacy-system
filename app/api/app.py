@@ -158,7 +158,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -4215,7 +4215,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 </table>
 <p>الاسم والتوقيع: ............................</p>
 <p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
-</div></body></html>"""
+</div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
     @handler

@@ -62,14 +62,21 @@ class TestShiftPapers(APICase):
         self.assertIn("الفكة اللي فضلت", r.text)
 
 
-    def test_a_cashier_at_another_till_cannot_open_this_shifts_slip(self):
+    def test_the_slip_opens_only_through_the_full_reports_door_and_prints_itself(self):
+        # another till or branch is refused by the same rule as /shift-report/ (cash._report_access, tested with
+        # bound devices in test_drawer_per_device); here: the slip calls it, can be framed and loads print.js
+        from pathlib import Path
+        src = Path("app/api/app.py").read_text(encoding="utf-8")
+        body = src[src.index("async def shift_slip_page(req):"):]
+        body = body[:body.index("return Response(page")]
+        self.assertIn("cash_mod._report_access(db, ctx, row)", body)
+        self.assertIn('<script src="/static/print.js"></script>', body)
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
                       float_ack=True, float_left=5000)
-        other = TestClient(self.app)                    # another device, not bound to this shift's register
-        self.cashier(other)
-        r = other.get(f"/shift-slip/{self.shift}")
-        self.assertEqual(r.status_code, 403, r.text)
-        self.assertNotIn("بيتسلّم", r.text)
+        self.http_login()
+        r = self.c.get(f"/shift-slip/{self.shift}")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("frame-ancestors 'self'", r.headers["content-security-policy"])
 
     def test_the_close_screen_wires_the_slip_and_prints_it_for_a_blind_cashier(self):
         from pathlib import Path
