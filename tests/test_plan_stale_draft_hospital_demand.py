@@ -2,7 +2,8 @@
 
 N4: a draft purchase invoice of any age counted as goods «وصل ومش متسجل» (arrived, not entered), so a draft
 abandoned 200 days ago hid the item from the purchases plan for good. A draft now counts for SENT_DAYS days, the
-limit an order line marked sent already has (purchase_plan._tracked); an older one is listed under «اسأل عنها».
+limit an order line marked sent already has (purchase_plan._tracked); an older one is listed under «اسأل عليها»,
+its sentence with the day as the owner reads every date (day/month/year, independent review P3-2).
 N5: the sales and returns of the hospital's own lots (batches.owner='hospital', 0039) counted as the pharmacy's
 demand, while the stock side already leaves those lots out: the plan asked the pharmacy to buy what the hospital
 supplies itself. The first test of each class is the review's probe as it was run on develop."""
@@ -21,6 +22,12 @@ from tests.test_u4_purchase_plan import MONTHS12, TODAY, PlanBase
 def _day(days_ago: int) -> str:
     """The pharmacy's date of a PlanBase.buy() invoice: it is written at 10:00 UTC, the same day in Cairo."""
     return (TODAY - timedelta(days=days_ago)).isoformat()
+
+
+def _dmy(days_ago: int) -> str:
+    """The same day as the owner reads it on every screen: day/month/year."""
+    y, m, d = _day(days_ago).split("-")
+    return f"{d}/{m}/{y}"
 
 
 class N4StaleDraft(PlanBase):
@@ -52,11 +59,31 @@ class N4StaleDraft(PlanBase):
         [a] = self.old_drafts()
         self.assertEqual((a["item_id"], a["label"], a["supplier"], a["missing_packs"], a["since"], a["invoice_id"]),
                          (self.it, "Probe Stale Draft", "مورد أ", 55, _day(pp.SENT_DAYS + 1), pid))
-        self.assertEqual(a["text"], f"مسودة شراء قديمة من {_day(pp.SENT_DAYS + 1)} (مورد أ): اعتمدها أو ألغيها")
+        self.assertEqual(a["text"], f"مسودة شراء قديمة من {_dmy(pp.SENT_DAYS + 1)} (مورد أ): 55 علبة مش محسوبة جاية."
+                                    " اعتمدها أو ألغيها")
         with self.db.transaction():
             self.db.execute("UPDATE purchase_invoices SET serial_no=7 WHERE id=?", (pid,))
         [a] = self.old_drafts()                                              # the purchases list's «مسلسل»
-        self.assertEqual(a["text"], f"مسودة شراء قديمة من {_day(pp.SENT_DAYS + 1)} (مورد أ، مسلسل 7):"
+        self.assertEqual(a["text"], f"مسودة شراء قديمة من {_dmy(pp.SENT_DAYS + 1)} (مورد أ، مسلسل 7): 55 علبة مش"
+                                    " محسوبة جاية. اعتمدها أو ألغيها")
+
+    def test_the_sentence_reads_the_day_as_the_owner_does(self):
+        # independent review P3-2: every date the owner reads is day/month/year; 13 cannot be a month, so the
+        # order is certain. "since" stays ISO: it is data, and the screen turns it into day/month/year itself
+        pid = self.buy(self.it, self.s1, qty=5, days_ago=40, status="draft")
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoices SET serial_no=7 WHERE id=?", (pid,))
+        [a] = self.old_drafts()
+        self.assertEqual(a["since"], "2026-10-13")
+        self.assertEqual(a["text"], "مسودة شراء قديمة من 13/10/2026 (مورد أ، مسلسل 7): 5 علبة مش محسوبة جاية."
+                                    " اعتمدها أو ألغيها")
+        self.assertNotIn("2026-10-13", a["text"])
+
+    def test_a_draft_with_no_supplier_says_so(self):
+        self.buy(self.it, None, qty=3, days_ago=40, status="draft")         # no supplier chosen, no name read
+        [a] = self.old_drafts()
+        self.assertIsNone(a["supplier"])
+        self.assertEqual(a["text"], "مسودة شراء قديمة من 13/10/2026 (بدون مورد): 3 علبة مش محسوبة جاية."
                                     " اعتمدها أو ألغيها")
 
     def test_one_entry_per_old_draft_oldest_first_and_only_drafts(self):
