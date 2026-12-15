@@ -1266,6 +1266,8 @@ window.I18N_EN = {
 "تأكيد": "Confirm",
 "تأكيد وإتمام البيع": "Confirm and complete the sale",
 "تباين عالي": "High contrast",
+"إي ستوك (تجريبي)": "E-Stock (preview)",
+"الاختيار بيتحفظ، والمظهر الحالي بيفضل زي ما هو لحد ما شكل إي ستوك يجهز.": "Your choice is saved. Your current appearance stays the same until the E-Stock look is ready.",
 "تجاهل": "Ignore",
 "تجاهل السطر": "Ignore the line",
 "عدد الشرائط في العلبة غير معروف — حدده": "Strips per box unknown — choose",
