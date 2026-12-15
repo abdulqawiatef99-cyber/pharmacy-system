@@ -53,16 +53,16 @@ class SupplierReturnPaths(Base):
     def test_more_than_the_stock_without_a_batch_is_refused_and_leaves_nothing(self):
         before = self.state()
         with self.assertRaises(Conflict) as e:
-            returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "qty_base": 25, "reason": "expired"}])
+            returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "qty_base": 26, "reason": "expired"}])
         self.assertEqual(e.exception.code, "insufficient_stock")
         self.assertEqual(self.state(), before)
-        r = returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 1,
-                                                          "reason": "expired"}])
+        r = returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 2,
+                                                          "reason": "expired"}])          # one whole box of 2
         self.assertEqual(r["return_no"], 1)                                                  # the number was not used up
 
     def test_every_bad_line_is_refused_before_anything_moves(self):
         other = cat.create_item(self.db, self.ctx, {"name_en": "Other", "pack_size": 1, "public_price": 500})
-        ok = {"item_id": self.pan, "batch_id": self.b1, "qty_base": 1, "reason": "expired"}
+        ok = {"item_id": self.pan, "batch_id": self.b1, "qty_base": 2, "reason": "expired"}     # one box of 2
         cases = [
             (NotFound, "nope", [ok]),
             (ValidationFailed, self.sup, []),
@@ -110,7 +110,7 @@ class SupplierReturnPaths(Base):
         r = returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 2,
                                                           "reason": "damaged"}])
         other = cat.create_supplier(self.db, self.ctx, name="مورد تاني")
-        returns.create(self.db, self.ctx, other, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 1, "reason": "damaged"}])
+        returns.create(self.db, self.ctx, other, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 2, "reason": "damaged"}])
         people.add_user(self.db, self.ctx, username="pharm1", full_name="صيدلي", password=PW, role_code="pharmacist")
         ph = self.login("pharm1", PW)
         got = returns.get(self.db, ph, r["id"])
@@ -135,11 +135,11 @@ class SupplierReturnPaths(Base):
         ph = self.login("pharm2", PW)
         before = self.state()
         with self.assertRaises(Exception) as e:
-            returns.create(self.db, ph, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 1,
+            returns.create(self.db, ph, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 2,
                                                     "reason": "damaged", "unit_value": 999999}])
         self.assertEqual(getattr(e.exception, "code", None), "approval_required")
         self.assertEqual(self.state(), before)
-        r = returns.create(self.db, ph, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 1,
+        r = returns.create(self.db, ph, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 2,
                                                     "reason": "damaged"}])
-        self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), -1500)
+        self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), -3000)
         self.assertNotIn("total", r)
