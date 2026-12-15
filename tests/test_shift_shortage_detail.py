@@ -69,7 +69,7 @@ class TestShortageDetail(APICase):
         self.s.delivery_status(self.ctx, order["id"], "delivered")
         self.cd.open(self.ctx, 10000)                                  # today's shift, the same register
         second = open_shift_id(self.db, self.ctx)
-        self.s.delivery_status(self.ctx, order["id"], "settled")
+        self.s.delivery_status(self.ctx, order["id"], "settled", confirm_old=True)   # P1-1: another shift, asks first
         h = shift_tools.difference_hunt(self.db, self.ctx, second)
         self.assertEqual(len(h["old_shift_settlements"]), 1)
         row = h["old_shift_settlements"][0]

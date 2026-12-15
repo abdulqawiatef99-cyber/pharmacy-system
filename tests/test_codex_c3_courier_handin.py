@@ -92,7 +92,10 @@ class TestCourierHandInStaysWithItsDrawer(Base):
         self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})   # owner 10/12
         successor = self.open_shift(self.main, 10000)
         self.open_shift(self.sub, 5000)
-        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})
+        asked = self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"}, 409).json()
+        self.assertEqual(asked["error"]["code"], "old_delivery_confirm")   # owner 15/12: the screen asks first
+        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery",
+                     {"status": "settled", "confirm_old": True})           # the cashier's yes, from the same till
         self.assertEqual(self.movements(sid), [(successor, cash_due)])
         self.assertEqual(self.expected(self.sub), 5000)
         self.assertEqual(self.expected(self.main), 10000 + cash_due)
@@ -120,6 +123,7 @@ class TestCourierHandInStaysWithItsDrawer(Base):
         self.addCleanup(fresh.close)
         self.assertEqual(fresh.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW},
                                     headers=H).status_code, 200)
-        refused = self.request(fresh, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"}, 409).json()
+        refused = self.request(fresh, "POST", f"/api/sales/{sid}/delivery",
+                               {"status": "settled", "confirm_old": True}, 409).json()   # the flag skips no check
         self.assertEqual(refused["error"]["code"], "device_unbound")
         self.assertEqual(self.movements(sid), [])                       # nothing reached any drawer

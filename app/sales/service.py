@@ -118,6 +118,26 @@ def _now() -> str:
     return iso(utcnow())
 
 
+def _settles_into_another_drawer(db: Database, d, receiving: str | None) -> bool:
+    """Whether a courier's hand-in lands on a drawer that did not sell the invoice: the sale's own shift is closed
+    (so the money goes to that register's successor shift), or the sale completed before the receiving drawer
+    opened — a delivery sold yesterday and settled today. Both are the state guard v3 forces the cashier into, so
+    the confirmation names the sale's date and amount instead of letting the money slip into today's drawer
+    silently (review of 15/12/2026, P1-1). Same shift, same drawer, no question."""
+    if not receiving:
+        return False
+    if d["shift_id"] != receiving:
+        return True
+    opened = db.one("SELECT opened_at FROM cash_shifts WHERE id=? AND org_id=?", (receiving, d["org_id"]))
+    if not opened or not opened["opened_at"] or not d["completed_at"]:
+        return False
+    from ..core.accounts import parse_iso
+    try:
+        return parse_iso(d["completed_at"]) < parse_iso(opened["opened_at"])
+    except ValueError:
+        return str(d["completed_at"]) < str(opened["opened_at"])
+
+
 # UX-28: the refund method in the owner's notification title (a cash refund is the one to watch)
 _REFUND_WORD = {"cash": "نقدي ", "card": "على البطاقة ", "transfer": "تحويل ", "credit": "على الحساب "}
 
@@ -1747,13 +1767,19 @@ class Sales:
         return self.get(ctx, sid)
 
     # ------------------------------------------------------------ home delivery
-    def delivery_status(self, ctx: Context, sid: str, status: str) -> dict:
-        """out -> delivered -> settled. 'settled' = the courier handed the cash: it enters the drawer now."""
+    def delivery_status(self, ctx: Context, sid: str, status: str, *, confirm_old: bool = False) -> dict:
+        """out -> delivered -> settled. 'settled' = the courier handed the cash: it enters the drawer now.
+
+        Review of 15/12/2026 (P1-1): an invoice from an older shift or day asks first, with its sale date and
+        amount, before its cash is added to the drawer that is open now — «وصل المبلغ» is the only cheap exit
+        for those invoices and the close waits on them, so it is exactly where a wrong drawer picks up money.
+        confirm_old is the cashier's yes, sent back after the screen showed him the date and the amount."""
         ctx.require("sales.create")
         if status not in ("delivered", "settled"):
             raise ValidationFailed(msg("sale.delivery_state_invalid"))
         with self.db.transaction():
-            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by"
+            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by,"
+                            " s.completed_at"
                             " FROM sale_deliveries d"
                             " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?", (sid, ctx.org_id))
             if not d or d["sale_status"] != "completed":
@@ -1766,6 +1792,16 @@ class Sales:
                     # B2 review P1: a sale in no shift yet joins the open one; with none open (a 0-cash delivery
                     # records nothing) its card / wallet / credit amount would belong to no shift ever
                     cash.require_open_shift(self.db, ctx, d["branch_id"])
+                # Only a hand-in that carries cash picks a drawer: a cashless delivery records nothing, so it must not
+                # be refused for want of an open shift it never needed (it settled with no cash row before this patch)
+                if not confirm_old and d["cash_due"] > 0:
+                    receiving = cash._movement_shift(self.db, ctx, d["shift_id"], d["branch_id"])   # where it would land
+                    if _settles_into_another_drawer(self.db, d, receiving):
+                        raise Conflict(
+                            msg("sale.old_delivery_confirm", sale_no=d["sale_no"], amount=egp(d["cash_due"])),
+                            code="old_delivery_confirm",
+                            details={"sale_no": d["sale_no"], "sale_date": d["completed_at"],
+                                     "amount": d["cash_due"], "shift_id": receiving})
                 shift = cash.record(self.db, ctx, d["cash_due"], "sale", sid, f"تسليم مبلغ توصيل الفاتورة {d['sale_no']}",
                                     branch_id=d["branch_id"], shift_id=d["shift_id"]) \
                     or cash.open_shift_id(self.db, ctx, d["branch_id"])

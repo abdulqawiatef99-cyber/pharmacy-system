@@ -3581,8 +3581,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def sales_delivery(req):
         ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        # review of 15/12/2026 (P1-1): the cashier's yes after the screen showed him the sale's date and the
+        # amount. A missing flag is False, so nothing changes for the same-shift hand-in and an old invoice is
+        # refused until the screen asks; the flag opens no permission — the same sales.create and the same device
+        # check run before it either way.
         return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
-                                         str((await body(req)).get("status", ""))))
+                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True))
 
     @handler
     async def sales_delivery_to_credit(req):
