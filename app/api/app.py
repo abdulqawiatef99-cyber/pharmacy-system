@@ -4172,8 +4172,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def shift_slip_page(req):
         """«إيصال تسليم الخزينة» — the short paper the cashier who closes the shift keeps (owner 14/12/2026).
 
-        The full closing report is the owner's and the manager's (`cash.see_expected`, the refusal
-        `cash.shift_report_for_manager`), and it is long: expected cash, difference, refunds, channels, drawer
+        The full closing report is for the owner and the manager (`cash.see_expected`) and, by the existing rule,
+        for the cashier who closed that shift; it is long: expected cash, difference, refunds, channels, drawer
         openings, credit sales, discounts per seller. The person who hands the drawer over needs one line of it:
         what he counted, the float he left, and what he is handing in. No expected, no difference, no breakdown —
         a cashier who may not see the drawer's figures cannot read them here either."""
@@ -4187,9 +4187,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                      " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
         if not row:
             raise NotFound(msg("shift.not_found"))
+        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
+        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        from ..sales import cash as cash_mod
+        cash_mod._report_access(db, ctx, row)
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
-        m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
+        m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
         tf = rs.get(db, ctx.org_id)["time_format"]
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         counted = row["counted_cash"]

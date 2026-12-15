@@ -10224,7 +10224,12 @@ async function viewShift(opts = {}) {
         <div class="row mt"><button type="button" class="btn" data-print="shift" data-id="${esc(r.id)}">اطبع التقرير</button><button type="button" class="btn secondary" data-slip="${esc(r.id)}">إيصال التسليم (قصير)</button><button type="button" class="btn secondary" id="shNew">افتح شيفت جديدًا</button></div></section>`;
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
-      printDoc("shift", r.id);                       // straight to the receipt printer; a dialog only if it cannot
+      const slipUrl = `/shift-slip/${encodeURIComponent(r.id)}`;
+      app.querySelector("[data-slip]").addEventListener("click", () => printInFrame(slipUrl));
+      // the owner and the manager get the full report; a cashier who may not see the drawer's figures gets the
+      // short hand-over slip (owner 14/12/2026: the employee's paper without all these details)
+      if (ME.permissions.includes("cash.see_expected")) printDoc("shift", r.id);   // straight to the receipt printer
+      else printInFrame(slipUrl);
     };
     const body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
     if (floatAck) body.float_ack = true;

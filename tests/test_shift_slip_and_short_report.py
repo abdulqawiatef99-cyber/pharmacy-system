@@ -9,8 +9,7 @@ Synthetic data only."""
 import unittest
 
 from app.core import people
-from tests.helpers import OWNER_PW
-from tests.test_api import APICase, H
+from tests.test_api import APICase
 from app.sales.cash import CashDrawer
 
 PW = "Staff-Pass-2026"
@@ -51,7 +50,18 @@ class TestShiftPapers(APICase):
         self.cashier()
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertIn("بيتسلّم", r.text)
+        self.assertIn("50.00", r.text)                  # 10,000 counted − 5,000 float = 50.00 handed in
         self.assertIn("الفكة اللي فضلت", r.text)
+
+
+    def test_the_close_screen_wires_the_slip_and_prints_it_for_a_blind_cashier(self):
+        from pathlib import Path
+        js = Path("app/web/app.js").read_text(encoding="utf-8")
+        fn = js[js.index("const showClosed = (r) =>"):]
+        fn = fn[:fn.index("const body = { shift_id: sh.id")]
+        self.assertIn('app.querySelector("[data-slip]").addEventListener("click"', fn)
+        self.assertIn('if (ME.permissions.includes("cash.see_expected")) printDoc("shift", r.id);', fn)
+        self.assertIn("else printInFrame(slipUrl);", fn)
 
 
 if __name__ == "__main__":
