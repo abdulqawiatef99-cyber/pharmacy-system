@@ -399,25 +399,25 @@ def _hospital_right(value: int, cost: Decimal) -> int:
     return _p((Decimal(value) + cost) / 2) if value or cost else 0
 
 
-def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None,
-                   exclude: str | None = None) -> list[tuple[str, str, str]]:
-    """The days of the issued claims that carried the counter-paid hospital-store line (their snapshot says so): only
+def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None) -> list[dict]:
+    """The issued claims that carried the counter-paid hospital-store line (`_line_of`: their snapshot says so): only
     those charged it, so only their invoices' later returns and voids reverse it. A claim issued while the line was
-    off carried nothing for those invoices, and a return of one of them puts nothing back (H6's own reason)."""
+    off carried nothing for those invoices, and a return of one of them puts nothing back (H6's own reason).
+
+    Each with its days (`b` to `e`), when it was issued or last regenerated (`issued_at`), and `from`: where its own
+    put-back window started, as its snapshot kept it (F2: the end of the last claim before it that carried the line,
+    "" when there was none, so it put nothing back), or None for a snapshot written before `from` was kept."""
     from ..sales.service import local_day_bounds
     out = []
     for c in db.all("SELECT id, date_from, date_to, snapshot, coalesce(updated_at, created_at) issued_at"
                     " FROM hikma_claims WHERE org_id=? AND branch=?"
                     " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id)):
-        if c["id"] == exclude:
-            continue
-        try:
-            snap = json.loads(c["snapshot"] or "{}")
-        except ValueError:
-            snap = {}
-        if isinstance(snap, dict) and (snap.get("counter_store") or {}).get("applied") is True:
-            out.append((local_day_bounds(date.fromisoformat(c["date_from"]))[0],
-                        local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["issued_at"] or ""))
+        line = _line_of(c["snapshot"])
+        if line is not None:
+            began = line.get("from")
+            out.append({"id": c["id"], "b": local_day_bounds(date.fromisoformat(c["date_from"]))[0],
+                        "e": local_day_bounds(date.fromisoformat(c["date_to"]))[1], "issued_at": c["issued_at"] or "",
+                        "from": began if isinstance(began, str) else None})
     return out
 
 
@@ -750,7 +750,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                                 "due": r["previous_returns"]["due"],
                                                 "reversed": r["previous_returns"]["reversed"]}}
                           | ({"counter_store": {k: r["counter_store"][k] for k in ("applied", "value", "cost", "due",
-                                                                                     "back")}}
+                                                                                     "back", "from")}}
                              if r["counter_store"]["applied"] else {}), ensure_ascii=False)
         figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
                    r["invoices"], note or None, snap)
@@ -1201,25 +1201,41 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     c_value, c_cost, c_lines = _hospital_at(db, org, settled_now, hi)
     counter_due = _hospital_right(c_value, c_cost)
     counter_back = 0
+    counter_from = ""                 # where this claim's put-back window starts (kept in its snapshot, F2)
     if on:
         # Measured like every reversal (M-109): the line as the claim that carried it charged it - all of that claim's
         # counter-paid hospital invoices, rounded once - less the same line without the returns and voids since,
         # rounded once. The start is the last claim that carried the line, not the last claim of any kind: a claim
         # issued while the switch was off put nothing back, so its days' returns are still owed here (independent
         # review of item 9, P2).
-        spans = _counter_spans(db, org, branch, cid, exclude=regen)
-        last_line = max((e for _, e, _ in spans if e <= lo), default="")
-        # A claim that carries the line and ends after this period already put back everything up to its own end:
-        # regenerating an older claim must not put the same units back again (independent review, P2).
-        later = any(e > hi for _, e, _ in spans)
-        for b, e, issued_at in sorted(set(spans)):
-            start = max(e, last_line)
-            if start >= hi or later:
+        spans = _counter_spans(db, org, branch, cid)
+        mine = [sp for sp in spans if sp["id"] != regen]
+        counter_from = max((sp["e"] for sp in mine if sp["e"] <= lo), default="")
+        # A later claim that carried the line already put back what moved from its own window start on, so this
+        # claim's window ends there: regenerating an older claim never puts the same units back twice (independent
+        # review, P2). Only there (F2, builder's check of item 9): round 2 ended the whole window as soon as any later
+        # claim carried the line, so in plain use - A, then B putting back 16.00, then C, whose window started at B's
+        # end - a fresh read of B (its regeneration, or «قارن») put back nothing and showed B changed by -16.00.
+        # A snapshot written before `from` was kept is read from the claims as they are stored: the end of the last
+        # claim before it that carried the line. "" means none did, so that claim put nothing back and ends nothing.
+        end = hi
+        for sp in mine:
+            if sp["e"] <= hi:
+                continue
+            began = sp["from"] if sp["from"] is not None else max(
+                (t["e"] for t in spans if t["id"] != sp["id"] and t["e"] <= sp["b"]), default="")
+            if began:
+                end = min(end, began)
+        for sp in sorted(mine, key=lambda x: (x["b"], x["e"])):
+            b, e, issued_at = sp["b"], sp["e"], sp["issued_at"]
+            start = max(e, counter_from)
+            if start >= end:
                 continue
             moved = db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND s.customer_id=? AND s.completed_at>=?"
                            " AND s.completed_at<? AND ((s.status='voided' AND s.voided_at>=? AND s.voided_at<?)"
                            " OR EXISTS (SELECT 1 FROM sale_returns r WHERE r.org_id=s.org_id AND r.sale_id=s.id"
-                           " AND r.created_at>=? AND r.created_at<?)) LIMIT 1", (org, cid, b, e, start, hi, start, hi))
+                           " AND r.created_at>=? AND r.created_at<?)) LIMIT 1",
+                           (org, cid, b, e, start, end, start, end))
             if not moved:
                 continue
             group = [dict(r) for r in db.all(
@@ -1231,16 +1247,16 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             group = [g for g in group if settled_then.get(g["id"], {}).get("settled")
                      and not (g["status"] == "voided" and g["voided_at"] < issued_at)]
             before = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < start)]
-            after = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < hi)]
+            after = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < end)]
             v0, c0, _ = _hospital_at(db, org, before, start)
-            v1, c1, _ = _hospital_at(db, org, after, hi)
+            v1, c1, _ = _hospital_at(db, org, after, end)
             counter_back += _hospital_right(v0, c0) - _hospital_right(v1, c1)
     if on:
         due = due - counter_due + counter_back
     for line, line_cost in zip(c_lines, _split_cost([l["cost"] for l in c_lines], _p(c_cost))):
         line["cost"] = line_cost
     counter_store = {"applied": on, "value": c_value, "cost": _p(c_cost), "due": counter_due,
-                     "back": counter_back if on else 0,
+                     "back": counter_back if on else 0, "from": counter_from,
                      "invoices": sum(1 for s in settled_now if _hospital_at(db, org, [s], hi)[0]) if c_value else 0,
                      "lines": sorted(c_lines, key=lambda r: (-r["value"], r["name"] or ""))}
     adv = st["advance"]
