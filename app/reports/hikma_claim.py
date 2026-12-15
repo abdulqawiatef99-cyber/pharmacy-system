@@ -4,7 +4,10 @@ Mit Khalaf, each a customer of the pharmacy. The rules are the agreed ones (runb
 - the hospital's own stock (batches owned by the hospital, migration 0039): the pharmacy takes half the margin;
 - the hospital's half of the margin is rounded once, on the claim's total (half up), never per line and never per
   store: the two stores' halves are carried exact and the one rounding is shared out between them (M-109);
-- the advance (10,000 a branch, the same on both and fixed - Codex H8) is taken off the period, the next one added.
+- the advance (10,000 a branch, the same on both and fixed - Codex H8) is taken off the period, the next one added;
+- what the hospital paid at the counter on one of the period's invoices is not charged again: the claim bills the
+  account, so it charges what is still owed on each invoice (owner 14/12/2026, «فين طريقة الدفع؟ الفاتورة دي غالباً
+  تبوظلنا المطالبة»), and an invoice paid in full at the till is out of the claim.
 Lines are per item, by value high → low. The period's sales are net of returns through the period end.
 Returns made inside the period for sales of an earlier period are taken off on
 their own line («يُخصم: مرتجعات عن مطالبات سابقة»). The totals are reconciled with the customer's account.
@@ -214,7 +217,62 @@ def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | No
     return settings(db, ctx.org_id)
 
 
-def _lines(db: Database, org: str, sale_ids: list[str], end: str) -> list[dict]:
+def _counter_paid(db: Database, org: str, sale_ids: list[str]) -> dict[str, dict]:
+    """What was paid at the counter for each of these invoices, and how (owner 14/12/2026: «فين طريقة الدفع؟»).
+
+    The claim bills the hospital's account. Money handed over at the till is already settled, so the claim charges
+    what is still owed on the invoice and nothing else: a cash invoice is not in the claim at all, and an invoice
+    paid in part is charged for its other part. Before this, every completed invoice of the branch's customer was
+    charged whole, so a cash invoice was taken from the hospital twice — once at the counter and once in the claim.
+
+    `paid` is capped at what the invoice asked for (`total` plus its cash rounding), so a rounded-up cash payment
+    leaves nothing owed instead of a negative part."""
+    out: dict[str, dict] = {}
+    ids = [s for s in sale_ids if s]
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        rows = db.all(f"SELECT id, sale_no, completed_at, coalesce(total,0) total, coalesce(rounding,0) rounding,"
+                      f" coalesce(paid_cash,0) cash, coalesce(paid_card,0) card, coalesce(paid_transfer,0) transfer"
+                      f" FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})", (org, *part))
+        for r in rows:
+            paid = (r["cash"] or 0) + (r["card"] or 0) + (r["transfer"] or 0)
+            due = (r["total"] or 0) + (r["rounding"] or 0)
+            out[r["id"]] = {"paid": (min(paid, due) if due > 0 else paid) if paid > 0 else 0, "total": r["total"],
+                            "rounding": r["rounding"] or 0,
+                            "due": due, "sale_no": r["sale_no"], "completed_at": r["completed_at"],
+                            "cash": r["cash"] or 0, "card": r["card"] or 0, "transfer": r["transfer"] or 0}
+    return out
+
+
+def _tender(info: dict) -> str:
+    """How the invoice was paid at the counter, as the claim screen says it beside the amount: «نقدي · بطاقة»."""
+    names = (("cash", "نقدي"), ("card", "بطاقة"), ("transfer", "محفظة"))
+    return " · ".join(t for k, t in names if info.get(k))
+
+
+def _still_owed(rows: list[dict], paid: int, rounding: int = 0) -> list[dict]:
+    """One invoice's lines, charged for what the hospital still owes on it: what the invoice asked for — its lines
+    plus the cash rounding it carried — less what was paid at the counter. The rounding is on the account's side:
+    the customer's statement carries it (his credit is 10.00, not 9.90), so the claim carries it too and the two
+    agree to the piastre. The value is whole piastres and is shared out over the lines by largest remainder, so the
+    lines add up to it exactly; the cost keeps the same share, carried exact to the claim's one rounding (H7)."""
+    value = sum(r["value"] for r in rows)
+    if value <= 0 or paid <= 0:
+        return rows
+    keep = max(0, value + max(0, rounding) - paid)
+    if keep == value:
+        return rows
+    if not keep:
+        return []
+    shares = _share(keep, [r["value"] for r in rows])
+    ratio = Decimal(keep) / Decimal(value)
+    return [{**r, "value": v, "cost": r["cost"] * ratio} for r, v in zip(rows, shares) if v]
+
+
+def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -> list[dict]:
+    """The claim's lines for these invoices. `unpaid(sale_ids)` answers what was already paid at the counter for
+    each of them (see `_counter_paid`), so an invoice — or a part of one — that is settled at the till is not
+    charged again in the claim."""
     from ..sales.service import kept_at, line_fixed, outstanding_value, returns_history
     if not sale_ids:
         return []
@@ -222,6 +280,8 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str) -> list[dict]:
     out = []
     for k in range(0, len(sale_ids), 500):
         part = sale_ids[k:k + 500]
+        paid = unpaid(part) if unpaid else {}
+        by_sale: dict[str, list[dict]] = {}
         lines = db.all(f"SELECT l.*, coalesce(i.name_en, i.name_ar) name, i.code FROM sale_lines l JOIN items i ON i.id=l.item_id"
                        f" WHERE l.org_id=? AND l.sale_id IN ({','.join('?' * len(part))})", (org, *part))
         for l in lines:
@@ -241,9 +301,13 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str) -> list[dict]:
             for owner, (v, cost, owned) in _by_owner(value, parts).items():
                 if not owned:
                     continue
-                out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
-                            "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
-                            "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
+                by_sale.setdefault(l["sale_id"], []).append(
+                    {"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
+                     "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
+                     "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
+        for sid, rows in by_sale.items():
+            info = paid.get(sid) or {}
+            out.extend(_still_owed(rows, int(info.get("paid") or 0), int(info.get("rounding") or 0)))
     return out
 
 
@@ -414,16 +478,20 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     return groups
 
 
-def _carried_by_claim(db: Database, org: str, branch: str, customer_id: str | None, sale_ids) -> set[str]:
+def _carried_by_claim(db: Database, org: str, branch: str, customer_id: str | None, sale_ids,
+                      skip=frozenset()) -> set[str]:
     """The sales among `sale_ids` whose day falls inside a claim this branch issued for this customer: the invoices a
     claim actually charged.
 
     Codex H6 (10/12/2026): the reversal of an earlier period's returns fell back to the returned invoice itself when no
     claim had carried it (sold before the first claim was ever issued, or in a period nobody claimed). Nothing was
     charged for that invoice, so the credit came off against nothing - the hospital was refunded the goods once at the
-    counter and again on the claim (17.39 EGP on the audit's example)."""
+    counter and again on the claim (17.39 EGP on the audit's example).
+
+    `skip`: invoices the claim does not charge at all because they were paid at the counter (owner 14/12/2026). A
+    return of one of those reverses nothing, for H6's own reason."""
     from ..sales.service import local_day_bounds
-    ids = sorted(set(sale_ids))
+    ids = sorted(set(sale_ids) - set(skip))
     if not ids:
         return set()
     spans = [(local_day_bounds(date.fromisoformat(c["date_from"]))[0],
@@ -728,13 +796,34 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     lo, hi = local_day_bounds(d1)[0], local_day_bounds(d2)[1]
     sales = [r["id"] for r in db.all("SELECT id FROM sales WHERE org_id=? AND customer_id=? AND status='completed'"
                                      " AND completed_at>=? AND completed_at<?", (org, cid, lo, hi))]
+    # Owner 14/12/2026: «فين طريقة الدفع؟ الفاتورة دي غالباً تبوظلنا المطالبة». The claim bills the account, and an
+    # invoice paid at the counter was already paid — charging it again took the money from the hospital twice. The
+    # paid part of every invoice is read once per batch and the claim charges the rest (see `_counter_paid`).
+    paid_cache: dict[str, dict] = {}
+
+    def unpaid(ids: list[str]) -> dict[str, dict]:
+        missing = [s for s in ids if s not in paid_cache]
+        if missing:
+            found = _counter_paid(db, org, missing)
+            for s in missing:
+                paid_cache[s] = found.get(s) or {"paid": 0, "rounding": 0}
+        return {s: paid_cache[s] for s in ids}
+
     rows: dict[tuple, dict] = {}
-    for x in _lines(db, org, sales, hi):
+    for x in _lines(db, org, sales, hi, unpaid):
         g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "cost": Decimal(0), "no_cost": False})
         g["qty"] += x["qty"]
         g["value"] += x["value"]
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
+    # Owner 14/12/2026 («فين طريقة الدفع؟»): the period's invoices as the screen lists them, each with how it was paid
+    # and what was paid at the counter, so the claim can be checked against the hospital's own paper invoice by
+    # invoice. `paid_cache` holds the period's invoices only at this point (the reversal below reads earlier ones).
+    invoice_rows = sorted(({"id": s, "sale_no": v["sale_no"], "completed_at": v["completed_at"],
+                            "total": v["total"], "paid": v["paid"], "tender": _tender(v)}
+                           for s, v in paid_cache.items() if v.get("sale_no")),
+                          key=lambda r: (r["completed_at"] or "", r["sale_no"] or 0))
+    paid_total = sum(r["paid"] for r in invoice_rows)
     out = {}
     exact: dict[str, Decimal] = {}
     for owner in OWNERS:
@@ -763,7 +852,12 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         " GROUP BY coalesce(r.part_of,r.id), r.created_at, s.id", (org, cid, lo, hi, lo))]
     # Codex H6 (10/12/2026): only the invoices an issued claim carried are reversed. A return of an invoice no claim
     # carried credits nothing: it was never charged, so the credit would come off against nothing.
-    carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period})
+    # Owner 14/12/2026: an invoice settled at the counter carries nothing on the claim — the claim charges what is
+    # still owed on the account — so its returns and its void reverse nothing here. An invoice paid only in part is
+    # still carried for its other part, so its returns are reversed against that part.
+    paid_sales = {s for s, p in unpaid(sorted({r["sid"] for r in period})).items()
+                  if p.get("paid") and int(p.get("paid") or 0) >= int(p.get("due") or 0)}
+    carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period}, skip=paid_sales)
     period = [r for r in period if r["sid"] in carried]
     in_period = {r["id"]: r for r in period}
     # each sale's returns are replayed oldest first, from before the period too, so a lot taken by an earlier return
@@ -771,7 +865,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     from ..sales.service import line_fixed, line_gross, outstanding_value, returns_history
     # H1: the invoices voided inside this period, of sales an earlier claim had carried, are reversal events of this
     # period the way returns are. They are replayed and measured with the returns below.
-    voids = _voided_after_their_claim(db, org, branch, cid, lo, hi)
+    voids = [v for v in _voided_after_their_claim(db, org, branch, cid, lo, hi) if v["sid"] not in paid_sales]
     prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
     replay = []
@@ -888,7 +982,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     measured = _measured_from(db, org, branch, cid, hi, exclude=regen)
     for group_sales, start, returned in _reversal_groups(db, org, branch, cid, prior_sales, lo, measured):
         opening = {owner: [0, Decimal(0)] for owner in OWNERS}
-        for row in _lines(db, org, group_sales, start):
+        for row in _lines(db, org, group_sales, start, unpaid):
             opening[row["owner"]][0] += row["value"]
             opening[row["owner"]][1] += row["cost"]
         taken = {owner: [0, Decimal(0)] for owner in OWNERS}
@@ -896,6 +990,12 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             for owner, (v, cost) in taken_by_sale.get(sid, {}).items():
                 taken[owner][0] += v
                 taken[owner][1] += cost
+        # Owner 14/12/2026: the reversal takes off what the earlier claim charged for those units and no more. An
+        # invoice paid in part at the counter was charged only for its other part, so a return or a void of it —
+        # refunded whole at the till — cannot come off the claim for more than that part was charged.
+        for owner in OWNERS:
+            taken[owner][0] = min(taken[owner][0], opening[owner][0])
+            taken[owner][1] = min(taken[owner][1], opening[owner][1])
         # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
         before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
         after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
@@ -918,7 +1018,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     due = out["pharmacy"]["due"] + out["hospital"]["due"] - back_due
     adv = st["advance"]
     # The customer's account for the period's own invoices, including refunds posted through the period end.
-    # Cash and card payments are shown separately from the customer account.
+    # Cash and card payments are shown separately from the customer account — and are no longer charged in the claim
+    # above, so the two sides match: what the hospital owes is what the claim asks for.
     acct = {"debit": 0, "back": 0}
     paid = 0
     for k in range(0, len(sales), 500):
@@ -950,6 +1051,11 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                          "previous_returns": {"value": back_v, "cost": back_c, "due": back_due}}),
             "due": due, "advance": adv, "net": due - adv, "next_advance": adv, "total": due - adv + adv,
             "invoices": len(sales), "no_cost_lines": no_cost,
+            "invoices_list": invoice_rows, "paid_at_counter": paid_total,
+            "payments": [{"amount": -r["amount"], "note": r["note"], "at": r["created_at"]}
+                         for r in db.all("SELECT amount, note, created_at FROM customer_ledger WHERE org_id=?"
+                                         " AND customer_id=? AND kind='payment' AND created_at>=? AND created_at<?"
+                                         " ORDER BY created_at", (org, cid, lo, hi))],
             "gap": uncovered_gap(db, org, branch, cid, d1, exclude=regen),
             "account": {"debit": acct["debit"], "returns": -acct["back"], "net": account_net, "paid_not_on_account": paid,
                         "matched_bp": (min(sold, account_net) * 10000 // max(sold, account_net)) if max(sold, account_net) > 0 else 10000}}

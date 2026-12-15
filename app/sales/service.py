@@ -993,13 +993,17 @@ class Sales:
         # 0055 (owner 04/12/2026): the store this invoice sells from; the hospital's choice is on screen only
         # while the owner has the feature open, and the Hikma branch the customer is
         s["stock_owner"] = store_of(s)
+        # Owner 14/12/2026: the screen has to say this is a Hikma branch's invoice before anything is paid, because
+        # the claim bills the branch's account and money taken at the counter is not in it (a cash invoice was paid
+        # once at the till and charged again on the claim). So the branch is told on every invoice, not only while
+        # the hospital store is open.
+        from ..reports import hikma_claim
+        s["hikma_branch"] = next((k for k, v in hikma_claim.settings(self.db, ctx.org_id).items()
+                                  if v["customer_id"] and v["customer_id"] == s.get("customer_id")),
+                                 None) if s.get("customer_id") else None
         if s["status"] == "draft" or s["stock_owner"] == "hospital":
             from ..inventory import hospital_store
-            from ..reports import hikma_claim
             s["hospital_store_on"] = hospital_store.enabled(self.db, ctx.org_id)
-            s["hikma_branch"] = next((k for k, v in hikma_claim.settings(self.db, ctx.org_id).items()
-                                      if v["customer_id"] and v["customer_id"] == s.get("customer_id")),
-                                     None) if s["hospital_store_on"] and s.get("customer_id") else None
         return s
 
     @staticmethod

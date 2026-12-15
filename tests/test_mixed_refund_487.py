@@ -102,7 +102,9 @@ class TestMixedRefund(WiringCase):
         hikma_claim.save_settings(self.db, self.ctx, "shibin", customer)
         sale = self.sale(card=500, credit=500, customer=customer)
         before = hikma_claim.claim(self.db, self.ctx, "shibin", self.today, self.today)
-        self.assertEqual(before["pharmacy"]["value"], 2000)
+        # Owner 14/12/2026: the claim bills the account. 15.00 of this 20.00 invoice was paid at the counter
+        # (10.00 cash + 5.00 card), so the claim charges the 5.00 that went on the account and nothing else.
+        self.assertEqual(before["pharmacy"]["value"], 500)
         result = self.refund(sale)
         report = CashDrawer(self.db).report(self.ctx, sale["shift_id"])
         self.assertEqual((report["returns_count"], report["returns_total"]), (1, 2000))
@@ -123,6 +125,10 @@ class TestMixedRefund(WiringCase):
         hikma_claim.issue(self.db, self.ctx, "shibin", "2026-01-01", "2026-01-31", expected=jan["fingerprint"])
         previous = hikma_claim.claim(self.db, self.ctx, "shibin", self.today, self.today)["previous_returns"]
         self.assertEqual(previous["value"], 2000)
+        # Owner 14/12/2026: the return comes off the claim for what January charged for that invoice - its
+        # 5.00 on the account, not the 20.00 the till refunded - so the deduction is that part's half margin
+        # (4.37), not the whole invoice's (17.49).
+        self.assertEqual(previous["due"], 437)
         self.assertEqual([r["value"] for r in previous["rows"]], [2000])
         self.assertEqual({p["method"]: p["amount"] for p in report["refund_payments"]},
                          {"card": 500, "credit": 500, "cash": 1000})

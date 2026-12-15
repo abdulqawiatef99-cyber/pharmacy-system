@@ -332,8 +332,11 @@ class TestHikmaClaimIgnoresRounding(SalesCase):
         self.s.complete(self.ctx, sid, paid_cash=900, on_credit=1000, safety_decisions=self.ack_all(sid))  # 8.90 -> 9.00
         self.assertEqual(self.db.one("SELECT rounding FROM sales WHERE id=?", (sid,))["rounding"], 10)
         ph = hk.claim(self.db, self.ctx, "shibin", today(), today())["pharmacy"]
-        self.assertEqual(ph["value"], 1890)                                   # the lines, never the rounding
-        self.assertEqual(self.s.balance(self.ctx, self.cust), 1000)           # his statement: exact credit
+        # Owner 14/12/2026 («فين طريقة الدفع؟»): the claim bills the account, so it charges what is still owed on
+        # the invoice — its lines plus the rounding it carried, less the 9.00 paid at the counter — and it ties to
+        # the statement below to the piastre instead of claiming cash the pharmacy already collected.
+        self.assertEqual(ph["value"], 1000)
+        self.assertEqual(ph["value"], self.s.balance(self.ctx, self.cust))    # his statement: exact credit
 
 
 class TestCodexOn415(Rounded):
