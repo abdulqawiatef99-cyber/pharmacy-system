@@ -162,6 +162,20 @@ PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/"
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
+def shift_slip_rows(counted: int | None, left: int | None) -> str:
+    """The figures of the cashier's hand-over slip, in integer piasters. A shift closed before the float was
+    recorded (float_left NULL) shows no float and no hand-over line, never a made-up 0.00 — the same condition the
+    full report uses; an open shift says so instead of printing figures."""
+    from ..sales.cash import _pounds
+    if counted is None:
+        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+    if left is not None:
+        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+    return rows
+
+
 def _json_default(o):
     if isinstance(o, Decimal):
         return str(o)
@@ -4197,15 +4211,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
         tf = rs.get(db, ctx.org_id)["time_format"]
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
-        counted = row["counted_cash"]
-        left = row["float_left"]
-        handed = (counted - left) if (counted is not None and left is not None) else None
-        # a shift closed before the float was recorded (float_left NULL) shows no float and no hand-over line,
-        # never a made-up 0.00 — the same condition the full report uses
-        counted_rows = (f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{m(counted)}</td></tr>'
-                        + (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{m(left)}</td></tr>'
-                           f'<tr class="t"><td>اللي بيتسلّم</td><td>{m(handed)}</td></tr>' if left is not None else "")) \
-            if counted is not None else '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
+        counted_rows = shift_slip_rows(row["counted_cash"], row["float_left"])
 
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>تسليم الخزينة</title>

@@ -11,7 +11,7 @@ import unittest
 from app.core import people
 from starlette.testclient import TestClient
 
-from tests.test_api import APICase
+from tests.test_api import APICase, H
 from app.sales.cash import CashDrawer
 
 PW = "Staff-Pass-2026"
@@ -62,34 +62,59 @@ class TestShiftPapers(APICase):
         self.assertIn("الفكة اللي فضلت", r.text)
 
 
-    def test_the_slip_opens_only_through_the_full_reports_door_and_prints_itself(self):
-        # another till or branch is refused by the same rule as /shift-report/ (cash._report_access, tested with
-        # bound devices in test_drawer_per_device); here: the slip calls it, can be framed and loads print.js
-        from pathlib import Path
-        src = Path("app/api/app.py").read_text(encoding="utf-8")
-        body = src[src.index("async def shift_slip_page(req):"):]
-        body = body[:body.index("return Response(page")]
-        self.assertIn("cash_mod._report_access(db, ctx, row)", body)
-        self.assertIn('ctx.require("sales.read")', body)
-        self.assertIn('<script src="/static/print.js"></script>', body)
+    def test_the_slip_is_framed_for_printing_and_loads_print_js(self):
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
                       float_ack=True, float_left=5000)
         self.http_login()
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("frame-ancestors 'self'", r.headers["content-security-policy"])
+        self.assertIn('<script src="/static/print.js"></script>', r.text)
 
-    def test_a_shift_with_no_recorded_float_prints_no_made_up_zero(self):
+    def test_a_cashier_whose_sales_read_is_closed_gets_no_slip(self):
         self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
                       float_ack=True, float_left=5000)
-        with self.db.transaction():
-            self.db.execute("UPDATE cash_shifts SET float_left=NULL WHERE id=?", (self.shift,))
-        self.http_login()
+        self.cashier()                                    # same till (loopback): allowed with sales.read
+        self.assertEqual(self.c.get(f"/shift-slip/{self.shift}").status_code, 200)
+        uid = self.db.one("SELECT id FROM users WHERE username='cashier1'")["id"]
+        people.set_exception(self.db, self.ctx, uid, "sales.read", "deny")
+        self.cashier()
         r = self.c.get(f"/shift-slip/{self.shift}")
-        self.assertEqual(r.status_code, 200, r.text)
-        self.assertIn("اللي اتعده في الخزينة", r.text)
-        self.assertNotIn("الفكة اللي فضلت", r.text)
-        self.assertNotIn("بيتسلّم", r.text)
+        self.assertEqual(r.status_code, 403, r.text)      # the same refusal as /shift-report/
+        self.assertNotIn("اللي اتعده", r.text)
+
+    def test_a_cashier_at_another_bound_till_gets_no_slip(self):
+        from dataclasses import replace
+        from app.api.app import create_app
+        from app.purchasing.service import Purchasing
+        self.cd.close(self.ctx, counted_cash=10000, note="تقفيل", shift_id=self.shift,
+                      float_ack=True, float_left=5000)
+        settings = replace(self.s, allowed_hosts=("main-fixture",))
+        app = create_app(self.db, settings, Purchasing(self.db, settings))
+        main = TestClient(app, client=("127.0.0.1", 41000), base_url="http://127.0.0.1")
+        sub = TestClient(app, base_url="http://main-fixture:8765", client=("192.0.2.2", 41001))
+        self.http_login(client=main)
+        self.http_login(client=sub)
+        r = main.post("/api/settings/registers", json={"name": "الجهاز الفرعي"}, headers=H)
+        self.assertEqual(r.status_code, 201, r.text)
+        b = sub.post("/api/settings/registers/bind", json={"register_id": r.json()["id"]}, headers=H)
+        self.assertEqual(b.status_code, 200, b.text)
+        self.cashier(sub)                                 # the cashier at the other, bound till
+        got = sub.get(f"/shift-slip/{self.shift}")
+        self.assertEqual(got.status_code, 403, got.text)
+        self.assertNotIn("اللي اتعده", got.text)
+
+    def test_no_recorded_float_prints_no_made_up_zero(self):
+        from app.api.app import shift_slip_rows
+        old = shift_slip_rows(10000, None)                # a shift closed before the float was recorded
+        self.assertIn("100.00", old)
+        self.assertNotIn("الفكة اللي فضلت", old)
+        self.assertNotIn("بيتسلّم", old)
+        self.assertNotIn("0.00<", old.replace("100.00<", ""))
+        now = shift_slip_rows(10000, 3000)
+        self.assertIn("30.00", now)
+        self.assertIn("70.00", now)
+        self.assertIn("لسه مفتوح", shift_slip_rows(None, None))
 
     def test_the_close_screen_wires_the_slip_and_prints_it_for_a_blind_cashier(self):
         from pathlib import Path
