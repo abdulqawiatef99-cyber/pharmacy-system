@@ -397,13 +397,14 @@ def _hospital_right(value: int, cost: Decimal) -> int:
 
 
 def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None,
-                   exclude: str | None = None) -> list[tuple[str, str]]:
+                   exclude: str | None = None) -> list[tuple[str, str, str]]:
     """The days of the issued claims that carried the counter-paid hospital-store line (their snapshot says so): only
     those charged it, so only their invoices' later returns and voids reverse it. A claim issued while the line was
     off carried nothing for those invoices, and a return of one of them puts nothing back (H6's own reason)."""
     from ..sales.service import local_day_bounds
     out = []
-    for c in db.all("SELECT id, date_from, date_to, snapshot FROM hikma_claims WHERE org_id=? AND branch=?"
+    for c in db.all("SELECT id, date_from, date_to, snapshot, coalesce(updated_at, created_at) issued_at"
+                    " FROM hikma_claims WHERE org_id=? AND branch=?"
                     " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id)):
         if c["id"] == exclude:
             continue
@@ -413,7 +414,7 @@ def _counter_spans(db: Database, org: str, branch: str, customer_id: str | None,
             snap = {}
         if isinstance(snap, dict) and (snap.get("counter_store") or {}).get("applied") is True:
             out.append((local_day_bounds(date.fromisoformat(c["date_from"]))[0],
-                        local_day_bounds(date.fromisoformat(c["date_to"]))[1]))
+                        local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["issued_at"] or ""))
     return out
 
 
@@ -1184,10 +1185,13 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         # issued while the switch was off put nothing back, so its days' returns are still owed here (independent
         # review of item 9, P2).
         spans = _counter_spans(db, org, branch, cid, exclude=regen)
-        last_line = max((e for _, e in spans if e <= lo), default="")
-        for b, e in sorted(set(spans)):
+        last_line = max((e for _, e, _ in spans if e <= lo), default="")
+        # A claim that carries the line and ends after this period already put back everything up to its own end:
+        # regenerating an older claim must not put the same units back again (independent review, P2).
+        later = any(e > hi for _, e, _ in spans)
+        for b, e, issued_at in sorted(set(spans)):
             start = max(e, last_line)
-            if start >= hi:
+            if start >= hi or later:
                 continue
             moved = db.one("SELECT 1 FROM sales s WHERE s.org_id=? AND s.customer_id=? AND s.completed_at>=?"
                            " AND s.completed_at<? AND ((s.status='voided' AND s.voided_at>=? AND s.voided_at<?)"
@@ -1199,7 +1203,10 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                 "SELECT id, status, coalesce(voided_at,'') voided_at FROM sales WHERE org_id=? AND customer_id=?"
                 " AND status IN ('completed','voided') AND completed_at>=? AND completed_at<?", (org, cid, b, e))]
             settled_then = unpaid_then([g["id"] for g in group])
-            group = [g for g in group if settled_then.get(g["id"], {}).get("settled")]
+            # Codex H1's rule: an invoice voided before the claim was issued was never in that claim, so it is not
+            # put back either (independent review of item 9, P1).
+            group = [g for g in group if settled_then.get(g["id"], {}).get("settled")
+                     and not (g["status"] == "voided" and g["voided_at"] < issued_at)]
             before = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < start)]
             after = [g["id"] for g in group if not (g["status"] == "voided" and g["voided_at"] < hi)]
             v0, c0, _ = _hospital_at(db, org, before, start)
