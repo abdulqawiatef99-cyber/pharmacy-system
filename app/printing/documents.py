@@ -181,15 +181,15 @@ def supplier_return_rows(org: str, r: dict, cfg: dict) -> Rows:
     if r.get("credit_note_no"):
         out.append(("small", f"إشعار المورد: {r['credit_note_no']}", ""))
     out.append(("rule", "", ""))
-    for i, l in enumerate(r["lines"], 1):
-        qty = f"{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}"
-        out.append(("row", escpos.upper_en(l.get("name_en") or l.get("name_ar") or ""), qty))
+    from ..procurement.returns import slip_lines
+    for l in slip_lines(r["lines"]):            # owner 15/12/2026: in the supplier's boxes
+        qty = f"{l['qty_text']}{' (بونص)' if l['is_bonus'] else ''}"
+        out.append(("row", escpos.upper_en(l["name"]), qty))
         bits = [f"تشغيلة {l['batch_no']}" if l.get("batch_no") else "", f"صلاحية {(l.get('expiry_date') or '')[:7]}" if l.get("expiry_date") else "",
                 l.get("reason_label") or ""]
         out.append(("detail", " · ".join(b for b in bits if b), ""))
         if show:
-            value = l["unit_value"] * l["qty_base"] + (l.get("tax_value") or 0)
-            out.append(("detail", f"سعر الوحدة {_amount(l['unit_value'])}", _amount(value)))
+            out.append(("detail", f"سعر ال{l['price_per']} {_amount(l['box_price'])}", _amount(l["value"])))
     if show:
         out.extend([("rule", "", ""), ("total", "الإجمالي", _amount(r["total"]))])
     if r.get("note"):

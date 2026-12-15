@@ -121,6 +121,21 @@ class Refused(SalesCase):
     def test_negative_drawer_count(self):
         self.refuses(CashDrawer(self.db).close, self.ctx, denominations={"100": -1, "50": 2})
 
+    def test_supplier_return_of_a_strip(self):
+        # owner 05/12 and 15/12/2026: a multi-unit item goes back to the supplier in whole boxes only
+        from decimal import Decimal
+        from app.core.errors import ValidationFailed
+        from app.inventory import service as inv
+        from app.procurement import returns
+        sup = cat.create_supplier(self.db, self.ctx, name="مورد مرتجع")
+        it = cat.create_item(self.db, self.ctx, {"name_en": "Three strips", "pack_size": 3, "public_price": 900})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=9, movement_type="opening", unit_cost=Decimal("3"))
+        with self.assertRaises(ValidationFailed) as e:
+            returns.create(self.db, self.ctx, sup, [{"item_id": it, "qty_base": 1, "reason": "expired"}])
+        self.assertEqual(e.exception.code, "return_whole_box")
+        self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, self.ctx.branch_id, it, None), 9)
+
     def test_supplier_payment_above_due(self):
         from app.procurement import suppliers
         sup = cat.create_supplier(self.db, self.ctx, name="مورد اختبار")
