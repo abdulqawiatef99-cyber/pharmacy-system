@@ -3586,8 +3586,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # amount. A missing flag is False, so nothing changes for the same-shift hand-in and an old invoice is
         # refused until the screen asks; the flag opens no permission — the same sales.create and the same device
         # check run before it either way.
+        # The yes carries the drawer the question named (confirm_shift). A yes without it is not accepted over HTTP,
+        # and the service compares it with the receiving shift resolved inside the posting transaction: the client
+        # says which drawer it saw, never which one gets the money.
+        shift = b.get("confirm_shift")
+        shift = shift if isinstance(shift, str) and shift else None
         return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
-                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True))
+                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True and shift is not None,
+                                         confirm_shift=shift))
 
     @handler
     async def sales_delivery_to_credit(req):
@@ -4191,11 +4197,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        rows = [("رصيد البداية", r["opening_cash"]), ("مبيعات نقدي", k.get("sale", 0)),
+        sale_rows = ([("مبيعات المحل النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+                     if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
+        rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
-        cash_rows = "".join(f"<tr><td>{a}</td><td>{m(v)}</td></tr>" for a, v in rows if v or a == "رصيد البداية")
+        cash_rows = "".join(
+            f"<tr><td>{a}</td><td>{m(v)}</td></tr>"
+            + (f"<tr><td><small>منها من شيفتات قديمة ({r['delivery_in_old_count']})</small></td><td>{m(r['delivery_in_old'])}</td></tr>"
+               if a == "فلوس توصيل استلمتها" and r.get("delivery_in_old_count") else "")
+            for a, v in rows if v or a == "رصيد البداية")
         ch_rows = "".join(
             f"<tr><td>{'بطاقة' if c['method'] == 'card' else 'تحويل'} — {e(c['channel'])}</td>"
             f"<td>{m(c['amount'] - c.get('refunded', 0))}</td></tr>"
