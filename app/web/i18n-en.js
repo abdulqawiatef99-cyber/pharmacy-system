@@ -3952,6 +3952,7 @@ window.I18N_EN = {
 "صافي الفترة": "Net for the period",
 "+ دفعة الفترة الجاية": "+ Next period's advance",
 "إجمالي المطلوب": "Total requested",
+"رصيد لصالح المستشفى": "Credit in the hospital's favor",
 "مطابقة حساب العميل: الفواتير على الحساب 0 − مرتجع 0 = 0 · قيمة المطالبة 0 · التطابق 0%": "Customer account check: invoices on account 0 − returns 0 = 0 · claim value 0 · match 0%",
 "مخزن المستشفى": "Hospital stock",
 "مخزن الصيدلية: المطلوب": "Pharmacy stock: due",
