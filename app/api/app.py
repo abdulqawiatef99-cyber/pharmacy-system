@@ -3586,8 +3586,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # amount. A missing flag is False, so nothing changes for the same-shift hand-in and an old invoice is
         # refused until the screen asks; the flag opens no permission — the same sales.create and the same device
         # check run before it either way.
+        # The yes carries the drawer the question named (confirm_shift). A yes without it is not accepted over HTTP,
+        # and the service compares it with the receiving shift resolved inside the posting transaction: the client
+        # says which drawer it saw, never which one gets the money.
+        shift = b.get("confirm_shift")
+        shift = shift if isinstance(shift, str) and shift else None
         return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
-                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True))
+                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True and shift is not None,
+                                         confirm_shift=shift))
 
     @handler
     async def sales_delivery_to_credit(req):
