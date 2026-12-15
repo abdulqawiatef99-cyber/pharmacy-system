@@ -1620,7 +1620,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         if not isinstance(b, dict):
             raise ValidationFailed("البيانات غير صحيحة")
-        return J(await run_in_threadpool(eb.execute, db, ctx, b.get("lines"), b.get("reason")))
+        return J(await run_in_threadpool(eb.execute, db, ctx, b.get("lines"), b.get("reason"), b.get("value_cost")))
 
     @handler
     async def expired_bulk_preview_api(req):

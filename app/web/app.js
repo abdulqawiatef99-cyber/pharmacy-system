@@ -12451,9 +12451,10 @@ async function viewExpiredZero() {
     const on = D.enabled, cost = D.with_cost;
     $("#ezOn").innerHTML = `<b${on ? "" : ' class="muted"'}>${on ? "✓ الميزة مفتوحة" : "الميزة مغلقة: لا يمكن التصفير حتى يفتحها المالك"}</b>${isOwner && P.includes("settings.manage") ? ` <button type="button" class="btn small ${on ? "secondary" : ""}" id="ezTog">${on ? "أغلق الميزة" : "افتح الميزة"}</button>` : ""}`;
     $("#ezTog")?.addEventListener("click", async (e) => {
-      e.currentTarget.disabled = true;
+      const tog = e.currentTarget;                  // currentTarget is gone after the await
+      tog.disabled = true;
       try { await api("/api/settings/expired-bulk-zero", { method: "PUT", body: { enabled: !on } }); toast("تم الحفظ"); await load(); }
-      catch (er) { toast(er.message, true); e.currentTarget.disabled = false; }
+      catch (er) { toast(er.message, true); tog.disabled = false; }
     });
     const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
     $("#ezBody").innerHTML = D.lots.length ? `<p><span>عدد التشغيلات المنتهية التي لها رصيد</span> <b data-ez-total>${D.lots.length}</b></p>
@@ -12476,7 +12477,7 @@ async function viewExpiredZero() {
       btn.disabled = true;
       try {
         const v = await api("/api/stock/expired-bulk-zero/preview", { method: "POST", body: { lines, reason } });
-        armed = { lines, reason };
+        armed = { lines, reason, ...(v.with_cost ? { value_cost: v.value_cost } : {}) };   // what he saw is what is posted
         $("#ezPv").innerHTML = `<div class="panel"><h3>المعاينة</h3><div class="totals"><div>التشغيلات<b data-ez-lots>${v.lots}</b></div><div>الأصناف<b>${v.items}</b></div><div>الوحدات<b data-ez-units>${v.units}</b></div>${v.with_cost ? `<div>القيمة بالتكلفة<b data-ez-value>${money(v.value_cost)}</b></div>` : ""}</div>
           ${v.with_cost && v.no_cost_lots ? `<p class="badge b-warn"><span>تشغيلات بدون تكلفة مسجلة (خارج القيمة)</span> <b>${v.no_cost_lots}</b></p>` : ""}
           <p class="muted"><span>السبب:</span> ${esc(v.reason)}</p>
@@ -12488,7 +12489,7 @@ async function viewExpiredZero() {
           go.disabled = true;
           try {
             const r = await api("/api/stock/expired-bulk-zero", { method: "POST", body: armed });
-            toast(`✓ تم تصفير ${r.lots} تشغيلة (${r.units} وحدة)${r.value_cost != null ? ` — ${money(r.value_cost)} ج بالتكلفة` : ""}`);
+            toast(`✓ تم تصفير ${r.lots} تشغيلة (${r.units} وحدة)`);
             await load();
           } catch (er) { toast(er.message, true); go.disabled = false; }
         });

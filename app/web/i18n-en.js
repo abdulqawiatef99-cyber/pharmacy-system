@@ -4556,4 +4556,5 @@ window.I18N_EN = {
 "نفّذ التصفير": "Zero them now",
 "✓ لا توجد تشغيلات منتهية لها رصيد.": "✓ No expired batches with stock.",
 "السبب:": "Reason:",
+"✓ تم تصفير 0 تشغيلة (0 وحدة)": "✓ Zeroed 0 batches (0 units)",
 };

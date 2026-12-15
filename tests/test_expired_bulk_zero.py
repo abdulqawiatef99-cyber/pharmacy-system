@@ -247,6 +247,35 @@ class TestZeroing(Shelf, DBTestCase):
         self.assertEqual(self.counts(), before)
         self.assertEqual((self.bal(self.x1), self.bal(self.x2)), (3, 9))      # all or nothing
 
+    def test_the_value_seen_in_the_preview_is_the_value_posted(self):
+        chosen = self.lines((self.x1, 3), (self.x3, 1))
+        v = eb.preview(self.db, self.ctx, chosen, REASON)["value_cost"]
+        with self.db.transaction():          # a purchase on another lot of Beta moves its average cost
+            inv.post_movement(self.db, self.ctx, item_id=self.b, qty_delta=1, batch_id=self.near,
+                              movement_type="purchase", unit_cost=Decimal("20.00"))
+        before = self.counts()
+        with self.assertRaises(Conflict) as e:
+            eb.execute(self.db, self.ctx, chosen, REASON, value_cost=v)
+        self.assertEqual(e.exception.code, "value_changed")
+        self.assertIn("تغيّرت من وقت المعاينة", str(e.exception))
+        self.assertEqual(self.counts(), before)
+        fresh = eb.preview(self.db, self.ctx, chosen, REASON)["value_cost"]
+        self.assertNotEqual(fresh, v)
+        self.assertEqual(eb.execute(self.db, self.ctx, chosen, REASON, value_cost=fresh)["value_cost"], fresh)
+
+    def test_a_bad_preview_value_is_refused(self):
+        for bad in (-1, 1.5, "400", True):
+            with self.assertRaises(ValidationFailed) as e:
+                eb.execute(self.db, self.ctx, self.lines((self.x1, 3)), REASON, value_cost=bad)
+            self.assertEqual(e.exception.code, "value_invalid")
+        self.assertEqual(self.bal(self.x1), 3)
+
+    def test_no_cost_comparison_for_someone_who_may_not_see_costs(self):
+        blind = replace(self.ctx, permissions=self.ctx.permissions - {"costs.read"})
+        r = eb.execute(self.db, blind, self.lines((self.x1, 3)), REASON, value_cost=1)    # a guess tells nothing
+        self.assertNotIn("value_cost", r)
+        self.assertEqual(self.bal(self.x1), 0)
+
     def test_an_item_with_no_recorded_cost_is_said_apart(self):
         c = self.item("Gamma No Cost")
         xc = self.lot(c, "XC", -3, 2, cost=None)
@@ -314,6 +343,15 @@ class TestRefusals(Shelf, DBTestCase):
         self.assertEqual(inv.batch_qty(self.db, other.org_id, other.branch_id,
                                        self.db.one("SELECT item_id FROM batches WHERE id=?", (theirs,))["item_id"],
                                        theirs), 2)
+
+    def test_a_lot_of_another_branch(self):
+        with self.db.transaction():
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES (?,?,?)", ("br2", self.ctx.org_id, "فرع ثان"))
+        there = replace(self.ctx, branch_id="br2")
+        xb = self.lot(self.a, "XB", -4, 2, ctx=there)
+        self.refused(self.lines((xb, 2)), exc=Conflict, code="lot_empty")       # nothing of it on this branch
+        self.assertEqual(inv.batch_qty(self.db, self.ctx.org_id, "br2", self.a, xb), 2)
+        self.assertNotIn(xb, [x["batch_id"] for x in eb.candidates(self.db, self.ctx)["lots"]])
 
     def test_hospital_lot(self):
         h = self.lot(self.a, "H1", -5, 2, owner="hospital")
@@ -413,8 +451,14 @@ class TestHTTP(Shelf, APICase):
             self.assertIn(r.status_code, (409, 422), r.text)
             self.assertEqual(r.json()["error"]["code"], code)
             self.assertRegex(r.json()["error"]["message"], "[؀-ۿ]")
-        r = self.c.post("/api/stock/expired-bulk-zero", json=["x"], headers=H)
-        self.assertIn(r.status_code, (400, 422))
+        for url, method in (("/api/stock/expired-bulk-zero", "post"), ("/api/stock/expired-bulk-zero/preview", "post"),
+                            ("/api/settings/expired-bulk-zero", "put")):
+            r = getattr(self.c, method)(url, json=["x"], headers=H)
+            self.assertIn(r.status_code, (400, 422), url)
+            self.assertRegex(r.json()["error"]["message"], "[\u0600-\u06ff]")
+        r = self.c.post("/api/stock/expired-bulk-zero", json={"lines": self.lines((self.x1, 3)), "reason": REASON,
+                                                                "value_cost": 1}, headers=H)
+        self.assertEqual(r.json()["error"]["code"], "value_changed")
         self.assertEqual(self.bal(self.x1), 3)
 
     def test_only_the_owner_opens_it_over_http(self):

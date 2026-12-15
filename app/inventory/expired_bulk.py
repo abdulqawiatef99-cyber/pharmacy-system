@@ -144,7 +144,7 @@ def _lines(lines) -> list[tuple[str, int]]:
         if not isinstance(bid, str) or not bid.strip() or len(bid) > 64:
             raise ValidationFailed("تشغيلة غير معروفة في الاختيار", code="lot_invalid")
         if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
-            raise ValidationFailed("الكمية لازم تكون عددًا صحيحًا أكبر من صفر", code="qty_invalid")
+            raise ValidationFailed("يجب أن تكون الكمية عددًا صحيحًا أكبر من صفر", code="qty_invalid")
         if bid in seen:
             raise ValidationFailed("نفس التشغيلة مكررة في الاختيار", code="lot_twice")
         seen.add(bid)
@@ -200,15 +200,26 @@ def preview(db: Database, ctx: Context, lines, reason) -> dict:
             **_summary(rows, _costs(db, ctx) if with_cost else {}, with_cost)}
 
 
-def execute(db: Database, ctx: Context, lines, reason) -> dict:
-    """The adjustment itself: every chosen lot out of stock, one transaction, one audit row, one notice."""
+def execute(db: Database, ctx: Context, lines, reason, value_cost=None) -> dict:
+    """The adjustment itself: every chosen lot out of stock, one transaction, one audit row, one notice.
+    value_cost: the value at cost the preview showed (piasters). When given, a different value now (the average
+    cost moved with a purchase or a return in between) refuses the adjustment instead of posting another figure."""
     _require(db, ctx)
     reason = _reason(reason)
     parsed = _lines(lines)
+    if not ctx.can("costs.read"):
+        value_cost = None           # the comparison would tell the cost to someone who may not see it
+    if value_cost is not None and (isinstance(value_cost, bool) or not isinstance(value_cost, int) or value_cost < 0):
+        raise ValidationFailed("قيمة المعاينة غير صحيحة. اعرض المعاينة من جديد", code="value_invalid")
     run = new_id()
     with db.transaction():
         # checked again under the write lock: a sale between the preview and here refuses, never posts a guess
         rows = _check(db, ctx, parsed)
+        if value_cost is not None:
+            now = _summary(rows, _costs(db, ctx), True)["value_cost"]
+            if now != value_cost:
+                raise Conflict(f"القيمة بالتكلفة تغيّرت من وقت المعاينة (كانت {value_cost / 100:,.2f} ج وأصبحت"
+                               f" {now / 100:,.2f} ج). اعرض المعاينة من جديد", code="value_changed")
         posted, total, no_cost = [], 0, 0
         for r in rows:
             value = adjust.take(db, ctx, r["item_id"], r["qty"], batch_id=r["batch_id"], reason="expired",
