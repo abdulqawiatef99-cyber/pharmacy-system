@@ -23,6 +23,11 @@ Discounts: each active supplier's latest purchase in the last year, across the p
 The program wins on the same invoice day. Free units and the net price (including fixed margins) determine
 the real discount. Unmapped archive suppliers are visible but cannot receive an order.
 Discounts are the owner's to see (costs.read), as on the smart order (#402).
+A discount that cannot be right never ranks (N1, review 15/12/2026): a real discount above the pharmacy's ceiling
+(a setting, 60% until the owner changes it), a net price of 0, or more than 20 points above the item's next best
+supplier. The quote stays on the screen, is never the best supplier nor «أرخص» on the order cost, and the row says
+«خصم غير منطقي — راجع» with its invoice and date (check_discounts). An archive line paid 0 or less is skipped like a
+quantity of 0, and an archive line saved without its list price has no discount (N9: never today's price).
 """
 from __future__ import annotations
 
@@ -55,6 +60,13 @@ MAX_PACKS = 100000
 KEY = "purchase_orders"
 LINE_STATUS = ("sent", "arrived", "partial", "na")
 CLASS_AR = {"regular": "منتظم", "semi": "شبه منتظم", "irregular": "متقطع", "dead": "راكد"}
+# N1 (review 15/12/2026): the plausibility line. The ceiling is the pharmacy's setting (org_settings, no database
+# change); the 20 points and the zero price are fixed.
+DISCOUNT_CEILING_KEY = "purchase_discount_ceiling_bp"
+DISCOUNT_CEILING_DEFAULT = 6000          # 60%: a real discount above it is a slip to check, not the best price
+DISCOUNT_CEILING_MIN, DISCOUNT_CEILING_MAX = 100, 10000
+DISCOUNT_GAP_BP = 2000                   # more than 20 points above the item's next best supplier: the same
+IMPLAUSIBLE_AR = "خصم غير منطقي — راجع"
 
 
 # ------------------------------------------------------------------ the rules (pure)
@@ -383,6 +395,81 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
     return on_order, arrived, ask
 
 
+# ------------------------------------------------------------------ the plausibility line (N1, review 15/12/2026)
+def discount_ceiling(db: Database, org_id: str) -> int:
+    """The pharmacy's ceiling for a believable real purchase discount, in basis points; 60% until it is set.
+    A damaged stored value reads as the default."""
+    r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, DISCOUNT_CEILING_KEY))
+    try:
+        v = int(str(r["value"]).strip()) if r else DISCOUNT_CEILING_DEFAULT
+    except (TypeError, ValueError):
+        return DISCOUNT_CEILING_DEFAULT
+    return v if DISCOUNT_CEILING_MIN <= v <= DISCOUNT_CEILING_MAX else DISCOUNT_CEILING_DEFAULT
+
+
+def set_discount_ceiling(db: Database, ctx: Context, bp) -> int:
+    """Set the ceiling (basis points, 6000 = 60%), with its audit record. Nothing else changes: the plan and the
+    order cost read it on their next call."""
+    ctx.require("settings.manage")
+    from ..core.numbers import whole_number
+    try:
+        n = whole_number(bp)
+    except (TypeError, ValueError):
+        raise ValidationFailed("سقف الخصم لازم رقم صحيح") from None
+    if not DISCOUNT_CEILING_MIN <= n <= DISCOUNT_CEILING_MAX:
+        raise ValidationFailed("سقف الخصم لازم من 1% لـ 100%")
+    with db.transaction():
+        before = discount_ceiling(db, ctx.org_id)
+        db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
+                   " DO UPDATE SET value=excluded.value", (ctx.org_id, DISCOUNT_CEILING_KEY, str(n)))
+        audit.record(db, ctx, "settings.purchase_discount_ceiling", "organization", ctx.org_id,
+                     before={"bp": before}, after={"bp": n})
+    return n
+
+
+def _doubt(rec: dict, ceiling: int) -> str | None:
+    """What is wrong with one purchase's price on its own: paid 0, or a real discount above the ceiling."""
+    net, bp = rec.get("unit_net_price"), rec.get("discount_bp")
+    if net is not None and int(net) <= 0:
+        return "zero_price"
+    if bp is not None and int(bp) > ceiling:
+        return "ceiling"
+    return None
+
+
+def _judge(quotes: list[dict], ceiling: int) -> None:
+    """Marks in place each supplier's latest purchase of one item (`quotes`) whose discount cannot be right:
+    "zero_price", "ceiling", or "gap" = more than DISCOUNT_GAP_BP above the next best supplier's real discount (any
+    supplier listed for the item, stopped or not mapped included: it is what the market gave). A marked quote stays
+    on the screen but is never the best supplier and never «أرخص». The plan and the order cost judge the same way."""
+    for q in quotes:
+        q["implausible"] = _doubt(q, ceiling)
+    ok = sorted((q for q in quotes if q["implausible"] is None and q.get("discount_bp") is not None),
+                key=lambda q: -int(q["discount_bp"]))
+    if len(ok) > 1 and int(ok[0]["discount_bp"]) - int(ok[1]["discount_bp"]) > DISCOUNT_GAP_BP:
+        ok[0]["implausible"] = "gap"
+
+
+def _pct(bp) -> str:
+    """Basis points the way the screen writes a discount (12.50%), from integers only."""
+    bp = int(bp)
+    sign, bp = ("-" if bp < 0 else ""), abs(bp)
+    return f"{sign}{bp // 100}.{bp % 100:02d}%"
+
+
+def _odd_text(rec: dict, ceiling: int) -> str:
+    """The line the owner reads: which supplier's price is wrong and why, on which invoice, of which day."""
+    why, bp = rec.get("implausible"), rec.get("discount_bp")
+    what = ("اتسجل بسعر صافي صفر" if why == "zero_price" or bp is None else
+            f"خصمه {_pct(bp)} فوق السقف {_pct(ceiling)}" if why == "ceiling" else
+            f"خصمه {_pct(bp)} أعلى من المورد اللي بعده بأكتر من {DISCOUNT_GAP_BP // 100} نقطة")
+    no = rec.get("invoice_no")
+    paper = (f"فاتورة إي ستوك {no}" if rec.get("source") == "estock" else f"فاتورة {no}") if no else "فاتورة من غير رقم"
+    day = str(rec.get("date") or "")
+    when = f"{day[8:10]}/{day[5:7]}/{day[:4]}" if len(day) >= 10 else (day or "تاريخ مش معروف")
+    return f"{IMPLAUSIBLE_AR}: {rec.get('supplier') or 'مورد'} {what} ({paper} بتاريخ {when})"
+
+
 # ------------------------------------------------------------------ the plan
 def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: dict, item_ids):
     params = {"org": ctx.org_id, "branch": ctx.branch_id, "since": since, "until": until,
@@ -390,10 +477,10 @@ def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: di
     # Drive the join by invoice and use the line's invoice index, even when there are many lines in the org.
     for r in db.all(f"""
             WITH invoices AS MATERIALIZED (
-                SELECT p.id, p.supplier_id, p.approved_at, {PURCHASE_DAY_SQL} day
+                SELECT p.id, p.supplier_id, p.approved_at, p.invoice_no, {PURCHASE_DAY_SQL} day
                 FROM purchase_invoices p WHERE p.org_id=:org AND p.branch_id=:branch AND p.status='approved'
             )
-            SELECT l.item_id, p.supplier_id, p.id inv, p.day day, p.approved_at approved_at,
+            SELECT l.item_id, p.supplier_id, p.id inv, p.invoice_no invoice_no, p.day day, p.approved_at approved_at,
                    l.qty, l.bonus_qty, l.public_price, l.discount_bp,
                    l.unit_net_price + l.distributor_margin unit_net_price, l.raw_name, l.match_status, l.match_method
             FROM invoices p CROSS JOIN purchase_invoice_lines l ON l.invoice_id=p.id
@@ -405,6 +492,7 @@ def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: di
         yield {"item_id": r["item_id"], "supplier_id": r["supplier_id"], "supplier": sup["name"] if sup else None,
                "date": r["day"], "qty": r["qty"], "bonus": r["bonus_qty"] or 0, "public_price": r["public_price"],
                "unit_net_price": r["unit_net_price"], "source": "program", "inv": r["inv"], "raw_name": r["raw_name"],
+               "invoice_no": (str(r["invoice_no"]).strip() or None) if r["invoice_no"] is not None else None,
                "active": bool(sup and sup["is_active"]),
                "discount_bp": real_discount_bp(r["public_price"], r["unit_net_price"], r["qty"],
                                               r["bonus_qty"], r["discount_bp"]),
@@ -473,28 +561,26 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
         # Exported IDs are text. Match the two numeric renderings and ignore padding before reading a quote.
         product_ids = json.dumps([raw for eid in items for raw in (eid, eid + ".0")])
         sql = f"""SELECT {pid} pid, {inv} inv, substr({at},1,10) day, {a.col(head, "vendor_id", "h")} vid,
+                         {a.col(head, "bill_number", "h")} bill,
                          {a.col(lines, "amount", "l")} qty, {a.col(lines, "bouns", "l")} bonus,
                          {a.col(lines, "sell_price", "l")} public, {a.col(lines, "buy_price", "l")} net
                   FROM "e_Purchase_details" l JOIN "e_Purchase_header" h
                     ON {a.col(lines, "purchase_id", "l")}={inv}
                   WHERE trim({pid}) IN (SELECT value FROM json_each(?)) AND substr({at},1,10) BETWEEN ? AND ?
                   ORDER BY day DESC, replace({at}, ' ', 'T') DESC, {entered} DESC, {inv} DESC, l.rowid"""
-        product_prices = None
         for r in _archive_rows(eh.archive_path(db), con, ctx.org_id, sql, (product_ids, since, until)):
             qty, bonus = eh._dec(r["qty"]), eh._dec(r["bonus"]) or 0
-            if qty is None or qty <= 0 or bonus < 0:
-                continue
             public, net = eh._dec(r["public"]), eh._dec(r["net"])
-            if (public is None or public <= 0) and a.has("Products"):
-                if product_prices is None:
-                    product_prices = {_id(row["id"]): row["price"] for row in a.rows(
-                        f'SELECT {a.col("Products", "product_id")} id, {a.col("Products", "sell_price")} price'
-                        ' FROM "e_Products"')}
-                public = eh._dec(product_prices.get(_id(r["pid"])))
+            # A line paid 0 or less (a gift, a transfer, «مصادر متفرقة») is no purchase price: skipped like a quantity
+            # of 0 (N1). A line with no net price at all stays, with no discount, as before.
+            if qty is None or qty <= 0 or bonus < 0 or (net is not None and net <= 0):
+                continue
             # The discount comes from the exact prices (0.8549 against 1.0000 is 14.51%, not 15.00%). Only the
             # prices shown next to it are rounded to the piaster, and the discount is rounded once, at the end.
+            # N9: a line saved without its own list price has no discount. The item's price in E-Stock today is not
+            # the price it was bought against (75.00 for a 100.00 box read 50% once the box was 150.00).
             exact_public = public if public is not None and public > 0 else None
-            exact_net = net if net is not None and net >= 0 else None
+            exact_net = net
             public = piasters(exact_public) if exact_public is not None else None
             net = piasters(exact_net) if exact_net is not None else None
             disc = None
@@ -509,6 +595,8 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
                    "date": r["day"], "qty": int(qty) if qty == int(qty) else str(qty),
                    "bonus": int(bonus) if bonus == int(bonus) else str(bonus), "public_price": public,
                    "unit_net_price": net, "source": "estock", "inv": r["inv"], "raw_name": None,
+                   # the paper number E-Stock kept, else its own purchase number: both find it in the old invoices
+                   "invoice_no": eh._txt(r["bill"]) or _id(r["inv"]) or None,
                    "active": bool(sup and sup["is_active"]), "discount_bp": disc, "unsure": False}
 
 
@@ -604,23 +692,32 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
 
     last, per = _purchases(db, ctx, today, sups, {it["id"] for it, *_ in needed})
     lap("purchases")
-    rows = []
+    ceiling = discount_ceiling(db, o) if see else None
+    rows, odd_of = [], {}
     for it, pk, asked, units, cls, avg, expired, on_hand, arrived, on_order, qty, shown in needed:
         iid = it["id"]
         counts[cls] += 1
+        histories = per.get(iid, {})
+        if see:
+            _judge([recs[0] for recs in histories.values()], ceiling)
         side = []
-        for recs in per.get(iid, {}).values():
+        for recs in histories.values():
             rec = recs[0]
             s = sups.get(rec["supplier_id"]) or {}
+            prev = recs[1] if len(recs) > 1 else None
             side.append({k: rec.get(k) for k in ("supplier_id", "supplier", "active", "discount_bp", "date",
                                                  "unsure", "raw_name", "source", "estock_supplier_id", "bonus",
-                                                 "unit_net_price")} |
-                        {"prev_bp": recs[1]["discount_bp"] if len(recs) > 1 else None, "kind": s.get("supplier_type")})
+                                                 "unit_net_price", "implausible")} |
+                        {"prev_bp": prev["discount_bp"] if prev else None, "kind": s.get("supplier_type"),
+                         # a slip on the invoice before stays shown as recorded, and is never compared with
+                         "_prev_ok": bool(see and prev and prev["discount_bp"] is not None
+                                          and _doubt(prev, ceiling) is None)})
         best = None
         if see:
             side.sort(key=lambda x: (not x["active"], -(x["discount_bp"] if x["discount_bp"] is not None else -1)))
-            best = next((x for x in side if x["active"] and x["discount_bp"] is not None), None) \
-                or next((x for x in side if x["active"]), None)
+            # N1: a quote that cannot be right is never the recommendation, not even as the only active supplier
+            best = next((x for x in side if x["active"] and x["discount_bp"] is not None and not x["implausible"]),
+                        None) or next((x for x in side if x["active"] and not x["implausible"]), None)
         lst = last.get(iid)
         flags = []
         price = it["public_price"]
@@ -632,7 +729,11 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
         if best and best["discount_bp"] is not None:
             if official is not None and best["discount_bp"] < official:
                 flags.append("below_official")
-            ref = [x for x in ((lst or {}).get("discount_bp"), best["prev_bp"]) if x is not None]
+            # only believable discounts are a reference: a slip on the last purchase or on the invoice before would
+            # make every honest price read «lower than last time»
+            last_ok = lst is not None and not (lst.get("implausible") or _doubt(lst, ceiling))
+            ref = [x for x in ((lst or {}).get("discount_bp") if last_ok else None,
+                               best["prev_bp"] if best["_prev_ok"] else None) if x is not None]
             if ref and best["discount_bp"] < max(ref):
                 flags.append("below_last")
         unsure = next((x for x in (best, lst) if x and x.get("unsure")), None)   # the recommended one too (Codex P2)
@@ -653,21 +754,35 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
                            f" مش محسوبة في الطريق بعد {SENT_DAYS} يوم")
         if expired:
             reasons.append(f"منتهي ومش محسوب: {expired} وحدة")
+        # N1: every quote that cannot be right, said on the row with its invoice and date (whoever reads costs only)
+        odd = [recs[0] for recs in histories.values() if recs[0].get("implausible")] if see else []
+        reasons.extend(_odd_text(rec, ceiling) for rec in odd)
+        if odd:
+            odd_of[iid] = odd
         if not see:
             # Use a cost-independent tiebreaker when suppliers share a display name.
-            side = sorted(({**x, "discount_bp": None, "prev_bp": None, "bonus": None, "unit_net_price": None} for x in side),
+            side = sorted(({**x, "discount_bp": None, "prev_bp": None, "bonus": None, "unit_net_price": None,
+                            "implausible": None} for x in side),
                           key=lambda x: (x["supplier"] or "", x["supplier_id"] or "", x["estock_supplier_id"] or ""))
             lst = {k: lst[k] for k in ("supplier_id", "supplier", "date", "active")} if lst else None
         unsure_raw = unsure["raw_name"] if unsure else None
-        side = [{k: v for k, v in x.items() if k not in ("unsure", "raw_name")} for x in side]
+        side = [{k: v for k, v in x.items() if k not in ("unsure", "raw_name", "_prev_ok")} for x in side]
         if best:
-            best = {k: v for k, v in best.items() if k not in ("unsure", "raw_name")}
+            best = {k: v for k, v in best.items() if k not in ("unsure", "raw_name", "_prev_ok")}
         rows.append({"unsure_raw": unsure_raw, "item_id": iid, "code": it["code"], "label": it["name_en"] or it["name_ar"], "pack_size": pk,
                      "public_price": price, "on_hand": on_hand, "arrived": arrived, "on_order": on_order,
                      "expired": expired, "units": units, "avg_month": round(float(avg), 2), "class": cls,
                      "qty": qty, "asked": asked, "shown": shown, "supply": not it["drug"], "flags": flags,
+                     "implausible_discount": bool(odd),
                      "suppliers": side, "best": best, "last": lst, "reasons": reasons})
     rows.sort(key=lambda r: (not r["asked"], -(r["public_price"] or 0) * r["qty"]["30"], r["label"] or ""))
+    # the plan's check list for discounts, in the rows' order: what to look at on which old invoice
+    check_discounts = [{"item_id": r["item_id"], "label": r["label"], "supplier_id": rec["supplier_id"],
+                        "supplier": rec["supplier"], "estock_supplier_id": rec.get("estock_supplier_id"),
+                        "discount_bp": rec["discount_bp"], "why": rec["implausible"], "source": rec["source"],
+                        "inv": rec["inv"], "invoice_no": rec.get("invoice_no"), "date": rec["date"],
+                        "text": _odd_text(rec, ceiling)}
+                       for r in rows for rec in odd_of.get(r["item_id"], ())]
     ids = {r["item_id"] for r in rows}
     no_sup = [{"item_id": r["item_id"], "label": r["label"], "why": "no_supplier"} for r in rows
               if r["shown"] and not any(x["active"] for x in r["suppliers"])]
@@ -679,6 +794,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     lap("rows")
     return {"rows": rows, "months": months, "periods": list(PERIODS), "period_default": PERIOD_DEFAULT,
             "counts": counts, "ask_about": ask_about, "check_names": check, "expensive_from": expensive_from,
+            "check_discounts": check_discounts, "discount_ceiling_bp": ceiling,
             "suppliers": [{"id": s, "name": sups[s]["name"], "kind": sups[s]["supplier_type"]} for s in used],
             "all_suppliers": [{"id": k, "name": v["name"]} for k, v in sups.items() if v["is_active"]],
             "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm}
@@ -714,7 +830,9 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
     Read-only: no price is changed and nothing is ordered. The price of a line is the net price per box on that
     supplier's latest purchase in the last year (bonus already inside real_discount_bp), the same figure the split
     recommends on. A line whose supplier has no purchase in that year has no known price and is counted, never
-    guessed; the E-Stock archive counts as a purchase. Costs only for whoever may read costs (as on #402)."""
+    guessed; the E-Stock archive counts as a purchase. A price the plan marks as implausible (N1) is no known price
+    either: its line says why ("implausible"), and it is never the cheaper one. Costs only for whoever may read
+    costs (as on #402)."""
     ctx.require("purchases.read")
     ctx.require("costs.read")
     if not isinstance(groups, list) or len(groups) > 100:
@@ -752,8 +870,10 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
         if g["supplier_id"] and g["supplier_id"] not in sups:
             raise NotFound("المورد غير موجود")
     _last, per = _purchases(db, ctx, day, sups, item_ids)
+    ceiling = discount_ceiling(db, ctx.org_id)
     prices = {}
     for iid, histories in per.items():
+        _judge([recs[0] for recs in histories.values()], ceiling)        # the same line as the plan (N1)
         for key, recs in histories.items():
             rec = recs[0]
             if key[0] != "program" or not rec.get("supplier_id"):
@@ -764,7 +884,8 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
                 continue
             prices.setdefault(iid, {})[rec["supplier_id"]] = {
                 **p, "supplier": rec.get("supplier"), "active": bool(rec.get("active")),
-                "date": rec.get("date")}
+                "date": rec.get("date"), "implausible": rec.get("implausible"),
+                "text": _odd_text(rec, ceiling) if rec.get("implausible") else None}
     total, unknown, per_group = 0, 0, []
     for g in clean:
         gcost, gunknown, glines = 0, 0, []
@@ -772,6 +893,11 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
             iid, packs = ln["item_id"], ln["packs"]
             known = prices.get(iid, {})
             mine = known.get(g["supplier_id"]) if g["supplier_id"] else None
+            odd = None
+            if mine is not None and mine["implausible"]:
+                # N1: a price nobody believes is no price: the line counts as unknown, never added up or compared
+                odd = {"why": mine["implausible"], "bp": mine["bp"], "date": mine["date"], "text": mine["text"]}
+                mine = None
             # the exact box price times the packs, rounded once: 300 boxes of 66.66... cost 20000, not 20100
             cost = _half_up(mine["exact"] * packs) if mine else None
             if cost is None:
@@ -782,8 +908,9 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
             if mine is not None:
                 # the money decides: the cheapest box delivered among the suppliers we can still buy from. The
                 # discount stays beside it only to say why; the split ranks by discount, the money by price.
-                best = min((v for k, v in known.items() if v["active"] and k != g["supplier_id"]),
-                           key=lambda v: v["exact"], default=None)
+                # A price that cannot be right (N1: a 99% slip, a gift typed in at 0.00) is never «أرخص».
+                best = min((v for k, v in known.items() if v["active"] and k != g["supplier_id"]
+                            and not v["implausible"]), key=lambda v: v["exact"], default=None)
                 if best is not None and best["exact"] < mine["exact"]:
                     # the saving is exact too, rounded once at the line (Codex P1 on #625). Under half a piaster on
                     # this whole order there is nothing to save, and a note saying 0 is not worth the screen space.
@@ -794,7 +921,7 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
             glines.append({"item_id": iid, "label": items[iid]["label"], "packs": packs,
                            "net_unit": mine["net"] if mine else None, "eff_unit": mine["eff"] if mine else None,
                            "date": mine["date"] if mine else None, "bp": mine["bp"] if mine else None,
-                           "cost": cost, "cheaper": cheaper})
+                           "cost": cost, "cheaper": cheaper, "implausible": odd})
         sid = g["supplier_id"]
         per_group.append({"supplier_id": sid, "supplier": (sups.get(sid) or {}).get("name"),
                           "lines": len(glines), "packs": sum(x["packs"] for x in glines), "cost": gcost,
