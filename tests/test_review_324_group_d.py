@@ -392,10 +392,16 @@ class TestS31RoundOnceAfterMultiplying(_Base):
         self.assertEqual((r["total"], len(r["lines"])), (2400, 1))
 
     def test_one_unit_of_three_is_a_third_rounded_once(self):
-        r = returns.create(self.db, self.ctx, self.a, [{"item_id": self.it, "batch_id": self.b, "qty_base": 1, "reason": "expired"}])
-        self.assertEqual(r["total"], 33)
-        r = returns.create(self.db, self.ctx, self.a, [{"item_id": self.it, "batch_id": self.b, "qty_base": 2, "reason": "expired"}])
-        self.assertEqual(r["total"], 67)
+        # owner 15/12/2026: one or two units of a box of three no longer go back to a supplier at all (whole
+        # boxes only); two boxes are 200, never 2 x 3 x 33 = 198
+        from app.core.errors import ValidationFailed
+        for q in (1, 2):
+            with self.assertRaises(ValidationFailed) as e:
+                returns.create(self.db, self.ctx, self.a, [{"item_id": self.it, "batch_id": self.b, "qty_base": q,
+                                                            "reason": "expired"}])
+            self.assertEqual(e.exception.code, "return_whole_box")
+        r = returns.create(self.db, self.ctx, self.a, [{"item_id": self.it, "batch_id": self.b, "qty_base": 6, "reason": "expired"}])
+        self.assertEqual(r["total"], 200)
 
     def test_staff_who_may_not_see_values_get_no_value_from_the_answer(self):
         uid = people.add_user(self.db, self.ctx, username="store", full_name="x", password="Staff-Pass-2026",
