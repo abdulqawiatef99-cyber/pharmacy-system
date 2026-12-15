@@ -295,7 +295,7 @@ class AutoBackup:
                     backup_location.save(self.state_dir, target, old)
                 except OSError as e:
                     raise ValidationFailed(f"مش قادر أحفظ الاختيار في فولدر البيانات ({e.__class__.__name__})؛ "
-                                           "ماغيرتش حاجة، والنسخ اللي اتنسخت فاضلة في الفولدر الجديد")
+                                           "لم يتغير شيء، والنسخ اللي اتنسخت فاضلة في الفولدر الجديد")
         self.wake.set()
         log.info("backups folder moved from %s to %s (%d copied)", old, target, done["copied"])
         return {"changed": True, "folder": str(target), "previous": str(old), **done}

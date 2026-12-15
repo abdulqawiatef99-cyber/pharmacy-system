@@ -207,7 +207,7 @@ def copy_all(src: Path, dst: Path, sha256) -> dict:
     try:
         files = files_in(src, strict=True)
     except Unreadable as e:
-        raise ValidationFailed(f"مش قادر أقرا فولدر النسخ الحالي كله ({e.__class__.__name__})؛ ماغيرتش حاجة، "
+        raise ValidationFailed(f"مش قادر أقرا فولدر النسخ الحالي كله ({e.__class__.__name__})؛ لم يتغير شيء، "
                                "عشان مفيش نسخة تفضل وراك من غير ما تتنسخ")
     todo, already = [], 0
     for f in files:
@@ -217,7 +217,7 @@ def copy_all(src: Path, dst: Path, sha256) -> dict:
                 already += 1
                 continue
             raise ValidationFailed(f"في الفولدر الجديد ملف بنفس اسم نسخة موجودة ومحتواه مختلف ({f.name})؛ "
-                                   "ماغيرتش حاجة. اختر فولدر فاضي")
+                                   "لم يتغير شيء. اختر فولدر فاضي")
         todo.append((f, out))
     need = sum(f.stat().st_size for f, _ in todo)
     try:
@@ -227,7 +227,7 @@ def copy_all(src: Path, dst: Path, sha256) -> dict:
     if free is not None and free < need + MARGIN:
         mb = 1024 ** 2
         raise ValidationFailed(f"المساحة الفاضية في الفولدر الجديد {free // mb:,} ميجا والنسخ محتاجة حوالي "
-                               f"{(need + MARGIN) // mb:,} ميجا؛ ماغيرتش حاجة")
+                               f"{(need + MARGIN) // mb:,} ميجا؛ لم يتغير شيء")
     copied, nbytes = 0, 0
     for f, out in todo:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -235,10 +235,10 @@ def copy_all(src: Path, dst: Path, sha256) -> dict:
         try:
             shutil.copy2(f, part)                     # keeps the file's time: the list on the screen sorts by it
             if sha256(part) != sha256(f):
-                raise ValidationFailed(f"النسخة الجديدة من {f.name} مش مطابقة للأصل؛ ماغيرتش حاجة. جرّب قرص تاني")
+                raise ValidationFailed(f"النسخة الجديدة من {f.name} مش مطابقة للأصل؛ لم يتغير شيء. جرّب قرص تاني")
             part.replace(out)
         except OSError as e:
-            raise ValidationFailed(f"نسخ {f.name} للفولدر الجديد فشل ({e.__class__.__name__})؛ ماغيرتش حاجة")
+            raise ValidationFailed(f"نسخ {f.name} للفولدر الجديد فشل ({e.__class__.__name__})؛ لم يتغير شيء")
         finally:
             part.unlink(missing_ok=True)
         copied += 1
