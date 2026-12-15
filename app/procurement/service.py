@@ -115,8 +115,7 @@ class Procurement:
     def _all_items(self, ctx: Context, window_days: int) -> dict:
         """What suggest() and stock_health() need for every item, in four questions instead of four per item
         (#253 / #304 B6: 16,000 to 180,000 small queries took 12-25 s and held every other screen meanwhile).
-        Same figures as _usage / _sellable / _on_order give for one item; "stale_drafts" are the drafts too old
-        to count as coming, for the purchases plan's «اسأل عنها» (_stale_drafts)."""
+        Same figures as _usage / _sellable / _on_order give for one item."""
         o, b, start = ctx.org_id, ctx.branch_id, (self.today - timedelta(days=window_days)).isoformat()
         sold = {r["item_id"]: -int(r["q"]) for r in self.db.all(
             # the window's sales are read through (org, type, time) and only then grouped. Asked in one plain
@@ -134,14 +133,13 @@ class Procurement:
             " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
             " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + NOT_COVER + " GROUP BY sb.item_id",
             (self.today.isoformat(), o, b))}
-        since = self._draft_since()
         on_order = {r["item_id"]: int(r["q"]) for r in self.db.all(
             "SELECT l.item_id, coalesce(sum((l.qty + l.bonus_qty) * i.pack_size),0) q"
             " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id"
             " JOIN items i ON i.id=l.item_id WHERE p.org_id=? AND p.branch_id=? AND p.status='draft'"
-            " AND p.created_at >= ? AND l.item_id IS NOT NULL AND l.qty IS NOT NULL GROUP BY l.item_id", (o, b, since))}
-        return {"sold": sold, "periods": periods, "stock": stock, "on_order": on_order,
-                "stale_drafts": self._stale_drafts(ctx, since)}
+            " AND p.created_at >= ? AND l.item_id IS NOT NULL AND l.qty IS NOT NULL GROUP BY l.item_id",
+            (o, b, self._draft_since()))}
+        return {"sold": sold, "periods": periods, "stock": stock, "on_order": on_order}
 
     def _draft_since(self) -> str:
         """A draft purchase invoice entered from this time on counts as goods coming; an older one was left half
@@ -151,11 +149,13 @@ class Procurement:
         from .purchase_plan import SENT_DAYS, _now      # here, not on top: purchase_plan -> smart_order -> this module
         return _now(self.today - timedelta(days=SENT_DAYS))
 
-    def _stale_drafts(self, ctx: Context, since: str) -> list[dict]:
-        """The drafts entered before `since`, for the purchases plan's «اسأل عنها»: one line per draft and item,
-        oldest draft first, in the shape the list's other lines have. "missing_packs" are the boxes on the draft
-        (paid + free) that no longer count as coming; "since" is the day it was entered, as the purchases list
-        shows it («تاريخ الإدخال على السيستم»), and the «مسلسل» there finds it."""
+    def _stale_drafts(self, ctx: Context) -> list[dict]:
+        """The drafts too old to count as coming (entered before _draft_since()), for the purchases plan's
+        «اسأل عنها»: one line per draft and item, oldest draft first, in the shape the list's other lines have.
+        "missing_packs" are the boxes on the draft (paid + free) that no longer count as coming; "since" is the
+        day it was entered, as the purchases list shows it («تاريخ الإدخال على السيستم»), and the «مسلسل» there
+        finds it. Asked by the plan alone: stock health and the suggestions keep their fixed number of questions."""
+        since = self._draft_since()
         out = []
         for r in self.db.all(
                 "SELECT p.id, p.serial_no, p.invoice_no, p.created_at, coalesce(s.name, p.supplier_name_raw) supplier,"

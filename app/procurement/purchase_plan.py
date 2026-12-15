@@ -671,7 +671,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     ids = {r["item_id"] for r in rows}
     no_sup = [{"item_id": r["item_id"], "label": r["label"], "why": "no_supplier"} for r in rows
               if r["shown"] and not any(x["active"] for x in r["suppliers"])]
-    ask_about = no_sup + [a for a in ask + d["stale_drafts"] if a["item_id"] in pack]     # + old drafts (N4)
+    ask_about = no_sup + [a for a in ask + p._stale_drafts(ctx) if a["item_id"] in pack]     # + old drafts (N4)
     check = [{"item_id": r["item_id"], "label": r["label"], "raw_name": r["unsure_raw"],
               "pack_size": r["pack_size"]} for r in rows if r["unsure_raw"] is not None]
     used = sorted({(r["best"] or {}).get("supplier_id") for r in rows} - {None},  # empty without costs.read
