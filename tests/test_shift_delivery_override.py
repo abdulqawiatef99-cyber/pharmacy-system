@@ -272,3 +272,43 @@ class TestTheOwnerAlone(PlanCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheOwnerAloneOtherPaths(TestTheOwnerAlone):
+    """Review of #836: the open path, and the self-approval stays on the courier guard only."""
+
+    def test_owner_alone_opens_over_unchecked_courier_cash(self):
+        self.courier_cash()
+        owner = self.ctx.user_id
+        ch = self.refused(self.c, "سبب", "c1")
+        tok = self.check(self.c, owner, self.OWNER_PIN, ch).json()["token"]
+        r = self.c.post("/api/cash/close", json=self.close_body("سبب"),
+                        headers={**H, "Idempotency-Key": "c1", "X-Approval": tok})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = {"opening_cash": 10000, "note": "المندوب لسه"}
+        r = self.c.post("/api/cash/open", json=body, headers={**H, "Idempotency-Key": "o1"})
+        self.assertEqual(r.json()["error"]["code"], "deliveries_unchecked_open", r.text)
+        ch = r.json()["error"]["details"]["challenge"]
+        ids = [a["id"] for a in self.c.get("/api/approvers", headers=H).json()["approvers"]]
+        self.assertIn(owner, ids)
+        chk = self.c.post("/api/approvals/check",
+                          json={"permission": "cash.close", "path": "/api/cash/open", "method": "POST", "challenge": ch},
+                          headers={**H, "X-Approver": owner, "X-Approver-Pin": self.OWNER_PIN})
+        self.assertEqual(chk.status_code, 200, chk.text)
+        r = self.c.post("/api/cash/open", json=body,
+                        headers={**H, "Idempotency-Key": "o1", "X-Approval": chk.json()["token"]})
+        self.assertEqual(r.status_code, 201, r.text)
+        after = json.loads(self.db.one(
+            "SELECT after_json FROM audit_log WHERE action='cash.delivery_override_open'")["after_json"])
+        self.assertTrue(after.get("self_approved"))
+
+    def test_self_approval_is_refused_for_another_permission_or_path(self):
+        self.courier_cash()
+        owner = self.ctx.user_id
+        ch = self.refused(self.c, "سبب", "c1")
+        for perm, path in (("cash.manage", "/api/cash/close"), ("cash.close", "/api/cash/movements")):
+            r = self.c.post("/api/approvals/check",
+                            json={"permission": perm, "path": path, "method": "POST", "challenge": ch},
+                            headers={**H, "X-Approver": owner, "X-Approver-Pin": self.OWNER_PIN})
+            self.assertEqual(r.status_code, 422, (perm, path, r.text))
+            self.assertNotIn("token", r.json())
