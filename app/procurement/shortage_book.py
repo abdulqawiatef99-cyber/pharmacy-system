@@ -176,8 +176,21 @@ def convert(db: Database, ctx: Context, message_id: str, item_id: str, qty=None)
         if not it or (it["hidden"] and not ctx.can("items.hidden")):  # as the shortage list: a hidden item is not seen
             raise NotFound("الصنف غير موجود")
         note = (m["body"] or "").strip()[:suppliers.NOTE_MAX]         # the note has its own, shorter, ceiling
-        n = db.execute("UPDATE items SET shortage_at=?, shortage_by=? WHERE id=? AND org_id=?",
-                       (local_today().isoformat(), ctx.user_id, item_id, ctx.org_id)).rowcount
+        # Review of release 35 (15/12/2026, P1): the item may be on the shortage list already, with a note and a
+        # quantity somebody wrote. The message is added to them, never written over them: a picture-only message
+        # keeps the note as it is, a message with text goes after it, an empty quantity keeps the one asked for,
+        # and the day and the person who first marked the item short stay theirs.
+        had = suppliers._notes(db, ctx.org_id).get(item_id) or {}
+        old_note = (had.get("note") or "").strip()
+        if old_note and note and note not in old_note:
+            note = f"{old_note} · {note}"[:suppliers.NOTE_MAX]
+        elif old_note:
+            note = old_note
+        if (qty is None or (isinstance(qty, str) and not qty.strip())) and had.get("qty"):
+            qty = had["qty"]
+        n = db.execute("UPDATE items SET shortage_by=CASE WHEN shortage_at IS NULL THEN ? ELSE shortage_by END,"
+                       " shortage_at=coalesce(shortage_at, ?) WHERE id=? AND org_id=?",
+                       (ctx.user_id, local_today().isoformat(), item_id, ctx.org_id)).rowcount
         if not n:
             raise NotFound("الصنف غير موجود")
         audit.record(db, ctx, "item.shortage", "item", item_id, after={"on": True, "book_message": message_id})
