@@ -157,6 +157,20 @@ _KINDS = {
     "purchase": ("Purchase_header", "purchase_id", "Purchase_details", "vendor_id", "suppliers", "purchases.read",
                  "total_bill"),
 }
+# An old purchase invoice's money is a purchase price: like the program's own purchase list (review M-039), the
+# total and how it was paid go only to a person with costs.read; the rest of the row stays (review N7, 15/12).
+COST_HEAD_FIELDS = ("total", "cash", "network")
+# a purchase line without costs.read keeps only these (an allow-list: its discount, line total, return price or any
+# other money column gives its purchase price away; the list price stays, like a draft's)
+PURCHASE_LINE_PUBLIC_FIELDS = ("source", "item_id", "item", "estock_product_id", "qty", "returned", "bonus", "price",
+                               "expiry")
+
+
+def _hide_archive_cost(kind: str, ctx: Context, row: dict) -> dict:
+    if kind == "purchase" and not ctx.can("costs.read"):
+        for key in COST_HEAD_FIELDS:
+            row.pop(key, None)
+    return row
 
 
 def invoices(db: Database, ctx: Context, kind: str = "sale", *, q: str | None = None, date_from: str | None = None,
@@ -209,12 +223,12 @@ def invoices(db: Database, ctx: Context, kind: str = "sale", *, q: str | None = 
                       (*params, _limit(limit)))
         m = a.map(pmap)
     names = _names(db, ctx, pmap, [m.get(r["party"]) for r in rows])
-    return [{"source": SOURCE, "kind": kind, "estock_id": r["id"], "bill_number": _txt(r["bill"]), "day": _day(r["at"]),
+    return [_hide_archive_cost(kind, ctx, {"source": SOURCE, "kind": kind, "estock_id": r["id"], "bill_number": _txt(r["bill"]), "day": _day(r["at"]),
              "at": r["at"], "party_id": m.get(r["party"]), "party": names.get(m.get(r["party"])),
              "estock_party_id": r["party"], "total": _egp(r["total"]), "cash": _egp(r["cash"]),
              "network": _egp(r["network"]), "ticket_name": _txt(r["tname"]), "ticket_ref": _txt(r["tref"]),
              "ticket_no": _txt(r["tno"]),
-             **({"sale_id": r["sale"]} if kind == "sale_return" else {})} for r in rows]
+             **({"sale_id": r["sale"]} if kind == "sale_return" else {})}) for r in rows]
 
 
 def invoice(db: Database, ctx: Context, kind: str, estock_id: str) -> dict:
@@ -246,6 +260,8 @@ def invoice(db: Database, ctx: Context, kind: str, estock_id: str) -> dict:
                      "price": _egp(r["sp"]), "return_price": _egp(r["bp"]), "total": _egp(r["total"]),
                      "discount": _egp(r["disc"]), "expiry": _day(r["exp"]) or None,
                      **({"cost": _egp(r["cost"])} if show_cost else {})} for r in rows]
+    if kind == "purchase" and not show_cost:
+        out["lines"] = [{k: v for k, v in line.items() if k in PURCHASE_LINE_PUBLIC_FIELDS} for line in out["lines"]]
     return out
 
 
@@ -332,6 +348,8 @@ def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500, 
                        "expiry": _day(r["exp"]) or None}
                 if show_cost:
                     row["cost"] = _egp(r["cost"])
+                elif k == "purchase":               # a purchase line's price is its buy price (review N7)
+                    row.pop("price")
                 out.append(row)
     out.sort(key=lambda r: r["at"] or "", reverse=True)
     if kind:                                       # the filter runs over the whole archive, before the cut
@@ -357,7 +375,10 @@ def statement(db: Database, ctx: Context, kind: str, party_id: str) -> list[dict
         ctx.require("sales.read")
         table, pfx, idc, pmap, ptable = "Gedo_customers", "gc", "customer_id", "customers", "customers"
     elif kind == "supplier":
+        # the supplier's money account: the same rule as the program's own statement (_need_money; review N7)
         ctx.require("suppliers.read")
+        if not (ctx.allowed("suppliers.pay") or ctx.allowed("costs.read")):
+            ctx.require("suppliers.pay")
         table, pfx, idc, pmap, ptable = "Gedo_Vendors", "gv", "vendor_id", "suppliers", "suppliers"
     else:
         raise ValidationFailed("النوع لازم يكون customer أو supplier")
@@ -437,12 +458,13 @@ def shortages(db: Database, ctx: Context, *, date_from: str | None = None, date_
 def period_report(db: Database, ctx: Context, date_from: str, date_to: str, *, by: str = "month",
                   supplier_id: str | None = None, _total: dict | None = None) -> list[dict]:
     """E-Stock's totals per day or month: sales (net bill), sale returns, purchases (purchases only with
-    purchases.read). E-Stock's own figures, apart from the program's reports. `supplier_id` (a program supplier)
+    purchases.read; their money only with costs.read, the count without it — review N7). E-Stock's own figures, apart from the program's reports. `supplier_id` (a program supplier)
     keeps only that supplier's purchases (no sales): the purchases list filtered by supplier (U4 history step 2)."""
     ctx.require("sales.totals" if not supplier_id else "purchases.read")
     if by not in ("day", "month"):
         raise ValidationFailed("التجميع لازم يكون day أو month")
     n = 10 if by == "day" else 7
+    show_cost = ctx.can("costs.read")
     out: dict[str, dict] = {}
     with closing(_con(db, ctx)) as con:
         a = _Arch(con)
@@ -464,6 +486,8 @@ def period_report(db: Database, ctx: Context, date_from: str, date_to: str, *, b
                 d = out.setdefault(r["p"], {"source": SOURCE, "period": r["p"]})
                 d[key + "_count"] = d.get(key + "_count", 0) + 1
                 v = _dec(r["v"])
+                if key == "purchases" and not show_cost:
+                    continue                        # the count only: an old purchase total is a cost
                 if v is None:                       # shown as is: counted apart, never a silent zero (U4 review)
                     d[key + "_unreadable"] = d.get(key + "_unreadable", 0) + 1
                 d[key] = d.get(key, Decimal(0)) + (v or 0)                    # exact; rounded once below
@@ -472,8 +496,9 @@ def period_report(db: Database, ctx: Context, date_from: str, date_to: str, *, b
         _total["source"] = SOURCE
         for d in rows:
             for k in ("sales", "returns", "purchases"):
-                if k in d:
-                    _total[k] = _total.get(k, Decimal(0)) + d[k]
+                if k in d or k + "_count" in d:         # without costs.read: the count, never the money
+                    if k in d:
+                        _total[k] = _total.get(k, Decimal(0)) + d[k]
                     for x in ("_count", "_unreadable"):
                         _total[k + x] = _total.get(k + x, 0) + d.get(k + x, 0)
         for k in ("sales", "returns", "purchases"):
