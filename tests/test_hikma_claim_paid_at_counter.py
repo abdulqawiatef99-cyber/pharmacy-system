@@ -115,6 +115,9 @@ class TestClaimScreen(unittest.TestCase):
         self.assertIn("R.paid_at_counter", block)                  # the warning that some money was paid at the till
         self.assertIn("R.part_paid_at_counter", block)             # and the one for an invoice paid only in part
         self.assertIn("i.settled", block)
+        # the red row is the invoice that needs a look (paid in part), never the one that is simply settled
+        self.assertIn('i.paid && !i.settled ? "has-err" : ""', block)
+        self.assertNotIn('i.paid ? "has-err"', block)
         self.assertIn("R.payments.map(", block)                    # what the hospital paid in the period
 
     def test_the_labels_have_english(self):

@@ -4481,7 +4481,7 @@ window.I18N_EN = {
 "· الشيفت مغلق: أرقامه لم تتغير": "· the shift is closed: its figures did not change",
 "اكتب سبب التصحيح في خمسة حروف على الأقل": "Write the reason for the correction, five characters at least",
 "عميل آجل — حوّلها إلى حسابه": "Credit customer — move it to his account",
-"⚠ 0 فاتورة اتدفعت كلها عند الكاشير (0 ج): المستشفى دفعها خلاص، فمش محسوبة في المطالبة. لو المفروض تتحسب، حوّل الفاتورة لآجل.": "⚠ 0 invoices were paid in full at the counter (0 EGP): the hospital has already paid them, so they are not in the claim. If one should be, change that invoice to credit.",
+"⚠ 0 فاتورة اتدفعت كلها عند الكاشير (0 ج): المستشفى دفعها خلاص، فمش محسوبة في المطالبة. لو واحدة منها المفروض تبقى آجل، راجعها قبل ما تبعت المطالبة (فاتورة التوصيل تتحول من صفحتها: «حوّل النقدي إلى آجل»).": "⚠ 0 invoices were paid in full at the counter (0 EGP): the hospital has already paid them, so they are not in the claim. If one of them should be on credit, check it before you send the claim (a delivery invoice is changed from its own page: «Change the cash to credit»).",
 "⚠ 0 فاتورة اتدفع جزء منها عند الكاشير (0 ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.": "⚠ 0 invoices were paid in part at the counter (0 EGP): they are still charged whole in the claim. Check them and take the paid part off before you send the claim.",
 "تحصيلات من المستشفى في الفترة: 0": "Payments from the hospital in the period: 0",
 "فواتير الفترة (0) وطريقة دفعها": "The period's invoices (0) and how each was paid",
