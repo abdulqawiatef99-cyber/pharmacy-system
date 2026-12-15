@@ -216,6 +216,15 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             else:
                 notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({worth})",
                             note, "item", item_id)
+    if typed:
+        # Codex on #798 (P1): a lot made here can be one a recall notice already names. The purchase approval runs
+        # the matching for its new lots; this door did not, so the found units had no recall alert at all.
+        try:
+            from ..recalls.service import Recalls
+            Recalls(db).match_new_batches(ctx)
+        except Exception:   # alerting must never undo a recorded adjustment
+            import logging
+            logging.getLogger("pharm.recalls").exception("recall matching failed")
     return {"item_id": item_id, "before": current, "after": current + qty_delta, "value": value}
 
 
@@ -247,8 +256,13 @@ def correct_expiry(db: Database, ctx: Context, item_id: str, batch_id: str, *, e
             raise Conflict("التشغيلة دي ملك المستشفى؛ التصحيح على بضاعة الصيدلية بس", code="hospital_batch")
         if lot["expiry_date"] == iso:
             raise ValidationFailed("ده نفس تاريخ الصلاحية المسجل", code="same_expiry")
-        if db.one("SELECT 1 FROM batches WHERE org_id=? AND item_id=? AND batch_no=? AND expiry_date=? AND id<>?",
-                  (ctx.org_id, item_id, lot["batch_no"], iso, batch_id)):
+        # Codex on #798: one lot can stand at two prices (0045: same number and date, another price_variant), and
+        # both rows need the same correction. Only a row with the same variant is the same lot twice.
+        same_variant = " AND price_variant=?" if inv._variant_column(db) else ""
+        if db.one("SELECT 1 FROM batches WHERE org_id=? AND item_id=? AND batch_no=? AND expiry_date=? AND id<>?"
+                  + same_variant,
+                  (ctx.org_id, item_id, lot["batch_no"], iso, batch_id,
+                   *((lot["price_variant"],) if same_variant else ()))):
             # two lots would become one number and one date: which units are which could not be told apart
             raise Conflict("فيه تشغيلة تانية للصنف بنفس الرقم ونفس التاريخ ده. صحّح بالجرد على التشغيلة الموجودة",
                            code="lot_exists")

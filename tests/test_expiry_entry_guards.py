@@ -238,6 +238,18 @@ class TestHandIncrease(Base):
         self.assertEqual(self.balances(self.drug), [(True, 3)])
         self.assertEqual(self.balances(self.brush), [(False, 2)])
 
+    def test_a_found_lot_named_by_a_recall_notice_gets_its_alert(self):
+        """Codex on #798 (P1): the notice is registered first, the box is found after."""
+        from app.recalls.service import Recalls
+        r = Recalls(self.db)
+        r.add_notice(self.ctx, title="سحب تجريبي", items=[{"product_name": "Synthetic Guard Tablet",
+                                                           "batch_numbers": ["RC77"]}])
+        self.assertEqual(r.alerts(self.ctx), [])
+        adjust.adjust(self.db, self.ctx, self.drug, qty_delta=2, reason="found",
+                      new_batch={"batch_no": "rc77", "expiry": "05/2028"})
+        alerts = r.alerts(self.ctx)
+        self.assertEqual([(a["batch_no"], a["item_id"]) for a in alerts], [("RC77", self.drug)])
+
     def test_the_route_takes_the_new_lot(self):
         self.http_login()
         r = self.c.post(f"/api/items/{self.drug}/adjust", headers=H, json={
@@ -339,6 +351,19 @@ class TestCorrectExpiry(Base):
         with self.assertRaises(Conflict) as e:
             self.fix()
         self.assertEqual(e.exception.code, "lot_exists")
+
+    def test_a_lot_standing_at_two_prices_is_corrected_row_by_row(self):
+        """Codex on #798 (P2): the second price row of the same lot was refused as «lot_exists» for ever."""
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET public_price=4000 WHERE id=?", (self.lot,))
+            other = inv.get_or_create_batch(self.db, self.ctx, self.drug, "SLIP1", "2030-05-31", "month",
+                                            public_price=4500)
+        self.assertNotEqual(other, self.lot)
+        self.fix()
+        self.fix(lot=other)
+        self.assertEqual([r["expiry_date"] for r in self.db.all(
+            "SELECT expiry_date FROM batches WHERE item_id=? ORDER BY price_variant", (self.drug,))],
+            ["2027-05-31", "2027-05-31"])
 
     def test_a_hospital_lot_is_not_ours_to_correct(self):
         with self.db.transaction():
