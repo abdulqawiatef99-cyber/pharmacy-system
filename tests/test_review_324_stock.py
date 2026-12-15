@@ -69,13 +69,13 @@ class TestS6X6SupplierRetry(APICase):
     def test_return_without_purchases_read_posts_once_and_answers_success(self):
         c = self.staff("purchases.read")
         hdr = {**H, "Idempotency-Key": "ret-1"}
-        body = {"supplier_id": self.sid, "lines": [{"item_id": self.pan, "batch_id": self.lot, "qty_base": 1,
-                                                     "reason": "expired", "unit_value": 100}]}
+        body = {"supplier_id": self.sid, "lines": [{"item_id": self.pan, "batch_id": self.lot, "qty_base": 2,
+                                                     "reason": "expired", "unit_value": 50}]}     # one box of 2
         first = c.post("/api/supplier-returns", json=body, headers=hdr)
         self.assertEqual(first.status_code, 200, first.text)
         retry = c.post("/api/supplier-returns", json=body, headers=hdr)
         self.assertIn(retry.status_code, (200, 409), retry.text)
-        self.assertEqual(_qty(self.db, self.ctx, self.pan), 9)
+        self.assertEqual(_qty(self.db, self.ctx, self.pan), 8)
         self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sid), -100)
 
 

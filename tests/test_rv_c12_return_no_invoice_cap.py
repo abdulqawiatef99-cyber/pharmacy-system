@@ -20,15 +20,15 @@ class ReturnWithoutInvoiceCap(APICase):
         self.staff = replace(self.ctx, role_code="pharmacist",
                              permissions=self.ctx.permissions - {"purchases.return_over_cost"})
 
-    def ret(self, ctx, value, note=None, item=None, qty=1):
+    def ret(self, ctx, value, note=None, item=None, qty=2):     # one whole box of 2 (owner 15/12/2026)
         return returns.create(self.db, ctx, self.sup, [{"item_id": item or self.pan, "qty_base": qty,
                                                         "reason": "damaged", "unit_value": value}],
                               note, explicit_unit_values=True)
 
     def test_up_to_the_average_cost_needs_nothing(self):
         r = self.ret(self.staff, 1500)
-        self.assertEqual(r["total"], 1500)
-        self.assertEqual(suppliers.balance(self.db, self.ctx.org_id, self.sup), -1500)
+        self.assertEqual(r["total"], 3000)
+        self.assertEqual(suppliers.balance(self.db, self.ctx.org_id, self.sup), -3000)
 
     def test_a_typo_above_the_cost_is_refused_and_nothing_is_saved(self):
         with self.assertRaises(AppError) as e:
@@ -50,8 +50,8 @@ class ReturnWithoutInvoiceCap(APICase):
         approved = replace(self.staff, approver_id=self.ctx.user_id,
                            approver_permissions=frozenset({"purchases.return_over_cost"}))
         r = self.ret(approved, 2000, note="المورد هيحسبها بسعر الفاتورة الجديدة")
-        self.assertEqual(r["total"], 2000)
-        self.assertEqual(suppliers.balance(self.db, self.ctx.org_id, self.sup), -2000)
+        self.assertEqual(r["total"], 4000)
+        self.assertEqual(suppliers.balance(self.db, self.ctx.org_id, self.sup), -4000)
         audit = self.db.one("SELECT after_json FROM audit_log WHERE action='supplier.return' ORDER BY rowid DESC LIMIT 1")
         self.assertIn("approved_by", audit["after_json"])
         self.assertIn(self.ctx.user_id, audit["after_json"])
@@ -95,9 +95,11 @@ class ReturnWithoutInvoiceCap(APICase):
         item = cat.create_item(self.db, self.ctx, {"name_en": "No cost item", "pack_size": 4, "public_price": 2000})
         with self.db.transaction():
             inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=4, movement_type="opening")
-        self.assertEqual(self.ret(self.staff, 500, item=item)["total"], 500)     # 20 EGP a pack of 4
+        self.assertEqual(self.ret(self.staff, 500, item=item, qty=4)["total"], 2000)     # 20 EGP a pack of 4
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=4, movement_type="opening")
         with self.assertRaises(AppError) as e:
-            self.ret(self.staff, 501, note="سبب", item=item)
+            self.ret(self.staff, 501, note="سبب", item=item, qty=4)
         self.assertEqual(e.exception.code, "approval_required")
         self.assertEqual(e.exception.details["cap"], 500)
 
