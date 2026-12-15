@@ -446,7 +446,10 @@ def _judge(quotes: list[dict], ceiling: int) -> None:
         q["implausible"] = _doubt(q, ceiling)
     ok = sorted((q for q in quotes if q["implausible"] is None and q.get("discount_bp") is not None),
                 key=lambda q: -int(q["discount_bp"]))
-    if len(ok) > 1 and int(ok[0]["discount_bp"]) - int(ok[1]["discount_bp"]) > DISCOUNT_GAP_BP:
+    # The next best must be a discount at all: a price above the list price (a net with the tax inside, an old list
+    # price on the line) says nothing about what the others give, and must not push an ordinary 25% out of the ranking.
+    if (len(ok) > 1 and int(ok[1]["discount_bp"]) >= 0
+            and int(ok[0]["discount_bp"]) - int(ok[1]["discount_bp"]) > DISCOUNT_GAP_BP):
         ok[0]["implausible"] = "gap"
 
 
@@ -596,7 +599,7 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
                    "bonus": int(bonus) if bonus == int(bonus) else str(bonus), "public_price": public,
                    "unit_net_price": net, "source": "estock", "inv": r["inv"], "raw_name": None,
                    # the paper number E-Stock kept, else its own purchase number: both find it in the old invoices
-                   "invoice_no": eh._txt(r["bill"]) or _id(r["inv"]) or None,
+                   "invoice_no": _id(r["bill"]) or _id(r["inv"]) or None,
                    "active": bool(sup and sup["is_active"]), "discount_bp": disc, "unsure": False}
 
 

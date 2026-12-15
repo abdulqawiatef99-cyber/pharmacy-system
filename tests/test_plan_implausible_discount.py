@@ -89,6 +89,12 @@ class N1ImplausibleDiscount(PlanBase):
         self.assertTrue(row["implausible_discount"])
         self.assertTrue(any(ODD in x and "46.00%" in x for x in row["reasons"]))
 
+    def test_a_price_above_the_list_price_is_no_reference_for_the_20_points(self):
+        self.buy(self.it, self.s2, public=10000, net=10500, qty=10, days_ago=3)       # -5%: paid above the list price
+        row = self.row()
+        self.assertEqual(row["best"]["supplier_id"], self.s1)                          # the ordinary 25% stays the best
+        self.assertFalse(row["implausible_discount"])
+
     def test_20_points_exactly_is_still_a_real_offer(self):
         self.buy(self.it, self.s2, public=10000, net=5500, qty=10, days_ago=3)        # 45%: 20 points above 25%
         out = self.plan()
