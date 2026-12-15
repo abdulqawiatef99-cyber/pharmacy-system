@@ -86,6 +86,12 @@ class TestTheRoundingKeepsItsSign(ClaimCase):
         self.assertEqual(rounding, -40)                                     # 18.40 rounded down to 18.00
         nov = hk.claim(self.db, self.ctx, "shibin", *NOV)
         self.assertEqual((nov["pharmacy"]["value"], nov["due"], nov["total"]), (0, 0, 0))
+        # Codex P2 on 807: «على الحساب» is what the invoice asked for after its rounding, less what was paid - 0.00
+        # here, not the 0.40 the rounding took off
+        row = nov["invoices_list"][0]
+        self.assertEqual((row["total"], row["due"], row["paid"], row["settled"]), (1840, 1800, 1800, True))
+        js = (ROOT / "app/web/app.js").read_text(encoding="utf-8")
+        self.assertIn("money(i.due - i.paid)", js)
 
 
 class TestAHikmaDeliveryStartsOnCredit(ClaimCase):

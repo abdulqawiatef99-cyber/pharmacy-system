@@ -801,7 +801,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # invoices the claim left out; `part_paid_at_counter` is counter money on invoices the claim still charges whole.
     unpaid(sales)
     invoice_rows = sorted(({"id": s, "sale_no": v["sale_no"], "completed_at": v["completed_at"],
-                            "total": v["total"], "paid": v["paid"], "settled": v["settled"], "tender": _tender(v)}
+                            "total": v["total"], "due": v["due"], "paid": v["paid"], "settled": v["settled"],
+                            "tender": _tender(v)}
                            for s, v in paid_cache.items() if v.get("sale_no")),
                           key=lambda r: (r["completed_at"] or "", r["sale_no"] or 0))
     paid_total = sum(r["paid"] for r in invoice_rows if r["settled"])
