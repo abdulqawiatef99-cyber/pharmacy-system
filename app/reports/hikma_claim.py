@@ -893,6 +893,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
     replay = []
+    # what each invoice's own share of the claim loses to THIS period's returns and void, per owner (Codex P1 on 803)
+    taken_by_sale: dict[str, dict[str, list]] = {}
     line_balances: dict[str, int] = {}
     for sid in prior_sales:
         consumed: dict = {}
@@ -902,7 +904,6 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         for after in hist.get(sid, []):
             if after["returned_at"] < hi:
                 replay.append((sid, after, consumed, totals.get(after.get("return_id"), 0)))
-    taken_by_sale: dict[str, dict[str, list]] = {}
     for sid, after, consumed, ret_total in replay:
         r = in_period.get(after.get("return_id"))
         lines, refunds = after.get("lines") or {}, after.get("line_refunds") or {}
@@ -1013,18 +1014,29 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             per = charged.setdefault(row["sale_id"], {owner: [0, Decimal(0)] for owner in OWNERS})
             per[row["owner"]][0] += row["value"]
             per[row["owner"]][1] += row["cost"]
+        # Codex P1 on 803 (15/12/2026): money the counter handed back is not still paid on the invoice, so a reversal
+        # is not the returned units' value. A 38.00 invoice (19.00 paid at the counter, 19.00 on the account) charged
+        # 17.38, its half returned for 19.00 cash, is owed on the account exactly as before — the account still
+        # carries 19.00 — so nothing comes off the claim. A return to the account never leaves the till: it moves the
+        # invoice's own debt, so the share the earlier claim charged comes off whole.
+        # The reversal is the value this period's returns took out of the invoice's share of the claim, less the money
+        # the counter handed back for it — and only up to what was actually paid at that counter, because a refund
+        # beyond it took the account's money back, not the till's.
+        till_now, till_then = _refunded_back(db, org, list(returned), hi), _refunded_back(db, org, list(returned), lo)
+        refunded = {sid: till_now.get(sid, 0) - till_then.get(sid, 0) for sid in returned}
+        paid_at = unpaid(list(returned)) if returned else {}
         taken = {owner: [0, Decimal(0)] for owner in OWNERS}
         for sid in returned:
-            own = charged.get(sid) or {}
-            for owner, (v, cost) in taken_by_sale.get(sid, {}).items():
-                # Owner 14/12/2026, and Codex P1 on 803: the cap is THIS invoice's own share of what the earlier claim
-                # charged — its value less what was paid at the counter — never the whole earlier claim's. Capped on
-                # the claim's total, a returned 38.00 invoice (19.00 of it charged) took off the claim's other
-                # invoices too: 34.77 came off a claim whose returned invoice was charged 19.00. The per-invoice
-                # shares are added up first and the total is rounded once, below, the way the claim itself rounds.
+            own, parts = charged.get(sid) or {}, taken_by_sale.get(sid) or {}
+            total = sum((p[0] for p in parts.values()), Decimal(0))
+            back_here = min(Decimal(int(refunded.get(sid) or 0)),
+                            Decimal(int((paid_at.get(sid) or {}).get("paid") or 0)))
+            lost = max(Decimal(0), total - back_here)
+            share = (lost / total) if total else Decimal(0)
+            for owner, (v, cost) in parts.items():
                 cap = own.get(owner) or [0, Decimal(0)]
-                taken[owner][0] += min(v, cap[0])
-                taken[owner][1] += min(cost, cap[1])
+                taken[owner][0] += min(v * share, cap[0])
+                taken[owner][1] += min(cost * share, cap[1])
         # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
         before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
         after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
