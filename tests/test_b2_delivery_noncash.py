@@ -37,6 +37,7 @@ class TestNonCashDelivery(V2):
         d = self.delivery()
         self.done(d, [{"method": "card", "amount": 5000, "channel_id": self.visa}])
         self.assertIsNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (d["id"],))["shift_id"])
+        self.s.delivery_status(self.ctx, d["id"], "delivered")   # the open waits for the check (owner 10/12)
         self.cd.open(self.ctx, 0)
         self.s.delivery_status(self.ctx, d["id"], "settled")
         self.assertIsNotNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (d["id"],))["shift_id"])
