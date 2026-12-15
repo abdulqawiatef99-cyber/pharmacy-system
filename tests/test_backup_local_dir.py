@@ -223,6 +223,45 @@ class TestReviewFixes(LocalDirCase):
             self.assertEqual(manage._backups(str(self.old / "pre-restore"), s, "pre-restore"), self.old / "pre-restore")
 
 
+class TestCodexP2(LocalDirCase):
+    """Codex on #821: the fresh-start tool's copies move too; an unreadable old folder stops the move."""
+
+    def test_fresh_start_copies_are_moved_and_counted(self):
+        before = self.seed_old()
+        fs = self.old / "fresh-start-20261120-2200"
+        fs.mkdir()
+        (fs / "pharmacy.db").write_bytes(b"db" * 100)
+        out = self.ab.change_local_dir(self.ctx, str(self.new))
+        self.assertEqual(out["copied"], len(before) + 1)
+        self.assertEqual((self.new / fs.name / "pharmacy.db").read_bytes(), b"db" * 100)
+        self.assertEqual(self.ab.status(self.ctx)["local"]["old"][0]["count"], len(before) + 1)
+
+    def test_an_unreadable_old_folder_stops_the_move(self):
+        self.seed_old()
+        real = Path.iterdir
+
+        def deny(p):
+            if p == self.old:
+                raise PermissionError("denied")
+            return real(p)
+        with mock.patch.object(Path, "iterdir", deny), self.assertRaises(ValidationFailed) as cm:
+            self.ab.change_local_dir(self.ctx, str(self.new))
+        self.assertIn("مش قادر أقرا", str(cm.exception))
+        self.assert_unchanged()
+
+    def test_an_unreadable_sub_folder_stops_the_move(self):
+        self.seed_old()
+        real = Path.iterdir
+
+        def deny(p):
+            if p.name == "pre-restore":
+                raise PermissionError("denied")
+            return real(p)
+        with mock.patch.object(Path, "iterdir", deny), self.assertRaises(ValidationFailed):
+            self.ab.change_local_dir(self.ctx, str(self.new))
+        self.assert_unchanged()
+
+
 class TestEveryUserFollows(LocalDirCase):
     def switch(self):
         self.seed_old()

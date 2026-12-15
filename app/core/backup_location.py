@@ -29,10 +29,10 @@ PROGRAM_ROOT = Path(__file__).resolve().parents[2]
 # The program's own files in a backups folder: only these are copied and counted (a folder the owner also keeps
 # other files in, or a drive root, never gets those copied or scanned). Files: every backup, the plain copy before a
 # database update, the E-Stock history copies, the launcher's restore files. Folders: the copies before a restore,
-# and the damaged database a restore set aside.
+# the damaged database a restore set aside, and the copies the fresh-start tool kept (Codex P2 on #821).
 OWN_FILES = re.compile(r"^(pharmacy-backup-.*\.zip|pre-migrate-UNVERIFIED-.*\.db|estock-archive-.*\.sqlite"
                        r"|restored-.*\.zip|restore-FAILED-.*\.zip|restore-applied-.*\.zip)$")
-OWN_DIRS = re.compile(r"^(pre-restore|RAW-damaged-database-.*)$")
+OWN_DIRS = re.compile(r"^(pre-restore|RAW-damaged-database-.*|fresh-start-.*)$")   # fresh-start: the launch-night tool
 
 
 def default_dir(data_dir: Path) -> Path:
@@ -149,14 +149,25 @@ def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -
     return target
 
 
-def files_in(folder: Path) -> list[Path]:
+class Unreadable(OSError):
+    """The backups folder (or a part of it) could not be listed: a move must not treat it as empty."""
+
+
+def files_in(folder: Path, *, strict: bool = False) -> list[Path]:
     """The program's own finished files in the folder (backups, pre-restore copies, raw copies), never a .part
-    file and never anything else the folder holds: only the top level and the program's own sub-folders are read."""
+    file and never anything else the folder holds: only the top level and the program's own sub-folders are read.
+    strict: a folder or sub-folder that exists but cannot be read raises Unreadable instead of being skipped, so a
+    move never switches with backups left behind unseen (Codex P2 on #821)."""
     folder = Path(folder)
     out: list[Path] = []
+
+    def fail(e):
+        if strict:
+            raise Unreadable(str(e))
     try:
-        entries = list(folder.iterdir()) if folder.is_dir() else []
-    except OSError:
+        entries = list(folder.iterdir()) if folder.exists() else []
+    except OSError as e:
+        fail(e)
         return []
     for e in entries:
         try:
@@ -167,7 +178,11 @@ def files_in(folder: Path) -> list[Path]:
             elif e.is_dir() and OWN_DIRS.match(e.name):
                 out += [f for f in e.rglob("*") if f.is_file() and not f.is_symlink()
                         and not f.name.endswith(SKIP_SUFFIXES)]
-        except OSError:
+                if strict:
+                    for d in [e, *(x for x in e.rglob("*") if x.is_dir())]:
+                        list(d.iterdir())           # rglob skips a folder it cannot open: open each one here
+        except OSError as err:
+            fail(err)
             continue
     return sorted(out)
 
@@ -189,7 +204,11 @@ def copy_all(src: Path, dst: Path, sha256) -> dict:
     is overwritten). Raises ValidationFailed (Arabic) on the first problem: the caller then does not switch."""
     from .errors import ValidationFailed
     src, dst = Path(src), Path(dst)
-    files = files_in(src)
+    try:
+        files = files_in(src, strict=True)
+    except Unreadable as e:
+        raise ValidationFailed(f"مش قادر أقرا فولدر النسخ الحالي كله ({e.__class__.__name__})؛ ماغيرتش حاجة، "
+                               "عشان مفيش نسخة تفضل وراك من غير ما تتنسخ")
     todo, already = [], 0
     for f in files:
         out = dst / f.relative_to(src)
