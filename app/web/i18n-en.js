@@ -42,6 +42,8 @@ window.I18N_EN = {
 "الشهور القادمة": "Coming months",
 "الصلاحية (باقي يوم)": "Expiry (days left)",
 "الصلاحية شهر بشهر": "Expiry month by month",
+"تشغيلات بدون تكلفة (خارج قيمة التكلفة)": "Lots with no cost (not in the cost value)",
+"التشغيلات التي بدون تكلفة مسجلة خارج «القيمة (تكلفة)»: الرقم المعروض أقل من الحقيقي بقيمتها.": "Lots with no recorded cost are not in «Value (cost)»: the figure shown is lower than the real one by their value.",
 "الصلاحية شهر بشهر (كل الرصيد)": "Expiry month by month (all stock)",
 "القيمة (تكلفة)": "Value (cost)",
 "بدون تاريخ صلاحية": "No expiry date",

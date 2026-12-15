@@ -260,6 +260,8 @@ const { chromium } = require('playwright');
   const summary = await p.evaluate(() => [...document.querySelectorAll('#rExpAllBody [data-exp]')].map((tr) =>
     [tr.dataset.exp, ...[...tr.children].slice(1, 3).map((td) => td.textContent.trim())]));
   const note = await p.evaluate(() => !!document.querySelector('#rExpAllBody p.badge.b-warn'));
+  const nocost = await p.evaluate(() => [[...document.querySelectorAll('#rExpAllBody [data-exp-nocost]')].map((x) =>
+    [x.closest('tr').dataset.exp, x.textContent.replace(/\s+/g, ' ').trim()]), !!document.querySelector('[data-exp-nocost-note]')]);
   const counts = () => p.evaluate(() => [document.querySelector('[data-exp-shown]').textContent,
     document.querySelector('[data-exp-total]').textContent, document.querySelectorAll('#rExpAllList tbody tr').length,
     !!document.querySelector('[data-exp-more]')]);
@@ -280,7 +282,9 @@ const { chromium } = require('playwright');
   const sheets = JSON.parse(req.postData()).sheets.map((s) => [s.name, s.rows.length]);
   if (shot) { await p.locator('[data-exp="no_expiry"]').click(); await p.waitForTimeout(300);
     await p.locator('#rExpAll').screenshot({ path: shot }); }
-  console.log(JSON.stringify({ summary, note, first, second, none, expired, sheets })); await b.close();
+  const sumRows = JSON.parse(req.postData()).sheets[0];
+  console.log(JSON.stringify({ summary, note, nocost, first, second, none, expired, sheets,
+    sumHead: sumRows.columns.map((c) => c.label), sumLast: sumRows.rows[sumRows.rows.length - 1] })); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
 
@@ -299,7 +303,7 @@ class TestScreen(Shelf, APICase):
                 inv.post_movement(self.db, self.ctx, item_id=a, qty_delta=1, batch_id=b, movement_type="purchase",
                                   unit_cost=Decimal("1"))
         self.stock(a, "OLD1", (today - timedelta(days=40)).isoformat())
-        self.stock(drug, None, None, qty=3)
+        self.stock(drug, None, None, qty=3, cost=None)        # no recorded cost: its value is not in the cost total
         self.stock(other, "NODATE", None, qty=2)
         month = end.isoformat()[:7]
         out = run_node(self, SCREEN, "owner", OWNER_PW, month, os.environ.get("PHARM_EXPIRY_SHOT", ""))
@@ -309,6 +313,10 @@ class TestScreen(Shelf, APICase):
         self.assertEqual(rows[f"near|{month}"], ["250", "1"], out)
         self.assertEqual(rows["no_expiry"], ["2", "2"], out)
         self.assertTrue(out["note"], out)                                 # a drug with no date is said in words
+        # Codex on #797: a cost total that leaves lots out says how many, on the screen and in the file
+        self.assertEqual(out["nocost"], [[["no_expiry", "1 بدون تكلفة"]], True], out)
+        self.assertIn("تشغيلات بدون تكلفة (خارج قيمة التكلفة)", out["sumHead"], out)
+        self.assertEqual(out["sumLast"][-1], 1, out)
         self.assertEqual(out["first"], ["200", "250", 200, True], out)    # the page says it is a part
         self.assertEqual(out["second"], ["250", "250", 250, False], out)  # and the rest is one press away
         self.assertEqual(len(out["none"]), 2, out)
