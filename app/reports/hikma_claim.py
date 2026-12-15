@@ -244,7 +244,8 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str]) -> dict[str, dict
     return out
 
 
-def _refunded_back(db: Database, org: str, sale_ids: list[str], end: str) -> dict[str, int]:
+def _refunded_back(db: Database, org: str, sale_ids: list[str], end: str,
+                   ignore: frozenset = frozenset()) -> dict[str, int]:
     """Money handed back to the customer at the counter for these invoices, up to `end` (Codex P1 on 803).
 
     A refund in cash, by card or by wallet is money that left the till again: it cannot still count as paid on the
@@ -254,10 +255,15 @@ def _refunded_back(db: Database, org: str, sale_ids: list[str], end: str) -> dic
     ids = [s for s in sale_ids if s]
     for k in range(0, len(ids), 500):
         part = ids[k:k + 500]
-        for r in db.all(f"SELECT sale_id, coalesce(sum(total),0) t FROM sale_returns WHERE org_id=?"
-                        f" AND sale_id IN ({','.join('?' * len(part))})"
-                        f" AND refund_method IN ('cash','card','transfer') AND created_at<?"
-                        f" GROUP BY sale_id", (org, *part, end)):
+        sql = (f"SELECT sale_id, coalesce(sum(total),0) t FROM sale_returns WHERE org_id=?"
+               f" AND sale_id IN ({','.join('?' * len(part))})"
+               f" AND refund_method IN ('cash','card','transfer') AND created_at<?")
+        args: list = [org, *part, end]
+        if ignore:                       # a return the claim is not measuring is not money it is counting either
+            marks = ",".join("?" * len(ignore))
+            sql += f" AND id NOT IN ({marks}) AND coalesce(part_of,'') NOT IN ({marks})"
+            args.extend([*ignore, *ignore])
+        for r in db.all(sql + " GROUP BY sale_id", tuple(args)):
             out[r["sale_id"]] = r["t"] or 0
     return out
 
@@ -289,7 +295,8 @@ def _still_owed(rows: list[dict], paid: int, rounding: int = 0) -> list[dict]:
     return [{**r, "value": v, "cost": r["cost"] * ratio} for r, v in zip(rows, shares) if v]
 
 
-def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -> list[dict]:
+def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None,
+           ignore: frozenset = frozenset()) -> list[dict]:
     """The claim's lines for these invoices. `unpaid(sale_ids)` answers what was already paid at the counter for
     each of them (see `_counter_paid`), so an invoice — or a part of one — that is settled at the till is not
     charged again in the claim."""
@@ -310,8 +317,19 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
                 " ON b.id=a.batch_id AND b.org_id=? WHERE a.sale_line_id=?", (org, l["id"]))]
             if not allocs:
                 continue
-            events = hist.get(l["sale_id"], [])
+            events = [e for e in hist.get(l["sale_id"], []) if e.get("return_id") not in ignore]
             kept = kept_at(allocs, l["id"], events, end)
+            if ignore:
+                # `kept_at` starts from what the invoice has returned now and only undoes the returns at or after
+                # `end`, so a return the caller leaves out has to be put back by hand, into the lots it came from.
+                back = sum(int((e.get("lines") or {}).get(l["id"]) or 0) for e in hist.get(l["sale_id"], [])
+                           if e.get("return_id") in ignore and (e.get("returned_at") or "") < end)
+                for a in sorted(allocs, key=lambda a: a["rid"]):
+                    if not back:
+                        break
+                    room = min(back, a["qty_base"] - kept[a["id"]])
+                    kept[a["id"]] += room
+                    back -= room
             if not any(kept.values()):
                 continue
             fx = {"fixed": line_fixed(l)} if line_fixed(l) else {}
@@ -326,7 +344,7 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
                      "owner": owner,
                      "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
                      "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
-        back = _refunded_back(db, org, part, end)          # money the counter handed back is not still paid
+        back = _refunded_back(db, org, part, end, ignore)   # money the counter handed back is not still paid
         for sid, rows in by_sale.items():
             info = paid.get(sid) or {}
             net_paid = max(0, int(info.get("paid") or 0) - int(back.get(sid) or 0))
@@ -893,8 +911,6 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
     replay = []
-    # what each invoice's own share of the claim loses to THIS period's returns and void, per owner (Codex P1 on 803)
-    taken_by_sale: dict[str, dict[str, list]] = {}
     line_balances: dict[str, int] = {}
     for sid in prior_sales:
         consumed: dict = {}
@@ -953,16 +969,12 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                 for owner, (v, cost, _) in booked.items():
                     pv[owner][0] += v
                     pv[owner][1] += cost
-                    one = taken_by_sale.setdefault(sid, {}).setdefault(owner, [0, Decimal(0)])
-                    one[0] += v
-                    one[1] += cost
         if r is not None:
             back_rows.append({"sale_no": r["sale_no"], "sold_at": r["completed_at"], "returned_at": r["created_at"], "value": r["total"]})
     # H1: a void reverses the whole invoice the way the claim valued it - each lot by its owner's rule - and it is
     # measured on the claim that carried the invoice, with the returns, so the two stores' halves come off exactly
     # what that claim charged for those units.
     for v in voids:
-        one = taken_by_sale.setdefault(v["sid"], {})
         line_value = 0
         for l in db.all("SELECT id, line_total, discount_bp FROM sale_lines WHERE org_id=? AND sale_id=?",
                         (org, v["sid"])):
@@ -978,9 +990,6 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                       l["line_total"], l["id"], [], **fx)
             line_value += value
             for owner, (val, cost, _) in _by_owner(value, [(a["qty_base"], a) for a in allocs]).items():
-                one.setdefault(owner, [0, Decimal(0)])
-                one[owner][0] += val
-                one[owner][1] += cost
                 pv[owner][0] += val
                 pv[owner][1] += cost
         in_period["void:" + v["sid"]] = {"id": "void:" + v["sid"], "total": line_value,
@@ -1014,29 +1023,30 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             per = charged.setdefault(row["sale_id"], {owner: [0, Decimal(0)] for owner in OWNERS})
             per[row["owner"]][0] += row["value"]
             per[row["owner"]][1] += row["cost"]
-        # Codex P1 on 803 (15/12/2026): money the counter handed back is not still paid on the invoice, so a reversal
-        # is not the returned units' value. A 38.00 invoice (19.00 paid at the counter, 19.00 on the account) charged
-        # 17.38, its half returned for 19.00 cash, is owed on the account exactly as before — the account still
-        # carries 19.00 — so nothing comes off the claim. A return to the account never leaves the till: it moves the
-        # invoice's own debt, so the share the earlier claim charged comes off whole.
-        # The reversal is the value this period's returns took out of the invoice's share of the claim, less the money
-        # the counter handed back for it — and only up to what was actually paid at that counter, because a refund
-        # beyond it took the account's money back, not the till's.
-        till_now, till_then = _refunded_back(db, org, list(returned), hi), _refunded_back(db, org, list(returned), lo)
-        refunded = {sid: till_now.get(sid, 0) - till_then.get(sid, 0) for sid in returned}
-        paid_at = unpaid(list(returned)) if returned else {}
+        # Review of 15/12/2026 (Codex P1 on 6ba882e, line 1039): the reversal is not the returned units' value, and it is
+        # not the invoice's share less a share of a refund either. It is the invoice's share in the claim as the
+        # earlier claim measured it, less that same share with this period's returns applied - both read off the
+        # claim's own lines through `_still_owed`, the one place the counter's payments are spread over the lines that
+        # are left. An invoice of two 19.00 items, cost 10.00 and 18.00, with 19.00 paid at the counter and 19.00 on
+        # the account, carried 16.50; the 10.00-cost item comes back to the account, the counter's payment falls on
+        # the one item left, nothing is owed, and the reversal is the whole 16.50 - not the item's own 19.00 value
+        # less its 10.00 cost, which left 2.00 owing on an account at zero. The values on both sides are whole
+        # piastres; the costs are carried exact, and the claim rounds once, on its own total, below.
+        gap = {e.get("return_id") for sid in returned for e in hist.get(sid, [])
+               if start <= (e.get("returned_at") or "") < lo}   # returns an earlier period left unreversed
+        now: dict[str, dict[str, list]] = {}
+        for row in _lines(db, org, group_sales, hi, unpaid, ignore=gap):
+            per = now.setdefault(row["sale_id"], {owner: [0, Decimal(0)] for owner in OWNERS})
+            per[row["owner"]][0] += row["value"]
+            per[row["owner"]][1] += row["cost"]
+        voided = {v["sid"] for v in voids}                  # a void leaves the invoice worth nothing at all
         taken = {owner: [0, Decimal(0)] for owner in OWNERS}
         for sid in returned:
-            own, parts = charged.get(sid) or {}, taken_by_sale.get(sid) or {}
-            total = sum((p[0] for p in parts.values()), Decimal(0))
-            back_here = min(Decimal(int(refunded.get(sid) or 0)),
-                            Decimal(int((paid_at.get(sid) or {}).get("paid") or 0)))
-            lost = max(Decimal(0), total - back_here)
-            share = (lost / total) if total else Decimal(0)
-            for owner, (v, cost) in parts.items():
-                cap = own.get(owner) or [0, Decimal(0)]
-                taken[owner][0] += min(v * share, cap[0])
-                taken[owner][1] += min(cost * share, cap[1])
+            own, still = charged.get(sid) or {}, ({} if sid in voided else now.get(sid) or {})
+            for owner, (v, cost) in own.items():
+                nv, ncost = still.get(owner) or [0, Decimal(0)]
+                taken[owner][0] += max(0, v - nv)
+                taken[owner][1] += max(Decimal(0), cost - ncost)
         # H7: the costs are carried exact on both sides of the reversal and each side is rounded once, on its total
         before = {owner: (value, cost) for owner, (value, cost) in opening.items()}
         after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
