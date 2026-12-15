@@ -176,5 +176,99 @@ class TestTheAPI(PlanCase):
         self.assertEqual(notices[0]["severity"], "warning")
 
 
+class TestTheOwnerAlone(PlanCase):
+    """SA-03 (review 15/12): the owner alone at night passes the courier-cash guard of his own shift with his own PIN
+    and a written reason, the way the cash refund already lets him. A cashier still approves nobody, himself included.
+    """
+
+    OWNER_PIN = "9753"
+
+    def setUp(self):
+        super().setUp()
+        approvals.clear()
+        people.set_pin(self.db, self.ctx, self.ctx.user_id, self.OWNER_PIN)     # nobody else has a PIN: he is alone
+
+    def courier_cash(self):
+        self.call("POST", "/api/cash/open", 201, json={"opening_cash": 10000})
+        sid = self.draft()
+        self.call("PATCH", f"/api/sales/{sid}", json={"kind": "delivery", "delivery": {"address": "عنوان", "fee": 500}})
+        self.line(sid, self.pan, packs=1)
+        self.complete(sid, [{"method": "cash", "amount": 4500}])
+
+    def close_body(self, note):
+        return {"shift_id": self.open_shift_id(), "counted_cash": 10000, "note": note, "float_ack": True}
+
+    def shift_status(self):
+        return self.db.one("SELECT status FROM cash_shifts ORDER BY opened_at DESC")["status"]
+
+    def refused(self, client, note, key):
+        r = client.post("/api/cash/close", json=self.close_body(note), headers={**H, "Idempotency-Key": key})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error"]["code"], "deliveries_unsettled")
+        return r.json()["error"]["details"]["challenge"]
+
+    def check(self, client, who, pin, challenge):
+        return client.post("/api/approvals/check",
+                           json={"permission": "cash.close", "path": "/api/cash/close", "method": "POST",
+                                 "challenge": challenge},
+                           headers={**H, "X-Approver": who, "X-Approver-Pin": pin})
+
+    def test_owner_alone_closes_over_courier_cash_with_his_own_pin_and_reason(self):
+        self.courier_cash()
+        owner = self.ctx.user_id
+        self.assertEqual(self.c.get("/api/approvers", headers=H).json()["approvers"], [])   # nothing asked yet
+        reason = "المندوب سافر والفلوس هتتحصل بكرة"
+        challenge = self.refused(self.c, reason, "owner-alone")
+        listed = self.c.get("/api/approvers", headers=H).json()["approvers"]
+        self.assertEqual([a["id"] for a in listed], [owner])          # the box lets him choose himself
+        check = self.check(self.c, owner, self.OWNER_PIN, challenge)
+        self.assertEqual(check.status_code, 200, check.text)
+        self.assertTrue(check.json()["ok"])
+        done = self.c.post("/api/cash/close", json=self.close_body(reason),
+                           headers={**H, "Idempotency-Key": "owner-alone", "X-Approval": check.json()["token"]})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(self.shift_status(), "closed")
+        data = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='cash.delivery_override'")
+                          ["after_json"])
+        self.assertEqual((data["count"], data["amount"], data["authorized_by"], data["reason"], data["self_approved"]),
+                         (1, 4500, owner, reason, True))
+        notices = [n for n in notify.listing(self.db, self.ctx)["items"] if n["kind"] == "cash_delivery_override"]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(self.c.get("/api/approvers", headers=H).json()["approvers"], [])   # used: off the list
+
+    def test_the_override_needs_a_reason_and_the_right_role(self):
+        self.courier_cash()
+        owner = self.ctx.user_id
+        no_override = "SELECT count(*) n FROM audit_log WHERE action='cash.delivery_override'"
+        # a cashier with a PIN of his own cannot approve himself: his role approves nobody
+        asst = people.add_user(self.db, self.ctx, username="asst", full_name="مساعد", password=PW,
+                               role_code="assistant", pin="1357")
+        cashier = TestClient(self.app)
+        self.http_login("asst", PW, client=cashier)
+        challenge = self.refused(cashier, "سبب مكتوب", "cashier-self")
+        listed = [a["id"] for a in cashier.get("/api/approvers", headers=H).json()["approvers"]]
+        self.assertEqual(listed, [owner])                              # the owner only, never the cashier himself
+        self_check = self.check(cashier, asst, "1357", challenge)
+        self.assertEqual(self_check.status_code, 403, self_check.text)
+        self.assertEqual(self_check.json()["error"]["code"], "approver_invalid")
+        self.assertEqual(self.shift_status(), "open")
+        # the owner with a wrong PIN: refused, nothing written
+        challenge = self.refused(self.c, "المندوب سافر", "owner-wrong-pin")
+        wrong = self.check(self.c, owner, "0000", challenge)
+        self.assertNotEqual(wrong.status_code, 200, wrong.text)
+        self.assertNotIn("token", wrong.json())
+        self.assertEqual(self.shift_status(), "open")
+        # the owner with his own right PIN and no reason: the PIN is not a reason
+        challenge = self.refused(self.c, "", "owner-no-reason")
+        check = self.check(self.c, owner, self.OWNER_PIN, challenge)
+        self.assertEqual(check.status_code, 200, check.text)
+        r = self.c.post("/api/cash/close", json=self.close_body(""),
+                        headers={**H, "Idempotency-Key": "owner-no-reason", "X-Approval": check.json()["token"]})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error"]["code"], "deliveries_override_reason")
+        self.assertEqual(self.shift_status(), "open")
+        self.assertEqual(self.db.one(no_override)["n"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
