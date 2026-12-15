@@ -215,10 +215,11 @@ class TestReviewFixes(LocalDirCase):
 
     def test_a_missing_chosen_disk_keeps_the_restore_copy_where_the_launcher_said(self):
         import manage
-        backup_location.save(self.data, Path("/no-such-disk-xyz/PharmacyBackups"), self.old)   # only written, never made
+        gone = Path(self.tmp.anchor) / "no-such-disk-xyz" / "PharmacyBackups"   # absolute on Windows too
+        backup_location.save(self.data, gone, self.old)   # only written, never made
         s = replace(config.load(), data_dir=self.data, backup_dir=None)
         self.assertEqual(manage._backups(str(self.old / "pre-restore"), s, "pre-restore"),
-                         Path("/no-such-disk-xyz/PharmacyBackups/pre-restore"))
+                         gone / "pre-restore")
         with mock.patch.object(backup_location, "disk_present", return_value=False):
             self.assertEqual(manage._backups(str(self.old / "pre-restore"), s, "pre-restore"), self.old / "pre-restore")
 
