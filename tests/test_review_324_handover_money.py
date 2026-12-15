@@ -189,7 +189,8 @@ async function api() { if (fail) throw new Error("offline"); return { unit_value
     def test_only_a_typed_value_is_sent(self):
         start = JS.index("async function viewSupplierReturns(")
         body = JS[start:JS.index("\nasync function ", start + 10)]
-        self.assertIn("...(money_ && l.typed ? { unit_value: l.unit_value } : {})", body)
+        # owner 15/12/2026: the typed figure is the box's; a box of one unit sends it as the unit value, as before
+        self.assertIn("...(money_ && l.typed ? ((l.item.pack_size || 1) > 1 ? { box_value: l.box_value } : { unit_value: l.box_value }) : {})", body)
         self.assertIn("l.typed = true", body)
 
 
@@ -233,7 +234,7 @@ const { chromium } = require('playwright');
   p.on('popup', (w) => w.close().catch(() => {}));
   await p.goto(base + '/#/supplier-returns?item=' + item);
   await p.waitForSelector('#srLines [data-sv="0"]');
-  await p.waitForFunction(() => document.querySelector('#srLines [data-sv="0"]').value === '12.00');   // the first proposal is in
+  await p.waitForFunction(() => document.querySelector('#srLines [data-sv="0"]').value === '24.00');   // the first proposal is in: 12.00 x the box of 2
   await p.selectOption('#srSup', supB);                         // B's price is now on its way
   await p.click('#srLines [data-sv="0"]');
   await p.keyboard.press('Control+A');
@@ -272,7 +273,7 @@ class TestCodexReview368d(APICase):
         sup_b = cat.create_supplier(self.db, self.ctx, name="مورد تجربة ب")
         out = run_node(self, TYPING, "owner", OWNER_PW, self.pan, sup_b)
         self.assertIn(out["value"], ("15", "15.00"))
-        self.assertEqual(out["sent"]["lines"][0].get("unit_value"), 1500)
+        self.assertEqual(out["sent"]["lines"][0].get("box_value"), 1500)       # the box's figure (owner 15/12/2026)
 
 
 class TestCodexReview368e(APICase):

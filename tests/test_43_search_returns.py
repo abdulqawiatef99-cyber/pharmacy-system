@@ -77,7 +77,7 @@ class TestReturnsInSearch(Base):
         self.assertEqual(set(row), {"id", "return_no", "created_at", "supplier", "lines", "item"})
 
     def test_at_most_five_newest_first(self):
-        ids = [self.returned["id"]] + [self.make_return(self.item, self.batch, 1, note=f"مرتجع {n}")["id"]
+        ids = [self.returned["id"]] + [self.make_return(self.item, self.batch, 2, note=f"مرتجع {n}")["id"]
                                        for n in range(6)]
         g = self.find("Retamol")
         self.assertEqual(len(g["supplier_returns"]), 5)

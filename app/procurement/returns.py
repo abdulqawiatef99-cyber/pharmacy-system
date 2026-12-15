@@ -130,8 +130,9 @@ def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id
     read off the same receipt-order plan the return draws from, so a lot that came in on two lines at two prices
     shows the price of the box that actually goes back, not the first line's (review 06/12). It is a purchase cost,
     so it is left out of the answer for a person who may not see values (Codex P2 on #675); the quantity cap is
-    theirs either way."""
-    ctx.require("purchases.return_by_box")
+    theirs either way. Every person who may record a return asks it (owner 15/12/2026: an item whose box holds more
+    than one unit goes back to the supplier in whole boxes only, for everyone), no longer the owner alone."""
+    ctx.require("purchases.approve")
     ps = _pack_size(db, ctx, item_id)
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
     bought = sum(l["paid_units"] + l["bonus_units"] for l in lines.values())
@@ -183,21 +184,24 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             # units off its store and credited the pharmacy's account at the supplier with their value
             raise Conflict("التشغيلة دي من مخزن مستشفى الحكمة، مش من رصيد الصيدلية: مرتجع المورد بيتعمل من رصيد"
                            " الصيدلية بس", code="hospital_lot")
+        ps = _pack_size(db, ctx, item_id)
         if packs is not None:
-            # owner rule 06/12: the box return moves stock and money, so it stays off for every role but his
-            if not ctx.can("purchases.return_by_box"):
-                raise Forbidden("مرتجع المورد بالعلبة مش متفعّل ليك — سيبها بالوحدة زي شاشة المرتجع العادية، "
-                                "أو اطلب من المالك يفعّلهالك", code="box_return_locked",
-                                details={"permission": "purchases.return_by_box"})
             # owner 05/12/2026 7:53 PM: the quantity is the supplier's box, not the strip
             if not isinstance(packs, int) or isinstance(packs, bool) or packs <= 0:
                 raise ValidationFailed("عدد العلب غير صحيح")
-            ps = _pack_size(db, ctx, item_id)
             if qty is not None and qty != packs * ps:
                 raise ValidationFailed("الكمية بالعلبة والوحدة مش متطابقين")
             qty = packs * ps
         if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:     # true is not 1 unit
             raise ValidationFailed("الكمية غير صحيحة")
+        if ps > 1 and qty % ps:
+            # owner 05/12 and 15/12/2026: no strip goes back to a supplier, we buy by the box; for every user, not
+            # only the owner (purchases.return_by_box no longer decides it). What is left short of a box stays.
+            name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?",
+                          (item_id, ctx.org_id))["n"]
+            raise ValidationFailed(f"«{name}» بيترجع للمورد بالعلبة الكاملة بس (العلبة فيها {ps} وحدة): {qty} وحدة"
+                                   f" مش علب كاملة. اكتب عدد العلب، واللي مايكملش علبة مايترجعش للمورد",
+                                   code="return_whole_box", details={"pack_size": ps, "qty_base": qty})
         if reason not in REASONS:
             raise ValidationFailed("اختر سبب المرتجع لكل صنف")
         value = ln.get("unit_value")
@@ -207,7 +211,17 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 ctx.require("suppliers.pay")
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValidationFailed("قيمة الوحدة غير صحيحة")
-        clean.append((item_id, batch_id, qty, value, reason, packs is not None))
+        box_value, line_total = ln.get("box_value"), None
+        if box_value is not None:
+            # the screen's figure is the box (owner 15/12/2026): what the person typed for one box, times the boxes
+            if value is not None:
+                raise ValidationFailed("اكتب قيمة العلبة بس، من غير قيمة الوحدة")
+            if not (ctx.can("costs.read") or ctx.allowed("suppliers.pay")):
+                ctx.require("suppliers.pay")
+            if not isinstance(box_value, int) or isinstance(box_value, bool) or box_value < 0:
+                raise ValidationFailed("قيمة العلبة غير صحيحة")
+            line_total = (qty // ps) * box_value
+        clean.append((item_id, batch_id, qty, value, line_total, reason, packs is not None or ps > 1))
     rid, over_cost = new_id(), []
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
@@ -220,15 +234,17 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                    " VALUES (?,?,?,?,?,0,?,?)", (rid, ctx.org_id, ctx.branch_id, supplier_id, no,
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
-        for item_id, batch_id, qty, value, reason, by_box in clean:
+        for item_id, batch_id, qty, value, line_total, reason, by_box in clean:
             if by_box:
                 # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
-                # than were bought from them — said before the shelf, because it is the rule the screen shows
+                # than were bought from them — said before the shelf, because it is the rule the screen shows.
+                # Stock no purchase invoice traces (opening balance) has nothing to count boxes against: it keeps
+                # the no-invoice rules below (value capped at its cost), as it had for everyone but the owner.
                 cap = cap_for(db, ctx, supplier_id, item_id, batch_id)
                 if cap["supplier_mismatch"]:
                     raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
                                    code="return_supplier_mismatch", details=cap)
-                if qty > cap["left_units"]:
+                if cap["bought_units"] and qty > cap["left_units"]:
                     raise Conflict(f"عدد العلب أكبر من اللي اشتريته من المورد ده؛ الفاضل {cap['left_boxes']} علبة"
                                    f" ({cap['left_units']} وحدة)", code="return_exceeds_bought", details=cap)
             available = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
@@ -237,6 +253,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 raise Conflict(f"الكمية المطلوبة أكبر من {lot}؛ المتاح {available} وحدة", code="insufficient_stock")
             for qty, value, tax, purchase_line_id, bonus in _lot_return_rows(db, ctx, supplier_id, item_id,
                                                                             batch_id, qty, value,
+                                                                            line_total=line_total,
                                                                             explicit_unit_values=explicit_unit_values,
                                                                             note=note, over_cost=over_cost):
                 lid = new_id()
@@ -289,17 +306,21 @@ def _lot_invoice_lines(db: Database, ctx: Context, supplier_id: str, item_id: st
 
 
 def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
-                     batch_id: str | None, qty: int, value: int | None, *,
+                     batch_id: str | None, qty: int, value: int | None, *, line_total: int | None = None,
                      explicit_unit_values: bool, note: str | None = None, over_cost: list | None = None) -> list[tuple]:
+    """`value` is a typed figure per unit; `line_total` a typed figure for the whole line (boxes x the box value the
+    screen shows, owner 15/12/2026). Neither: the line is credited at this supplier's own cost."""
     cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id)
     # Some clients echo an unchanged unit suggestion. An explicit zero is a zero-credit return.
     proposed = {_half_up(cost) if cost is not None else 0, _unit_value(db, ctx, item_id, batch_id)}
-    at_cost = value is None or (not explicit_unit_values and cost is not None and value > 0 and value in proposed)
+    at_cost = (value is None and line_total is None) or (
+        value is not None and not explicit_unit_values and cost is not None and value > 0 and value in proposed)
+    want = qty * value if value is not None else line_total       # the typed credit for the line, whole piasters
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
     # what this supplier may take back now: the units of his receipts still ON THE SHELF (Codex audit 10/12/2026
     # P1). A receipt whose units were all sold still had «left» and the return took another supplier's units.
     available = sum(r["on_shelf"] for r in receipts)
-    if traced and not available and value == 0:
+    if traced and not available and want == 0:
         on_hand = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
         if qty <= on_hand - sum(r["on_shelf"] for r in traced):
             # The selected supplier has no receipt units left, so ledger replay cannot assign this return to one.
@@ -311,23 +332,26 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
         if not at_cost:
             cap, bound = _value_cap(db, ctx, item_id, batch_id, cost)
             # the bound is held exactly: whole piasters against a box, the cost per unit as it is (never rounded up)
-            if (value * bound[1] > bound[0]) if isinstance(bound, tuple) else (Decimal(value) > bound):
+            if (want * bound[1] > bound[0] * qty) if isinstance(bound, tuple) else (Decimal(want) > bound * qty):
                 # review c12: no invoice to cap the credit, so above the item's cost is a rare exception
                 # (owner / manager on the screen, with the reason written in the note), like an advance payment
                 name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?",
                               (item_id, ctx.org_id))["n"]
+                if value is not None:
+                    what = f"«{name}»: قيمة الوحدة ({value / 100:,.2f} ج) أعلى من تكلفته ({cap / 100:,.2f} ج)"
+                else:                       # a typed box value: the line's figure against the line's cost
+                    what = f"«{name}»: قيمة المرتجع ({want / 100:,.2f} ج) أعلى من تكلفة الكمية ({cap * qty / 100:,.2f} ج)"
                 if len((note or "").strip()) < 3:
-                    raise ValidationFailed(f"«{name}»: قيمة الوحدة ({value / 100:,.2f} ج) أعلى من تكلفته"
-                                           f" ({cap / 100:,.2f} ج) ومفيش فاتورة شراء ليه: اكتب السبب في الملاحظة",
-                                           code="reason_required", details={"cap": cap, "value": value})
+                    raise ValidationFailed(f"{what} ومفيش فاتورة شراء ليه: اكتب السبب في الملاحظة",
+                                           code="reason_required", details={"cap": cap, "value": value, "line_total": want})
                 if not ctx.allowed("purchases.return_over_cost"):
-                    raise Forbidden(f"«{name}»: قيمة الوحدة ({value / 100:,.2f} ج) أعلى من تكلفته ({cap / 100:,.2f} ج)",
-                                    code="approval_required",
+                    raise Forbidden(what, code="approval_required",
                                     details={"permission": "purchases.return_over_cost",
-                                             "label": "مرتجع للمورد بقيمة أعلى من التكلفة", "cap": cap, "value": value})
+                                             "label": "مرتجع للمورد بقيمة أعلى من التكلفة", "cap": cap, "value": value,
+                                             "line_total": want})
                 if over_cost is not None:
-                    over_cost.append({"item_id": item_id, "unit_value": value, "cap": cap})
-        total = (_half_up(cost * qty) if cost is not None else 0) if at_cost else qty * value
+                    over_cost.append({"item_id": item_id, "unit_value": value, "line_total": want, "cap": cap})
+        total = (_half_up(cost * qty) if cost is not None else 0) if at_cost else want
         return [(q, unit, 0, None, 0) for q, unit in _pieces(qty, total)]
 
     if qty > available:
@@ -338,10 +362,10 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             for line_id, paid, bonus in _plan(receipts, lines, qty)]
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
-    if not at_cost and qty * value > limit:
+    if not at_cost and want > limit:
         raise Conflict(f"قيمة المرتجع أكبر من قيمة الكمية في فواتير المورد؛ الحد الأقصى {limit} قرش",
                        code="return_value_exceeds")
-    remaining_credit = limit if at_cost else qty * value
+    remaining_credit = limit if at_cost else want
     rows = []
     for line_id, paid, bonus, net, tax in plan:
         if paid:
@@ -375,6 +399,42 @@ def get(db: Database, ctx: Context, rid: str) -> dict:
         for x in out["lines"]:
             x.pop("unit_value", None)
             x.pop("tax_value", None)
+    return out
+
+
+def slip_lines(lines: list[dict]) -> list[dict]:
+    """The return's lines as the printed slip shows them, in the supplier's boxes (owner 15/12/2026). A box line is
+    stored as pieces of whole piasters a unit (two boxes of 154.33 are 4 units at 51.44 and 2 at 51.45, `_pieces`),
+    so the pieces of one line are put back together: the quantity is told in boxes and the value is their exact sum.
+    The box price shown is that sum over the boxes, half up, for reading only; the total is never rebuilt from it."""
+    out: list[dict] = []
+    for l in lines:
+        # not by purchase line: a box drawn from two receipts of the same lot is still one box on the slip
+        key = (l["item_id"], l.get("batch_id"), l.get("reason"), bool(l.get("is_bonus")))
+        net = (l["unit_value"] * l["qty_base"]) if "unit_value" in l else None
+        g = next((x for x in out if x["key"] == key), None)
+        if g is not None:
+            g["qty_base"] += l["qty_base"]
+            if net is not None:
+                g["net"] += net
+                g["tax"] += l.get("tax_value") or 0
+            continue
+        out.append({"key": key, "name": l.get("name_en") or l.get("name_ar") or "", "batch_no": l.get("batch_no"),
+                    "expiry_date": l.get("expiry_date"), "reason_label": l.get("reason_label") or "",
+                    "is_bonus": bool(l.get("is_bonus")), "pack_size": max(1, int(l.get("pack_size") or 1)),
+                    "qty_base": l["qty_base"], "net": net, "tax": (l.get("tax_value") or 0) if net is not None else None})
+    for g in out:
+        ps, q = g.pop("pack_size"), g["qty_base"]
+        boxes, extra = divmod(q, ps)
+        g["boxes"] = boxes
+        g["qty_text"] = (f"{boxes} علبة" if boxes else "") + (" + " if boxes and extra else "") + \
+                        (f"{extra} وحدة" if extra else "")
+        if g["net"] is not None:
+            g["value"] = g["net"] + g["tax"]
+            per = boxes if boxes and not extra else q            # a legacy line in strips: per unit
+            g["box_price"] = (2 * g["net"] + per) // (2 * per)   # half up, integers only, display
+            g["price_per"] = "علبة" if boxes and not extra else "وحدة"
+        del g["key"]
     return out
 
 
@@ -599,6 +659,13 @@ def create_from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_id
                     raise ValidationFailed("الكمية غير صحيحة")
             if not pu and not bu:
                 continue
+            ps = l["pack_size"]
+            if ps > 1 and (pu % ps or bu % ps):
+                # owner 05/12 and 15/12/2026: the supplier takes back whole boxes only, the box he delivered
+                raise ValidationFailed(f"«{l['name']}» بيترجع للمورد بالعلبة الكاملة بس (العلبة فيها {ps} وحدة):"
+                                       f" اكتب عدد علب، واللي مايكملش علبة مايترجعش للمورد",
+                                       code="return_whole_box", details={"pack_size": ps, "paid_units": pu,
+                                                                          "bonus_units": bu})
             if reason not in REASONS:
                 raise ValidationFailed("اختر سبب المرتجع لكل صنف")
             if (pu > l["paid_units"] - l["paid_returned"] or bu > l["bonus_units"] - l["bonus_returned"]
