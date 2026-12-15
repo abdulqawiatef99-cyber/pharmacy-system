@@ -287,9 +287,9 @@ def set_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) 
     return save_shortage_note(db, ctx, item_id, note, qty)
 
 
-def save_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None) -> dict | None:
-    """The write itself, without a permission of its own: each caller checks the permission its own screen
-    needs first (the shortage list: items.write; a message in the shortage book: shortages.convert)."""
+def save_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None,
+                       *, book_parts: list | None = None) -> dict | None:
+    """Save the visible note. Only the book passes its part boundaries; a manual edit resets them."""
     if note is not None and not isinstance(note, str):
         raise ValidationFailed("الملاحظة لازم تكون نص")      # a list or a flag is a mistake, not a note
     text = (note or "").strip()
@@ -312,15 +312,19 @@ def save_shortage_note(db: Database, ctx: Context, item_id: str, note, qty=None)
     with db.transaction():
         notes = _notes(db, ctx.org_id)
         before = notes.get(item_id)
+        if isinstance(before, dict):
+            before = {k: v for k, v in before.items() if k != "_book_parts"}
+        saved = None
         if not text and q is None:
             notes.pop(item_id, None)
         else:
-            notes[item_id] = {"note": text or None, "qty": q, "at": local_today().isoformat(), "by": ctx.user_id}
+            saved = {"note": text or None, "qty": q, "at": local_today().isoformat(), "by": ctx.user_id}
+            notes[item_id] = {**saved, "_book_parts": book_parts} if text and book_parts else saved
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
                    " DO UPDATE SET value=excluded.value",
                    (ctx.org_id, SHORTAGE_NOTES_KEY, json.dumps(notes, ensure_ascii=False)))
-        audit.record(db, ctx, "item.shortage_note", "item", item_id, before=before, after=notes.get(item_id))
-    return notes.get(item_id)
+        audit.record(db, ctx, "item.shortage_note", "item", item_id, before=before, after=saved)
+    return saved
 
 
 def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dict]:
