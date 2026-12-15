@@ -2687,7 +2687,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if query.get("sale"):
             Sales(db).quote_items(ctx, query["sale"], rows)
         # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
-        add_last_prices(db, ctx.org_id, rows)
+        if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
+            add_last_prices(db, ctx.org_id, rows)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)

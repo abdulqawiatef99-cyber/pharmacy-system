@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from app.catalog import service as cat
 from app.catalog.last_price import last_price
+from app.core.clock import local_today
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from app.db import new_id
@@ -14,7 +15,7 @@ from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import H, APICase
 
-TODAY = date.today().isoformat()
+TODAY = local_today().isoformat()
 FAR = (date.today() + timedelta(days=400)).isoformat()
 
 
@@ -107,6 +108,31 @@ class TestPriceSources(LastPriceCase):
             self.db.execute("UPDATE items SET public_price=NULL WHERE id=? AND org_id=?", (it, self.ctx.org_id))
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None),
                          {"price": 1800, "source": "sale", "last_bought": None, "last_sold": TODAY})
+
+    def test_dates_are_the_pharmacy_day_and_a_returned_sale_does_not_count(self):
+        self.http_login()
+        CashDrawer(self.db).open(self.ctx, 0)
+        it = cat.create_item(self.db, self.ctx, {"name_en": "Testnight tab", "public_price": 1800})
+        self.stock(it, 2)
+        self.sell_all(it, 1)
+        with self.db.transaction():       # 00:30 Cairo on 16/12 is 22:30 UTC on 15/12 (Egypt: UTC+2 in winter)
+            self.db.execute("UPDATE sales SET completed_at='2026-12-15T22:30:00.000000Z' WHERE org_id=?",
+                            (self.ctx.org_id,))
+        self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["last_sold"], "2026-12-16")
+        with self.db.transaction():       # the whole line came back: no longer a sale to show
+            self.db.execute("UPDATE sale_allocations SET returned_qty=qty_base")
+        self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["last_sold"], None)
+
+    def test_cancelled_purchase_is_not_a_purchase(self):
+        it = cat.create_item(self.db, self.ctx, {"name_en": "Testcancel tab"})
+        self.approved_purchase(it, 4400, "2026-12-01", status="cancelled")
+        self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["price"], None)
+
+    def test_other_lists_do_not_carry_it(self):
+        self.http_login()
+        cat.create_item(self.db, self.ctx, {"name_en": "Testlist tab", "public_price": 1000})
+        rows = self.c.get("/api/items?q=testlist&meta=1", headers=H).json()["items"]
+        self.assertNotIn("last_price", rows[0])
 
     def test_other_pharmacy_history_is_not_read(self):
         it = cat.create_item(self.db, self.ctx, {"name_en": "Testorg tab"})
