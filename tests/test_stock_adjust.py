@@ -109,7 +109,7 @@ class TestSupplierReturn(Base):
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.pan)["total_qty"], 16)
         self.assertEqual(sup.balance(self.db, self.ctx.org_id, sid), -6000)                       # supplier owes us now
         with self.assertRaises(Conflict):
-            returns.create(self.db, self.ctx, sid, [{"item_id": self.pan, "batch_id": b1, "qty_base": 99, "reason": "expired"}])
+            returns.create(self.db, self.ctx, sid, [{"item_id": self.pan, "batch_id": b1, "qty_base": 98, "reason": "expired"}])
         self.assertEqual(sup.balance(self.db, self.ctx.org_id, sid), -6000)                       # failed one left nothing
         t = local_today().isoformat()
         self.assertEqual(returns.listing(self.db, self.ctx, t, t)["total"], 6000)
