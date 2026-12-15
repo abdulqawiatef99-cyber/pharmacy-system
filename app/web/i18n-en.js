@@ -1051,6 +1051,7 @@ window.I18N_EN = {
 "وصل المبلغ": "Money received",
 "الفلوس وصلت": "Money received",
 "وصل المبلغ إلى الخزينة": "Money reached the drawer",
+"تاريخ البيع": "Sale date",
 "الفلوس وصلت الدرج": "Money reached the drawer",
 "الفلوس وصلت الخزينة": "Money reached the drawer",
 "الفواتير": "Invoices",

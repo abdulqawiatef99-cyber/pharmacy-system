@@ -344,6 +344,13 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "هذه الحالة مسجلة من قبل: حدّث الشاشة لترى الحالة الحالية",
         "en": "That state is already recorded: refresh the screen to see the current state",
     },
+    # Review of 15/12/2026 (P1-1): the hand-in of an invoice that is not from the open shift asks first, with the
+    # sale's date and the amount, instead of quietly adding the cash to the drawer that happens to be open now.
+    "sale.old_delivery_confirm": {
+        "ar": "فاتورة {sale_no} من خارج الشيفت المفتوح: {amount} ج هتتحسب على الخزينة المفتوحة الآن. راجع تاريخ البيع والمبلغ قبل ما تأكد",
+        "en": "Invoice {sale_no} is not from the open shift: {amount} EGP will be counted in the drawer that is open "
+              "now. Check the sale date and the amount before you confirm",
+    },
     "sale.hospital_batch_no_cost": {
         "ar": "تشغيلة مخزن المستشفى هذه بلا تكلفة مسجلة، فلا يمكن بيعها: سجّل رصيدها بتكلفتها أولًا",
         "en": "This hospital-store batch has no cost recorded and cannot be sold: record its balance with its cost first",

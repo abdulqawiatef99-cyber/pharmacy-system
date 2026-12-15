@@ -9888,8 +9888,22 @@ async function openDeliveries(host) {
       ${noCash.map((d) => `<tr>${who(d)}<td><button class="btn small" data-dst="settled" data-id="${esc(d.sale_id)}">اتسلّمت — اقفلها</button>
         ${d.status === "out" && can("sales.void") ? `<a class="btn small secondary" href="#/sales/${esc(d.sale_id)}">العميل لغى الأوردر</a>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</section>`;
     document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: { status: b.dataset.dst } }); toast("تم التسجيل"); await openDeliveries(host); }
-      catch (er) { toast(er.message, true); }
+      const send = (confirmOld) => api(`/api/sales/${b.dataset.id}/delivery`, { method: "POST", body: confirmOld ? { status: b.dataset.dst, confirm_old: true } : { status: b.dataset.dst } });
+      try {
+        try { await send(false); }
+        catch (er) {
+          // review of 15/12/2026 (P1-1): an invoice from outside the open shift asks first, showing its sale date
+          // and amount; nothing was written by the refusal, and cancelling leaves it exactly as it was
+          if (er.code !== "old_delivery_confirm") throw er;
+          const dt = er.details || {};
+          // a native dialog is outside the page the translator walks: its labels go through the same dictionary here
+          // (the server's sentence already comes in the screen's language, X-UI-Lang)
+          const L = (ar) => (I18N.on ? trString(ar) || ar : ar);
+          if (!confirm(`${er.message}\n\n${L("تاريخ البيع")}: ${dayDmy(dt.sale_date)}\n${L("المبلغ")}: ${money(dt.amount)} ${L("ج")}`)) return;
+          await send(true);
+        }
+        toast("تم التسجيل"); await openDeliveries(host);
+      } catch (er) { toast(er.message, true); }
     }));
 }
 
