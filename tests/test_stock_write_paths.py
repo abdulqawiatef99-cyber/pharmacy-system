@@ -219,13 +219,14 @@ class WritePaths(DBTestCase):
 
     def test_supplier_return_with_and_without_batch(self):
         with self.db.transaction():          # stock kept without a lot: the only stock a return without a batch takes
-            inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=3, movement_type="opening")
+            inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=4, movement_type="opening")
         with self.watch() as w:
             returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "batch_id": self.b1, "qty_base": 2,
                                                           "reason": "expired"}])
-            returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "qty_base": 3, "reason": "overstock"}])
+            # whole boxes of 2 (owner 15/12/2026)
+            returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "qty_base": 4, "reason": "overstock"}])
         self.assertEqual(w.kinds(), [("supplier_return", "supplier_return")])
-        self.assertEqual(sum(m["qty_delta"] for m in w.moves), -5)
+        self.assertEqual(sum(m["qty_delta"] for m in w.moves), -6)
 
     def test_count_and_manual_adjustments(self):
         c = Counting(self.db)

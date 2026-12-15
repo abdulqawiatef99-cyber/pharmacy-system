@@ -11295,21 +11295,13 @@ async function srPropose(l, supplier) {
   } catch { /* unknown here: the server prices it */ }
   if (gen === SR.gen && ask === l.ask && !l.typed) l.unit_value = v;   // typed meanwhile: the person's value stays
 }
-// A box is whole (review 06/12): switching a typed 7 units to boxes is refused, never rounded up. Rounding up
-// sent 20 units to the shelf and credited 32.00 for an 11.20 return in the reviewer's browser case. So the
-// person keeps the units and sees why, instead of a quantity changing under their hand.
-function srUnitQty(qty, from, to, ps) {
-  if (to === from) return qty;
-  if (to === "unit") return qty * ps;
-  return qty % ps === 0 ? qty / ps : null;          // null = not a whole box: the switch is refused
-}
-// Owner 05/12/2026 7:53 PM: the return is counted in the supplier's box, from the invoice that delivered it, and
-// never more boxes than were bought from that supplier. The cap is the server's own figures, shown before saving.
+// Owner 05/12/2026 7:53 PM and 15/12/2026: an item whose box holds more than one unit goes back to the supplier in
+// whole boxes only, for everyone — the box this supplier delivered on his purchase invoice, at its price after his
+// discount, and never more boxes than were bought from him. The cap is the server's own figures, shown before saving.
 // The answer belongs to the supplier and the batch it was asked about: a response that comes back after either
 // changed, or after a newer ask on the same line, is dropped — success or failure alike — so one supplier's price
 // and limit are never read for another (Codex P2 on #675, the rule srPropose() already follows).
-async function srCap(l, byBox = ME.permissions.includes("purchases.return_by_box")) {
-  if (!byBox) { l.cap = null; l.capSup = null; return; }        // locked: the screen asks for no cap at all
+async function srCap(l) {
   const sup = $("#srSup")?.value, batch = l.batch_id || "";
   if (!sup) { l.cap = null; l.capSup = null; return; }
   const gen = SR.gen, ask = (l.capAsk = (l.capAsk || 0) + 1);
@@ -11320,6 +11312,23 @@ async function srCap(l, byBox = ME.permissions.includes("purchases.return_by_box
   } catch { cap = null; }
   if (gen !== SR.gen || ask !== l.capAsk || $("#srSup")?.value !== sup || (l.batch_id || "") !== batch) return;
   l.cap = cap; l.capSup = cap ? sup : null;
+}
+// A lot as the return screen names it: its number, its expiry and what is on the shelf in boxes. Stock with no lot
+// number was entered that way on its purchase invoice (owner 15/12/2026: «بدون تشغيلة» said nothing).
+const SR_NO_LOT = "من غير رقم تشغيلة ولا صلاحية (اتسجل كده في فاتورة الشراء)";
+function srLotText(b, it) {
+  const ps = it.pack_size || 1, boxes = Math.floor(b.qty / ps), rest = b.qty % ps;
+  const lot = b.batch_no ? `تشغيلة ${b.batch_no}` : b.expiry_date ? "من غير رقم تشغيلة" : SR_NO_LOT;
+  const exp = b.expiry_date ? ` — صلاحية ${b.expiry_date.slice(0, 7)}` : "";
+  return `${lot}${exp} — متاح ${boxes} علبة${rest ? ` + ${rest} ${unitName(it)}` : ""}`;
+}
+// The value field is the box's (owner 15/12/2026): this supplier's box price after his discount when his invoice
+// carries the lot (the cap's box_value, the figure the return credits), else the lot's proposed unit price x the box.
+// A typed figure is the person's own, per box.
+function srBoxValue(l) {
+  if (l.typed) return l.box_value;
+  if (l.cap && l.capSup === $("#srSup")?.value && l.cap.bought_units && l.cap.box_value != null) return l.cap.box_value;
+  return l.unit_value == null ? null : l.unit_value * (l.item.pack_size || 1);
 }
 // Part 3 item 6b: a purchase return from its invoice. Supplier + invoice number load the lines with paid and bonus
 // units; paid units are credited at the net invoice price plus their tax, bonus units go back on their own line at 0;
@@ -11370,19 +11379,24 @@ async function viewSupplierReturnInvoice() {
     if (!sup) { toast("اختر المورد", true); return; }
     try {
       const d = await api(`/api/supplier-returns/invoice?supplier=${encodeURIComponent(sup)}&${q}`);
-      $("#siBox").innerHTML = `<p>فاتورة ${esc(d.invoice_no)} — ${esc(d.invoice_date || "")}</p><div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>المدفوع (وحدة)</th><th>البونص (وحدة)</th><th>اترجع قبل كده</th>${money_ ? "<th>صافي العلبة</th><th>الضريبة</th>" : ""}<th>الموجود</th><th>يرجع مدفوع</th><th>يرجع بونص</th><th>السبب</th></tr></thead><tbody>
-        ${d.lines.map((l) => `<tr data-pl="${esc(l.id)}"><td>${esc(l.name)}${l.bonus_units ? ` <span class="chip">عليه بونص: بيرجع كله</span>` : ""}</td><td>${esc(l.batch_no || "")}</td><td>${l.paid_units}</td><td>${l.bonus_units}</td><td>${l.paid_returned + l.bonus_returned}</td>
-          ${money_ ? `<td class="num">${money(l.unit_net_price || 0)}</td><td class="num">${money(l.tax_amount || 0)}</td>` : ""}<td>${l.on_hand}</td>
-          <td><input class="narrow" type="number" min="0" max="${l.paid_units - l.paid_returned}" step="1" data-pu value="${l.bonus_units ? l.paid_units - l.paid_returned : ""}"></td>
-          <td><input class="narrow" type="number" min="0" max="${l.bonus_units - l.bonus_returned}" step="1" data-bu value="${l.bonus_units ? l.bonus_units - l.bonus_returned : ""}" ${l.bonus_units ? "" : "disabled"}></td>
-          <td><select data-rs>${Object.entries(R.supplier_return).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>
+      // owner 15/12/2026: the supplier takes back whole boxes only; every figure here is in boxes, what is short of
+      // a box is shown and stays with us
+      const bx = (q, ps) => { const n = Math.floor(q / ps), r = q % ps; return (n || !r ? `${n} علبة` : "") + (n && r ? " + " : "") + (r ? `${r} وحدة` : ""); };
+      $("#siBox").innerHTML = `<p>فاتورة ${esc(d.invoice_no)} — ${esc(d.invoice_date || "")}</p><div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>المدفوع (علبة)</th><th>البونص (علبة)</th><th>اترجع قبل كده</th>${money_ ? "<th>صافي العلبة</th><th>الضريبة</th>" : ""}<th>الموجود</th><th>يرجع مدفوع (علبة)</th><th>يرجع بونص (علبة)</th><th>السبب</th></tr></thead><tbody>
+        ${d.lines.map((l) => { const ps = l.pack_size || 1, paidLeft = Math.floor((l.paid_units - l.paid_returned) / ps), bonusLeft = Math.floor((l.bonus_units - l.bonus_returned) / ps);
+          return `<tr data-pl="${esc(l.id)}" data-ps="${ps}"><td>${esc(l.name)}${ps > 1 ? `<div class="muted small">العلبة فيها ${ps} وحدة</div>` : ""}${l.bonus_units ? ` <span class="chip">عليه بونص: بيرجع كله</span>` : ""}</td><td>${esc(l.batch_no || SR_NO_LOT)}</td><td>${bx(l.paid_units, ps)}</td><td>${bx(l.bonus_units, ps)}</td><td>${bx(l.paid_returned + l.bonus_returned, ps)}</td>
+          ${money_ ? `<td class="num">${money(l.unit_net_price || 0)}</td><td class="num">${money(l.tax_amount || 0)}</td>` : ""}<td>${bx(l.on_hand, ps)}</td>
+          <td><input class="narrow" type="number" min="0" max="${paidLeft}" step="1" data-pu value="${l.bonus_units ? paidLeft : ""}"></td>
+          <td><input class="narrow" type="number" min="0" max="${bonusLeft}" step="1" data-bu value="${l.bonus_units ? bonusLeft : ""}" ${l.bonus_units ? "" : "disabled"}></td>
+          <td><select data-rs>${Object.entries(R.supplier_return).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("")}</select></td></tr>`; }).join("")}</tbody></table></div>
         <div class="row mt"><label class="f">رقم إشعار المورد <input id="siCn"></label><label class="f grow">ملاحظة <input id="siNote"></label></div>
         <label class="f mt">سبب المرتجع الجزئي من سطر عليه بونص (لو فيه) <input id="siWhy"></label>
         <p class="muted">التسوية: على حساب المورد. المدفوع بسعر الفاتورة الصافي ومعاه الضريبة، والبونص بيرجع لوحده بصفر.</p>
+        <p class="muted">المرتجع للمورد بالعلبة الكاملة بس؛ الشرايط اللي مايكملوش علبة مايترجعوش للمورد.</p>
         <button class="btn" id="siGo">سجّل المرتجع واطبع الإذن</button>`;
       $("#siGo").addEventListener("click", async (ev) => {
-        const lines = [...document.querySelectorAll("[data-pl]")].map((tr) => ({ purchase_line_id: tr.dataset.pl,
-          paid_units: +typedWhole(tr.querySelector("[data-pu]").value) || 0, bonus_units: +typedWhole(tr.querySelector("[data-bu]").value) || 0,
+        const lines = [...document.querySelectorAll("[data-pl]")].map((tr) => ({ purchase_line_id: tr.dataset.pl,      // boxes x the box
+          paid_units: (+typedWhole(tr.querySelector("[data-pu]").value) || 0) * +tr.dataset.ps, bonus_units: (+typedWhole(tr.querySelector("[data-bu]").value) || 0) * +tr.dataset.ps,
           reason: tr.querySelector("[data-rs]").value })).filter((l) => l.paid_units || l.bonus_units);
         if (!lines.length) { toast("اكتب كمية المرتجع", true); return; }
         await withBusy(ev.currentTarget, async () => {
@@ -11402,15 +11416,15 @@ async function viewSupplierReturns(arg) {
   if (arg && arg !== "new") return viewSupplierReturn(arg);
   SR.gen++; SR.busy = false;                                   // a new screen: nothing asked before counts
   const canNew = ME.permissions.includes("purchases.approve"), money_ = ME.permissions.includes("suppliers.pay") || ME.permissions.includes("costs.read");
-  const byBox = ME.permissions.includes("purchases.return_by_box");   // owner rule 06/12: off for every role but his
   const [sups, R] = await Promise.all([api("/api/suppliers"), stockReasons()]);
   app.innerHTML = `${canNew ? `<section class="panel" id="srNew"><div class="row between"><h1>مرتجع جديد للمورد</h1><a class="btn secondary" href="#/supplier-returns/invoice">مرتجع من فاتورة شراء</a></div>
       <div class="row"><label class="f">المورد <select id="srSup"><option value="">— اختر —</option>${sups.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
         <label class="f grow">الصنف <input id="srQ" placeholder="اسم أو باركود" autocomplete="off"></label></div>
       <div id="srRes" class="cands"></div>
-      <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الكمية (وحدة)</th><th>السبب</th>${money_ ? "<th>قيمة الوحدة (ج)</th>" : ""}<th></th></tr></thead><tbody id="srLines"></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الكمية (علبة)</th><th>السبب</th>${money_ ? "<th>قيمة العلبة (ج)</th>" : ""}<th></th></tr></thead><tbody id="srLines"></tbody></table></div>
       <div class="row mt"><label class="f grow">ملاحظة (اسم المندوب، أو سبب قيمة أعلى من التكلفة) <input id="srNote"></label><b id="srTot"></b><button class="btn" id="srGo">سجّل المرتجع واطبع الإذن</button></div>
-      <p class="muted">${byBox ? "الكمية بالعلبة زي ما اشتريتها من المورد، ومن فاتورة الشراء بتاعته وبنفس خصمها؛ ومينفعش ترجع علب أكتر من اللي اشتريته منه. تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر." : "تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. القيمة المقترحة هي سعر شراء هذه التشغيلة، ويمكنك تغييرها إذا كان المورد سيحسبها بسعر آخر."}</p></section>` : ""}
+      <p class="muted">المرتجع للمورد بالعلبة الكاملة بس، زي ما اشتريناها منه: بسعر العلبة في فاتورة الشراء بتاعته وبنفس خصمها، ومينفعش ترجع علب أكتر من اللي اشتريته منه. الشرايط اللي مايكملوش علبة مايترجعوش للمورد.</p>
+      <p class="muted">تخرج الكمية من المخزون، وتُخصم قيمتها من حساب المورد. لو المورد هيحسبها بسعر تاني اكتب قيمة العلبة بإيدك.</p></section>` : ""}
     <section class="panel" id="srRep"><div class="row between"><h2>المرتجعات للموردين</h2>${reportTools("sr")}</div>${rangeBar("srRange")}<div id="srBox"></div></section>`;
   supMetaSet(sups); supPicker($("#srSup"));
   // ---- new return
@@ -11419,32 +11433,30 @@ async function viewSupplierReturns(arg) {
     if (!$("#srLines")) return;
     // a redraw while a value field is focused (an answer arriving) puts the focus back, so typing goes on there
     const focused = document.activeElement?.dataset?.sv;
-    $("#srLines").innerHTML = lines.map((l, i) => `<tr><td>${itemHtml(l.item)}</td>
-      <td><select data-sb="${i}">${l.batches.map((b) => `<option value="${esc(b.batch_id || "")}" ${b.batch_id === l.batch_id ? "selected" : ""}>${esc(b.batch_no || "بدون تشغيلة")} — ${esc((b.expiry_date || "").slice(0, 7))} — متاح ${b.qty}</option>`).join("")}</select></td>
-      <td><input class="narrow" type="number" min="1" step="1" data-sq="${i}" value="${l.qty}">${byBox ? `
-        <select data-su="${i}" aria-label="الوحدة">${(l.item.pack_size || 1) > 1 ? `<option value="box" ${l.unit === "box" ? "selected" : ""}>علبة ${l.item.pack_size}</option>` : ""}<option value="unit" ${l.unit === "unit" ? "selected" : ""}>وحدة</option></select>
-        ${l.cap && l.cap.bought_units ? `<div class="muted small">من فاتورة المورد: ${l.cap.left_boxes} علبة${l.cap.left_extra_units ? ` + ${l.cap.left_extra_units} وحدة` : ""}${money_ ? ` · العلبة ${money(l.cap.box_value)} ج` : ""}</div>` : ""}` : ""}</td>
+    const sup = $("#srSup")?.value;
+    $("#srLines").innerHTML = lines.map((l, i) => {
+      const ps = l.item.pack_size || 1, b = l.batches.find((x) => (x.batch_id || null) === l.batch_id) || l.batches[0];
+      const cap = l.cap && l.capSup === sup && l.cap.bought_units ? l.cap : null;
+      // what does not make a whole box stays with us: of what is on the shelf and, when known, still this supplier's
+      const short = ps > 1 ? Math.min(b.qty, cap ? cap.left_units : b.qty) % ps : 0;
+      const v = srBoxValue(l);
+      return `<tr><td>${itemHtml(l.item)}${ps > 1 ? `<div class="muted small">العلبة فيها ${ps} ${esc(unitName(l.item))}</div>` : ""}</td>
+      <td><select data-sb="${i}">${l.batches.map((x) => `<option value="${esc(x.batch_id || "")}" ${(x.batch_id || null) === l.batch_id ? "selected" : ""}>${esc(srLotText(x, l.item))}</option>`).join("")}</select></td>
+      <td><input class="narrow" type="number" min="1" step="1" data-sq="${i}" value="${l.qty}"> علبة
+        ${cap ? `<div class="muted small">من فواتير المورد ده: فاضل ${cap.left_boxes} علبة</div>` : ""}
+        ${short ? `<div class="muted small" data-sr-short="${i}">فيه ${short} ${esc(unitName(l.item))} مايكملوش علبة: مايترجعوش للمورد</div>` : ""}</td>
       <td><select data-sw="${i}">${Object.entries(R.supplier_return).map(([k, t]) => `<option value="${k}" ${k === l.reason ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></td>
-      ${money_ ? `<td><input class="narrow" type="number" min="0" step="0.01" data-sv="${i}" value="${l.unit_value == null ? "" : moneyInput(l.unit_value)}" placeholder="بسعر الشراء"></td>` : ""}
-      <td><button class="btn small danger" data-sx="${i}" aria-label="إزالة">✕</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">ابحث عن الصنف وأضفه</td></tr>`;
+      ${money_ ? `<td><input class="narrow" type="number" min="0" step="0.01" data-sv="${i}" value="${v == null ? "" : moneyInput(v)}" placeholder="بسعر الشراء"></td>` : ""}
+      <td><button class="btn small danger" data-sx="${i}" aria-label="إزالة">✕</button></td></tr>`;
+    }).join("") || `<tr><td colspan="6" class="muted">ابحث عن الصنف وأضفه</td></tr>`;
     if (focused != null) { const x = $(`#srLines [data-sv="${focused}"]`); if (x) x.focus(); }
-    const qtyBase = (l) => (l.unit === "box" ? l.qty * (l.item.pack_size || 1) : l.qty);
-    if ($("#srTot")) $("#srTot").textContent = money_ && lines.length ? `الإجمالي: ${money(lines.reduce((a, l) => a + qtyBase(l) * (l.unit_value || 0), 0))} ج` : "";
+    if ($("#srTot")) $("#srTot").textContent = money_ && lines.length ? `الإجمالي: ${money(lines.reduce((a, l) => a + l.qty * (srBoxValue(l) || 0), 0))} ج` : "";
     const val = async (l) => { await Promise.all([srPropose(l, $("#srSup")?.value), srCap(l)]); draw(); };
     document.querySelectorAll("[data-sb]").forEach((x) => x.addEventListener("change", () => { const l = lines[x.dataset.sb]; l.batch_id = x.value || null; val(l); }));
     document.querySelectorAll("[data-sq]").forEach((x) => x.addEventListener("change", () => {
       const l = lines[x.dataset.sq], v = +x.value;
-      if (!Number.isInteger(v) || v < 1) { toast("الكمية لازم تكون عدد صحيح", true); draw(); return; }
+      if (!Number.isInteger(v) || v < 1) { toast("عدد العلب لازم يكون عدد صحيح", true); draw(); return; }
       l.qty = v; draw();
-    }));
-    document.querySelectorAll("[data-su]").forEach((x) => x.addEventListener("change", () => {
-      const l = lines[x.dataset.su], ps = l.item.pack_size || 1, next = srUnitQty(l.qty, l.unit, x.value, ps);
-      if (next == null) {                       // 7 units is not a box: nothing changes, and the screen says so
-        toast(`الكمية ${l.qty} وحدة ليست علبة كاملة (العلبة ${ps} وحدة) — اتركها بالوحدة أو اكتب مضاعف ${ps}`, true);
-        draw();
-        return;
-      }
-      l.qty = next; l.unit = x.value; draw();
     }));
     document.querySelectorAll("[data-sw]").forEach((x) => x.addEventListener("change", () => { lines[x.dataset.sw].reason = x.value; }));
     // each keystroke is the person's value at once: an answer arriving while the field is still focused never
@@ -11452,12 +11464,12 @@ async function viewSupplierReturns(arg) {
     document.querySelectorAll("[data-sv]").forEach((x) => x.addEventListener("input", () => {
       const l = lines[x.dataset.sv];
       if (x.value.trim() === "") return;
-      l.unit_value = toPiasters(x.value) || 0; l.typed = true;
+      l.box_value = toPiasters(x.value) || 0; l.typed = true;
     }));
     document.querySelectorAll("[data-sv]").forEach((x) => x.addEventListener("change", () => {
       const l = lines[x.dataset.sv];
       if (x.value.trim() === "") { l.typed = false; val(l); return; }     // emptied: back to the purchase price
-      l.unit_value = toPiasters(x.value) || 0; l.typed = true; draw();
+      l.box_value = toPiasters(x.value) || 0; l.typed = true; draw();
     }));
     document.querySelectorAll("[data-sx]").forEach((x) => x.addEventListener("click", () => { lines.splice(+x.dataset.sx, 1); draw(); }));
   };
@@ -11465,9 +11477,10 @@ async function viewSupplierReturns(arg) {
     const c = await api(`/api/items/${itemId}/card`);
     const batches = (c.batches || []).filter((b) => b.qty > 0);
     if (!batches.length) { toast("هذا الصنف ليس له رصيد", true); return; }
-    const b = batches[0], ps = c.pack_size || 1;
-    const l = { item: c, batches, batch_id: b.batch_id || null, unit: byBox && ps > 1 && b.qty >= ps ? "box" : "unit",
-      qty: byBox && ps > 1 && b.qty >= ps ? 1 : Math.min(b.qty, ps),
+    const ps = c.pack_size || 1, b = batches.find((x) => x.qty >= ps);
+    // owner 15/12/2026: only a whole box goes back; strips that make no box stay with us
+    if (!b) { toast(`لا يوجد علبة كاملة من هذا الصنف (العلبة ${ps} ${unitName(c)}): الشرايط التي لا تكمل علبة لا ترجع للمورد`, true); return; }
+    const l = { item: c, batches, batch_id: b.batch_id || null, qty: 1,
       reason: (b.expiry_date || "9") < isoDay(new Date()) ? "expired" : "near_expiry", unit_value: 0 };
     lines.push(l); draw();
     await Promise.all([srPropose(l, $("#srSup")?.value), srCap(l)]);
@@ -11494,13 +11507,14 @@ async function viewSupplierReturns(arg) {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
-      const over = byBox && lines.find((l) => l.unit === "box" && l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty * (l.item.pack_size || 1) > l.cap.left_units);
-      if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الفاضل ${over.cap.left_boxes} علبة (${over.cap.left_units} وحدة)`, true); return; }
+      const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
+      if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,
-            ...(byBox && l.unit === "box" ? { qty_packs: l.qty } : { qty_base: l.qty }),
-            ...(money_ && l.typed ? { unit_value: l.unit_value } : {}) })) } });
+            // the server counts the boxes too: a box of one unit is that unit, as it always was
+            ...((l.item.pack_size || 1) > 1 ? { qty_packs: l.qty } : { qty_base: l.qty }),
+            ...(money_ && l.typed ? ((l.item.pack_size || 1) > 1 ? { box_value: l.box_value } : { unit_value: l.box_value }) : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
         location.hash = "#/supplier-returns";
