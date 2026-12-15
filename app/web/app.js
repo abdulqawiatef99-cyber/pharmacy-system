@@ -12314,6 +12314,100 @@ async function viewOwnerReports() {
     return { title: rep.title, subtitle: rangeText(R.from, R.to), el: $("#orBox"), sheets: rep.sheets(R) }; });
 }
 
+// ------------------------------------------------------------------ the whole shelf by expiry
+// Review 14/12/2026 F2/F3 (owner 14/12: «حل للنير اكسباير»). The panel above is the short list the bottom strip
+// opens (first 500 of each). This one is every lot: expired apart, one line per coming month, and the stock that
+// has no expiry date at all under its own name. Totals come from the server over every row; a list is read a
+// page at a time and says «المعروض N من M», and the file and the print read every page, so nothing is cut.
+const EXP_GROUPS = { expired: "منتهي الصلاحية", near: "ينتهي خلال الشهور القادمة", no_expiry: "رصيد بدون تاريخ صلاحية" };
+const expMonth = (m) => `${m.slice(5, 7)}/${m.slice(0, 4)}`;
+const EXP_PAGE = 200;
+async function expiryAllRows(group, month) {
+  const rows = [];
+  for (;;) {
+    const r = await api(`/api/reports/expiry/list?group=${group}${month ? `&month=${month}` : ""}&offset=${rows.length}&limit=1000`);
+    rows.push(...r.rows);
+    if (!r.has_more || !r.rows.length) return rows;
+  }
+}
+function expiryRowsHtml(group, rows) {
+  const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
+  const none = group === "no_expiry";
+  return rows.map((e) => `<tr class="clickable" data-go="${esc(e.item_id)}"><td>${itemHtml(e)}</td>
+    ${none ? `<td>${e.is_drug ? `<span class="badge b-warn">دواء</span>` : `<span class="muted">غير دواء</span>`}</td>` : ""}
+    <td>${e.batch_no ? esc(e.batch_no) : e.batch_id ? "—" : `<span class="muted">بدون تشغيلة</span>`}</td>
+    ${none ? "" : `<td><span class="badge ${e.days_left < 0 ? "b-err" : e.days_left <= 30 ? "b-warn" : "b-info"}"><bdi dir="ltr">${esc(dmyDay(e.expiry_date))}</bdi> (${e.days_left})</span></td>`}
+    <td>${esc(fmtStock(e.qty, it(e)))}</td><td class="num">${money(e.value)}</td></tr>`).join("");
+}
+const expiryHeadHtml = (group) => `<thead><tr><th>الصنف</th>${group === "no_expiry" ? "<th>النوع</th>" : ""}<th>التشغيلة</th>
+  ${group === "no_expiry" ? "" : "<th>الصلاحية (باقي يوم)</th>"}<th>الكمية</th><th>القيمة (جمهور)</th></tr></thead>`;
+async function mountExpiryAll() {
+  const body = $("#rExpAllBody");
+  if (!body) return;
+  const o = await api("/api/reports/expiry");
+  if (!$("#rExpAllBody")) return;                       // the person left the screen while it loaded
+  const cost = o.with_cost;
+  const line = (key, label, t, extra = "") => `<tr class="clickable" data-exp="${key}"><td>${label}${extra}</td><td class="num">${t.lots}</td>
+    <td class="num">${t.items}</td>${cost ? `<td class="num">${money(t.value)}</td><td class="num">${money(t.value_cost)}${t.no_cost_lots ? ` <span class="badge b-warn" data-exp-nocost><b>${t.no_cost_lots}</b> <span>بدون تكلفة</span></span>` : ""}</td>` : ""}</tr>`;
+  body.innerHTML = `<p class="muted">كل تشغيلات الرصيد بدون حد أقصى للعدد. اضغط على أي سطر لعرض تشغيلاته.</p>
+    <table><thead><tr><th>المجموعة</th><th>تشغيلات</th><th>أصناف</th>${cost ? "<th>القيمة (جمهور)</th><th>القيمة (تكلفة)</th>" : ""}</tr></thead><tbody>
+    ${line("expired", `<span class="badge ${o.expired.lots ? "b-err" : "b-ok"}">منتهي الصلاحية</span>`, o.expired)}
+    ${o.by_month.map((m) => line(`near|${m.month}`, `<bdi dir="ltr">${expMonth(m.month)}</bdi>`, m)).join("")}
+    ${line("no_expiry", `<span class="badge ${o.no_expiry.drug_lots ? "b-warn" : "b-info"}">رصيد بدون تاريخ صلاحية</span>`, o.no_expiry,
+      o.no_expiry.drug_lots ? ` <span class="muted">منها أدوية</span> <b>${o.no_expiry.drug_lots}</b>` : "")}
+    </tbody></table>
+    ${o.no_expiry.drug_lots ? `<p class="badge b-warn">الرصيد بدون تاريخ صلاحية لا يظهر في أي تنبيه صلاحية: راجعه على الرف وسجّل تاريخه.</p>` : ""}
+    ${cost && [o.expired, o.near, o.no_expiry].some((t) => t.no_cost_lots) ? `<p class="muted" data-exp-nocost-note>التشغيلات التي بدون تكلفة مسجلة خارج «القيمة (تكلفة)»: الرقم المعروض أقل من الحقيقي بقيمتها.</p>` : ""}
+    <div id="rExpAllList" class="mt"></div>`;
+  const list = $("#rExpAllList");
+  const open = async (key) => {
+    const [group, month] = key.split("|");
+    let rows = [], total = 0;
+    const more = async () => {
+      const r = await api(`/api/reports/expiry/list?group=${group}${month ? `&month=${month}` : ""}&offset=${rows.length}&limit=${EXP_PAGE}`);
+      rows = rows.concat(r.rows); total = r.total;
+      list.innerHTML = `<h3>${EXP_GROUPS[group]}${month ? ` <bdi dir="ltr">${expMonth(month)}</bdi>` : ""}</h3>
+        <table>${expiryHeadHtml(group)}<tbody>${expiryRowsHtml(group, rows) || `<tr><td colspan="6" class="muted">✓ لا يوجد</td></tr>`}</tbody></table>
+        <p class="muted"><span>المعروض</span> <b data-exp-shown>${rows.length}</b> <span>من أصل</span> <b data-exp-total>${total}</b>
+          ${r.has_more ? `<button type="button" class="btn small secondary noprint" data-exp-more>عرض الباقي</button>` : ""}</p>`;
+      list.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
+      $("[data-exp-more]", list)?.addEventListener("click", (e) => { e.currentTarget.disabled = true; more().catch((err) => toast(err.message, true)); });
+    };
+    await more();
+  };
+  body.querySelectorAll("[data-exp]").forEach((tr) => tr.addEventListener("click", () => open(tr.dataset.exp).catch((err) => toast(err.message, true))));
+  // the file and the print carry every lot of the three lists, read page by page
+  const everything = async () => {
+    const [expired, near, none] = await Promise.all([expiryAllRows("expired"), expiryAllRows("near"), expiryAllRows("no_expiry")]);
+    return { expired, near, none };
+  };
+  const today = isoDay(new Date()), title = "الصلاحية شهر بشهر", sub = () => rangeText(o.today, o.until);
+  const busy = (b, fn) => async () => { if (b.disabled) return; b.disabled = true; try { await fn(); } catch (err) { toast(err.message, true); } finally { b.disabled = false; } };
+  const xl = $("#rExpAllXl"), pv = $("#rExpAllPv");
+  xl.addEventListener("click", busy(xl, async () => {
+    const all = await everything();
+    const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
+    const sum = (label, t) => [label, t.lots, t.items, t.qty, ...(cost ? [t.value, t.value_cost, t.no_cost_lots] : [])];
+    const dated = (r) => [r.name_en || r.name_ar, r.batch_no || "", r.expiry_date, r.days_left, r.qty, fmtStock(r.qty, it(r)), r.value];
+    const cols = [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")];
+    await exportXlsx(title, sub(), [
+      { name: "الملخص", columns: [Tx("المجموعة"), N("تشغيلات"), N("أصناف"), N("الكمية بالوحدة"), ...(cost ? [M("القيمة (جمهور)"), M("القيمة (تكلفة)"), N("تشغيلات بدون تكلفة (خارج قيمة التكلفة)")] : [])],
+        rows: [sum("منتهي الصلاحية", o.expired), ...o.by_month.map((m) => sum(expMonth(m.month), m)), sum("رصيد بدون تاريخ صلاحية", o.no_expiry)] },
+      { name: "منتهي الصلاحية", columns: cols, rows: all.expired.map(dated) },
+      { name: "الشهور القادمة", columns: [Tx("الشهر"), ...cols], rows: all.near.map((r) => [expMonth(r.expiry_date.slice(0, 7)), ...dated(r)]) },
+      { name: "بدون تاريخ صلاحية", columns: [Tx("الصنف"), Tx("النوع"), Tx("التشغيلة"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
+        rows: all.none.map((r) => [r.name_en || r.name_ar, r.is_drug ? "دواء" : "غير دواء", r.batch_no || "", r.qty, fmtStock(r.qty, it(r)), r.value]) }]);
+  }));
+  pv.addEventListener("click", busy(pv, async () => {
+    const all = await everything();
+    const page = document.createElement("div");
+    page.innerHTML = `${body.querySelector("table").outerHTML}
+      ${[["expired", all.expired], ["near", all.near], ["no_expiry", all.none]].map(([g, rows]) => `<h3>${EXP_GROUPS[g]} (${rows.length})</h3>
+        <table>${expiryHeadHtml(g)}<tbody>${expiryRowsHtml(g, rows) || `<tr><td colspan="6" class="muted">✓ لا يوجد</td></tr>`}</tbody></table>`).join("")}`;
+    printPreview(page, title, `${sub()} — ${today}`);
+  }));
+}
+
 async function viewReports() {
   const can = (p) => ME.permissions.includes(p);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/distribution">جدول التوزيع</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح</a>` : ""}</span></div>
@@ -12396,7 +12490,12 @@ async function viewReports() {
         <td><span class="badge ${e.days_left < 0 ? "b-err" : e.days_left <= 30 ? "b-warn" : "b-info"}">${e.days_left < 0 ? "✕ انتهت" : e.days_left <= 30 ? "⚠" : "ℹ"} ${esc(e.expiry_date.slice(0, 7))} (${e.days_left} يوم)</span></td>
         <td>${esc(fmtStock(e.qty, it(e)))}</td><td class="num">${money(e.value)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">✓ لا يوجد</td></tr>`}</tbody></table>
       ${cutNotes.map((t) => `<p class="badge b-warn">${t}</p>`).join("")}
-      <p class="muted">ابدأ ببيع الأقرب، أو أرجعه للمورد قبل انتهائه إذا كان يقبل المرتجع.</p></section>`;
+      <p class="muted">ابدأ ببيع الأقرب، أو أرجعه للمورد قبل انتهائه إذا كان يقبل المرتجع.</p></section>
+    <section class="panel mt" id="rExpAll"><div class="row between"><h2>الصلاحية شهر بشهر (كل الرصيد)</h2>
+      <span class="row noprint"><button type="button" class="btn small secondary" id="rExpAllXl">⬇ استخراج ملف Excel</button>
+        <button type="button" class="btn small secondary" id="rExpAllPv">🖨 معاينة الطباعة / PDF</button></span></div>
+      <div id="rExpAllBody"><p class="muted">جارٍ التحميل…</p></div></section>`;
+    mountExpiryAll().catch((err) => toast(err.message, true));
     document.querySelectorAll("#rStock [data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
     // the bottom strip opens this screen: go straight to the expiry list it was counting
     if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "center" }); }
