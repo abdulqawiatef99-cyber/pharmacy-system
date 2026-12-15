@@ -33,11 +33,11 @@ class TestEstockAppearancePrefs(APICase):
 
     def test_choice_is_private_to_the_account_in_the_same_organization(self):
         self.http_login()
-        password = "Fixture-Staff-2026"
+        staff_pw = "Fixture-Staff-2026"
         accounts.add_user(self.db, self.ctx, username="fixture-staff", full_name="Fixture Staff",
-                          password=password, role_code="pharmacist")
+                          password=staff_pw, role_code="pharmacist")
         with TestClient(self.app) as other:
-            self.http_login("fixture-staff", password, other)
+            self.http_login("fixture-staff", staff_pw, other)
             other_prefs = self.save(other, theme="dark", font="s")
             self.assertEqual(self.save(self.c, estock_preview="on").get("estock_preview"), "on")
             self.assertEqual(other.get("/api/me").json()["prefs"], other_prefs)
