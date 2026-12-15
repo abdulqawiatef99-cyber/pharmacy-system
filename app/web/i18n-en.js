@@ -4463,6 +4463,8 @@ window.I18N_EN = {
 "اكتب سبب التصحيح في خمسة حروف على الأقل": "Write the reason for the correction, five characters at least",
 "عميل آجل — حوّلها إلى حسابه": "Credit customer — move it to his account",
 "كشكول النواقص": "Shortage book",
+"كشكول النواقص: كتابة الرسائل والصور": "Shortage book: writing messages and photos",
+"تحويل رسالة في كشكول النواقص إلى صنف ناقص": "Turn a shortage book message into a shortage item",
 "كشكول النواقص (${msgs.length})": "Shortage book (${msgs.length})",
 "شاشة النواقص": "Shortage list",
 "كل ما ينقص على الرف: اكتبه أو صوّره. كل رسالة باسم صاحبها ووقتها، والصور تُحفظ على جهاز الصيدلية ولا تُرسل إلى أي مكان.": "Everything missing on the shelf: write it or photograph it. Every message carries its author and its time, and the pictures stay on the pharmacy's own PC and are never sent anywhere.",

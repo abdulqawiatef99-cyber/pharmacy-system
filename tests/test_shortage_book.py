@@ -2,14 +2,17 @@
 turns a message into an item on the shortage list that already exists (the «أضف إلى النواقص» flag and note).
 """
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
+from app import config
 from app.catalog import service as cat
 from app.core import backup
 from app.core import people
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.procurement import shortage_book as book
-from app.db import Database
+from app.db import Database, new_id
+from app.purchasing.service import Purchasing
 from app.procurement import suppliers as sup
 from tests.helpers import DBTestCase
 from tests.test_api import APICase, H
@@ -260,3 +263,31 @@ class TestBackupAndRestore(Base):
             self.assertIn("shortage-book", picture.as_posix())
         finally:
             db2.close()
+
+
+class TestTheSamePictureInTheBookAndAnInvoice(DBTestCase):
+    """One source_files record serves every screen that uploaded the same bytes. A picture sent to the shortage
+    book first is still the purchase invoice's original when the same picture is uploaded there: get_file must
+    find it in the book's folder (Codex on #800)."""
+
+    def setUp(self):
+        super().setUp()
+        self.up = self.tmp / "up"
+        self.s = replace(config.load(), upload_dir=self.up, data_dir=self.tmp, backup_dir=self.tmp / "backups")
+        self.purch = Purchasing(self.db, self.s)
+
+    def test_the_picture_opens_as_an_invoice_and_in_the_book(self):
+        m = book.post(self.db, self.up, self.ctx, "", [(PNG, "رف.png")])
+        file_id, sha = self.purch._store_file(self.ctx, PNG, "invoice.png", "image/png")
+        row = self.db.one("SELECT id, storage_path FROM source_files WHERE id=?", (file_id,))
+        self.assertIn("shortage-book", row["storage_path"].replace("\\", "/"))   # the book's record was reused
+        self.assertEqual(row["id"], self.db.one("SELECT f.id FROM shortage_book_images si JOIN source_files f"
+                                                " ON f.id=si.file_id WHERE si.message_id=?", (m["id"],))["id"])
+        with self.db.transaction():
+            self.db.execute("INSERT INTO purchase_invoices (id, org_id, branch_id, invoice_no, supplier_name_raw,"
+                            " status, source_type, source_file_id) VALUES (?,?,?,?,?,?,?,?)",
+                            (new_id(), self.ctx.org_id, self.ctx.branch_id, "INV-BOOK-1", "مورد تجريبي", "draft",
+                             "image", file_id))
+        data, mime, name = self.purch.get_file(self.ctx, file_id)
+        self.assertEqual((data, mime, name), (PNG, "image/png", "رف.png"))
+        self.assertEqual(book.image(self.db, self.up, self.ctx, m["images"][0]["id"]), (PNG, "image/png"))
