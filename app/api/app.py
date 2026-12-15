@@ -2144,7 +2144,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if raw is None or raw == "":
                 return default
             if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
-                raise ValidationFailed("رقم الصفحة غير صحيح", code="expiry_page_invalid")
+                raise ValidationFailed(msg("api.limit_invalid"), code="expiry_page_invalid")
             return int(raw)
         return J(await off_loop(exp_svc.expiry_list, db, ctx_of(req), qp.get("group", ""), month=qp.get("month") or None,
                                 offset=whole("offset", 0), limit=whole("limit", exp_svc.PAGE_DEFAULT)))
