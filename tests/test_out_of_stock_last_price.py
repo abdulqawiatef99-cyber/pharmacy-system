@@ -2,7 +2,8 @@
 no stock shows «آخر سعر: X ج» instead of «—ج», with the date it was last bought / sold; the price is the item's own
 public price, else its last approved purchase line, else the pack price it last sold at; none: «مفيش سعر متسجل».
 The item still cannot be sold. Synthetic data only."""
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
+from unittest import mock
 from decimal import Decimal
 
 from app.catalog import service as cat
@@ -118,7 +119,9 @@ class TestPriceSources(LastPriceCase):
         with self.db.transaction():       # 00:30 Cairo on 16/12 is 22:30 UTC on 15/12 (Egypt: UTC+2 in winter)
             self.db.execute("UPDATE sales SET completed_at='2026-12-15T22:30:00.000000Z' WHERE org_id=?",
                             (self.ctx.org_id,))
-        self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["last_sold"], "2026-12-16")
+        # Cairo named explicitly (UTC+2 in winter): a Windows runner without tzdata falls back to its own zone (UTC)
+        with mock.patch("app.catalog.last_price.pharmacy_tz", return_value=timezone(timedelta(hours=2))):
+            self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["last_sold"], "2026-12-16")
         with self.db.transaction():       # the whole line came back: no longer a sale to show
             self.db.execute("UPDATE sale_allocations SET returned_qty=qty_base")
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None)["last_sold"], None)
