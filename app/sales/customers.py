@@ -222,6 +222,11 @@ def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
             from .credit_only import PERMISSION
             ctx.require(PERMISSION)
             ch["credit_only"] = int(data["credit_only"])
+    # a credit-only customer's credit sale needs no `sales.credit` from the seller (credit_only.py), so his limit is
+    # the only brake on it: raising that limit is the owner's or a manager's call, not any customer editor's
+    if ch.get("credit_only", c["credit_only"]) and ch.get("credit_limit", c["credit_limit"]) > c["credit_limit"]:
+        from .credit_only import PERMISSION
+        ctx.require(PERMISSION)
     # a credit-only customer with no credit limit could never buy anything: refused at the source
     if ch.get("credit_only", c["credit_only"]) and ch.get("credit_limit", c["credit_limit"]) <= 0 \
             and ("credit_only" in ch or "credit_limit" in ch):

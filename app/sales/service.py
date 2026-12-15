@@ -2328,7 +2328,7 @@ class Sales:
                  request_id: str | None = None, safety_decisions: dict[int, str] | None = None,
                  confirm_below_cost: bool = False, expected_new_total: int | None = None,
                  cost_reason: str | None = None, refund_channel_id: str | None = None,
-                 expected_refund_due: list | None = None) -> dict:
+                 expected_refund_due: list | None = None, credit_only_reason: str | None = None) -> dict:
         """A sale return and its replacement sale as ONE operation (one transaction: both or neither).
 
         The returned value R follows every rule of `return_items` (window, who sold it, no-return sections, the
@@ -2424,7 +2424,8 @@ class Sales:
                 payments = [{"method": pay_method, "amount": extra, "channel_id": channel_id}] if extra else []
                 sale = self.complete(ctx, new_sid, payments=payments, version=version, request_id=request_id,
                                      safety_decisions=safety_decisions, confirm_below_cost=confirm_below_cost,
-                                     cost_reason=cost_reason, round_cash=False, _offsets=offsets)
+                                     cost_reason=cost_reason, round_cash=False, _offsets=offsets,
+                                     credit_only_reason=credit_only_reason)
                 for part in ret["refund_payments"]:
                     if part["method"] == "cash":
                         # The replacement posted its cash offset in this transaction.

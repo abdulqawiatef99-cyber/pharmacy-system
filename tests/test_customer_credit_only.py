@@ -197,6 +197,56 @@ class TestSale(Case):
         self.refused(d, [{"method": "cash", "amount": 4000}])
 
 
+class TestReviewFindings(Case):
+    def test_raising_a_marked_customers_limit_is_the_owners_or_a_managers(self):
+        # independent review 15/12 (P1): his credit sale skips the seller's sales.credit, so the limit is the only
+        # brake; a pharmacist (customers.manage, no customers.credit_only) must not be able to raise it
+        p = self.staff("pharmacist")
+        with self.assertRaises(Forbidden) as e:
+            cu.update(self.db, p, self.cust, {"credit_limit": 99_999_900})
+        self.assertEqual(e.exception.details["permission"], co.PERMISSION)
+        self.assertEqual(self.db.one("SELECT credit_limit FROM customers WHERE id=?", (self.cust,))["credit_limit"],
+                         1_000_000)
+        cu.update(self.db, p, self.cust, {"credit_limit": 500_000})                   # lowering it stays open
+        cu.update(self.db, p, self.cust, {"credit_limit": 500_000, "name": "مستشفى تجربة 2"})  # unchanged limit
+        cu.update(self.db, p, self.plain, {"credit_limit": 2_000_000})               # an unmarked customer as before
+        m = self.staff("manager")
+        cu.update(self.db, m, self.cust, {"credit_limit": 1_500_000})
+        self.assertEqual(self.db.one("SELECT credit_limit FROM customers WHERE id=?", (self.cust,))["credit_limit"],
+                         1_500_000)
+
+    def test_marked_between_the_first_check_and_the_posting_lock(self):
+        # the second check, under the posting lock, is the one that refuses
+        from unittest import mock
+        d = self.open(self.plain)
+        real, calls = co.is_marked, []
+
+        def later(db, org_id, customer_id):
+            calls.append(customer_id)
+            return len(calls) > 1 and real(db, org_id, self.cust)
+        with mock.patch.object(co, "is_marked", side_effect=later):
+            self.refused(d, [{"method": "cash", "amount": 4000}])
+        self.assertGreaterEqual(len(calls), 2)
+
+    def test_an_exchange_pays_its_difference_on_credit_or_with_a_reason(self):
+        done = self.pay(self.open(self.cust), [{"method": "credit", "amount": 4000}])
+        line = self.s.get(self.ctx, done["id"])["lines"][0]["id"]
+        new = self.s.create(self.ctx, self.cust)
+        self.s.add_line(self.ctx, new, self.pan, units=3)                     # 60.00 for 20.00 back: 40.00 more
+        f = {i: "ok" for i in range(len(self.s.safety_check(self.ctx, new)))}
+        with self.assertRaises(Conflict) as e:
+            self.s.exchange(self.ctx, done["id"], {line: 1}, new, refund_method="credit", pay_method="cash",
+                            reason="غيّر الصنف", safety_decisions=f)
+        self.assertEqual(e.exception.code, "credit_only_customer")
+        self.assertEqual(self.s.get(self.ctx, new)["status"], "draft")          # both or neither
+        out = self.s.exchange(self.ctx, done["id"], {line: 1}, new, refund_method="credit", pay_method="cash",
+                              reason="غيّر الصنف", safety_decisions=f, credit_only_reason=WHY)
+        self.assertEqual(out["sale"]["status"], "completed")
+        a = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='sale.credit_only_override'"
+                                   " AND entity_id=?", (new,))["after_json"])
+        self.assertEqual((a["amount"], a["reason"]), (4000, WHY))
+
+
 class TestInvoicesReportSaysHowItWasPaid(Case):
     def test_rows_carry_the_payment_and_the_delivery_state(self):
         d = self.open(self.plain, delivery=True)
