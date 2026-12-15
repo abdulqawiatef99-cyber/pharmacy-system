@@ -1619,7 +1619,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(await off_loop(eb.candidates, db, ctx))
         b = await body(req)
         if not isinstance(b, dict):
-            raise ValidationFailed("البيانات غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         return J(await run_in_threadpool(eb.execute, db, ctx, b.get("lines"), b.get("reason"), b.get("value_cost")))
 
     @handler
@@ -1629,7 +1629,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         if not isinstance(b, dict):
-            raise ValidationFailed("البيانات غير صحيحة")
+            raise ValidationFailed(msg("api.body_invalid"))
         return J(await run_in_threadpool(eb.preview, db, ctx, b.get("lines"), b.get("reason")))
 
     @handler
@@ -1639,7 +1639,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             b = await body(req)
             if not isinstance(b, dict):
-                raise ValidationFailed("البيانات غير صحيحة")
+                raise ValidationFailed(msg("api.body_invalid"))
             return J(await run_in_threadpool(eb.set_enabled, db, ctx, b.get("enabled")))
         ctx.require(eb.PERMISSION)
         return J({"enabled": eb.enabled(db, ctx.org_id)})
