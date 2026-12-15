@@ -108,7 +108,7 @@ class TestFullFlash(OffsiteCase):
             if Path(path).resolve() == self.flash.resolve():
                 # free space grows by one backup's room for each file deleted; 3 must go
                 gone = 8 - len(self.on_flash())
-                return Usage(10 ** 10, 0, need - max(0, 3 - gone) * 1000)
+                return Usage(10 ** 10, 0, need - max(0, 3 - gone) * 100)
             return real(path)
 
         st: dict = {}
@@ -122,7 +122,17 @@ class TestFullFlash(OffsiteCase):
         for f in old[:-3]:
             self.assertTrue(f.exists(), f.name)                  # the rest stay
 
-    def test_newest_good_copy_on_the_flash_is_never_deleted(self):
+    def growing_usage(self, base: int, count):
+        """disk_usage for the flash folder: `base` free plus 100 bytes per copy deleted since the start."""
+        real, start = shutil.disk_usage, count()
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                return Usage(10 ** 10, 0, base + (start - count()) * 100)
+            return real(path)
+        return usage
+
+    def test_nothing_deleted_when_room_can_never_be_made(self):
         cfg = {**self.cfg, "offsite_keep_last": 100, "offsite_keep_daily": 60, "offsite_keep_weekly": 52}
         old = self.fill_flash(3)
         newest = self.new_backup()
@@ -130,7 +140,7 @@ class TestFullFlash(OffsiteCase):
 
         def usage(path):
             if Path(path).resolve() == self.flash.resolve():
-                return Usage(10 ** 10, 0, 0)                     # never enough room
+                return Usage(10 ** 10, 0, 0)                     # full of other files: never enough room
             return real(path)
 
         st: dict = {}
@@ -138,14 +148,45 @@ class TestFullFlash(OffsiteCase):
                 patch.object(autobackup.shutil, "copyfile", side_effect=OSError("No space left on device")):
             self.ab._offsite(newest, cfg, st)
         self.assertTrue(st.get("offsite_error"))                 # still reported as failed
-        self.assertTrue(old[0].exists())                         # the newest good copy stays on the flash
-        self.assertFalse(old[1].exists())
-        self.assertFalse(old[2].exists())
+        self.assertTrue(all(f.exists() for f in old))            # no old copy lost for nothing
+
+    def test_newest_good_copy_on_the_flash_is_never_deleted(self):
+        old = self.fill_flash(3)
+        # room is made only by deleting both older copies; the newest one is never a candidate
+        with patch.object(autobackup.shutil, "disk_usage",
+                          side_effect=self.growing_usage(1000 - 200, lambda: len(self.on_flash()))):
+            removed = autobackup.free_space_for(self.flash, 1000)
+        self.assertEqual(sorted(removed), sorted([old[1].name, old[2].name]))
+        self.assertTrue(old[0].exists())
+
+    def incomplete_flash(self, n: int) -> list[Path]:
+        out = []
+        for i in range(1, n + 1):
+            f = self.flash / auto_name(NOW - timedelta(days=i)).replace("-auto.zip", autobackup.INCOMPLETE)
+            f.write_bytes(b"x" * 100)
+            out.append(f)
+        return out
+
+    def test_only_incomplete_copies_keeps_the_newest_one(self):
+        inc = self.incomplete_flash(3)
+        count = lambda: len(list(self.flash.glob("*" + autobackup.INCOMPLETE)))
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=self.growing_usage(1000 - 200, count)):
+            removed = autobackup.free_space_for(self.flash, 1000)
+        self.assertEqual(sorted(removed), sorted([inc[1].name, inc[2].name]))
+        self.assertTrue(inc[0].exists())
+        # needing more than the two older ones can give: the newest is still not deleted, and nothing else either
+        inc = self.incomplete_flash(3)
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=self.growing_usage(1000 - 300, count)):
+            removed = autobackup.free_space_for(self.flash, 1000)
+        self.assertEqual(removed, [])
+        self.assertTrue(all(f.exists() for f in inc))
 
     def test_space_freeing_never_touches_the_pc_folder(self):
         local = self.fill_local(5)
-        self.fill_flash(2)
-        removed = autobackup.free_space_for(self.flash, 10 ** 18)   # impossible: deletes what it may on the flash
+        self.fill_flash(3)
+        with patch.object(autobackup.shutil, "disk_usage",
+                          side_effect=self.growing_usage(1000 - 200, lambda: len(self.on_flash()))):
+            removed = autobackup.free_space_for(self.flash, 1000)
         self.assertTrue(removed)
         self.assertTrue(all(f.exists() for f in local))
 

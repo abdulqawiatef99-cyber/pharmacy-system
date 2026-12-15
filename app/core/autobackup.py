@@ -147,8 +147,9 @@ def _auto_files(folder: Path) -> list[Path]:
 
 def free_space_for(folder: Path, need: int) -> list[str]:
     """Delete the oldest automatic backups in `folder` (the off-device subfolder only) until `need` bytes are free.
-    The newest complete backup and files whose name carries no date are never deleted. Returns the names deleted;
-    stops when nothing more may go (the copy then fails and is reported as before)."""
+    Never deleted: the newest complete backup (or, when there is none, the newest incomplete one) and files whose
+    name carries no date. When deleting every copy allowed still cannot make the room (the drive is full of other
+    files), nothing is deleted: the copy then fails and is reported as before. Returns the names deleted."""
     removed: list[str] = []
     try:
         free = int(shutil.disk_usage(folder).free)
@@ -156,14 +157,25 @@ def free_space_for(folder: Path, need: int) -> list[str]:
         return removed
     if free >= need:
         return removed
-    files = _auto_files(folder)
-    complete = sorted(((t, f) for f in files if (t := _stamp(f)) and not f.name.endswith(INCOMPLETE)), reverse=True)
-    protect = {complete[0][1]} if complete else set()
-    for _, f in sorted((t, f) for f in files if (t := _stamp(f)) and f not in protect):
+    dated = sorted(((t, f) for f in _auto_files(folder) if (t := _stamp(f))), reverse=True)
+    complete = [f for _, f in dated if not f.name.endswith(INCOMPLETE)]
+    # the copy already there stays until the new one is written and checked
+    protect = {complete[0]} if complete else ({dated[0][1]} if dated else set())
+    candidates = []
+    for _, f in reversed(dated):                          # oldest first
+        if f in protect:
+            continue
+        try:
+            candidates.append((f, f.stat().st_size))
+        except OSError:
+            continue
+    if free + sum(size for _, size in candidates) < need:
+        log.warning("off-device folder too full for the new backup even without its old copies; nothing deleted")
+        return removed
+    for f, size in candidates:
         if free >= need:
             break
         try:
-            size = f.stat().st_size
             f.unlink()
         except OSError as e:
             log.warning("could not delete old off-device backup %s: %s", f, e)
