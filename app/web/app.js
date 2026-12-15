@@ -670,7 +670,7 @@ const FAST_API = /^\/api\/sales\/[^/]+\/devices$/;
 // import, printing, an export, a purchase plan, approving a stock count
 const SLOW_API = /^\/api\/(reports|backup|imports|print|export|procurement)(\/|$)|^\/api\/(purchases|hospital-store)\/import$|^\/api\/counts\/[^/]+\/approve$|^\/api\/contracts\/[^/]+\/report$/;
 // moving a whole database or package through the server: minutes, and a restore can be gigabytes
-const LONG_API = /^\/api\/(setup\/restore|settings\/device-restore\/(preview|apply))$/;
+const LONG_API = /^\/api\/(setup\/restore|settings\/device-restore\/(preview|apply)|backup\/local-dir)$/;
 const UPDATE_API = /^\/api\/system\/update$/;            // POST prepares and installs an update; GET is just the status
 function apiWait(method, apiPath) {
   if (FAST_API.test(apiPath)) return API_FAST_MS;
@@ -6158,6 +6158,7 @@ function renderBackup(b) {
           : `<p class="badge b-ok">✓ آخر نسخة خارج الجهاز ${esc(stamp(st.offsite_at))}</p>`}</div>
       <div class="row"><button class="btn">احفظ</button><button class="btn secondary" type="button" id="bkNow">اعمل نسخة الآن</button></div>
     </form>
+    ${bkLocalHtml(b.local)}
     <details class="mt"><summary>النسخ الموجودة (${b.files.length}) — المساحة ${MB(b.total_bytes)} — المجلد ${esc(b.folder)}</summary>
       <table><tbody>${b.files.map((f) => `<tr><td dir="ltr">${esc(f.name)}</td><td>${MB(f.bytes)}</td><td>${f.auto ? "تلقائي" : "يدوي / قبل تحديث"}</td></tr>`).join("")}</tbody></table></details>`;
   $("#bkForm").addEventListener("submit", async (e) => {
@@ -6171,11 +6172,37 @@ function renderBackup(b) {
       toast("تم الحفظ");
     } catch (err) { toast(err.message, true); }
   });
+  $("#bkLocalForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button");
+    btn.disabled = true; btn.textContent = "جارٍ نسخ النسخ الموجودة والتأكد منها…";
+    try {
+      const out = await api("/api/backup/local-dir", { method: "POST", body: { folder: e.target.local_dir.value } });
+      renderBackup(out);
+      toast(out.moved?.changed ? "اتنقل مكان النسخ، وكل النسخ اتنسخت واتأكدت" : "ده نفس مكان النسخ الحالي");
+    } catch (err) { btn.disabled = false; btn.textContent = "انقل النسخ للمكان ده"; toast(err.message, true); }
+  });
   $("#bkNow").addEventListener("click", async (e) => {
     e.target.disabled = true; e.target.textContent = "جارٍ عمل نسخة…";
     try { renderBackup(await api("/api/backup/run", { method: "POST", body: {} })); toast("عُملت النسخة وتم التحقق منها"); }
     catch (err) { e.target.disabled = false; e.target.textContent = "اعمل نسخة الآن"; toast(err.message, true); }
   });
+}
+// Owner 15/12/2026: nothing of the program's on C (Windows is reinstalled by formatting it); the backups on D. The
+// server copies every backup to the new folder and checks each one before it switches; the old ones stay.
+function bkLocalHtml(l) {
+  if (!l) return "";
+  return `<div class="panel mt" id="bkLocal"><b>مكان النسخ الاحتياطي على الجهاز</b>
+    <p>المكان الحالي: <b dir="ltr" data-raw>${esc(l.folder)}</b></p>
+    ${l.env ? `<p class="badge b-warn">⚠ المكان متحدد من إعداد تشغيل البرنامج، وهو الأقوى من الاختيار هنا</p>`
+      : `<form id="bkLocalForm" class="row"><label class="f">المكان الجديد (المسار كامل على قرص الجهاز)
+          <input name="local_dir" value="${esc(l.chosen)}" placeholder="D:\\PharmacyBackups" dir="ltr"></label>
+          <button class="btn secondary">انقل النسخ للمكان ده</button></form>
+        <p class="muted">كل النسخ الموجودة بتتنسخ للمكان الجديد وكل نسخة بتتأكد قبل التحويل. النسخ القديمة مش بتتمسح.</p>`}
+    ${l.same_disk_as_db ? `<p class="badge b-warn">⚠ النسخ على نفس قرص البيانات — لو القرص اتفرمط تضيع الاتنين</p>` : ""}
+    ${(l.old || []).map((o) => `<p class="badge b-warn">⚠ نسخ قديمة لسه في المكان القديم: <span>عددها</span> <span>${o.count}</span> — <span>المساحة</span> <span>${MB(o.bytes)}</span> — <b dir="ltr" data-raw>${esc(o.folder)}</b></p>`).join("")}
+    ${(l.old || []).length ? `<p class="muted">البرنامج مش بيمسح النسخ القديمة؛ امسحها بنفسك بعد ما تتأكد إن المكان الجديد شغال.</p>` : ""}
+  </div>`;
 }
 // ---------------------------------------------------------------- restore from a backup file (walk 06/12, defect 1)
 // The program had no restore anywhere but the first-run screen. Reading a file here is free and changes nothing:
