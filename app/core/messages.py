@@ -1581,6 +1581,30 @@ MESSAGES.update({
     },
 })
 
+# A customer marked «آجل فقط» (owner 14/12/2026): credit_only.py.
+MESSAGES.update({
+    "credit_only.refused": {
+        "ar": "هذا العميل «آجل فقط»: سجّل الفاتورة آجل على حسابه. قبول دفع آخر يحتاج موافقة المالك أو المدير وسببًا مكتوبًا",
+        "en": "This customer is credit only: put the invoice on his account. Any other payment needs the owner's or a manager's approval and a written reason",
+    },
+    "credit_only.flag_invalid": {
+        "ar": "قيمة «آجل فقط» غير صحيحة: فعّل الاختيار أو أزله من صفحة العميل ثم احفظ",
+        "en": "The credit-only value is not valid: tick or clear the box on the customer page, then save",
+    },
+    "credit_only.needs_limit": {
+        "ar": "عميل «آجل فقط» يحتاج حد آجل أكبر من صفر، وإلا رُفضت كل فواتيره: اكتب حد الآجل أولًا ثم احفظ",
+        "en": "A credit-only customer needs a credit limit above zero, or every invoice of his would be refused: set the credit limit first, then save",
+    },
+    "credit_only.notify_title": {
+        "ar": "دفع غير الآجل لعميل «آجل فقط» — فاتورة {no}",
+        "en": "Non-credit payment for a credit-only customer — invoice {no}",
+    },
+    "credit_only.notify_body": {
+        "ar": "قُبل {amount} ج بغير الآجل. السبب: {reason}",
+        "en": "{amount} EGP was accepted other than on credit. Reason: {reason}",
+    },
+})
+
 # A delivery invoice saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026).
 MESSAGES.update({
     "delivery_credit.reason_required": {

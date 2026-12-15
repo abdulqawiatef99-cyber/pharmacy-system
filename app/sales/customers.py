@@ -214,6 +214,23 @@ def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
         ch["credit_limit"] = v
     if "whatsapp_ok" in data:
         ch["whatsapp_ok"] = int(bool(data["whatsapp_ok"]))
+    if "credit_only" in data:
+        # «آجل فقط» (credit_only.py): set and cleared by the owner or a manager only, never by a slip of a form
+        if not isinstance(data["credit_only"], bool):
+            raise ValidationFailed(msg("credit_only.flag_invalid"))
+        if int(data["credit_only"]) != c["credit_only"]:
+            from .credit_only import PERMISSION
+            ctx.require(PERMISSION)
+            ch["credit_only"] = int(data["credit_only"])
+    # a credit-only customer's credit sale needs no `sales.credit` from the seller (credit_only.py), so his limit is
+    # the only brake on it: raising that limit is the owner's or a manager's call, not any customer editor's
+    if ch.get("credit_only", c["credit_only"]) and ch.get("credit_limit", c["credit_limit"]) > c["credit_limit"]:
+        from .credit_only import PERMISSION
+        ctx.require(PERMISSION)
+    # a credit-only customer with no credit limit could never buy anything: refused at the source
+    if ch.get("credit_only", c["credit_only"]) and ch.get("credit_limit", c["credit_limit"]) <= 0 \
+            and ("credit_only" in ch or "credit_limit" in ch):
+        raise ValidationFailed(msg("credit_only.needs_limit"), code="credit_only_needs_limit")
     if ch:
         with db.transaction():
             if any(k.startswith("phone") for k in ch):        # inside the write, as on create (#324 M2-20)
