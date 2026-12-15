@@ -19,13 +19,15 @@ from dataclasses import dataclass, field as dc_field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
 from ..core.numbers import MAX_SAFE
 
 LOW_CONFIDENCE = 0.8
 VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
                   "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
-UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
+# review 14/12/2026 F5/F4: a far expiry, and (only with the pharmacy's switch on) a drug with no expiry at all
+UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost", "unusual_expiry", "unusual_no_expiry"}
 ACKNOWLEDGEABLE |= UNUSUAL
 QTY_NO_HISTORY_MAX = 10000        # boxes of an item with no approved purchase: above this a written reason is needed
 QTY_HARD_MAX = 100000             # boxes of one item across the whole invoice, bonus included: above this refused
@@ -70,6 +72,9 @@ MESSAGES = {
     "very_short_expiry": "تحذير: صلاحية أقل من 3 شهور. لو هتستلمه اكتب السبب، والمالك والمدير هيوصلهم إشعار",
     "slow_before_expiry": "الكمية أكبر من اللي هيتباع قبل ما يقرب ينتهي: اكتب السبب",
     "expiry_missing": "تاريخ الصلاحية غير موجود",
+    "expiry_too_far": TOO_FAR_MESSAGE,
+    "unusual_expiry": UNUSUAL_MESSAGE,
+    "unusual_no_expiry": "دواء من غير تاريخ صلاحية. اكتب التاريخ من على العلبة، أو اكتب سبب استلامه من غيره",
     "low_confidence": "قيمة غير مؤكدة من القراءة — راجعها",
     "unreadable": "قيمة موجودة في المستند لكن لم تُقرأ — أدخلها يدويًا",
     "duplicate_line": "الصنف مكرر في الفاتورة بنفس التشغيلة والصلاحية",
@@ -247,6 +252,8 @@ def impossible_line(line: dict, today: date, *, tax_only: bool = False, draft: b
                                              "public_price", "discount_bp", "distributor_margin"}
     if line.get("expiry_date") and date.fromisoformat(line["expiry_date"]) < today:
         yield "expired", "expiry_date", {"expiry_date"}
+    if expiry_reach(line.get("expiry_date"), today) == "too_far":
+        yield "expiry_too_far", "expiry_date", {"expiry_date"}
     sources = _j(line.get("field_sources"))
     paid = effective_amount(line, draft=draft)
     has_line_tax_cost = net == 0 and (line.get("tax_amount") or 0) > 0 and paid == line["tax_amount"]
@@ -280,7 +287,8 @@ def line_total_mismatch(line: dict) -> dict | None:
 
 def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today: date,
              short_expiry_days: int, total_tolerance: int,
-             duplicate_no: bool = False, duplicate_content: bool = False) -> list[Issue]:
+             duplicate_no: bool = False, duplicate_content: bool = False,
+             require_expiry: bool = False) -> list[Issue]:
     issues: list[Issue] = []
     add = lambda level, code, line_id=None, f=None, **d: issues.append(  # noqa: E731
         Issue(level, code, MESSAGES.get(code, code), line_id, f, d))
@@ -366,8 +374,17 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
                 code = "very_short_expiry" if (d - today).days < VERY_SHORT_EXPIRY_DAYS else "short_expiry"
                 add("error", code, lid, "expiry_date", expiry=exp_date, qty=qty)
                 issues[-1].message += f" ({(d - today).days} يوم)"
+            elif expiry_reach(exp_date, today) == "unusual":
+                # F5: `0562` typed for 05/26 was stored as 05/2062 with no question. Above 10 years is refused by
+                # impossible_line; between 5 and 10 passes only with a written reason, and the owner is told
+                add("error", "unusual_expiry", lid, "expiry_date", expiry=exp_date)
         elif item is None or item.get("is_drug") != 0:
-            add("warning", "expiry_missing", lid, "expiry_date")
+            if require_expiry and item is not None:
+                # F4, behind the pharmacy's switch (off by default; the owner's open decision): a drug with no
+                # expiry is received only with a written reason by whoever may approve, and the owner is told
+                add("error", "unusual_no_expiry", lid, "expiry_date", item_id=l.get("item_id"))
+            else:
+                add("warning", "expiry_missing", lid, "expiry_date")
         # U2-3: the same item twice. Same batch and expiry: a real duplicate (merge it when the prices match too);
         # no batch on either: said so; another expiry: normal (two lots), information only
         if l.get("item_id"):

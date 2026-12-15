@@ -445,7 +445,7 @@ MESSAGES.update({
         "en": "This shift belongs to another drawer: open the shift from the drawer you are working on",
     },
     "cash.shift_required": {
-        "ar": "حدّد الشيفت الذي تُغلقه: افتح شاشة الشيفت مرة أخرى، لأن الإغلاق دون رقم الشيفت قد يُغلق شيفتًا آخر",
+        "ar": "حدّد الشيفت الذي تُغلقه: افتح شاشة «الشيفت» مرة أخرى، لأن الإغلاق دون رقم الشيفت قد يُغلق شيفتًا آخر",
         "en": "Name the shift you are closing: open the shift screen again, because a close without the shift's number "
               "can close another shift",
     },
@@ -516,6 +516,37 @@ MESSAGES.update({
     "cash.shift_report_owner": {
         "ar": "تقرير الشيفت للمدير والمالك فقط: اطلب منه طباعته",
         "en": "The shift report is for the manager and the owner only: ask him to print it",
+    },
+    # Owner 10/12/2026: «المفروض منقدرش نعمل تقفيل او فتح شيفت غير لما نعمل تشيك و استلام على فواتير التوصيل».
+    # Three sentences, one per refusal: the close to a cashier who sees the drawer's figures, the same close to
+    # one who may not (never the amount), and the open. Each names the real button and where it is.
+    "cash.deliveries_unsettled": {
+        "ar": "لا يمكن إغلاق الشيفت: ما زالت نقدية فواتير التوصيل ({count}) مع مندوب التوصيل ({amount} ج). استلم المبلغ منه أولًا: افتح «التوصيلات المفتوحة» من شاشة «الشيفت»، واضغط «وصل المبلغ إلى الخزينة» في كل فاتورة، ثم أغلق الشيفت",
+        "en": "The shift cannot be closed: the cash of the delivery invoices ({count}) is still with the courier "
+              "({amount} EGP). Take the money from him first: open 'Open deliveries' from the Shift screen, press "
+              "'The money reached the drawer' on each invoice, then close the shift",
+    },
+    "cash.deliveries_unsettled_blind": {
+        "ar": "لا يمكن إغلاق الشيفت: ما زالت نقدية فواتير التوصيل ({count}) مع مندوب التوصيل. استلم المبلغ منه أولًا: افتح «التوصيلات المفتوحة» من شاشة «الشيفت»، واضغط «وصل المبلغ إلى الخزينة» في كل فاتورة، ثم أغلق الشيفت",
+        "en": "The shift cannot be closed: the cash of the delivery invoices ({count}) is still with the courier. "
+              "Take the money from him first: open 'Open deliveries' from the Shift screen, press "
+              "'The money reached the drawer' on each invoice, then close the shift",
+    },
+    "cash.deliveries_unchecked_open": {
+        "ar": "لا يمكن فتح الشيفت: فواتير توصيل ({count}) خرجت ولم يُسجَّل تسليمها. افتح «التوصيلات المفتوحة» من شاشة البيع، وسجّل «تم التسليم» أو «العميل لغى الأوردر» في كل فاتورة، ثم افتح الشيفت",
+        "en": "The shift cannot be opened: the delivery invoices ({count}) went out and their hand-over was never "
+              "recorded. Open 'Open deliveries' from the Sale screen, record 'Delivered' or 'Customer cancelled "
+              "the order' on each invoice, then open the shift",
+    },
+    "cash.deliveries_override_reason": {
+        "ar": "اكتب سبب الإغلاق (٣ حروف على الأقل) قبل أن تغلق الشيفت وفيه فواتير توصيل لم تُستلم نقديتها، أو استلم المبلغ أولًا ثم أغلق",
+        "en": "Write the reason for the close (at least 3 characters) before closing the shift with delivery "
+              "invoices whose cash has not been received, or take the money first and then close",
+    },
+    "cash.deliveries_unchecked_open_reason": {
+        "ar": "اكتب سبب فتح الشيفت (٣ حروف على الأقل) وفيه فواتير توصيل لم يُسجَّل تسليمها، أو سجّل «تم التسليم» في كل فاتورة ثم افتح الشيفت",
+        "en": "Write the reason for the open (at least 3 characters) with delivery invoices whose hand-over was "
+              "never recorded, or record 'Delivered' on each invoice and then open the shift",
     },
     "customer.phone_invalid": {
         "ar": "رقم الهاتف غير صحيح: {phone}. راجع الرقم واكتبه من جديد",
@@ -1503,6 +1534,22 @@ MESSAGES.update({
     "catalog.reprice_already_reverted": {
         "ar": "تم التراجع عن هذا التعديل من قبل",
         "en": "This price change was already reverted",
+    },
+    "catalog.stock_price_left_one": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_one_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود (تشغيلة واحدة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf (one lot) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
+    },
+    "catalog.stock_price_left_many": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج)",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP)",
+    },
+    "catalog.stock_price_left_many_off": {
+        "ar": "السعر الجديد {price} ج حُفظ على بطاقة الصنف فقط. الرصيد الموجود ({n} تشغيلة) ما زال يُباع بسعره القديم ({prices} ج). لتغيير سعر الرصيد أيضًا: فعّل «تطبيق السعر الجديد على الرصيد الموجود» من الإعدادات ثم عدّل السعر مرة أخرى",
+        "en": "The new price {price} EGP was saved on the item card only. The stock on the shelf ({n} lots) still sells at its old price ({prices} EGP). To change the stock price too: turn on «Apply the new price to the stock on the shelf» in Settings and edit the price again",
     },
     "catalog.stock_price_required": {
         "ar": "الصنف له رصيد حالي: اختر هل يتغير سعره مع سعر الجمهور قبل الحفظ",

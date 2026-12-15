@@ -102,13 +102,34 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
     return int((cost * qty * 100).to_integral_value(ROUND_HALF_UP)) if cost is not None else 0
 
 
+def _typed_lot(new_batch) -> tuple[str | None, str | None, str | None] | None:
+    """A lot typed at the adjustment: (batch_no, iso expiry, precision), or None when nothing was typed."""
+    if not new_batch:
+        return None
+    from ..purchasing.model import parse_expiry
+    batch_no = str(new_batch.get("batch_no") or "").strip() or None
+    raw = str(new_batch.get("expiry") or "").strip()
+    if not batch_no and not raw:
+        return None
+    iso, prec = parse_expiry(raw, compact=True)
+    if raw and not iso:
+        raise ValidationFailed("تاريخ صلاحية غير مفهوم (مثال: 05/2027)", code="expiry_invalid")
+    return batch_no, iso, prec
+
+
 def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = None, set_to: int | None = None,
-           batch_id: str | None = None, reason: str, note: str | None = None) -> dict:
-    """Change one item's stock by hand, with a reason. set_to=0 means "zero it"."""
+           batch_id: str | None = None, reason: str, note: str | None = None, new_batch: dict | None = None) -> dict:
+    """Change one item's stock by hand, with a reason. set_to=0 means "zero it".
+    new_batch {batch_no, expiry}: units found on the shelf go on a lot of their own with their date, instead of
+    becoming stock with no expiry that no expiry list will ever name (review 14/12/2026 F6). Increase only."""
     ctx.require("inventory.adjust")
-    item = db.one("SELECT id, name_en, name_ar FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    item = db.one("SELECT id, name_en, name_ar, is_drug, coalesce(is_service,0) is_service FROM items"
+                  " WHERE id=? AND org_id=?", (item_id, ctx.org_id))
     if not item:
         raise NotFound("الصنف غير موجود")
+    typed = _typed_lot(new_batch)
+    if typed and batch_id:
+        raise ValidationFailed("اختر تشغيلة موجودة أو اكتب تشغيلة جديدة، مش الاتنين", code="two_lots")
     if batch_id:
         lot = db.one("SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=? AND item_id=?",  # org too (review b-stock 8)
                      (batch_id, ctx.org_id, item_id))
@@ -133,6 +154,30 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:
             raise ValidationFailed("لا يوجد تغيير في الرصيد")
         note = check_reason(reason, note, qty_delta > 0)
+        if typed and qty_delta < 0:
+            raise ValidationFailed("التشغيلة الجديدة للزيادة فقط؛ النقص يتسجل على تشغيلة موجودة", code="new_lot_increase_only")
+        if typed and qty_delta > 0:
+            from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
+            from ..sales.service import local_today
+            reach = expiry_reach(typed[1], local_today())
+            if reach == "too_far":
+                raise ValidationFailed(TOO_FAR_MESSAGE, code="expiry_too_far")
+            if reach == "unusual" and not note:
+                # the unusual passes only with a written reason (OWNER_RULES section 7): the note is that reason
+                raise ValidationFailed(UNUSUAL_MESSAGE + " في الملاحظة", code="unusual_expiry")
+            batch_id = inv.get_or_create_batch(db, ctx, item_id, typed[0], typed[1], typed[2])
+            if reach == "unusual":
+                notify.emit(db, ctx, "unusual_expiry_accepted", "warning",
+                            f"تسوية بتاريخ صلاحية بعيد: {name} — {typed[1]}", note, "item", item_id)
+        if qty_delta > 0 and item["is_drug"] != 0 and not item["is_service"]:
+            from ..purchasing import entry_settings
+            dated = batch_id and db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND expiry_date IS NOT NULL",
+                                        (batch_id, ctx.org_id))
+            if not dated and entry_settings.require_expiry(db, ctx.org_id):
+                # F6 behind the pharmacy's switch (off by default): a drug never enters with no expiry
+                raise ValidationFailed(f"«{name}»: زيادة رصيد دواء لازم تتسجل على تشغيلة لها تاريخ صلاحية."
+                                       " اختر التشغيلة، أو اكتب تاريخ الصلاحية من على العلبة",
+                                       code="expiry_required")
         if qty_delta > 0 and not batch_id:
             from ..sales.service import local_today
             # #461 P0 through the adjust screen (review of #472): a surplus with no lot while the item has an expired
@@ -171,7 +216,67 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             else:
                 notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({worth})",
                             note, "item", item_id)
+    if typed:
+        # Codex on #798 (P1): a lot made here can be one a recall notice already names. The purchase approval runs
+        # the matching for its new lots; this door did not, so the found units had no recall alert at all.
+        try:
+            from ..recalls.service import Recalls
+            Recalls(db).match_new_batches(ctx)
+        except Exception:   # alerting must never undo a recorded adjustment
+            import logging
+            logging.getLogger("pharm.recalls").exception("recall matching failed")
     return {"item_id": item_id, "before": current, "after": current + qty_delta, "value": value}
+
+
+def correct_expiry(db: Database, ctx: Context, item_id: str, batch_id: str, *, expiry, reason: str) -> dict:
+    """Review 14/12/2026 F7: put right a wrong expiry date on a lot that exists. Nothing could change
+    `batches.expiry_date`, so a typing slip was fixed by counting the lot as 0 and counting a new one: a loss and
+    a surplus for what is one correction. Here the lot keeps its id, its quantity and every movement; only the
+    date changes, with a written reason, an audit row (old and new date) and a notice to the owner and managers.
+    No stock movement is written and none is touched."""
+    ctx.require("inventory.adjust")
+    from ..core.expiry_rules import TOO_FAR_MESSAGE, expiry_reach
+    from ..purchasing.model import parse_expiry
+    from ..sales.service import local_today
+    reason = (reason or "").strip()[:200]
+    if len(reason) < 5:
+        raise ValidationFailed("اكتب سبب واضح لتصحيح تاريخ الصلاحية", code="reason_required")
+    iso, prec = parse_expiry(str(expiry or "").strip(), compact=True)
+    if not iso:
+        raise ValidationFailed("تاريخ صلاحية غير مفهوم (مثال: 05/2027)", code="expiry_invalid")
+    if expiry_reach(iso, local_today()) == "too_far":
+        raise ValidationFailed(TOO_FAR_MESSAGE, code="expiry_too_far")
+    with db.transaction():
+        lot = db.one("SELECT b.*, coalesce(b.owner,'pharmacy') o, coalesce(i.name_en, i.name_ar) name FROM batches b"
+                     " JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id"
+                     " WHERE b.id=? AND b.org_id=? AND b.item_id=?", (batch_id, ctx.org_id, item_id))
+        if not lot:
+            raise NotFound("التشغيلة لا تخص هذا الصنف")
+        if lot["o"] != "pharmacy":
+            raise Conflict("التشغيلة دي ملك المستشفى؛ التصحيح على بضاعة الصيدلية بس", code="hospital_batch")
+        if lot["expiry_date"] == iso:
+            raise ValidationFailed("ده نفس تاريخ الصلاحية المسجل", code="same_expiry")
+        # Codex on #798: one lot can stand at two prices (0045: same number and date, another price_variant), and
+        # both rows need the same correction. Only a row with the same variant is the same lot twice.
+        same_variant = " AND price_variant=?" if inv._variant_column(db) else ""
+        if db.one("SELECT 1 FROM batches WHERE org_id=? AND item_id=? AND batch_no=? AND expiry_date=? AND id<>?"
+                  + same_variant,
+                  (ctx.org_id, item_id, lot["batch_no"], iso, batch_id,
+                   *((lot["price_variant"],) if same_variant else ()))):
+            # two lots would become one number and one date: which units are which could not be told apart
+            raise Conflict("فيه تشغيلة تانية للصنف بنفس الرقم ونفس التاريخ ده. صحّح بالجرد على التشغيلة الموجودة",
+                           code="lot_exists")
+        db.execute("UPDATE batches SET expiry_date=?, expiry_precision=? WHERE id=? AND org_id=?",
+                   (iso, prec, batch_id, ctx.org_id))
+        audit.record(db, ctx, "batch.expiry_correct", "batch", batch_id,
+                     before={"expiry_date": lot["expiry_date"], "expiry_precision": lot["expiry_precision"],
+                             "item_id": item_id, "batch_no": lot["batch_no"]},
+                     after={"expiry_date": iso, "expiry_precision": prec, "reason": reason})
+        notify.emit(db, ctx, "expiry_corrected", "warning",
+                    f"تصحيح تاريخ صلاحية: {lot['name']} — تشغيلة {lot['batch_no'] or 'بدون رقم'}",
+                    f"{lot['expiry_date'] or 'بدون تاريخ'} ← {iso}. السبب: {reason}", "item", item_id)
+    return {"item_id": item_id, "batch_id": batch_id, "before": lot["expiry_date"], "after": iso,
+            "expiry_precision": prec}
 
 
 def loss_report(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:

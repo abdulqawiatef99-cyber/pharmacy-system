@@ -35,6 +35,33 @@ def open_shift_id(db: Database, ctx: Context, branch_id: str | None = None) -> s
     return _register_shift(db, ctx, register["id"]) if register else None
 
 
+def courier_cash(db: Database, org_id: str, branch_id: str) -> tuple[int, int]:
+    """The delivery invoices whose cash is still with the courier: how many, and how much (piasters).
+
+    The one place this is counted. The shift screen shows it and the close refuses on it, so the number the
+    cashier reads is the number that blocks him (owner 10/12: no close before the courier's invoices are checked
+    and taken). Cash only: a card / wallet delivery (cash_due 0) carries nothing for the drawer, and its own
+    button closes it. By branch, like the figure on the screen: an invoice of another branch is not this till's.
+    """
+    row = db.one("SELECT count(*) n, coalesce(sum(d.cash_due),0) t FROM sale_deliveries d JOIN sales s"
+                 " ON s.id=d.sale_id AND s.org_id=d.org_id"
+                 " WHERE d.org_id=? AND s.branch_id=? AND d.status IN ('out','delivered') AND d.cash_due>0",
+                 (org_id, branch_id))
+    return row["n"], row["t"]
+
+
+def deliveries_not_checked(db: Database, org_id: str, branch_id: str) -> int:
+    """Delivery invoices that went out and nobody recorded «تم التسليم» on yet, cash or not.
+
+    The open guard's count. An order still on the road has not been checked, and it is cleared with no shift at
+    all («تم التسليم» or «العميل لغى الأوردر»), so the shift opens as soon as it is. A delivered invoice whose
+    cash has not come in is NOT counted here on purpose: taking that money needs an open shift, so blocking the
+    open on it would leave the drawer shut for good.
+    """
+    return db.one("SELECT count(*) n FROM sale_deliveries d JOIN sales s ON s.id=d.sale_id AND s.org_id=d.org_id"
+                  " WHERE d.org_id=? AND s.branch_id=? AND d.status='out'", (org_id, branch_id))["n"]
+
+
 def require_open_shift(db: Database, ctx: Context, branch_id: str | None = None) -> str:
     register = registers.require_current(db, ctx, branch_id)
     sid = _register_shift(db, ctx, register["id"])
@@ -60,6 +87,25 @@ def _report_access(db: Database, ctx: Context, s) -> None:
 def _pounds(piasters: int) -> str:
     """Integer piasters as pounds for a sentence, with no float on the way: 500001 -> 5,000.01"""
     return f"{piasters // 100:,}.{piasters % 100:02d}"
+
+
+def _deliveries_held_msg(ctx: Context, count: int, amount: int) -> str:
+    """The close refusal in the words of whoever reads it: a cashier who may not see the drawer's figures is told
+    how many invoices and never how much, the rule redact_summary already follows on the same screen."""
+    if ctx.can("cash.see_expected"):
+        return msg("cash.deliveries_unsettled", count=count, amount=_pounds(amount))
+    return msg("cash.deliveries_unsettled_blind", count=count)
+
+
+def _delivery_override(ctx: Context) -> str | None:
+    """Who authorized a close over the courier's cash (owner 10/12): the owner or a manager who typed his PIN on
+    this request, the program's own shape for a rare real exception (docs/OWNER_RULES.md §7: a PIN from the owner
+    or the manager, a written reason, and the row in the audit log). Never the note on its own: the note is also
+    the float's and the counting difference's reason, so a note written for one of those must not open this guard
+    by accident. None for everyone else, so a cashier cannot pass with a reason alone."""
+    if ctx.approver_id and "cash.close" in ctx.approver_permissions:
+        return ctx.approver_id
+    return None
 
 
 def _movement_shift(db: Database, ctx: Context, shift_id: str | None, branch_id: str | None) -> str:
@@ -297,7 +343,7 @@ class CashDrawer:
             return None
         return {"float_left": left, "opening_cash": opening_cash, "difference": opening_cash - left}
 
-    def open(self, ctx: Context, opening_cash: int) -> str:
+    def open(self, ctx: Context, opening_cash: int, note: str | None = None) -> str:
         ctx.require("sales.create")
         if isinstance(opening_cash, bool) or not isinstance(opening_cash, int) or opening_cash < 0:
             raise ValidationFailed(msg("cash.opening_invalid"))      # true is not 1 piaster
@@ -307,6 +353,25 @@ class CashDrawer:
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
                 raise Conflict(msg("cash.shift_already_open"), code="shift_already_open")
+            # Owner 10/12: no shift opens before every delivery that went out has been checked («تم التسليم») or
+            # cancelled, cash or not. An invoice that is delivered and still waiting for its cash is not here on
+            # purpose: taking that money needs an open shift, and blocking the open on it would lock the drawer.
+            #
+            # The same escape the close has, because a guard with no way out shuts the shop: one delivery the
+            # courier never marked (a card one, or yesterday evening's) refuses every open, and the only way left
+            # is to record a hand-over that never happened. The owner or a manager passes it with his PIN on this
+            # request and a written reason; the row is audited and the owner is told.
+            unchecked = deliveries_not_checked(self.db, ctx.org_id, ctx.branch_id)
+            override = None
+            if unchecked:
+                override = _delivery_override(ctx)
+                if override is None:
+                    raise Conflict(msg("cash.deliveries_unchecked_open", count=unchecked),
+                                   code="deliveries_unchecked_open",
+                                   details={"count": unchecked, "permission": "cash.close"})
+                if len((note or "").strip()) < 3:
+                    raise Conflict(msg("cash.deliveries_unchecked_open_reason"),
+                                   code="deliveries_unchecked_open_reason", details={"count": unchecked})
             warn = self.opening_warning(ctx, opening_cash)
             sid = new_id()
             self.db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, register_id, opening_cash, opened_by, opened_at)"
@@ -316,6 +381,13 @@ class CashDrawer:
             if warn:
                 after.update({"float_left": warn["float_left"], "difference": warn["difference"]})
             audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after=after)
+            if override:      # the open went through over deliveries nobody checked: named, reasoned, and told
+                audit.record(self.db, ctx, "cash.delivery_override_open", "cash_shift", sid,
+                             after={"count": unchecked, "reason": (note or "").strip(),
+                                    "authorized_by": override})
+                notify.emit(self.db, ctx, "cash_delivery_override", "warning",
+                            f"فتح شيفت وفيه {unchecked} فاتورة توصيل تسليمها لم يُسجَّل",
+                            f"السبب: {(note or '').strip()}", "cash_shift", sid)
             if warn:      # the gap used to vanish into the new shift's "expected"; now the owner hears about it
                 notify.emit(self.db, ctx, "cash.opening_difference", "warning",
                             f"شيفت فتح {'بأكثر من' if warn['difference'] > 0 else 'بأقل من'} الفكة المتبقية"
@@ -344,12 +416,9 @@ class CashDrawer:
         refund_payments = _refund_rows(self.db, s)
         by_channel = _channels_of(self.db, where, args, refund_payments)
         rets = _returns_of(refund_payments)
-        # from the deliveries still with a courier (few), not from every sale of the branch (#113)
-        courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c, coalesce(sum(CASE WHEN d.cash_due > 0 THEN 1"
-                              " ELSE 0 END),0) n FROM sale_deliveries d CROSS JOIN sales s"
-                              " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
-                              " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))
-        with_courier, courier_count = courier["c"], courier["n"]      # how many invoices, not only how much
+        # from the deliveries still with a courier (few), not from every sale of the branch (#113). The same
+        # function the close refuses on: the number shown is the number that blocks (owner 10/12).
+        courier_count, with_courier = courier_cash(self.db, ctx.org_id, s["branch_id"])
         expected = s["opening_cash"] + sum(by_kind.values())
         out = {**dict(s), "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
                else s["expected_cash"], "card_total": card["c"], "transfer_total": card["t"], "credit_total": card["cr"],
@@ -424,6 +493,27 @@ class CashDrawer:
         with self.db.transaction():
             shift = self._for_close(ctx, shift_id)
             sid = shift["id"]
+            # Owner 10/12: no close before the courier's cash is taken. The same count the shift screen shows, so
+            # the number read on it is the number that blocks. Refused here, before any write (no status, no
+            # movement, no audit, no transfer), and the retry key is released like any refusal, so the same close
+            # goes through once the money is in. The owner or a manager may still close with his PIN and a written
+            # reason (the invoice of yesterday that is delivered and will never be settled otherwise); the reason
+            # is the note the close already carries, and the row is audited and the owner is told.
+            held, held_amount = courier_cash(self.db, ctx.org_id, shift["branch_id"])
+            override = None
+            if held:
+                override = _delivery_override(ctx)
+                if override is None:
+                    raise Conflict(_deliveries_held_msg(ctx, held, held_amount), code="deliveries_unsettled",
+                                   # the amount is the drawer's figure: a cashier who may not see it gets the count
+                                   # and no number, the same rule redact_summary keeps on the same screen
+                                   details={"count": held,
+                                            "amount": held_amount if ctx.can("cash.see_expected") else None,
+                                            "permission": "cash.close"})
+                if len((note or "").strip()) < 3:
+                    raise Conflict(msg("cash.deliveries_override_reason"), code="deliveries_override_reason",
+                                   details={"count": held,
+                                            "amount": held_amount if ctx.can("cash.see_expected") else None})
             if float_left is None and handover is None and not ctx.can("cash.manage"):
                 left = counted_cash          # nobody received it: everything stays in the drawer for the next shift
             else:
@@ -480,6 +570,14 @@ class CashDrawer:
                              json.dumps(detail) if detail else None, sid))
             audit.record(self.db, ctx, "cash.shift_close", "cash_shift", sid,
                          after={"expected": expected, "counted": counted_cash, "difference": diff})
+            if override:
+                audit.record(self.db, ctx, "cash.delivery_override", "cash_shift", sid,
+                             after={"count": held, "amount": held_amount, "reason": (note or "").strip(),
+                                    "authorized_by": override})
+                notify.emit(self.db, ctx, "cash_delivery_override", "warning",
+                            f"تقفيل شيفت وفيه {held} فاتورة توصيل نقديتها لم تُستلم",
+                            f"المبلغ {_pounds(held_amount)} ج · السبب: {(note or '').strip()}",
+                            "cash_shift", sid)
             money.shift_close_transfer(self.db, ctx, sid, left, to_account=to_account, received_by=receiver)
             if split is not None:
                 audit.record(self.db, ctx, "cash.float_split", "cash_shift", sid,

@@ -93,6 +93,7 @@ class TestCashlessDeliveryReturn(V2):
         r = self.delivery([{"method": "card", "amount": 5000, "channel_id": self.visa}])
         sid, line = r["id"], r["lines"][0]["id"]
         self.assertIsNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (sid,))["shift_id"])
+        self.s.delivery_status(self.ctx, sid, "delivered")       # the open waits for the check (owner 10/12)
         self.cd.open(self.ctx, 0)
         self.s.return_items(self.ctx, sid, {line: 1}, refund_method="card", reason="مرتجع تجربة")
         self.assertIsNotNone(self.db.one("SELECT shift_id FROM sales WHERE id=?", (sid,))["shift_id"])
