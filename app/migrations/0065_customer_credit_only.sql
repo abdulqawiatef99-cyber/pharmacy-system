@@ -1,4 +1,4 @@
--- 0064 a customer who always buys on his account («آجل فقط», owner 14/12/2026): his invoice is credit, and
+-- 0065 a customer who always buys on his account («آجل فقط», owner 14/12/2026): his invoice is credit, and
 -- any other payment is refused unless the owner or a manager accepts it with a written reason.
 ALTER TABLE customers ADD COLUMN credit_only INTEGER NOT NULL DEFAULT 0 CHECK (credit_only IN (0,1));
 

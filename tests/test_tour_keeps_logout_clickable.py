@@ -82,21 +82,25 @@ const { chromium } = require('playwright');
 })().catch((e) => { console.error(e); process.exit(1); });
 """
 
+# steps 7-9 («الشيفت والخزينة», «التقارير», «البرنامج والنسخ الاحتياطي») are entries of the closed «المزيد» menu:
+# the tour points at «المزيد» for them, so they sit where step 10 («المزيد» itself) sits. Before 15/12/2026 they were
+# pinned at the boxes of links nobody could see (120/210/639), and one more menu entry pushed the last one out of
+# the window.
 # where the tour sat on 203b3565 (the commit before this fix) on the two sizes a pharmacy PC has where the top bar
 # stays one row and nothing is ever in the bubble's way: not a pixel may move there, and the arrow stays
 BASE_TOPS = {
-    "1366x768": [62, 62, 62, 62, 62, 62, 120, 210, 639, 62, 58, 61, 98],
-    "1280x720": [73, 86, 86, 73, 73, 73, 143, 233, 662, 86, 69, 72, 120],
+    "1366x768": [62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 58, 61, 98],
+    "1280x720": [73, 86, 86, 73, 73, 73, 86, 86, 86, 86, 69, 72, 120],
 }
 # the sizes where the bar wraps: the bubble now drops under the bar on the steps where a button of it used to touch
 # a control (1200/1160: steps 1-2, 1080: 1-3, 1024/900: 1-6). These are the places this fix puts it; they are pinned
 # so a later change cannot slide the tour around on the small windows without a test going red
 WRAP_TOPS = {
-    "1200x720": [143, 143, 86, 73, 73, 73, 143, 233, 662, 86, 69, 135, 128],
-    "1160x720": [143, 143, 86, 73, 73, 73, 143, 233, 662, 86, 69, 135, 128],
-    "1080x720": [149, 149, 149, 73, 73, 73, 143, 233, 662, 86, 136, 138, 131],
-    "1024x700": [128, 128, 128, 128, 128, 128, 120, 210, 639, 62, 114, 117, 109],
-    "900x640": [149, 149, 149, 149, 149, 149, 143, 233, 662, 86, 136, 138, 131],
+    "1200x720": [143, 143, 86, 73, 73, 73, 86, 86, 86, 86, 69, 135, 128],
+    "1160x720": [143, 143, 86, 73, 73, 73, 86, 86, 86, 86, 69, 135, 128],
+    "1080x720": [149, 149, 149, 73, 73, 73, 86, 86, 86, 86, 136, 138, 131],
+    "1024x700": [128, 128, 128, 128, 128, 128, 62, 62, 62, 62, 114, 117, 109],
+    "900x640": [149, 149, 149, 149, 149, 149, 86, 86, 86, 86, 136, 138, 131],
 }
 
 

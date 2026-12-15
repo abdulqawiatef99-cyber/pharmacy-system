@@ -23,6 +23,7 @@ from .. import config as config_mod
 from ..catalog import gs1, matching, service as catalog
 from ..catalog.normalize import normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
+from ..core.backup import ORG_FOLDERS
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
@@ -139,7 +140,11 @@ class Purchasing:
         # into another folder (or on another PC) the old absolute path may still exist, and reading it made a
         # restore look complete with the restored copy missing (#324 X26). Same layout as the backup uses.
         stored = PurePosixPath(str(r["storage_path"]).replace("\\", "/"))
-        sub = ("transfers",) if stored.parent.name == "transfers" else ()
+        # one record is shared by every screen that uploaded the same bytes, so its folder can be any of the
+        # known ones: a picture sent to the shortage book first and then used as an invoice is still that
+        # invoice's original (Codex on #800)
+        parent = stored.parent.name
+        sub = (parent,) if parent in ORG_FOLDERS and parent != r["org_id"] else ()
         path = self.s.upload_dir.joinpath(r["org_id"], *sub, stored.name)
         if stored.name in ("", ".", "..") or not path.is_file():
             raise NotFound("ملف الفاتورة الأصلي غير موجود على هذا الجهاز")
@@ -424,7 +429,8 @@ class Purchasing:
         out = validation.validate(inv, lines, items=items, today=local_today(),
                                   short_expiry_days=self.s.short_expiry_days,
                                   total_tolerance=self.s.total_tolerance_piasters,
-                                  duplicate_no=dup_no, duplicate_content=dup_content)
+                                  duplicate_no=dup_no, duplicate_content=dup_content,
+                                  require_expiry=entry_settings.require_expiry(self.db, ctx.org_id))
         out += self._slow_before_expiry(ctx, inv, lines)
         if inv["supplier_id"] and any((l["bonus_qty"] or 0) > 0 for l in lines):
             # The screen hides bonus for a warehouse supplier (DEV-PUR); a bonus already on a line (supplier switched
@@ -1010,6 +1016,8 @@ class Purchasing:
         from ..sales.service import local_today
         if date.fromisoformat(iso) < local_today():
             raise ValidationFailed(validation.MESSAGES["expired"], code="expired")
+        if validation.expiry_reach(iso, local_today()) == "too_far":
+            raise ValidationFailed(validation.MESSAGES["expiry_too_far"], code="expiry_too_far")
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             a = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",

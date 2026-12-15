@@ -100,7 +100,7 @@ class TestMark(Case):
 
     def test_migration_gives_an_installed_pharmacys_manager_the_permission(self):
         sql = (Path(__file__).resolve().parent.parent / "app" / "migrations"
-               / "0064_customer_credit_only.sql").read_text(encoding="utf-8")
+               / "0065_customer_credit_only.sql").read_text(encoding="utf-8")
         update = "UPDATE roles" + sql.split("UPDATE roles", 1)[1].rstrip().rstrip(";")
         with self.db.transaction():
             for r in self.db.all("SELECT id, permissions FROM roles"):

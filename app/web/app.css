@@ -364,7 +364,10 @@ td.num { direction: ltr; text-align: right; font-variant-numeric: tabular-nums; 
 .keys { font-size: .8125rem; color: var(--muted); }
 .seg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--bg); border-radius: 12px; }
 .seg2 button { min-height: 42px; border: 0; border-radius: 9px; background: transparent; cursor: pointer; color: var(--ink); }
-.seg2 button.on { background: var(--panel); color: var(--brand); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+/* owner 14/12/2026: «المفروض لما اختار مثلاً في الصيدلية تبقى اوضح من كده و العكس… الألوان تكون اوضح بكتير» —
+   the chosen side of a two-way choice (in the pharmacy / home delivery, a period, a type) is a filled brand button,
+   not a slightly lighter one */
+.seg2 button.on { background: var(--brand); color: var(--brand-ink); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
 .sum { display: flex; justify-content: space-between; padding: 6px 0; font-size: 1rem; }
 .sum b { font-variant-numeric: tabular-nums; direction: ltr; }
 /* piastres in net and total figures: their own part, smaller and in another colour, so pounds and piastres read apart */
@@ -380,7 +383,8 @@ td.num { direction: ltr; text-align: right; font-variant-numeric: tabular-nums; 
 .sum.due b { font-size: 2.3rem; }
 .paym { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .paym button { min-height: 48px; border-radius: 10px; border: 1px solid #c9c5bc; background: var(--panel); cursor: pointer; color: var(--ink); font-weight: 500; }
-.paym button.on { border: 2px solid var(--brand); background: var(--brand-soft); color: var(--brand); font-weight: 700; }
+/* owner 14/12/2026: the chosen way of paying is filled, not tinted — it is the one choice made on every sale */
+.paym button.on { border: 2px solid var(--brand); background: var(--brand); color: var(--brand-ink); font-weight: 700; }
 .paym button:disabled { opacity: .45; cursor: not-allowed; }
 .btn.big { width: 100%; min-height: 58px; font-size: 1.2rem; margin-top: 10px; }
 .deliv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; padding: 10px; border-radius: 10px; background: var(--warn-bg); }
@@ -613,6 +617,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .pos-side .invoice-side-scroll { flex: 1 1 auto; }
 .pos-side .invoice-actions .btn { margin: 0; min-height: 48px; }
 .pos-side .seg2 button, .pos-side .paym button { min-height: 36px; }
+/* owner 14/12/2026: «اطبع آخر إيصال» و«التوصيلات المفتوحة» أزرار على الشاشة، مش روابط مخفية */
+.pos-actions { gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.pos-tools-content .pos-actions { margin-top: 8px; padding-top: 8px; border-block-start: 1px solid var(--line); }
+.pos-actions .btn { min-height: 40px; }
 .pos-side :is(input:not([type=checkbox], [type=radio]), select) { min-height: 36px; padding-block: 4px; }
 .pos-side p { margin-block: 6px; }
 .pos-side .mt { margin-block-start: 6px; }
@@ -671,8 +679,11 @@ th[data-sort]::after { content: " " attr(data-dir); }
   body:has(.pos.invoice-workspace) #toast { inset-block: 45% auto; }
   .pos.invoice-workspace {
     position: relative;
+    /* the buttons row is not a grid row here: auto-placed it became an implicit row, and the fixed block-size took
+       its height out of the cart — at 390x650 the invoice pane measured 0. On the small layout the same row is moved
+       into «روابط البيع» (app.js: placePosActions), so it costs the invoice nothing and is still one tap away. */
     grid-template: "tabs tabs quick tools" auto "search search customer customer" auto
-                   "lines lines lines lines" minmax(0, 1fr) "pay pay pay pay" auto / minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+                   "lines lines lines lines" minmax(5rem, 1fr) "pay pay pay pay" auto / minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
     align-items: stretch; gap: 6px; block-size: var(--invoice-space);
   }
   .pos-main, .pos-work, .pos-side, .pos-side .invoice-side-scroll { display: contents; }
@@ -745,6 +756,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
 }
 @media screen and (max-width: 700px) {
   body:has(.pos.invoice-workspace) #backupWhen { display: none; }
+  /* the phone: the sale's own two lines and the invoice get the height. «اعرض كمان الأصناف اللي رصيدها صفر» is a
+     rarely used toggle and wrapped to three lines here, so it keeps one line and its own ellipsis (15/12/2026). */
+  .pos-entry label.small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pos-bar { padding: 4px; }
   #posQuick .qsale h2, .pos-search-label { display: none; }
   .pos-search-compact { display: block; }
   #posCart > p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -873,3 +888,12 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
 .reg-item { border-inline-start: 6px solid #c62828; padding-inline-start: .6rem; }
 [data-theme="dark"] .reg-dlg, [data-theme="dark"] .reg-gate { background: #2a0d0d; color: #ffecec; }
 [data-theme="dark"] .reg-dlg h2, [data-theme="dark"] .reg-gate h2 { color: #ff8a80; }
+
+/* كشكول النواقص: a message per line, the author and time above it, its pictures under it */
+.sbk-list .sbk-text { white-space: pre-wrap; margin-block: .25rem; }
+.sbk-list .proofs { margin-block: .4rem; }
+.sbk-list .proofs figure { width: 160px; }
+.sbk-list .sbk-conv { margin-block-start: .35rem; }
+.sbk-res { display: grid; gap: 4px; max-block-size: 240px; overflow: auto; margin-block: .4rem; }
+.sbk-res .chip { text-align: start; }
+.sbk-res .chip.on { outline: 2px solid var(--accent); }

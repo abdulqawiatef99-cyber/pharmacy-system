@@ -11,12 +11,15 @@ from starlette.testclient import TestClient
 
 from app import config
 from app.api.app import create_app
+from app.core import accounts, people
 from app.purchasing.service import Purchasing
 from tests.helpers import OWNER_PW
 from tests.test_api import H
 from tests.test_cashier_acceptance import Base
 
 SETTINGS = "/api/settings/registers"
+PW = "Staff-Pass-2026"
+MANAGER_PIN = "2468"
 
 
 class TestCourierHandInStaysWithItsDrawer(Base):
@@ -65,27 +68,66 @@ class TestCourierHandInStaysWithItsDrawer(Base):
     def expected(self, client):
         return self.request(client, "GET", "/api/cash/current").json()["expected_cash"]
 
-    def test_a_hand_in_from_another_till_lands_on_the_shift_that_sold_the_sale(self):
+    # Review of 15/12/2026 (shift-cash-close-review.md, P1-3) reversed Codex C3 (a model's audit choice, 10/12): the courier's cash
+    # counts toward the drawer that RECEIVED it. Only this hand-in changes; every other movement is as before.
+    def test_a_hand_in_at_another_till_lands_on_the_drawer_that_received_it(self):
         sold_in = self.open_shift(self.main, 10000)
         sid, cash_due = self.delivery_on_the_road()
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})   # owner 10/12
         other_till = self.open_shift(self.sub, 5000)
-        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})
-        self.assertEqual(self.movements(sid), [(sold_in, cash_due)])
-        self.assertEqual(self.expected(self.sub), 5000)                 # the other till received nothing
-        self.assertEqual(self.expected(self.main), 10000 + cash_due)
+        asked = self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"}, 409).json()
+        self.assertEqual(asked["error"]["code"], "old_delivery_confirm")
+        self.assertEqual(asked["error"]["details"]["shift_id"], other_till)      # the question names the real drawer
+        self.assertEqual(asked["error"]["details"]["register_name"], "الجهاز الفرعي")
+        self.assertEqual(self.movements(sid), [])                               # nothing before the yes
+        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery",
+                     {"status": "settled", "confirm_old": True, "confirm_shift": other_till})   # the drawer it saw
+        self.assertEqual(self.movements(sid), [(other_till, cash_due)])
+        self.assertEqual(self.expected(self.sub), 5000 + cash_due)              # the till that took the money has it
+        self.assertEqual(self.expected(self.main), 10000)                       # the selling till did not receive it
         self.assertNotEqual(sold_in, other_till)
 
-    def test_a_hand_in_after_its_shift_closed_stays_in_that_registers_drawer(self):
+    def test_a_hand_in_at_the_selling_till_is_unchanged(self):
         sold_in = self.open_shift(self.main, 10000)
         sid, cash_due = self.delivery_on_the_road()
-        self.cd.close(self.ctx, 10000, note="فكة ناقصة", float_ack=True)
-        successor = self.open_shift(self.main, 10000)
-        self.open_shift(self.sub, 5000)
-        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})
-        self.assertEqual(self.movements(sid), [(successor, cash_due)])
-        self.assertEqual(self.expected(self.sub), 5000)
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"})   # no question, same drawer
+        self.assertEqual(self.movements(sid), [(sold_in, cash_due)])
         self.assertEqual(self.expected(self.main), 10000 + cash_due)
+
+    def test_a_hand_in_after_its_shift_closed_lands_on_the_drawer_that_received_it(self):
+        """The shift that sold the sale closed over the courier's cash (the exception, owner 10/12), and the money is
+        handed in at the other till: it counts toward that till's open shift, not the selling register's successor."""
+        sold_in = self.open_shift(self.main, 10000)
+        sid, cash_due = self.delivery_on_the_road()
+        manager = people.add_user(self.db, self.ctx, username="mgr-c3", full_name="مدير", password=PW,
+                                  role_code="manager", pin=MANAGER_PIN)
+        approved = accounts.with_approval(self.db, self.ctx, manager, MANAGER_PIN)
+        self.cd.close(approved, 10000, note="المندوب لسه معه الفلوس", float_ack=True, shift_id=sold_in)
+        self.request(self.main, "POST", f"/api/sales/{sid}/delivery", {"status": "delivered"})   # owner 10/12
+        successor = self.open_shift(self.main, 10000)
+        receiving = self.open_shift(self.sub, 5000)
+        asked = self.request(self.sub, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"}, 409).json()
+        self.assertEqual(asked["error"]["code"], "old_delivery_confirm")   # review of 15/12: the screen asks first
+        self.request(self.sub, "POST", f"/api/sales/{sid}/delivery",
+                     {"status": "settled", "confirm_old": True, "confirm_shift": receiving})   # his yes, for the drawer shown
+        self.assertEqual(self.movements(sid), [(receiving, cash_due)])
+        self.assertEqual(self.expected(self.sub), 5000 + cash_due)
+        self.assertEqual(self.expected(self.main), 10000)
         self.assertNotEqual(sold_in, successor)
+
+    def test_a_shift_holding_the_couriers_cash_no_longer_closes(self):
+        """Owner 10/12: this used to close, and the hand-in then landed on the successor shift of the same register.
+        The close now waits for the courier's money, so that state is never reached: the close is refused, and
+        nothing is written. The successor case is covered where the sale has no shift at all (B2 tests)."""
+        sold_in = self.open_shift(self.main, 10000)
+        sid, cash_due = self.delivery_on_the_road()
+        refused = self.request(self.main, "POST", "/api/cash/close",
+                               {"shift_id": sold_in, "counted_cash": 10000, "note": "فكة ناقصة", "float_ack": True},
+                               409).json()
+        self.assertEqual(refused["error"]["code"], "deliveries_unsettled")
+        self.assertEqual(self.movements(sid), [])
+        self.assertEqual(self.expected(self.main), 10000)
 
     def test_an_unbound_lan_browser_cannot_settle_a_hand_in_into_the_selling_shift(self):
         # Codex P1 on #767: the shift named by the sale was used before the device check, so a signed-in browser on
@@ -96,6 +138,7 @@ class TestCourierHandInStaysWithItsDrawer(Base):
         self.addCleanup(fresh.close)
         self.assertEqual(fresh.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW},
                                     headers=H).status_code, 200)
-        refused = self.request(fresh, "POST", f"/api/sales/{sid}/delivery", {"status": "settled"}, 409).json()
+        refused = self.request(fresh, "POST", f"/api/sales/{sid}/delivery",
+                               {"status": "settled", "confirm_old": True, "confirm_shift": "any"}, 409).json()   # the flag skips no check
         self.assertEqual(refused["error"]["code"], "device_unbound")
         self.assertEqual(self.movements(sid), [])                       # nothing reached any drawer
