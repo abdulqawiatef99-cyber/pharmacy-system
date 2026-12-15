@@ -39,6 +39,7 @@ from starlette.staticfiles import StaticFiles
 from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
+from ..catalog.last_price import add_last_prices
 from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
@@ -2754,6 +2755,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = rows[:limit]
         if query.get("sale"):
             Sales(db).quote_items(ctx, query["sale"], rows)
+        # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
+        if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
+            add_last_prices(db, ctx.org_id, rows, store)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
