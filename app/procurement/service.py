@@ -24,6 +24,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 from ..core.clock import local_date_of, local_today
 from ..inventory.service import PHARMACY_OWNED
+from ..reports.hikma_claim import _dmy
 
 
 # Stock that is not the pharmacy's cover when buying (review b-stock 4): a hospital-owned lot (0039, E-Stock's
@@ -151,10 +152,11 @@ class Procurement:
 
     def _stale_drafts(self, ctx: Context) -> list[dict]:
         """The drafts too old to count as coming (entered before _draft_since()), for the purchases plan's
-        «اسأل عنها»: one line per draft and item, oldest draft first, in the shape the list's other lines have.
+        «اسأل عليها»: one line per draft and item, oldest draft first, in the shape the list's other lines have.
         "missing_packs" are the boxes on the draft (paid + free) that no longer count as coming; "since" is the
-        day it was entered, as the purchases list shows it («تاريخ الإدخال على السيستم»), and the «مسلسل» there
-        finds it. Asked by the plan alone: stock health and the suggestions keep their fixed number of questions."""
+        day it was entered (ISO), as the purchases list shows it («تاريخ الإدخال على السيستم»), and the «مسلسل»
+        there finds it. "text" is the line as the screen writes it, the day as the owner reads every date
+        (day/month/year). Asked by the plan alone: stock health and the suggestions keep their number of questions."""
         since = self._draft_since()
         out = []
         for r in self.db.all(
@@ -167,15 +169,16 @@ class Procurement:
                 " HAVING sum(l.qty + l.bonus_qty) > 0 ORDER BY p.created_at, p.id, min(l.line_no)",
                 (ctx.org_id, ctx.branch_id, since)):
             try:
-                day = local_date_of(r["created_at"]).isoformat()
+                entered = local_date_of(r["created_at"])
+                day, shown = entered.isoformat(), _dmy(entered)
             except (TypeError, ValueError):
-                day = str(r["created_at"] or "")[:10]
-            who = "، ".join(x for x in (r["supplier"], None if r["serial_no"] is None else f"مسلسل {r['serial_no']}")
-                           if x)
+                day = shown = str(r["created_at"] or "")[:10]
+            who = (r["supplier"] or "بدون مورد") + ("" if r["serial_no"] is None else f"، مسلسل {r['serial_no']}")
             out.append({"item_id": r["item_id"], "label": r["label"], "supplier": r["supplier"],
                         "missing_packs": int(r["packs"]), "why": "old_draft", "since": day, "invoice_id": r["id"],
                         "invoice_no": r["invoice_no"], "serial_no": r["serial_no"],
-                        "text": f"مسودة شراء قديمة من {day}" + (f" ({who})" if who else "") + ": اعتمدها أو ألغيها"})
+                        "text": f"مسودة شراء قديمة من {shown} ({who}): {int(r['packs'])} علبة مش محسوبة جاية."
+                                " اعتمدها أو ألغيها"})
         return out
 
     def _on_hand(self, ctx: Context, item_id: str) -> int:
