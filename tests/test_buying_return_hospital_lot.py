@@ -38,7 +38,8 @@ class TestReturnNeverTakesHospitalStock(Base):
         own = self.db.one("SELECT sb.batch_key b FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
                           " WHERE sb.org_id=? AND sb.item_id=? AND sb.qty>0 AND b.owner='pharmacy' LIMIT 1",
                           (self.ctx.org_id, self.pan))["b"]
-        r = returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "batch_id": own, "qty_base": 1,
+        # a whole box of 2 (owner 15/12/2026: a supplier takes back whole boxes only)
+        r = returns.create(self.db, self.ctx, self.sup, [{"item_id": self.pan, "batch_id": own, "qty_base": 2,
                                                           "reason": "expired"}])
         self.assertEqual(r["return_no"], 1)
         self.assertEqual(hs.item_qty(self.db, self.ctx, self.pan), 6)       # the hospital's store is untouched
