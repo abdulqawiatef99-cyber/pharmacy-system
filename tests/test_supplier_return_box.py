@@ -185,45 +185,47 @@ class TestApi(Base):
         self.assertEqual(over.status_code, 409, over.text)
         self.assertEqual(over.json()["error"]["code"], "return_exceeds_bought")
 
-    def test_a_unit_line_saves_seven_units_worth_not_a_box(self):
-        # review 06/12: 1 box → وحدة → 7 units → علبة is refused in the screen, so a line left in units saves as
-        # 7 units: 7 x 1.60 = 11.20 credited and 7 units off the shelf — never 20 units and 32.00.
+    def test_a_unit_line_of_seven_units_is_refused_not_rounded_to_a_box(self):
+        # review 06/12 saved 7 units of a box of 20 as 7 units (11.20); owner 15/12/2026: no strip goes back to a
+        # supplier at all, so it is refused — never 20 units and 32.00 either — and nothing moves.
         self.http_login()
         r = self.c.post("/api/supplier-returns", headers=H,
                         json={"supplier_id": self.sup, "note": "وحدات",
                               "lines": [{"item_id": self.item, "batch_id": self.batch(), "qty_base": 7,
                                          "reason": "expired"}]})
-        self.assertEqual(r.status_code, 200, r.text)
-        d = r.json()
-        self.assertEqual((d["total"], [l["qty_base"] for l in d["lines"]], [l["unit_value"] for l in d["lines"]]),
-                         (1120, [7], [160]))
-        self.assertEqual(self.on_hand(), 193)
-        self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), 32000 - 1120)
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["error"]["code"], "return_whole_box")
+        self.assertEqual(self.on_hand(), 200)
+        self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), 32000)
 
 
 class TestMixedUnits(Base):
     def test_one_return_can_hold_a_box_line_and_a_unit_line_and_the_units_count_against_the_cap(self):
-        # review 06/12: mixing a box line and a unit line on the same return is a money path. It is allowed — not
-        # split, not refused — and each line is checked on its own: the box line carries the supplier's invoice,
-        # its discount and the bought-boxes cap; the unit line carries the lot's unit price and the shelf check.
-        # The abuse case is the second half: the 5 units returned on the unit line must still count against the
-        # box cap, so 25 units are returned and only 175 (8 boxes and 15 units) are left — asking for 9 boxes
-        # after that is refused.
-        r = returns.create(self.db, self.ctx, self.sup,
+        # review 06/12: a box line and a line sent in units on the same return. Owner 15/12/2026: the units must be
+        # whole boxes too (5 units of a box of 20 are refused), and 20 units sent as units are a box like any other:
+        # they carry the invoice's discount and count against the bought-boxes cap, so after 2 boxes only 8 are left
+        # and asking for 9 is refused.
+        with self.assertRaises(ValidationFailed) as e:
+            returns.create(self.db, self.ctx, self.sup,
                            [{"item_id": self.item, "batch_id": self.batch(), "qty_packs": 1, "reason": "expired"},
                             {"item_id": self.item, "batch_id": self.batch(), "qty_base": 5, "reason": "expired"}])
-        self.assertEqual(r["total"], 4000)                              # 32.00 + 5 x 1.60 = 40.00
-        self.assertEqual([l["qty_base"] for l in r["lines"]], [20, 5])
+        self.assertEqual(e.exception.code, "return_whole_box")
+        self.assertEqual(self.on_hand(), 200)
+        r = returns.create(self.db, self.ctx, self.sup,
+                           [{"item_id": self.item, "batch_id": self.batch(), "qty_packs": 1, "reason": "expired"},
+                            {"item_id": self.item, "batch_id": self.batch(), "qty_base": 20, "reason": "expired"}])
+        self.assertEqual(r["total"], 6400)                              # 2 x 32.00
+        self.assertEqual([l["qty_base"] for l in r["lines"]], [20, 20])
         self.assertEqual([l["unit_value"] for l in r["lines"]], [160, 160])
-        self.assertEqual(self.on_hand(), 175)                           # 200 - 20 - 5
-        self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), 32000 - 4000)
+        self.assertEqual(self.on_hand(), 160)
+        self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), 32000 - 6400)
         cap = returns.cap_for(self.db, self.ctx, self.sup, self.item, self.batch())
         self.assertEqual((cap["returned_units"], cap["left_units"], cap["left_boxes"], cap["left_extra_units"]),
-                         (25, 175, 8, 15))
-        with self.assertRaises(Conflict) as e:                          # the units above are not free boxes
+                         (40, 160, 8, 0))
+        with self.assertRaises(Conflict) as e:
             self.box_return(9)
         self.assertEqual(e.exception.code, "return_exceeds_bought")
-        self.assertEqual(self.on_hand(), 175)                           # nothing left the shelf on the refusal
+        self.assertEqual(self.on_hand(), 160)                           # nothing left the shelf on the refusal
 
 
 class TestTheBoxValueIsWhatTheReturnDeducts(Base):
@@ -288,20 +290,18 @@ class TestTheBoxValueIsWhatTheReturnDeducts(Base):
         self.assertEqual(self.return_boxes(1)["total"], 3200)
 
     def test_seven_units_left_of_a_box_of_twenty_are_not_a_box(self):
-        # 200 units in, 193 back as units: 7 left, less than the box the return is counted in.
-        returns.create(self.db, self.ctx, self.sup,
-                       [{"item_id": self.item, "batch_id": self.batch(), "qty_base": 193, "reason": "expired"}])
-        cap = returns.cap_for(self.db, self.ctx, self.sup, self.item, self.batch())
-        self.assertEqual((cap["left_units"], cap["left_boxes"], cap["left_extra_units"], cap["box_value"]),
-                         (7, 0, 7, 0))
+        # 200 units in, 9 boxes back and 13 units sold: 7 on the shelf, less than the box the return is counted in.
+        # Owner 15/12/2026: they do not go back to the supplier at all, not as a box and not as 7 units.
+        self.box_return(9)
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.item, qty_delta=-13, batch_id=self.batch(),
+                              movement_type="sale", ref_type="sale", ref_id="synthetic")
         before = (self.on_hand(), self.balance())
-        with self.assertRaises(Conflict) as e:
+        self.assertEqual(before[0], 7)
+        with self.assertRaises(Conflict):
             self.box_return(1)
-        self.assertEqual(e.exception.code, "return_exceeds_bought")
-        self.assertEqual((e.exception.details["left_boxes"], e.exception.details["left_units"]), (0, 7))
-        self.assertEqual((self.on_hand(), self.balance()), before)      # nothing moved on the refusal
-        seven = returns.create(self.db, self.ctx, self.sup,
-                               [{"item_id": self.item, "batch_id": self.batch(), "qty_base": 7, "reason": "expired"}])
-        self.assertEqual(seven["total"], 1120)                          # 7 x 1.60, the same unit price
-        self.assertEqual(self.on_hand(), 0)
-        self.assertEqual(returns.cap_for(self.db, self.ctx, self.sup, self.item, self.batch())["box_value"], 0)
+        with self.assertRaises(ValidationFailed) as e:
+            returns.create(self.db, self.ctx, self.sup,
+                           [{"item_id": self.item, "batch_id": self.batch(), "qty_base": 7, "reason": "expired"}])
+        self.assertEqual(e.exception.code, "return_whole_box")
+        self.assertEqual((self.on_hand(), self.balance()), before)      # nothing moved on either refusal

@@ -58,7 +58,7 @@ class TestSupplierReturnWithoutKey(APICase):
 
     def test_a_different_return_is_not_held_back(self):
         self.assertEqual(self.post().status_code, 200)
-        self.body["lines"][0]["qty_base"] = 1
+        self.body["lines"][0]["qty_base"] = 4                  # two boxes of 2, not the same body
         self.assertEqual(self.post().status_code, 200)
         self.assertEqual(self.count(), 2)
 
@@ -88,7 +88,7 @@ class TestSupplierReturnWithoutKey(APICase):
         self.assertEqual(self.count(), 1)
 
     def test_a_refused_return_does_not_block_the_corrected_one(self):
-        self.body["lines"][0]["qty_base"] = 99
+        self.body["lines"][0]["qty_base"] = 98                 # whole boxes, more than the shelf
         self.assertEqual(self.post().status_code, 409)
         self.body["lines"][0]["qty_base"] = 2
         self.assertEqual(self.post().status_code, 200)
