@@ -11425,9 +11425,10 @@ function sbkConvert(messageId) {
       const res = await api(`/api/items?q=${encodeURIComponent(q)}&limit=20`);
       if (mine !== seq) return;
       const found = Array.isArray(res) ? res : (res.items || []);   // the items search answers with a list
-      box.innerHTML = found.map((it) => `<button type="button" class="chip sbk-pick" data-id="${esc(it.id)}">${esc(it.name_ar || it.name_en || "")}${it.name_en && it.name_ar ? ` <span class="muted">${esc(it.name_en)}</span>` : ""}</button>`).join("")
+      box.innerHTML = found.map((it) => `<button type="button" class="chip sbk-pick" data-id="${esc(it.id)}" data-q="${esc(q)}">${esc(it.name_ar || it.name_en || "")}${it.name_en && it.name_ar ? ` <span class="muted">${esc(it.name_en)}</span>` : ""}</button>`).join("")
         || `<p class="muted">لا يوجد صنف بهذا الاسم</p>`;
       box.querySelectorAll(".sbk-pick").forEach((b) => b.addEventListener("click", () => {
+        if (b.dataset.q !== dlg.querySelector("#sbkQ").value.trim()) return;   // an answer to words no longer typed
         box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
         b.classList.add("on");
         picked = b.dataset.id;
@@ -11436,11 +11437,13 @@ function sbkConvert(messageId) {
     } catch (err) { if (mine === seq) toast(err.message, true); }
   };
   dlg.querySelector("#sbkQ").addEventListener("input", () => {
-    // a pick belongs to the search it came from: changing the words clears it, so the button never converts to an
-    // item the person is no longer looking at (Codex on the merged patch, 14/12)
+    // a pick belongs to the search it came from: changing the words clears it, drops any answer still on its way
+    // and takes the old answers off the screen at once, so nothing stale can be tapped while the new one loads
+    // (Codex on #800, P2: the old results stayed pickable after the text changed)
     picked = null;
+    seq++;
     dlg.querySelector("#sbkGo").disabled = true;
-    box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
+    box.innerHTML = "";
     clearTimeout(timer); timer = setTimeout(search, 250);
   });
   dlg.querySelector("form").addEventListener("submit", async (e) => {
