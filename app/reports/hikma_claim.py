@@ -217,7 +217,7 @@ def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | No
     return settings(db, ctx.org_id)
 
 
-def _counter_paid(db: Database, org: str, sale_ids: list[str]) -> dict[str, dict]:
+def _counter_paid(db: Database, org: str, sale_ids: list[str], then: dict[str, str] | None = None) -> dict[str, dict]:
     """What was paid at the counter for each of these invoices, and how (owner 14/12/2026: «فين طريقة الدفع؟»).
 
     The claim bills the hospital's account. An invoice paid in full at the till is already settled, so it is not in
@@ -226,15 +226,31 @@ def _counter_paid(db: Database, org: str, sale_ids: list[str]) -> dict[str, dict
 
     `paid` is capped at what the invoice asked for (`total` plus its cash rounding), so a rounded-up cash payment
     reads as the invoice paid, not more. `settled` is the one test the claim uses: something was paid at the
-    counter and it covers the whole of what the invoice asked for."""
+    counter and it covers the whole of what the invoice asked for.
+
+    `then` (Codex P1 on 807): invoice → the moment an issued claim read it. A delivery invoice saved as cash and
+    corrected to credit AFTER that moment (`delivery_credit_corrections`) was cash when the claim read it, so it is
+    answered as it stood then - its cash and its rounding put back - and not as it stands today. Without this, an
+    invoice a claim left out as paid, corrected to credit afterwards, looked as if that claim had charged it, and
+    its later return came off a claim that never asked for it."""
     out: dict[str, dict] = {}
     ids = [s for s in sale_ids if s]
     for k in range(0, len(ids), 500):
         part = ids[k:k + 500]
+        undo = {}
+        if then:
+            undo = {c["sale_id"]: c for c in db.all(
+                f"SELECT sale_id, cash_amount, rounding, created_at FROM delivery_credit_corrections WHERE org_id=?"
+                f" AND sale_id IN ({','.join('?' * len(part))})", (org, *part))
+                if then.get(c["sale_id"]) and c["created_at"] >= then[c["sale_id"]]}
         rows = db.all(f"SELECT id, sale_no, completed_at, coalesce(total,0) total, coalesce(rounding,0) rounding,"
                       f" coalesce(paid_cash,0) cash, coalesce(paid_card,0) card, coalesce(paid_transfer,0) transfer"
                       f" FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})", (org, *part))
         for r in rows:
+            r = dict(r)
+            if r["id"] in undo:               # as the claim saw it: still cash, with the rounding the cash carried
+                r["cash"] = (r["cash"] or 0) + undo[r["id"]]["cash_amount"]
+                r["rounding"] = undo[r["id"]]["rounding"] or 0
             paid = (r["cash"] or 0) + (r["card"] or 0) + (r["transfer"] or 0)
             due = (r["total"] or 0) + (r["rounding"] or 0)
             paid = (min(paid, due) if due > 0 else paid) if paid > 0 else 0
@@ -455,6 +471,32 @@ def _reversal_groups(db: Database, org: str, branch: str, customer_id: str | Non
     if left:
         groups.append((left, max(before, measured or ""), left))
     return groups
+
+
+def _read_by_claim_at(db: Database, org: str, branch: str, customer_id: str | None, sale_ids,
+                      exclude: str | None = None) -> dict[str, str]:
+    """Invoice → when the issued claim that holds its day last read it (its issue, or its last regeneration).
+    Invoices no issued claim holds are not in the answer. `exclude`: the claim being regenerated now."""
+    from ..sales.service import local_day_bounds
+    ids = sorted({s for s in sale_ids if s})
+    if not ids:
+        return {}
+    spans = [(local_day_bounds(date.fromisoformat(c["date_from"]))[0],
+              local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["at"])
+             for c in db.all("SELECT id, date_from, date_to, coalesce(updated_at, created_at) at FROM hikma_claims"
+                             " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)",
+                             (org, branch, customer_id)) if c["id"] != exclude]
+    out: dict[str, str] = {}
+    if not spans:
+        return out
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        for r in db.all(f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})",
+                        (org, *part)):
+            at = [a for lo, hi, a in spans if lo <= r["completed_at"] < hi and a]
+            if at:
+                out[r["id"]] = max(at)
+    return out
 
 
 def _carried_by_claim(db: Database, org: str, branch: str, customer_id: str | None, sale_ids,
@@ -788,6 +830,19 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                 paid_cache[s] = found.get(s) or {"paid": 0, "rounding": 0, "settled": False}
         return {s: paid_cache[s] for s in ids}
 
+    # Codex P1 on 807: the reversal below asks a different question - not «is this invoice paid today» but «was it
+    # paid when the earlier claim read it». A delivery corrected from cash to credit after that claim was issued was
+    # left out of it, so its return reverses nothing until that claim is regenerated.
+    then_cache: dict[str, dict] = {}
+
+    def unpaid_then(ids: list[str]) -> dict[str, dict]:
+        missing = [s for s in ids if s not in then_cache]
+        if missing:
+            found = _counter_paid(db, org, missing, _read_by_claim_at(db, org, branch, cid, missing, exclude=regen))
+            for s in missing:
+                then_cache[s] = found.get(s) or {"paid": 0, "rounding": 0, "settled": False}
+        return {s: then_cache[s] for s in ids}
+
     rows: dict[tuple, dict] = {}
     for x in _lines(db, org, sales, hi, unpaid):
         g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "cost": Decimal(0), "no_cost": False})
@@ -837,7 +892,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # carried credits nothing: it was never charged, so the credit would come off against nothing.
     # Owner 14/12/2026: an invoice settled at the counter carries nothing on the claim, so its returns and its void
     # reverse nothing here.
-    paid_sales = {s for s, p in unpaid(sorted({r["sid"] for r in period})).items() if p.get("settled")}
+    paid_sales = {s for s, p in unpaid_then(sorted({r["sid"] for r in period})).items() if p.get("settled")}
     carried = _carried_by_claim(db, org, branch, cid, {r["sid"] for r in period}, skip=paid_sales)
     period = [r for r in period if r["sid"] in carried]
     in_period = {r["id"]: r for r in period}
@@ -847,7 +902,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     # H1: the invoices voided inside this period, of sales an earlier claim had carried, are reversal events of this
     # period the way returns are. They are replayed and measured with the returns below.
     voids = _voided_after_their_claim(db, org, branch, cid, lo, hi)
-    paid_sales |= {s for s, p in unpaid(sorted({v["sid"] for v in voids})).items() if p.get("settled")}
+    paid_sales |= {s for s, p in unpaid_then(sorted({v["sid"] for v in voids})).items() if p.get("settled")}
     voids = [v for v in voids if v["sid"] not in paid_sales]
     prior_sales = sorted({r["sid"] for r in period} | {v["sid"] for v in voids})
     hist = returns_history(db, org, prior_sales, dated=True)
@@ -965,7 +1020,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     measured = _measured_from(db, org, branch, cid, hi, exclude=regen)
     for group_sales, start, returned in _reversal_groups(db, org, branch, cid, prior_sales, lo, measured):
         opening = {owner: [0, Decimal(0)] for owner in OWNERS}
-        for row in _lines(db, org, group_sales, start, unpaid):
+        for row in _lines(db, org, group_sales, start, unpaid_then):
             opening[row["owner"]][0] += row["value"]
             opening[row["owner"]][1] += row["cost"]
         taken = {owner: [0, Decimal(0)] for owner in OWNERS}
