@@ -159,8 +159,9 @@ def free_space_for(folder: Path, need: int) -> list[str]:
         return removed
     dated = sorted(((t, f) for f in _auto_files(folder) if (t := _stamp(f))), reverse=True)
     complete = [f for _, f in dated if not f.name.endswith(INCOMPLETE)]
-    # the copy already there stays until the new one is written and checked
-    protect = {complete[0]} if complete else ({dated[0][1]} if dated else set())
+    # the copy already there stays until the new one is written and checked; so does the newest file of all,
+    # complete or not: a newer -auto-incomplete copy still holds newer data than the newest complete one
+    protect = {f for f in (complete[0] if complete else None, dated[0][1] if dated else None) if f}
     candidates = []
     for _, f in reversed(dated):                          # oldest first
         if f in protect:

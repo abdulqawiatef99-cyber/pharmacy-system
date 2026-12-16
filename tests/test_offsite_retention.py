@@ -181,6 +181,56 @@ class TestFullFlash(OffsiteCase):
         self.assertEqual(removed, [])
         self.assertTrue(all(f.exists() for f in inc))
 
+    def flash_three(self, size: int = 100) -> tuple[Path, Path, Path]:
+        """20261210 complete, 20261212 complete, 20261214 -auto-incomplete: the shape of a crash mid-copy."""
+        out = []
+        for t in (datetime(2026, 12, 10, 10, 0), datetime(2026, 12, 12, 10, 0)):
+            f = self.flash / auto_name(t)
+            f.write_bytes(b"x" * size)
+            out.append(f)
+        inc = self.flash / auto_name(datetime(2026, 12, 14, 10, 0)).replace("-auto.zip", autobackup.INCOMPLETE)
+        inc.write_bytes(b"x" * size)
+        out.append(inc)
+        return tuple(out)
+
+    def test_newest_incomplete_copy_is_never_deleted_for_the_newest_complete_one(self):
+        """The flash drive's newest data is its newest file, complete or not: that file is never the one deleted.
+
+        Flash: 20261210 complete, 20261212 complete, 20261214 -auto-incomplete, nothing free, and deleting
+        both older copies frees exactly what the new copy needs. Protecting only the newest complete copy
+        (20261212) left the newest file of all (20261214) and the older complete copy (20261210) as the only
+        candidates, so both went and the flash kept data older than the owner had on it. Now both newest
+        files stay and the copy fails with the existing message instead (review 2026-12-15).
+        """
+        older, newest_complete, newest_incomplete = self.flash_three()
+        with patch.object(autobackup.shutil, "disk_usage",
+                          side_effect=self.growing_usage(0, lambda: len(list(self.flash.glob("*auto*"))))):
+            removed = autobackup.free_space_for(self.flash, 200)          # 2 copies must go to make the room
+        self.assertEqual(removed, [])
+        self.assertTrue(all(f.exists() for f in (older, newest_complete, newest_incomplete)))
+
+    def test_full_flash_keeps_the_newest_incomplete_copy_and_the_copy_fails(self):
+        """The same through the real copy path: nothing is deleted, the copy is reported as failed."""
+        older, newest_complete, newest_incomplete = self.flash_three(40 * 1024 ** 2)
+        cfg = {**self.cfg, "offsite_keep_last": 100, "offsite_keep_daily": 60, "offsite_keep_weekly": 52}
+        newest = self.new_backup()
+        need = newest.stat().st_size + autobackup.OFFSITE_MARGIN_BYTES
+        real, start = shutil.disk_usage, self.on_flash()
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                freed = sum(f.stat().st_size for f in start if f.exists())
+                return Usage(10 ** 10, 0, max(0, 80 * 1024 ** 2 - freed))    # 0 free: the flash is full
+            return real(path)
+
+        st: dict = {}
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=usage), \
+                patch.object(autobackup.shutil, "copyfile", side_effect=OSError("No space left on device")):
+            self.ab._offsite(newest, cfg, st)
+        self.assertTrue(st.get("offsite_error"))                          # still reported as failed
+        self.assertTrue(all(f.exists() for f in (older, newest_complete, newest_incomplete)))
+        self.assertGreaterEqual(need, 40 * 1024 ** 2)
+
     def test_space_freeing_never_touches_the_pc_folder(self):
         local = self.fill_local(5)
         self.fill_flash(3)
