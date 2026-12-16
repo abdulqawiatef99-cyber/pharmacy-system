@@ -71,7 +71,7 @@ class TestDataHome(DataHomeCase):
     def test_confirm_needs_the_owner_his_password_and_this_pc(self):
         self.http_login()
         with on_pc(MAIN):
-            r = self.confirm(password="wrong-password")
+            r = self.confirm(password="Wrong-Pass-1")
             self.assertEqual(r.status_code, 422, r.text)
             self.assertIsNone(data_home.get(self.db, self.ctx.org_id))
             r = self.c.post("/api/system/data-home", json={"password": OWNER_PW})      # no own-screen header
