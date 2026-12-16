@@ -4,6 +4,7 @@ An item with stock that has not sold for N days is listed; one sold yesterday is
 only for a person with costs.read; a hospital-owned lot is never the pharmacy's dead stock."""
 from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from app.catalog import service as cat
 from app.core import people
@@ -65,6 +66,31 @@ class TestDeadStockFromProgram(DeadStock):
             inv.post_movement(self.db, self.ctx, item_id=hosp, qty_delta=5, batch_id=b,
                               movement_type="purchase", unit_cost=Decimal("30"))
         self.assertNotIn(hosp, self.ids(dsp.report(self.db, self.ctx, days=90)))
+
+    def test_a_voided_sale_is_not_a_sale(self):
+        sale = self.sell()
+        self.s.void(self.ctx, sale["id"], reason="صنف غلط اتضرب")
+        self.assertIn(self.pan, self.ids(dsp.report(self.db, self.ctx, days=30)))
+
+    def test_a_sale_on_the_old_program_inside_the_period_is_not_dead(self):
+        month = T.strftime("%Y-%m")
+        with mock.patch.object(dsp, "_archive_last_month", return_value={self.slow: month}):
+            self.assertNotIn(self.slow, self.ids(dsp.report(self.db, self.ctx, days=30)))
+        old = (T - timedelta(days=400)).strftime("%Y-%m")
+        with mock.patch.object(dsp, "_archive_last_month", return_value={self.slow: old}):
+            rep = dsp.report(self.db, self.ctx, days=90)
+        row = next(r for r in rep["rows"] if r["item_id"] == self.slow)
+        self.assertEqual(row["last_sale_old_month"], old)
+
+    def test_an_item_with_no_cost_sorts_by_its_shelf_value(self):
+        rich = cat.create_item(self.db, self.ctx, {"name_en": "Costless Big 1 vial", "pack_size": 1, "public_price": 500000})
+        with self.db.transaction():
+            b = inv.get_or_create_batch(self.db, self.ctx, rich, "C1", (T + timedelta(days=400)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=rich, qty_delta=1, batch_id=b, movement_type="opening")
+        with self.db.transaction():
+            self.db.execute("DELETE FROM item_costs WHERE item_id=?", (rich,))
+        rep = dsp.report(self.db, self.ctx, days=90)
+        self.assertEqual(self.ids(rep)[0], rich)
 
     def test_a_bad_period_is_refused(self):
         for bad in (0, 7, 91, True):

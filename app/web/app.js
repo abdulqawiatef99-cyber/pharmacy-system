@@ -7320,8 +7320,8 @@ async function viewDeadstock() {
           ${r.show_cost ? `<div>بالتكلفة<b>${money(r.value_cost)} ج</b>${r.unknown_cost ? `<span>${r.unknown_cost} صنف من غير تكلفة</span>` : ""}</div>` : ""}</div>
         ${r.truncated ? `<p class="muted">معروض أول ${r.rows.length} صنف.</p>` : ""}
         <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد</th><th>آخر بيع</th><th>آخر شراء</th><th>بسعر الجمهور</th>${r.show_cost ? "<th>بالتكلفة</th>" : ""}</tr></thead><tbody>
-        ${r.rows.map((x) => `<tr><td>${bidi(upperEn(x.name))}<div class="raw">${esc(x.code || "")}</div></td><td>${esc(fmtStock(x.qty, x))}</td>
-          <td>${x.last_sale ? esc(dayDmy(x.last_sale)) : "ماتباعش على البرنامج"}</td><td>${x.last_purchase ? esc(dayDmy(x.last_purchase)) : "—"}</td>
+        ${r.rows.map((x) => `<tr><td>${itemHtml(x)}<div class="raw">${esc(x.code || "")}</div></td><td>${esc(fmtStock(x.qty, x))}</td>
+          <td>${x.last_sale ? esc(dayDmy(x.last_sale)) : x.last_sale_old_month ? `<span>${esc(x.last_sale_old_month.slice(5, 7) + "/" + x.last_sale_old_month.slice(0, 4))}</span> <span class="muted">(البرنامج القديم)</span>` : "ماتباعش على البرنامج"}</td><td>${x.last_purchase ? esc(dayDmy(x.last_purchase)) : "—"}</td>
           <td class="num">${money(x.value_price)}</td>${r.show_cost ? `<td class="num">${x.value_cost == null ? "—" : money(x.value_cost)}</td>` : ""}</tr>`).join("")
           || `<tr><td colspan="6" class="muted">مفيش أصناف راكدة في المدة دي</td></tr>`}</tbody></table></div>`;
     } catch (err) { $("#dpOut").innerHTML = ""; toast(err.message, true); }
