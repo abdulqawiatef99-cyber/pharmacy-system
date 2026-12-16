@@ -497,19 +497,21 @@ def _egp(v) -> str:
 
 
 def _odd_text(rec: dict, ceiling: int, price_today=None) -> str:
-    """The line the owner reads: which supplier's price is wrong and why, on which invoice, of which day."""
+    """The line the owner reads, in simplified fus-ha (docs/GLOSSARY.md): which supplier's price is wrong and why, on
+    which invoice, of which day."""
     why, bp = rec.get("implausible"), rec.get("discount_bp")
     if why == "price":                       # no discount is made up for it: its own price and today's
-        what = (f"، السعر الصافي {_egp(rec['unit_net_price'])} ج بدون سعر للجمهور، وهو أقل كثيرًا من سعر الجمهور"
+        what = (f"السعر الصافي {_egp(rec['unit_net_price'])} ج بدون سعر للجمهور، وهو أقل كثيرًا من سعر الجمهور"
                 f" اليوم {_egp(price_today)} ج")
+    elif why == "zero_price" or bp is None:
+        what = "السعر الصافي صفر"
     else:
-        what = " " + ("اتسجل بسعر صافي صفر" if why == "zero_price" or bp is None else
-                      f"خصمه {_pct(bp)} فوق السقف {_pct(ceiling)}")
+        what = f"الخصم {_pct(bp)} أعلى من الحد المسموح {_pct(ceiling)}"
     no = rec.get("invoice_no")
-    paper = (f"فاتورة إي ستوك {no}" if rec.get("source") == "estock" else f"فاتورة {no}") if no else "فاتورة من غير رقم"
+    paper = (f"فاتورة إي ستوك {no}" if rec.get("source") == "estock" else f"فاتورة {no}") if no else "فاتورة بدون رقم"
     day = str(rec.get("date") or "")
-    when = f"{day[8:10]}/{day[5:7]}/{day[:4]}" if len(day) >= 10 else (day or "تاريخ مش معروف")
-    return f"{IMPLAUSIBLE_AR}: {rec.get('supplier') or 'مورد'}{what} ({paper} بتاريخ {when})"
+    when = f"{day[8:10]}/{day[5:7]}/{day[:4]}" if len(day) >= 10 else (day or "غير معروف")
+    return f"{IMPLAUSIBLE_AR}: {rec.get('supplier') or 'مورد'}، {what} ({paper}، التاريخ {when})"
 
 
 # ------------------------------------------------------------------ the plan

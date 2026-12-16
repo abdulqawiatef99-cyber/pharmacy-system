@@ -404,6 +404,39 @@ class N1N9Archive(ArchiveBase):
         self.assertIn(_dmy(60), check["text"])
 
 
+class OwnerTextsFollowTheGlossary(PlanBase):
+    """docs/GLOSSARY.md: screen texts and error messages in simplified fus-ha. Every text this change shows the owner,
+    rendered, against the repo's banned list (tests/test_rejection_messages.py) and the colloquial forms the
+    independent reviews named (Instinct on #841)."""
+    EXTRA = [r"من غير", r"بأكتر", r"(?<!\S)اتسجل", r"(?<!\S)لازم(?!\S)", r"خصمه"]
+
+    def texts(self):
+        out = []
+        for why, extra in (("ceiling", {"discount_bp": 9900}), ("zero_price", {"discount_bp": 10000, "unit_net_price": 0}),
+                           ("price", {"discount_bp": None, "unit_net_price": 100})):
+            for source, no, day in (("program", "SYN-1", "2026-10-13"), ("estock", "B-55", ""), ("program", None, None)):
+                rec = {"implausible": why, "supplier": "مورد ب", "source": source, "invoice_no": no, "date": day, **extra}
+                out.append(pp._odd_text(rec, 6000, 10000))
+        out.append(pp.IMPLAUSIBLE_AR)
+        manager = replace(self.ctx, role_code="manager")
+        for call in (lambda: pp.set_discount_ceiling(self.db, manager, enabled=True),
+                     lambda: pp.set_discount_ceiling(self.db, self.ctx, enabled="on"),
+                     lambda: pp.set_discount_ceiling(self.db, self.ctx, enabled=True, bp="abc"),
+                     lambda: pp.set_discount_ceiling(self.db, self.ctx, enabled=True, bp=50)):
+            with self.assertRaises((Forbidden, ValidationFailed)) as e:
+                call()
+            out.append(e.exception.message)
+        return out
+
+    def test_no_colloquial_word_in_what_the_owner_reads(self):
+        import re
+        from tests.test_rejection_messages import BANNED
+        for text in self.texts():
+            for pattern in [b for b, _ in BANNED] + self.EXTRA:
+                with self.subTest(text=text, pattern=pattern):
+                    self.assertIsNone(re.search(pattern, text))
+
+
 class PortedFromTheSmartOrder(PlanBase):
     """smart_order() was deleted with N1 (no route used it). Its supplier rules that still matter, on the plan."""
     def setUp(self):
