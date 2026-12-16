@@ -2337,6 +2337,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def approvers_list(req):
         ctx = ctx_of(req)
         own_pin = ctx.can(approvals.CASH_REFUND) and approvals.cash_refund_challenge_pending(ctx, req.state.session_token)
+        # SA-03: the owner or a manager alone may pass the courier-cash guard of his own shift with his own PIN
+        own_pin = own_pin or (ctx.can(approvals.COURIER_OVERRIDE)
+                              and approvals.courier_override_challenge_pending(ctx, req.state.session_token))
         return J({"approvers": people.approvers(db, ctx, include_self=own_pin)})
 
     @handler
@@ -2352,6 +2355,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
         own_pin = (perm == approvals.CASH_REFUND and method == "POST"
                    and re.fullmatch(r"/api/sales/[^/]+/(?:return|exchange)", path) is not None)
+        # SA-03: so does the courier-cash guard of the shift (close / open): the owner or a manager alone at night
+        # passes it with his own PIN and the written reason the close still demands; a cashier's role approves nobody
+        own_pin = own_pin or (perm == approvals.COURIER_OVERRIDE
+                              and f"{method} {path}" in approvals.COURIER_OVERRIDE_ACTIONS)
         approver_limiter.check(("approver", approver.lower()))   # the budget belongs to the PIN being guessed
         approver_limiter.check(("actor", ctx.user_id))          # and to the session asking, against spam
         ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
