@@ -32,8 +32,8 @@ class CounterLineSwitch(APICase):
         self.assertEqual(self.call("PUT", URL, json={"counter_store_line": True}), {"counter_store_line": True})
         self.assertEqual(self.call("GET", URL)["counter_store_line"], True)
         self.assertTrue(hk.counter_line_on(self.db, self.ctx.org_id))
-        row = self.db.one("SELECT before_json, after_json FROM audit_log WHERE action='settings.hikma_claim_counter_line'"
-                          " ORDER BY seq DESC LIMIT 1")
+        row = self.db.one("SELECT before_json, after_json FROM audit_log"
+                          " WHERE action='settings.hikma_claim_counter_line' ORDER BY seq DESC LIMIT 1")
         self.assertEqual((json.loads(row["before_json"]), json.loads(row["after_json"])),
                          ({"counter_store_line": False}, {"counter_store_line": True}))
         self.call("PUT", URL, json={"counter_store_line": False})

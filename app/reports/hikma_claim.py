@@ -394,8 +394,9 @@ def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple
 
 def _hospital_right(value: int, cost: Decimal) -> int:
     """What the hospital is owed for its own goods the pharmacy was paid for at the counter: their cost and its half of
-    the margin = value less the pharmacy's half = (value + cost) / 2, rounded once, half up (the claim's own rounding
-    of the hospital's half). 40.00 sold, 24.00 cost: 32.00."""
+    the margin, (value + cost) / 2, rounded once, half up (the claim's own rounding of the hospital's half). 40.00
+    sold, 24.00 cost: 32.00. It is not value less a half margin rounded on its own: on an odd margin the two differ by a
+    piastre (40.01 sold, 24.00 cost: 32.01 here, 32.00 that way), and the claim rounds once (reviewer P2)."""
     return _p((Decimal(value) + cost) / 2) if value or cost else 0
 
 
@@ -829,9 +830,11 @@ def _row_figures(row) -> dict:
         snap = json.loads(row["snapshot"] or "{}")
     except ValueError:
         snap = {}
+    line = _line_of(row["snapshot"])     # the counter line the row carried, as `_audit_figures` writes it (reviewer P2)
     return {"from": row["date_from"], "to": row["date_to"], "due": row["due"], "advance": row["advance"],
             "net": row["net"], "total": row["total"], "previous_returns": row["previous_returns"],
-            "pharmacy": snap.get("pharmacy"), "hospital": snap.get("hospital"), "note": row["note"]}
+            "pharmacy": snap.get("pharmacy"), "hospital": snap.get("hospital"), "note": row["note"]} \
+        | ({"counter_store": {k: line.get(k) for k in ("value", "cost", "due", "back")}} if line else {})
 
 
 def _stamp(db: Database) -> str:
@@ -1306,6 +1309,8 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     sold = out["pharmacy"]["value"] + out["hospital"]["value"]
     account_net = acct["debit"] + acct["back"]
     no_cost = sum(1 for o in ("pharmacy", "hospital") for l in out[o]["lines"] if l.get("no_cost"))
+    if on:                       # the counter line is the claim's too: its items with no cost are warned the same way
+        no_cost += sum(1 for l in counter_store["lines"] if l.get("no_cost"))
     return {"branch": branch, "title": st["title"], "customer_id": cid, "from": d1.isoformat(), "to": d2.isoformat(),
             "pharmacy": out["pharmacy"], "hospital": out["hospital"],
             "previous_returns": {"rows": back, "value": back_v, "cost": back_c, "due": back_due,

@@ -7,12 +7,16 @@ the transfer proof's row, which a second review rewrites in place.
 """
 import json
 from datetime import timedelta
+from decimal import Decimal
 
+from app.catalog import service as cat
+from app.inventory import service as inv
 from app.reports import hikma_claim as hk
 from app.sales import attachments
 from tests import test_hikma_claim_counter_store as t1
 from tests import test_hikma_claim_counter_store_review2 as t2
 from tests.helpers import today
+from tests.test_sales import TODAY
 
 JAN, d = t2.JAN, t2.d
 
@@ -114,3 +118,44 @@ class WhatTheClaimRead(Case):
         self._return_one(x)
         b = self._claim_b()
         self.assertEqual((b["previous_returns"]["due"], b["due"]), (1739, -1739))
+
+
+class ReviewP2s(Case):
+    def _free_lot_sold_in_cash(self):
+        """A hospital lot loaded with no cost (0), one unit sold at 50.00 in cash on JAN."""
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Probe Free Vial", "public_price": 5000})
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, item, "H0", (TODAY + timedelta(days=400)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=5, batch_id=lot, movement_type="purchase",
+                              unit_cost=Decimal("0"))
+        sid = self.s.create(self.ctx, self.cust)
+        line = self.s.add_line(self.ctx, sid, item, units=1)
+        sale = self.s.complete(self.ctx, sid, paid_cash=line["total"], on_credit=0, safety_decisions=self.ack_all(sid))
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (lot,))
+        self._at(sale["id"], JAN)
+        return sale
+
+    def test_a_line_with_no_cost_is_counted_in_the_warning(self):
+        """Reviewer P2: the line's item carried «من غير تكلفة», but the claim's own count of such lines left it out."""
+        self._free_lot_sold_in_cash()
+        off = hk.claim(self.db, self.ctx, "shibin", d(JAN), d(JAN))
+        self.assertEqual((off["counter_store"]["due"], off["no_cost_lines"]), (2500, 0))     # off: not in the claim
+        self.turn_on()
+        on = hk.claim(self.db, self.ctx, "shibin", d(JAN), d(JAN))
+        self.assertEqual([l["no_cost"] for l in on["counter_store"]["lines"]], [True])
+        self.assertEqual((on["due"], on["no_cost_lines"]), (-2500, 1))
+
+    def test_the_audit_row_of_a_regeneration_keeps_the_line_it_replaced(self):
+        """Reviewer P2: the regeneration's audit row wrote the line in «after» but not in «before»."""
+        self.turn_on()
+        x = self.sell(2, cash=4000)
+        self._at(x["id"], JAN)
+        self._issue(JAN, JAN)
+        aid = self.db.one("SELECT id FROM hikma_claims WHERE date_from=?", (d(JAN),))["id"]
+        self._issue(JAN, JAN, regen=aid, note="تصحيح")
+        row = self.db.one("SELECT before_json, after_json FROM audit_log WHERE action='hikma_claim.correct'"
+                          " ORDER BY seq DESC LIMIT 1")
+        before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
+        self.assertEqual(before["counter_store"], after["counter_store"])
+        self.assertEqual(before["counter_store"]["due"], 3200)
