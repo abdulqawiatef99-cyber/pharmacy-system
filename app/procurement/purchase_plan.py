@@ -448,26 +448,38 @@ def set_discount_ceiling(db: Database, ctx: Context, *, enabled, bp=None) -> dic
     return after
 
 
-def _doubt(rec: dict, ceiling: int | None) -> str | None:
-    """What is wrong with one purchase's price on its own: paid 0, or a real discount above the ceiling. Nothing
-    while the owner's switch is off (ceiling None)."""
+def _implied_bp(rec: dict, price_today) -> int | None:
+    """For a quote without a discount (no list price on its line): the discount its delivered box price would be
+    against today's public price of the item. Only to judge plausibility: never shown, never ranked (N9)."""
+    if not price_today or int(price_today) <= 0:
+        return None
+    p = _unit_price(rec)
+    return None if p is None else 10000 - _half_up(p["exact"] * 10000 / int(price_today))
+
+
+def _doubt(rec: dict, ceiling: int | None, price_today=None) -> str | None:
+    """What is wrong with one purchase's price on its own: paid 0, a real discount above the ceiling, or, on a line
+    without a list price, a price that would be above the ceiling against today's public price. Nothing while the
+    owner's switch is off (ceiling None)."""
     if ceiling is None:
         return None
     net, bp = rec.get("unit_net_price"), rec.get("discount_bp")
     if net is not None and int(net) <= 0:
         return "zero_price"
-    if bp is not None and int(bp) > ceiling:
-        return "ceiling"
-    return None
+    if bp is not None:
+        return "ceiling" if int(bp) > ceiling else None
+    implied = _implied_bp(rec, price_today)
+    return "price" if implied is not None and implied > ceiling else None
 
 
-def _judge(quotes: list[dict], ceiling: int) -> None:
-    """Marks in place each supplier's latest purchase of one item (`quotes`) whose discount cannot be right:
-    "zero_price" or "ceiling". Each quote is judged on its own, never against the other suppliers: a box bought at the
-    list price or a real bonus deal is no slip (independent reviews of #841). A marked quote stays on the screen but
-    is never the best supplier and never «أرخص». The plan and the order cost judge the same way."""
+def _judge(quotes: list[dict], ceiling: int, price_today=None) -> None:
+    """Marks in place each supplier's latest purchase of one item (`quotes`) whose price cannot be right:
+    "zero_price", "ceiling" or "price" (see _doubt; `price_today` is the item's public price now). Each quote is
+    judged on its own, never against the other suppliers: a box bought at the list price or a real bonus deal is no
+    slip (independent reviews of #841). A marked quote stays on the screen but is never the best supplier and never
+    «أرخص». The plan and the order cost judge the same way."""
     for q in quotes:
-        q["implausible"] = _doubt(q, ceiling)
+        q["implausible"] = _doubt(q, ceiling, price_today)
 
 
 def _pct(bp) -> str:
@@ -477,16 +489,27 @@ def _pct(bp) -> str:
     return f"{sign}{bp // 100}.{bp % 100:02d}%"
 
 
-def _odd_text(rec: dict, ceiling: int) -> str:
+def _egp(v) -> str:
+    """Piasters the way the screen writes money (12.50), from integers only."""
+    v = int(v)
+    sign, v = ("-" if v < 0 else ""), abs(v)
+    return f"{sign}{v // 100}.{v % 100:02d}"
+
+
+def _odd_text(rec: dict, ceiling: int, price_today=None) -> str:
     """The line the owner reads: which supplier's price is wrong and why, on which invoice, of which day."""
     why, bp = rec.get("implausible"), rec.get("discount_bp")
-    what = ("اتسجل بسعر صافي صفر" if why == "zero_price" or bp is None else
-            f"خصمه {_pct(bp)} فوق السقف {_pct(ceiling)}")
+    if why == "price":                       # no discount is made up for it: its own price and today's
+        what = (f"، السعر الصافي {_egp(rec['unit_net_price'])} ج بدون سعر للجمهور، وهو أقل كثيرًا من سعر الجمهور"
+                f" اليوم {_egp(price_today)} ج")
+    else:
+        what = " " + ("اتسجل بسعر صافي صفر" if why == "zero_price" or bp is None else
+                      f"خصمه {_pct(bp)} فوق السقف {_pct(ceiling)}")
     no = rec.get("invoice_no")
     paper = (f"فاتورة إي ستوك {no}" if rec.get("source") == "estock" else f"فاتورة {no}") if no else "فاتورة من غير رقم"
     day = str(rec.get("date") or "")
     when = f"{day[8:10]}/{day[5:7]}/{day[:4]}" if len(day) >= 10 else (day or "تاريخ مش معروف")
-    return f"{IMPLAUSIBLE_AR}: {rec.get('supplier') or 'مورد'} {what} ({paper} بتاريخ {when})"
+    return f"{IMPLAUSIBLE_AR}: {rec.get('supplier') or 'مورد'}{what} ({paper} بتاريخ {when})"
 
 
 # ------------------------------------------------------------------ the plan
@@ -718,7 +741,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
         counts[cls] += 1
         histories = per.get(iid, {})
         if ceiling is not None:                    # the owner's switch is on (and he may read costs)
-            _judge([recs[0] for recs in histories.values()], ceiling)
+            _judge([recs[0] for recs in histories.values()], ceiling, it["public_price"])
         side = []
         for recs in histories.values():
             rec = recs[0]
@@ -775,7 +798,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             reasons.append(f"منتهي ومش محسوب: {expired} وحدة")
         # N1: every quote that cannot be right, said on the row with its invoice and date (whoever reads costs only)
         odd = [recs[0] for recs in histories.values() if recs[0].get("implausible")] if see else []
-        reasons.extend(_odd_text(rec, ceiling) for rec in odd)
+        reasons.extend(_odd_text(rec, ceiling, it["public_price"]) for rec in odd)
         if odd:
             odd_of[iid] = odd
         if not see:
@@ -800,7 +823,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
                         "supplier": rec["supplier"], "estock_supplier_id": rec.get("estock_supplier_id"),
                         "discount_bp": rec["discount_bp"], "why": rec["implausible"], "source": rec["source"],
                         "inv": rec["inv"], "invoice_no": rec.get("invoice_no"), "date": rec["date"],
-                        "text": _odd_text(rec, ceiling)}
+                        "text": _odd_text(rec, ceiling, r["public_price"])}
                        for r in rows for rec in odd_of.get(r["item_id"], ())]
     ids = {r["item_id"] for r in rows}
     no_sup = [{"item_id": r["item_id"], "label": r["label"], "why": "no_supplier"} for r in rows
@@ -879,7 +902,7 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
         return {"groups": [], "total": 0, "unknown": 0, "suppliers": 0,
                 "prices_from": "آخر شراء لكل مورد في آخر سنة"}
     items = {r["id"]: r for r in db.all(
-        "SELECT id, coalesce(name_en, name_ar) label FROM items WHERE org_id=? AND id IN (%s)"
+        "SELECT id, coalesce(name_en, name_ar) label, public_price FROM items WHERE org_id=? AND id IN (%s)"
         % ",".join("?" * len(item_ids)), (ctx.org_id, *sorted(item_ids)))}
     if item_ids - set(items):
         raise NotFound("الصنف غير موجود")
@@ -893,7 +916,7 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
     prices = {}
     for iid, histories in per.items():
         if ceiling is not None:                    # the same line as the plan (N1), while the owner's switch is on
-            _judge([recs[0] for recs in histories.values()], ceiling)
+            _judge([recs[0] for recs in histories.values()], ceiling, items[iid]["public_price"])
         for key, recs in histories.items():
             rec = recs[0]
             if key[0] != "program" or not rec.get("supplier_id"):
@@ -905,7 +928,7 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
             prices.setdefault(iid, {})[rec["supplier_id"]] = {
                 **p, "supplier": rec.get("supplier"), "active": bool(rec.get("active")),
                 "date": rec.get("date"), "implausible": rec.get("implausible"),
-                "text": _odd_text(rec, ceiling) if rec.get("implausible") else None}
+                "text": _odd_text(rec, ceiling, items[iid]["public_price"]) if rec.get("implausible") else None}
     total, unknown, per_group = 0, 0, []
     for g in clean:
         gcost, gunknown, glines = 0, 0, []
@@ -928,9 +951,12 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
             if mine is not None:
                 # the money decides: the cheapest box delivered among the suppliers we can still buy from. The
                 # discount stays beside it only to say why; the split ranks by discount, the money by price.
-                # A price that cannot be right (N1: a 99% slip, a gift typed in at 0.00) is never «أرخص».
+                # A price that cannot be right (N1: a 99% slip, a gift typed in at 0.00) is never «أرخص», and
+                # neither is one without a discount (no list price on its line, N9): it is never guessed (review of
+                # #841, P1-2: a 1.00 slip on such a line read «أرخص … 740.00»), switch or not.
                 best = min((v for k, v in known.items() if v["active"] and k != g["supplier_id"]
-                            and not v["implausible"]), key=lambda v: v["exact"], default=None)
+                            and not v["implausible"] and v["bp"] is not None),
+                           key=lambda v: v["exact"], default=None)
                 if best is not None and best["exact"] < mine["exact"]:
                     # the saving is exact too, rounded once at the line (Codex P1 on #625). Under half a piaster on
                     # this whole order there is nothing to save, and a note saying 0 is not worth the screen space.

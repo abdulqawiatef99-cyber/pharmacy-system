@@ -257,6 +257,71 @@ class NoGapRule(PlanBase):
         self.assertFalse(row["implausible_discount"])
 
 
+class NoDiscountNeverCheaper(PlanBase):
+    """Independent reviews of #841, P1-2, always (switch or not): a quote without a discount (a program line saved
+    without a list price, an archive line without one after N9) is never named «أرخص»: a 1.00 slip on such a line was
+    still «أرخص … 740.00». With the owner's switch on, its price is also judged against today's public price, for
+    plausibility only: no discount is ever shown for it."""
+    def setUp(self):
+        super().setUp()
+        self.it = self.item("Probe 40 Tab", public_price=10000)
+        self.months(self.it, {m: 30 for m in MONTHS12})
+        self.buy(self.it, self.s1, public=10000, net=7500, qty=10, days_ago=5)         # usual: 25%
+
+    def cost(self, supplier):
+        out = pp.order_cost(self.db, self.ctx, [{"supplier_id": supplier, "lines": [{"item_id": self.it, "packs": 10}]}],
+                            today=TODAY)
+        return out["groups"][0]["items"][0], out
+
+    def test_a_slip_without_a_list_price_is_never_cheaper(self):                      # the reviewer's probe
+        self.buy(self.it, self.s2, public=None, net=100, qty=1, days_ago=40)          # 1.00, no list price
+        for on in (False, True):
+            pp.set_discount_ceiling(self.db, self.ctx, enabled=on)
+            with self.subTest(switch=on):
+                line, _ = self.cost(self.s1)
+                self.assertEqual((line["cost"], line["cheaper"]), (75000, None))       # develop: diff 74000
+
+    def test_a_fair_price_without_a_list_price_is_not_named_cheaper_either(self):
+        self.buy(self.it, self.s2, public=None, net=7000, qty=10, days_ago=3)         # 70.00 with no list price
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
+        line, _ = self.cost(self.s1)
+        self.assertIsNone(line["cheaper"])                                             # nothing guessed
+        line, out = self.cost(self.s2)                                                 # its own price still counts
+        self.assertEqual((line["cost"], line["implausible"], out["unknown"]), (70000, None, 0))
+        row = self.rows()[self.it]
+        self.assertEqual({s["supplier_id"]: (s["discount_bp"], s["implausible"]) for s in row["suppliers"]},
+                         {self.s1: (2500, None), self.s2: (None, None)})
+
+    def test_with_the_switch_on_the_slip_is_judged_on_today_s_price(self):
+        inv = self.buy(self.it, self.s2, public=None, net=100, qty=1, days_ago=40)
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoices SET invoice_no='SYN-78' WHERE id=?", (inv,))
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
+        out = self.plan()
+        row = {r["item_id"]: r for r in out["rows"]}[self.it]
+        self.assertEqual({s["supplier_id"]: (s["discount_bp"], s["implausible"]) for s in row["suppliers"]},
+                         {self.s1: (2500, None), self.s2: (None, "price")})               # still no discount shown
+        (check,) = out["check_discounts"]
+        self.assertEqual((check["supplier_id"], check["why"], check["discount_bp"], check["invoice_no"]),
+                         (self.s2, "price", None, "SYN-78"))
+        for text in (check["text"], next(x for x in row["reasons"] if ODD in x)):
+            self.assertIn("1.00", text)                                                # its net price
+            self.assertIn("100.00", text)                                              # today's public price
+            self.assertNotIn("%", text)                                                # no discount made up
+        line, out = self.cost(self.s2)
+        self.assertEqual((line["cost"], line["implausible"]["why"], out["unknown"]), (None, "price", 1))
+
+    def test_an_item_without_a_price_today_cannot_be_judged(self):
+        self.buy(self.it, self.s2, public=None, net=100, qty=1, days_ago=40)
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET public_price=NULL WHERE id=?", (self.it,))
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
+        row = self.rows()[self.it]
+        self.assertIsNone({s["supplier_id"]: s["implausible"] for s in row["suppliers"]}[self.s2])
+        line, _ = self.cost(self.s1)
+        self.assertIsNone(line["cheaper"])
+
+
 class N1N9Archive(ArchiveBase):
     def _other(self):
         other = catalog.create_supplier(self.db, self.ctx, name="مصادر متفرقة تجريبي")
@@ -309,6 +374,17 @@ class N1N9Archive(ArchiveBase):
         row = self.rows()[self.it]
         self.assertEqual((row["best"] or {}).get("supplier_id"), self.ibn)
         self.assertFalse(row["implausible_discount"])
+
+    def test_an_archive_slip_without_a_list_price_is_never_cheaper(self):              # the reviewer's probe
+        other = self._other()
+        self.old_buy("1", vendor="84", price="100.00", net="75.00", qty="10", bonus="0", days_ago=5)    # 25%
+        self.old_buy("2", vendor="85", price=None, net="1.00", qty="1", bonus="0", days_ago=60)        # no list price
+        out = pp.order_cost(self.db, self.ctx, [{"supplier_id": self.ibn, "lines": [{"item_id": self.it, "packs": 10}]}],
+                            today=TODAY)
+        self.assertIsNone(out["groups"][0]["items"][0]["cheaper"])                    # develop: diff 74000
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)                       # judged on today's 110.00
+        row = self.rows()[self.it]
+        self.assertEqual({s["supplier_id"]: s["implausible"] for s in row["suppliers"]}, {self.ibn: None, other: "price"})
 
     def test_an_archive_slip_says_its_old_invoice(self):
         pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
