@@ -92,24 +92,31 @@ OUTDATED_DAYS = 7
 SEEN_FILE = "update_first_seen.json"
 
 
-def outdated_days(data_dir, available: bool, now: float) -> int:
+def outdated_days(data_dir, available: bool, now: float, *, known: bool = True) -> int:
     """How many whole days an update has been waiting on this PC without a break. The first time the channel
     has something this PC does not, the time is written next to the data (a small file, not the database: it
     describes this installation, not the pharmacy) and it is kept while updates keep waiting, however many
-    newer releases come out meanwhile; it is cleared once this PC is up to date. A file that cannot be read
+    newer releases come out meanwhile; it is cleared only when a check that really reached the channel says
+    this PC is up to date (`known`), never because a check failed. A file that cannot be read
     or written counts as «seen now», so a read-only folder never shows a false «old»."""
     from pathlib import Path
     path = Path(data_dir) / SEEN_FILE
-    if not available:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return 0
     try:
         seen = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = None
+    if not available:
+        if not known:
+            # the check itself failed (no internet, GitHub refused, no channel): nothing is learned, so the days
+            # already counted stay as they are and the file is kept (review round 2)
+            if isinstance(seen, dict) and isinstance(seen.get("at"), (int, float)) and seen["at"] <= now:
+                return max(0, int((now - float(seen["at"])) // 86400))
+            return 0
+        try:
+            path.unlink(missing_ok=True)      # a successful check says this PC is up to date
+        except OSError:
+            pass
+        return 0
     if not isinstance(seen, dict) or not isinstance(seen.get("at"), (int, float)) or seen["at"] > now:
         try:
             path.write_text(json.dumps({"at": now}), encoding="utf-8")

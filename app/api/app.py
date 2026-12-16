@@ -1161,14 +1161,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
 
     upd_refresh = {"running": False}
+    upd_refresh_lock = threading.Lock()
 
     def _cached_update_status() -> dict | None:
         """What the owner's update check last learned, without a network call (device alert, every user every 5
         minutes). A stale or empty cache starts ONE refresh in the background; nobody's request waits on it."""
         v = upd_cache.get("v")
         stale = upd_cache.get("at", 0) < time.time() - 600
-        if (stale or v is None) and not upd_refresh["running"]:
-            upd_refresh["running"] = True
+        with upd_refresh_lock:
+            start = (stale or v is None) and not upd_refresh["running"]
+            if start:
+                upd_refresh["running"] = True
+        if start:
 
             def refresh():
                 try:
@@ -1193,7 +1197,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if st is None:
             days = 0                           # not known yet: never a false «old»
         else:
-            days = await run_in_threadpool(data_home.outdated_days, s.data_dir, bool(st.get("available")), time.time())
+            smart = st.get("smart") or {}
+            # «up to date» counts only from a check that reached the channel; a failed one teaches nothing
+            known = bool(st.get("available")) or (bool(st.get("latest")) and bool(smart.get("enabled"))
+                                                  and not smart.get("error"))
+            days = await run_in_threadpool(lambda: data_home.outdated_days(
+                s.data_dir, bool(st.get("available")), time.time(), known=known))
         out["outdated_days"] = days
         out["outdated"] = days >= data_home.OUTDATED_DAYS
         return J(out)

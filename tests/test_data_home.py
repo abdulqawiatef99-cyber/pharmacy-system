@@ -118,7 +118,10 @@ class TestDataHome(DataHomeCase):
         self.assertEqual(st.status_code, 403)
         self.c.get("/api/system/update")                          # the owner's screen fills the cache (offline here)
         d = c.get("/api/system/device-alert").json()
-        self.assertFalse(d["outdated"], d)                        # offline: nothing available, never «old»
+        # offline here = a check that never reached the channel: the 8 days already counted stay (review round 2)
+        self.assertTrue(d["outdated"], d)
+        self.assertEqual(d["outdated_days"], 8)
+        self.assertTrue((self.tmp / data_home.SEEN_FILE).exists())
 
     def test_moving_the_data_pc_is_audited_with_the_old_name(self):
         self.http_login()
@@ -160,6 +163,14 @@ class TestOutdated(unittest.TestCase):
         self.assertEqual(data_home.outdated_days(self.dir, False, now + 9 * 86400), 0)   # updated: cleared
         self.assertEqual(data_home.outdated_days(self.dir, True, now + 10 * 86400), 0)   # a new wait starts
         self.assertEqual(data_home.outdated_days(self.dir, True, now + 17 * 86400), 7)
+
+    def test_a_failed_check_keeps_the_days_already_counted(self):
+        now = time.time()
+        data_home.outdated_days(self.dir, True, now)
+        self.assertEqual(data_home.outdated_days(self.dir, False, now + 6 * 86400, known=False), 6)  # line down
+        self.assertEqual(data_home.outdated_days(self.dir, True, now + 7 * 86400), 7)                # back: still 7
+        self.assertEqual(data_home.outdated_days(self.dir, False, now + 8 * 86400, known=True), 0)   # really updated
+        self.assertEqual(data_home.outdated_days(self.dir, False, now + 9 * 86400, known=False), 0)  # nothing counted
 
     def test_an_unwritable_folder_never_says_old(self):
         missing = self.dir / "no" / "such"
