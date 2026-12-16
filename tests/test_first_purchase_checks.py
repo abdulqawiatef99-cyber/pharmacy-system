@@ -204,7 +204,7 @@ class FirstPurchaseChecks(Base):
 
 
 class SwitchOff(Base):
-    """Off is the default, and is the program before this change, exactly."""
+    """Off is the default, and is the program before this change, exactly; on is read against the same lines."""
 
     def test_off_by_default(self):
         self.assertIs(entry_settings.get(self.db, self.ctx.org_id)["first_purchase_checks"], False)
@@ -241,6 +241,16 @@ class SwitchOff(Base):
                 for line in state["lines"]:
                     key = (line["qty"], line["bonus_qty"], line["discount_bp"])
                     self.assertEqual(self.unusual(state, line["id"]), expected(*key, on), key)
+
+    def test_a_cost_exactly_at_the_last_cost_limit_asks_only_with_the_switch_on(self):
+        """The equal-to-the-limit rule is the same for the last-cost check (default 80%)."""
+        first = self._state()                                          # 25%: 30.00 a box, 15.00 a unit
+        self.purch.approve(self.ctx, self.inv, first["invoice"]["version"])
+        for on, codes in ((False, []), (True, ["unusual_last_cost"])):
+            with self.subTest(switch=on):
+                self.switch(on)
+                state = self._state(self.new_invoice(), discount_bp=8500)   # 6.00 a box, 3.00 a unit: exactly 80%
+                self.assertEqual(self.unusual(state), codes)
 
 
 class TheSwitchIsTheOwners(Base):

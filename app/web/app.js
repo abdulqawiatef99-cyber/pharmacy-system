@@ -2202,6 +2202,7 @@ const PURCHASE_ENTRY_LIMITS = {
   qty_min: ["أقل كمية للمراجعة (علبة)", 1000000],
   public_delta_pct: ["فرق السعر عن سعر الجمهور %", 1000],
   last_cost_delta_pct: ["فرق السعر عن آخر تكلفة %", 1000],
+  bonus_ratio: ["أقصى بونص لكل علبة مدفوعة", 100],
 };
 
 function purchaseEntrySettingsHtml(setting) {
@@ -2218,6 +2219,7 @@ function purchaseEntrySettingsHtml(setting) {
         </label>`).join("")}
         <button class="btn" type="submit">حفظ إعدادات الشراء</button></div>
       <label class="chk"><input type="checkbox" name="require_expiry" ${setting.require_expiry ? "checked" : ""}> الدواء لا يدخل المخزون بدون تاريخ صلاحية إلا بسبب مكتوب (مقفول افتراضيًا)</label>
+      <label class="chk"><input type="checkbox" name="first_purchase_checks" ${setting.first_purchase_checks ? "checked" : ""} ${ME.role === "owner" ? "" : "disabled"}> الخصم أو البونص غير المعتاد لا يمر إلا بسبب مكتوب، حتى في أول شراء للصنف (مقفول افتراضيًا، يفتحه المالك فقط)</label>
     </form></details>`;
 }
 
@@ -2246,6 +2248,7 @@ function bindPurchaseEntrySettings() {
       const changes = { field_order: Array.from(list.children, row => row.dataset.orderField) };
       for (const key of Object.keys(PURCHASE_ENTRY_LIMITS)) changes[key] = form.elements[key].valueAsNumber;
       changes.require_expiry = form.elements.require_expiry.checked;
+      changes.first_purchase_checks = form.elements.first_purchase_checks.checked;   // the server: owner only
       try {
         await api("/api/settings/purchase-entry", { method: "PUT", body: changes });
         toast("تم حفظ إعدادات الشراء");
