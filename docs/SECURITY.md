@@ -101,10 +101,10 @@ them delete rows and drop the audit triggers, so the anchor never covered them.
    with a certificate) before use, also required for camera access. A reverse proxy on the same PC
    forwards to the program from `127.0.0.1` while carrying the phone's `Host` name, which the Host
    check refuses (#140 item 4). Either way out works alone: a `Host` rewrite to the PC's own address, or
-   that name in `PHARM_ALLOWED_HOSTS`, which is checked before the loopback and adapter rules, so a proxy
-   arriving on `127.0.0.1` with `Host: pharmacy.lan` is served once `pharmacy.lan` is allowlisted, with no
-   rewrite. A trusted-proxy branch in `app/api/hostcheck.py` (read `X-Forwarded-Host` only from the proxy's
-   own address) is the third way.
+   that name in `PHARM_ALLOWED_HOSTS`: a listed name is served on loopback and private addresses; a proxy on
+   the PC arrives on loopback, so it still works (`Host: pharmacy.lan` from `127.0.0.1` is served once
+   `pharmacy.lan` is allowlisted, with no rewrite). A trusted-proxy branch in `app/api/hostcheck.py` (read
+   `X-Forwarded-Host` only from the proxy's own address) is the third way.
 2. **Database file is not encrypted at rest.** Protect the PC (Windows account password, BitLocker).
    Customer/patient data (future sales phase) will raise this: evaluate SQLCipher or OS encryption.
 3. **Backups are local files.** Need an off-machine copy (encrypted) + a scheduled restore test.
