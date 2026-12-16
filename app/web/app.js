@@ -6844,7 +6844,7 @@ async function viewSalesAdvanced() {
 // (return of someone else's invoice) the way it always did. It used to be silently missing: «لا توجد فواتير».
 function colleagueStubs(list) {
   if (!list?.length) return "";
-  return `<div class="mt">${list.map((x) => `<p class="row"><span class="badge b-info">الفاتورة ${x.sale_no ?? ""} باعها ${esc(x.seller || "موظف تاني")} (${esc(dayDmy(x.completed_at))} ${hhmm(x.completed_at)})</span>
+  return `<div class="mt">${list.map((x) => `<p class="row"><span class="badge b-info">الفاتورة ${x.sale_no ?? ""} باعها ${esc(x.seller || "موظف تاني")} (${esc(dayDmy(x.completed_at))} ${hhmm(x.completed_at)})</span>${x.status === "voided" ? ` <span class="badge b-err">ملغاة</span>` : ""}
     <button type="button" class="btn small secondary" data-colleague="${esc(x.id)}">افتحها بموافقة</button></p>`).join("")}</div>`;
 }
 function bindColleagueStubs(box) {
@@ -6860,7 +6860,7 @@ async function viewSalesSimple() {
       <button class="btn secondary" id="sGo">عرض</button></div></section>
   <section class="panel" id="sRep"><div class="row between"><h2 id="sTitle"></h2>${reportTools("sales-list")}</div>
     <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الوقت</th><th>العميل</th><th>الأصناف</th>
-    <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><div id="sOthers"></div><p id="sSum"></p></section>`;
+    <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><div id="sOthers" class="noprint"></div><p id="sSum"></p></section>`;
   let rows = [], others = [], askedQ = null;        // the question the rows answer: the title is built from it, not stored
   const subOf = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(localDay())}`);
   // the day line on the paper and in the Excel file is the day the rows were asked for, not the day the

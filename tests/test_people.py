@@ -197,9 +197,7 @@ class TestVisibility(People):
             self.s.day_summary(self.asst)
         with self.assertRaises(Forbidden):
             self.s.get(self.asst, other["id"])
-        # UI P1-1 (full review 15/12): the colleague's invoice is told (number, time, seller), never its amounts
-        self.assertEqual([(r["id"], r["other_seller"]) for r in self.s.list_sales(self.asst, sale_no=other["sale_no"])],
-                         [(other["id"], True)])
+        self.assertEqual(self.s.list_sales(self.asst, sale_no=other["sale_no"]), [])
         self.assertIn("total", self.s.day_summary(self.mgr))
 
     def test_price_change_needs_permission_and_notifies(self):

@@ -2235,9 +2235,11 @@ class Sales:
             return []
         ids: list[str] = []
         args_base = (ctx.org_id,)
+        by_number: set[str] = set()
         if term.isdigit() and len(term) <= 9:
             ids += [r["id"] for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND status='completed' AND sale_no=?"
                                                  " ORDER BY completed_at DESC LIMIT ?", (*args_base, int(term), limit))]
+            by_number = set(ids)
         # M-022: both lookups start from the item or the customer (a handful of rows, by index) and only then
         # read the sales; they used to start from every completed sale of the pharmacy and read every line of each
         # (two sales completed at the same instant keep a fixed order: newest time, then highest id, so a limit never hides one by chance)
@@ -2262,7 +2264,9 @@ class Sales:
             except Forbidden:
                 # UI P1-1 (full review 15/12): a colleague's invoice is not silently missing any more. The person
                 # learns it exists and who sold it — never its items or amounts — and opens it with an approval.
-                stub = self._colleague_stub(ctx, sid)
+                # only for the number he was handed: an item code or a customer's phone does not list who sold
+                # to whom (review of item 8)
+                stub = self._colleague_stub(ctx, sid) if sid in by_number else None
                 if stub:
                     out.append(stub)
                 continue
@@ -2287,7 +2291,8 @@ class Sales:
         if not ctx.can("sales.read"):
             return None
         r = self.db.one("SELECT s.id, s.sale_no, s.status, s.completed_at, s.created_by, u.full_name seller FROM sales s"
-                        " LEFT JOIN users u ON u.id=s.created_by WHERE s.id=? AND s.org_id=?", (sid, ctx.org_id))
+                        " LEFT JOIN users u ON u.id=s.created_by WHERE s.id=? AND s.org_id=? AND s.branch_id IS ?",
+                        (sid, ctx.org_id, ctx.branch_id))
         if not r or r["created_by"] == ctx.user_id:
             return None
         return {"id": r["id"], "sale_no": r["sale_no"], "status": r["status"], "completed_at": r["completed_at"],
@@ -2604,9 +2609,11 @@ class Sales:
 
     # ------------------------------------------------------------ reports
     def list_sales(self, ctx: Context, *, day: str | None = None, sale_no: int | None = None,
-                   limit: int = 200, date_from: str | None = None, date_to: str | None = None) -> list[dict]:
+                   limit: int = 200, date_from: str | None = None, date_to: str | None = None,
+                   with_colleagues: bool = False) -> list[dict]:
         """Completed/voided invoices of one local day (default today), newest first;
-        or one invoice by its number."""
+        or one invoice by its number. `with_colleagues` (the «فواتير البيع» screen only): a number another person
+        sold comes back as a colleague line (UI P1-1); every other caller keeps the old row shape."""
         ctx.require("sales.read")
         q = ("SELECT s.id, s.sale_no, s.status, s.total, s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit,"
              " s.returned_total, s.completed_at, s.voided_at, c.name customer,"
@@ -2645,7 +2652,7 @@ class Sales:
         q += " ORDER BY s.completed_at DESC LIMIT ?"
         params.append(min(limit, 5000))
         rows = [dict(r) for r in self.db.all(q, tuple(params))]
-        if sale_no is not None and mine_only and not ctx.allowed("sales.return_others"):
+        if with_colleagues and sale_no is not None and mine_only and not ctx.allowed("sales.return_others"):
             # UI P1-1: the number someone else sold is told, not hidden (number, time and seller only)
             for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND branch_id=? AND status IN ('completed','voided')"
                                  " AND sale_no=? AND created_by<>? ORDER BY completed_at DESC LIMIT 20",
