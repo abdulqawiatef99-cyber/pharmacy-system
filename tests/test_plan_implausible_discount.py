@@ -386,6 +386,20 @@ class N1N9Archive(ArchiveBase):
         row = self.rows()[self.it]
         self.assertEqual({s["supplier_id"]: s["implausible"] for s in row["suppliers"]}, {self.ibn: None, other: "price"})
 
+    def test_the_shortage_list_reads_the_archive_the_same_way(self):
+        """Instinct on #841: the shortage list's last purchase reads the same history, so it changes too: a gift at
+        0.00 is no purchase, and a line without its own list price has no discount (not today's price)."""
+        from app.procurement import suppliers
+        self._other()
+        self.old_buy("1", vendor="84", price="100.00", net="75.00", qty="10", bonus="0", days_ago=20)   # 25%
+        self.old_buy("2", vendor="85", price="100.00", net="0", qty="1", bonus="0", days_ago=3)         # a gift
+        d = {x["id"]: x for x in suppliers.shortages(self.db, self.ctx)}[self.it]
+        self.assertEqual((d["last_supplier"], d["last_discount_bp"]), ("ابن سينا", 2500))
+        self.old_buy("3", vendor="85", price=None, net="75.00", qty="10", bonus="0", days_ago=1)       # no list price
+        d = {x["id"]: x for x in suppliers.shortages(self.db, self.ctx)}[self.it]
+        self.assertEqual((d["last_supplier"], d["last_discount_bp"], d["last_net_price"]),
+                         ("مصادر متفرقة تجريبي", None, 7500))
+
     def test_an_archive_slip_says_its_old_invoice(self):
         pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
         other = self._other()
