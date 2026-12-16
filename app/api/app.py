@@ -2445,7 +2445,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def backup_status(req):
         ctx = ctx_of(req)
         if req.method == "PUT":
-            autob.update_settings(ctx, await body(req))
+            b = await body(req)
+            # SA-04 (security review 15/12): the flash folder receives every hourly backup (password and PIN hashes
+            # inside). Changing WHERE it is goes from this PC's own screen only, like the local backup folder; the
+            # screen always sends the folder, so the same folder sent back from another PC still saves the rest.
+            if isinstance(b, dict) and "offsite_dir" in b:
+                now = str(autob.settings().get("offsite_dir") or "").strip()
+                if str(b.get("offsite_dir") or "").strip() != now:
+                    ctx.require("settings.manage")
+                    _own_screen_only(req)
+                    if not own_pc(req):
+                        raise Forbidden(msg("backup.flash_dir_local_only"), code="flash_dir_local_only")
+            autob.update_settings(ctx, b)
         out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
