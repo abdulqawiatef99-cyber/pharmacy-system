@@ -24,10 +24,11 @@ The program wins on the same invoice day. Free units and the net price (includin
 the real discount. Unmapped archive suppliers are visible but cannot receive an order.
 Discounts are the owner's to see (costs.read), as on the smart order (#402).
 A discount that cannot be right never ranks (N1, review 15/12/2026): a real discount above the pharmacy's ceiling
-(a setting, 60% until the owner changes it), a net price of 0, or more than 20 points above the item's next best
-supplier. The quote stays on the screen, is never the best supplier nor «أرخص» on the order cost, and the row says
-«خصم غير منطقي — راجع» with its invoice and date (check_discounts). An archive line paid 0 or less is skipped like a
-quantity of 0, and an archive line saved without its list price has no discount (N9: never today's price).
+(a setting, 60% until the owner changes it) or a net price of 0. The quote stays on the screen, is never the best
+supplier nor «أرخص» on the order cost, and the row says «خصم غير منطقي — راجع» with its invoice and date
+(check_discounts). There is no rule against the other suppliers: a box bought at the list price or a real bonus deal
+is no slip (independent reviews of #841). An archive line paid 0 or less is skipped like a quantity of 0, and an
+archive line saved without its list price has no discount (N9: never today's price).
 """
 from __future__ import annotations
 
@@ -61,11 +62,10 @@ KEY = "purchase_orders"
 LINE_STATUS = ("sent", "arrived", "partial", "na")
 CLASS_AR = {"regular": "منتظم", "semi": "شبه منتظم", "irregular": "متقطع", "dead": "راكد"}
 # N1 (review 15/12/2026): the plausibility line. The ceiling is the pharmacy's setting (org_settings, no database
-# change); the 20 points and the zero price are fixed.
+# change); the zero price is fixed.
 DISCOUNT_CEILING_KEY = "purchase_discount_ceiling_bp"
 DISCOUNT_CEILING_DEFAULT = 6000          # 60%: a real discount above it is a slip to check, not the best price
 DISCOUNT_CEILING_MIN, DISCOUNT_CEILING_MAX = 100, 10000
-DISCOUNT_GAP_BP = 2000                   # more than 20 points above the item's next best supplier: the same
 IMPLAUSIBLE_AR = "خصم غير منطقي — راجع"
 
 
@@ -439,18 +439,11 @@ def _doubt(rec: dict, ceiling: int) -> str | None:
 
 def _judge(quotes: list[dict], ceiling: int) -> None:
     """Marks in place each supplier's latest purchase of one item (`quotes`) whose discount cannot be right:
-    "zero_price", "ceiling", or "gap" = more than DISCOUNT_GAP_BP above the next best supplier's real discount (any
-    supplier listed for the item, stopped or not mapped included: it is what the market gave). A marked quote stays
-    on the screen but is never the best supplier and never «أرخص». The plan and the order cost judge the same way."""
+    "zero_price" or "ceiling". Each quote is judged on its own, never against the other suppliers: a box bought at the
+    list price or a real bonus deal is no slip (independent reviews of #841). A marked quote stays on the screen but
+    is never the best supplier and never «أرخص». The plan and the order cost judge the same way."""
     for q in quotes:
         q["implausible"] = _doubt(q, ceiling)
-    ok = sorted((q for q in quotes if q["implausible"] is None and q.get("discount_bp") is not None),
-                key=lambda q: -int(q["discount_bp"]))
-    # The next best must be a discount at all: a price above the list price (a net with the tax inside, an old list
-    # price on the line) says nothing about what the others give, and must not push an ordinary 25% out of the ranking.
-    if (len(ok) > 1 and int(ok[1]["discount_bp"]) >= 0
-            and int(ok[0]["discount_bp"]) - int(ok[1]["discount_bp"]) > DISCOUNT_GAP_BP):
-        ok[0]["implausible"] = "gap"
 
 
 def _pct(bp) -> str:
@@ -464,8 +457,7 @@ def _odd_text(rec: dict, ceiling: int) -> str:
     """The line the owner reads: which supplier's price is wrong and why, on which invoice, of which day."""
     why, bp = rec.get("implausible"), rec.get("discount_bp")
     what = ("اتسجل بسعر صافي صفر" if why == "zero_price" or bp is None else
-            f"خصمه {_pct(bp)} فوق السقف {_pct(ceiling)}" if why == "ceiling" else
-            f"خصمه {_pct(bp)} أعلى من المورد اللي بعده بأكتر من {DISCOUNT_GAP_BP // 100} نقطة")
+            f"خصمه {_pct(bp)} فوق السقف {_pct(ceiling)}")
     no = rec.get("invoice_no")
     paper = (f"فاتورة إي ستوك {no}" if rec.get("source") == "estock" else f"فاتورة {no}") if no else "فاتورة من غير رقم"
     day = str(rec.get("date") or "")

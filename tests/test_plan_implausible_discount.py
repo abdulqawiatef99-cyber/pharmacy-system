@@ -81,29 +81,6 @@ class N1ImplausibleDiscount(PlanBase):
         self.assertEqual(row["best"]["supplier_id"], self.s1)
         self.assertEqual(self.side(row)[self.s2], "zero_price")
 
-    def test_more_than_20_points_above_the_next_supplier_is_flagged_not_ranked(self):
-        self.buy(self.it, self.s2, public=10000, net=5400, qty=10, days_ago=3)        # 46%: 21 points above 25%
-        row = self.row()
-        self.assertEqual(row["best"]["supplier_id"], self.s1)
-        self.assertEqual(self.side(row)[self.s2], "gap")
-        self.assertTrue(row["implausible_discount"])
-        self.assertTrue(any(ODD in x and "46.00%" in x for x in row["reasons"]))
-
-    def test_a_price_above_the_list_price_is_no_reference_for_the_20_points(self):
-        self.buy(self.it, self.s2, public=10000, net=10500, qty=10, days_ago=3)       # -5%: paid above the list price
-        row = self.row()
-        self.assertEqual(row["best"]["supplier_id"], self.s1)                          # the ordinary 25% stays the best
-        self.assertFalse(row["implausible_discount"])
-
-    def test_20_points_exactly_is_still_a_real_offer(self):
-        self.buy(self.it, self.s2, public=10000, net=5500, qty=10, days_ago=3)        # 45%: 20 points above 25%
-        out = self.plan()
-        row = {r["item_id"]: r for r in out["rows"]}[self.it]
-        self.assertEqual(row["best"]["supplier_id"], self.s2)
-        self.assertFalse(row["implausible_discount"])
-        self.assertEqual(out["check_discounts"], [])
-        self.assertFalse([x for x in row["reasons"] if ODD in x])
-
     # ---- the ceiling is a pharmacy setting
     def test_the_ceiling_is_a_setting_60_percent_by_default(self):
         self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
@@ -179,6 +156,54 @@ class N1ImplausibleDiscount(PlanBase):
         self.assertEqual((line["cheaper"]["supplier"], line["cheaper"]["diff"]), ("مورد ب", 5000))
 
 
+class NoGapRule(PlanBase):
+    """Independent reviews of #841: the 20-point rule (more than 20 points above the next supplier) took a box bought at
+    the list price, or a plain discount beside a real bonus deal, for the market price and pushed the ordinary offer
+    out of the ranking. It is gone (manager, 16/12/2026): the best real discount wins again, bonus counted."""
+    def setUp(self):
+        super().setUp()
+        self.it = self.item("Probe Ordinary 25", public_price=10000)
+        self.months(self.it, {m: 30 for m in MONTHS12})
+        self.buy(self.it, self.s1, public=10000, net=7500, qty=10, days_ago=5)         # the distributor: 25%
+
+    def judged(self):
+        row = self.rows()[self.it]
+        return {s["supplier_id"]: s["implausible"] for s in row["suppliers"]}, row
+
+    def cost(self, supplier):
+        out = pp.order_cost(self.db, self.ctx, [{"supplier_id": supplier, "lines": [{"item_id": self.it, "packs": 10}]}],
+                            today=TODAY)
+        return out["groups"][0]["items"][0], out
+
+    def test_a_box_at_the_list_price_does_not_unseat_the_distributor(self):
+        self.buy(self.it, self.s2, public=10000, net=10000, qty=1, days_ago=20)        # one box at the list price
+        flags, row = self.judged()
+        self.assertEqual(flags, {self.s1: None, self.s2: None})
+        self.assertEqual(row["best"]["supplier_id"], self.s1)
+        self.assertFalse(row["implausible_discount"])
+        line, out = self.cost(self.s1)
+        self.assertEqual((line["cost"], out["unknown"], line["implausible"]), (75000, 0, None))
+        line, _ = self.cost(self.s2)
+        self.assertEqual((line["cost"], line["cheaper"]["supplier"], line["cheaper"]["diff"]), (100000, "مورد أ", 25000))
+
+    def test_a_real_bonus_deal_is_the_best(self):
+        self.buy(self.it, self.s2, public=10000, net=7500, qty=10, bonus=5, days_ago=6)  # 25% and 10+5: 50% real
+        flags, row = self.judged()
+        self.assertEqual({s["supplier_id"]: s["discount_bp"] for s in row["suppliers"]}, {self.s1: 2500, self.s2: 5000})
+        self.assertEqual((flags, row["best"]["supplier_id"]), ({self.s1: None, self.s2: None}, self.s2))
+        line, _ = self.cost(self.s1)
+        self.assertEqual((line["cheaper"]["supplier"], line["cheaper"]["diff"]), ("مورد ب", 25000))   # 10 x (75.00 - 50.00)
+
+    def test_the_highest_believable_discount_is_the_best(self):
+        s3 = catalog.create_supplier(self.db, self.ctx, name="مورد ج")
+        self.buy(self.it, self.s2, public=10000, net=7400, qty=10, days_ago=6)         # 26%
+        self.buy(self.it, s3, public=10000, net=5300, qty=10, days_ago=7)              # 47%: 21 points above 26%
+        flags, row = self.judged()
+        self.assertEqual(flags, {self.s1: None, self.s2: None, s3: None})
+        self.assertEqual((row["best"]["supplier_id"], row["best"]["discount_bp"]), (s3, 4700))
+        self.assertFalse(row["implausible_discount"])
+
+
 class N1N9Archive(ArchiveBase):
     def _other(self):
         other = catalog.create_supplier(self.db, self.ctx, name="مصادر متفرقة تجريبي")
@@ -223,6 +248,14 @@ class N1N9Archive(ArchiveBase):
         row = self.rows()[self.it]
         self.assertEqual({s["supplier_id"]: s["discount_bp"] for s in row["suppliers"]}, {self.ibn: 2000, other: None})
         self.assertEqual(row["best"]["supplier_id"], self.ibn)
+
+    def test_a_list_price_line_from_another_vendor_does_not_unseat_ibn_sina(self):
+        """Review of #841, P1-1 through the archive: one «مصادر متفرقة» box at the list price left no recommendation."""
+        self.old_buy("1", vendor="84", price="100.00", net="75.00", qty="10", bonus="0", days_ago=5)    # 25%
+        self.old_buy("2", vendor="85", price="100.00", net="100.00", qty="1", bonus="0", days_ago=30)   # 0%, unmapped
+        row = self.rows()[self.it]
+        self.assertEqual((row["best"] or {}).get("supplier_id"), self.ibn)
+        self.assertFalse(row["implausible_discount"])
 
     def test_an_archive_slip_says_its_old_invoice(self):
         other = self._other()
