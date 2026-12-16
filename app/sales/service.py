@@ -2260,6 +2260,11 @@ class Sales:
             try:
                 sale = self.get(ctx, sid)
             except Forbidden:
+                # UI P1-1 (full review 15/12): a colleague's invoice is not silently missing any more. The person
+                # learns it exists and who sold it — never its items or amounts — and opens it with an approval.
+                stub = self._colleague_stub(ctx, sid)
+                if stub:
+                    out.append(stub)
                 continue
             age = (self.today - _local_date(sale["completed_at"])).days
             lines = []
@@ -2274,6 +2279,19 @@ class Sales:
                         "paid_cash": sale["paid_cash"], "on_credit": sale["on_credit"], "paid_card": sale["paid_card"],
                         "age_days": age, "in_window": age <= days, "window_days": days, "lines": lines})
         return out
+
+    def _colleague_stub(self, ctx: Context, sid: str) -> dict | None:
+        """One line for an invoice another person sold that this person may not open (UI P1-1): its number,
+        time and seller only. No items, no amounts, no customer. Only for a person who can read his own
+        invoices, so nothing new is shown to anyone who could not search at all."""
+        if not ctx.can("sales.read"):
+            return None
+        r = self.db.one("SELECT s.id, s.sale_no, s.status, s.completed_at, s.created_by, u.full_name seller FROM sales s"
+                        " LEFT JOIN users u ON u.id=s.created_by WHERE s.id=? AND s.org_id=?", (sid, ctx.org_id))
+        if not r or r["created_by"] == ctx.user_id:
+            return None
+        return {"id": r["id"], "sale_no": r["sale_no"], "status": r["status"], "completed_at": r["completed_at"],
+                "seller": r["seller"], "other_seller": True}
 
     # ------------------------------------------------------------ part 3 item 6a: return + replacement in one go
     def return_quote(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
@@ -2626,7 +2644,16 @@ class Sales:
             params += [lo, hi]
         q += " ORDER BY s.completed_at DESC LIMIT ?"
         params.append(min(limit, 5000))
-        return [dict(r) for r in self.db.all(q, tuple(params))]
+        rows = [dict(r) for r in self.db.all(q, tuple(params))]
+        if sale_no is not None and mine_only and not ctx.allowed("sales.return_others"):
+            # UI P1-1: the number someone else sold is told, not hidden (number, time and seller only)
+            for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND branch_id=? AND status IN ('completed','voided')"
+                                 " AND sale_no=? AND created_by<>? ORDER BY completed_at DESC LIMIT 20",
+                                 (ctx.org_id, ctx.branch_id, sale_no, ctx.user_id)):
+                stub = self._colleague_stub(ctx, r["id"])
+                if stub:
+                    rows.append(stub)
+        return rows
 
     def day_summary(self, ctx: Context, day: str | None = None) -> dict:
         ctx.require("sales.read")
