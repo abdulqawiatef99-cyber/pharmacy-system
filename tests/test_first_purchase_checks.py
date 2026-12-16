@@ -105,8 +105,8 @@ class Base(APICase):
         return self.login(username, PW)
 
     def posted(self, inv):
-        return self.db.one("SELECT qty_delta, unit_cost FROM stock_movements WHERE ref_id=? AND movement_type='purchase'",
-                           (inv,))
+        return self.db.one("SELECT qty_delta, unit_cost FROM stock_movements"
+                           " WHERE ref_id=? AND movement_type='purchase'", (inv,))
 
 
 class FirstPurchaseChecks(Base):
