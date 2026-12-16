@@ -107,6 +107,34 @@ def same_disk(a: Path, b: Path) -> bool | None:
         return None
 
 
+CLOUD_ENV = ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+CLOUD_NAMES = ("onedrive", "dropbox", "google drive", "googledrive", "icloud drive", "iclouddrive", "my drive")
+
+
+def cloud_synced(path: Path, env=None) -> bool:
+    """A folder that a sync program copies to the internet (OneDrive, Dropbox, Google Drive, iCloud). Every backup
+    holds customers' and patients' names and numbers and the password and PIN hashes; the owner's rule is that
+    real data never leaves the pharmacy's PC (full review 15/12, ops P2-3). Windows 10/11 often move «Documents»
+    and «Desktop» into OneDrive without anyone noticing, so the folder is checked by both the sync folders Windows
+    names and the folder names on the way."""
+    import os
+    env = os.environ if env is None else env
+    p = Path(path)
+    for k in CLOUD_ENV:
+        root = str(env.get(k) or "").strip()
+        if root:
+            try:
+                if _inside(p, Path(root)):
+                    return True
+            except (OSError, ValueError):
+                pass
+    for part in p.parts:
+        low = part.strip().casefold()
+        if low.startswith("onedrive") or low in CLOUD_NAMES:
+            return True
+    return False
+
+
 def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -> Path:
     """The folder the owner typed, checked like the flash-drive folder, plus: not the data folder, not the
     flash-drive folder, not inside the program, and actually writable (a test file is written and removed).
@@ -128,6 +156,9 @@ def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -
         raise ValidationFailed("الفولدر ده بيوصل لجهاز تاني على الشبكة؛ اختر فولدر على قرص الجهاز نفسه زي D:")
     if target.parent == target:
         raise ValidationFailed("اختر فولدر جوه القرص مش القرص كله، مثلًا D:\\PharmacyBackups")
+    if cloud_synced(p) or cloud_synced(target):
+        from .messages import msg
+        raise ValidationFailed(msg("backup.cloud_folder"), code="backup_cloud_folder")
     if _inside(target, data) or _inside(data, target):
         raise ValidationFailed("ده فولدر بيانات البرنامج أو فيه؛ اختر فولدر تاني للنسخ زي D:\\PharmacyBackups")
     if offsite:

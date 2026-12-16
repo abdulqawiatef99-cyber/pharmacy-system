@@ -246,6 +246,9 @@ class AutoBackup:
                     # drive letter the owner mapped himself (Z:) is still allowed.
                     raise ValidationFailed("مسار شبكة (\\\\server\\share) مرفوض للنسخ الاحتياطي؛ استخدم قرصًا "
                                            "متصلًا بالجهاز (زي Z:) أو فلاشة، وبعدين اضبطه من هنا")
+                if backup_location.cloud_synced(p) or backup_location.cloud_synced(p.resolve()):
+                    from .messages import msg
+                    raise ValidationFailed(msg("backup.cloud_folder"), code="backup_cloud_folder")
                 off, local = p.resolve(), self.backup_dir.resolve()
                 if off == local or backup_location._inside(off, local) or backup_location._inside(local, off):
                     raise ValidationFailed("هذا هو مجلد النسخ نفسه على الجهاز؛ اختر ذاكرة فلاش أو قرصًا آخر")
