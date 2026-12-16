@@ -59,7 +59,7 @@ def report(db: Database, ctx: Context, *, days: int = 90, today=None) -> dict:
     # before the program's first sale the old program (E-Stock) was the cashier: its archive, already inside the
     # program, says when each item last sold there (by month), so an item that sold every week in October is not
     # called dead (review P1)
-    archived = _archive_last_month(db, ctx)
+    archived, archive_broken = _archive_last_month(db, ctx)
     since_day = (today - timedelta(days=days)).isoformat()
     items = {r["id"]: r for r in db.all(
         "SELECT id, name_en, name_ar, code, pack_size, public_price, base_unit_name, pack_unit_name FROM items WHERE org_id=?", (ctx.org_id,))}
@@ -97,27 +97,27 @@ def report(db: Database, ctx: Context, *, days: int = 90, today=None) -> dict:
     rows.sort(key=key, reverse=True)
     out = {"days": days, "today": today.isoformat(), "show_cost": show_cost, "items": len(rows),
            "value_price": sum(r["value_price"] for r in rows), "truncated": len(rows) > ROWS_MAX,
-           "rows": rows[:ROWS_MAX], "history_since": _history_since(db, ctx)}
+           "rows": rows[:ROWS_MAX], "history_since": _history_since(db, ctx), "archive_unreadable": archive_broken}
     if show_cost:
         out["value_cost"] = sum(r.get("value_cost") or 0 for r in rows)
         out["unknown_cost"] = sum(1 for r in rows if r.get("value_cost") is None)
     return out
 
 
-def _archive_last_month(db: Database, ctx: Context) -> dict[str, str]:
+def _archive_last_month(db: Database, ctx: Context) -> tuple[dict[str, str], bool]:
     """{item_id: "YYYY-MM"} — the last month the item sold on the old program, from the E-Stock archive inside the
     program (the same read and the same org/branch guards as the order's demand). {} without an archive."""
     from ..procurement import demand
     try:
         arch = demand._archive_months(db, ctx, demand.cutoff(db, ctx))
-    except Exception:                          # an unreadable archive never breaks the list: it just says less
-        return {}
+    except Exception:                          # an unreadable archive never breaks the list: the screen says so
+        return {}, True
     out = {}
     for iid, months in (arch.get("items") or {}).items():
         sold = [m for m, cell in months.items() if cell[0] > 0]
         if sold:
             out[iid] = max(sold)
-    return out
+    return out, False
 
 
 def _month_end(month: str) -> str:

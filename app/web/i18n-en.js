@@ -5,8 +5,8 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+"⚠ تاريخ البيع من البرنامج القديم ماتقراش، فالقايمة من بيع البرنامج بس.": "⚠ The old program's sales history could not be read, so the list is from the program's own sales only.",
 "(البرنامج القديم)": "(old program)",
-"البرنامج القديم": "old program",
 "الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.": "Dead stock: items with stock that have not sold for a while, from the program's own sales.",
 "الأصناف اللي عليها رصيد في الصيدلية وماتباعتش من المدة دي، من بيع البرنامج نفسه. الأغلى الأول.": "Items with stock in the pharmacy that have not sold in this period, from the program's own sales. Most valuable first.",
 "لتاريخ البرنامج القديم بس: صدّر التقارير الثلاثة (Excel - Data Only) وارفعها هنا. لا يُحفظ أي شيء.": "For the old program's history only: export the three reports (Excel - Data Only) and upload them here. Nothing is saved.",

@@ -7315,7 +7315,7 @@ async function viewDeadstock() {
       const r = await api(`/api/reports/deadstock?days=${days}`);
       const since = r.history_since && r.history_since.slice(0, 10) > new Date(Date.now() - days * 86400000).toISOString().slice(0, 10)
         ? `<p class="badge b-warn">⚠ البرنامج بيبيع من ${esc(dayDmy(r.history_since))} بس: صنف «ماتباعش» ممكن يكون اتباع على البرنامج القديم قبلها.</p>` : "";
-      $("#dpOut").innerHTML = `${since}
+      $("#dpOut").innerHTML = `${since}${r.archive_unreadable ? `<p class="badge b-warn">⚠ تاريخ البيع من البرنامج القديم ماتقراش، فالقايمة من بيع البرنامج بس.</p>` : ""}
         <div class="totals"><div>الأصناف<b>${r.items}</b></div><div>بسعر الجمهور<b>${money(r.value_price)} ج</b></div>
           ${r.show_cost ? `<div>بالتكلفة<b>${money(r.value_cost)} ج</b>${r.unknown_cost ? `<span>${r.unknown_cost} صنف من غير تكلفة</span>` : ""}</div>` : ""}</div>
         ${r.truncated ? `<p class="muted">معروض أول ${r.rows.length} صنف.</p>` : ""}

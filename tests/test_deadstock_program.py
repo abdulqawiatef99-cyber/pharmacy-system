@@ -74,10 +74,10 @@ class TestDeadStockFromProgram(DeadStock):
 
     def test_a_sale_on_the_old_program_inside_the_period_is_not_dead(self):
         month = T.strftime("%Y-%m")
-        with mock.patch.object(dsp, "_archive_last_month", return_value={self.slow: month}):
+        with mock.patch.object(dsp, "_archive_last_month", return_value=({self.slow: month}, False)):
             self.assertNotIn(self.slow, self.ids(dsp.report(self.db, self.ctx, days=30)))
         old = (T - timedelta(days=400)).strftime("%Y-%m")
-        with mock.patch.object(dsp, "_archive_last_month", return_value={self.slow: old}):
+        with mock.patch.object(dsp, "_archive_last_month", return_value=({self.slow: old}, False)):
             rep = dsp.report(self.db, self.ctx, days=90)
         row = next(r for r in rep["rows"] if r["item_id"] == self.slow)
         self.assertEqual(row["last_sale_old_month"], old)
