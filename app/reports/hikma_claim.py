@@ -599,31 +599,37 @@ def _line_of(snapshot) -> dict | None:
 
 
 def _read_by_claim_at(db: Database, org: str, branch: str, customer_id: str | None, sale_ids,
-                      exclude: str | None = None) -> dict[str, tuple[str, bool]]:
-    """Invoice → when the issued claim that holds its day last read it (its issue, or its last regeneration), and
-    whether that claim carried the counter line (`_line_of`): it then read a wallet transfer for what came in, and
-    otherwise as paid in full (builder's check of item 9, F1). Invoices no issued claim holds are not in the answer.
-    `exclude`: the claim being regenerated now."""
+                      exclude: str | None = None) -> dict[str, tuple[str, bool, frozenset | None]]:
+    """Invoice → when the issued claim that holds its day last read it (its issue, or its last regeneration), whether
+    that claim carried the counter line (`_line_of`: it then read a wallet transfer for what came in, and otherwise as
+    paid in full - builder's check of item 9, F1), and the invoices that claim left out as paid at the counter, as its
+    snapshot kept them (`counter_store.settled`; None for a claim that kept no such list). Invoices no issued claim
+    holds are not in the answer. `exclude`: the claim being regenerated now."""
     from ..sales.service import local_day_bounds
     ids = sorted({s for s in sale_ids if s})
     if not ids:
         return {}
-    spans = [(local_day_bounds(date.fromisoformat(c["date_from"]))[0],
-              local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["at"], _line_of(c["snapshot"]) is not None)
-             for c in db.all("SELECT id, date_from, date_to, snapshot, coalesce(updated_at, created_at) at"
-                             " FROM hikma_claims WHERE org_id=? AND branch=?"
-                             " AND (customer_id=? OR customer_id IS NULL)", (org, branch, customer_id))
-             if c["id"] != exclude]
-    out: dict[str, tuple[str, bool]] = {}
+    spans = []
+    for c in db.all("SELECT id, date_from, date_to, snapshot, coalesce(updated_at, created_at) at FROM hikma_claims"
+                    " WHERE org_id=? AND branch=? AND (customer_id=? OR customer_id IS NULL)",
+                    (org, branch, customer_id)):
+        if c["id"] == exclude:
+            continue
+        line = _line_of(c["snapshot"])
+        kept = line.get("settled") if line is not None else None
+        spans.append((local_day_bounds(date.fromisoformat(c["date_from"]))[0],
+                      local_day_bounds(date.fromisoformat(c["date_to"]))[1], c["at"], line is not None,
+                      frozenset(kept) if isinstance(kept, list) else None))
+    out: dict[str, tuple[str, bool, frozenset | None]] = {}
     if not spans:
         return out
     for k in range(0, len(ids), 500):
         part = ids[k:k + 500]
         for r in db.all(f"SELECT id, completed_at FROM sales WHERE org_id=? AND id IN ({','.join('?' * len(part))})",
                         (org, *part)):
-            at = [(a, line) for lo, hi, a, line in spans if lo <= r["completed_at"] < hi and a]
+            at = [(a, line, kept) for lo, hi, a, line, kept in spans if lo <= r["completed_at"] < hi and a]
             if at:
-                out[r["id"]] = max(at)       # the latest read (by its moment), with the way that claim read wallets
+                out[r["id"]] = max(at, key=lambda x: x[0])     # the latest read, and how that claim read the invoice
     return out
 
 
@@ -749,7 +755,8 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                                 "due": r["previous_returns"]["due"],
                                                 "reversed": r["previous_returns"]["reversed"]}}
                           | ({"counter_store": {k: r["counter_store"][k] for k in ("applied", "value", "cost", "due",
-                                                                                     "back", "from", "to")}}
+                                                                                     "back", "from", "to",
+                                                                                     "settled")}}
                              if r["counter_store"]["applied"] else {}), ensure_ascii=False)
         figures = (r["customer_id"], r["total"], r["due"], r["previous_returns"]["due"], r["advance"], r["net"],
                    r["invoices"], note or None, snap)
@@ -975,15 +982,24 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         missing = [s for s in ids if s not in then_cache]
         if missing:
             read = _read_by_claim_at(db, org, branch, cid, missing, exclude=regen)
+            # Instinct's reviewers on dc36ff45 (P1): a claim that carried the line kept the invoices it left out as
+            # paid at the counter (`counter_store.settled`), and an invoice of that claim is answered from that list.
+            # Rebuilt from the rows instead, a transfer proof reviewed again after the claim (`attachments.review`
+            # rewrites its row in place) answered for the claim a reading it never made, and the return of an invoice
+            # the claim had charged was taken off nobody (17.39 on their probe). The list also answers a wallet paid
+            # from another invoice's transfer as the claim read it.
+            recorded = {s: s in read[s][2] for s in missing if s in read and read[s][2] is not None}
+            rest = [s for s in missing if s not in recorded]
             # F1 (builder's check of item 9): an invoice an issued claim read is read the way that claim read it. Its
             # wallet transfer counts for what came in only if that claim carried the line (issued with the switch
             # on); today's switch decides only for an invoice no claim has read. By today's switch, a claim issued off
             # that left a «ماوصلتش» invoice out had that invoice's later return taken off a claim that never charged
             # it, and one issued on lost the return of an invoice it did charge.
-            found = _counter_paid(db, org, missing, {s: at for s, (at, _) in read.items()},
-                                  received_only={s for s in missing if (read[s][1] if s in read else on)})
+            found = _counter_paid(db, org, rest, {s: read[s][0] for s in rest if s in read},
+                                  received_only={s for s in rest if (read[s][1] if s in read else on)}) if rest else {}
             for s in missing:
-                then_cache[s] = found.get(s) or {"paid": 0, "rounding": 0, "settled": False}
+                then_cache[s] = ({"settled": recorded[s], "recorded": True} if s in recorded
+                                 else found.get(s) or {"paid": 0, "rounding": 0, "settled": False})
         return {s: then_cache[s] for s in ids}
 
     rows: dict[tuple, dict] = {}
@@ -1265,6 +1281,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         line["cost"] = line_cost
     counter_store = {"applied": on, "value": c_value, "cost": _p(c_cost), "due": counter_due,
                      "back": counter_back if on else 0, "from": counter_from, "to": counter_to,
+                     "settled": settled_now if on else [],
                      "invoices": sum(1 for s in settled_now if _hospital_at(db, org, [s], hi)[0]) if c_value else 0,
                      "lines": sorted(c_lines, key=lambda r: (-r["value"], r["name"] or ""))}
     adv = st["advance"]
