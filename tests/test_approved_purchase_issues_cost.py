@@ -35,8 +35,8 @@ class TestApprovedPurchaseIssuesHideCost(APICase):
         super().setUp()
         self.purch = Purchasing(self.db, self.s)
         self.company = catalog.create_supplier(self.db, self.ctx, name="Synthetic Company", supplier_type="company")
-        self.brufen = catalog.create_item(self.db, self.ctx, {"name_en": "Synthetic Brufen 400mg 20 tab",
-                                                              "pack_size": 1, "public_price": 5000})
+        self.ibu = catalog.create_item(self.db, self.ctx, {"name_en": "Synthetic Ibu 400mg 20 tab",
+                                                           "pack_size": 1, "public_price": 5000})
         people.add_user(self.db, self.ctx, username="asst1", full_name="مساعد", password=PW, role_code="assistant")
         self.staff = self.login("asst1", PW)
         self.assertFalse(self.staff.can("costs.read"))
@@ -56,7 +56,7 @@ class TestApprovedPurchaseIssuesHideCost(APICase):
         first = self.draft("SYN-L0", [{"item_id": self.pan, "qty": 2, "public_price": 4000, "discount_bp": 2500}])
         self.purch.approve(self.ctx, first, None)                  # the last cost: 30.00 a pack of 2 = 15.00 a unit
         inv = self.draft("SYN-L1", [{"item_id": self.pan, "qty": 2, "public_price": 4000, "discount_bp": 9500},
-                                    {"item_id": self.brufen, "qty": 1, "public_price": 5000, "discount_bp": 2000,
+                                    {"item_id": self.ibu, "qty": 1, "public_price": 5000, "discount_bp": 2000,
                                      "line_total": 4500}], declared_total=9999)
         for issue in self.purch.get(self.ctx, inv)["issues"]:
             if issue["level"] == "error" and not issue["acknowledged"]:
@@ -77,7 +77,7 @@ class TestApprovedPurchaseIssuesHideCost(APICase):
         self.assertTrue(got["issues"] and got["invoice"]["acknowledged_issues"])
         self.assertFalse([i for i in got["issues"] if "details" in i])
         self.assertFalse([a for a in got["invoice"]["acknowledged_issues"] if "details" in a])
-        self.assertFalse(MONEY_KEYS & keys(got["issues"]) | MONEY_KEYS & keys(got["invoice"]["acknowledged_issues"]))
+        self.assertEqual(MONEY_KEYS & (keys(got["issues"]) | keys(got["invoice"]["acknowledged_issues"])), set())
 
     def test_the_owner_still_sees_the_figures(self):
         got = self.purch.get(self.ctx, self.approved())
@@ -130,7 +130,7 @@ class TestApprovedPurchaseIssuesHideCost(APICase):
 
     def test_the_amount_paid_now_is_hidden_like_the_payment(self):
         CashDrawer(self.db).open(self.ctx, 20000)
-        inv = self.draft("SYN-P1", [{"item_id": self.brufen, "qty": 2, "public_price": 5000, "discount_bp": 2000}],
+        inv = self.draft("SYN-P1", [{"item_id": self.ibu, "qty": 2, "public_price": 5000, "discount_bp": 2000}],
                          pay_source="drawer", pay_amount=3000)       # 30.00 of 80.00 paid now from the drawer
         self.purch.approve(self.ctx, inv, None)
         staff = self.purch.get(self.staff, inv)["invoice"]

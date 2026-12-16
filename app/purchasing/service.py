@@ -78,17 +78,23 @@ LIST_ORDERS = {
 
 # What a purchase price is made of (owner decision F1, 17/11: the price belongs to the owner). Removed from a
 # read answer for a person without costs.read, on an invoice that is no longer a draft (review M-039).
+# pay_amount is the raw column of pay["amount"]: hiding "pay" alone left the paid-now figure in the answer.
 COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "line_total")
 COST_INVOICE_FIELDS = ("declared_total", "computed_total", "extra_discount", "extra_tax", "avg_discount_bp",
-                       "pay")
+                       "pay", "pay_amount")
 
 
-def _hide_purchase_cost(inv: dict, lines: list[dict]) -> None:
+def _hide_purchase_cost(inv: dict, lines: list[dict], issues: list[dict]) -> None:
     for line in lines:
         for key in COST_LINE_FIELDS:
             line.pop(key, None)
     for key in COST_INVOICE_FIELDS:
         inv.pop(key, None)
+    # An issue's figures are the same price: a total's declared / computed / difference, a line's expected / actual,
+    # a cost per unit, a line's amount (full review 15/12, N6). They leave the issues and what was accepted; the
+    # code, the message, the reason, who accepted it and when stay.
+    for issue in (*issues, *inv.get("acknowledged_issues", ())):
+        issue.pop("details", None)
 
 
 class Purchasing:
@@ -588,17 +594,18 @@ class Purchasing:
         inv["public_total"], whole = validation.public_total(lines)
         inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
             if whole else None
+        shown = [i.as_dict() for i in issues]
         if inv["status"] != "draft" and not ctx.can("costs.read"):
             # owner decision F1 (17/11): the purchase price is the owner's; an approved invoice is a record, so
             # whoever enters invoices (purchases.edit) still sees a draft's prices, and nobody else sees an
-            # approved one (review full-2026-12-04 M-039)
-            _hide_purchase_cost(inv, lines)
+            # approved one (review full-2026-12-04 M-039), its issues included (full review 15/12, N6)
+            _hide_purchase_cost(inv, lines, shown)
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
             inv["supplier_name"] = s["name"] if s else None
             inv["supplier_type"] = s["supplier_type"] if s else None
-        return {"invoice": inv, "lines": lines, "issues": [i.as_dict() for i in issues],
+        return {"invoice": inv, "lines": lines, "issues": shown,
                 "entry_order": entry_settings.get(self.db, ctx.org_id)["field_order"],
                 "can_approve": inv["status"] == "draft" and not validation.blocking(issues)}
 
