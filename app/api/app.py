@@ -2471,7 +2471,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
         # screen, as the restore (security review 15/12)
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):          # the same this-PC rule as the flash folder (review of SA-04)
             raise Forbidden(msg("backup.local_dir_local_only"))
         b = await body(req)
         done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
