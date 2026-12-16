@@ -3558,6 +3558,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     dry_run=fields.get("apply") != "1"))
 
     @handler
+    async def deadstock_program(req):
+        """«الرواكد» from the program's own sales and purchases (item 15): items with stock and no sale for N days."""
+        from ..reports import deadstock_program as dsp
+        ctx = await run_in_threadpool(ctx_of, req)
+        raw = req.query_params.get("days") or "90"
+        if not raw.isdigit():
+            raise ValidationFailed(msg("report.deadstock_days_invalid"), code="deadstock_days_invalid")
+        return J(await run_in_threadpool(lambda: dsp.report(db, ctx, days=int(raw))))
+
+    @handler
     async def proc_deadstock(req):
         """Dead/slow stock from 3 E-Stock exports (nothing is stored). ?format=xlsx downloads."""
         ctx = ctx_of(req)
@@ -5089,6 +5099,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
+        Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
         Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),

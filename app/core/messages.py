@@ -1095,6 +1095,10 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "report.deadstock_days_invalid": {
+        "ar": "المدة لازم تكون 30 أو 60 أو 90 أو 180 أو 365 يوم",
+        "en": "The period must be 30, 60, 90, 180 or 365 days",
+    },
     "backup.local_dir_local_only": {
         "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
         "en": "The backups place is changed on the pharmacy's own PC only",
