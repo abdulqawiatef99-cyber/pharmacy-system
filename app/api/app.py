@@ -1160,20 +1160,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
 
+    upd_refresh = {"running": False}
+
+    def _cached_update_status() -> dict | None:
+        """What the owner's update check last learned, without a network call (device alert, every user every 5
+        minutes). A stale or empty cache starts ONE refresh in the background; nobody's request waits on it."""
+        v = upd_cache.get("v")
+        stale = upd_cache.get("at", 0) < time.time() - 600
+        if (stale or v is None) and not upd_refresh["running"]:
+            upd_refresh["running"] = True
+
+            def refresh():
+                try:
+                    _update_status()
+                except Exception:              # offline or no channel: the next check tries again
+                    pass
+                finally:
+                    upd_refresh["running"] = False
+            threading.Thread(target=refresh, name="device-alert-update-check", daemon=True).start()
+        return v
+
     @handler
     async def device_alert(req):
         """SA-01 phase 1 (full review 15/12): the red line for every signed-in person — this server is not the
-        pharmacy's data PC, or this PC's program is more than a week behind its channel. No permission beyond a
-        session: the cashier is the one who must see it. Only two facts leave: names of the PCs and «old»."""
+        pharmacy's data PC, or this PC's program has had an update waiting for a week. No permission beyond a
+        session: the cashier is the one who must see it. Only the PC names and «old» leave. Never waits on the
+        network (see _cached_update_status)."""
         from ..core import data_home
         ctx = await run_in_threadpool(ctx_of, req)
         out = await run_in_threadpool(data_home.status, db, ctx)
-        try:
-            st = await run_in_threadpool(_update_status)
-            days = await run_in_threadpool(data_home.outdated_days, s.data_dir, st.get("latest"),
-                                           bool(st.get("available")), time.time())
-        except Exception:                      # offline or no channel: never a false «old», never a failed screen
-            days = 0
+        st = _cached_update_status()
+        if st is None:
+            days = 0                           # not known yet: never a false «old»
+        else:
+            days = await run_in_threadpool(data_home.outdated_days, s.data_dir, bool(st.get("available")), time.time())
         out["outdated_days"] = days
         out["outdated"] = days >= data_home.OUTDATED_DAYS
         return J(out)
@@ -1185,15 +1205,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import data_home, security as _sec
         ctx = ctx_of(req)
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
-            raise Forbidden("تسجيل جهاز البيانات من شاشة الجهاز ده نفسه بس", code="data_home_local_only")
+        if not own_pc(req):
+            raise Forbidden(msg("data_home.local_only"), code="data_home_local_only")
         if not ctx.is_owner:
-            raise Forbidden("تسجيل جهاز البيانات للمالك بس", code="data_home_owner_only")
+            raise Forbidden(msg("data_home.owner_only"), code="data_home_owner_only")
         b = await body(req)
         reauth_limiter.check(ctx.user_id)
         u = db.one("SELECT password_hash FROM users WHERE id=?", (ctx.user_id,))
         if not u or not _sec.verify_password(str((b or {}).get("password", "")), u["password_hash"]):
-            raise ValidationFailed("كلمة المرور غير صحيحة", code="current_password_required")
+            raise ValidationFailed(msg("data_home.wrong_password"), code="current_password_required")
         return J(await run_in_threadpool(data_home.confirm, db, ctx))
 
     @handler

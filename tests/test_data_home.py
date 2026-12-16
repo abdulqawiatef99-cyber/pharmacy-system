@@ -93,6 +93,33 @@ class TestDataHome(DataHomeCase):
             self.assertEqual(r.json()["error"]["code"], "data_home_local_only")
             self.assertIsNone(data_home.get(self.db, self.ctx.org_id))
 
+    def test_a_pc_whose_name_cannot_be_read_is_not_called_another_pc(self):
+        self.http_login()
+        with on_pc(MAIN):
+            self.assertEqual(self.confirm().status_code, 200)
+        with on_pc(""):
+            d = self.c.get("/api/system/device-alert").json()
+            self.assertFalse(d["other_pc"], d)
+            r = self.confirm()                                    # and nothing empty is ever recorded
+            self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(data_home.get(self.db, self.ctx.org_id)["name"], MAIN)
+
+    def test_the_old_line_comes_from_the_owner_check_and_never_waits_on_the_network(self):
+        self.http_login()
+        c = self.cashier()
+        with mock.patch("app.core.updater.follow", side_effect=AssertionError("network")) as net, \
+                mock.patch.dict("os.environ", {"PHARM_TEST_OFFLINE_UPDATE": "1"}):
+            d = c.get("/api/system/device-alert").json()
+            net.assert_not_called()
+        self.assertFalse(d["outdated"])
+        # a release has been waiting for 8 days (as the owner's check left it)
+        (self.tmp / data_home.SEEN_FILE).write_text(json.dumps({"at": time.time() - 8 * 86400}), encoding="utf-8")
+        st = c.get("/api/system/update")                          # a cashier cannot run the owner's check
+        self.assertEqual(st.status_code, 403)
+        self.c.get("/api/system/update")                          # the owner's screen fills the cache (offline here)
+        d = c.get("/api/system/device-alert").json()
+        self.assertFalse(d["outdated"], d)                        # offline: nothing available, never «old»
+
     def test_moving_the_data_pc_is_audited_with_the_old_name(self):
         self.http_login()
         with on_pc(MAIN):
@@ -126,15 +153,17 @@ class TestOutdated(unittest.TestCase):
 
     def test_a_release_waiting_a_week_marks_the_program_old(self):
         now = time.time()
-        self.assertEqual(data_home.outdated_days(self.dir, "abc", True, now), 0)          # first seen now
-        self.assertEqual(data_home.outdated_days(self.dir, "abc", True, now + 6 * 86400), 6)
-        self.assertEqual(data_home.outdated_days(self.dir, "abc", True, now + 8 * 86400), 8)
-        self.assertEqual(data_home.outdated_days(self.dir, "def", True, now + 9 * 86400), 0)  # a newer one: again
-        self.assertEqual(data_home.outdated_days(self.dir, "def", False, now + 30 * 86400), 0)  # installed
+        self.assertEqual(data_home.outdated_days(self.dir, True, now), 0)               # first seen now
+        self.assertEqual(data_home.outdated_days(self.dir, True, now + 6 * 86400), 6)
+        # newer releases keep coming out while this PC stays behind: the count does not start again (review)
+        self.assertEqual(data_home.outdated_days(self.dir, True, now + 8 * 86400), 8)
+        self.assertEqual(data_home.outdated_days(self.dir, False, now + 9 * 86400), 0)   # updated: cleared
+        self.assertEqual(data_home.outdated_days(self.dir, True, now + 10 * 86400), 0)   # a new wait starts
+        self.assertEqual(data_home.outdated_days(self.dir, True, now + 17 * 86400), 7)
 
     def test_an_unwritable_folder_never_says_old(self):
         missing = self.dir / "no" / "such"
-        self.assertEqual(data_home.outdated_days(missing, "abc", True, time.time() + 99 * 86400), 0)
+        self.assertEqual(data_home.outdated_days(missing, True, time.time() + 99 * 86400), 0)
 
 
 class TestBackupNamesItsPC(DataHomeCase):

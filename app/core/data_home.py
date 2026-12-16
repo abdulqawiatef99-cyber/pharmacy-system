@@ -19,6 +19,7 @@ import socket
 
 from . import audit
 from .errors import Forbidden, ValidationFailed
+from .messages import msg
 from .permissions import Context
 from ..db import Database
 
@@ -58,7 +59,8 @@ def status(db: Database, ctx: Context) -> dict:
     home = get(db, ctx.org_id)
     here = this_pc()
     out = {"home": home.get("name") if home else None, "this_pc": here,
-           "other_pc": bool(home) and not same_pc(home.get("name", ""), here),
+           # a PC whose own name cannot be read is never called «another PC»: no false alarm on the main PC
+           "other_pc": bool(home) and bool(here) and not same_pc(home.get("name", ""), here),
            "unset": home is None,
            "can_set": ctx.is_owner}
     return out
@@ -69,12 +71,12 @@ def confirm(db: Database, ctx: Context) -> dict:
     screen, the password typed again. Changing it later (a new PC after a disk failure) is the same step, and
     the old name stays in the audit record."""
     if not ctx.is_owner:
-        raise Forbidden("تسجيل جهاز البيانات للمالك بس", code="data_home_owner_only")
+        raise Forbidden(msg("data_home.owner_only"), code="data_home_owner_only")
     if ctx.auth_method != "password":
-        raise Forbidden("سجّل دخولك بكلمة المرور الأول، مش بالرقم السري", code="pin_session_limited")
+        raise Forbidden(msg("data_home.pin_session"), code="pin_session_limited")
     here = this_pc()
     if not here:
-        raise ValidationFailed("مش قادر أقرا اسم الجهاز ده من ويندوز، فمفيش حاجة اتسجلت", code="data_home_no_name")
+        raise ValidationFailed(msg("data_home.no_name"), code="data_home_no_name")
     before = get(db, ctx.org_id)
     value = {"name": here, "set_by": ctx.user_id, "set_at": audit_now()}
     with db.transaction():
@@ -90,22 +92,27 @@ OUTDATED_DAYS = 7
 SEEN_FILE = "update_first_seen.json"
 
 
-def outdated_days(data_dir, latest: str | None, available: bool, now: float) -> int:
-    """How many whole days the newest release of this PC's channel has been waiting here. The first time a
-    release is seen as available its id and time are written next to the data (a small file, not the
-    database: it describes this installation, not the pharmacy). 0 when nothing is waiting. A file that
-    cannot be read or written counts as «seen now», so a read-only folder never shows a false «old»."""
+def outdated_days(data_dir, available: bool, now: float) -> int:
+    """How many whole days an update has been waiting on this PC without a break. The first time the channel
+    has something this PC does not, the time is written next to the data (a small file, not the database: it
+    describes this installation, not the pharmacy) and it is kept while updates keep waiting, however many
+    newer releases come out meanwhile; it is cleared once this PC is up to date. A file that cannot be read
+    or written counts as «seen now», so a read-only folder never shows a false «old»."""
     from pathlib import Path
-    if not available or not latest:
-        return 0
     path = Path(data_dir) / SEEN_FILE
+    if not available:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return 0
     try:
         seen = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = None
-    if not isinstance(seen, dict) or seen.get("sha") != latest or not isinstance(seen.get("at"), (int, float)):
+    if not isinstance(seen, dict) or not isinstance(seen.get("at"), (int, float)) or seen["at"] > now:
         try:
-            path.write_text(json.dumps({"sha": latest, "at": now}), encoding="utf-8")
+            path.write_text(json.dumps({"at": now}), encoding="utf-8")
         except OSError:
             pass
         return 0

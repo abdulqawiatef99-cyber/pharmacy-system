@@ -5805,7 +5805,7 @@ async function viewSystem() {
       ${isOwnerMe() ? `<p><a class="btn secondary" href="#/estock-move">نقل من إي ستوك</a></p>` : ""}
       <div id="awBox"></div>
       <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
-  if (isOwnerMe()) renderDataHome(await api("/api/system/device-alert").catch(() => null));
+  if (isOwnerMe()) api("/api/system/device-alert").then(renderDataHome, () => renderDataHome(null));   // never holds the screen
   renderBackup(await api("/api/backup"));
   renderRestorePanel(await api("/api/backup/restore-result").catch(() => ({})));
   renderChannels((await api("/api/payment-channels")).channels);
