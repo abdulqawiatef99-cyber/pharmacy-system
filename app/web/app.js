@@ -545,6 +545,34 @@ function confirmSimilarItem(err) {
     ? confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)
     : confirm(`يوجد صنف مشابه: ${names}\nإضافته تاني محتاجة موافقة المالك أو المدير. تكمل؟`);
 }
+// UI P1-3 (full review 15/12): a screen the person may open with his own password but not with the quick PIN
+// sign-in. The honest answer is «sign in with your password»; the owner's or manager's approval stays as a second
+// choice (a late-night delivery is received by the pharmacist himself, not by waking the owner).
+async function pinLimitedChoice(details, message) {
+  let dlg = $("#pinLimitedDlg");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "pinLimitedDlg"; document.body.append(dlg); }
+  dlg.innerHTML = `<form method="dialog" class="approve">
+    <h2>الشاشة دي محتاجة دخول بكلمة المرور</h2>
+    <p class="badge b-warn">⚠ ${esc(details?.label || message)}</p>
+    <p class="muted">إنت داخل بالرقم السري، وده بيفتح البيع والمرتجع بس. ادخل بكلمة المرور بتاعتك وهتفتح الشاشة من غير موافقة حد.</p>
+    <div class="row mt"><button class="btn" value="password">ادخل بكلمة المرور</button>
+      <button class="btn secondary" value="approve">اطلب موافقة المالك أو المدير</button>
+      <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
+  </form>`;
+  dlg.showModal();
+  return await new Promise((resolve) => {
+    dlg.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = e.submitter?.value || "cancel"; dlg.close(); resolve(v); }, { once: true });
+    dlg.addEventListener("cancel", () => resolve("cancel"), { once: true });
+  });
+}
+let LOGIN_PREFILL = null;
+async function signInWithPassword() {
+  LOGIN_PREFILL = ME?.user?.username || null;
+  staffUiStop(); STAFF_UI = null;
+  await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+  screenMemory.clearAll();
+  ME = null; resetTopbar(); location.hash = "#/login";
+}
 async function askApproval(details, message, method, path, operation) {
   let list = [];
   try { list = (await api("/api/approvers")).approvers; } catch { /* offline */ }
@@ -754,10 +782,18 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   // one approval per distinct permission the action needs (a late restricted return of someone else's
   // invoice needs four), each added to the same token; a permission asked twice means it was not granted
   const perm = data?.error?.details?.permission;
-  if (!quiet403 && !r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS
-      && !_asked.includes(perm) && data.error.details?.challenge) {
+  if (!quiet403 && !r.ok && r.status === 403 && ["approval_required", "pin_session_limited"].includes(data?.error?.code)
+      && _approvals < API_MAX_APPROVALS && !_asked.includes(perm) && data.error.details?.challenge) {
     // the person left that screen: no box here, and the write is not sent again from this one
     if (sentFrom && (sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH)) throw approvalLeftScreen();
+    // UI P1-3: his own right, cut only by the PIN sign-in — his password first, the approval second
+    if (data.error.code === "pin_session_limited") {
+      const choice = await pinLimitedChoice(data.error.details, data.error.message);
+      if (choice === "password") { await signInWithPassword(); return new Promise(() => {}); }
+      if (choice !== "approve") {
+        const err = new Error(data.error.message); err.code = data.error.code; err.details = data.error.details; throw err;
+      }
+    }
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
@@ -1244,6 +1280,11 @@ async function route() {
     $("#navShortageBook").hidden = !ME.permissions.includes("shortages.book");
     $("#navOwnerRep").hidden = !ME.permissions.includes("sales.totals");
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
+    // UI P1-3 (full review 15/12): every other link to a screen this person cannot open is not drawn — a PIN
+    // sign-in carries fewer rights, and «الشراء» / «الجرد» / «المصروفات» used to open an approval box instead
+    document.querySelectorAll("#topbar nav a[data-nav]").forEach((a) => {
+      if (!a.id && SCREENS[a.dataset.nav]?.[1]) a.hidden = !canScreen(a.dataset.nav);
+    });
     if (!ME.ui) { try { ME.ui = await api("/api/settings/ui"); } catch { ME.ui = null; } }   // login answers without it
     applyNav();
     applyTopbar();
@@ -2156,6 +2197,9 @@ async function viewLogin() {
     <label class="f">كلمة المرور <input name="password" type="password" autocomplete="current-password" required></label><br>
     <button class="btn" type="submit">دخول</button>
   </form>`;
+  if (LOGIN_PREFILL) {                     // UI P1-3: back from a PIN sign-in to his own password
+    $("#loginForm").username.value = LOGIN_PREFILL; LOGIN_PREFILL = null; $("#loginForm").password.focus();
+  }
   let quickUser = null;
   document.querySelectorAll("[data-u]").forEach((b) => b.addEventListener("click", () => {
     quickUser = b.dataset.u;
