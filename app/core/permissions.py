@@ -172,7 +172,7 @@ class Context:
                 # his own right, cut only by the quick PIN sign-in: the answer is his password, not the owner. The
                 # approval stays possible (the screen offers it second), so the refusal carries the same details.
                 from .messages import msg
-                raise Forbidden(msg("auth.pin_session_limited", label=PERMISSIONS[perm]), code="pin_session_limited",
+                raise Forbidden(msg("auth.pin_session_limited"), code="pin_session_limited",
                                 details={"permission": perm, "label": PERMISSIONS[perm], "pin_session": True})
             raise Forbidden(f"ليس لديك صلاحية: {PERMISSIONS[perm]}", code="approval_required",
                             details={"permission": perm, "label": PERMISSIONS[perm]})

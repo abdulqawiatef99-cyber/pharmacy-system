@@ -552,7 +552,7 @@ async function pinLimitedChoice(details, message) {
   let dlg = $("#pinLimitedDlg");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "pinLimitedDlg"; document.body.append(dlg); }
   dlg.innerHTML = `<form method="dialog" class="approve">
-    <h2>الشاشة دي محتاجة دخول بكلمة المرور</h2>
+    <h2>دي محتاجة دخول بكلمة المرور</h2>
     <p class="badge b-warn">⚠ ${esc(details?.label || message)}</p>
     <p class="muted">إنت داخل بالرقم السري، وده بيفتح البيع والمرتجع بس. ادخل بكلمة المرور بتاعتك وهتفتح الشاشة من غير موافقة حد.</p>
     <div class="row mt"><button class="btn" value="password">ادخل بكلمة المرور</button>
@@ -565,13 +565,29 @@ async function pinLimitedChoice(details, message) {
     dlg.addEventListener("cancel", () => resolve("cancel"), { once: true });
   });
 }
-let LOGIN_PREFILL = null;
+// The way back to his own password. The page is reloaded on purpose (review of item 7, P1): a box that was open
+// (a new customer at the sale screen), a «saving» flag or a disabled screen would otherwise stay over the login
+// form. The same warnings as «خروج» come first; the user name and the screen he asked for survive the reload.
+const LOGIN_PREFILL_KEY = "pharm-login-prefill";
 async function signInWithPassword() {
-  LOGIN_PREFILL = ME?.user?.username || null;
+  const warn = [];
+  if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+  try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
+  if (warn.length && !confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return false;
+  try { sessionStorage.setItem(LOGIN_PREFILL_KEY, JSON.stringify({ user: ME?.user?.username || "", back: routeHash() })); } catch { /* private mode: no prefill */ }
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();
-  ME = null; resetTopbar(); location.hash = "#/login";
+  location.replace("/#/login");
+  location.reload();
+  return true;
+}
+function takeLoginPrefill() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(LOGIN_PREFILL_KEY) || "null");
+    sessionStorage.removeItem(LOGIN_PREFILL_KEY);
+    return v && typeof v === "object" ? v : null;
+  } catch { return null; }
 }
 async function askApproval(details, message, method, path, operation) {
   let list = [];
@@ -789,7 +805,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
     // UI P1-3: his own right, cut only by the PIN sign-in — his password first, the approval second
     if (data.error.code === "pin_session_limited") {
       const choice = await pinLimitedChoice(data.error.details, data.error.message);
-      if (choice === "password") { await signInWithPassword(); return new Promise(() => {}); }
+      if (choice === "password" && await signInWithPassword()) return new Promise(() => {});   // the page reloads
       if (choice !== "approve") {
         const err = new Error(data.error.message); err.code = data.error.code; err.details = data.error.details; throw err;
       }
@@ -2197,9 +2213,9 @@ async function viewLogin() {
     <label class="f">كلمة المرور <input name="password" type="password" autocomplete="current-password" required></label><br>
     <button class="btn" type="submit">دخول</button>
   </form>`;
-  if (LOGIN_PREFILL) {                     // UI P1-3: back from a PIN sign-in to his own password
-    $("#loginForm").username.value = LOGIN_PREFILL; LOGIN_PREFILL = null; $("#loginForm").password.focus();
-  }
+  const prefill = takeLoginPrefill();   // UI P1-3: back from a PIN sign-in to his own password
+  if (prefill?.user) { $("#loginForm").username.value = prefill.user; $("#loginForm").password.focus(); }
+  const back = typeof prefill?.back === "string" && /^#\/[\w\-/]*$/.test(prefill.back) && prefill.back !== "#/login" ? prefill.back : null;
   let quickUser = null;
   document.querySelectorAll("[data-u]").forEach((b) => b.addEventListener("click", () => {
     quickUser = b.dataset.u;
@@ -2220,7 +2236,7 @@ async function viewLogin() {
     try {
       const r = await api("/api/auth/login", { method: "POST",
         body: { username: f.get("username"), password: f.get("password") } });
-      ME = r.me; location.hash = "#/home";
+      ME = r.me; location.hash = back || "#/home";
     } catch (err) { toast(err.message, true); }
   });
 }

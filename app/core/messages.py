@@ -1096,8 +1096,8 @@ MESSAGES.update({
         "en": "A restore runs on the pharmacy's own PC only",
     },
     "auth.pin_session_limited": {
-        "ar": "هذه الشاشة تحتاج الدخول بكلمة المرور ({label})",
-        "en": "This screen needs a sign-in with your password ({label})",
+        "ar": "هذه الخطوة تحتاج الدخول بكلمة المرور، وليس بالرقم السري",
+        "en": "This step needs a sign-in with your password, not the PIN",
     },
     "backup.local_dir_local_only": {
         "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
