@@ -578,7 +578,8 @@ async function signInWithPassword() {
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();
-  location.replace("/#/login");
+  // one real load and nothing drawn before it: the reloaded page finds no session and opens the sign-in by
+  // itself (a hash change first drew a sign-in form the reload then wiped — typed text could be lost)
   location.reload();
   return true;
 }
