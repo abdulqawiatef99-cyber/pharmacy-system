@@ -10,7 +10,8 @@
   not stop the backups: the database is backed up, the file is named "-auto-incomplete", the owner is
   warned with the file names, and the newest complete backup is never pruned.
 - Off-site copy: the newest backup is also copied to a folder the owner picks (USB disk,
-  external drive, a Google Drive folder synced on the PC), with the same retention. Each PC copies into
+  external drive, a Google Drive folder synced on the PC), with its own retention (offsite_keep_*, default
+  10 / 7 / 4); when that folder is full its oldest copies there go first. Each PC copies into
   its own subfolder there (the PC's name plus a random tag kept in the data folder) and prunes only that
   subfolder, so two PCs sharing one drive never delete each other's backups. Files an older version left
   directly in the folder are never deleted by this; they stay where they are and can still be restored.
@@ -147,9 +148,9 @@ def _auto_files(folder: Path) -> list[Path]:
 
 def free_space_for(folder: Path, need: int) -> list[str]:
     """Delete the oldest automatic backups in `folder` (the off-device subfolder only) until `need` bytes are free.
-    Never deleted: the newest complete backup (or, when there is none, the newest incomplete one) and files whose
-    name carries no date. When deleting every copy allowed still cannot make the room (the drive is full of other
-    files), nothing is deleted: the copy then fails and is reported as before. Returns the names deleted."""
+    Never deleted: the newest backup there (complete or not), the newest complete one, and files whose name carries
+    no date. When deleting every copy allowed still cannot make the room (the drive is full of other files),
+    nothing is deleted: the copy then fails and is reported as before. Returns the names deleted."""
     removed: list[str] = []
     try:
         free = int(shutil.disk_usage(folder).free)
