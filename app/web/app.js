@@ -276,6 +276,16 @@ const I18N_FULL_TEXT = [
   [/تم: الزيادة تتسجل على تشغيلة (\S+) عند اعتماد الجرد/g, "Done: the increase is booked on batch $1 when the count is approved"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
+  // SA-01 phase 1: the PC names are inside the sentences, so full-text patterns, never keys written with 0s
+  [/✕ الجهاز ده \(([^)]*)\) مش جهاز بيانات الصيدلية \(([^)]*)\)\. أي بيع هنا مش هيوصل للجهاز الرئيسي — ماتبيعش عليه وبلّغ المالك\./g,
+    "✕ This PC ($1) is not the pharmacy's data PC ($2). A sale here does not reach the main PC — do not sell on it and tell the owner."],
+  [/⚠ البرنامج على الجهاز ده قديم \(فيه تحديث مستني من ([\d.,]+) يوم\) — بلّغ المالك يحدّثه\./g,
+    "⚠ The program on this PC is old (an update has been waiting $1 days) — tell the owner to update it."],
+  [/✕ الجهاز المسجل هو \(([^)]*)\)، والجهاز ده \(([^)]*)\)\. أي بيع هنا مش بيوصل للجهاز المسجل\./g,
+    "✕ The recorded PC is ($1), and this PC is ($2). A sale here does not reach the recorded PC."],
+  [/✓ الجهاز ده \(([^)]*)\) هو جهاز بيانات الصيدلية\./g, "✓ This PC ($1) is the pharmacy's data PC."],
+  [/✕ النسخة دي معمولة على جهاز تاني: \(([^)]*)\)\. لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش\./g,
+    "✕ This backup was made on another PC: ($1). If that is not the PC you want to go back to, do not restore it."],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
   [/⚠ الشيفت فتح بأكثر من الفكة المتبقية بـ([\d.,]+) ج \(الفكة المتبقية ([\d.,]+) ج\)\. الفرق مسجّل في الأوديت ووصل إشعار للمالك/g,
     "⚠ Shift opened with more than the float left, by $1 EGP (the float left is $2 EGP). The gap is in the audit and the owner was notified"],
@@ -1262,6 +1272,12 @@ async function route() {
     refreshBackupAlert(); route.backupTimer = setInterval(refreshBackupAlert, 300000);
   }
   if (ME && !route.badgeChecked) { route.badgeChecked = true; checkUpdateBadge(); }
+  // SA-01 phase 1: «not the pharmacy's data PC» / «this PC's program is old», for every signed-in person
+  if (!ME) { showDeviceAlert(null); clearInterval(route.deviceTimer); route.deviceTimer = null; route.deviceUser = null; }
+  else if (route.deviceUser !== ME.user.id) {
+    route.deviceUser = ME.user.id; clearInterval(route.deviceTimer);
+    refreshDeviceAlert(); route.deviceTimer = setInterval(refreshDeviceAlert, 300000);
+  }
   // (د) the top menu brings a screen back the way it was left; a back link to the list opens the list
   if (await screenEnter(hash)) return;
   document.querySelectorAll("[data-nav]").forEach((a) =>
@@ -1297,6 +1313,29 @@ function showBackupAlert(h) {
   for (const id of ["#bkBadge", "#bkBadgeSys"]) { const x = $(id); if (x) x.hidden = !(h && h.warn); }
   const bk = $("#bkBadge");
   if (bk) bk.title = h && h.warn ? (h.failed ? "النسخة الاحتياطية فشلت" : "النسخة الاحتياطية متأخرة") : "";
+}
+// SA-01 phase 1 (full review 15/12): every copy of the program runs on its own data. A server that is not the
+// PC the owner recorded as the pharmacy's data PC shows a red line to everyone — a sale here does not reach the
+// main PC. Before the owner records it nothing shows here: he is asked on «البرنامج والنسخ الاحتياطي» only, so no
+// screen moves down for a line nobody else can act on.
+async function refreshDeviceAlert() {
+  if (!ME || document.hidden) { if (!ME) showDeviceAlert(null); return; }
+  const user = ME.user.id;
+  try { const d = await api("/api/system/device-alert"); if (ME?.user.id === user) showDeviceAlert(d); } catch { /* offline: keep what is shown */ }
+}
+function deviceAlertText(d) { return deviceAlertLines(d).join(" "); }
+function deviceAlertLines(d) {
+  const lines = [];
+  if (d.other_pc) lines.push(`✕ الجهاز ده (${d.this_pc || "غير معروف"}) مش جهاز بيانات الصيدلية (${d.home}). أي بيع هنا مش هيوصل للجهاز الرئيسي — ماتبيعش عليه وبلّغ المالك.`);
+  if (d.outdated) lines.push(`⚠ البرنامج على الجهاز ده قديم (فيه تحديث مستني من ${d.outdated_days} يوم) — بلّغ المالك يحدّثه.`);
+  return lines;
+}
+function showDeviceAlert(d) {
+  const bar = $("#deviceAlert");
+  if (!bar) return;
+  const text = d ? deviceAlertText(d) : "";
+  bar.hidden = !text;
+  bar.innerHTML = d ? deviceAlertLines(d).map((l) => `<div>${esc(l)}</div>`).join("") : "";
 }
 // #202: red banner while the last stock integrity check found balances that do not match the stock ledger
 async function refreshStockAlert() {
@@ -5731,10 +5770,32 @@ async function viewRegisters() {
   }));
 }
 
+// SA-01 phase 1: the owner records THIS PC as the one that holds the pharmacy's data (his password again,
+// from this PC's own screen). Any other PC running the program then shows the red line to everyone.
+function renderDataHome(d) {
+  const box = $("#dhBox");
+  if (!box) return;
+  if (!d) { box.innerHTML = `<p class="muted">مش قادر أقرا حالة الجهاز دلوقتي.</p>`; return; }
+  const state = d.unset ? `<p class="badge b-warn">⚠ لسه ماتسجلش جهاز بيانات الصيدلية.</p>`
+    : d.other_pc ? `<p class="badge b-err">✕ الجهاز المسجل هو (${esc(d.home)})، والجهاز ده (${esc(d.this_pc)}). أي بيع هنا مش بيوصل للجهاز المسجل.</p>`
+      : `<p class="badge b-ok">✓ الجهاز ده (${esc(d.this_pc)}) هو جهاز بيانات الصيدلية.</p>`;
+  box.innerHTML = `${state}
+    <p class="muted">سجّل من الجهاز الرئيسي بس، اللي عليه البيع والبيانات الحقيقية. أي جهاز تاني بيشغّل البرنامج على بيانات لوحده هيطلع فيه سطر أحمر لكل الموظفين.</p>
+    ${d.unset || d.other_pc ? `<label class="f">اكتب كلمة المرور بتاعتك <input id="dhPw" type="password" autocomplete="current-password"></label>
+    <p class="row"><button class="btn" type="button" id="dhGo">${d.unset ? "سجّل الجهاز ده" : "خلّي الجهاز ده هو جهاز البيانات"}</button></p>` : ""}`;
+  $("#dhGo")?.addEventListener("click", async () => {
+    try {
+      const out = await api("/api/system/data-home", { method: "POST", body: { password: $("#dhPw").value } });
+      toast("اتسجل الجهاز ده كجهاز بيانات الصيدلية");
+      renderDataHome(out); showDeviceAlert(out);
+    } catch (e) { toast(e.message, true); }
+  });
+}
 async function viewSystem() {
   if (!ME.permissions.includes("settings.manage")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
   app.innerHTML = `<section class="panel"><h1>النسخ الاحتياطي</h1><div id="bkBox"><p class="muted">…</p></div></section>
     <section class="panel" id="bkRestorePanel"><h1>استرجاع نسخة احتياطية</h1><div id="bkRestore"><p class="muted">…</p></div></section>
+    ${isOwnerMe() ? `<section class="panel" id="dhPanel"><h1>جهاز بيانات الصيدلية</h1><div id="dhBox"><p class="muted">…</p></div></section>` : ""}
     <section class="panel"><h1>الهاتف المحمول على شبكة الصيدلية</h1><div id="lanBox"></div><p><a href="#/registers">هذا الجهاز — تشغيل جهاز فرعي</a></p></section>
     <section class="panel"><h1>شكل الفاتورة المطبوعة والملصقات</h1><div id="rcBox"></div></section>
     <section class="panel" id="dvPanel"><h1>رجّع إعدادات الأجهزة والطباعة من نسخة قديمة</h1><div id="dvBox"><p class="muted">…</p></div></section>
@@ -5744,6 +5805,7 @@ async function viewSystem() {
       ${isOwnerMe() ? `<p><a class="btn secondary" href="#/estock-move">نقل من إي ستوك</a></p>` : ""}
       <div id="awBox"></div>
       <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
+  if (isOwnerMe()) renderDataHome(await api("/api/system/device-alert").catch(() => null));
   renderBackup(await api("/api/backup"));
   renderRestorePanel(await api("/api/backup/restore-result").catch(() => ({})));
   renderChannels((await api("/api/payment-channels")).channels);
@@ -6268,6 +6330,7 @@ function showRestoreFile(info) {
       <div>عدد الأصناف<b>${info.items === null || info.items === undefined ? "غير معروف" : info.items}</b></div>
       <div>آخر بيع<b>${esc(info.last_sale_at ? dayDmy(info.last_sale_at) : "لا يوجد")}</b></div>
     </div>
+    ${info.other_device ? `<p class="badge b-err">✕ النسخة دي معمولة على جهاز تاني: (${esc(info.other_device)}). لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش.</p>` : ""}
     ${(info.warnings_ar || []).length ? `<p class="badge b-warn">⚠ النسخة فيها تحذيرات — البيانات مقروءة، لكن دي مش نسخة نظيفة:</p>
       <ul class="notes">${info.warnings_ar.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
     <p class="badge b-warn">⚠ الاسترجاع يستبدل بيانات هذا الجهاز بالتي في الملف. نحفظ بياناتك الحالية في نسخة قبلها، ولو فشلت أي خطوة لا يتغير شيء.</p>

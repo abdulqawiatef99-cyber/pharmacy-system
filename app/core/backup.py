@@ -762,6 +762,10 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "",
         manifest = {"created_at": datetime.now().isoformat(timespec="seconds"), "counts": counts,
                     "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2,
                     "audit_head": head}
+        # SA-05 (full review 15/12): which PC wrote it, so the restore screen can say «made on another PC»
+        from . import data_home
+        if data_home.this_pc():
+            manifest["device"] = data_home.this_pc()
         if warnings:
             manifest["warnings"] = warnings
         if audit_anchor_missing:
@@ -861,7 +865,7 @@ def inspect_file(archive: Path) -> dict:
     file costs nothing. `ok` means the restore would accept it (with the warnings shown, if any)."""
     archive = Path(archive)
     out = {"bytes": 0, "created_at": None, "pharmacy": None, "items": None, "last_sale_at": None,
-           "counts": None, "problems": [], "warnings": [], "ok": False}
+           "counts": None, "problems": [], "warnings": [], "ok": False, "device": None, "other_device": None}
     try:
         out["bytes"] = archive.stat().st_size
     except OSError:
@@ -875,6 +879,13 @@ def inspect_file(archive: Path) -> dict:
     for key in ("pharmacy", "items", "last_sale_at"):
         out[key] = shown.get(key)
     out["ok"] = not blocking(info)
+    # SA-05: a backup written on another PC is told, never refused (a new PC after a disk failure is the normal
+    # case). An old backup without the name says nothing.
+    from . import data_home
+    made_on = str(info.get("device") or "").strip()
+    out["device"] = made_on or None
+    here = data_home.this_pc()
+    out["other_device"] = made_on if made_on and here and not data_home.same_pc(made_on, here) else None
     return out
 
 

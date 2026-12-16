@@ -1161,6 +1161,42 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
 
     @handler
+    async def device_alert(req):
+        """SA-01 phase 1 (full review 15/12): the red line for every signed-in person — this server is not the
+        pharmacy's data PC, or this PC's program is more than a week behind its channel. No permission beyond a
+        session: the cashier is the one who must see it. Only two facts leave: names of the PCs and «old»."""
+        from ..core import data_home
+        ctx = await run_in_threadpool(ctx_of, req)
+        out = await run_in_threadpool(data_home.status, db, ctx)
+        try:
+            st = await run_in_threadpool(_update_status)
+            days = await run_in_threadpool(data_home.outdated_days, s.data_dir, st.get("latest"),
+                                           bool(st.get("available")), time.time())
+        except Exception:                      # offline or no channel: never a false «old», never a failed screen
+            days = 0
+        out["outdated_days"] = days
+        out["outdated"] = days >= data_home.OUTDATED_DAYS
+        return J(out)
+
+    @handler
+    async def data_home_confirm(req):
+        """The owner records THIS PC as the pharmacy's data PC: his password typed again, from this PC's own
+        screen only (the name recorded is the server's own, so from another PC it would name the wrong one)."""
+        from ..core import data_home, security as _sec
+        ctx = ctx_of(req)
+        _own_screen_only(req)
+        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise Forbidden("تسجيل جهاز البيانات من شاشة الجهاز ده نفسه بس", code="data_home_local_only")
+        if not ctx.is_owner:
+            raise Forbidden("تسجيل جهاز البيانات للمالك بس", code="data_home_owner_only")
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        u = db.one("SELECT password_hash FROM users WHERE id=?", (ctx.user_id,))
+        if not u or not _sec.verify_password(str((b or {}).get("password", "")), u["password_hash"]):
+            raise ValidationFailed("كلمة المرور غير صحيحة", code="current_password_required")
+        return J(await run_in_threadpool(data_home.confirm, db, ctx))
+
+    @handler
     async def system_update_run(req):
         ctx = ctx_of(req)
         ctx.require("settings.manage")
@@ -4929,6 +4965,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/setup", setup_status),
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
+        Route("/api/system/device-alert", device_alert),
+        Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
