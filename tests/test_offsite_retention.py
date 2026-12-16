@@ -241,6 +241,74 @@ class TestFullFlash(OffsiteCase):
         self.assertTrue(all(f.exists() for f in local))
 
 
+class TestRetentionAfterTheCopy(OffsiteCase):
+    """Review 2026-12-16 (P2): the flash drive's retention dropped its old copies before the new one was written, so
+    a copy that then failed (a drive full of other files, a stick pulled out) had cost them for nothing; with the
+    default 10 / 7 / 4 and 40 copies on the drive, 28 went and no new copy arrived. Now the retention runs only after
+    the new copy is written and checked; before it, copies go only to make room, only when the room can be made, and
+    the ones the retention drops anyway go first."""
+
+    def test_a_drive_full_of_other_files_loses_no_copy(self):
+        old = self.fill_flash(40)                              # far more than the default 10 / 7 / 4 keeps
+        real = shutil.disk_usage
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                return Usage(10 ** 10, 0, 0)                   # full of other files: the room can never be made
+            return real(path)
+
+        st: dict = {}
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=usage), \
+                patch.object(autobackup.shutil, "copyfile", side_effect=OSError("No space left on device")), \
+                patch.object(autobackup, "local_today", return_value=NOW.date()):
+            self.ab._offsite(self.new_backup(), self.cfg, st)
+        self.assertTrue(st.get("offsite_error"))               # still reported as failed
+        self.assertEqual([f.name for f in old if not f.exists()], [])
+
+    def test_a_failed_copy_with_room_on_the_drive_loses_no_copy(self):
+        old = self.fill_flash(40)
+        real = shutil.disk_usage
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                return Usage(10 ** 10, 0, 10 ** 10)            # plenty of room: nothing has to go before the copy
+            return real(path)
+
+        st: dict = {}
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=usage), \
+                patch.object(autobackup.shutil, "copyfile", side_effect=OSError("the drive was pulled out")), \
+                patch.object(autobackup, "local_today", return_value=NOW.date()):
+            self.ab._offsite(self.new_backup(), self.cfg, st)
+        self.assertTrue(st.get("offsite_error"))
+        self.assertEqual([f.name for f in old if not f.exists()], [])
+
+    def test_room_comes_from_the_copies_the_retention_drops_and_only_as_much_as_needed(self):
+        """d1..d14 on the drive; retention 2 last / 0 days / 2 weeks keeps d1, d2 and d9 (the newest of its week).
+        Room for 6 more copies is needed and the copy then fails: d14..d10 and d8 go, d9 stays although it is older
+        than d8, and d3..d7 stay too (the retention runs only after a copy that was written and checked)."""
+        old = self.fill_flash(14)                              # old[0] = d1 (yesterday) .. old[13] = d14
+        cfg = {**self.cfg, "offsite_keep_last": 2, "offsite_keep_daily": 0, "offsite_keep_weekly": 2}
+        newest = self.new_backup()
+        need = newest.stat().st_size + autobackup.OFFSITE_MARGIN_BYTES
+        real = shutil.disk_usage
+
+        def usage(path):
+            if Path(path).resolve() == self.flash.resolve():
+                gone = 14 - len(self.on_flash())               # 100 bytes of room per copy deleted; 6 must go
+                return Usage(10 ** 10, 0, need - max(0, 6 - gone) * 100)
+            return real(path)
+
+        st: dict = {}
+        with patch.object(autobackup.shutil, "disk_usage", side_effect=usage), \
+                patch.object(autobackup.shutil, "copyfile", side_effect=OSError("the drive was pulled out")), \
+                patch.object(autobackup, "local_today", return_value=NOW.date()):
+            self.ab._offsite(newest, cfg, st)
+        self.assertTrue(st.get("offsite_error"))
+        d = {i + 1: f for i, f in enumerate(old)}
+        self.assertEqual(sorted(f.name for f in old if not f.exists()),
+                         sorted(d[i].name for i in (8, 10, 11, 12, 13, 14)))
+
+
 class TestOffsiteSettings(DBTestCase):
     def setUp(self):
         super().setUp()

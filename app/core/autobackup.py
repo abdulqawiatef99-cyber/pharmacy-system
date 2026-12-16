@@ -11,7 +11,8 @@
   warned with the file names, and the newest complete backup is never pruned.
 - Off-site copy: the newest backup is also copied to a folder the owner picks (USB disk,
   external drive, a Google Drive folder synced on the PC), with its own retention (offsite_keep_*, default
-  10 / 7 / 4); when that folder is full its oldest copies there go first. Each PC copies into
+  10 / 7 / 4), applied after each copy is written and checked; when that folder is full, copies there go
+  before the copy only to make room for it, the ones that retention drops first. Each PC copies into
   its own subfolder there (the PC's name plus a random tag kept in the data folder) and prunes only that
   subfolder, so two PCs sharing one drive never delete each other's backups. Files an older version left
   directly in the folder are never deleted by this; they stay where they are and can still be restored.
@@ -146,8 +147,9 @@ def _auto_files(folder: Path) -> list[Path]:
             for f in folder.glob(pattern) if f.is_file()]
 
 
-def free_space_for(folder: Path, need: int) -> list[str]:
-    """Delete the oldest automatic backups in `folder` (the off-device subfolder only) until `need` bytes are free.
+def free_space_for(folder: Path, need: int, retention: dict | None = None) -> list[str]:
+    """Delete automatic backups in `folder` (the off-device subfolder only) until `need` bytes are free, oldest
+    first; with `retention` (keep_last / keep_daily / keep_weekly), the ones it would drop go before any it keeps.
     Never deleted: the newest backup there (complete or not), the newest complete one, and files whose name carries
     no date. When deleting every copy allowed still cannot make the room (the drive is full of other files),
     nothing is deleted: the copy then fails and is reported as before. Returns the names deleted."""
@@ -158,7 +160,8 @@ def free_space_for(folder: Path, need: int) -> list[str]:
         return removed
     if free >= need:
         return removed
-    dated = sorted(((t, f) for f in _auto_files(folder) if (t := _stamp(f))), reverse=True)
+    files = _auto_files(folder)
+    dated = sorted(((t, f) for f in files if (t := _stamp(f))), reverse=True)
     complete = [f for _, f in dated if not f.name.endswith(INCOMPLETE)]
     # the copy already there stays until the new one is written and checked; so does the newest file of all,
     # complete or not: a newer -auto-incomplete copy still holds newer data than the newest complete one
@@ -174,6 +177,9 @@ def free_space_for(folder: Path, need: int) -> list[str]:
     if free + sum(size for _, size in candidates) < need:
         log.warning("off-device folder too full for the new backup even without its old copies; nothing deleted")
         return removed
+    if retention is not None:
+        keep = plan_retention(files, retention["keep_last"], retention["keep_daily"], retention["keep_weekly"])
+        candidates = [c for c in candidates if c[0] not in keep] + [c for c in candidates if c[0] in keep]
     for f, size in candidates:
         if free >= need:
             break
@@ -562,11 +568,13 @@ class AutoBackup:
             separate = not (backup_location._inside(here, local) or backup_location._inside(local, here))
             ret = offsite_retention(cfg) if separate else cfg
             if separate:
-                # a full flash drive: the oldest copies on it go first, so the new one still gets there
-                prune(folder, ret)
-                gone = free_space_for(folder, newest.stat().st_size + OFFSITE_MARGIN_BYTES)
+                _prune_parts(folder)              # a half-written copy left by a power cut never holds the room
+                # a full flash drive: the copies its retention drops go first, then the oldest, so the new one still
+                # gets there. The retention itself runs only after the new copy is written and checked (below), so a
+                # copy that fails costs no old copy (review 2026-12-16)
+                gone = free_space_for(folder, newest.stat().st_size + OFFSITE_MARGIN_BYTES, ret)
                 if gone:
-                    log.info("off-device folder was full; removed the oldest copies there: %s", gone)
+                    log.info("off-device folder was full; removed copies there to make room: %s", gone)
             try:
                 shutil.copyfile(newest, part)
                 # read the copy back: a failing USB stick must not keep a broken "backup"
