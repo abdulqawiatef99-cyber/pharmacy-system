@@ -21,6 +21,10 @@ CHALLENGE_TTL = 300
 MAX_GRANTS = 500
 DISCOUNT = "discount"
 CASH_REFUND = "sales.refund_other_method"
+# SA-03: the courier-cash guard of the shift (close and open). The owner or a manager may pass it on his OWN shift
+# with his own PIN typed fresh and a written reason, like the cash refund: alone at night there is nobody else.
+COURIER_OVERRIDE = "cash.close"
+COURIER_OVERRIDE_ACTIONS = frozenset({"POST /api/cash/close", "POST /api/cash/open"})
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,17 @@ def cash_refund_challenge_pending(ctx: Context, session: str) -> bool:
     return False
 
 
+def courier_override_challenge_pending(ctx: Context, session: str) -> bool:
+    """The newest challenge of this session is the shift's courier-cash refusal, its PIN not yet typed."""
+    subject, now = _subject(ctx, session), time.monotonic()
+    with _lock:
+        for entry in reversed(_challenges.values()):
+            if entry.subject == subject and entry.until > now:
+                return (entry.permission == COURIER_OVERRIDE and entry.action in COURIER_OVERRIDE_ACTIONS
+                        and entry.intent is not None and not entry.pin_confirmed)
+    return False
+
+
 def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, *,
           challenge_token: str = "", previous: str | None = None) -> tuple[str, int]:
     now = time.monotonic()
@@ -125,7 +140,8 @@ def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, 
             perms |= old.perms
             del _grants[key]
         grant = Grant(subject, approver_id, action, frozenset(perms), now + TTL_SECONDS, intent)
-        if intent is not None and perm == CASH_REFUND:
+        if intent is not None and (perm == CASH_REFUND
+                                   or (perm == COURIER_OVERRIDE and action in COURIER_OVERRIDE_ACTIONS)):
             _challenges[_digest(challenge_token)] = replace(origin, pin_confirmed=True)
         return _store(_grants, grant, now), TTL_SECONDS
 
