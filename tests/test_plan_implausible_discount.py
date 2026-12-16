@@ -1,11 +1,12 @@
 """Plan item 11 = full review 15/12/2026 (purchasing and stock), findings N1 + N9. Synthetic data only.
 
-N1: a purchase discount that cannot be right never wins the purchases plan or the order cost: a real discount above
-the pharmacy's ceiling (a setting, 60% by default), a net price of 0, or more than 20 points above the item's next
-best supplier. Such a quote stays on the screen, is never the best supplier and never «أرخص», the row says
-«خصم غير منطقي — راجع» with its invoice and date, and the line goes to the plan's discount check list. Archive lines
-with a net price of 0 or less are skipped like a quantity of 0.
-N9: an archive line saved without a list price has no discount (it was measured against today's price).
+N1, behind the owner's switch (off by default, manager 16/12/2026: new purchase behaviour ships off until the owner
+tries it): with the switch on, a real discount above the ceiling (60% unless the owner sets another) or a net price
+of 0 never wins the purchases plan or the order cost. Such a quote stays on the screen, is never the best supplier
+and never «أرخص», the row says «خصم غير منطقي — راجع» with its invoice and date, and the line goes to the plan's
+discount check list. Each quote is judged on its own: there is no rule against the other suppliers.
+Always, switch or not: archive lines with a net price of 0 or less are skipped like a quantity of 0, and an archive
+line saved without a list price has no discount (N9: it was measured against today's price).
 The first three tests are the review's probes (N1ImplausibleDiscount x2, N1Archive)."""
 import sqlite3
 from contextlib import closing
@@ -27,8 +28,10 @@ def _dmy(days_ago: int) -> str:
 
 
 class N1ImplausibleDiscount(PlanBase):
+    """With the owner's switch on (60%)."""
     def setUp(self):
         super().setUp()
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
         self.it = self.item("Probe 40 Tab", public_price=10000)
         self.months(self.it, {m: 30 for m in MONTHS12})
         self.buy(self.it, self.s1, public=10000, net=7500, qty=10, days_ago=5)        # usual: 25%
@@ -81,35 +84,48 @@ class N1ImplausibleDiscount(PlanBase):
         self.assertEqual(row["best"]["supplier_id"], self.s1)
         self.assertEqual(self.side(row)[self.s2], "zero_price")
 
-    # ---- the ceiling is a pharmacy setting
-    def test_the_ceiling_is_a_setting_60_percent_by_default(self):
-        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
+    # ---- the ceiling is the owner's setting
+    def test_the_ceiling_is_60_percent_unless_the_owner_sets_another(self):
+        self.assertEqual(pp.ceiling_setting(self.db, self.ctx.org_id), {"enabled": True, "bp": 6000})
         self.buy(self.it, self.s1, public=10000, net=3500, qty=10, days_ago=1)        # 65% from the only supplier
         row = self.row()
         self.assertIsNone(row["best"])                                                 # not recommended unchecked
         self.assertEqual(self.side(row), {self.s1: "ceiling"})
-        pp.set_discount_ceiling(self.db, self.ctx, 7000)
+        self.assertEqual(pp.set_discount_ceiling(self.db, self.ctx, enabled=True, bp=7000), {"enabled": True, "bp": 7000})
         self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 7000)
         row = self.row()
         self.assertEqual((row["best"]["supplier_id"], row["best"]["discount_bp"]), (self.s1, 6500))
         self.assertFalse(row["implausible_discount"])
-        a = self.db.one("SELECT before_json, after_json FROM audit_log WHERE action='settings.purchase_discount_ceiling'")
-        self.assertIn("6000", a["before_json"])
-        self.assertIn("7000", a["after_json"])
+        a = self.db.all("SELECT before_json, after_json FROM audit_log WHERE action='settings.purchase_discount_ceiling'"
+                        " ORDER BY seq")
+        self.assertEqual(len(a), 2)                                                    # on (setUp), then 70%
+        self.assertIn('"enabled": false', a[0]["before_json"])
+        self.assertIn("6000", a[1]["before_json"])
+        self.assertIn("7000", a[1]["after_json"])
 
-    def test_the_ceiling_refuses_impossible_values_and_needs_the_settings_right(self):
-        for bad in (0, 99, 10001, -6000, "abc", "", 55.5, None, True):
-            with self.subTest(bad=bad), self.assertRaises(ValidationFailed):
-                pp.set_discount_ceiling(self.db, self.ctx, bad)
+    def test_the_switch_is_the_owner_s_and_refuses_impossible_values(self):
+        for bad in (0, 99, 10001, -6000, "abc", "", 55.5, True):
+            with self.subTest(bp=bad), self.assertRaises(ValidationFailed):
+                pp.set_discount_ceiling(self.db, self.ctx, enabled=True, bp=bad)
+        for bad in (None, 1, 0, "on", "true"):
+            with self.subTest(enabled=bad), self.assertRaises(ValidationFailed):
+                pp.set_discount_ceiling(self.db, self.ctx, enabled=bad)
+        manager = replace(self.ctx, role_code="manager")                               # settings.manage, not the owner
         staff = replace(self.ctx, permissions=self.ctx.permissions - {"settings.manage"})
-        with self.assertRaises(Forbidden):
-            pp.set_discount_ceiling(self.db, staff, 7000)
-        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
-        self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action='settings.purchase_discount_ceiling'"))
-        with self.db.transaction():                                                    # a damaged stored value
-            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?)",
-                            (self.ctx.org_id, pp.DISCOUNT_CEILING_KEY, "abc"))
-        self.assertEqual(pp.discount_ceiling(self.db, self.ctx.org_id), 6000)
+        for who in (manager, staff):
+            with self.subTest(who=who.role_code), self.assertRaises(Forbidden):
+                pp.set_discount_ceiling(self.db, who, enabled=False)
+        self.assertEqual(pp.ceiling_setting(self.db, self.ctx.org_id), {"enabled": True, "bp": 6000})
+        self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='settings.purchase_discount_ceiling'")
+                         ["n"], 1)                                                     # setUp's only
+        for damaged in ("abc", "[1]", '{"enabled": "yes", "bp": 7000}', '{"enabled": true, "bp": 50}'):
+            with self.db.transaction():
+                self.db.execute("UPDATE org_settings SET value=? WHERE org_id=? AND key=?",
+                                (damaged, self.ctx.org_id, pp.DISCOUNT_CEILING_KEY))
+            with self.subTest(damaged=damaged):
+                got = pp.ceiling_setting(self.db, self.ctx.org_id)
+                self.assertEqual(got["bp"], 7000 if "7000" in damaged else 6000)
+                self.assertEqual(got["enabled"], damaged == '{"enabled": true, "bp": 50}')   # only a real true is on
 
     # ---- nothing for whoever may not read costs
     def test_staff_without_costs_read_learn_nothing_from_the_check(self):
@@ -156,6 +172,42 @@ class N1ImplausibleDiscount(PlanBase):
         self.assertEqual((line["cheaper"]["supplier"], line["cheaper"]["diff"]), ("مورد ب", 5000))
 
 
+class CeilingSwitchOffByDefault(PlanBase):
+    """Manager 16/12/2026 (OWNER_RULES §6: new purchase behaviour ships off until the owner tries it): while the switch
+    is off nothing is judged against the ceiling, and the plan and the order cost rank discounts as before."""
+    def setUp(self):
+        super().setUp()
+        self.it = self.item("Probe Switch", public_price=10000)
+        self.months(self.it, {m: 30 for m in MONTHS12})
+        self.buy(self.it, self.s1, public=10000, net=7500, qty=10, days_ago=5)         # 25%
+        self.buy(self.it, self.s2, public=10000, net=100, qty=1, days_ago=40)          # 99%
+
+    def marks(self):
+        out = self.plan()
+        row = {r["item_id"]: r for r in out["rows"]}[self.it]
+        return out, row, {s["supplier_id"]: s["implausible"] for s in row["suppliers"]}
+
+    def test_off_by_default_nothing_is_marked(self):
+        self.assertEqual(pp.ceiling_setting(self.db, self.ctx.org_id), {"enabled": False, "bp": 6000})
+        self.assertIsNone(pp.discount_ceiling(self.db, self.ctx.org_id))
+        out, row, marks = self.marks()
+        self.assertEqual(marks, {self.s1: None, self.s2: None})
+        self.assertEqual((row["implausible_discount"], out["check_discounts"], out["discount_ceiling_bp"]), (False, [], None))
+        self.assertFalse([x for x in row["reasons"] if ODD in x])
+        self.assertEqual(row["best"]["supplier_id"], self.s2)                          # the highest discount, as before
+        line = pp.order_cost(self.db, self.ctx, [{"supplier_id": self.s1, "lines": [{"item_id": self.it, "packs": 10}]}],
+                             today=TODAY)["groups"][0]["items"][0]
+        self.assertEqual((line["cost"], line["implausible"], line["cheaper"]["diff"]), (75000, None, 74000))
+
+    def test_switched_off_again_the_marks_go_and_the_ceiling_stays(self):
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True, bp=7000)
+        _, row, marks = self.marks()
+        self.assertEqual((marks[self.s2], row["best"]["supplier_id"]), ("ceiling", self.s1))
+        self.assertEqual(pp.set_discount_ceiling(self.db, self.ctx, enabled=False), {"enabled": False, "bp": 7000})
+        _, row, marks = self.marks()
+        self.assertEqual((marks[self.s2], row["best"]["supplier_id"]), (None, self.s2))
+
+
 class NoGapRule(PlanBase):
     """Independent reviews of #841: the 20-point rule (more than 20 points above the next supplier) took a box bought at
     the list price, or a plain discount beside a real bonus deal, for the market price and pushed the ordinary offer
@@ -164,6 +216,7 @@ class NoGapRule(PlanBase):
         super().setUp()
         self.it = self.item("Probe Ordinary 25", public_price=10000)
         self.months(self.it, {m: 30 for m in MONTHS12})
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)                       # judged, and still no mark
         self.buy(self.it, self.s1, public=10000, net=7500, qty=10, days_ago=5)         # the distributor: 25%
 
     def judged(self):
@@ -258,6 +311,7 @@ class N1N9Archive(ArchiveBase):
         self.assertFalse(row["implausible_discount"])
 
     def test_an_archive_slip_says_its_old_invoice(self):
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=True)
         other = self._other()
         self.old_buy("1", vendor="84", price="100.00", net="75.00", qty="10", bonus="0", days_ago=5)   # 25%
         self.old_buy("2", vendor="85", price="100.00", net="1.00", qty="1", bonus="0", days_ago=60)    # 99%

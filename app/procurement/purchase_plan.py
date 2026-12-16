@@ -23,12 +23,13 @@ Discounts: each active supplier's latest purchase in the last year, across the p
 The program wins on the same invoice day. Free units and the net price (including fixed margins) determine
 the real discount. Unmapped archive suppliers are visible but cannot receive an order.
 Discounts are the owner's to see (costs.read), as on the smart order (#402).
-A discount that cannot be right never ranks (N1, review 15/12/2026): a real discount above the pharmacy's ceiling
-(a setting, 60% until the owner changes it) or a net price of 0. The quote stays on the screen, is never the best
-supplier nor «أرخص» on the order cost, and the row says «خصم غير منطقي — راجع» with its invoice and date
-(check_discounts). There is no rule against the other suppliers: a box bought at the list price or a real bonus deal
-is no slip (independent reviews of #841). An archive line paid 0 or less is skipped like a quantity of 0, and an
-archive line saved without its list price has no discount (N9: never today's price).
+The plausibility line (N1, review 15/12/2026) is the owner's switch, off until he turns it on (new purchase behaviour
+ships off, OWNER_RULES §6). When on, a real discount above the ceiling (60% unless he sets another) or a net price of
+0 never ranks: the quote stays on the screen, is never the best supplier nor «أرخص» on the order cost, and the row
+says «خصم غير منطقي — راجع» with its invoice and date (check_discounts). Each quote is judged on its own, never
+against the other suppliers: a box bought at the list price or a real bonus deal is no slip (independent reviews of
+#841). Always, switch or not: an archive line paid 0 or less is skipped like a quantity of 0, and an archive line
+saved without its list price has no discount (N9: never today's price).
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ from heapq import merge
 from math import floor
 
 from ..core import audit
-from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
@@ -61,9 +62,9 @@ MAX_PACKS = 100000
 KEY = "purchase_orders"
 LINE_STATUS = ("sent", "arrived", "partial", "na")
 CLASS_AR = {"regular": "منتظم", "semi": "شبه منتظم", "irregular": "متقطع", "dead": "راكد"}
-# N1 (review 15/12/2026): the plausibility line. The ceiling is the pharmacy's setting (org_settings, no database
-# change); the zero price is fixed.
-DISCOUNT_CEILING_KEY = "purchase_discount_ceiling_bp"
+# N1 (review 15/12/2026): the plausibility line. The owner's switch and its ceiling are one value in org_settings
+# ({"enabled": bool, "bp": int}, no database change), off until he turns it on; the zero price is fixed.
+DISCOUNT_CEILING_KEY = "purchase_discount_ceiling"
 DISCOUNT_CEILING_DEFAULT = 6000          # 60%: a real discount above it is a slip to check, not the best price
 DISCOUNT_CEILING_MIN, DISCOUNT_CEILING_MAX = 100, 10000
 IMPLAUSIBLE_AR = "خصم غير منطقي — راجع"
@@ -396,39 +397,62 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
 
 
 # ------------------------------------------------------------------ the plausibility line (N1, review 15/12/2026)
-def discount_ceiling(db: Database, org_id: str) -> int:
-    """The pharmacy's ceiling for a believable real purchase discount, in basis points; 60% until it is set.
-    A damaged stored value reads as the default."""
+def ceiling_setting(db: Database, org_id: str) -> dict:
+    """The owner's switch for the plausibility line and its ceiling in basis points: {"enabled": bool, "bp": int}.
+    Off, 60%, until he sets it; a missing or damaged value reads as off, and a damaged ceiling as 60%."""
+    out = {"enabled": False, "bp": DISCOUNT_CEILING_DEFAULT}
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, DISCOUNT_CEILING_KEY))
     try:
-        v = int(str(r["value"]).strip()) if r else DISCOUNT_CEILING_DEFAULT
+        v = json.loads(r["value"]) if r else {}
     except (TypeError, ValueError):
-        return DISCOUNT_CEILING_DEFAULT
-    return v if DISCOUNT_CEILING_MIN <= v <= DISCOUNT_CEILING_MAX else DISCOUNT_CEILING_DEFAULT
+        return out
+    if not isinstance(v, dict):
+        return out
+    bp = v.get("bp")
+    if isinstance(bp, int) and not isinstance(bp, bool) and DISCOUNT_CEILING_MIN <= bp <= DISCOUNT_CEILING_MAX:
+        out["bp"] = bp
+    out["enabled"] = v.get("enabled") is True
+    return out
 
 
-def set_discount_ceiling(db: Database, ctx: Context, bp) -> int:
-    """Set the ceiling (basis points, 6000 = 60%), with its audit record. Nothing else changes: the plan and the
-    order cost read it on their next call."""
+def discount_ceiling(db: Database, org_id: str) -> int | None:
+    """The ceiling the plan and the order cost judge with, or None while the owner's switch is off."""
+    s = ceiling_setting(db, org_id)
+    return s["bp"] if s["enabled"] else None
+
+
+def set_discount_ceiling(db: Database, ctx: Context, *, enabled, bp=None) -> dict:
+    """The owner turns the plausibility line on or off and may set its ceiling (basis points, 6000 = 60%; None keeps
+    the one stored), with its audit record. The plan and the order cost read it on their next call."""
     ctx.require("settings.manage")
-    from ..core.numbers import whole_number
-    try:
-        n = whole_number(bp)
-    except (TypeError, ValueError):
-        raise ValidationFailed("سقف الخصم لازم رقم صحيح") from None
-    if not DISCOUNT_CEILING_MIN <= n <= DISCOUNT_CEILING_MAX:
-        raise ValidationFailed("سقف الخصم لازم من 1% لـ 100%")
+    if not ctx.is_owner:
+        raise Forbidden("تشغيل فحص الخصم غير المنطقي وإيقافه للمالك فقط", code="owner_only")
+    if not isinstance(enabled, bool):
+        raise ValidationFailed("اختر تشغيل الفحص أو إيقافه", code="switch_invalid")
+    n = None
+    if bp is not None:
+        from ..core.numbers import whole_number
+        try:
+            n = whole_number(bp)
+        except (TypeError, ValueError):
+            raise ValidationFailed("يجب أن يكون سقف الخصم رقمًا صحيحًا") from None
+        if not DISCOUNT_CEILING_MIN <= n <= DISCOUNT_CEILING_MAX:
+            raise ValidationFailed("يجب أن يكون سقف الخصم بين 1% و100%")
     with db.transaction():
-        before = discount_ceiling(db, ctx.org_id)
+        before = ceiling_setting(db, ctx.org_id)
+        after = {"enabled": enabled, "bp": before["bp"] if n is None else n}
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key)"
-                   " DO UPDATE SET value=excluded.value", (ctx.org_id, DISCOUNT_CEILING_KEY, str(n)))
+                   " DO UPDATE SET value=excluded.value", (ctx.org_id, DISCOUNT_CEILING_KEY, json.dumps(after)))
         audit.record(db, ctx, "settings.purchase_discount_ceiling", "organization", ctx.org_id,
-                     before={"bp": before}, after={"bp": n})
-    return n
+                     before=before, after=after)
+    return after
 
 
-def _doubt(rec: dict, ceiling: int) -> str | None:
-    """What is wrong with one purchase's price on its own: paid 0, or a real discount above the ceiling."""
+def _doubt(rec: dict, ceiling: int | None) -> str | None:
+    """What is wrong with one purchase's price on its own: paid 0, or a real discount above the ceiling. Nothing
+    while the owner's switch is off (ceiling None)."""
+    if ceiling is None:
+        return None
     net, bp = rec.get("unit_net_price"), rec.get("discount_bp")
     if net is not None and int(net) <= 0:
         return "zero_price"
@@ -693,7 +717,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
         iid = it["id"]
         counts[cls] += 1
         histories = per.get(iid, {})
-        if see:
+        if ceiling is not None:                    # the owner's switch is on (and he may read costs)
             _judge([recs[0] for recs in histories.values()], ceiling)
         side = []
         for recs in histories.values():
@@ -868,7 +892,8 @@ def order_cost(db: Database, ctx: Context, groups, *, today: date | None = None)
     ceiling = discount_ceiling(db, ctx.org_id)
     prices = {}
     for iid, histories in per.items():
-        _judge([recs[0] for recs in histories.values()], ceiling)        # the same line as the plan (N1)
+        if ceiling is not None:                    # the same line as the plan (N1), while the owner's switch is on
+            _judge([recs[0] for recs in histories.values()], ceiling)
         for key, recs in histories.items():
             rec = recs[0]
             if key[0] != "program" or not rec.get("supplier_id"):
