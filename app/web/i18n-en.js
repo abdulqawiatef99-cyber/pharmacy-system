@@ -126,6 +126,7 @@ window.I18N_EN = {
 "أكتر من المتاح (0)": "More than available (0)",
 "علبة + شريط": "Box + strip",
 "الكمية غير صحيحة: اكتب عدد العلب وعدد الشرايط أرقام صحيحة": "Invalid quantity: enter the boxes and strips as whole numbers",
+"الكمية غير صحيحة: اكتب عدد صحيح": "Invalid quantity: enter a whole number",
 "التحديث ما بدأش والبرنامج ما اتقفلش": "The update did not start and the program was not stopped",
 "إعدادات إدخال الشراء": "Purchase entry settings",
 "الصنف أول خانة. حرّك باقي الخانات لتغيير ترتيب الإدخال بزر Enter.": "Item comes first. Move the remaining fields to change the order for Enter.",
