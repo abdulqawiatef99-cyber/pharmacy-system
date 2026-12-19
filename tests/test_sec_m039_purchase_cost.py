@@ -41,6 +41,9 @@ class TestPurchaseCostHidden(Base):
         self.assertNotIn("discount_bp", got["lines"][0])
         self.assertNotIn("computed_total", got["invoice"])
         self.assertNotIn("declared_total", got["invoice"])
+        self.assertNotIn("pay_amount", got["invoice"])             # the raw column of the hidden «pay»
+        # full review 15/12, N6: an issue's figures are the same price (tests/test_approved_purchase_issues_cost.py)
+        self.assertFalse([i for i in got["issues"] + got["invoice"]["acknowledged_issues"] if "details" in i])
         self.assertEqual(self.p.get(self.ctx, self.inv)["lines"][0]["unit_net_price"], 3000)   # the owner still sees it
 
     def test_the_supplier_account_hides_the_invoice_totals_without_money_permission(self):
