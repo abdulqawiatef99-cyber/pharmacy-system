@@ -921,6 +921,8 @@ window.I18N_EN = {
 "التغيير بيشتغل بعد ما تقفل البرنامج وتفتحه تاني.": "The change works after you close the program and open it again.",
 "التقارير": "Reports",
 "التقرير": "Report",
+"التكلفة مش معروفة": "Cost not recorded",
+"ج للوحدة": "EGP per unit",
 "التكلفة المحبوسة": "Money tied up",
 "التليفون": "Phone",
 "التنزيل فشل": "Download failed",

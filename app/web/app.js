@@ -9249,6 +9249,18 @@ function lineDiscount(l) {
   return `<span class="line-note line-disc"><span>خصم</span> <bdi>${money(l.line_discount)}</bdi> <span>ج</span> <bdi>(${pct(l.line_discount_bp)}%)</bdi>${l.invoice_share ? ` <span>+ نصيبه من خصم الفاتورة</span> <bdi>${money(l.invoice_share)}</bdi>` : ""}</span>`;
 }
 
+// owner 20/12/2026: «إظهار للمالك نسبة خصم الأصناف و سعر الشراء او التكلفة». The server sends these figures to the
+// owner's own invoice only (sales.service._owner_line_costs), so nothing here decides who may read them; a line with
+// no recorded cost says so instead of showing a made-up one.
+function lineOwnerMoney(l) {
+  if (l.cost === undefined) return "";
+  const disc = `<span>خصم</span> <bdi>${pct(l.line_discount_bp || 0)}%</bdi>`;
+  if (l.cost == null) return `<span class="line-note line-cost">${disc} <span>·</span> <span>التكلفة مش معروفة</span></span>`;
+  const each = l.cost_unit != null && l.qty_base > 1 ? ` <span class="small"><bdi>${money(l.cost_unit)}</bdi> ج للوحدة</span>` : "";
+  return `<span class="line-note line-cost">${disc} <span>·</span> <span>التكلفة</span> <bdi>${money(l.cost)}</bdi> <span>ج</span>${each}`
+    + (l.margin != null ? ` <span>·</span> <span>الربح</span> <bdi>${money(l.margin)}</bdi> <span>ج</span>` : "") + `</span>`;
+}
+
 // owner 10/12/2026 (the inspectors' test purchase): an item with a legal dispensing rule opens a full-screen red
 // warning the cashier must close himself; the second warning comes on saving (renderFindings, reg_* findings)
 // the red warning once per ingredient per invoice, for the sale screen and the exchange screen (Codex P2 on #789)
@@ -9300,6 +9312,7 @@ function renderCart(findings = null) {
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${l.item.stock != null ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
+          ${lineOwnerMoney(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
