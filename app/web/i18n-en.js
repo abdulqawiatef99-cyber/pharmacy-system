@@ -5,6 +5,8 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+"افتحها بموافقة": "Open it with an approval",
+"موظف تاني": "another member of staff",
 "اكتب بيانات الروشتة": "Type the prescription details",
 "حقن ممنوع صرفها من الصيدلية": "Injections may not be dispensed by the pharmacy",
 "حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس": "Injection: may not be dispensed by the pharmacy, only through a licensed medical facility",
