@@ -804,6 +804,7 @@ const PRINT_DOCS = {
   receipt: { api: "/api/print/receipt/", page: "/receipt/", sent: "✓ أُرسل الإيصال للطابعة" },
   return: { api: "/api/print/return-receipt/", page: "/return-receipt/", sent: "✓ أُرسل إيصال المرتجع للطابعة" },
   shift: { api: "/api/print/shift-report/", page: "/shift-report/", sent: "✓ أُرسل تقرير الشيفت للطابعة" },
+  "shift-slip": { api: "/api/print/shift-slip/", page: "/shift-slip/", sent: "✓ أُرسل إيصال التسليم للطابعة" },
   "supplier-return": { api: "/api/print/supplier-return/", page: "/supplier-return/", sent: "✓ أُرسل إذن المرتجع للطابعة" },
 };
 async function printDoc(kind, id, { given = 0, modal = false } = {}) {
@@ -10193,7 +10194,9 @@ function wireHunt() {
       } catch (er) { toast(er.message, true); }
       return;
     }
-    const slip = e.target.closest("[data-slip]"); if (slip) { printInFrame(`/shift-slip/${encodeURIComponent(slip.dataset.slip)}`); return; }
+    // the short hand-over slip prints on the till's receipt printer like every other paper: its page went through
+    // the browser's print dialog and the printer's own driver drew the Arabic as «؟» (owner 20/12/2026)
+    const slip = e.target.closest("[data-slip]"); if (slip) { withBusy(slip, () => printDoc("shift-slip", slip.dataset.slip, { modal: true })); return; }
     const b = e.target.closest(".shHunt"); if (!b) return;
     try {
       const h = await api(`/api/cash/shifts/${b.dataset.id}/hunt`), row = (x) => `<li>فاتورة ${x.sale_no}: الإجمالي ${money(x.total)}، نقدي ${money(x.paid_cash)}</li>`;
@@ -10439,11 +10442,11 @@ async function viewShift(opts = {}) {
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
       const slipUrl = `/shift-slip/${encodeURIComponent(r.id)}`;
-      app.querySelector("[data-slip]").addEventListener("click", () => printInFrame(slipUrl));
+      app.querySelector("[data-slip]").addEventListener("click", () => withBusy(app.querySelector("[data-slip]"), () => printDoc("shift-slip", r.id, { modal: true })));
       // the owner and the manager get the full report; a cashier who may not see the drawer's figures gets the
       // short hand-over slip (owner 14/12/2026: the employee's paper without all these details)
       if (ME.permissions.includes("cash.see_expected")) printDoc("shift", r.id);   // straight to the receipt printer
-      else printInFrame(slipUrl);
+      else printDoc("shift-slip", r.id);
     };
     const body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
     if (floatAck) body.float_ack = true;
