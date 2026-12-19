@@ -5,6 +5,10 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+"دي محتاجة دخول بكلمة المرور": "This needs a sign-in with your password",
+"إنت داخل بالرقم السري، وده بيفتح البيع والمرتجع بس. ادخل بكلمة المرور بتاعتك وهتفتح الشاشة من غير موافقة حد.": "You signed in with your PIN, which opens selling and returns only. Sign in with your own password and the screen opens with no one's approval.",
+"ادخل بكلمة المرور": "Sign in with your password",
+"اطلب موافقة المالك أو المدير": "Ask the owner or a manager to approve",
 "اكتب بيانات الروشتة": "Type the prescription details",
 "حقن ممنوع صرفها من الصيدلية": "Injections may not be dispensed by the pharmacy",
 "حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس": "Injection: may not be dispensed by the pharmacy, only through a licensed medical facility",

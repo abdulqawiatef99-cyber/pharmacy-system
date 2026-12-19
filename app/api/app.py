@@ -664,7 +664,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         IS an approval — the owner's or the manager's PIN and a written reason — and the screen can only ask for it
         with a challenge. That refusal keeps its code, its 409 and its sentence: only a challenge is added, and only
         when it names cash.close, so every other refusal hands nothing, exactly as before."""
-        if e.code == "approval_required":
+        if e.code in ("approval_required", "pin_session_limited"):    # the PIN cut still offers the approval
             return True
         # the open over a delivery nobody checked is the same exception as the close (owner 10/12): without a
         # challenge the screen could never ask for the PIN, and a guard with no way out shuts the shop
