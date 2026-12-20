@@ -24,7 +24,8 @@ class TestBackupPerDevice(DBTestCase):
         super().setUp()
         self.usb = self.tmp / "usb"
         self.usb.mkdir()
-        self.cfg = {**autobackup.DEFAULTS, "keep_last": 2, "keep_daily": 0, "keep_weekly": 0,
+        # the flash drive has its own retention (full review 2026-12-15, P1-3)
+        self.cfg = {**autobackup.DEFAULTS, "offsite_keep_last": 2, "offsite_keep_daily": 0, "offsite_keep_weekly": 0,
                     "offsite_dir": str(self.usb)}
 
     def pc(self, label: str, host: str) -> AutoBackup:
