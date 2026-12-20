@@ -6153,6 +6153,10 @@ function renderBackup(b) {
       <div><b>نسخة خارج الجهاز</b>
         <label class="f">ذاكرة فلاش أو قرص خارجي أو مجلد Google Drive على الجهاز (المسار كامل)
           <input name="offsite_dir" value="${esc(c.offsite_dir)}" placeholder="E:\\نسخ الصيدلية" dir="auto"></label>
+        <label class="f">على الفلاشة: آخر <input class="narrow" type="number" name="offsite_keep_last" min="1" max="100" value="${c.offsite_keep_last ?? 10}"> نسخ</label>
+        <label class="f">+ نسخة من كل يوم لآخر <input class="narrow" type="number" name="offsite_keep_daily" min="0" max="60" value="${c.offsite_keep_daily ?? 7}"> يوم</label>
+        <label class="f">+ نسخة من كل أسبوع لآخر <input class="narrow" type="number" name="offsite_keep_weekly" min="0" max="52" value="${c.offsite_keep_weekly ?? 4}"> أسابيع</label>
+        <p class="muted">الفلاشة ليها عدد نسخ لوحدها عشان ماتتمليش؛ ولو اتملت، أقدم نسخة عليها بتتمسح الأول.</p>
         ${!c.offsite_dir ? `<p class="badge b-warn">⚠ لا توجد نسخة خارج الجهاز — إذا تعطل الجهاز ستضيع النسخ معه</p>`
           : b.offsite_stale ? `<p class="badge b-warn">⚠ آخر نسخة خارج الجهاز ${st.offsite_at ? esc(st.offsite_at.slice(0, 10)) : "لا يوجد"}${st.offsite_error ? ` — ${esc(st.offsite_error)}` : ""}</p>`
           : `<p class="badge b-ok">✓ آخر نسخة خارج الجهاز ${esc(stamp(st.offsite_at))}</p>`}</div>
@@ -6168,6 +6172,8 @@ function renderBackup(b) {
       renderBackup(await api("/api/backup", { method: "PUT", body: {
         interval_min: +f.querySelector("[name=interval_min]:checked").value, on_shift_close: f.on_shift_close.checked,
         keep_last: +f.keep_last.value, keep_daily: +f.keep_daily.value, keep_weekly: +f.keep_weekly.value,
+        offsite_keep_last: +f.offsite_keep_last.value, offsite_keep_daily: +f.offsite_keep_daily.value,
+        offsite_keep_weekly: +f.offsite_keep_weekly.value,
         offsite_dir: f.offsite_dir.value } }));
       toast("تم الحفظ");
     } catch (err) { toast(err.message, true); }
@@ -7428,6 +7434,7 @@ async function viewHikmaClaim() {
     <p class="muted">مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).</p>
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
     <details id="hkSet"><summary>عميل كل فرع والدفعة المقدمة</summary><div id="hkSetBox" class="muted">…</div></details>
+    <div id="hkLine" class="mt"></div>
     <div id="hkOut"></div></section>`;
   let R = null, REGEN = null, WHY = "";
   // Display only: keep the signed amounts used by issue, regeneration and export.
@@ -7456,6 +7463,41 @@ async function viewHikmaClaim() {
     });
   };
   $("#hkSet").addEventListener("toggle", () => { if ($("#hkSet").open) drawSet().catch((er) => toast(er.message, true)); });
+  // Plan item 9 (Instinct's reviewers on dc36ff45): the line «حق المستشفى» stays off until the owner turns it on here.
+  // Whoever opens the claim sees whether it is on; the owner alone gets the button, with what it changes said before it
+  // (the server refuses anyone else, and a PIN session never holds the right).
+  const drawLine = async () => {
+    const st = await api("/api/settings/hikma-claim/counter-line");
+    const box = $("#hkLine");
+    if (!box) return;                                  // the screen moved on while the state was read
+    const on = st.counter_store_line;
+    box.innerHTML = `<p class="${on ? "t-ok" : "muted"}">${on
+      ? "✓ سطر «حق المستشفى» شغال: مبيعات مخزن المستشفى اللي اتدفعت عند الكاشير بيتخصم منها حق المستشفى، والتحويل اللي عليه «الفلوس ماوصلتش» بيتطالب بيه."
+      : "سطر «حق المستشفى» مقفول: مبيعات مخزن المستشفى اللي اتدفعت عند الكاشير مش محسوبة، والتحويل اللي عليه «الفلوس ماوصلتش» بيتحسب مدفوع."}</p>
+      ${st.can_switch ? `${on ? "" : `<p class="t-warn small">قبل ما تشغّله: أي مطالبة مسجلة قبل كده فيها فاتورة من مخزن المستشفى اتدفعت عند الكاشير، أو تحويل عليه «الفلوس ماوصلتش»، هتظهر «اتغيرت» في «قارن». ده الفرق اللي السطر بيحسبه، مش غلطة.</p>`}
+        <button class="btn small ${on ? "secondary" : ""}" id="hkLineTog">${on ? "اقفل سطر «حق المستشفى»" : "شغّل سطر «حق المستشفى»"}</button>` : ""}`;
+    $("#hkLineTog")?.addEventListener("click", () => withBusy($("#hkLineTog"), async () => {
+      try {
+        await api("/api/settings/hikma-claim/counter-line", { method: "PUT", body: { counter_store_line: !on } });
+        toast("اتحفظ");
+        await drawLine();
+        if (R) $("#hkGo").click();                     // the claim on the screen is read again with the new state
+      } catch (er) { toast(er.message, true); }
+    }));
+  };
+  drawLine().catch((er) => { const b = $("#hkLine"); if (b) { b.className = "small t-warn"; b.textContent = er.message; } });
+  // The hospital's share of its own goods sold at the counter, on its own line, so the parts on the screen add up to
+  // the total. While the line is off, the same figure is a warning beside the claim and is not counted in it.
+  const counterLine = (cs) => {
+    if (!cs || !(cs.due || cs.back)) return "";
+    if (!cs.applied) return `<p class="t-warn">⚠ مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى فيها <b>${money(cs.due)}</b> ج مش محسوب في المطالبة، لأن السطر ده مقفول.</p>`;
+    return `<h2>مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى</h2>
+      ${cs.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th></tr></thead><tbody>${cs.lines.map((l) => `<tr class="${l.no_cost ? "has-err" : ""}"><td>${esc(l.name || "")}${l.no_cost ? ` <span class="badge b-warn">⚠ من غير تكلفة</span>` : ""}</td><td class="num">${l.qty}</td><td class="num">${money(l.value)}</td><td class="num">${money(l.cost)}</td></tr>`).join("")}</tbody>
+        <tfoot><tr><th>الإجمالي</th><th></th><th class="num">${money(cs.value)}</th><th class="num">${money(cs.cost)}</th></tr></tfoot></table>
+        <p class="muted small">عدد الفواتير: <b>${cs.invoices}</b></p>` : ""}
+      ${cs.due ? `<p class="t-warn">يُخصم: حق المستشفى في البضاعة دي (التكلفة + نص الربح) <b>${money(cs.due)}</b></p>` : ""}
+      ${cs.back ? `<p class="t-ok">يُضاف: مرتجعات وإلغاءات من فواتير السطر ده بعد المطالبة اللي خصمته <b>${money(cs.back)}</b></p>` : ""}`;
+  };
   const rowsOf = (part) => part.lines.map((l) => `<tr class="${l.below_cost || l.no_cost ? "has-err" : ""}"><td>${esc(l.name || "")}${l.no_cost ? ` <span class="badge b-warn">⚠ من غير تكلفة</span>` : ""}</td><td class="num">${l.qty}</td><td class="num">${money(l.value)}</td><td class="num">${money(l.cost)}</td><td class="num">${money(l.margin)}</td><td class="num">${pct(l.margin_bp)}%</td></tr>`).join("");
   const sec = (title, part, dueLabel) => `<h2>${title}</h2>${part.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th><th>الربح</th><th>%</th></tr></thead><tbody>${rowsOf(part)}</tbody>
     <tfoot><tr><th>الإجمالي (${part.lines.length} صنف)</th><th></th><th class="num">${money(part.value)}</th><th class="num">${money(part.cost)}</th><th class="num">${money(part.margin)}</th><th></th></tr></tfoot></table>
@@ -7530,6 +7572,7 @@ async function viewHikmaClaim() {
       <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
       ${sec("مخزن الصيدلية", R.pharmacy, "المطلوب")}${sec("مخزن مستشفيات الحكمة", R.hospital, "نصيبنا")}
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
+      ${counterLine(R.counter_store)}
       <div class="totals"><div>إجمالي مستحقات الفترة<b>${money(Math.max(0, R.due))}</b></div><div>− الدفعة المقدمة<b>${money(R.advance)}</b></div>
         <div>صافي الفترة<b>${money(R.net)}</b></div><div>+ دفعة الفترة الجاية<b>${money(R.next_advance)}</b></div><div>إجمالي المطلوب<b>${money(Math.max(0, R.total))}</b></div></div>
       ${hospitalCredit(R.total)}
@@ -7592,8 +7635,17 @@ async function viewHikmaClaim() {
         ? { name: title, columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), M("الربح"), Tx("ملاحظة")], rows: p.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.margin, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, p.value, p.cost, p.margin, ""] }
         : { name: title, columns: [Tx("الصنف"), N("الكمية"), M("الإجمالي")], rows: p.lines.map((l) => [l.name, l.qty, l.value]), total: ["الإجمالي", null, p.value] });
     }
+    const cs = R.counter_store && R.counter_store.applied ? R.counter_store : null;
+    if (cs && cs.lines.length) {
+      sh.push(internal
+        ? { name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), Tx("ملاحظة")], rows: cs.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, cs.value, cs.cost, ""] }
+        : { name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), N("الكمية"), M("الإجمالي")], rows: cs.lines.map((l) => [l.name, l.qty, l.value]), total: ["الإجمالي", null, cs.value] });
+    }
     const sum = [["مخزن الصيدلية: المطلوب", R.pharmacy.due], ["مخزن المستشفى: نصيب الصيدلية", R.hospital.due]];
     if (R.previous_returns.rows.length) sum.push(["يُخصم: مرتجعات عن مطالبات سابقة", -R.previous_returns.due]);
+    // Instinct's reviewers on dc36ff45 (P2): with the line on, the total had it inside and the rows above it did not
+    if (cs && cs.due) sum.push(["يُخصم: مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى", -cs.due]);
+    if (cs && cs.back) sum.push(["يُضاف: مرتجعات وإلغاءات من فواتير «حق المستشفى» بعد المطالبة اللي خصمته", cs.back]);
     sum.push(["إجمالي مستحقات الفترة", R.due], ["الدفعة المقدمة", -R.advance], ["صافي الفترة", R.net], ["دفعة الفترة الجاية", R.next_advance], ["إجمالي المطلوب", R.total]);
     sh.push({ name: "الملخص", columns: [Tx("البند"), M("المبلغ")], rows: sum });
     return sh;
