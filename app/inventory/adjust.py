@@ -3,6 +3,8 @@
 - Expired or damaged stock is destroyed (إعدام): movement 'damage'.
 - Lost / not found, entry mistakes, surplus found, recall: movement 'adjustment'.
 Each movement keeps the item's average cost at that moment, so the loss report can value it.
+A hand increase meets the count's own ceilings (check_increase): above the hard maximum it is refused, above the
+reason threshold it needs a written reason and the owner and the managers are told (review 15/12/2026 N8).
 """
 from __future__ import annotations
 
@@ -51,6 +53,34 @@ def check_reason(reason: str, note: str | None, up: bool) -> str | None:
     if reason == "other" and not note:
         raise ValidationFailed("اكتب السبب")
     return note
+
+
+def check_increase(qty: int, note: str | None) -> bool:
+    """Review 15/12/2026 N8: a hand increase had no ceiling, so «+5,000,000,000 found» (a slipped key, a few extra
+    zeros) became stock the sale screen sells from. It now meets the count's own numbers, read from the count at
+    the call: one rule and one number for both (counting.COUNT_HARD_MAX, counting.COUNT_REASON_ABOVE).
+    It is judged by what it adds (a typed new balance by the difference), so a «+3 found» on an item that already
+    holds a lot asks nothing. Above the hard maximum: refused, with or without a reason. Above the reason
+    threshold: passes only with a written reason in the note (5 letters at least, as the count asks). `note` is
+    check_reason()'s answer. True when the increase is large: the owner and the managers are told."""
+    from .counting import COUNT_HARD_MAX, COUNT_REASON_ABOVE
+    if qty > COUNT_HARD_MAX:
+        raise ValidationFailed(f"الزيادة {qty:,} وحدة أكثر من {COUNT_HARD_MAX:,} وحدة وغير مقبولة في تسوية الرصيد."
+                               " راجع الرقم: ربما كُتب صفر زائد",
+                               code="adjust_qty_over_ceiling", details={"qty": qty, "max": COUNT_HARD_MAX})
+    if qty <= COUNT_REASON_ABOVE:
+        return False
+    if len(note or "") < 5:
+        raise ValidationFailed(f"الزيادة {qty:,} وحدة كبيرة (أكثر من {COUNT_REASON_ABOVE:,}). راجع الرقم، وإن كان"
+                               " صحيحًا فاكتب سببًا واضحًا لهذه الكمية في خانة الملاحظة (5 أحرف على الأقل)",
+                               code="adjust_reason_required", details={"qty": qty, "above": COUNT_REASON_ABOVE})
+    return True
+
+
+def _pounds(piasters: int) -> str:
+    """Whole piasters as pounds for a notice, with no float on the way (1234567 -> 12,345.67)."""
+    sign, p = ("-" if piasters < 0 else ""), abs(piasters)
+    return f"{sign}{p // 100:,}.{p % 100:02d}"
 
 
 def plan_take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | None, reason: str,
@@ -158,6 +188,9 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:
             raise ValidationFailed("لا يوجد تغيير في الرصيد")
         note = check_reason(reason, note, qty_delta > 0)
+        # the count's ceilings, before any lot is made or any stock moves (review 15/12/2026 N8). A decrease meets
+        # none: it never goes below the recorded stock, and every hand decrease already tells the owner (stock_loss)
+        large = qty_delta > 0 and check_increase(qty_delta, note)
         if typed and qty_delta < 0:
             raise ValidationFailed("التشغيلة الجديدة للزيادة فقط؛ النقص يتسجل على تشغيلة موجودة", code="new_lot_increase_only")
         expired = False
@@ -229,6 +262,13 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             else:
                 notify.emit(db, ctx, "stock_loss", "warning", f"{label(reason)}: {name} — {-qty_delta} وحدة ({worth})",
                             note, "item", item_id)
+        if large:
+            # OWNER_RULES section 7: a large quantity that passes with a written reason tells the owner and the
+            # managers, as the count does (count_large_accepted); with what it added at cost, and the reason
+            worth = f"{_pounds(value)} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
+            notify.emit(db, ctx, "adjust_large_accepted", "warning",
+                        f"تسوية رصيد: قُبلت كمية كبيرة بسبب مكتوب — {name}: +{qty_delta:,} وحدة",
+                        f"{label(reason)} ({worth}). السبب: {note}", "item", item_id)
     if typed:
         # Codex on #798 (P1): a lot made here can be one a recall notice already names. The purchase approval runs
         # the matching for its new lots; this door did not, so the found units had no recall alert at all.
