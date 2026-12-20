@@ -11,6 +11,9 @@ from app.core.permissions import DEFAULT_ROLES, ROLES_VERSION
 from app.sales.service import Sales
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base, T
+from tests.clockpin import pinned_day
+
+load_tests = pinned_day(T)
 
 PW = "Staff-Pass-2026"
 
