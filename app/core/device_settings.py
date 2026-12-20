@@ -321,8 +321,34 @@ def _logo_ok(raw: str) -> bool:
         return False
 
 
-def _apply(db: Database, org_id: str, snap: dict, groups: list[str]) -> dict:
-    """Write the chosen groups (caller holds the transaction). Returns what changed, for the audit record."""
+def _calibration_to_device(db: Database, org_id: str, branch_id: str, register_id: int, value: str) -> str:
+    """M-024: the calibration inside a restored record is the numbers of the device it came from, so it lands
+    on this device's own row. Returns the record to keep for the pharmacy, with those numbers back at the
+    program defaults: a device added later starts there, never at another device's."""
+    from ..printing.settings import CALIBRATION_KEYS, DEFAULTS
+    try:
+        cfg = json.loads(value)
+    except ValueError:
+        return value
+    if not isinstance(cfg, dict):
+        return value
+    keys = [k for k in CALIBRATION_KEYS if k in cfg]
+    if not keys:
+        return value
+    # a register id is unique per branch (the key is org + branch + id): without the branch the numbers
+    # would land on every branch's register with the same id
+    db.execute("UPDATE registers SET " + ", ".join(f"{k}=?" for k in keys)
+               + " WHERE org_id=? AND branch_id=? AND id=?",
+               (*[cfg[k] for k in keys], org_id, branch_id, register_id))
+    for k in keys:
+        cfg[k] = DEFAULTS[k]
+    return json.dumps(cfg, ensure_ascii=False)
+
+
+def _apply(db: Database, org_id: str, snap: dict, groups: list[str], register_id: int | None = None,
+           branch_id: str | None = None) -> dict:
+    """Write the chosen groups (caller holds the transaction). Returns what changed, for the audit record.
+    `register_id` (with its `branch_id`) is the device doing the restore: the label calibration goes there (M-024)."""
     changed: dict = {}
     for g in groups:
         if g == "cards":
@@ -361,6 +387,8 @@ def _apply(db: Database, org_id: str, snap: dict, groups: list[str]) -> dict:
                 val, dropped = _clean_receipt(val)
                 if dropped:
                     changed["receipt_dropped"] = dropped
+                if register_id is not None and branch_id is not None:
+                    val = _calibration_to_device(db, org_id, branch_id, register_id, val)
             elif key in _CASH_KEYS:
                 # review full-2026-12-04 M-130: the money settings of an old copy are validated here, with the
                 # same rules the screens use, instead of being copied as they come
@@ -450,7 +478,7 @@ def restore(db: Database, ctx: Context, src: dict, chosen) -> dict:
     groups = _groups(chosen)
     snap = read_source(src)
     with db.transaction():
-        changed = _apply(db, ctx.org_id, snap, groups)
+        changed = _apply(db, ctx.org_id, snap, groups, ctx.register_id, ctx.branch_id)
         audit.record(db, ctx, "settings.restore_devices", "organization", ctx.org_id,
                      after={"source": src["name"], "kind": src["kind"], "groups": groups, "changed": changed})
     return {"groups": groups, "changed": sorted(changed)}
@@ -490,8 +518,10 @@ def carry_in(db: Database, data_dir: Path, org_id: str, user_id: str | None) -> 
                              and c.get("kind") in ("card", "transfer") and isinstance(c.get("name"), str) and c["name"].strip()]}
         for c in snap["channels"]:
             c["is_active"], c["sort"] = int(bool(c.get("is_active", 1))), int(c.get("sort") or 0)
+        main = db.one("SELECT branch_id, id FROM registers WHERE org_id=? ORDER BY branch_id, id LIMIT 1", (org_id,))
         with db.transaction():
-            changed = _apply(db, org_id, snap, list(CARRY_GROUPS))
+            changed = _apply(db, org_id, snap, list(CARRY_GROUPS),
+                             main["id"] if main else None, main["branch_id"] if main else None)
             audit.record(db, None, "settings.restore_devices", "organization", org_id,
                          after={"source": CARRY_FILE, "kind": "clean_start", "groups": list(CARRY_GROUPS),
                                 "changed": changed}, org_id=org_id, user_id=user_id)

@@ -4786,7 +4786,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..printing import barcode as bc, labels as lb, service as ps, settings as rs
         ctx = ctx_of(req)
         ctx.require("items.read")
-        cfg = rs.get(db, ctx.org_id)
+        cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))
         w, h = ps.label_size(cfg, req.query_params.get("size"))
         wanted = []
         for part in (req.query_params.get("items") or "").split(",")[:200]:
@@ -4946,7 +4946,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(rs.save(db, ctx, await body(req)))
         cfg = rs.get(db, ctx.org_id)
-        return J({**cfg, "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"]})
+        device = registers.current(db, ctx)
+        # M-024: the screen shows (and saves) the calibration of the device it is open on
+        return J({**cfg, **rs.calibration(device, cfg),
+                  "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"],
+                  "device_register": {"id": device["id"], "name": device["name"]} if device else None})
 
     @handler
     async def health(req):
