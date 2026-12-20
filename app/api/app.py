@@ -4194,6 +4194,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(hk.settings(db, ctx.org_id))
 
     @handler
+    async def hikma_counter_line_api(req):
+        """The claim's line «مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى» (plan item 9), off by default.
+        Whoever reads the claim sees whether it is on; the owner alone switches it, in a password session (a PIN session
+        never holds settings.manage), and `set_counter_line` writes the audit row."""
+        from ..reports import hikma_claim as hk
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(hk.set_counter_line(db, ctx, b.get(hk.COUNTER_FLAG)))
+        ctx.require("costs.read")
+        ctx.require("sales.totals")
+        return J({hk.COUNTER_FLAG: hk.counter_line_on(db, ctx.org_id),
+                  "can_switch": ctx.is_owner and ctx.can("settings.manage")})
+
+    @handler
     async def day_review_api(req):
         from ..reports.day_review import day_review
         return J(await off_loop(day_review, db, ctx_of(req), req.query_params.get("day") or None))
@@ -5185,6 +5200,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
         Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
