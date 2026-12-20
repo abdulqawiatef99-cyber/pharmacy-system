@@ -413,7 +413,7 @@ class CashDrawer:
             if override:      # the open went through over deliveries nobody checked: named, reasoned, and told
                 audit.record(self.db, ctx, "cash.delivery_override_open", "cash_shift", sid,
                              after={"count": unchecked, "reason": (note or "").strip(),
-                                    "authorized_by": override})
+                                    "authorized_by": override, "self_approved": override == ctx.user_id})
                 notify.emit(self.db, ctx, "cash_delivery_override", "warning",
                             f"فتح شيفت وفيه {unchecked} فاتورة توصيل تسليمها لم يُسجَّل",
                             f"السبب: {(note or '').strip()}", "cash_shift", sid)
@@ -602,7 +602,7 @@ class CashDrawer:
             if override:
                 audit.record(self.db, ctx, "cash.delivery_override", "cash_shift", sid,
                              after={"count": held, "amount": held_amount, "reason": (note or "").strip(),
-                                    "authorized_by": override})
+                                    "authorized_by": override, "self_approved": override == ctx.user_id})
                 notify.emit(self.db, ctx, "cash_delivery_override", "warning",
                             f"تقفيل شيفت وفيه {held} فاتورة توصيل نقديتها لم تُستلم",
                             f"المبلغ {_pounds(held_amount)} ج · السبب: {(note or '').strip()}",
