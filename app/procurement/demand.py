@@ -10,7 +10,10 @@ unread in the archive (estock_archive.py, read-only). Rules:
   (Back_Sales_details) for that sale hold beyond it, in the sale's month, never below zero (no double count);
 - one event per invoice: an item on one invoice is one sale, whatever the quantity;
 - the cut-off: the archive counts only BEFORE the program's first sale, the program only from it, so a sale is
-  never counted twice; the manual monthly upload counts only for months the archive does not cover.
+  never counted twice; the manual monthly upload counts only for months the archive does not cover;
+- the program's sales and returns of a hospital-owned lot (batches.owner='hospital', 0039) are the hospital
+  store's, not the pharmacy's demand (review 15/12 N5), as that stock is not the pharmacy's cover. The archive is
+  read as it is: whether E-Stock kept the hospital store's sales apart is not known from here.
 Quantities are forecast figures for the order screen (never stock or money): month totals are rounded half up
 to whole base units once, at the end.
 """
@@ -27,6 +30,8 @@ from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import local_today
 from ..core.clock import pharmacy_tz
+from ..inventory.service import PHARMACY_OWNED
+from .service import OWN_LOT
 
 _lock = threading.Lock()
 _cache: dict[tuple, dict] = {}            # (archive path, mtime, org, branch, cut-off) -> archive months
@@ -209,15 +214,16 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
                 c[0] += packs * pack[iid]
                 c[1] += len(sids)
     # review g-speed 3: the program's own sales are summed per item and calendar month inside the database (each
-    # local month turned into its UTC bounds) instead of reading every movement of the year into Python
+    # local month turned into its UTC bounds) instead of reading every movement of the year into Python.
+    # Review 15/12 N5: of the pharmacy's own lots only (and movements with no lot), never a hospital lot's.
     bounds = [_utc(f"{mo}-01T00:00:00") for mo in ms] + [_utc(_next_month(ms[-1]) + "-01T00:00:00")]
-    month_of = "CASE " + " ".join("WHEN created_at >= ? THEN ?" for _ in ms) + " END"
+    month_of = "CASE " + " ".join("WHEN m.created_at >= ? THEN ?" for _ in ms) + " END"
     month_args = [a for i in range(len(ms) - 1, -1, -1) for a in (bounds[i], ms[i])]     # newest edge first
     for r in db.all(
-            "WITH w AS MATERIALIZED (SELECT item_id, ref_id, movement_type, qty_delta,"
-            f" {month_of} mo FROM stock_movements"
-            " WHERE org_id=? AND +branch_id=? AND movement_type IN ('sale','sale_return') AND created_at >= ?"
-            " AND created_at < ?)"
+            "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.movement_type, m.qty_delta,"
+            f" {month_of} mo FROM stock_movements m" + OWN_LOT +
+            " WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
+            " AND m.created_at < ?" + PHARMACY_OWNED + ")"
             " SELECT item_id, mo, -sum(qty_delta) units,"
             " count(DISTINCT CASE WHEN movement_type='sale' THEN ref_id END) events FROM w GROUP BY item_id, mo",
             (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1])):
