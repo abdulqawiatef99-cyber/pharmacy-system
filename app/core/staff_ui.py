@@ -1,8 +1,9 @@
 """U3-7 small owner requests kept as one org setting (no database change):
-- a dhikr ticker at the bottom of the screen («ذِكر»): the owner turns it on or off for everyone and can turn it off
-  for some employees; it never covers or blocks a button (the screen draws it as a passive strip);
-- the near-expiry strip next to it (owner, 5/12): the same thin passive strip, warning about the lots that end
-  before the number of months the owner sets; the same number drives the expiry list in the reports;
+- a dhikr ticker on the top edge of the screen («ذِكر», moved there from the bottom on the owner's note of 20/12):
+  the owner turns it on or off for everyone and can turn it off for some employees; it never covers or blocks a
+  button (the screen draws it as a passive strip);
+- the near-expiry strip on the bottom edge (owner, 5/12): the same thin passive strip, warning about the lots that
+  end before the number of months the owner sets; the same number drives the expiry list in the reports;
 - per-employee work hours, so the program reminds the employee before his shift ends (a reminder only: it never
   signs anyone out and never stops a sale).
 """

@@ -857,9 +857,11 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ dhikr ticker, expiry strip and work hours (U3-7)
-// The ticker and the near-expiry strip are passive strips at the very bottom (never over a button, hidden in print);
-// the layout reserves their height (--dhikr-h, --alertbar-h) so nothing is ever drawn behind them, and the
-// work-hours reminder is one toast WARN_MIN minutes before the end of the person's hours. Neither stops work.
+// The ticker and the near-expiry strip are passive strips on the screen's own edges (never over a button, hidden in
+// print): the dhikr strip stands on the top edge (owner, note of 20/12: «تغيير مكان شريط الذكر - فوق مش تحت») and the
+// near-expiry strip on the bottom one. The layout reserves their height (--dhikr-h at the top, --alertbar-h at the
+// bottom) so nothing is ever drawn behind them, and the work-hours reminder is one toast WARN_MIN minutes before the
+// end of the person's hours. Neither stops work.
 let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false;
 // the dhikr strip's own motion (owner 10/12): one line every 20 s, sliding down from the top of the strip in 0.6 s.
 // It is transform and opacity only, inside the strip's fixed 1.4em box, so the strip keeps its height and nothing
@@ -969,7 +971,9 @@ async function staffUi(force = false) {
   STAFF_TIMERS.push(setInterval(() => { staffUi(true); }, 600000));
   if (cfg.dhikr.length) {
     const bar = Object.assign(document.createElement("div"), { id: "dhikrBar", className: "dhikr noprint" });
-    bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);bottom:var(--dhikr-bottom,0px);height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
+    // on the top edge of the screen (owner 20/12), the way it stood on the bottom one before: the page gives its
+    // height back at the top (CSS: body padding-top) and the sticky bar stops under it (CSS: .topbar top)
+    bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);top:0;height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
       + "pointer-events:none;overflow:hidden;white-space:nowrap;text-align:center;z-index:1;background:var(--panel,transparent)";
     // the button is the only part of the strip that takes a click: the strip itself stays pointer-events: none, so
     // nothing under it is ever blocked (CSS: .dhikr-stop)
@@ -1011,10 +1015,14 @@ async function staffUi(force = false) {
       syncStop();
     });
     document.body.append(bar);
-    document.body.style.setProperty("--dhikr-h", "1.6em");
+    // the reserved height is the strip's own, read from it after it is in the page (the same way --alertbar-h is read
+    // in renderAlertBar): a rounded 1.6em is 7.7px taller than the strip's 1.4em box, and that slit stood between the
+    // strip and the header with the page's own content showing through it once the page was scrolled (review of v1).
+    // The strip's box and the slide are untouched: only the room the page gives it is now exactly its height.
+    document.body.style.setProperty("--dhikr-h", `${bar.offsetHeight}px`);
     paint(false); syncStop(); startTicker();
   }
-  renderAlertBar(await strip);           // above the dhikr bar (CSS: bottom: var(--dhikr-h))
+  renderAlertBar(await strip);           // on the bottom edge now that the dhikr strip stands on the top one
   const h = cfg.hours;
   if (h?.end) {
     const tick = () => {
@@ -13074,7 +13082,7 @@ async function viewUsers() {
   if (ME.permissions.includes("users.manage")) api("/api/settings/staff-ui?all=1").then((su) => {
     const box = $("#suPanel"); if (!box) return;
     box.innerHTML = `<h2>الشريطين ومواعيد الشغل</h2>
-      <label class="f"><input type="checkbox" id="suOn" ${su.dhikr_on ? "checked" : ""}> شريط ذِكر صغير تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
+      <label class="f"><input type="checkbox" id="suOn" ${su.dhikr_on ? "checked" : ""}> شريط ذِكر صغير فوق الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
       <label class="f"><input type="checkbox" id="suAlerts" ${su.alerts_on ? "checked" : ""}> شريط تحذيرات الصلاحية تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
       <label class="f">ينبّه قبل كام شهر <input class="narrow" type="number" id="suMonths" min="1" max="24" step="1" value="${su.expiry_months}"> شهر</label>
       <table><thead><tr><th>الموظف</th><th>الذِكر</th><th>من</th><th>لحد</th></tr></thead><tbody>${users.filter((u) => u.role !== "owner").map((u) => `<tr data-u="${esc(u.id)}"><td>${esc(u.full_name)}</td>
