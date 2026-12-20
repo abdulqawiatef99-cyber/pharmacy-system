@@ -1,10 +1,11 @@
 """#136: a foreign Host header (DNS rebinding) is refused before any route runs."""
+import unittest
 from dataclasses import replace
 
 from starlette.testclient import TestClient
 
 from app.api.app import create_app
-from app.api.hostcheck import address_kind, split_host
+from app.api.hostcheck import HostAllowlist, address_kind, split_host
 from tests.test_api import APICase, H
 
 
@@ -167,3 +168,24 @@ class TestThePhoneUrlTheScreensPrint(APICase):
             name, port = host.rsplit(":", 1)
             scope = {"type": "http", "headers": [(b"host", host.encode())], "server": (name, int(port))}
             self.assertTrue(guard.allowed(scope), url)
+
+
+class TestAllowedNameStaysOnTheShopNetwork(unittest.TestCase):
+    """Security review 15/12 (SA-02): a name in PHARM_ALLOWED_HOSTS is for the shop's own network only."""
+
+    @staticmethod
+    def _scope(host, server):
+        return {"type": "http", "headers": [(b"host", host.encode())], "server": (server, 8000)}
+
+    def test_allowed_name_is_not_served_from_vpn_or_public(self):
+        h = HostAllowlist(None, extra_hosts=("desktop-main",))
+        self.assertTrue(h.allowed(self._scope("desktop-main:8000", "192.168.1.3")))
+        self.assertTrue(h.allowed(self._scope("desktop-main:8000", "127.0.0.1")))     # a reverse proxy on the PC
+        self.assertFalse(h.allowed(self._scope("desktop-main:8000", "26.10.20.30")))  # Radmin
+        self.assertFalse(h.allowed(self._scope("desktop-main:8000", "41.33.1.2")))    # public
+
+    def test_a_listed_address_is_served_only_where_it_arrived(self):
+        # the documented way out for a shop Wi-Fi that is not on a private range
+        h = HostAllowlist(None, extra_hosts=("41.33.1.2",))
+        self.assertTrue(h.allowed(self._scope("41.33.1.2:8000", "41.33.1.2")))
+        self.assertFalse(h.allowed(self._scope("41.33.1.2:8000", "26.10.20.30")))
