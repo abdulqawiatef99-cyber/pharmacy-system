@@ -6150,6 +6150,12 @@ async function renderReceiptCfg(c) {
     <div>${chk("show_cashier", "اسم البائع")}${chk("show_customer", "اسم العميل")}${chk("show_expiry", "صلاحية كل صنف")}${chk("show_return_policy", "سياسة المرتجع (والأصناف التي لا يُقبل إرجاعها)")}${chk("show_item_count", "عدد الأصناف")}${chk("show_change", "المدفوع والباقي للعميل (وقت البيع)")}${chk("show_item_discount", "سطر خصم الأصناف")}${chk("show_invoice_discount", "سطر خصم الفاتورة")}${chk("show_rounding", "سطر التقريب")}</div>
     <p class="muted small">لو خبّيت سطر خصم، الإيصال يطبع الأسعار بعد الخصم والإجمالي النهائي بس. اسم البائع = اللي عمل البيعة.</p>
     <fieldset class="lblp lbprev"><legend>معاينة الإيصال</legend>
+      <div class="samples" id="rcSamples" role="group" aria-label="حالة الإيصال في المعاينة">
+        <button type="button" class="chip tgl on" data-sample="store" aria-pressed="true">بيع نقدي</button>
+        <button type="button" class="chip tgl" data-sample="delivery" aria-pressed="false">توصيل</button>
+        <button type="button" class="chip tgl" data-sample="credit" aria-pressed="false">آجل</button>
+        <button type="button" class="chip tgl" data-sample="void" aria-pressed="false">إلغاء</button>
+      </div>
       <p id="rcPreviewMessage" class="muted" role="status"></p>
       <img id="rcPreview" hidden alt="معاينة الإيصال ببيانات تجريبية">
     </fieldset>
@@ -6182,6 +6188,20 @@ async function renderReceiptCfg(c) {
     ...(RC_LOGO !== undefined ? { logo: RC_LOGO } : {}),
   });
   const receiptImage = $("#rcPreview"), receiptMessage = $("#rcPreviewMessage");
+  // M-023: which receipt state the preview shows — a cash sale, a delivery, a credit sale, or a void slip
+  const RC_SAMPLE_NAMES = { store: "بيع نقدي", delivery: "فاتورة توصيل", credit: "بيع آجل", void: "إيصال إلغاء" };
+  let RC_SAMPLE = "store";
+  $("#rcSamples").addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-sample]");
+    if (!chip) return;
+    RC_SAMPLE = RC_SAMPLE_NAMES[chip.dataset.sample] ? chip.dataset.sample : "store";
+    for (const b of $("#rcSamples").querySelectorAll("[data-sample]")) {
+      const on = b.dataset.sample === RC_SAMPLE;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    previewReceipt();
+  });
   let receiptTimer, receiptRequest = 0;
   const previewReceipt = () => {
     clearTimeout(receiptTimer);
@@ -6192,13 +6212,13 @@ async function renderReceiptCfg(c) {
       try {
         const res = await fetch("/api/settings/receipt", { method: "PUT",
           headers: { "Content-Type": "application/json", "X-Requested-With": "pharm" },
-          body: JSON.stringify({ ...appearance(), preview: true }) });
+          body: JSON.stringify({ ...appearance(), preview: true, sample: RC_SAMPLE }) });
         const result = await res.json();
         if (!res.ok) throw new Error(result.error?.message || "تعذرت المعاينة");
         if (!current()) return;
         receiptImage.src = "data:image/png;base64," + result.png;
         receiptImage.hidden = false;
-        receiptMessage.textContent = "بيانات تجريبية";
+        receiptMessage.textContent = `بيانات تجريبية — ${RC_SAMPLE_NAMES[RC_SAMPLE]}`;
       } catch (error) {
         if (!current()) return;
         receiptImage.hidden = true;
