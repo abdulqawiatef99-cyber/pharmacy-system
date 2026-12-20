@@ -1096,8 +1096,8 @@ MESSAGES.update({
         "en": "A restore runs on the pharmacy's own PC only",
     },
     "backup.cloud_folder": {
-        "ar": "هذا مجلد يتزامن مع الإنترنت (ون درايف أو دروب بوكس أو جوجل درايف)؛ اختر ذاكرة فلاش أو مجلدًا على الجهاز نفسه",
-        "en": "This folder syncs to the internet (OneDrive, Dropbox or Google Drive); choose a flash drive or a folder on this PC",
+        "ar": "هذا مجلد بيتزامن مع النت (ون درايف، دروب بوكس، جوجل درايف، آي كلاود، ميجا، pCloud، نكست كلاود، بوكس، سينك ثينج)؛ اختر ذاكرة فلاش أو مجلدًا على الجهاز نفسه",
+        "en": "This folder syncs to the internet (OneDrive, Dropbox, Google Drive, iCloud Drive, Mega, pCloud, Nextcloud, Box, Syncthing); choose a flash drive or a folder on this PC",
     },
     "backup.local_dir_local_only": {
         "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
