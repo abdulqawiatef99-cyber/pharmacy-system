@@ -277,6 +277,29 @@ class TheSwitchIsTheOwners(Base):
                 entry_settings.save(self.db, self.ctx, {"first_purchase_checks": bad})
         self.assertIs(entry_settings.get(self.db, self.ctx.org_id)["first_purchase_checks"], True)
 
+    def test_the_three_figures_are_the_owners_too_while_the_switch_is_on(self):
+        """Review 20/12/2026 (P2): the lock was on the switch and not on the figures that decide what it catches."""
+        mgr = self.manager("mgr-figures", settings_right=True)
+        # off: ordinary settings, a manager changes them as before, so nothing new when the switch is off
+        self.assertEqual(entry_settings.save(self.db, mgr, {"public_delta_pct": 95})["public_delta_pct"], 95)
+        entry_settings.save(self.db, self.ctx, {"public_delta_pct": 90})
+        self.switch(True)
+        for key, value in (("bonus_ratio", 100), ("public_delta_pct", 1000), ("last_cost_delta_pct", 1000),
+                           ("public_delta_pct", 50)):
+            with self.assertRaises(Forbidden) as e:
+                entry_settings.save(self.db, mgr, {key: value})         # up or down, all three
+            self.assertEqual(e.exception.code, "owner_only")
+            self.assertIn("للمالك فقط", str(e.exception))
+        saved = entry_settings.get(self.db, self.ctx.org_id)
+        self.assertEqual((saved["bonus_ratio"], saved["public_delta_pct"], saved["last_cost_delta_pct"]), (1, 90, 80))
+        self.assertIs(saved["first_purchase_checks"], True)
+        # the screen sends every setting on each save: the same figures are no change, so the manager saves the rest
+        self.assertEqual(entry_settings.save(self.db, mgr, {"bonus_ratio": 1, "public_delta_pct": 90,
+                                                            "last_cost_delta_pct": 80, "qty_min": 30})["qty_min"], 30)
+        # and the owner sets them, both ways
+        self.assertEqual(entry_settings.save(self.db, self.ctx, {"bonus_ratio": 2})["bonus_ratio"], 2)
+        self.assertEqual(entry_settings.save(self.db, self.ctx, {"public_delta_pct": 50})["public_delta_pct"], 50)
+
     def test_over_the_settings_route(self):
         self.assertEqual(self.c.put(SETTINGS, json={"first_purchase_checks": True}, headers=H).status_code, 200)
         self.assertIs(self.c.get(SETTINGS).json()["first_purchase_checks"], True)

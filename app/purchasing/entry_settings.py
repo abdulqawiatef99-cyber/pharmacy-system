@@ -17,6 +17,9 @@ THRESHOLDS = {
 # paid ones, and a gap equal to the limit. New purchase behaviour, so OFF by default and only the owner turns it on
 # or off; off = the checks before this change, exactly (`sanity.unusual_issues`).
 FIRST_PURCHASE_CHECKS = "first_purchase_checks"
+# the three figures that decide how strong the first purchase checks are: while the switch is on they are the owner's
+# alone too, or a manager with settings.manage widens them and the switch still reads on while it catches nothing
+FIRST_PURCHASE_FIGURES = ("public_delta_pct", "last_cost_delta_pct", "bonus_ratio")
 SWITCH_OWNER_ONLY = "فتح وإغلاق فحص الخصم والبونص غير المعتاد للمالك فقط"
 SWITCH_INVALID = "اختر فتح فحص الخصم والبونص غير المعتاد أو إغلاقه"
 
@@ -52,6 +55,11 @@ def save(db, ctx, changes):
         # settings still can; turning the switch itself on or off is the owner's alone (audited below like the rest)
         if FIRST_PURCHASE_CHECKS in changes and not ctx.is_owner \
                 and changes[FIRST_PURCHASE_CHECKS] != first_purchase_checks(before):
+            raise Forbidden(SWITCH_OWNER_ONLY, code="owner_only")
+        # review 20/12/2026 (P2): the same while the switch is on for the three figures it is measured with, so the
+        # lock is on what the check does and not only on its name; off, they stay ordinary settings for a manager
+        if first_purchase_checks({**before, **changes}) and not ctx.is_owner \
+                and any(key in changes and changes[key] != before[key] for key in FIRST_PURCHASE_FIGURES):
             raise Forbidden(SWITCH_OWNER_ONLY, code="owner_only")
         after = {**before, **changes}
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'purchase_entry', ?)"
