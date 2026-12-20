@@ -10,7 +10,9 @@ Accepted:
   arrived on loopback: a phone or a VPN peer sending ``Host: 127.0.0.1`` is refused (#140 item 4);
 - the exact address the connection arrived on (uvicorn's ``scope["server"]``): in LAN mode a phone
   opens ``http://192.168.1.20:8000/`` and sends that address, which an attacker's page cannot;
-- any name listed in ``PHARM_ALLOWED_HOSTS`` (comma separated), for an explicitly configured LAN name.
+- any name listed in ``PHARM_ALLOWED_HOSTS`` (comma separated), for an explicitly configured LAN name, only
+  on a connection that arrived on loopback or the shop's network; on a VPN or public adapter only an IP
+  listed there that is the address the connection arrived on (security review 15/12, SA-02).
 When the Host carries a port, it must be the port the program listens on.
 
 LAN mode listens on every adapter (``launcher.py`` binds ``0.0.0.0``), so a VPN adapter (Radmin) or a
@@ -114,9 +116,15 @@ class HostAllowlist:
         server_port = server[1] if len(server) > 1 else None
         if port is not None and server_port is not None and port != server_port:
             return False
-        if name in self.extra:
-            return True
         kind = address_kind(server_host)
+        if name in self.extra:
+            if kind != "other":
+                return True
+            # An extra name is for the shop's own network only: from a VPN adapter (Radmin) or a public address
+            # it is refused like any other name (security review 15/12, SA-02). An IP address the owner listed is
+            # still served when it is the very address the request arrived on: the way out for a shop Wi-Fi that
+            # is not on a private range, and a page's script cannot send a bare IP as its Host.
+            return address_kind(name) != "name" and normalise_address(name) == server_host
         if kind == "other":
             # The connection arrived on an adapter that is not the shop's own network: a VPN adapter
             # (Radmin) or a public address. No phone on the pharmacy Wi-Fi arrives this way (#140 item 4).
