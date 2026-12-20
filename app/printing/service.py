@@ -205,14 +205,10 @@ def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes
     return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes))
 
 
-def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | None) -> str:
-    """Preview the draft settings with a synthetic sale and no device or database writes."""
-    from . import settings as rs
-    from ..sales.service import return_window_days
-
-    ctx.require("settings.manage")
-    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
-    sample = {
+def preview_sale() -> dict:
+    """The synthetic sale behind the settings preview: no real customer, item or money of the pharmacy's.
+    Each line carries its lots, so «صلاحية كل صنف» has something to show (M-022)."""
+    return {
         "sale_no": 12048, "kind": "store", "subtotal": 6250, "discount_total": 700,
         "total": 5550, "rounding": -50, "paid_cash": 5500,      # UX-26: a rounding, so its toggle shows in the preview
         "customer": {"name": "عميل تجريبي", "estock_code": 35, "phone": "01000000000"},
@@ -220,13 +216,29 @@ def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | Non
             {"item": {"name": "Sample Relief 24 Tablets", "name_ar": "أقراص تجريبية",
                       "name_en": "Sample Relief 24 Tablets", "pack_size": 4, "base_unit": "شريط"},
              "qty_base": 4, "line_total": 4300, "discount_bp": 1000, "discount": 700, "invoice_share": 200,
-             "official_prices": [{"pack": True, "qty": 1, "price": 5000, "gross": 5000}]},
+             "official_prices": [{"pack": True, "qty": 1, "price": 5000, "gross": 5000}],
+             # M-022: the line's expiry comes from its lots (the way a real sale line carries them), so
+             # «صلاحية كل صنف» shows something in the preview; two lots in one month are said once.
+             "allocations": [{"qty_base": 2, "expiry_date": "2027-05-31"},
+                             {"qty_base": 1, "expiry_date": "2027-05-31"},
+                             {"qty_base": 1, "expiry_date": "2027-09-30"}]},
             {"item": {"name": "Sample Vitamin C 500 mg", "name_ar": "فيتامين سي تجريبي",
                       "name_en": "Sample Vitamin C 500 mg", "pack_size": 4, "base_unit": "شريط"},
              "qty_base": 1, "line_total": 1250,
-             "official_prices": [{"pack": False, "qty": 1, "price": 1250, "gross": 1250}]},
+             "official_prices": [{"pack": False, "qty": 1, "price": 1250, "gross": 1250}],
+             "allocations": [{"qty_base": 1, "expiry_date": "2027-11-30"}]},
         ],
     }
+
+
+def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | None) -> str:
+    """Preview the draft settings with a synthetic sale and no device or database writes."""
+    from . import settings as rs
+    from ..sales.service import return_window_days
+
+    ctx.require("settings.manage")
+    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+    sample = preview_sale()
     when = rs.fmt_when(datetime(2026, 11, 23, 14, 5), cfg["time_format"])
     try:
         image = receipt_image(org, sample, when, cfg, logo_png=logo_png, seller="بائع تجريبي",
