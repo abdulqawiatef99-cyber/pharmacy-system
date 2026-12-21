@@ -842,7 +842,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          status_code=status)
             except Exception:   # never leak internals
                 log.exception("unhandled error on %s %s", req.method, req.url.path)
-                return J({"error": {"code": "internal", "message": "حدث خطأ غير متوقع"}},
+                internal = msg("api.internal")          # daily review 21/12 part C: the English screen's own words
+                if req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+                    internal = translate(internal) or internal
+                return J({"error": {"code": "internal", "message": internal}},
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
 
@@ -1473,7 +1476,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import security as _sec
         reauth_limiter.check(ctx.user_id)
         if not _sec.verify_password(str(b.get("password", "")), u["password_hash"]):
-            raise ValidationFailed("كلمة المرور غير صحيحة")
+            raise ValidationFailed(msg("auth.current_password_wrong"))
         people.set_pin(db, ctx, ctx.user_id, str(b.get("pin", "")))
         return J({"ok": True})
 
