@@ -10,14 +10,14 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, a, bId] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   const H = { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' };
   await p.goto(base + '/#/pos');
@@ -51,8 +51,8 @@ const { chromium } = require('playwright');
   const lineId = await p.locator('[data-damt]').first().getAttribute('data-damt');
   await p.locator(`[data-damt="${lineId}"]`).click();
   await p.keyboard.type('5', { delay: 60 });
-  await p.waitForFunction(() => [...document.querySelectorAll('table.cart tbody tr .qty b')]
-    .reduce((t, b) => t + (parseInt(b.innerText) || 0), 0) >= 4, null, { timeout: 15000 });   // the check redrew the invoice
+  await p.waitForFunction(() => [...document.querySelectorAll('table.cart tbody tr')]
+    .reduce((t, r) => t + (parseInt(lineQty(r)) || 0), 0) >= 4, null, { timeout: 15000 });   // the check redrew the invoice
   out.amountAfter = await p.locator(`[data-damt="${lineId}"]`).inputValue();   // the pound box keeps 5
   out.unitAfter = (await p.locator(`[data-disc="${lineId}"]`).inputValue()) === out.amountAfter ? 'pct' : 'egp';
   await p.unrouteAll({ behavior: 'ignoreErrors' });

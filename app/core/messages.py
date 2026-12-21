@@ -1095,6 +1095,10 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "backup.cloud_folder": {
+        "ar": "هذا مجلد بيتزامن مع النت (ون درايف، دروب بوكس، جوجل درايف، آي كلاود، ميجا، pCloud، نكست كلاود، بوكس، سينك ثينج)؛ اختر ذاكرة فلاش أو مجلدًا على الجهاز نفسه",
+        "en": "This folder syncs to the internet (OneDrive, Dropbox, Google Drive, iCloud Drive, Mega, pCloud, Nextcloud, Box, Syncthing); choose a flash drive or a folder on this PC",
+    },
     "report.deadstock_days_invalid": {
         "ar": "المدة لازم تكون 30 أو 60 أو 90 أو 180 أو 365 يوم",
         "en": "The period must be 30, 60, 90, 180 or 365 days",
@@ -1710,5 +1714,51 @@ MESSAGES.update({
     "delivery_credit.hunt_hint": {
         "ar": "{amount} ج من الفرق سببه مبلغ توصيل سُجّل بالخطأ في هذا الشيفت ثم صُحّح إلى آجل ({n} فاتورة): ليس عجزًا حقيقيًا",
         "en": "{amount} EGP of the difference is delivery cash recorded by mistake in this shift and later corrected to credit ({n} invoices): not a real shortage",
+    },
+})
+
+# The first screen a buyer of the program sees: sign-in. Its refusals were typed inline, so an English
+# screen read them in Arabic (daily review 21/12, part C). The Arabic here is the same sentence, character
+# for character, so no existing screen or test changes; the English half is what the English screen reads.
+MESSAGES.update({
+    "auth.invalid_credentials": {
+        "ar": "اسم المستخدم أو كلمة المرور غير صحيحة",
+        "en": "Wrong username or password",
+    },
+    "auth.session_expired": {
+        "ar": "انتهت الجلسة، سجّل الدخول مرة أخرى",
+        "en": "Your session has ended: sign in again",
+    },
+    "auth.invalid_pin": {
+        "ar": "الرقم السري غير صحيح",
+        "en": "Wrong PIN",
+    },
+    "auth.current_password_wrong": {
+        "ar": "كلمة المرور غير صحيحة",
+        "en": "Wrong password",
+    },
+    "api.internal": {
+        "ar": "حدث خطأ غير متوقع",
+        "en": "Something went wrong",
+    },
+    "auth.sign_in_first": {
+        "ar": "سجّل الدخول أولًا",
+        "en": "Sign in first",
+    },
+    "auth.password_sign_in": {
+        "ar": "سجّل الدخول بكلمة المرور",
+        "en": "Sign in with your password",
+    },
+    "auth.current_password_wrong_full": {
+        "ar": "كلمة المرور الحالية غير صحيحة",
+        "en": "The current password is not correct",
+    },
+    "auth.pin_length": {
+        "ar": "الرقم السري من 4 إلى 6 أرقام",
+        "en": "The PIN is 4 to 6 digits",
+    },
+    "auth.pin_weak": {
+        "ar": "هذا الرقم السري سهل التخمين، اختر غيره",
+        "en": "That PIN is too easy to guess: choose another",
     },
 })

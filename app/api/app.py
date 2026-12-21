@@ -548,7 +548,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     req.headers.get("x-requested-with") != "pharm":
                 raise Unauthorized("طلب غير موثّق", code="csrf")
         if not token:
-            raise Unauthorized("سجّل الدخول أولًا")
+            raise Unauthorized(msg("auth.sign_in_first"))
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
@@ -842,7 +842,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          status_code=status)
             except Exception:   # never leak internals
                 log.exception("unhandled error on %s %s", req.method, req.url.path)
-                return J({"error": {"code": "internal", "message": "حدث خطأ غير متوقع"}},
+                internal = msg("api.internal")          # daily review 21/12 part C: the English screen's own words
+                if req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+                    internal = translate(internal) or internal
+                return J({"error": {"code": "internal", "message": internal}},
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
 
@@ -1455,7 +1458,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         users = {u["id"]: u for u in people.quick_users(db)}
         u = users.get(str(b.get("user_id", "")))
         if not u:
-            raise Unauthorized("الرقم السري غير صحيح", code="invalid_pin")
+            raise Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
         pin_limiter.check((client_ip(req), u["id"]))
         res = people.pin_login(db, u["org_id"], u["id"], str(b.get("pin", "")), ip=client_ip(req),
                                user_agent=req.headers.get("user-agent"))
@@ -1473,7 +1476,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import security as _sec
         reauth_limiter.check(ctx.user_id)
         if not _sec.verify_password(str(b.get("password", "")), u["password_hash"]):
-            raise ValidationFailed("كلمة المرور غير صحيحة")
+            raise ValidationFailed(msg("auth.current_password_wrong"))
         people.set_pin(db, ctx, ctx.user_id, str(b.get("pin", "")))
         return J({"ok": True})
 
@@ -4388,24 +4391,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         a cashier who may not see the drawer's figures cannot read them here either."""
         from ..printing import settings as rs
         ctx = ctx_of(req)
-        ctx.require("cash.close")
-        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
-        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
-                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
-                     " LEFT JOIN users o ON o.id=s.opened_by"
-                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
-                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
-        if not row:
-            raise NotFound(msg("shift.not_found"))
-        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
-        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        # the slip's own reader rule and figures live once, in sales.cash.slip_figures: the page and the paper the
+        # receipt printer gets (printing.documents.print_shift_slip) cannot drift apart
         from ..sales import cash as cash_mod
-        cash_mod._report_access(db, ctx, row)
-        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
-        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
-        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
-            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
-        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        row = cash_mod.slip_figures(db, ctx, req.path_params["id"])
+        org = row["org"]
         e = _html.escape
         m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
         tf = rs.get(db, ctx.org_id)["time_format"]
@@ -4547,6 +4537,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         await body(req)
         return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_slip(req):
+        """The short hand-over slip on the receipt printer (owner 20/12/2026: the page printed «؟» all over)."""
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_slip, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_supplier_return(req):
@@ -4792,7 +4789,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..printing import barcode as bc, labels as lb, service as ps, settings as rs
         ctx = ctx_of(req)
         ctx.require("items.read")
-        cfg = rs.get(db, ctx.org_id)
+        cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))
         w, h = ps.label_size(cfg, req.query_params.get("size"))
         wanted = []
         for part in (req.query_params.get("items") or "").split(",")[:200]:
@@ -4952,7 +4949,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(rs.save(db, ctx, await body(req)))
         cfg = rs.get(db, ctx.org_id)
-        return J({**cfg, "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"]})
+        device = registers.current(db, ctx)
+        # M-024: the screen shows (and saves) the calibration of the device it is open on
+        return J({**cfg, **rs.calibration(device, cfg),
+                  "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"],
+                  "device_register": {"id": device["id"], "name": device["name"]} if device else None})
 
     @handler
     async def health(req):
@@ -5265,6 +5266,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
         Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
         Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/shift-slip/{id}", print_shift_slip, methods=["POST"]),
         Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),

@@ -14,7 +14,8 @@ from ..db import Database
 COOKIE = "pharm_register"
 COOKIE_AGE = 365 * 24 * 60 * 60
 UNBOUND = msg("register.device_unbound")          # the words live in core/messages.py
-PUBLIC_COLUMNS = "id, name, receipt_printer, label_printer, drawer_kick, active"
+PUBLIC_COLUMNS = ("id, name, receipt_printer, label_printer, drawer_kick, active,"
+                  " label_gap, label_shift, label_rows, label_dpi, label_flip, label_variant")
 
 
 def can_manage(ctx: Context) -> bool:

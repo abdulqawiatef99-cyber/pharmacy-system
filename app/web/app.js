@@ -80,6 +80,14 @@ function mixedQty(packs, units, ps) {
   const q = p * Math.max(1, ps || 1) + u;
   return q > 0 && Number.isSafeInteger(q) ? q : null;
 }
+// owner 20/12/2026: «الكمية لازم يكون ينفع تتعدل كتابة مش بس علامة + و -». A whole number of base units typed
+// into the line's own field, or null when the text is not one (empty, a fraction, a letter): the screen says so
+// and leaves the line as it was, never saves a guess. «0» is a real 0 here — the caller removes the line, exactly
+// as the − button does at 1.
+function typedLineQty(text) {
+  const t = digits(text).trim();
+  return /^\d{1,6}$/.test(t) ? Number(t) : null;
+}
 // stocktake (ADR-021): the counted quantity is the same box + unit pair a sale line asks for (UX-27), and a
 // typed «0» is a real count («مفيش على الرف»), which is why this is not mixedQty: base units out, whole parts only.
 // An EMPTY pair is not a count of zero: it is refused (null), so a stray Enter on the empty form saves nothing
@@ -289,6 +297,9 @@ const I18N_FULL_TEXT = [
   [/✓ الجهاز ده \(([^)]*)\) هو جهاز بيانات الصيدلية\./g, "✓ This PC ($1) is the pharmacy's data PC."],
   [/✕ النسخة دي معمولة على جهاز تاني: \(([^)]*)\)\. لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش\./g,
     "✕ This backup was made on another PC: ($1). If that is not the PC you want to go back to, do not restore it."],
+  // M-024: the device's name is inside the calibration sentence, so a full-text pattern
+  [/المعايرة فوق دي للجهاز اللي انت عليه بس \(([^)]*)\): المسافة والتحريك وعدد الملصقات والدقة والقلب وطريقة الإرسال\. أي جهاز تاني ليه معايرته لوحده، والجهاز الجديد يبدأ بالافتراضي\./g,
+    "This calibration belongs to the device you are on ($1): the gap, the shift, the labels per page, the DPI, the flip and the job variant. Any other device has its own calibration, and a new device starts at the default."],
   // UI P1-1: a colleague's invoice line — the seller's name and the time are inside the sentence
   [/الفاتورة (\d*) باعها (.+) \(([^)]*)\)/g, "Invoice $1 sold by $2 ($3)"],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
@@ -876,6 +887,7 @@ const PRINT_DOCS = {
   receipt: { api: "/api/print/receipt/", page: "/receipt/", sent: "✓ أُرسل الإيصال للطابعة" },
   return: { api: "/api/print/return-receipt/", page: "/return-receipt/", sent: "✓ أُرسل إيصال المرتجع للطابعة" },
   shift: { api: "/api/print/shift-report/", page: "/shift-report/", sent: "✓ أُرسل تقرير الشيفت للطابعة" },
+  "shift-slip": { api: "/api/print/shift-slip/", page: "/shift-slip/", sent: "✓ أُرسل إيصال التسليم للطابعة" },
   "supplier-return": { api: "/api/print/supplier-return/", page: "/supplier-return/", sent: "✓ أُرسل إذن المرتجع للطابعة" },
 };
 async function printDoc(kind, id, { given = 0, modal = false } = {}) {
@@ -929,10 +941,12 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ dhikr ticker, expiry strip and work hours (U3-7)
-// The ticker and the near-expiry strip are passive strips at the very bottom (never over a button, hidden in print);
-// the layout reserves their height (--dhikr-h, --alertbar-h) so nothing is ever drawn behind them, and the
-// work-hours reminder is one toast WARN_MIN minutes before the end of the person's hours. Neither stops work.
-let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false;
+// The ticker and the near-expiry strip are passive strips on the screen's own edges (never over a button, hidden in
+// print): the dhikr strip stands on the top edge (owner, note of 20/12: «تغيير مكان شريط الذكر - فوق مش تحت») and the
+// near-expiry strip on the bottom one. The layout reserves their height (--dhikr-h at the top, --alertbar-h at the
+// bottom) so nothing is ever drawn behind them, and the work-hours reminder is one toast WARN_MIN minutes before the
+// end of the person's hours. Neither stops work.
+let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false, DHIKR_OBS = null;
 // the dhikr strip's own motion (owner 10/12): one line every 20 s, sliding down from the top of the strip in 0.6 s.
 // It is transform and opacity only, inside the strip's fixed 1.4em box, so the strip keeps its height and nothing
 // on the screen moves or scrolls. "off" in localStorage means someone pressed the button on this screen: the strip
@@ -944,6 +958,7 @@ function dhikrMotionStored() { try { return localStorage.getItem("dhikrMotion");
 function dhikrMotionSet(v) { try { localStorage.setItem("dhikrMotion", v); } catch { /* storage blocked: this screen only */ } }
 function staffUiStop() {                 // on sign-out and before every reload of the settings (review P1)
   STAFF_TIMERS.forEach(clearInterval); STAFF_TIMERS = [];
+  DHIKR_OBS?.disconnect(); DHIKR_OBS = null;      // the strip is going: nothing left to measure
   document.getElementById("dhikrBar")?.remove();
   const strip = document.getElementById("alertBar");
   if (strip) strip.hidden = true;
@@ -1041,7 +1056,9 @@ async function staffUi(force = false) {
   STAFF_TIMERS.push(setInterval(() => { staffUi(true); }, 600000));
   if (cfg.dhikr.length) {
     const bar = Object.assign(document.createElement("div"), { id: "dhikrBar", className: "dhikr noprint" });
-    bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);bottom:var(--dhikr-bottom,0px);height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
+    // on the top edge of the screen (owner 20/12), the way it stood on the bottom one before: the page gives its
+    // height back at the top (CSS: body padding-top) and the sticky bar stops under it (CSS: .topbar top)
+    bar.style.cssText = "position:fixed;left:var(--dhikr-left,0px);right:var(--dhikr-right,0px);top:0;height:1.4em;line-height:1.4em;font-size:.8em;opacity:.75;"
       + "pointer-events:none;overflow:hidden;white-space:nowrap;text-align:center;z-index:1;background:var(--panel,transparent)";
     // the button is the only part of the strip that takes a click: the strip itself stays pointer-events: none, so
     // nothing under it is ever blocked (CSS: .dhikr-stop)
@@ -1083,10 +1100,27 @@ async function staffUi(force = false) {
       syncStop();
     });
     document.body.append(bar);
-    document.body.style.setProperty("--dhikr-h", "1.6em");
+    // the reserved height is the strip's own, read from it after it is in the page (the same way --alertbar-h is read
+    // in renderAlertBar): a rounded 1.6em is 7.7px taller than the strip's 1.4em box, and that slit stood between the
+    // strip and the header with the page's own content showing through it once the page was scrolled (review of v1).
+    // The strip's box and the slide are untouched: only the room the page gives it is now exactly its height.
+    // And it is read again whenever that box changes, because the box is in em and follows the person's font size
+    // (Ctrl+/Ctrl- and the screen preferences): one reading at render left the strip 2.16px over the header at
+    // «كبير» and 4.39px at «أكبر», and a 2.33px slit at «صغير» (review of v2). The same way the top bar's own room is
+    // read and re-read (applyTopbar).
+    const measureDhikr = () => {
+      const h = bar.getBoundingClientRect().height;
+      if (h > 0) document.body.style.setProperty("--dhikr-h", `${Math.round(h * 100) / 100}px`);
+    };
+    measureDhikr();
+    if (window.ResizeObserver) {
+      DHIKR_OBS?.disconnect();
+      DHIKR_OBS = new ResizeObserver(measureDhikr);
+      DHIKR_OBS.observe(bar);
+    }
     paint(false); syncStop(); startTicker();
   }
-  renderAlertBar(await strip);           // above the dhikr bar (CSS: bottom: var(--dhikr-h))
+  renderAlertBar(await strip);           // on the bottom edge now that the dhikr strip stands on the top one
   const h = cfg.hours;
   if (h?.end) {
     const tick = () => {
@@ -2350,6 +2384,7 @@ const PURCHASE_ENTRY_LIMITS = {
   qty_min: ["أقل كمية للمراجعة (علبة)", 1000000],
   public_delta_pct: ["فرق السعر عن سعر الجمهور %", 1000],
   last_cost_delta_pct: ["فرق السعر عن آخر تكلفة %", 1000],
+  bonus_ratio: ["أقصى بونص لكل علبة مدفوعة", 100],
 };
 
 function purchaseEntrySettingsHtml(setting) {
@@ -2366,6 +2401,7 @@ function purchaseEntrySettingsHtml(setting) {
         </label>`).join("")}
         <button class="btn" type="submit">حفظ إعدادات الشراء</button></div>
       <label class="chk"><input type="checkbox" name="require_expiry" ${setting.require_expiry ? "checked" : ""}> الدواء لا يدخل المخزون بدون تاريخ صلاحية إلا بسبب مكتوب (مقفول افتراضيًا)</label>
+      <label class="chk"><input type="checkbox" name="first_purchase_checks" ${setting.first_purchase_checks ? "checked" : ""} ${ME.role === "owner" ? "" : "disabled"}> الخصم أو البونص غير المعتاد لا يمر إلا بسبب مكتوب، حتى في أول شراء للصنف (مقفول افتراضيًا، يفتحه المالك فقط)</label>
     </form></details>`;
 }
 
@@ -2394,6 +2430,7 @@ function bindPurchaseEntrySettings() {
       const changes = { field_order: Array.from(list.children, row => row.dataset.orderField) };
       for (const key of Object.keys(PURCHASE_ENTRY_LIMITS)) changes[key] = form.elements[key].valueAsNumber;
       changes.require_expiry = form.elements.require_expiry.checked;
+      changes.first_purchase_checks = form.elements.first_purchase_checks.checked;   // the server: owner only
       try {
         await api("/api/settings/purchase-entry", { method: "PUT", body: changes });
         toast("تم حفظ إعدادات الشراء");
@@ -6127,6 +6164,7 @@ async function renderReceiptCfg(c) {
       <p class="muted lbRaw">إذا نزلت الطباعة لأسفل أو ظهر ملصق فارغ بين كل ملصقين: اكتب رقمًا سالبًا (ابدأ بـ -2)، واضغط «اطبع 3 ملصقات تجربة»، فتُطبع بالأرقام الظاهرة على الشاشة دون حفظ. عندما تخرج الثلاثة كاملة ومتتالية اضغط «احفظ».</p>
       <label class="f lbRaw">طريقة إرسال الملصق (للتجربة؛ الافتراضي current) <select name="label_variant" dir="ltr">${["current", "tear", "clamp", "tear_clamp", "per_label", "tear_clamp_per_label", "home", "all"]
         .map((v) => `<option value="${v}" ${(c.label_variant || "current") === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <p class="muted">المعايرة فوق دي للجهاز اللي انت عليه بس${c.device_register ? ` (${esc(c.device_register.name)})` : ""}: المسافة والتحريك وعدد الملصقات والدقة والقلب وطريقة الإرسال. أي جهاز تاني ليه معايرته لوحده، والجهاز الجديد يبدأ بالافتراضي.</p>
       <div class="row"><button type="button" class="btn small secondary lbRaw" id="lbCal">معايرة بكرة الملصقات</button>
         <button type="button" class="btn small secondary" id="lbTest">اطبع 3 ملصقات تجربة</button></div>
       <p class="muted">اسم طابعة ويندوز كما يظهر في "الأجهزة والطابعات". عند أي مشكلة في الطباعة المباشرة تُفتح صفحة الطباعة من المتصفح.</p></fieldset>
@@ -6144,6 +6182,12 @@ async function renderReceiptCfg(c) {
     <div>${chk("show_cashier", "اسم البائع")}${chk("show_customer", "اسم العميل")}${chk("show_expiry", "صلاحية كل صنف")}${chk("show_return_policy", "سياسة المرتجع (والأصناف التي لا يُقبل إرجاعها)")}${chk("show_item_count", "عدد الأصناف")}${chk("show_change", "المدفوع والباقي للعميل (وقت البيع)")}${chk("show_item_discount", "سطر خصم الأصناف")}${chk("show_invoice_discount", "سطر خصم الفاتورة")}${chk("show_rounding", "سطر التقريب")}</div>
     <p class="muted small">لو خبّيت سطر خصم، الإيصال يطبع الأسعار بعد الخصم والإجمالي النهائي بس. اسم البائع = اللي عمل البيعة.</p>
     <fieldset class="lblp lbprev"><legend>معاينة الإيصال</legend>
+      <div class="samples" id="rcSamples" role="group" aria-label="حالة الإيصال في المعاينة">
+        <button type="button" class="chip tgl on" data-sample="store" aria-pressed="true">بيع نقدي</button>
+        <button type="button" class="chip tgl" data-sample="delivery" aria-pressed="false">توصيل</button>
+        <button type="button" class="chip tgl" data-sample="credit" aria-pressed="false">آجل</button>
+        <button type="button" class="chip tgl" data-sample="void" aria-pressed="false">إلغاء</button>
+      </div>
       <p id="rcPreviewMessage" class="muted" role="status"></p>
       <img id="rcPreview" hidden alt="معاينة الإيصال ببيانات تجريبية">
     </fieldset>
@@ -6176,6 +6220,20 @@ async function renderReceiptCfg(c) {
     ...(RC_LOGO !== undefined ? { logo: RC_LOGO } : {}),
   });
   const receiptImage = $("#rcPreview"), receiptMessage = $("#rcPreviewMessage");
+  // M-023: which receipt state the preview shows — a cash sale, a delivery, a credit sale, or a void slip
+  const RC_SAMPLE_NAMES = { store: "بيع نقدي", delivery: "فاتورة توصيل", credit: "بيع آجل", void: "إيصال إلغاء" };
+  let RC_SAMPLE = "store";
+  $("#rcSamples").addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-sample]");
+    if (!chip) return;
+    RC_SAMPLE = RC_SAMPLE_NAMES[chip.dataset.sample] ? chip.dataset.sample : "store";
+    for (const b of $("#rcSamples").querySelectorAll("[data-sample]")) {
+      const on = b.dataset.sample === RC_SAMPLE;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    previewReceipt();
+  });
   let receiptTimer, receiptRequest = 0;
   const previewReceipt = () => {
     clearTimeout(receiptTimer);
@@ -6186,13 +6244,13 @@ async function renderReceiptCfg(c) {
       try {
         const res = await fetch("/api/settings/receipt", { method: "PUT",
           headers: { "Content-Type": "application/json", "X-Requested-With": "pharm" },
-          body: JSON.stringify({ ...appearance(), preview: true }) });
+          body: JSON.stringify({ ...appearance(), preview: true, sample: RC_SAMPLE }) });
         const result = await res.json();
         if (!res.ok) throw new Error(result.error?.message || "تعذرت المعاينة");
         if (!current()) return;
         receiptImage.src = "data:image/png;base64," + result.png;
         receiptImage.hidden = false;
-        receiptMessage.textContent = "بيانات تجريبية";
+        receiptMessage.textContent = `بيانات تجريبية — ${RC_SAMPLE_NAMES[RC_SAMPLE]}`;
       } catch (error) {
         if (!current()) return;
         receiptImage.hidden = true;
@@ -6324,18 +6382,20 @@ function renderBackup(b) {
         <label class="f">+ نسخة من كل أسبوع لآخر <input class="narrow" type="number" name="keep_weekly" min="0" max="52" value="${c.keep_weekly}"> أسابيع</label>
         <p class="muted">النسخ اليومية والأسبوعية حتى إذا اكتُشف خطأ بعد أيام، تجد نسخة سابقة له.</p></div>
       <div><b>نسخة خارج الجهاز</b>
-        <label class="f">ذاكرة فلاش أو قرص خارجي أو مجلد Google Drive على الجهاز (المسار كامل)
+        <label class="f">ذاكرة فلاش أو قرص خارجي على الجهاز — مش فولدر بيتزامن مع النت (المسار كامل)
           <input name="offsite_dir" value="${esc(c.offsite_dir)}" placeholder="E:\\نسخ الصيدلية" dir="auto"></label>
+        ${b.offsite_drive_unchecked ? `<p class="badge b-warn">⚠ اسم الفولدر مفيهوش برنامج مزامنة، بس مش قادر أتأكد إن حرف القرص ده بيوصل لفين (ويندوز مردّش) — اتأكد إنه مش فولدر بيتزامن مع النت</p>` : ""}
         <label class="f">على الفلاشة: آخر <input class="narrow" type="number" name="offsite_keep_last" min="1" max="100" value="${c.offsite_keep_last ?? 10}"> نسخ</label>
         <label class="f">+ نسخة من كل يوم لآخر <input class="narrow" type="number" name="offsite_keep_daily" min="0" max="60" value="${c.offsite_keep_daily ?? 7}"> يوم</label>
         <label class="f">+ نسخة من كل أسبوع لآخر <input class="narrow" type="number" name="offsite_keep_weekly" min="0" max="52" value="${c.offsite_keep_weekly ?? 4}"> أسابيع</label>
         <p class="muted">الفلاشة ليها عدد نسخ لوحدها عشان ماتتمليش؛ ولو اتملت، أقدم نسخة عليها بتتمسح الأول.</p>
+        ${b.offsite_cloud ? `<p class="badge b-warn">⚠ ${BK_CARD.cloud_folder}</p>` : ""}
         ${!c.offsite_dir ? `<p class="badge b-warn">⚠ لا توجد نسخة خارج الجهاز — إذا تعطل الجهاز ستضيع النسخ معه</p>`
           : b.offsite_stale ? `<p class="badge b-warn">⚠ آخر نسخة خارج الجهاز ${st.offsite_at ? esc(st.offsite_at.slice(0, 10)) : "لا يوجد"}${st.offsite_error ? ` — ${esc(st.offsite_error)}` : ""}</p>`
           : `<p class="badge b-ok">✓ آخر نسخة خارج الجهاز ${esc(stamp(st.offsite_at))}</p>`}</div>
       <div class="row"><button class="btn">احفظ</button><button class="btn secondary" type="button" id="bkNow">اعمل نسخة الآن</button></div>
     </form>
-    ${bkLocalHtml(b.local)}
+    ${bkLocalHtml(b.local, b.local_cloud)}
     <details class="mt"><summary>النسخ الموجودة (${b.files.length}) — المساحة ${MB(b.total_bytes)} — المجلد ${esc(b.folder)}</summary>
       <table><tbody>${b.files.map((f) => `<tr><td dir="ltr">${esc(f.name)}</td><td>${MB(f.bytes)}</td><td>${f.auto ? "تلقائي" : "يدوي / قبل تحديث"}</td></tr>`).join("")}</tbody></table></details>`;
   $("#bkForm").addEventListener("submit", async (e) => {
@@ -6369,10 +6429,11 @@ function renderBackup(b) {
 }
 // Owner 15/12/2026: nothing of the program's on C (Windows is reinstalled by formatting it); the backups on D. The
 // server copies every backup to the new folder and checks each one before it switches; the old ones stay.
-function bkLocalHtml(l) {
+function bkLocalHtml(l, cloud) {
   if (!l) return "";
   return `<div class="panel mt" id="bkLocal"><b>مكان النسخ الاحتياطي على الجهاز</b>
     <p>المكان الحالي: <b dir="ltr" data-raw>${esc(l.folder)}</b></p>
+    ${cloud ? `<p class="badge b-warn">⚠ المكان ده بيتزامن مع النت — النسخ بتطلع من جهاز الصيدلية؛ غيّر المكان من هنا</p>` : ""}
     ${l.env ? `<p class="badge b-warn">⚠ المكان متحدد من إعداد تشغيل البرنامج، وهو الأقوى من الاختيار هنا</p>`
       : `<form id="bkLocalForm" class="row"><label class="f">المكان الجديد (المسار كامل على قرص الجهاز)
           <input name="local_dir" value="${esc(l.chosen)}" placeholder="D:\\PharmacyBackups" dir="ltr"></label>
@@ -9489,7 +9550,22 @@ function keepTypedQty() {
       kept.push({ line: box.dataset.qline, was: box.dataset.was, key: inp.hasAttribute("data-qp") ? "qp" : "qu",
                   value: inp.value, focus: inp === active, at: inp.selectionStart });
   }));
+  // owner 20/12/2026: the typed quantity of a single-unit line survives the redraw too (the line stays editable)
+  cart?.querySelectorAll("[data-qty]").forEach((inp) => {
+    if (inp.value !== inp.defaultValue || inp === active)
+      kept.push({ line: inp.dataset.qty, was: inp.dataset.was, key: "qty", value: inp.value, focus: inp === active,
+                  at: inp.selectionStart });
+  });
   return () => kept.forEach((k) => {
+    if (k.key === "qty") {                       // the typed quantity field of a single-unit line
+      const inp = $(`[data-qty="${CSS.escape(k.line)}"]`, $("#posCart"));
+      // the line's saved quantity moved under the typed text (its own save landed, or + / − stepped it): the
+      // field shows what is saved now, not the number it was drawn from, as the box/strip pair already does
+      if (!inp || inp.dataset.was !== k.was) return;
+      inp.value = k.value;
+      if (k.focus) { inp.focus(); try { inp.setSelectionRange(k.at, k.at); } catch { /* not a text field */ } }
+      return;
+    }
     const box = $(`[data-qline="${CSS.escape(k.line)}"]`, $("#posCart"));
     if (!box || box.dataset.was !== k.was) return;
     const inp = box.querySelector(`[data-${k.key}]`);
@@ -9504,6 +9580,35 @@ function keepTypedQty() {
 function lineDiscount(l) {
   if (l.line_discount == null || !(l.discount > 0)) return "";
   return `<span class="line-note line-disc"><span>خصم</span> <bdi>${money(l.line_discount)}</bdi> <span>ج</span> <bdi>(${pct(l.line_discount_bp)}%)</bdi>${l.invoice_share ? ` <span>+ نصيبه من خصم الفاتورة</span> <bdi>${money(l.invoice_share)}</bdi>` : ""}</span>`;
+}
+
+// owner 20/12/2026: «إظهار للمالك نسبة خصم الأصناف و سعر الشراء او التكلفة». The server sends these figures to the
+// owner's own invoice only (sales.service._owner_line_costs), so nothing here decides who may read them; a line with
+// no recorded cost says so instead of showing a made-up one.
+// They ride on the balance line under the item's name, not on a line of their own: a line of their own under every
+// item cost the cashier's invoice a whole line of height per item — five visible lines became three at 1366x768
+// (21/12). No discount is drawn here: the discount column already carries the percentage, and «خصم 0%» on every
+// normal line is noise.
+// The separator before each part sits INSIDE its own span, so hiding the figures (the narrow-window rule in app.css)
+// leaves no «·  ·» hanging on the line (review of the first fix, 21/12). Where they are hidden the line says so:
+// .cost-hint is display:none until that same rule turns it on.
+function lineBalance(l) {
+  const bits = [];
+  if (l.item.stock != null && !estockLookOn()) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look shows it elsewhere
+  if (l.cost !== undefined) {
+    const inner = [];
+    if (l.cost == null) inner.push(`<span>التكلفة مش معروفة</span>`);
+    else {
+      // the line's own cost, so it reconciles with the line's total and the profit beside it; the unit's share is in
+      // the tooltip
+      const unit = l.cost_unit != null && l.qty_base > 1 ? ` title="${esc(`${money(l.cost_unit)} ج للوحدة`)}"` : "";
+      inner.push(`<span${unit}>تكلفة <bdi>${money(l.cost)}</bdi></span>`);
+      if (l.margin != null) inner.push(`<span class="profit">ربح <bdi>${money(l.margin)}</bdi></span>`);
+    }
+    bits.push(`<span class="line-cost"> · ${inner.join(" · ")}</span>`);
+    bits.push(`<span class="cost-hint" title="التكلفة والربح بيظهروا على شاشة أوسع"> · <bdi>ⓘ</bdi><span class="cost-hint-words"> مخفية</span></span>`);
+  }
+  return bits.length ? `<div class="muted small">${bits.join("")}</div>` : "";
 }
 
 // owner 10/12/2026 (the inspectors' test purchase): an item with a legal dispensing rule opens a full-screen red
@@ -9556,11 +9661,13 @@ function renderCart(findings = null) {
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
-          ${l.item.stock != null && !estockLookOn() ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
+          ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
-          <b>${qtyText(l.qty_base, l.item)}</b><button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
+          ${l.item.pack_size > 1 && !l.item.is_service
+            ? `<b>${qtyText(l.qty_base, l.item)}</b>`
+            : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
           ${l.item.pack_size > 1 && !l.item.is_service ? `<div class="qty mix" data-qline="${esc(l.id)}" data-was="${l.qty_base}">
             <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
             <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
@@ -9602,17 +9709,57 @@ function renderCart(findings = null) {
       inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); inp.blur(); $("#posQ")?.focus(); } });
     });
   });
-  // UX-27 review: a quantity typed in the line's fields and not saved yet is the base for + / −
+  // UX-27 review: a quantity typed in the line's fields and not saved yet is the base for + / −. owner 20/12: the
+  // typed number field of a one-piece line counts as well — reading only the box/strip pair made + step the saved
+  // quantity while the field's own save was still on its way (typed 6, pressed +, and the line landed at 2 or 5).
   const typedQty = (l) => {
     const box = $(`[data-qline="${CSS.escape(l.id)}"]`, $("#posCart"));
-    return (box && mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size)) || l.qty_base;
+    if (box) return mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size) || l.qty_base;
+    const inp = $(`[data-qty="${CSS.escape(l.id)}"]`, $("#posCart"));
+    const q = inp ? typedLineQty(inp.value) : null;
+    return q == null ? l.qty_base : q;
   };
-  $("#posCart").querySelectorAll("[data-plus]").forEach((b) => b.addEventListener("click", () => { const l = line(b.dataset.plus); const q = typedQty(l); patchLine(l.id, { qty_base: q + step(l, q) }); }));
-  $("#posCart").querySelectorAll("[data-minus]").forEach((b) => b.addEventListener("click", async () => {
-    const l = line(b.dataset.minus), q = typedQty(l), n = q - step(l, q);     // Codex on #490: the typed quantity's step
-    if (n <= 0) { SALE = await api(`/api/sales/${SALE.id}/lines/${l.id}`, { method: "DELETE" }); renderCart(); renderSide(); }
-    else patchLine(l.id, { qty_base: n });
-  }));
+  // owner 20/12/2026: the quantity is typed on the line itself (single-unit and service lines, which have no box
+  // and strip pair to type in). Saved once when the cashier leaves the field or presses Enter; a text that is not a
+  // whole number changes nothing and says so; the server still refuses beyond stock.
+  $("#posCart").querySelectorAll("[data-qty]").forEach((inp) => {
+    const l = line(inp.dataset.qty);
+    const save = async () => {
+      if (POS.redrawing || !inp.isConnected) return;
+      const q = typedLineQty(inp.value);
+      if (q == null) {                       // never saved: the field goes back to the number the line holds
+        inp.value = String(l.qty_base);
+        toast("الكمية غير صحيحة: اكتب عدد صحيح", true); renderCart(); return;
+      }
+      if (q === l.qty_base) return;
+      if (q === 0) return dropLine(l);
+      await patchLine(l.id, { qty_base: q });
+    };
+    inp.addEventListener("focus", () => inp.select());
+    inp.addEventListener("change", save);
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); inp.blur(); $("#posQ")?.focus(); } });
+  });
+  // One change, not two: a number typed and + / − pressed straight away (the field never left) is saved by the
+  // field's own blur, so the step waits for that save and counts from what the line holds then. Both writes are
+  // tracked in POS.saving, so F9 and the next step wait for them too (review 20/12, P2).
+  const stepLine = async (id, dir) => {
+    const l = line(id), typed = typedQty(l);
+    if (POS.saving) await POS.saving.catch(() => {});
+    const now = (SALE.lines || []).find((x) => x.id === id) || l;
+    const q = typed !== l.qty_base ? typed : now.qty_base;        // what the cashier wrote wins over the old line
+    const n = q + dir * step(l, q);
+    if (n > 0) return patchLine(l.id, { qty_base: n });
+    return dropLine(l);
+  };
+  // «٠» or − at 1 takes the line off, with the same POS.saving every other line change keeps
+  const dropLine = (l) => {
+    POS.saving = api(`/api/sales/${SALE.id}/lines/${l.id}`, { method: "DELETE" })
+      .then((d) => { SALE = d; renderCart(); renderSide(); return true; })
+      .catch((er) => { toast(er.message, true); renderCart(); return false; });
+    return POS.saving;
+  };
+  $("#posCart").querySelectorAll("[data-plus]").forEach((b) => b.addEventListener("click", () => stepLine(b.dataset.plus, 1)));
+  $("#posCart").querySelectorAll("[data-minus]").forEach((b) => b.addEventListener("click", () => stepLine(b.dataset.minus, -1)));
   // UX-27 PR2: typing in one field fills the other; the typed one is what is saved (and remembered)
   const sendDisc = (id, mode, text) => {
     const body = discBody(mode, text);
@@ -10475,7 +10622,9 @@ function wireHunt() {
       } catch (er) { toast(er.message, true); }
       return;
     }
-    const slip = e.target.closest("[data-slip]"); if (slip) { printInFrame(`/shift-slip/${encodeURIComponent(slip.dataset.slip)}`); return; }
+    // the short hand-over slip prints on the till's receipt printer like every other paper: its page went through
+    // the browser's print dialog and the printer's own driver drew the Arabic as «؟» (owner 20/12/2026)
+    const slip = e.target.closest("[data-slip]"); if (slip) { withBusy(slip, () => printDoc("shift-slip", slip.dataset.slip, { modal: true })); return; }
     const b = e.target.closest(".shHunt"); if (!b) return;
     try {
       const h = await api(`/api/cash/shifts/${b.dataset.id}/hunt`), row = (x) => `<li>فاتورة ${x.sale_no}: الإجمالي ${money(x.total)}، نقدي ${money(x.paid_cash)}</li>`;
@@ -10721,11 +10870,11 @@ async function viewShift(opts = {}) {
       // U2-26: the link pointed at this same screen and did nothing; open the new-shift form with the kept float
       $("#shNew").addEventListener("click", () => viewShift(opts.shift ? {} : { float: r.float_left ?? undefined }));
       const slipUrl = `/shift-slip/${encodeURIComponent(r.id)}`;
-      app.querySelector("[data-slip]").addEventListener("click", () => printInFrame(slipUrl));
+      app.querySelector("[data-slip]").addEventListener("click", () => withBusy(app.querySelector("[data-slip]"), () => printDoc("shift-slip", r.id, { modal: true })));
       // the owner and the manager get the full report; a cashier who may not see the drawer's figures gets the
       // short hand-over slip (owner 14/12/2026: the employee's paper without all these details)
       if (ME.permissions.includes("cash.see_expected")) printDoc("shift", r.id);   // straight to the receipt printer
-      else printInFrame(slipUrl);
+      else printDoc("shift-slip", r.id);
     };
     const body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
     if (floatAck) body.float_ack = true;
@@ -12479,6 +12628,7 @@ const BK_CARD = {
   scheduler_dead: "النسخ التلقائي متوقف",
   scheduler_stuck: "نسخة احتياطية بدأت ولم تنتهِ",
   incomplete: "النسخة ناقصها ملفات فواتير",
+  cloud_folder: "النسخ بتروح على فولدر بيتزامن مع النت — غيّرها من جهاز الصيدلية",
 };
 function backupCard(b) {
   if (!b) return "";
@@ -13356,7 +13506,7 @@ async function viewUsers() {
   if (ME.permissions.includes("users.manage")) api("/api/settings/staff-ui?all=1").then((su) => {
     const box = $("#suPanel"); if (!box) return;
     box.innerHTML = `<h2>الشريطين ومواعيد الشغل</h2>
-      <label class="f"><input type="checkbox" id="suOn" ${su.dhikr_on ? "checked" : ""}> شريط ذِكر صغير تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
+      <label class="f"><input type="checkbox" id="suOn" ${su.dhikr_on ? "checked" : ""}> شريط ذِكر صغير فوق الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
       <label class="f"><input type="checkbox" id="suAlerts" ${su.alerts_on ? "checked" : ""}> شريط تحذيرات الصلاحية تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)</label>
       <label class="f">ينبّه قبل كام شهر <input class="narrow" type="number" id="suMonths" min="1" max="24" step="1" value="${su.expiry_months}"> شهر</label>
       <table><thead><tr><th>الموظف</th><th>الذِكر</th><th>من</th><th>لحد</th></tr></thead><tbody>${users.filter((u) => u.role !== "owner").map((u) => `<tr data-u="${esc(u.id)}"><td>${esc(u.full_name)}</td>

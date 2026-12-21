@@ -338,8 +338,12 @@ def home(db: Database, ctx: Context) -> dict:
         short = db.one("SELECT count(*) c FROM items WHERE org_id=? AND shortage_at IS NOT NULL", (ctx.org_id,))["c"]
         if short:
             out["alerts"].append({"level": "warning", "text": f"{short} صنف مسجل ناقصًا", "link": "#/shortages"})
-    d = db.one("SELECT count(*) n, coalesce(sum(cash_due),0) c FROM sale_deliveries WHERE org_id=? AND status IN ('out','delivered')",
-               (ctx.org_id,)) if ctx.can("sales.create") else {"n": 0}
+    # this branch's couriers only: the money in a courier's hand belongs to the till that sold the invoice, and a
+    # second branch's delivery showed here as if it were this one's (review part أ, 21/12/2026)
+    d = db.one("SELECT count(*) n, coalesce(sum(d.cash_due),0) c FROM sale_deliveries d JOIN sales s"
+               " ON s.id=d.sale_id AND s.org_id=d.org_id WHERE d.org_id=? AND s.branch_id=?"
+               " AND d.status IN ('out','delivered')", (ctx.org_id, ctx.branch_id)) \
+        if ctx.can("sales.create") else {"n": 0}
     if d["n"]:
         out["alerts"].append({"level": "info", "text": f"{d['n']} توصيلة مفتوحة — {d['c'] / 100:,.2f} ج مع مندوب التوصيل", "link": "#/pos"})
     if ctx.can("expenses.approve"):
