@@ -8,6 +8,7 @@ from decimal import Decimal
 from openpyxl import load_workbook
 
 from app.core import accounts
+from app.core.clock import local_today
 from app.core.errors import Forbidden, NotFound, ValidationFailed
 from app.db import new_id
 from app.inventory import service as inv
@@ -18,11 +19,11 @@ from tests.test_u4_purchase_plan import MONTHS12, TODAY, PlanBase
 
 
 class Base(PlanBase):
-    def lot(self, item, qty, days=None, cost=None):
+    def lot(self, item, qty, days=None, cost=None, kind="opening"):
         with self.db.transaction():
             b = inv.get_or_create_batch(self.db, self.ctx, item, f"L{new_id()[:6]}",
                                         (TODAY + timedelta(days=days)).isoformat()) if days is not None else None
-            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, movement_type="opening",
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, movement_type=kind,
                               ref_type="test", ref_id=new_id(), batch_id=b, unit_cost=Decimal(cost) if cost else None)
         return b
 
@@ -56,6 +57,15 @@ class TestGroups(Base):
         self.lot(a, 8, 500)
         self.lot(b, 2, 500)
         self.assertEqual(self.got("slow"), {a: 2})
+
+    def test_what_was_bought_inside_the_period_is_not_slow_yet(self):
+        a = self.item("Aaa")
+        self.lot(a, 5, 700, kind="purchase", cost="20.00")
+        later = local_today() + timedelta(days=40)                      # the movement is written now, read 40 days on
+
+        def slow(days):
+            return [r["item_id"] for r in cl.offer(self.db, self.ctx, days=days, today=later)["slow"]["rows"]]
+        self.assertEqual((slow(60), slow(30)), ([], [a]))
 
     def test_expired_and_recalled_stock_is_never_offered(self):
         a, b = self.item("Aaa"), self.item("Bbb")
