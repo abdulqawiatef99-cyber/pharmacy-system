@@ -4807,6 +4807,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 <p class="f">{e(footer)}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
+    def _text_dir(text: str) -> str:
+        """Which way a line runs, for a cell that has to say it: Arabic and Hebrew run right to left."""
+        from ..printing.escpos import text_direction
+        return text_direction(text)
+
     def _label_barcode_ok(cfg: dict, it, data: dict) -> None:
         """QA-29: a barcode that cannot be drawn (Code 128 is English letters and digits only; an Arabic item code
         with no barcode) is refused with what to do, before anything prints. It was a 500 inside the hidden print
@@ -4855,7 +4860,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
             mark = f'<div class="b">{bc.svg(data["value"])[0]}</div>' if on["barcode"] else ""   # text-only: no 4 mm box
-            name = f'<div class="n">{e(data["name"][:40])}</div>' if on["name"] else ""
+            # the name follows its own direction: forced ltr, a long Arabic name lost its beginning to the
+            # ellipsis and the label read «٢٠ قرص فوار سريع الذوبان» with no drug name on it (جزء ج، 21/12)
+            name = (f'<div class="n" dir="{_text_dir(data["name"])}">{e(data["name"][:40])}</div>'
+                    if on["name"] else "")
             left = data["code"] if on["code"] else data["value"] if on["digits"] else ""
             bottom = (f'<div class="c"><span>{e(left)}</span><span>{e(data["expiry"]) if on["expiry"] else ""}</span>'
                       f'<b>{e(data["price"]) if on["price"] else ""}</b></div>') if (left or on["expiry"] or on["price"]) else ""
