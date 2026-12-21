@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -42,13 +43,13 @@ def save(db: Database, ctx: Context, data: dict, cid: str | None = None) -> list
     name = str(data.get("name", "")).strip()
     kind = data.get("kind")
     if (cid and "name" in data or not cid) and len(name) < 2:
-        raise ValidationFailed("اكتب الاسم واختر النوع")
+        raise ValidationFailed(msg("money.channel_name"))
     with db.transaction():
         try:
             if cid:
                 row = db.one("SELECT * FROM payment_channels WHERE id=? AND org_id=?", (cid, ctx.org_id))
                 if not row:
-                    raise NotFound("غير موجود")
+                    raise NotFound(msg("money.channel_not_found"))
                 new_kind = kind if kind in ("card", "transfer") else row["kind"]       # regroup
                 db.execute("UPDATE payment_channels SET name=?, is_active=?, kind=? WHERE id=?",
                            (name or row["name"], int(bool(data.get("is_active", row["is_active"]))), new_kind, cid))
@@ -57,14 +58,14 @@ def save(db: Database, ctx: Context, data: dict, cid: str | None = None) -> list
                                (new_kind, ctx.org_id, cid))
             else:
                 if kind not in ("card", "transfer"):
-                    raise ValidationFailed("اكتب الاسم واختر النوع")
+                    raise ValidationFailed(msg("money.channel_name"))
                 cid = new_id()
                 db.execute("INSERT INTO payment_channels (id, org_id, kind, name, sort) VALUES (?,?,?,?,"
                            " (SELECT coalesce(max(sort),0)+1 FROM payment_channels WHERE org_id=?))",
                            (cid, ctx.org_id, kind, name, ctx.org_id))
         except Exception as e:
             if "UNIQUE" in str(e):                       # a new one, or a rename onto an existing name
-                raise Conflict("موجود بالفعل") from e
+                raise Conflict(msg("money.channel_exists")) from e
             raise
         audit.record(db, ctx, "payment_channel.save", "payment_channel", cid, after=data)
         if "account_id" in data:                     # the money account this method's money lands in

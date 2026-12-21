@@ -127,15 +127,50 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Same as the installer build (windows-installer.yml): Pillow's Windows wheels have raqm but load FriBiDi at
       # run time. Without it the receipt-picture tests cannot draw Arabic; they run here instead of being skipped.
-      - name: FriBiDi for Arabic shaping
+      # vcpkg compiles FriBiDi from source, which this job should not pay for on every run: the built dll is cached
+      # under a key that hashes the vcpkg port it is built from (ports/fribidi), so the key moves when the recipe
+      # moves and never with the date. A miss, an empty entry or a cache outage falls through to the build below.
+      - name: FriBiDi recipe (what the cache key depends on)
+        id: fribidi-recipe
+        continue-on-error: true   # a machine that cannot read the port loses the cache, never the job
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $recipe = ''              # empty on any failure: the key below then falls back to a per-run value
+          try {
+            $port = Join-Path $env:VCPKG_INSTALLATION_ROOT 'ports\fribidi'
+            if (-not (Test-Path $port)) { throw "vcpkg ports/fribidi not found" }
+            # the portfile, the version and the patches are what the build is made from: the hash of those files is
+            # the recipe, and it is the same on every runner that carries the same port
+            $lines = Get-ChildItem $port -Recurse -File | Sort-Object FullName | ForEach-Object {
+              '{0} {1}' -f $_.FullName.Substring($port.Length).Replace('\', '/'), (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            }
+            $sha = [Security.Cryptography.SHA256]::Create()
+            $recipe = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($lines -join "`n")) | ForEach-Object { $_.ToString('x2') })
+          } catch {
+            Write-Output "::warning::FriBiDi recipe unreadable, so this run builds from source and caches nothing reusable: $($_.Exception.Message)"
+          }
+          "recipe=$recipe" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@v4
+        continue-on-error: true   # a cache problem must never fail the job; it only means a rebuild
+        with:
+          path: ${{ runner.temp }}/fribidi
+          key: fribidi-x64-windows-v1-${{ steps.fribidi-recipe.outputs.recipe || format('unknown-{0}', github.run_id) }}
+      - name: FriBiDi for Arabic shaping (vcpkg only on a cache miss)
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $ErrorActionPreference = 'Stop'
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install fribidi:x64-windows
-          $dll = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin" -Filter "fribidi*.dll"
-          if (-not $dll) { throw "fribidi dll not built" }
-          $dll | Copy-Item -Destination (Split-Path (Get-Command python).Source)
+          $cache = Join-Path $env:RUNNER_TEMP 'fribidi'
+          $dlls = @(Get-ChildItem $cache -Filter "fribidi*.dll" -ErrorAction SilentlyContinue)
+          if ($dlls.Count -eq 0) {
+            & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install fribidi:x64-windows
+            $dlls = @(Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin" -Filter "fribidi*.dll" -ErrorAction SilentlyContinue)
+            if ($dlls.Count -eq 0) { throw "fribidi dll not built" }
+            New-Item -ItemType Directory $cache -Force | Out-Null
+            $dlls | Copy-Item -Destination $cache      # saved by the cache step after the job, if it gets this far
+          }
+          $dlls | Copy-Item -Destination (Split-Path (Get-Command python).Source)
           python -c "from PIL import features; assert features.check('raqm') and features.check('fribidi'), 'raqm/fribidi missing'"
       - name: Isolated release validation (tests + selftest/init/verify on temporary data)
         shell: pwsh

@@ -79,6 +79,18 @@ LIST_ORDERS = {
 # What a purchase price is made of (owner decision F1, 17/11: the price belongs to the owner). Removed from a
 # read answer for a person without costs.read, on an invoice that is no longer a draft (review M-039).
 # pay_amount is the raw column of pay["amount"]: hiding "pay" alone left the paid-now figure in the answer.
+# What the balance beside a purchase line means: the pharmacy's own units that can be sold (not the Hikma
+# hospital store's lots, 0039, and not the expired ones, review M-009), and the expired units apart, exactly as the
+# item card reads them (app/catalog/card.py). Expects the item aliased `i`; two parameters each: today, branch.
+SELLABLE_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0)"
+                      " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                      " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
+                      " AND coalesce(b.owner,'pharmacy')='pharmacy')")
+EXPIRED_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END),0)"
+                     " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                     " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
+                     " AND coalesce(b.owner,'pharmacy')='pharmacy')")
+
 COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "line_total")
 COST_INVOICE_FIELDS = ("declared_total", "computed_total", "extra_discount", "extra_tax", "avg_discount_bp",
                        "pay", "pay_amount")
@@ -381,10 +393,15 @@ class Purchasing:
             (ctx.org_id, *keys, ctx.can("items.hidden")))
         items = [dict(row) for row in rows]
         if ctx.can("inventory.read"):
+            from ..sales.service import local_today
+            today = local_today().isoformat()
             for item in items:
-                item["stock_qty"] = self.db.one(
-                    "SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=? AND item_id=?",
-                    (ctx.org_id, receiving.branch_id, item["id"]))["q"]
+                # the same balance the line shows: the pharmacy's sellable units, expired ones named apart
+                row = self.db.one("SELECT " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
+                                  " FROM items i WHERE i.id=? AND i.org_id=?",
+                                  (today, receiving.branch_id, today, receiving.branch_id, item["id"], ctx.org_id))
+                item["stock_qty"], item["expired_qty"] = row["stock_qty"], row["expired_qty"]
+                item["on_hand_qty"] = row["stock_qty"] + row["expired_qty"]
         return {"items": items, "hint": {"kind": "gs1", **code} if code else None}
 
     def last_supplier_discount(self, ctx: Context, inv_id: str, item_id: str) -> dict | None:
@@ -574,16 +591,27 @@ class Purchasing:
             if l["item_id"]:
                 iid = l["item_id"]
                 if iid not in items:
+                    from ..sales.service import local_today
+                    today = local_today().isoformat()
                     it = self.db.one(
                         "SELECT name_en, name_ar, strength, dosage_form, pack_size, code,"
                         " pack_unit_name, base_unit_name, public_price,"
-                        " (SELECT coalesce(sum(qty),0) FROM stock_balances"
-                        " WHERE org_id=i.org_id AND branch_id=? AND item_id=i.id) stock_qty"
-                        " FROM items i WHERE id=? AND org_id=?", (inv["branch_id"], iid, ctx.org_id))
+                        " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
+                        " FROM items i WHERE id=? AND org_id=?",
+                        (today, inv["branch_id"], today, inv["branch_id"], iid, ctx.org_id))
                     items[iid] = dict(it) if it else None
                 item = items[iid]
-                l["item"] = {k: v for k, v in item.items() if k != "stock_qty"} if item else None
-                l["stock_qty"] = item["stock_qty"] if item and ctx.can("inventory.read") else None
+                l["item"] = {k: v for k, v in item.items() if k not in ("stock_qty", "expired_qty")} if item else None
+                if item and ctx.can("inventory.read"):
+                    # the balance beside the line is what the pharmacy can sell (review M-009: the pharmacy's own
+                    # lots, not expired ones) and never the Hikma hospital store's (0039) - the same figure the item
+                    # card and the purchases plan use. The expired units are named apart, so the shelf's total is
+                    # still there: a line that said 456 where 240 can be sold sent the pharmacist to buy for a
+                    # shelf he does not have.
+                    l["stock_qty"], l["expired_qty"] = item["stock_qty"], item["expired_qty"]
+                    l["on_hand_qty"] = item["stock_qty"] + item["expired_qty"]
+                else:
+                    l["stock_qty"] = l["expired_qty"] = l["on_hand_qty"] = None
             if with_candidates and l["match_status"] in ("suggested", "unmatched"):
                 cands = matching.fuzzy_candidates(self.db, ctx.org_id, l["raw_name"], 5)
                 l["candidates"] = [c.__dict__ for c in cands]

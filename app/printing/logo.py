@@ -14,6 +14,7 @@ import io
 from PIL import Image, ImageOps
 
 from ..core.errors import ValidationFailed
+from ..core.messages import msg
 
 KEY = "receipt_logo"
 MAX_UPLOAD = 180 * 1024            # decoded bytes (the request body limit is 256 KB of JSON)
@@ -27,24 +28,24 @@ def clean(data_url: str) -> bytes:
     if raw.startswith("data:"):
         head, _, raw = raw.partition(",")
         if ";base64" not in head:
-            raise ValidationFailed("صيغة صورة اللوجو غير صحيحة")
+            raise ValidationFailed(msg("print.logo_format_invalid"))
     try:
         blob = base64.b64decode(raw, validate=True)
     except (binascii.Error, ValueError):
-        raise ValidationFailed("صيغة صورة اللوجو غير صحيحة")
+        raise ValidationFailed(msg("print.logo_format_invalid"))
     if not blob or len(blob) > MAX_UPLOAD:
-        raise ValidationFailed("صورة اللوجو كبيرة؛ الحد 180 ك.ب")
+        raise ValidationFailed(msg("print.logo_too_large").format(limit=MAX_UPLOAD // 1024))
     try:
         img = Image.open(io.BytesIO(blob))
         if img.format not in ("PNG", "JPEG", "WEBP", "GIF", "BMP"):
-            raise ValidationFailed("يجب أن يكون اللوجو صورة PNG أو JPG")
+            raise ValidationFailed(msg("print.logo_format_invalid"))
         if img.width * img.height > MAX_PIXELS:
-            raise ValidationFailed("أبعاد صورة اللوجو كبيرة جدًا")
+            raise ValidationFailed(msg("print.logo_dimensions_too_big"))
         img.load()
     except ValidationFailed:
         raise
     except Exception:  # noqa: BLE001 — any undecodable upload is the user's file, not a server fault
-        raise ValidationFailed("تعذر قراءة صورة اللوجو")
+        raise ValidationFailed(msg("print.logo_unreadable"))
     img = ImageOps.exif_transpose(img)
     if img.mode in ("RGBA", "LA", "P"):
         img = img.convert("RGBA")
@@ -53,7 +54,7 @@ def clean(data_url: str) -> bytes:
     img = img.convert("L")
     box = ImageOps.invert(img).point(lambda p: 255 if p > 55 else 0).getbbox()   # trim the white margin
     if not box:
-        raise ValidationFailed("صورة اللوجو فارغة (كلها بيضاء)")
+        raise ValidationFailed(msg("print.logo_blank"))
     img = img.crop(box)
     img.thumbnail((STORE_W, STORE_H), Image.LANCZOS)
     out = io.BytesIO()

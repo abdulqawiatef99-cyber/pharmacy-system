@@ -5,6 +5,7 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+"الفاتورة اتغيرت من شاشة تانية — راجعها واضغط إتمام البيع تاني": "The invoice changed on another screen — check it and press Complete Sale again.",
 "⚠ تاريخ البيع من البرنامج القديم ماتقراش، فالقايمة من بيع البرنامج بس.": "⚠ The old program's sales history could not be read, so the list is from the program's own sales only.",
 "(البرنامج القديم)": "(old program)",
 "الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.": "Dead stock: items with stock that have not sold for a while, from the program's own sales.",
@@ -149,8 +150,8 @@ window.I18N_EN = {
 "اكتب أرقام صحيحة (صفر أو أكتر)، والمجموع أكبر من صفر": "Enter whole numbers (zero or more), with a total above zero",
 "أكتر من المتاح (0)": "More than available (0)",
 "علبة + شريط": "Box + strip",
-"الكمية غير صحيحة: اكتب عدد العلب وعدد الشرايط أرقام صحيحة": "Invalid quantity: enter the boxes and strips as whole numbers",
-"الكمية غير صحيحة: اكتب عدد صحيح": "Invalid quantity: enter a whole number",
+"الكمية غير صحيحة: اكتب عدد العلب وعدد الشرايط أرقام صحيحة": "The quantity is not valid: type whole numbers for the packs and the strips",
+"الكمية غير صحيحة: اكتب عدد صحيح": "The quantity is not valid: type a whole number",
 "التحديث ما بدأش والبرنامج ما اتقفلش": "The update did not start and the program was not stopped",
 "إعدادات إدخال الشراء": "Purchase entry settings",
 "الصنف أول خانة. حرّك باقي الخانات لتغيير ترتيب الإدخال بزر Enter.": "Item comes first. Move the remaining fields to change the order for Enter.",
@@ -3475,6 +3476,7 @@ window.I18N_EN = {
 "رقم التسجيل الضريبي (اختياري)": "Tax registration number (optional)",
 "رقم السجل التجاري (اختياري)": "Commercial register number (optional)",
 "شكل الوقت (في كل الشاشات والإيصال)": "Time format (all screens and the receipt)",
+"لغة الإيصال (الورقة اللي بياخدها العميل)": "Receipt language (the paper the customer takes)",
 "12 ساعة (10:06 م) — الافتراضي": "12-hour (10:06 PM) — default",
 "الإيصال والدرج عند إتمام البيع": "Receipt and drawer on completing a sale",
 "الافتراضي: بدون إيصال، والبائع يختار «🧾 إيصال» (F4) بجانب زر الإتمام. فاتورة التوصيل تطبع إيصالًا واحدًا تلقائيًا": "Default: no receipt; the seller ticks «🧾 Receipt» (F4) next to the complete button. A delivery invoice prints one receipt automatically",

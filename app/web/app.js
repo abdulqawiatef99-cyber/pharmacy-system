@@ -716,7 +716,10 @@ let navigation = 0;
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
   const id = navigation, hash = routeHash();
-  return () => id === navigation && hash === routeHash();
+  // A blocked tab has no screen: a view still waiting for its data when the block lands never reaches its paint, so
+  // the panel cannot be covered by a screen that was already on its way (review 21/12: /api/health answered before
+  // viewLogin's /api/auth/quick-users, and the login drew over the panel with no button to open the program window).
+  return () => id === navigation && hash === routeHash() && !TAB_BLOCKED;
 }
 
 // The screen's identity is its hash plus a count of the real changes of that hash. route() also runs again on the hash
@@ -6111,6 +6114,7 @@ async function renderReceiptCfg(c) {
     <label class="f">رقم التسجيل الضريبي (اختياري) <input name="tax_no" dir="ltr" value="${esc(c.tax_no || "")}"></label>
     <label class="f">رقم السجل التجاري (اختياري) <input name="cr_no" dir="ltr" value="${esc(c.cr_no || "")}"></label>
     <label class="f">شكل الوقت (في كل الشاشات والإيصال) <select name="time_format"><option value="12" ${c.time_format !== "24" ? "selected" : ""}>12 ساعة (10:06 م) — الافتراضي</option><option value="24" ${c.time_format === "24" ? "selected" : ""}>24 ساعة (22:06)</option></select></label>
+    <label class="f">لغة الإيصال (الورقة اللي بياخدها العميل) <select name="receipt_lang"><option value="ar" ${(c.receipt_lang || "ar") !== "en" ? "selected" : ""}>عربي — الافتراضي</option><option value="en" ${c.receipt_lang === "en" ? "selected" : ""}>English</option></select></label>
     <fieldset class="lblp"><legend>الإيصال والدرج عند إتمام البيع</legend>
       <p class="muted">الافتراضي: بدون إيصال، والبائع يختار «🧾 إيصال» (F4) بجانب زر الإتمام. فاتورة التوصيل تطبع إيصالًا واحدًا تلقائيًا.</p>
       ${chk("auto_receipt", "اختيار الإيصال تلقائيًا حسب قيمة الفاتورة")}
@@ -6206,7 +6210,7 @@ async function renderReceiptCfg(c) {
   const showCustom = () => { $("#lbCustom").hidden = lf.label_preset.value !== "custom"; };
   let prevT = null, prevUrl = null;
   const previewCurrent = onThisScreen();
-  const appearanceFields = ["title", "header", "footer", "tax_no", "cr_no", "time_format", "names",
+  const appearanceFields = ["title", "header", "footer", "tax_no", "cr_no", "time_format", "receipt_lang", "names",
     "template", "qr_text", "qr_caption", "qr2_text", "qr2_caption"];
   const appearanceChecks = ["show_cashier", "show_customer", "show_expiry", "show_return_policy",
     "show_item_count", "show_change", "show_item_discount", "show_invoice_discount", "show_rounding"];
@@ -10248,6 +10252,20 @@ async function complete(findings = null) {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
     posScanStop?.flush?.();                       // typing held back by the scan detector goes back first
     const active = document.activeElement;
+    // A line still being typed when F9 is pressed is saved by the blur below, and that save carries no version: it
+    // lands as the newest text whatever another screen did meanwhile (review 21/12: 5 boxes typed here beat the other
+    // screen's 3 and the sale completed at 10 units, silently). The invoice is read first, and when it has moved on
+    // the typed text is not saved: the screen shows the invoice as it is now and the cashier presses again.
+    if (active && (active.closest?.("[data-qline]") || isDiscField(active))) {
+      let now = null;
+      try { now = await api(`/api/sales/${sid}`); } catch { now = null; }
+      if (now && SALE?.id === sid && now.version !== SALE.version) {
+        POS.again = false;                       // not a refused completion: the cashier looks first
+        SALE = now; renderCart(); renderSide();
+        toast("الفاتورة اتغيرت من شاشة تانية — راجعها واضغط إتمام البيع تاني", true);
+        return;
+      }
+    }
     if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline]") || isDiscField(active)) active.blur();
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
@@ -10341,14 +10359,10 @@ async function finishSale(findings, sid) {
   }
   // F27: what the customer handed over — printed with the change due, never stored
   const gv = toPiasters($("#payGiven")?.value), given = Number.isFinite(gv) && gv > 0 ? gv : 0;
-  // a typed amount below the cash part is a short tender, not a full payment (#324 M2-03)
+  // a typed amount below the cash part is a short tender, not a full payment (#324 M2-03). The refusal is the
+  // server's (sale.cash_given_short, code cash_given_short): one sentence, one place, and the English screen gets it
+  // in English. The screen used to print its own copy here first, so the cashier read Arabic whatever the language.
   const cashPart = payments.filter((p) => p.method === "cash").reduce((t, p) => t + (p.amount || 0), 0);
-  if (given && given < cashPart) {
-    toast(`المبلغ الذي دفعه العميل أقل من المطلوب نقدًا. صحّح المبلغ أو قسّم الدفع (${money(given)} / ${money(cashPart)})`, true);
-    app.inert = false;
-    $("#payGiven")?.focus();
-    return;
-  }
   SALE.request_id = SALE.request_id || newKey();
   // «خليها رصيد للعميل»: the change he leaves is his credit, so no receipt says it is still due (Codex P2 on #424)
   const keepIt = !!$("#keepChange")?.checked && given > cashPart, shown = keepIt ? cashPart : given;
@@ -13745,14 +13759,23 @@ function tabBlocked() {
     setTimeout(() => { TAB_BLOCKED = false; if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {}); route(); }, 1200);
   });
 }
+// The one question that can replace the first screen («this PC wants the program in its own window») is asked BEHIND
+// it, with a ceiling. It used to be awaited before route(), with no timer: a health call that never answered left the
+// page blank, the login screen included (review 21/12: a 120 s sleep on /api/health, no further request, nothing drawn).
+// A slow answer now costs the panel its own delay, never the pharmacist's first screen.
+function checkAppWindowOnly() {
+  if (!(IS_THIS_PC && IN_A_TAB)) return;
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 4000) : null;
+  fetch("/api/health", { credentials: "same-origin", signal: ctl ? ctl.signal : undefined })
+    .then((r) => r.json())
+    .then((h) => { if (h && h.app_window_only === true) tabBlocked(); })
+    .catch(() => { /* no answer, or too slow: the tab works as it always did */ })
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
 async function start() {
-  if (IS_THIS_PC && IN_A_TAB) {
-    let only = false;
-    try { only = (await (await fetch("/api/health", { credentials: "same-origin" })).json()).app_window_only === true; }
-    catch { /* no answer: never block on a guess */ }
-    if (only) { tabBlocked(); return; }
-  }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-  route();
+  route();                    // the login screen, and every other screen, draws now, whatever the server is doing
+  checkAppWindowOnly();       // the guard asks behind it and only replaces the screen when the answer is «window only»
 }
 start();
