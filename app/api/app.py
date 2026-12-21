@@ -64,7 +64,7 @@ from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
 from ..printing import documents as print_docs
 from ..printing import service as printing
-from .hostcheck import address_kind, split_host
+from .hostcheck import address_kind, split_host, url_host
 import html as _html
 
 log = logging.getLogger("pharm.api")
@@ -123,6 +123,45 @@ def _index_html() -> str:
         page = page.replace(f'"/static/{name}"', f'"{_static_v(name)}"')
     return page.replace("</head>", f'  <meta name="pharm-build" content="{_web_build()}">\n</head>', 1)
 COOKIE = "pharm_sid"
+# A phone that signed in over https keeps a Secure cookie, and a browser refuses to let a plain http response
+# replace a Secure cookie of the same name (cookie integrity protection). So the two connections use two names:
+# switching https off (or on) gives a clean sign-in instead of one that looks accepted and answers 401 after
+# (Codex on 886). Logout clears both.
+SECURE_COOKIE_SUFFIX = "_s"
+
+
+def cookie_name(req: Request, base: str = COOKIE) -> str:
+    """The name this connection writes."""
+    return base + SECURE_COOKIE_SUFFIX if req.url.scheme == "https" else base
+
+
+def cookie_read(req: Request, base: str = COOKIE) -> str | None:
+    """The token this connection sent: its own name first, then the plain one (a phone that came from http)."""
+    names = (base + SECURE_COOKIE_SUFFIX, base) if req.url.scheme == "https" else (base,)
+    for n in names:
+        v = req.cookies.get(n)
+        if v:
+            return v
+    return None
+
+
+def cookie_set(req: Request, resp, token: str, *, base: str = COOKIE, max_age: int, secure: bool) -> None:
+    """Write this connection's name, and clear the other one in the same response.
+
+    Without the clear a phone carries the session it had on the other connection: sign in over http, switch https
+    on, sign in as someone else, switch it off, and the plain cookie from the first sign-in comes back — the old
+    session, with no sign-in (review 886). A secure response can always delete a plain cookie; the other way round
+    the browser may ignore it, and it does no harm there because a Secure cookie is never sent over http."""
+    resp.set_cookie(cookie_name(req, base), token, httponly=True, samesite="strict", secure=secure,
+                    max_age=max_age, path="/")
+    other = base if req.url.scheme == "https" else base + SECURE_COOKIE_SUFFIX
+    resp.delete_cookie(other, path="/")
+
+
+def cookie_clear(req: Request, resp) -> None:
+    """Both names, whichever connection this is: the phone never keeps a session it cannot use."""
+    for n in (COOKIE, COOKIE + SECURE_COOKIE_SUFFIX, registers.COOKIE, registers.COOKIE + SECURE_COOKIE_SUFFIX):
+        resp.delete_cookie(n, path="/")
 MAX_JSON = 256 * 1024
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
@@ -215,10 +254,6 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["X-Frame-Options"] = "SAMEORIGIN" if printable else "DENY"
         resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
-        if request.url.scheme == "https":
-            # the shop network only, and only on the TLS listener: sending this on http://127.0.0.1 would lock the
-            # cashier's own window out of the program after the first https visit (tls)
-            resp.headers["Strict-Transport-Security"] = "max-age=31536000"
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         elif printable:
@@ -252,7 +287,7 @@ class MobileHttpsRedirect:
                         break
                 parsed = split_host(name)
                 if parsed:
-                    target = f"https://{parsed[0]}:{self.mobile.port}{scope.get('path') or '/'}"
+                    target = f"https://{url_host(parsed[0])}:{self.mobile.port}{scope.get('path') or '/'}"
                     query = scope.get("query_string") or b""
                     if query:
                         target += "?" + query.decode("latin-1")
@@ -487,7 +522,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                purchasing: Purchasing | None = None, *, auto_backup: bool = False,
                mobile_https=None) -> Starlette:
     """`mobile_https` is the shop-network TLS listener (app.core.tls.MobileHttps): when it is there the phones are
-    redirected to it, the cookie is Secure on it, HSTS is sent on it and the network screen prints its address.
+    redirected to it, the cookie is Secure on it under its own name, and the network screen prints its address.
     Without it the program behaves exactly as before (the device, and a plain LAN when the owner turned that on)."""
     s = settings or config_mod.load()
     from ..core import backup as _backup
@@ -561,9 +596,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return req.client.host if req.client else "?"
 
     def cookie_secure(req: Request, s) -> bool:
-        """A Secure cookie on the https listener, and only there: the cashier's window on http://127.0.0.1 must
-        keep its session, so PHARM_COOKIE_SECURE stays an override for an emergency, not the switch (tls)."""
-        return s.cookie_secure or req.url.scheme == "https"
+        """The Secure flag follows the connection: only an https one gets it.
+
+        PHARM_COOKIE_SECURE is kept for an emergency but no longer forces the flag on a plain connection: a Secure
+        cookie written over http is one no browser sends back, so the sign-in would look accepted and answer 401 —
+        the same defect through another door (review 886). manage.py says at start-up when the override is set and
+        cannot apply."""
+        return req.url.scheme == "https"
 
     def direct_peer(req: Request) -> bool:
         """Nothing in front of us rewrote the address, so the peer is the real client and not a local proxy."""
@@ -596,7 +635,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if auth.lower().startswith("bearer "):
             token = auth[7:].strip()
         else:
-            token = req.cookies.get(COOKIE)
+            token = cookie_read(req)
             if token and req.method not in ("GET", "HEAD") and \
                     req.headers.get("x-requested-with") != "pharm":
                 raise Unauthorized("طلب غير موثّق", code="csrf")
@@ -606,7 +645,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
         local = peer in ("127.0.0.1", "::1") and direct_peer(req)
-        ctx = registers.for_request(db, ctx, req.cookies.get(registers.COOKIE), local=local)
+        ctx = registers.for_request(db, ctx, cookie_read(req, registers.COOKIE), local=local)
         req.state.session_token = token
         req.scope.setdefault("state", {})["org_id"] = ctx.org_id    # the slow-request log keeps each pharmacy apart
         for prefix, feature in FEATURE_PREFIXES:
@@ -1017,9 +1056,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if b.get("token_in_body"):        # mobile/integration clients
             out["token"] = res["token"]
         resp = J(out)
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict",
-                        secure=cookie_secure(req, s), max_age=int(accounts.SESSION_TTL.total_seconds()),
-                        path="/")
+        end_other_session(req)
+        cookie_set(req, resp, res["token"], secure=cookie_secure(req, s),
+                   max_age=int(accounts.SESSION_TTL.total_seconds()))
         return resp
 
     # ------------------------------------------------------------- first run
@@ -1121,8 +1160,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             _rnd.set_step(db, accounts.resolve_session(db, res["token"]), b.get("rounding"))
         ctx = accounts.resolve_session(db, res["token"])
         resp = J({"me": accounts.me(db, ctx), "carried": carried}, status_code=201)
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=cookie_secure(req, s),
-                        max_age=int(accounts.SESSION_TTL.total_seconds()), path="/")
+        end_other_session(req)
+        cookie_set(req, resp, res["token"], secure=cookie_secure(req, s),
+                   max_age=int(accounts.SESSION_TTL.total_seconds()))
         return resp
 
     # ------------------------------------------------------------- program update (owner)
@@ -1399,15 +1439,34 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
-    @handler
-    async def logout(req):
-        if req.cookies.get(COOKIE) and req.headers.get("x-requested-with") != "pharm":
-            raise Unauthorized("طلب غير موثّق", code="csrf")
-        token = req.cookies.get(COOKIE) or req.headers.get("authorization", "")[7:]
+    def end_other_session(req) -> None:
+        """A sign-in ends the session this phone still carries under the other connection's name.
+
+        The new cookie replaces it, so nothing would ever read that token again — and a token nobody reads is a
+        token nobody ends: it stays live until it expires and answers 200 if it is presented (review 886)."""
+        other = COOKIE + SECURE_COOKIE_SUFFIX if req.url.scheme != "https" else COOKIE
+        token = req.cookies.get(other)
         if token:
             accounts.logout(db, token)
+
+    @handler
+    async def logout(req):
+        # both names, not only the one this connection read: a token from an older sign-in on the other connection
+        # is still live, and signing out has to end it too (review 886)
+        carried = {req.cookies.get(COOKIE), req.cookies.get(COOKIE + SECURE_COOKIE_SUFFIX)} - {None, ""}
+        tokens = set(carried)
+        auth = req.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            tokens.add(auth[7:].strip())
+        # the CSRF header guards the cookie path only: a browser attaches the cookie by itself, so the header is what
+        # proves the request came from our page. A bearer token is put there on purpose by whoever calls, which a
+        # browser cannot forge, and the old logout asked for no header on that path either (review 886).
+        if carried and req.headers.get("x-requested-with") != "pharm":
+            raise Unauthorized("طلب غير موثّق", code="csrf")
+        for token in tokens:
+            accounts.logout(db, token)
         resp = J({"ok": True})
-        resp.delete_cookie(COOKIE, path="/")
+        cookie_clear(req, resp)          # both names: whichever connection the phone comes back on
         return resp
 
     @handler
@@ -1517,8 +1576,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                user_agent=req.headers.get("user-agent"))
         ctx = accounts.resolve_session(db, res["token"])
         resp = J({"me": accounts.me(db, ctx), "expires_at": res["expires_at"]})
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=cookie_secure(req, s),
-                        max_age=int(accounts.SESSION_TTL.total_seconds()), path="/")
+        end_other_session(req)
+        cookie_set(req, resp, res["token"], secure=cookie_secure(req, s),
+                   max_age=int(accounts.SESSION_TTL.total_seconds()))
         return resp
 
     @handler
@@ -2416,8 +2476,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         data = await body(req)
         row, token = registers.bind(db, ctx, _int(data.get("register_id"), "الخزينة"))
         resp = J({"current": row})
-        resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=cookie_secure(req, s),
-                        max_age=registers.COOKIE_AGE, path="/")
+        cookie_set(req, resp, token, base=registers.COOKIE, secure=cookie_secure(req, s),
+                   max_age=registers.COOKIE_AGE)
         return resp
 
     @handler
@@ -2470,6 +2530,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                   "active_now": listening_lan, "launcher": os.environ.get("PHARM_LAUNCHER") == "1",
                   "https_ready": on, "https_port": mobile.port if on else None,
                   "https_error": getattr(mobile, "error", None) if cur["https"] else None,
+                  "https_skipped": list(getattr(mobile, "skipped", ()) or ()),
                   "root_ca_url": ("/api/system/tls/root-ca"
                                   if mobile is not None and mobile.material is not None else None)})
 

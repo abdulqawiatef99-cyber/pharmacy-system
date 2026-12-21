@@ -4764,4 +4764,6 @@ window.I18N_EN = {
 "نزّل الشهادة من هنا، وحطّها في ملفات الموبايل (Downloads) — واتساب مابيركّبهاش. على الموبايل: الإعدادات ← الأمان ← التشفير وبيانات الاعتماد ← تركيب شهادة ← شهادة CA ← اختار الملف. أندرويد هيحذّرك إن الشهادة بتسمح بمراقبة الشبكة وبيطلب رقم القفل: كمّل.": "Download the certificate here and put it in the phone's Downloads folder; WhatsApp cannot install it. On the phone: Settings, Security, Encryption and credentials, Install a certificate, CA certificate, choose the file. Android warns that the certificate allows network monitoring and asks for the screen lock: continue.",
 "الموبايل اللي مافيهوش الشهادة هيفتح الصفحة بتحذير «الاتصال مش خاص» والكاميرا مش هتشتغل.": "A phone without the certificate opens the page with a \"your connection is not private\" warning, and the camera does not work.",
 "الشهادة جاهزة، وHTTPS مقفول دلوقتي: ركّبها على الموبايل الأول، وبعدين اضغط «شغّل HTTPS للموبايل» تحت": "The certificate is ready and HTTPS is off right now: install it on the phone first, then press Turn on HTTPS for phones below.",
+"الأسماء التي ليست تحت .local لم تدخل شهادة الصيدلية:": "Names that are not under .local were left out of the pharmacy certificate:",
+"افتح البرنامج بعنوان الجهاز على الشبكة، أو اجعل الاسم ينتهي بـ .local.": "Open the program by the PC's address on the network, or make the name end in .local.",
 };

@@ -294,12 +294,22 @@ def cmd_serve(a, s):
     # health check, the installer's check). A damaged certificate is loud and leaves the shop network closed:
     # it never falls back to plain http (tls).
     net = _network_prefs(s)
+    if s.cookie_secure and not (net["lan"] and net["https"]):
+        # the override only ever widens an https response; on a plain connection a Secure cookie would never come
+        # back from the browser, so it is not applied and the owner is told (review 886)
+        print("PHARM_COOKIE_SECURE=1 is ignored while the program serves plain http: a Secure cookie written over"
+              " http is never sent back. It applies on the https listener only.", file=sys.stderr)
     mobile = None
     if net["lan"] and not a.no_tls:
         from app.core import tls as tlsmod
         mobile = tlsmod.MobileHttps(port=a.tls_port)
         try:
-            mobile.material = tlsmod.prepare(s.data_dir, _lan_addresses())
+            # the PC's own shop-network addresses, plus any name the owner listed in PHARM_ALLOWED_HOSTS: a name
+            # that is not under .local is left out of the certificate and reported on the screen (Codex on 886)
+            mobile.material = tlsmod.prepare(s.data_dir, list(_lan_addresses()) + list(s.allowed_hosts))
+            if mobile.material.skipped:
+                print("HTTPS: names left out of the certificate: " + ", ".join(mobile.material.skipped),
+                      file=sys.stderr)
         except tlsmod.TlsError as e:
             mobile.error = str(e)
             print(f"HTTPS: {e}", file=sys.stderr)

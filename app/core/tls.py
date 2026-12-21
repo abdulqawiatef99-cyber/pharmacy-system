@@ -72,6 +72,7 @@ class Material:
     cert: Path
     key: Path
     hosts: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()      # names the owner set that the certificate cannot carry (never a failure)
 
     @property
     def port_ready(self) -> bool:
@@ -292,12 +293,15 @@ def prepare(data_dir, hosts, *, now: datetime.datetime | None = None) -> Materia
     no longer exists, and a quiet plain-http shop network is worse than no shop network at all."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     wanted = normalise_hosts(hosts)
-    outside = [h for h in wanted if not _permitted_host(h)]
+    # An address outside the shop's network is a hard stop: a certificate for it would be refused by the phone
+    # anyway, so it is said here, before any file is written. A *name* the owner set (PHARM_ALLOWED_HOSTS) is
+    # different: it is skipped, the certificate is issued for the rest, and the screen names it, because one
+    # unusual name must not take the shop network down (Codex on 886).
+    outside = [h for h in wanted if _is_ip(h) and not _permitted(h)]
     if outside:
-        # the authority may only sign for the shop's own network, so a certificate for a public address or a real
-        # domain would be refused by the phone anyway: say it here, in the log and on the screen, before any file
-        # is written, instead of handing out one that cannot work
         raise TlsError(msg("net.tls_address_not_local", address="، ".join(outside)))
+    skipped = tuple(h for h in wanted if not _permitted_host(h))
+    wanted = tuple(h for h in wanted if h not in skipped)
     folder = folder_of(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
     root_cert, root_key = _load_or_create_root(folder, now)
@@ -320,7 +324,8 @@ def prepare(data_dir, hosts, *, now: datetime.datetime | None = None) -> Materia
             # end: reissued from the same root, so no phone has to trust anything new
             cert_path, key_path = _issue_server(folder, root_cert, root_key, wanted, now)
             LOG.info("tls: server certificate reissued for %s", ", ".join(wanted))
-    return Material(folder=folder, root_cert=root_cert, root_key=root_key, cert=cert_path, key=key_path, hosts=wanted)
+    return Material(folder=folder, root_cert=root_cert, root_key=root_key, cert=cert_path, key=key_path,
+                    hosts=wanted, skipped=skipped)
 
 
 @dataclass
@@ -333,12 +338,20 @@ class MobileHttps:
     error: str | None = None
     _listener: "TlsListener | None" = field(default=None, repr=False)
 
+    @property
+    def skipped(self) -> tuple[str, ...]:
+        return self.material.skipped if self.material is not None else ()
+
     def start(self, app, *, host: str = "0.0.0.0", log_config=None) -> bool:
         if self.material is None:
             return False
         self._listener = TlsListener(app, self.material, host=host, port=self.port, log_config=log_config)
         self._listener.start()
         self.active = self._listener.started
+        if not self.active:
+            # the reason (a busy port above all) belongs on the screen, not only in the log: a listener that is
+            # silently absent is what the owner would otherwise see (Codex on 886)
+            self.error = self._listener.error or msg("net.tls_listener_failed", port=self.port)
         return self.active
 
     def stop(self) -> None:

@@ -148,13 +148,18 @@ choice can be made later without repeating the analysis.
   it off, because that pharmacy is already selling from its phones over plain http and switching them by
   itself would stop them with a Chrome warning and no word about why — the owner presses «شغّل HTTPS للموبايل»
   after installing the certificate. The certificate is made and downloadable from the network screen either
-  way, so the phone can be ready before the switch.
+  way, so the phone can be ready before the switch. The session cookie and the device cookie each have a second
+  name on https (`pharm_sid_s`, `pharm_register_s`): a browser refuses to let a plain http response replace a
+  Secure cookie of the same name, so without it a phone that signed in over https and then met https switched off
+  looked signed in and got 401. Logout clears both names. No HSTS is sent: a year on an address that may be a name
+  would block going back to plain, and this program has to switch both ways.
 - **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
   extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,
   172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, fe80::/10 and ::1/128, the same ranges
   the Host check calls the shop's network. No caller can widen that: a host name is never added to the permitted
-  set, only `localhost` and `.local` are names this authority may sign for, and a public host name or an address
-  outside those ranges is refused before any file is written, with a message naming it. A certificate this root
+  set, only `localhost` and `.local` are names this authority may sign for. An address outside those ranges is
+  refused before any file is written; a *name* the owner set (PHARM_ALLOWED_HOSTS) that is not under `.local` is
+  left out of the certificate, the certificate is issued for the rest, and the network screen names it. A certificate this root
   signs for anything else is refused at
   verification, whatever the key is used for, so the root cannot vouch for a public site if its key ever leaves
   the PC. `tests/test_tls_inside_program.py` proves it the hard way: a certificate minted from this very root for

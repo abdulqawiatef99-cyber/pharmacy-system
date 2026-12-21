@@ -415,7 +415,10 @@ ever has to trust anything new). `manage.py serve` opens a second uvicorn listen
 `lifespan="off"` (the start-up work — auto backup, daily checks, refusal flusher, search prewarm, stock
 integrity — runs once, not twice on one database). The plain port stays exactly as it is; a phone that opens the
 old plain address is redirected 301 to the same address on the https port. Cookies are `Secure` on https only
-(the cashier's loopback session must survive), HSTS goes on https responses only, the network screen prints the
+(the cashier's loopback session must survive) under a second cookie name, because a browser refuses to let a plain
+http response replace a Secure cookie of the same name: switching https off then signs the phone in cleanly
+instead of looking accepted and answering 401 (Codex on 886), and logout clears both names. No HSTS: a year on an
+address that may be a name blocks going back to plain, and this program must switch both ways. The network screen prints the
 https address and downloads the authority (`/api/system/tls/root-ca`), and the file is copied to the owner's
 tools folder. `https: false` in `data/network.json` (the screen's second button) is the kill switch back to the
 plain address as before. A fresh install starts with HTTPS on; a `network.json` written before 21/12 (no

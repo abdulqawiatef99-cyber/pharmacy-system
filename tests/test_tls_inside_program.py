@@ -188,7 +188,7 @@ class TestTheRootCanOnlySignForTheShopNetwork(unittest.TestCase):
                                                serialization.NoEncryption()))
         return cert_path, key_path
 
-    def _handshake(self, cert, key, server_hostname):
+    def _handshake(self, cert, key, server_hostname, root=None):
         """A real TLS handshake: returns None when the client accepts, else the verification error."""
         ctx_server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx_server.load_cert_chain(str(cert), str(key))
@@ -208,7 +208,7 @@ class TestTheRootCanOnlySignForTheShopNetwork(unittest.TestCase):
                 srv.close()
 
         threading.Thread(target=serve, daemon=True).start()
-        ctx_client = ssl.create_default_context(cafile=str(self.m.root_cert))
+        ctx_client = ssl.create_default_context(cafile=str(root or self.m.root_cert))
         for _ in range(50):
             try:
                 with ctx_client.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=10),
@@ -254,14 +254,20 @@ class TestTheRootCanOnlySignForTheShopNetwork(unittest.TestCase):
             tls.prepare(self.tmp, ["203.0.113.5"])
         self.assertIn("203.0.113.5", str(e.exception))
 
-    def test_a_real_domain_name_is_refused_before_a_certificate_is_made(self):
-        """Review 22/12: a caller passing a public host name must not widen what the authority may sign for."""
+    def test_a_real_domain_name_is_left_out_and_the_rest_is_issued(self):
+        """Codex on 886: a name the owner set that is not under .local is skipped and named, never put in the
+        certificate, and never takes the shop network down with it."""
+        from cryptography import x509
         fresh = self.tmp / "fresh"
         fresh.mkdir()
-        with self.assertRaises(tls.TlsError) as e:
-            tls.prepare(fresh, ["pharmacy.example.com", "192.168.1.20"])
-        self.assertIn("pharmacy.example.com", str(e.exception))
-        self.assertFalse(tls.folder_of(fresh).exists(), "no file at all is written for a refused name")
+        m = tls.prepare(fresh, ["pharmacy.example.com", "192.168.1.20"])
+        self.assertEqual(m.skipped, ("pharmacy.example.com",))
+        cert = x509.load_pem_x509_certificate(m.cert.read_bytes())
+        names, ips = tls.cert_hosts(cert)
+        self.assertNotIn("pharmacy.example.com", names)
+        self.assertIn("192.168.1.20", ips)
+        self.assertIsNone(self._handshake(m.cert, m.key, "192.168.1.20", root=m.root_cert),
+                          "the shop network is still served")
 
     def test_a_local_name_still_works_and_is_covered_by_the_dot_local_subtree(self):
         from cryptography import x509
@@ -315,7 +321,7 @@ class TestTheSecondPort(DBTestCase):
             conn.close()
             self.assertEqual(r.status, 200, body)
             self.assertIn('"ok":true', body.replace(" ", ""))
-            self.assertEqual(r.getheader("Strict-Transport-Security"), "max-age=31536000")
+            self.assertIsNone(r.getheader("Strict-Transport-Security"), "no HSTS: the switch must work both ways")
 
             # the device's own port, unchanged: plain http on loopback, and it answers the launcher's check
             plain_srv, plain_port = self._plain(app)
@@ -331,6 +337,21 @@ class TestTheSecondPort(DBTestCase):
             mobile.stop()
             if plain_srv is not None:
                 plain_srv.should_exit = True
+
+    def test_a_busy_port_reaches_the_screen_instead_of_a_silent_listener(self):
+        first = tls.MobileHttps(port=0, material=tls.prepare(self.tmp, ["127.0.0.1"]))
+        app = create_app(self.db, self.s, Purchasing(self.db, self.s), mobile_https=first)
+        try:
+            self.assertTrue(first.start(app, host="127.0.0.1", log_config=None))
+            busy = first._listener.bound_port
+            second = tls.MobileHttps(port=busy, material=first.material)
+            second_app = create_app(self.db, self.s, Purchasing(self.db, self.s), mobile_https=second)
+            self.assertFalse(second.start(second_app, host="127.0.0.1", log_config=None))
+            self.assertFalse(second.active)
+            self.assertTrue(second.error, "the reason must reach the screen, not only the log")
+            self.assertIn(str(busy), second.error)
+        finally:
+            first.stop()
 
     def test_a_plain_connection_to_the_tls_port_is_refused(self):
         mobile = tls.MobileHttps(port=0, material=tls.prepare(self.tmp, ["127.0.0.1"]))
@@ -385,14 +406,15 @@ class TestTheAppOnHttps(APICase):
         self.app = create_app(self.db, self.s, Purchasing(self.db, self.s), mobile_https=self.mobile)
         self.c = TestClient(self.app)
 
-    def test_the_phone_on_https_gets_a_secure_cookie_and_hsts(self):
+    def test_the_phone_on_https_gets_a_secure_cookie_and_no_hsts(self):
         c = TestClient(self.app, base_url="https://192.168.1.20:8443")
         r = c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("secure", r.headers["set-cookie"].lower())
-        self.assertEqual(r.headers.get("strict-transport-security"), "max-age=31536000")
+        self.assertIsNone(r.headers.get("strict-transport-security"),
+                          "no HSTS: a year on an address that may be a name blocks going back to plain")
 
-    def test_the_cashier_on_loopback_keeps_a_plain_cookie_and_no_hsts(self):
+    def test_the_cashier_on_loopback_keeps_a_plain_cookie(self):
         r = self.c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertNotIn("secure", r.headers["set-cookie"].lower())
@@ -404,6 +426,21 @@ class TestTheAppOnHttps(APICase):
         r = c.get("/api/health")
         self.assertEqual(r.status_code, 301)
         self.assertEqual(r.headers["location"], "https://192.168.1.20:8443/api/health")
+
+    def test_an_ipv6_phone_is_sent_to_a_url_a_browser_can_read(self):
+        """The Host of an IPv6 phone is ``[fe80::1]:8000``; the brackets belong in the redirect too, or the Location
+        is ``https://fe80::1:8443/``, which no browser can parse (review 886)."""
+        from urllib.parse import urlsplit
+        c = TestClient(self.app, base_url="http://[fe80::1]:8000", client=("fe80::1", 50000),
+                       follow_redirects=False)
+        r = c.get("/api/health")
+        self.assertEqual(r.status_code, 301, r.text)
+        location = r.headers["location"]
+        parts = urlsplit(location)
+        self.assertEqual(parts.scheme, "https")
+        self.assertEqual(parts.hostname, "fe80::1", location)
+        self.assertEqual(parts.port, 8443, location)
+        self.assertEqual(parts.path, "/api/health")
 
     def test_the_device_on_loopback_is_never_redirected(self):
         self.assertEqual(self.c.get("/api/health").status_code, 200)
@@ -432,6 +469,14 @@ class TestTheAppOnHttps(APICase):
         scope = {"type": "http", "headers": [(b"host", host.encode())], "server": (name, int(port))}
         self.assertTrue(guard.allowed(scope), "the printed address must be one the program answers")
 
+    def test_the_network_screen_names_a_skipped_host_name(self):
+        self.http_login()
+        self.mobile.material = tls.prepare(self.tmp, ["pharmacy.example.com", "192.168.1.20"])
+        with patch("app.api.app._lan_addresses", return_value=["192.168.1.20"]):
+            n = self.c.get("/api/system/network").json()
+        self.assertEqual(n["https_skipped"], ["pharmacy.example.com"])
+        self.assertEqual(n["addresses"], ["https://192.168.1.20:8443/"])
+
     def test_the_owner_downloads_the_certificate_authority(self):
         self.http_login()
         r = self.c.get("/api/system/tls/root-ca")
@@ -442,6 +487,127 @@ class TestTheAppOnHttps(APICase):
 
     def test_the_certificate_authority_is_not_served_without_a_sign_in(self):
         self.assertIn(self.c.get("/api/system/tls/root-ca").status_code, (401, 403))
+
+
+class TestSwitchingHttpsOnAndOff(APICase):
+    """Codex on 886: a browser refuses to let a plain http response replace a Secure cookie of the same name, so a
+    phone that signed in over https and then met https turned off looked signed in and got 401. Two names."""
+
+    def setUp(self):
+        super().setUp()
+        self.mobile = tls.MobileHttps(port=8443, material=tls.prepare(self.tmp, ["192.168.1.20"]), active=True)
+        self.https_app = create_app(self.db, self.s, Purchasing(self.db, self.s), mobile_https=self.mobile)
+        self.plain_app = create_app(self.db, self.s, Purchasing(self.db, self.s))   # https switched off
+        self.phone_https = TestClient(self.https_app, base_url="https://192.168.1.20:8443",
+                                      client=("192.168.1.20", 50000))
+        self.phone_plain = TestClient(self.plain_app, base_url="http://192.168.1.20:8000",
+                                      client=("192.168.1.20", 50000))
+
+    def _sign_in(self, c):
+        r = c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r
+
+    def test_https_then_off_then_plain_signs_in_and_works(self):
+        r = self._sign_in(self.phone_https)
+        self.assertIn("pharm_sid_s=", r.headers["set-cookie"])
+        # the Secure cookie stays in the phone's jar; the plain connection writes a different name and works
+        r2 = self._sign_in(self.phone_plain)
+        self.assertIn("pharm_sid=", r2.headers["set-cookie"])
+        self.assertNotIn("secure", r2.headers["set-cookie"].lower())
+        self.assertEqual(self.phone_plain.get("/api/me").status_code, 200)
+
+    def test_plain_then_on_then_https_signs_in_and_works(self):
+        r = self._sign_in(self.phone_plain)
+        self.assertIn("pharm_sid=", r.headers["set-cookie"])
+        r2 = self._sign_in(self.phone_https)
+        self.assertIn("pharm_sid_s=", r2.headers["set-cookie"])
+        self.assertIn("secure", r2.headers["set-cookie"].lower())
+        self.assertEqual(self.phone_https.get("/api/me").status_code, 200)
+
+    def test_the_plain_session_does_not_come_back_after_a_secure_sign_in(self):
+        """The failure the review measured: sign in over http, switch https on, sign in again (the first token is
+        still in the phone's jar), switch off, open http again — and the phone must not be the first session.
+
+        A browser keeps a non-Secure cookie over https, so the only thing that can stop the first session coming
+        back is the response that writes the secure cookie clearing the plain name in the same breath."""
+        first = self.phone_plain.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        self.assertEqual(first.status_code, 200, first.text)
+        old_token = self.phone_plain.cookies.get("pharm_sid")
+        self.assertTrue(old_token)
+        self.assertEqual(self.phone_plain.get("/api/me").status_code, 200)      # that session is live
+        second = self.phone_https.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertNotEqual(self.phone_https.cookies.get("pharm_sid_s"), old_token)
+        headers = second.headers.get_list("set-cookie")
+        self.assertTrue(any(h.startswith("pharm_sid=") and ("Max-Age=0" in h or "expires" in h.lower())
+                            for h in headers),
+                        "the secure sign-in must clear the plain name: " + repr(headers))
+        # what the browser is left with after that response
+        self.phone_plain.cookies.delete("pharm_sid")
+        self.assertEqual(self.phone_plain.get("/api/me").status_code, 401)
+
+    def test_a_sign_in_ends_the_session_the_phone_carried_on_the_other_connection(self):
+        """Review 886: a token from an older http sign-in stayed live after the https sign-in replaced its cookie."""
+        self._sign_in(self.phone_plain)
+        old_token = self.phone_plain.cookies.get("pharm_sid")
+        self.assertEqual(self.phone_plain.get("/api/me").status_code, 200)
+        # a browser keeps the non-Secure cookie across the switch, so the https sign-in carries both names
+        self.phone_https.cookies.set("pharm_sid", old_token, domain="192.168.1.20", path="/")
+        self._sign_in(self.phone_https)
+        self.assertEqual(self.phone_plain.get("/api/me").status_code, 401, "the older session must be ended")
+        r = self.phone_plain.get("/api/me", headers={"Authorization": "Bearer " + old_token})
+        self.assertEqual(r.status_code, 401)
+
+    def test_logout_revokes_both_tokens_when_both_are_carried(self):
+        """Two live sessions in one jar (the phone signed in on both connections): signing out ends both, not only
+        the name this request read."""
+        from app.core import accounts
+        t1 = accounts.login(self.db, "owner", OWNER_PW)["token"]
+        t2 = accounts.login(self.db, "owner", OWNER_PW)["token"]
+        self.phone_https.cookies.set("pharm_sid", t1, domain="192.168.1.20", path="/")
+        self.phone_https.cookies.set("pharm_sid_s", t2, domain="192.168.1.20", path="/")
+        for token in (t1, t2):
+            self.assertEqual(self.phone_https.get("/api/me", headers={"Authorization": "Bearer " + token}).status_code,
+                             200)
+        r = self.phone_https.post("/api/auth/logout", headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        for token in (t1, t2):
+            self.assertEqual(self.phone_https.get("/api/me", headers={"Authorization": "Bearer " + token}).status_code,
+                             401)
+
+    def test_logout_with_a_bearer_and_no_csrf_header_still_signs_out(self):
+        """An API client signs out with a bearer token, not a cookie: a browser cannot forge that, so the CSRF
+        header was never asked for on that path. Asking for it broke every such client (review 886)."""
+        from app.core import accounts
+        token = accounts.login(self.db, "owner", OWNER_PW)["token"]
+        self.assertEqual(self.phone_https.get("/api/me", headers={"Authorization": "Bearer " + token}).status_code,
+                         200)
+        r = self.phone_https.post("/api/auth/logout", headers={"Authorization": "Bearer " + token})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.phone_https.get("/api/me", headers={"Authorization": "Bearer " + token}).status_code,
+                         401)
+
+    def test_the_secure_override_is_not_applied_on_a_plain_connection(self):
+        """PHARM_COOKIE_SECURE=1 over http would write a Secure cookie no browser sends back (review 886)."""
+        from dataclasses import replace as _replace
+        plain = create_app(self.db, _replace(self.s, cookie_secure=True), Purchasing(self.db, self.s))
+        c = TestClient(plain, base_url="http://192.168.1.20:8000", client=("192.168.1.20", 50000))
+        r = c.post("/api/auth/login", json={"username": "owner", "password": OWNER_PW}, headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("pharm_sid=", r.headers["set-cookie"])
+        self.assertNotIn("secure", r.headers["set-cookie"].lower())
+        self.assertEqual(c.get("/api/me").status_code, 200)
+
+    def test_logout_clears_both_names(self):
+        self._sign_in(self.phone_https)
+        r = self.phone_https.post("/api/auth/logout", headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        cleared = r.headers.get_list("set-cookie")
+        for name in ("pharm_sid", "pharm_sid_s", "pharm_register", "pharm_register_s"):
+            self.assertTrue(any(c.startswith(name + "=") and ("Max-Age=0" in c or "expires" in c.lower())
+                                for c in cleared), name)
+        self.assertEqual(self.phone_https.get("/api/me").status_code, 401)
 
 
 class TestTheKillSwitch(APICase):
