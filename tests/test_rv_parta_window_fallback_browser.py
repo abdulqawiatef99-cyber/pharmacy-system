@@ -19,7 +19,11 @@ const {chromium} = require('playwright');
   await p.goto(base + '/');
   await p.waitForSelector('.app-window-only', {timeout: 8000});
   await p.click('#awOpen');
-  const why = await p.$eval('#awWhy', (e) => e.textContent.trim()).catch(() => null);
+  // the sentence is written after the server answers: read it only once it is there, and fail loudly if it
+  // never is (review 21/12: reading at once caught the panel's own hint and called it the fallback sentence)
+  await p.waitForFunction(() => (document.querySelector('#awWhy')?.textContent || '').includes('الشباك مافتحش'),
+                          {timeout: 10000});
+  const why = await p.$eval('#awWhy', (e) => e.textContent.trim());
   let login = false;
   try { await p.waitForSelector('#loginForm', {timeout: 10000}); login = true; } catch (e) {}
   const panelGone = (await p.locator('.app-window-only').count()) === 0;
