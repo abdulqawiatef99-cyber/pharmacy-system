@@ -196,8 +196,13 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
     if row["auth_method"] == "pin":
         if access["role_code"] not in PIN_LOGIN_ROLES:
             raise Unauthorized("سجّل الدخول بكلمة المرور", code="session_expired")
+        # what the PIN cut takes away from this person's own rights: a refusal on one of these is «sign in with
+        # your password», not «ask the owner» (full review 15/12, UI P1-3)
+        pin_cut = frozenset(access["permissions"] - PIN_SESSION_PERMISSIONS)
         access["permissions"] &= PIN_SESSION_PERMISSIONS
         access["max_discount_bp"] = 0
+    else:
+        pin_cut = frozenset()
     branch_id = row["branch_id"]
     if branch_id is None:
         b = db.one("SELECT id FROM branches WHERE org_id=? AND is_active=1 ORDER BY created_at LIMIT 1",
@@ -209,7 +214,7 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
             db.execute("UPDATE sessions SET last_seen_at=? WHERE id=?", (iso(now), row["id"]))
     return Context(user_id=row["user_id"], org_id=row["org_id"], branch_id=branch_id,
                    permissions=access["permissions"], ip=ip, role_code=access["role_code"],
-                   max_discount_bp=access["max_discount_bp"], auth_method=row["auth_method"])
+                   max_discount_bp=access["max_discount_bp"], auth_method=row["auth_method"], pin_cut=pin_cut)
 
 
 def logout(db: Database, token: str) -> None:

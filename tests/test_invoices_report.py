@@ -3,14 +3,16 @@ from datetime import datetime, timedelta
 
 from app.catalog import service as cat
 from app.core import people
-from app.core.clock import local_today
+from app.core.clock import local_date_of, local_today
 from app.core.errors import Forbidden, ValidationFailed
 from app.reports import invoices
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
+from tests.clockpin import pinned_day
 
 PW = "Staff-Pass-2026"
 D = local_today().isoformat()      # the pharmacy's day (one clock), not the PC's
+load_tests = pinned_day(D)
 
 
 class TestInvoices(Base):
@@ -64,7 +66,10 @@ class TestInvoices(Base):
         self.assertEqual(ids(f=later.strftime("%Y-%m-%dT%H:%M"), t=later.date().isoformat()), set())
         sid = self.s.create(self.ctx)
         self.s.add_line(self.ctx, sid, self.pan, units=1)
-        self.assertEqual(ids(types=["draft"]), {sid})                          # open (held) invoices
+        # an open invoice is dated by SQLite's own clock (sales.created_at DEFAULT strftime(...,'now')),
+        # which no test clock can move: take the day from the row's own stamp, the way the report converts it
+        real = local_date_of(self.db.one("SELECT created_at FROM sales WHERE id=?", (sid,))["created_at"]).isoformat()
+        self.assertEqual(ids(types=["draft"], f=real, t=real), {sid})           # open (held) invoices
 
     def test_lines_and_permissions(self):
         r = self.rep(with_lines=True)

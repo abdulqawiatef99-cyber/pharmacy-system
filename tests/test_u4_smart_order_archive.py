@@ -1,15 +1,17 @@
-"""U4-1: the smart order reads the E-Stock sales archive (synthetic data only).
+"""U4-1: the order screen reads the E-Stock sales archive (synthetic data only).
 
 The archive is built by the real move (estock_db.run on an export shaped like E-Stock's: Sales_header +
 Branches_sales_details of this branch, Back_sales_header + Back_Sales_details, Products, the item map). Before
-this, the screen counted only the program's own sales since the move and suggested almost nothing."""
+this, the screen counted only the program's own sales since the move and suggested almost nothing.
+The smart order these tests were written for was deleted with N1 of the full review 15/12/2026 (no route used it);
+the purchases plan reads the same demand.monthly() and is checked here instead."""
 from datetime import date, datetime, timedelta
 from unittest import mock
 
 from app.db import new_id
 from app.inventory import service as inv
 from app.procurement import demand
-from app.procurement.smart_order import smart_order
+from app.procurement import purchase_plan as pp
 from tests.test_estock_db_import import Base, base_tables
 
 TODAY = date(2026, 11, 22)
@@ -82,25 +84,23 @@ class ArchiveDemand(Base):
         octw = sum(1 for w in range(13) if (datetime(2026, 11, 20) - timedelta(days=7 * w)).month == 10)
         self.assertEqual(per["2026-10"]["units"], octw * 9)              # archive month: the upload is not added
 
-    def test_smart_order_suggests_from_the_archive(self):
+    def test_the_plan_reads_the_archive_sales(self):
         it = self.build()
-        r = smart_order(self.db, self.ctx, today=TODAY)
+        from app.catalog import card
+        card.set_shortage(self.db, self.ctx, it["id"], True)             # listed whatever its stock covers
+        r = pp.plan(self.db, self.ctx, today=TODAY)
         self.assertTrue(r["estock_archive"])
         row = [x for x in r["rows"] if x["item_id"] == it["id"]]
-        self.assertEqual(len(row), 1, "the archived sales must make the item show")
-        row = row[0]
-        self.assertEqual(row["events"], 13)                              # one per weekly invoice (invoice 1 came back)
-        self.assertEqual(row["movement"], "fast")
-        self.assertGreater(row["suggested_packs"], 0)
-        self.assertTrue(any("أرشيف إي ستوك" in x for x in row["reasons"]))
+        self.assertEqual(len(row), 1)
+        # the complete months end in October: weekly invoices of 9 units, 1 in August, 4 in September, 5 in October
+        self.assertEqual(row[0]["units"][-3:], [9, 36, 45])
 
     def test_without_an_archive_nothing_changes(self):
         t = base_tables()
         weekly_sales(t)
         self.assertTrue(self.run_import(tables=t, write_archive=False)["ok"])
         demand._cache.clear()
-        r = smart_order(self.db, self.ctx, today=TODAY)
-        self.assertFalse(r["estock_archive"])
+        self.assertFalse(pp.plan(self.db, self.ctx, today=TODAY)["estock_archive"])
         self.assertEqual(demand.monthly(self.db, self.ctx, today=TODAY)["archive_from"], None)
 
     def test_document_returns_count_even_when_another_line_has_back_amount(self):

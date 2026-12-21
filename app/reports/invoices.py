@@ -46,7 +46,7 @@ def _utc(local: str, end: bool = False) -> str:
 _CHUNK = 500         # ids per IN (...) query, far below SQLite's limit on bound parameters
 
 
-def _lines_and_allocations(db: Database, sale_ids: list[str]) -> tuple[dict, dict]:
+def _lines_and_allocations(db: Database, org_id: str, sale_ids: list[str]) -> tuple[dict, dict]:
     """The lines of the listed sales (in line order) and each line's allocations, in a few queries instead of
     one query per invoice and one per line (#113 performance: a month of invoices was ~14,000 queries)."""
     lines_of: dict[str, list] = {}
@@ -62,8 +62,12 @@ def _lines_and_allocations(db: Database, sale_ids: list[str]) -> tuple[dict, dic
             line_ids.append(l["id"])
     for k in range(0, len(line_ids), _CHUNK):
         part = line_ids[k:k + _CHUNK]
-        for a in db.all("SELECT sale_line_id, id, rowid rid, qty_base, returned_qty, unit_price, pack_price, pack_size, unit_cost"
-                        f" FROM sale_allocations WHERE sale_line_id IN ({','.join('?' * len(part))}) ORDER BY rowid", tuple(part)):
+        # the batch's expiry rides along (owner 15/12: the invoice preview shows which box went out); the join is
+        # held to the pharmacy's own batches (+b.org_id: the batch is found by its id, not by an org-wide index)
+        for a in db.all("SELECT a.sale_line_id, a.id, a.rowid rid, a.qty_base, a.returned_qty, a.unit_price, a.pack_price,"
+                        " a.pack_size, a.unit_cost, b.expiry_date FROM sale_allocations a LEFT JOIN batches b ON b.id=a.batch_id"
+                        f" AND +b.org_id=? WHERE a.sale_line_id IN ({','.join('?' * len(part))}) ORDER BY a.rowid",
+                        (org_id, *part)):
             a = dict(a)
             allocs_of.setdefault(a.pop("sale_line_id"), []).append(a)
     return lines_of, allocs_of
@@ -181,7 +185,7 @@ def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: l
             # +s.org_id: the rows are found by their ids; the pharmacy filter must not pick an org-wide index
             f"{head} WHERE s.id IN ({','.join('?' * len(part))}) AND +s.org_id=?", (*part, ctx.org_id))}
         chunk = [got[i] for i in part if i in got]
-        lines_of, allocs_of = _lines_and_allocations(db, [r["id"] for r in chunk])
+        lines_of, allocs_of = _lines_and_allocations(db, ctx.org_id, [r["id"] for r in chunk])
         # the returns of the invoices that have any: their profit uses what each line still holds, as a return does
         history = returns_history(db, ctx.org_id, [sid for sid, ls in lines_of.items() if any(
             a["returned_qty"] for l in ls for a in allocs_of.get(l["id"], []))]) if show_cost else {}
@@ -251,6 +255,8 @@ def _figures(r: dict, lines_of: dict, allocs_of: dict, history: dict, show_cost:
                           "base_unit_name": l["base_unit_name"], "pack_unit_name": l["pack_unit_name"], "qty": l["qty_base"], "returned": returned, "gross": gross,
                           "discount_bp": l["discount_bp"], "invoice_share": l["invoice_share"] or 0,
                           "official_prices": prices, "net": net, "contract": l["discount_source"] == "contract",
+                          # expiry and quantity of each batch the line was sold from; never its cost
+                          "expiries": [{"expiry_date": a["expiry_date"], "qty": a["qty_base"]} for a in allocs],
                           "hidden": bool(l["hidden"]) and not hidden_ok})
     if show_cost:
         # exact costs are added up and rounded once per invoice (and once for the period by the caller)
