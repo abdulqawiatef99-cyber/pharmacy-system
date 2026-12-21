@@ -740,6 +740,23 @@ def skipped_devices(data_dir: Path) -> list[dict]:
     return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
 
+def _write_carried_devices(db: Database, org_id: str, snap: dict, main: dict | None) -> dict:
+    """Every carried device this machine really has gets its own numbers. _apply has already written the device
+    doing the restore; this writes the others (Codex P2 on #884: the file named every device and only the restoring
+    one was written, so a second till on the same drawer printed with the record's defaults)."""
+    wrote: dict = {}
+    here = {(r["branch_id"], r["id"]) for r in db.all(
+        "SELECT branch_id, id FROM registers WHERE org_id=?", (org_id,))}
+    for r in snap.get("calibration") or []:
+        key = (r.get("branch_id"), r.get("id"))
+        if key not in here or (main is not None and key == (main["branch_id"], main["id"])):
+            continue
+        got = _write_calibration(db, org_id, key[0], key[1], r.get("values") or {})
+        if got:
+            wrote[str(key[1])] = got
+    return wrote
+
+
 def carry_in(db: Database, data_dir: Path, org_id: str, user_id: str | None) -> dict | None:
     """Called once, right after the first-run setup created the pharmacy: apply the carry file of a clean start
     (if there is one) and rename it, so it is never applied twice. A bad file is left aside, never fatal."""
@@ -800,10 +817,21 @@ def carry_in(db: Database, data_dir: Path, org_id: str, user_id: str | None) -> 
         with db.transaction():
             changed = _apply(db, org_id, snap, list(CARRY_GROUPS),
                              main["id"] if main else None, main["branch_id"] if main else None)
+            # Codex P2 on #884: the file names every device, and _apply writes only the one doing the restore. The
+            # rest of them land here, each on its own row, or nowhere — a till that printed with the record's
+            # defaults while the file held its numbers is the silence this whole change is about.
+            others = _write_carried_devices(db, org_id, snap, main)
+            if others:
+                changed["label_calibration_devices"] = others
+                _reset_record_calibration(db, org_id)
             here = {(r["branch_id"], r["id"]) for r in db.all(
                 "SELECT branch_id, id FROM registers WHERE org_id=?", (org_id,))}
             want = [(r.get("branch_id"), r.get("id")) for r in (snap.get("calibration") or [])]
-            carried_ids = [i for b, i in want if (b, i) in here]
+            # The audit names only the registers that really got numbers. A carried entry whose values are empty
+            # (an old-format file) writes nothing — _write_calibration returns {} — so naming it would be the same
+            # lie in miniature as the P2 itself: the record saying something happened that did not.
+            carried_ids = ([main["id"]] if main is not None and changed.get("label_calibration") else []) \
+                + [int(k) for k in sorted(others or {}, key=int)]
             skipped_ids = [i for b, i in want if (b, i) not in here]
             _write_skipped(data_dir, snap.get("calibration") or [], here)
             audit.record(db, None, "settings.restore_devices", "organization", org_id,

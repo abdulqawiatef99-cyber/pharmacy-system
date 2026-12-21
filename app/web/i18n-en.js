@@ -4706,4 +4706,6 @@ window.I18N_EN = {
 
 "في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده": "The carry file has label numbers for a device this machine does not have",
 "— اضبط ملصقاته من هنا لو هتستخدمه.": "— set its labels here if you will use it.",
+"— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من الشاشة دي، لأن أرقام الملف مالقيتش مكان تنزل فيه.": "— and you must set the label calibration on this machine by hand from this screen, because the file's numbers found nowhere to land.",
+"اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة، بس في جهاز من ملف النقل مالقاش مكان على الجهاز ده:": "The printing settings and devices came back from the old data, but a device in the carry file found nowhere to land on this machine:",
 };

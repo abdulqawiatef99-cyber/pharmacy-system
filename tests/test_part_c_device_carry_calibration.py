@@ -127,6 +127,56 @@ class TestCarryCarriesTheCalibration(DBTestCase):
         self.assertEqual(row["label_variant"], "tear")
         self.assertEqual(row["label_dpi"], 203)
 
+    def test_two_tills_on_one_machine_both_get_their_own_numbers(self):
+        """Codex P2 on #884: the file names every device, and the clean start wrote only the device that was
+        restoring. A pharmacy that runs two tills on one drawer brings both back and one of them silently printed
+        with the record's defaults."""
+        with self.db.transaction():
+            self.db.execute("INSERT INTO registers (org_id, branch_id, id, name, active, label_gap, label_shift,"
+                            " label_rows, label_dpi, label_flip, label_variant) VALUES (?,?,?,?,1,7,0.5,2,203,0,'tear')",
+                            (self.ctx.org_id, self.branch, 2, "Drawer 2"))
+        out = self.tmp / device_settings.CARRY_FILE
+        device_settings.carry_out(self.db, out)
+        with self.db.transaction():
+            self.db.execute("UPDATE registers SET label_gap=2, label_shift=0, label_rows=1, label_dpi=203,"
+                            " label_flip=0, label_variant='current' WHERE branch_id=? AND org_id=?",
+                            (self.branch, self.ctx.org_id))
+        device_settings.carry_in(self.db, self.tmp, self.ctx.org_id, None)
+        rows = {r["id"]: r for r in self.db.all(
+            "SELECT * FROM registers WHERE branch_id=? AND org_id=?", (self.branch, self.ctx.org_id))}
+        self.assertEqual(rows[1]["label_gap"], 4)                  # the restoring device, as before
+        self.assertEqual(rows[2]["label_gap"], 7)                  # the second till: was left at the default 2
+        self.assertEqual(rows[2]["label_variant"], "tear")
+        after = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='settings.restore_devices'"
+                                       " ORDER BY rowid DESC LIMIT 1")["after_json"])
+        self.assertEqual(sorted(after["registers_carried"]), [1, 2])
+
+    def test_the_log_names_only_the_registers_that_got_numbers(self):
+        """Review of 0884b: an old-format file can carry a device whose values are empty. That device writes
+        nothing (_write_calibration returns {}), and the audit named it anyway — carried: [1, 2] while device 2 got
+        nothing. A record that says something happened that did not is the P2 itself in miniature."""
+        with self.db.transaction():
+            self.db.execute("INSERT INTO registers (org_id, branch_id, id, name, active, label_gap, label_shift,"
+                            " label_rows, label_dpi, label_flip, label_variant) VALUES (?,?,?,?,1,7,0.5,2,203,0,'tear')",
+                            (self.ctx.org_id, self.branch, 2, "Drawer 2"))
+        out = self.tmp / device_settings.CARRY_FILE
+        device_settings.carry_out(self.db, out)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        second = [r for r in data["registers"] if r["id"] == 2][0]
+        second["values"] = {}                       # an old-format entry with no numbers in it
+        out.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        with self.db.transaction():
+            self.db.execute("UPDATE registers SET label_gap=2, label_shift=0, label_rows=1, label_dpi=203,"
+                            " label_flip=0, label_variant='current' WHERE branch_id=? AND org_id=?",
+                            (self.branch, self.ctx.org_id))
+        device_settings.carry_in(self.db, self.tmp, self.ctx.org_id, None)
+        after = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='settings.restore_devices'"
+                                       " ORDER BY rowid DESC LIMIT 1")["after_json"])
+        self.assertEqual(after["registers_carried"], [1])      # not [1, 2]: device 2 got nothing written
+        row2 = self.db.one("SELECT label_gap FROM registers WHERE id=2 AND branch_id=? AND org_id=?",
+                           (self.branch, self.ctx.org_id))
+        self.assertEqual(row2["label_gap"], 2)                 # it keeps what it had; nothing was written to it
+
     def test_a_device_that_lands_nowhere_is_written_in_the_log(self):
         """A pharmacy carrying two tills onto a machine that has one must not read a clean success."""
         with self.db.transaction():
