@@ -91,6 +91,8 @@ def label_config(db: Database, ctx: Context, cfg: dict | None = None) -> dict:
 
     cfg = rs.get(db, ctx.org_id) if cfg is None else dict(cfg)
     register = registers.current(db, ctx)
+    if register:                    # M-024: this device's own calibration, never another device's numbers
+        cfg.update(rs.calibration(register, cfg))
     if not register and cfg["label_lang"] not in ("browser", "a4"):
         cfg["label_lang"] = "browser"
     elif register and register["label_printer"]:
@@ -453,7 +455,7 @@ def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple
     import io
     from . import labels as lb, settings as rs
     ctx.require("settings.manage")
-    saved = rs.get(db, ctx.org_id)
+    saved = label_config(db, ctx)          # M-024: this device's own calibration, not another device's
     cfg = {**saved, **{k: v for k, v in (data or {}).items() if k in ("label_pharmacy", "label_phone", "label_lang", "label_a4")}}
     cfg["label_dpi"] = (data or {}).get("label_dpi") if (data or {}).get("label_dpi") in lb.DPIS else saved["label_dpi"]
     cfg["label_lang"] = cfg["label_lang"] if cfg["label_lang"] in lb.LANGS else saved["label_lang"]

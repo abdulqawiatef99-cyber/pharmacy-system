@@ -4688,6 +4688,7 @@ window.I18N_EN = {
 "فيه 0 0 مايكملوش علبة: مايترجعوش للمورد": "0 0 do not make a whole box: they do not go back to the supplier",
 "لا يوجد علبة كاملة من هذا الصنف (العلبة 0 0): الشرايط التي لا تكمل علبة لا ترجع للمورد": "There is no whole box of this item (a box is 0 0): strips that do not make a whole box do not go back to the supplier",
 "عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي 0 علبة": "More boxes than were bought from this supplier; 0 boxes left",
+"المعايرة فوق دي للجهاز اللي انت عليه بس0: المسافة والتحريك وعدد الملصقات والدقة والقلب وطريقة الإرسال. أي جهاز تاني ليه معايرته لوحده، والجهاز الجديد يبدأ بالافتراضي.": "This calibration belongs to the device you are on0: the gap, the shift, the labels per page, the DPI, the flip and the job variant. Any other device has its own calibration, and a new device starts at the default.",
 "حالة الإيصال في المعاينة": "Receipt state in the preview",
 "فاتورة توصيل": "Delivery invoice",
 "بيع آجل": "Credit sale",
