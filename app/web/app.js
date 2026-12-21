@@ -10362,14 +10362,10 @@ async function finishSale(findings, sid) {
   }
   // F27: what the customer handed over — printed with the change due, never stored
   const gv = toPiasters($("#payGiven")?.value), given = Number.isFinite(gv) && gv > 0 ? gv : 0;
-  // a typed amount below the cash part is a short tender, not a full payment (#324 M2-03)
+  // a typed amount below the cash part is a short tender, not a full payment (#324 M2-03). The refusal is the
+  // server's (sale.cash_given_short, code cash_given_short): one sentence, one place, and the English screen gets it
+  // in English. The screen used to print its own copy here first, so the cashier read Arabic whatever the language.
   const cashPart = payments.filter((p) => p.method === "cash").reduce((t, p) => t + (p.amount || 0), 0);
-  if (given && given < cashPart) {
-    toast(`المبلغ الذي دفعه العميل أقل من المطلوب نقدًا. صحّح المبلغ أو قسّم الدفع (${money(given)} / ${money(cashPart)})`, true);
-    app.inert = false;
-    $("#payGiven")?.focus();
-    return;
-  }
   SALE.request_id = SALE.request_id || newKey();
   // «خليها رصيد للعميل»: the change he leaves is his credit, so no receipt says it is still due (Codex P2 on #424)
   const keepIt = !!$("#keepChange")?.checked && given > cashPart, shown = keepIt ? cashPart : given;
