@@ -206,7 +206,7 @@ class TestConvertingItemByItem(Base):
         self.assertEqual(first["item_id"], self.amox)
         self.assertEqual(second["item_id"], self.pan)
         rows = self.db.all("SELECT item_id, qty, status FROM shortage_book_conversions WHERE message_id=?"
-                           " ORDER BY created_at, id", (m["id"],))
+                           " ORDER BY rowid", (m["id"],))
         self.assertEqual([(r["item_id"], r["qty"], r["status"]) for r in rows],
                          [(self.amox, 3, None), (self.pan, 1, None)])
         self.assertEqual([c["item_id"] for c in second["message"]["conversions"]], [self.amox, self.pan])

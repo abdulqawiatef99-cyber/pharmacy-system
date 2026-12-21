@@ -138,9 +138,12 @@ def _images(db: Database, org_id: str, message_ids: list[str]) -> dict[str, list
 
 
 _COLUMNS = ("SELECT m.id, m.body, m.created_at, m.user_id, m.converted_item_id, m.converted_at,"
-            " m.converted_by, m.reply_to_id, u.full_name by_name, cu.full_name converted_by_name"
+            " m.converted_by, m.reply_to_id, u.full_name by_name, cu.full_name converted_by_name,"
+            " i.name_ar item_name_ar, i.name_en item_name_en"
             " FROM shortage_book_messages m LEFT JOIN users u ON u.id=m.user_id"
-            " LEFT JOIN users cu ON cu.id=m.converted_by")
+            " LEFT JOIN users cu ON cu.id=m.converted_by"
+            # اسم الصنف المحوَّل: الشاشة القديمة تقرأه من هنا، وهي ما يراه الجميع والمفتاح مقفول
+            " LEFT JOIN items i ON i.id=m.converted_item_id AND i.org_id=m.org_id")
 
 
 def _conversions(db: Database, org_id: str, message_ids: list[str]) -> dict[str, list[dict]]:
@@ -154,7 +157,7 @@ def _conversions(db: Database, org_id: str, message_ids: list[str]) -> dict[str,
                     " FROM shortage_book_conversions c"
                     " LEFT JOIN users u ON u.id=c.created_by"
                     " LEFT JOIN items i ON i.id=c.item_id AND i.org_id=c.org_id"
-                    f" WHERE c.org_id=? AND c.message_id IN ({slots}) ORDER BY c.created_at, c.rowid",
+                    f" WHERE c.org_id=? AND c.message_id IN ({slots}) ORDER BY c.rowid",
                     (org_id, *message_ids)):
         out.setdefault(r["message_id"], []).append(dict(r))
     return out
@@ -461,6 +464,11 @@ def convert(db: Database, ctx: Context, message_id: str, item_id: str, qty=None)
         if db.one("SELECT 1 FROM shortage_book_conversions WHERE org_id=? AND message_id=? AND item_id=?",
                   (ctx.org_id, message_id, item_id)):
             raise Conflict(msg("shortage_chat.converted_already"))
+        # والمفتاح مقفول، الشاشة القديمة عقدها: رسالة واحدة = صنف واحد، وهو ما كان يضمنه العمود الواحد
+        # (converted_item_id) قبل هذا التحديث. والرفض هنا عن الرسالة لا عن الصنف: الصنف الثاني لم يُحوَّل
+        # بعد، فالنص يقول ذلك ويدل على شاشة المحادثة. التحويل صنفًا صنفًا للمفتاح المفتوح وحده.
+        if m["converted_item_id"] and not chat_enabled(db, ctx.org_id):
+            raise Conflict(msg("shortage_chat.message_converted"))
         if it["shortage_at"]:
             warnings.append(msg("shortage_chat.already_short"))
         if _open_order(db, ctx, item_id):

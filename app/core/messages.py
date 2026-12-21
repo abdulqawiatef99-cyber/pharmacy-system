@@ -1811,6 +1811,12 @@ MESSAGES.update({
         "ar": "هذا الصنف محوَّل من هذه الرسالة بالفعل",
         "en": "That item is already converted from this message",
     },
+    # والمفتاح مقفول: الشاشة القديمة رسالة واحدة = صنف واحد، فالرفض عن الرسالة لا عن الصنف — والرسالة تقول
+    # السبب الحقيقي وتدل على الطريق (شاشة المحادثة) بدل أن تدّعي أن الصنف الثاني حُوِّل وهو لم يُحوَّل.
+    "shortage_chat.message_converted": {
+        "ar": "هذه الرسالة محوَّلة بالفعل إلى صنف واحد؛ افتح شاشة المحادثة لتحويل صنف آخر",
+        "en": "This message is already converted to one item; open the conversation screen to convert another item",
+    },
     "shortage_chat.mark_invalid": {
         "ar": "العلامة غير صحيحة: اختر مطلوب أو وصل أو إزالة العلامة",
         "en": "The mark is not valid: choose requested, arrived, or no mark",

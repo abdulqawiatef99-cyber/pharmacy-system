@@ -12261,6 +12261,13 @@ function sbkBubble(m, canConv) {
     </div></li>`;
 }
 
+// العلامة التالية عند الضغط على زر: الزر المشتعل يُرجع خطوة واحدة للوراء، وغيره يعلّم. «وصل» ترجع
+// «مطلوب» (وليس حالة فاضية: «arrived» إلى فارغ ليست خطوة يقبلها السيرفر)، و«مطلوب» تُمسح.
+function sbkMarkNext(current, pressed) {
+  if (current !== pressed) return pressed;
+  return pressed === "arrived" ? "requested" : null;
+}
+
 async function bookChatInto(host, st) {
   const canConv = !!st.can_convert;
   const first = await api("/api/shortage-book?limit=50"), msgs = first.items || [];
@@ -12365,7 +12372,7 @@ async function bookChatInto(host, st) {
       const cid = b.dataset.cid;
       const conv = (msg?.conversions || []).find((c) => c.id === cid) || {};
       // الضغط على العلامة المشتعلة يرفعها (خطوة واحدة للوراء)، والضغط على غيرها يعلّمها
-      const next = conv.status === b.dataset.mark ? null : b.dataset.mark;
+      const next = sbkMarkNext(conv.status || null, b.dataset.mark);
       return call(`/api/shortage-book/${encodeURIComponent(id)}/conversions/${encodeURIComponent(cid)}/mark`, { status: next }, "✓ تغيّرت العلامة");
     }
   });

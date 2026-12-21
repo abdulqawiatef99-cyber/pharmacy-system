@@ -49,6 +49,11 @@ _STOP_WORDS = {
     "خلصوا", "ناقصين", "محتاجينه", "محتاجينها", "برضه", "كمان", "تاني", "تانى",
 }
 _NUM = re.compile(r"^\d{1,6}$")
+# كسر مكتوب بفاصلة عشرية: «1.5» أو «١٫٥» (بعد تحويل الأرقام العربية). الكسر ليس كمية أبدًا: لا نصف علبة
+# في كارت الصنف، والاقتراح يعرض الصنف وحده بلا كمية. يُفحص قبل إزالة الترقيم، وإلا صار «1.5» خمسة عشر.
+_FRACTION = re.compile(r"^\d{1,6}[.\u066B]\d{1,6}$")
+# ما يُقصّ من طرفي الكلمة قبل فحص الكسر: علامات ترقيم حول الرقم لا داخله («(1.5)» أو «1.5،»).
+_TRIM = ".,;:!?()[]{}\u00ab\u00bb\"'\u2026\u060c\u061b"
 # صيغ المثنى: «علبتين» كمية ٢، وهي كلمة واحدة لا رقم بجانبها.
 _DUAL = {"علبتين": 2, "شريطين": 2, "كيسين": 2, "برطمانين": 2, "امبولتين": 2, "أمبولتين": 2, "كرتونتين": 2,
          "باكيتين": 2, "زجاجتين": 2, "قرصين": 2, "حبتين": 2, "قطعتين": 2}
@@ -66,14 +71,22 @@ def quantity(text: str) -> int | None:
     مثل «٥٠٠» في «اموكسيسيلين ٥٠٠» ليس كمية، ولا يُخترع منه شيء."""
     if not isinstance(text, str):
         return None
-    words = [w for w in (re.sub(r"[^\w\u0621-\u064A]", "", raw) for raw in text.translate(DIGIT_TABLE).split()) if w]
+    # الكلمة تحمل شكلها الخام (لقراءة الكسر) وشكلها بعد إزالة الترقيم (لقراءة الرقم الصحيح والكلمات)
+    tokens = []
+    for raw in text.translate(DIGIT_TABLE).split():
+        clean = re.sub(r"[^\w\u0621-\u064A]", "", raw)
+        if clean:
+            tokens.append((raw.strip(_TRIM), clean))
+    words = [clean for _raw, clean in tokens]
     for w in words:
         if w in _NUMBER_WORDS:
             return _NUMBER_WORDS[w]
         if w in _DUAL:
             return _DUAL[w]
-    for i, w in enumerate(words):
+    for i, (raw, w) in enumerate(tokens):
         if not _NUM.match(w):
+            continue
+        if _FRACTION.match(raw):         # «1.5» و«١٫٥» كسر: لا يصير كمية
             continue
         n = int(w)
         if not 1 <= n <= 100000:          # نفس حد الكمية في شاشة النواقص (suppliers.QTY_MAX)
