@@ -10249,6 +10249,20 @@ async function complete(findings = null) {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
     posScanStop?.flush?.();                       // typing held back by the scan detector goes back first
     const active = document.activeElement;
+    // A line still being typed when F9 is pressed is saved by the blur below, and that save carries no version: it
+    // lands as the newest text whatever another screen did meanwhile (review 21/12: 5 boxes typed here beat the other
+    // screen's 3 and the sale completed at 10 units, silently). The invoice is read first, and when it has moved on
+    // the typed text is not saved: the screen shows the invoice as it is now and the cashier presses again.
+    if (active && (active.closest?.("[data-qline]") || isDiscField(active))) {
+      let now = null;
+      try { now = await api(`/api/sales/${sid}`); } catch { now = null; }
+      if (now && SALE?.id === sid && now.version !== SALE.version) {
+        POS.again = false;                       // not a refused completion: the cashier looks first
+        SALE = now; renderCart(); renderSide();
+        toast("الفاتورة اتغيرت من شاشة تانية — راجعها واضغط إتمام البيع تاني", true);
+        return;
+      }
+    }
     if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline]") || isDiscField(active)) active.blur();
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
