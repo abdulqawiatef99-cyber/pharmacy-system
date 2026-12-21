@@ -6,6 +6,7 @@ editing the code. The words now follow a print setting of their own, `receipt_la
 untouched pharmacy prints exactly what it printed before this change, byte for byte, and that is what the first
 test proves.
 """
+import json
 import re
 import secrets
 from dataclasses import replace
@@ -136,8 +137,85 @@ class TestReceiptLanguage(DBTestCase):
     def test_saving_the_screen_without_touching_the_footer_keeps_it_following_the_language(self):
         """The printing screen sends the footer with every save; a save that leaves it alone must not claim it."""
         self.c.put("/api/settings/receipt", json={"receipt_lang": "en", "paper": 80}, headers=H)
-        self.assertEqual(self.c.get("/api/settings/receipt", headers=H).json()["footer_own"], False)
+        # None, not False: the record carries no flag at all until he types a line of his own (see the next test)
+        self.assertIsNone(self.c.get("/api/settings/receipt", headers=H).json()["footer_own"])
         self.assertIn("Thank you for your visit", self.page(self.completed_sale()))
+
+    def test_a_footer_written_before_this_update_is_his_and_prints_on_an_english_receipt(self):
+        """Codex on #876: a pharmacy that set its footer before this change has no `footer_own` flag, and reading
+        the absence as "not his" replaced his words with the program's English sentence. Absence is not evidence:
+        anything other than the shipped sentence is his, and it prints exactly as he wrote it."""
+        mine = "مع تحيات صيدلية عبد القوي — تليفون ٠١٠٠٠٠٠٠٠٠٠"
+        with self.db.transaction():          # the record as the old build wrote it: the footer, and nothing else
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'receipt', ?)"
+                            " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value",
+                            (self.ctx.org_id, json.dumps({"footer": mine}, ensure_ascii=False)))
+        cfg = self.c.get("/api/settings/receipt", headers=H).json()
+        self.assertIsNone(cfg["footer_own"])                 # the old record has no flag
+        self.c.put("/api/settings/receipt", json={"receipt_lang": "en"}, headers=H)
+        page = self.page(self.completed_sale())
+        self.assertIn(mine, page)                            # his line, character for character
+        self.assertNotIn("Thank you for your visit", page)
+        # ... and the paper from the printer beside the counter, which is the copy the customer takes home
+        sale_id = self.completed_sale()
+        sale = self.c.get(f"/api/sales/{sale_id}", headers=H).json()
+        from app.printing import escpos
+        lines = escpos.receipt_lines("Test Pharmacy", sale, "01/01/2027 10:00 ص", cfg, given=0)
+        self.assertIn(mine, [row[1] for row in lines])
+        self.assertNotIn("Thank you for your visit", [row[1] for row in lines])
+
+    def test_the_direct_print_uses_the_language_the_pharmacy_chose(self):
+        """Codex on #876: `escpos.receipt_lines` still wrote the Arabic receipt, so a pharmacy printing on the
+        printer beside the counter never saw the setting at all — only the browser copy followed it."""
+        from app.printing import escpos
+        with self.db.transaction():
+            self.db.execute("UPDATE organizations SET name=? WHERE id=?", ("Test Pharmacy", self.ctx.org_id))
+        self.c.put("/api/settings/receipt", json={"receipt_lang": "en"}, headers=H)
+        cfg = self.c.get("/api/settings/receipt", headers=H).json()
+        sale = self.c.get(f"/api/sales/{self.completed_sale()}", headers=H).json()
+        def words_of(rows):
+            out = []
+            for row in rows:
+                out.append(row[1] or "")
+                out.extend(x for x in (row[2] if isinstance(row[2], tuple) else ()) if isinstance(x, str))
+            return [w for w in out if w]
+
+        words = words_of(escpos.receipt_lines("Test Pharmacy", sale, "01/01/2027 10:00 AM", cfg))
+        # the program's own Arabic words, not every Arabic letter: a name or a unit word the pharmacy stored is
+        # its own and stays as typed (the next test is that case)
+        program_words = ("المطلوب", "الإجمالي", "الصنف", "الكمية", "السعر", "عدد الأصناف", "عدد القطع",
+                         "البائع", "العميل", "الدفع", "فاتورة رقم", "شكرًا لزيارتكم", "المدفوع", "الباقي",
+                         "خصم", "الصلاحية", "الرصيد", "نقدي", "بطاقة", "محفظة", "آجل")
+        left = [w for w in words if any(pw in w for pw in program_words)]
+        self.assertEqual(left, [], f"the program's Arabic words left on the printed receipt: {left}")
+        joined = " | ".join(words)
+        for word in ("Total due", "Invoice", "Item", "Qty", "Thank you for your visit"):
+            self.assertIn(word, joined)
+        # and Arabic, unchanged, on an untouched pharmacy
+        self.c.put("/api/settings/receipt", json={"receipt_lang": "ar"}, headers=H)
+        cfg = self.c.get("/api/settings/receipt", headers=H).json()
+        words = words_of(escpos.receipt_lines("Test Pharmacy", sale, "01/01/2027 10:00 ص", cfg))
+        self.assertIn("المطلوب", words)
+        self.assertIn("شكرًا لزيارتكم", words)
+
+    def test_a_unit_word_the_pharmacy_wrote_is_never_translated(self):
+        """Codex on #876: the quantity was built from the item's own words and then had «علبة»/«وحدة» replaced in
+        it, so an item whose box is «علبة كبيرة» printed «2 box كبيرة» — half his words, half the program's, on the
+        paper the customer takes home. Only a *default* unit word follows the receipt's language."""
+        from app.printing import escpos
+        line = {"item": {"pack_unit": "علبة كبيرة", "base_unit": "شريط", "pack_size": 20}, "qty_base": 45,
+                "line_total": 0, "gross": 0}
+        for lang in ("ar", "en"):
+            self.assertEqual(escpos.qty_text(line, lang), "2 علبة كبيرة + 5 شريط", lang)
+        # an item that never set its own units gets the program's, in the paper's language
+        default = {"item": {"pack_size": 20}, "qty_base": 45, "line_total": 0, "gross": 0}
+        self.assertEqual(escpos.qty_text(default, "en"), "2 box + 5 unit")
+        self.assertEqual(escpos.qty_text(default, "ar"), "2 علبة + 5 وحدة")
+        # and the rows the two renderers share carry the same words
+        rows = {"item": {"pack_unit": "علبة كبيرة", "base_unit": "شريط", "pack_size": 20}, "qty_base": 45,
+                "official_prices": [{"qty": 2, "pack": 1, "price": 5000, "gross": 10000},
+                                    {"qty": 5, "pack": 0, "price": 250, "gross": 1250}], "line_total": 11250}
+        self.assertEqual([r[0] for r in escpos.public_price_rows(rows, "en")], ["2 علبة كبيرة", "5 شريط"])
 
     def test_the_setting_is_on_the_printing_screen_beside_the_title(self):
         from pathlib import Path

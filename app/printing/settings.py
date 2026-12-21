@@ -65,6 +65,27 @@ def fmt_month(iso) -> str:
     return f"{s[5:7]}/{s[:4]}" if len(s) >= 7 and s[4] == "-" else s
 
 
+DEFAULT_FOOTER = DEFAULTS["footer"]           # the sentence the program ships as the last line
+
+
+def footer_for(cfg: dict, lang: str) -> str:
+    """The last line of the receipt, in the language the customer's copy is set to.
+
+    A footer the owner typed is his own words: it prints exactly as he wrote it, on an Arabic receipt and on an
+    English one. Only a footer the program shipped follows the receipt's language. A record written before the
+    flag existed has no `footer_own`, and absence is not evidence that the words are ours: when the stored line is
+    anything other than the shipped sentence, it is treated as his and left alone."""
+    footer = cfg.get("footer") or ""
+    if lang != "en":
+        return footer
+    own = cfg.get("footer_own")
+    if own is None:
+        own = bool(footer.strip()) and footer.strip() != DEFAULT_FOOTER
+    if own and footer.strip():
+        return footer
+    return "Thank you for your visit — get well soon"
+
+
 def get(db: Database, org_id: str) -> dict:
     r = db.one("SELECT value FROM org_settings WHERE org_id=? AND key='receipt'", (org_id,))
     try:
@@ -79,8 +100,10 @@ def get(db: Database, org_id: str) -> dict:
     out["label_fields"] = {**DEFAULT_FIELDS, **{k: bool(v) for k, v in (out["label_fields"] or {}).items() if k in DEFAULT_FIELDS}}
     out["has_logo"] = bool(db.one("SELECT 1 FROM org_settings WHERE org_id=? AND key=?", (org_id, logo.KEY)))
     # whether the last line is the owner's own words: set the first time he changes it, and kept from then on, so a
-    # footer he typed prints as typed in whatever language, and only an untouched one follows the receipt's language
-    out["footer_own"] = bool(stored.get("footer_own"))
+    # footer he typed prints as typed in whatever language, and only an untouched one follows the receipt's language.
+    # None (not False) when the record predates the flag: a pharmacy that set its footer before this update has no
+    # flag, and reading that as "not his" is how an English receipt swallowed a footer he wrote (Codex on #876).
+    out["footer_own"] = stored.get("footer_own")
     return out
 
 

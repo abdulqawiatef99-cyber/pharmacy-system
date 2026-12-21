@@ -4649,12 +4649,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         def L(ar: str, en: str) -> str:
             return en if rl == "en" else ar
 
-        def qty_word(q) -> str:
-            """The unit word the line carries (escpos writes «2 علبة»): the two default units follow the page's
-            language; an owner's own unit word («شريط») is left exactly as it is typed."""
-            text = str(q)
-            return text.replace("علبة", "box").replace("وحدة", "unit") if rl == "en" else text
-
         def name(it):
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
                 return "—"
@@ -4668,7 +4662,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         rows = []
         restricted = False
-        view = _esc.discount_view(sale, cfg)            # UX-26: hidden discount kinds folded into the lines
+        # UX-26: hidden discount kinds folded into the lines; the quantity's own words follow the page's language
+        view = _esc.discount_view(sale, cfg, rl)
         for l, prices, item_off in view["lines"]:
             restricted |= bool(l["item"].get("no_return"))
             exp = ""
@@ -4680,7 +4675,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             star = " ✱" if l["item"].get("no_return") else ""
             for i, (qty, price, gross) in enumerate(prices):
                 title = f"{name(l['item'])}{star}<br>" if not i else ""
-                shown = e(qty_word(qty)) + (f" × {m(price)}" if price is not None else "")
+                shown = e(qty) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
         MET = ({"cash": "Cash", "card": "Card", "transfer": "Wallet", "credit": "Credit"} if rl == "en" else
@@ -4781,21 +4776,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                         + (f"<p>{L('اتلغت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
                         + (f"<p>{L('ألغاها', 'Voided by')}: {e(vby['full_name'])}</p>" if vby else "")
                         + f"<p>{L('الأصناف دي رجعت المخزون', 'These items went back to stock')}</p></div><hr>")
-        # the last line: the built-in default is Arabic, so on an English receipt it follows the page. A footer
-        # the owner typed himself is his own words and prints exactly as he wrote it, in whatever language.
-        footer = cfg["footer"]
-        if rl == "en" and not cfg.get("footer_own"):
-            footer = "Thank you for your visit — get well soon"
+        # the last line: the built-in default follows the page's language; a footer the owner typed is his own
+        # words and prints exactly as he wrote it (and an old record without the flag is his, see settings.footer_for)
+        footer = rs.footer_for(cfg, rl)
         policy = ""
         if cfg["show_return_policy"] and not voided:
             # one text for both receipts (B1): Arabic number agreement, 0 days, the ✱ note
             days = return_window_days(db, ctx.org_id)
-            if rl == "en":                       # the same sentence, in the language the receipt is set to
-                text = ("Returns are not available on this invoice" if days <= 0 else
-                        f"Return within {days} day{'s' if days != 1 else ''} with this invoice")
-                policy = f"<p class='s'>{e(text + (' · Items marked ✱ cannot be returned or exchanged' if restricted else ''))}</p>"
-            else:
-                policy = f"<p class='s'>{e(_esc.policy_text(days, restricted))}</p>"
+            policy = f"<p class='s'>{e(_esc.policy_text(days, restricted, rl))}</p>"
         page = f"""<!doctype html><html lang="{rl}" dir="{'ltr' if rl == 'en' else 'rtl'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{L('إيصال إلغاء' if voided else 'إيصال', 'Void receipt' if voided else 'Receipt')} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
