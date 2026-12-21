@@ -2792,8 +2792,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         stock_first = query.get("stock") in ("first", "only")
         only_stock = query.get("stock") == "only"
         # the stock filter looks at up to 500 name matches, not the first 10x (Codex on #400)
+        # scan=1: the text came off a barcode (the scanner or the camera), so only what that code IS answers - a
+        # name that merely holds those digits is never a match (see catalog.search._scan)
         res = item_search(db, ctx, query.get("q", ""), 500 if stock_first else limit,
-                          category=query.get("category") or None)
+                          category=query.get("category") or None, scan=query.get("scan") == "1")
         cats = {c["id"]: c for c in db.all("SELECT id, name, mark, no_return FROM categories WHERE org_id=?", (ctx.org_id,))}
         for r in res["items"]:
             c = cats.get(r.get("category_id"))
