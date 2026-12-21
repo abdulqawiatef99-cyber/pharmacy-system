@@ -64,6 +64,7 @@ PERMISSIONS: dict[str, str] = {
     "sales.return_restricted": "مرتجع أصناف لا ترتجع (ثلاجة واستعمال شخصي)",
     "sales.refund_other_method": "رد مرتجع نقدي لفاتورة اتدفعت ببطاقة أو تحويل (بسبب مكتوب)",
     "customers.manage": "إدارة العملاء والآجل",
+    "customers.credit_only": "تحديد عميل «آجل فقط»، وقبول دفع غير الآجل منه بسبب مكتوب",
     "contracts.manage": "التعاقدات وخصوماتها",
     "cash.close": "إغلاق الشيفت (عدّ الخزينة)",
     "cash.see_expected": "معرفة المتوقع في الخزينة",
@@ -81,7 +82,7 @@ PERMISSIONS: dict[str, str] = {
 
 # Permission groups, in the order the users screen shows them.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.void", "customers.manage", "contracts.manage"]),
+    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
@@ -106,7 +107,7 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str], int]] = {
     "manager": ("مدير", _EMPLOYEE + [
         "items.write", "items.add_duplicate", "items.price", "items.hidden", "suppliers.write", "suppliers.pay", "suppliers.pay_advance", "purchases.approve", "inventory.adjust",
         "inventory.expired_bulk_zero",
-        "sales.totals", "customers.manage", "cash.see_expected", "cash.manage", "notifications.read",
+        "sales.totals", "customers.manage", "customers.credit_only", "cash.see_expected", "cash.manage", "notifications.read",
         "audit.read", "safety.override", "expenses.approve", "balances.correct", "users.permissions",
         "sales.refund_other_method", "sales.below_cost", "sales.credit",
         "sales.delivery_to_credit", "shortages.convert"], 0),
@@ -145,6 +146,8 @@ class Context:
     register_id: int | None = 1                 # internal calls use the main register unless scoped explicitly
     register_device_hash: str | None = field(default=None, repr=False)
     register_legacy_local: bool = False
+    # rights the person has but a PIN sign-in does not carry (accounts.resolve_session); empty for a password session
+    pin_cut: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def is_owner(self) -> bool:
@@ -165,5 +168,11 @@ class Context:
         if perm not in PERMISSIONS:
             raise ValueError(f"unknown permission {perm}")
         if not self.allowed(perm):
+            if perm in self.pin_cut:
+                # his own right, cut only by the quick PIN sign-in: the answer is his password, not the owner. The
+                # approval stays possible (the screen offers it second), so the refusal carries the same details.
+                from .messages import msg
+                raise Forbidden(msg("auth.pin_session_limited"), code="pin_session_limited",
+                                details={"permission": perm, "label": PERMISSIONS[perm], "pin_session": True})
             raise Forbidden(f"ليس لديك صلاحية: {PERMISSIONS[perm]}", code="approval_required",
                             details={"permission": perm, "label": PERMISSIONS[perm]})

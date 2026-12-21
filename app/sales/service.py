@@ -535,6 +535,9 @@ class Sales:
         offset of its own refund too (Codex P1 on #790). Asked again under the posting lock."""
         if not fresh_credit or sale.get("contract_id") or ctx.can("sales.credit"):
             return False
+        from . import credit_only
+        if credit_only.is_marked(self.db, ctx.org_id, sale.get("customer_id")):
+            return False        # «آجل فقط» is the owner's standing decision for this customer, like a contract
         cust = sale.get("customer_id")
         return not cust or self.balance(ctx, cust) + all_credit > 0
 
@@ -941,6 +944,12 @@ class Sales:
                 for l in lines:
                     l["line_discount"] = l["discount"] - l["invoice_share"]
                     l["line_discount_bp"] = equivalent_bp(l["line_discount"], l["gross"])
+            if ctx.is_owner:
+                # owner 20/12/2026: «إظهار للمالك نسبة خصم الأصناف و سعر الشراء او التكلفة». Each line carries what
+                # it costs him and what it leaves, so the margin is in front of him on the invoice he is writing.
+                # OWNER ONLY — not a permission another account can be granted: no other role reads the cost here.
+                # Read-only figures for the screen: no price, stock or money rule moves.
+                self._owner_line_costs(ctx, s, lines)
         from ..printing import settings as ps
         s["line_order"] = line_order(self.db, ctx.org_id)
         s["lines"] = sort_lines(lines, s["line_order"], ps.get(self.db, ctx.org_id).get("names", "en"))
@@ -992,7 +1001,7 @@ class Sales:
             s["refund_plan"] = _refunds.plan(self.db, ctx, s, rules=_refunds.rule_settings(self.db, ctx.org_id))
         if s["customer_id"]:
             from .customers import CODE_SQL
-            c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, {CODE_SQL} estock_code"
+            c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, c.credit_only, {CODE_SQL} estock_code"
                             " FROM customers c WHERE c.id=?", (s["customer_id"],))
             s["customer"] = {**dict(c), "balance": self.balance(ctx, c["id"])}
             if s["status"] == "completed" and s.get("on_credit"):
@@ -1062,7 +1071,8 @@ class Sales:
                  version: int | None = None, request_id: str | None = None,
                  confirm_below_cost: bool = False, payments: list[dict] | None = None,
                  cost_reason: str | None = None, round_cash: bool = True, change_to_credit: int = 0,
-                 manual_rounding: int | None = None, _offsets: list[dict] | None = None) -> dict:
+                 manual_rounding: int | None = None, _offsets: list[dict] | None = None,
+                 credit_only_reason: str | None = None) -> dict:
         """request_id: generated once per 'complete' click. Retrying with the same
         id after a lost response returns the completed sale instead of failing,
         and can never complete it twice."""
@@ -1096,6 +1106,10 @@ class Sales:
         paid_transfer = sum(p["amount"] for p in payments if p["method"] == "transfer")
         on_credit = sum(p["amount"] for p in payments if p["method"] == "credit")
         preview = self.get(ctx, sid)
+        # a customer marked «آجل فقط»: any other fresh payment is refused, or accepted by the owner / a manager
+        # with a written reason (credit_only.py)
+        from . import credit_only
+        credit_only.check(self.db, ctx, preview["customer_id"], fresh_payments, credit_only_reason)
         if self._needs_credit_permission(ctx, preview, fresh_credit, on_credit):
             # owner 29/11: selling on credit is a permission of its own, per user (review a-money 3); a contract
             # customer's sale is the contract's claim, not the cashier's credit decision
@@ -1223,6 +1237,9 @@ class Sales:
                                      customer_id=s["customer_id"])
             dispensing.record_patients(self.db, ctx, findings, safety_decisions or {}, sid)
             self._hospital_customer_check(ctx, s)
+            # again under the posting lock: the mark may have been set since the check above
+            credit_only_override = credit_only.check(self.db, ctx, s["customer_id"], fresh_payments,
+                                                     credit_only_reason)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
             if self._reprice_contract(ctx, sid):
@@ -1359,6 +1376,14 @@ class Sales:
                                 "change_to_credit": change_to_credit or None,
                                 "transfer": paid_transfer, "credit": on_credit, "kind": s["kind"],
                                 "at_cost": at_cost or None, "cost_reason": cost_reason if at_cost else None})
+            if credit_only_override:
+                audit.record(self.db, ctx, "sale.credit_only_override", "sale", sid,
+                             after={"no": no, "customer_id": s["customer_id"], **credit_only_override})
+                notify.emit(self.db, ctx, "credit_only_override", "warning",
+                            msg("credit_only.notify_title").format(no=no),
+                            msg("credit_only.notify_body").format(amount=egp(credit_only_override["amount"]),
+                                                                  reason=credit_only_override["reason"]),
+                            "sale", sid)
             from . import customers as _cust
             _cust.mark_refilled(self.db, sid)
             disc_lines = [l for l in preview["lines"] if (l["discount_bp"] or l["discount_amount"])
@@ -1674,6 +1699,25 @@ class Sales:
             if loss > 0:
                 out[l["id"]] = (loss, l, disc)
         return out
+
+    def _owner_line_costs(self, ctx: Context, s: dict, lines: list) -> None:
+        """What each line costs and leaves, for the owner's own sale invoice (owner 20/12/2026).
+
+        Integer piasters, the same cost the below-cost guard and the profit report use: the branch's average cost of
+        the units (`item_costs.avg_cost` is EGP per base unit), or the hospital lots' own cost on a hospital-store
+        invoice. None where the cost is not known — the screen says «من غير تكلفة» rather than a made-up figure."""
+        hospital = store_of(s) == "hospital"
+        for l in lines:
+            if hospital:
+                cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                l["cost"], l["cost_unit"] = (cost_piasters(cost) if cost is not None else None), None
+            else:
+                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
+                                (ctx.org_id, s["branch_id"], l["item_id"]))
+                unit = Decimal(c["avg_cost"]) * 100 if c and c["avg_cost"] is not None else None
+                l["cost_unit"] = cost_piasters(unit) if unit is not None else None
+                l["cost"] = cost_piasters(unit * l["qty_base"]) if unit is not None else None
+            l["margin"] = l["net"] - l["cost"] if l["cost"] is not None else None
 
     def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
         """Exact piasters: the hospital lots' own cost of these allocations; None when any has no cost (unknown)."""
@@ -2216,9 +2260,11 @@ class Sales:
             return []
         ids: list[str] = []
         args_base = (ctx.org_id,)
+        by_number: set[str] = set()
         if term.isdigit() and len(term) <= 9:
             ids += [r["id"] for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND status='completed' AND sale_no=?"
                                                  " ORDER BY completed_at DESC LIMIT ?", (*args_base, int(term), limit))]
+            by_number = set(ids)
         # M-022: both lookups start from the item or the customer (a handful of rows, by index) and only then
         # read the sales; they used to start from every completed sale of the pharmacy and read every line of each
         # (two sales completed at the same instant keep a fixed order: newest time, then highest id, so a limit never hides one by chance)
@@ -2241,6 +2287,13 @@ class Sales:
             try:
                 sale = self.get(ctx, sid)
             except Forbidden:
+                # UI P1-1 (full review 15/12): a colleague's invoice is not silently missing any more. The person
+                # learns it exists and who sold it — never its items or amounts — and opens it with an approval.
+                # only for the number he was handed: an item code or a customer's phone does not list who sold
+                # to whom (review of item 8)
+                stub = self._colleague_stub(ctx, sid) if sid in by_number else None
+                if stub:
+                    out.append(stub)
                 continue
             age = (self.today - _local_date(sale["completed_at"])).days
             lines = []
@@ -2255,6 +2308,20 @@ class Sales:
                         "paid_cash": sale["paid_cash"], "on_credit": sale["on_credit"], "paid_card": sale["paid_card"],
                         "age_days": age, "in_window": age <= days, "window_days": days, "lines": lines})
         return out
+
+    def _colleague_stub(self, ctx: Context, sid: str) -> dict | None:
+        """One line for an invoice another person sold that this person may not open (UI P1-1): its number,
+        time and seller only. No items, no amounts, no customer. Only for a person who can read his own
+        invoices, so nothing new is shown to anyone who could not search at all."""
+        if not ctx.can("sales.read"):
+            return None
+        r = self.db.one("SELECT s.id, s.sale_no, s.status, s.completed_at, s.created_by, u.full_name seller FROM sales s"
+                        " LEFT JOIN users u ON u.id=s.created_by WHERE s.id=? AND s.org_id=? AND s.branch_id IS ?",
+                        (sid, ctx.org_id, ctx.branch_id))
+        if not r or r["created_by"] == ctx.user_id:
+            return None
+        return {"id": r["id"], "sale_no": r["sale_no"], "status": r["status"], "completed_at": r["completed_at"],
+                "seller": r["seller"], "other_seller": True}
 
     # ------------------------------------------------------------ part 3 item 6a: return + replacement in one go
     def return_quote(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
@@ -2309,7 +2376,7 @@ class Sales:
                  request_id: str | None = None, safety_decisions: dict[int, str] | None = None,
                  confirm_below_cost: bool = False, expected_new_total: int | None = None,
                  cost_reason: str | None = None, refund_channel_id: str | None = None,
-                 expected_refund_due: list | None = None) -> dict:
+                 expected_refund_due: list | None = None, credit_only_reason: str | None = None) -> dict:
         """A sale return and its replacement sale as ONE operation (one transaction: both or neither).
 
         The returned value R follows every rule of `return_items` (window, who sold it, no-return sections, the
@@ -2405,7 +2472,8 @@ class Sales:
                 payments = [{"method": pay_method, "amount": extra, "channel_id": channel_id}] if extra else []
                 sale = self.complete(ctx, new_sid, payments=payments, version=version, request_id=request_id,
                                      safety_decisions=safety_decisions, confirm_below_cost=confirm_below_cost,
-                                     cost_reason=cost_reason, round_cash=False, _offsets=offsets)
+                                     cost_reason=cost_reason, round_cash=False, _offsets=offsets,
+                                     credit_only_reason=credit_only_reason)
                 for part in ret["refund_payments"]:
                     if part["method"] == "cash":
                         # The replacement posted its cash offset in this transaction.
@@ -2566,9 +2634,11 @@ class Sales:
 
     # ------------------------------------------------------------ reports
     def list_sales(self, ctx: Context, *, day: str | None = None, sale_no: int | None = None,
-                   limit: int = 200, date_from: str | None = None, date_to: str | None = None) -> list[dict]:
+                   limit: int = 200, date_from: str | None = None, date_to: str | None = None,
+                   with_colleagues: bool = False) -> list[dict]:
         """Completed/voided invoices of one local day (default today), newest first;
-        or one invoice by its number."""
+        or one invoice by its number. `with_colleagues` (the «فواتير البيع» screen only): a number another person
+        sold comes back as a colleague line (UI P1-1); every other caller keeps the old row shape."""
         ctx.require("sales.read")
         q = ("SELECT s.id, s.sale_no, s.status, s.total, s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit,"
              " s.returned_total, s.completed_at, s.voided_at, c.name customer,"
@@ -2604,9 +2674,22 @@ class Sales:
             lo, hi = local_day_bounds(d)
             q += " AND s.completed_at>=? AND s.completed_at<?"
             params += [lo, hi]
+            # the same ceiling the date range has: a day is listed whole. At 200 a busy till's list (and the total
+            # the screen adds up from it, and the printed copy) stopped at the 200th invoice and said nothing
+            # (review part أ, 21/12/2026: 205 invoices read as 200)
+            limit = 5000
         q += " ORDER BY s.completed_at DESC LIMIT ?"
         params.append(min(limit, 5000))
-        return [dict(r) for r in self.db.all(q, tuple(params))]
+        rows = [dict(r) for r in self.db.all(q, tuple(params))]
+        if with_colleagues and sale_no is not None and mine_only and not ctx.allowed("sales.return_others"):
+            # UI P1-1: the number someone else sold is told, not hidden (number, time and seller only)
+            for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND branch_id=? AND status IN ('completed','voided')"
+                                 " AND sale_no=? AND created_by<>? ORDER BY completed_at DESC LIMIT 20",
+                                 (ctx.org_id, ctx.branch_id, sale_no, ctx.user_id)):
+                stub = self._colleague_stub(ctx, r["id"])
+                if stub:
+                    rows.append(stub)
+        return rows
 
     def day_summary(self, ctx: Context, day: str | None = None) -> dict:
         ctx.require("sales.read")

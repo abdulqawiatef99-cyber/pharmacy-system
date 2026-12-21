@@ -113,6 +113,33 @@ def _report_access(db: Database, ctx: Context, s) -> None:
         raise Forbidden(msg("cash.other_register_shift"), code="other_register_shift")
 
 
+def slip_figures(db: Database, ctx: Context, shift_id: str) -> dict:
+    """«إيصال تسليم الخزينة» — what the cashier who hands the drawer over keeps (owner 14/12/2026).
+
+    One reader rule for both papers that show it: the /shift-slip page and the same slip printed on the receipt
+    printer (printing/documents.slip_rows). What it may say is fixed here once — what he counted, the float he
+    left and what he is handing in. No expected cash, no difference, no breakdown, so a cashier who may not see
+    the drawer's figures cannot read them on the short paper either."""
+    ctx.require("cash.close")
+    ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
+    s = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
+               " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
+               " LEFT JOIN users o ON o.id=s.opened_by"
+               " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+               " WHERE s.id=? AND s.org_id=?", (shift_id, ctx.org_id))
+    if not s:
+        raise NotFound(msg("cash.shift_not_found"))
+    # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
+    # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+    _report_access(db, ctx, s)
+    # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does not
+    # read another person's count (ChatGPT review of #818) — the same rule as the full report
+    if not (ctx.can("cash.see_expected") or (s["status"] == "closed" and s["closed_by"] == ctx.user_id)):
+        raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
+    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+    return {**dict(s), "org": org}
+
+
 def _pounds(piasters: int) -> str:
     """Integer piasters as pounds for a sentence, with no float on the way: 500001 -> 5,000.01"""
     return f"{piasters // 100:,}.{piasters % 100:02d}"
@@ -413,7 +440,7 @@ class CashDrawer:
             if override:      # the open went through over deliveries nobody checked: named, reasoned, and told
                 audit.record(self.db, ctx, "cash.delivery_override_open", "cash_shift", sid,
                              after={"count": unchecked, "reason": (note or "").strip(),
-                                    "authorized_by": override})
+                                    "authorized_by": override, "self_approved": override == ctx.user_id})
                 notify.emit(self.db, ctx, "cash_delivery_override", "warning",
                             f"فتح شيفت وفيه {unchecked} فاتورة توصيل تسليمها لم يُسجَّل",
                             f"السبب: {(note or '').strip()}", "cash_shift", sid)
@@ -602,7 +629,7 @@ class CashDrawer:
             if override:
                 audit.record(self.db, ctx, "cash.delivery_override", "cash_shift", sid,
                              after={"count": held, "amount": held_amount, "reason": (note or "").strip(),
-                                    "authorized_by": override})
+                                    "authorized_by": override, "self_approved": override == ctx.user_id})
                 notify.emit(self.db, ctx, "cash_delivery_override", "warning",
                             f"تقفيل شيفت وفيه {held} فاتورة توصيل نقديتها لم تُستلم",
                             f"المبلغ {_pounds(held_amount)} ج · السبب: {(note or '').strip()}",

@@ -1095,6 +1095,42 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "backup.cloud_folder": {
+        "ar": "هذا مجلد بيتزامن مع النت (ون درايف، دروب بوكس، جوجل درايف، آي كلاود، ميجا، pCloud، نكست كلاود، بوكس، سينك ثينج)؛ اختر ذاكرة فلاش أو مجلدًا على الجهاز نفسه",
+        "en": "This folder syncs to the internet (OneDrive, Dropbox, Google Drive, iCloud Drive, Mega, pCloud, Nextcloud, Box, Syncthing); choose a flash drive or a folder on this PC",
+    },
+    "report.deadstock_days_invalid": {
+        "ar": "المدة لازم تكون 30 أو 60 أو 90 أو 180 أو 365 يوم",
+        "en": "The period must be 30, 60, 90, 180 or 365 days",
+    },
+    "auth.pin_session_limited": {
+        "ar": "هذه الخطوة تحتاج الدخول بكلمة المرور، وليس بالرقم السري",
+        "en": "This step needs a sign-in with your password, not the PIN",
+    },
+    "data_home.local_only": {
+        "ar": "تسجيل جهاز بيانات الصيدلية يتم من شاشة الجهاز نفسه فقط",
+        "en": "The pharmacy's data PC is recorded from that PC's own screen only",
+    },
+    "data_home.owner_only": {
+        "ar": "تسجيل جهاز بيانات الصيدلية للمالك فقط",
+        "en": "Only the owner records the pharmacy's data PC",
+    },
+    "data_home.wrong_password": {
+        "ar": "كلمة المرور غير صحيحة، ولم يُسجَّل شيء",
+        "en": "The password is not correct; nothing was recorded",
+    },
+    "data_home.pin_session": {
+        "ar": "سجّل الدخول بكلمة المرور أولًا، وليس بالرقم السري",
+        "en": "Sign in with your password first, not with the PIN",
+    },
+    "data_home.no_name": {
+        "ar": "تعذّرت قراءة اسم هذا الجهاز من ويندوز، ولم يُسجَّل شيء",
+        "en": "This PC's name could not be read from Windows; nothing was recorded",
+    },
+    "backup.flash_dir_local_only": {
+        "ar": "مكان نسخة الفلاشة بيتغير من جهاز الصيدلية نفسه فقط",
+        "en": "The flash drive folder is changed on the pharmacy's own PC only",
+    },
     "backup.local_dir_local_only": {
         "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
         "en": "The backups place is changed on the pharmacy's own PC only",
@@ -1581,6 +1617,30 @@ MESSAGES.update({
     },
 })
 
+# A customer marked «آجل فقط» (owner 14/12/2026): credit_only.py.
+MESSAGES.update({
+    "credit_only.refused": {
+        "ar": "هذا العميل «آجل فقط»: سجّل الفاتورة آجل على حسابه. قبول دفع آخر يحتاج موافقة المالك أو المدير وسببًا مكتوبًا",
+        "en": "This customer is credit only: put the invoice on his account. Any other payment needs the owner's or a manager's approval and a written reason",
+    },
+    "credit_only.flag_invalid": {
+        "ar": "قيمة «آجل فقط» غير صحيحة: فعّل الاختيار أو أزله من صفحة العميل ثم احفظ",
+        "en": "The credit-only value is not valid: tick or clear the box on the customer page, then save",
+    },
+    "credit_only.needs_limit": {
+        "ar": "عميل «آجل فقط» يحتاج حد آجل أكبر من صفر، وإلا رُفضت كل فواتيره: اكتب حد الآجل أولًا ثم احفظ",
+        "en": "A credit-only customer needs a credit limit above zero, or every invoice of his would be refused: set the credit limit first, then save",
+    },
+    "credit_only.notify_title": {
+        "ar": "دفع غير الآجل لعميل «آجل فقط» — فاتورة {no}",
+        "en": "Non-credit payment for a credit-only customer — invoice {no}",
+    },
+    "credit_only.notify_body": {
+        "ar": "قُبل {amount} ج بغير الآجل. السبب: {reason}",
+        "en": "{amount} EGP was accepted other than on credit. Reason: {reason}",
+    },
+})
+
 # A delivery invoice saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026).
 MESSAGES.update({
     "delivery_credit.reason_required": {
@@ -1654,5 +1714,51 @@ MESSAGES.update({
     "delivery_credit.hunt_hint": {
         "ar": "{amount} ج من الفرق سببه مبلغ توصيل سُجّل بالخطأ في هذا الشيفت ثم صُحّح إلى آجل ({n} فاتورة): ليس عجزًا حقيقيًا",
         "en": "{amount} EGP of the difference is delivery cash recorded by mistake in this shift and later corrected to credit ({n} invoices): not a real shortage",
+    },
+})
+
+# The first screen a buyer of the program sees: sign-in. Its refusals were typed inline, so an English
+# screen read them in Arabic (daily review 21/12, part C). The Arabic here is the same sentence, character
+# for character, so no existing screen or test changes; the English half is what the English screen reads.
+MESSAGES.update({
+    "auth.invalid_credentials": {
+        "ar": "اسم المستخدم أو كلمة المرور غير صحيحة",
+        "en": "Wrong username or password",
+    },
+    "auth.session_expired": {
+        "ar": "انتهت الجلسة، سجّل الدخول مرة أخرى",
+        "en": "Your session has ended: sign in again",
+    },
+    "auth.invalid_pin": {
+        "ar": "الرقم السري غير صحيح",
+        "en": "Wrong PIN",
+    },
+    "auth.current_password_wrong": {
+        "ar": "كلمة المرور غير صحيحة",
+        "en": "Wrong password",
+    },
+    "api.internal": {
+        "ar": "حدث خطأ غير متوقع",
+        "en": "Something went wrong",
+    },
+    "auth.sign_in_first": {
+        "ar": "سجّل الدخول أولًا",
+        "en": "Sign in first",
+    },
+    "auth.password_sign_in": {
+        "ar": "سجّل الدخول بكلمة المرور",
+        "en": "Sign in with your password",
+    },
+    "auth.current_password_wrong_full": {
+        "ar": "كلمة المرور الحالية غير صحيحة",
+        "en": "The current password is not correct",
+    },
+    "auth.pin_length": {
+        "ar": "الرقم السري من 4 إلى 6 أرقام",
+        "en": "The PIN is 4 to 6 digits",
+    },
+    "auth.pin_weak": {
+        "ar": "هذا الرقم السري سهل التخمين، اختر غيره",
+        "en": "That PIN is too easy to guess: choose another",
     },
 })

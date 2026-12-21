@@ -8,7 +8,8 @@ from unittest import mock
 
 from app.core.errors import ValidationFailed
 from app.printing import driver, escpos, service as ps, settings as rs
-from app.printing.service import PrintFailed, calibrate_labels, label_preview, print_label_test, print_labels
+from app.printing.service import (PrintFailed, calibrate_labels, label_config, label_preview, print_label_test,
+                                  print_labels)
 from tests.test_cashier_acceptance import Base
 from tests.test_spooler import Clock
 
@@ -155,7 +156,7 @@ class TestDriverLabels(DriverCase):
         for bad in ("yes", 1, None):
             with self.assertRaises(ValidationFailed, msg=repr(bad)):
                 rs.save(self.db, self.ctx, {"label_flip": bad})
-        self.assertTrue(rs.get(self.db, self.ctx.org_id)["label_flip"])
+        self.assertTrue(label_config(self.db, self.ctx)["label_flip"])   # M-024: the calibration is the device's
 
     def test_printer_switched_off_leaves_nothing_in_the_queue(self):
         f = self.use(FakeWindows(queue="keeps"))

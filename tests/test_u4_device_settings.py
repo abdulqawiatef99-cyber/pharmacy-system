@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 from app import config
 from app.api.app import create_app
 from app.core import accounts, backup, device_settings as dvs
+from app.printing import service as ps
 from app.core.errors import Forbidden, NotFound, ValidationFailed
 from app.db import Database
 from app.purchasing.service import Purchasing
@@ -64,6 +65,11 @@ class DeviceSettingsCase(DBTestCase):
         r = self.db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (self.ctx.org_id, key))
         return r["value"] if r else None
 
+    def device_setting(self, key):
+        """M-024: the label calibration lives on the device that prints (register 1 in these tests), so a
+        restore puts the old copy's numbers there and the pharmacy record keeps the defaults."""
+        return ps.label_config(self.db, self.ctx)[key]
+
     def test_lists_old_folders_and_backups_not_the_current_one(self):
         old = make_old(self.home)
         (self.data / "pharmacy.db").write_bytes(b"")              # the live one is never offered
@@ -87,7 +93,7 @@ class DeviceSettingsCase(DBTestCase):
         self.assertIn("عدد الملصقات في صفحة ويندوز: 2", g["printing"]["lines"])
         users_before = self.db.one("SELECT count(*) n FROM users")["n"]
         res = dvs.restore(self.db, self.ctx, src, ["printing", "logo", "cards", "screen"])
-        self.assertEqual(json.loads(self.setting("receipt"))["label_rows"], 2)
+        self.assertEqual(self.device_setting("label_rows"), 2)
         rc = json.loads(self.setting("receipt"))                  # 741: the social line comes back too
         self.assertEqual(rc["qr_facebook"], "https://www.facebook.com/example.pharmacy")
         self.assertEqual(rc["qr_whatsapp"], "01000000000")
@@ -177,7 +183,7 @@ class DeviceSettingsCase(DBTestCase):
         got = json.loads(self.setting("receipt"))
         for k in ("label_target", "label_shift", "copies", "unknown_key"):
             self.assertNotIn(k, got)
-        self.assertEqual(got["label_rows"], 3)
+        self.assertEqual(self.device_setting("label_rows"), 3)
         self.assertEqual(got["receipt_target"], "win:POS-80C")
         self.assertIsNone(self.setting("receipt_logo"))
 
@@ -211,7 +217,7 @@ class DeviceSettingsCase(DBTestCase):
         self.assertTrue(r["applied"])
         self.assertFalse(out.exists())
         self.assertTrue(out.with_suffix(".applied").exists())
-        self.assertEqual(json.loads(self.setting("receipt"))["label_rows"], 2)
+        self.assertEqual(self.device_setting("label_rows"), 2)
         self.assertIsNone(dvs.carry_in(self.db, self.data, self.ctx.org_id, self.ctx.user_id))   # once only
 
     def test_a_bad_carry_file_is_set_aside(self):

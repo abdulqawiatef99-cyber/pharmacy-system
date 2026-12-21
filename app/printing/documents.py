@@ -172,6 +172,29 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     return out
 
 
+def slip_rows(org: str, r: dict, cfg: dict) -> Rows:
+    """Hand-over slip (as the /shift-slip page): what the closer counted, the float he left and what he hands in.
+
+    The owner printed this slip from its page and got a sheet of «؟»: the page goes through the browser's print
+    dialog and the receipt printer's Windows driver cannot draw Arabic, while every other paper here is drawn as
+    one bitmap and sent straight to the printer (owner 20/12/2026). The same facts, the same reader rule
+    (sales.cash.slip_figures), no expected cash, no difference, no breakdown."""
+    out: Rows = [("title", org, ""), ("center", f"إيصال تسليم خزينة — {r['register_name'] or ''}", ""),
+                 ("small", f"من {_when(cfg, r['opened_at'])} ({r['opened_by_name'] or ''})", ""),
+                 ("small", f"إلى {_when(cfg, r['closed_at'])} ({r['closed_by_name'] or ''})", ""),
+                 ("rule", "", ""), ("row", "رصيد البداية (الفكة)", _amount(r["opening_cash"] or 0))]
+    if r["counted_cash"] is None:
+        out.append(("row", "الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه", ""))
+    else:
+        out.append(("row", "اللي اتعده في الخزينة", _amount(r["counted_cash"])))
+        if r["float_left"] is not None:
+            out.extend([("row", "الفكة اللي فضلت للشيفت الجاي", _amount(r["float_left"])),
+                        ("total", "اللي بيتسلّم", _amount(r["counted_cash"] - r["float_left"]))])
+    out.extend([("rule", "", ""), ("small", "الاسم والتوقيع: ................", ""),
+                ("small", "ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.", "")])
+    return out
+
+
 def supplier_return_rows(org: str, r: dict, cfg: dict) -> Rows:
     """Supplier-return slip, narrow for the roll (the A4 /supplier-return page carries the same facts)."""
     show = "total" in r
@@ -181,15 +204,15 @@ def supplier_return_rows(org: str, r: dict, cfg: dict) -> Rows:
     if r.get("credit_note_no"):
         out.append(("small", f"إشعار المورد: {r['credit_note_no']}", ""))
     out.append(("rule", "", ""))
-    for i, l in enumerate(r["lines"], 1):
-        qty = f"{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}"
-        out.append(("row", escpos.upper_en(l.get("name_en") or l.get("name_ar") or ""), qty))
+    from ..procurement.returns import slip_lines
+    for l in slip_lines(r["lines"]):            # owner 15/12/2026: in the supplier's boxes
+        qty = f"{l['qty_text']}{' (بونص)' if l['is_bonus'] else ''}"
+        out.append(("row", escpos.upper_en(l["name"]), qty))
         bits = [f"تشغيلة {l['batch_no']}" if l.get("batch_no") else "", f"صلاحية {(l.get('expiry_date') or '')[:7]}" if l.get("expiry_date") else "",
                 l.get("reason_label") or ""]
         out.append(("detail", " · ".join(b for b in bits if b), ""))
         if show:
-            value = l["unit_value"] * l["qty_base"] + (l.get("tax_value") or 0)
-            out.append(("detail", f"سعر الوحدة {_amount(l['unit_value'])}", _amount(value)))
+            out.append(("detail", f"سعر ال{l['price_per']} {_amount(l['box_price'])}", _amount(l["value"])))
     if show:
         out.extend([("rule", "", ""), ("total", "الإجمالي", _amount(r["total"]))])
     if r.get("note"):
@@ -228,6 +251,15 @@ def print_shift_report(db: Database, ctx: Context, shift_id: str) -> dict:
     r = CashDrawer(db).report(ctx, shift_id)               # same access rule as the page (own shift, or manager)
     cfg = rs.get(db, ctx.org_id)
     return _send(db, ctx, shift_rows(_org(db, ctx), r, cfg), cfg, "print.shift_report", "shift", shift_id)
+
+
+def print_shift_slip(db: Database, ctx: Context, shift_id: str) -> dict:
+    """The short hand-over slip, on the receipt printer: the same paper the page shows, drawn as a bitmap."""
+    from . import settings as rs
+    from ..sales import cash
+    r = cash.slip_figures(db, ctx, shift_id)               # permission, the till's door, the closer's own count
+    cfg = rs.get(db, ctx.org_id)
+    return _send(db, ctx, slip_rows(r["org"], r, cfg), cfg, "print.shift_slip", "shift", shift_id)
 
 
 def print_supplier_return(db: Database, ctx: Context, return_id: str) -> dict:

@@ -7,14 +7,15 @@ Measured on the real sales screen (Playwright + Chromium), not on the JSON:
   left and it is the next dhikr;
 - the strip's own box and `--dhikr-h` never change while a line moves, the page does not scroll or grow, and the
   screen's own buttons do not move by a pixel (no reflow);
-- the expiry strip stays above the dhikr strip and the stop button stays inside the dhikr strip's box;
+- the dhikr strip stands on the top edge of the screen (owner, note of 20/12) and the expiry strip keeps the bottom
+  edge, so the two never meet, and the stop button stays inside the dhikr strip's box;
 - a real click on the button leaves the strip still (no running animation) and the next dhikr does not come for a
   full cycle, and it is still still after a reload — the press is remembered, not just this page;
 - pressing again brings the motion back at once;
 - `prefers-reduced-motion: reduce` starts with no motion at all, and an explicit press still works.
 The second test puts «شريط الأزرار» in each of its four places (top/bottom/right/left, the patch this one is stacked
-on) and measures the same strip there: still above the bar when the bar is at the bottom, still clear of a side bar,
-and the button still stops and restarts the motion.
+on) and measures the same strip there: still on the top edge of the screen in every place, never under the bar,
+still clear of a side bar, and the button still stops and restarts the motion.
 Screenshots are written next to the run for the owner."""
 import json
 from datetime import date, timedelta
@@ -31,6 +32,12 @@ from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
 
 SHOTS = Path("/tmp/shots")
+
+
+def _overlaps(a, b, touch=1):
+    """Two measured boxes touch, allowing a sub-pixel edge."""
+    return not (a["right"] <= b["left"] + touch or a["left"] >= b["right"] - touch
+                or a["bottom"] <= b["top"] + touch or a["top"] >= b["bottom"] - touch)
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
@@ -162,7 +169,7 @@ const { chromium } = require('playwright');
   const measure = () => p.evaluate(() => {
     const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect();
       return { top: +r.top.toFixed(1), bottom: +r.bottom.toFixed(1), left: +r.left.toFixed(1),
-               right: +r.right.toFixed(1) }; };
+               right: +r.right.toFixed(1), height: +r.height.toFixed(1) }; };
     const bar = document.querySelector('#dhikrBar');
     const alert = document.querySelector('#alertBar');
     const top = document.querySelector('#topbar');
@@ -261,11 +268,21 @@ class TestDhikrMotion(APICase):
         self.assertEqual(out["errors"], [])
         return out
 
+    def assert_reserve_is_the_strip(self, name, m):
+        """--dhikr-h is the strip's own measured height, the way --alertbar-h is read from its bar (review of v1):
+        the page gives the strip exactly the room it takes, so the header stands on its edge and no slit is left for
+        the page's content to show through once the page is scrolled."""
+        self.assertRegex(m["dhikrVar"], r"^\d+(\.\d+)?px$", f"{name}: --dhikr-h is not a measured height {m}")
+        h = m["bar"].get("height", m["bar"].get("h"))     # the two scripts name the box height differently
+        self.assertLessEqual(abs(float(m["dhikrVar"][:-2]) - h), 1,
+                             f"{name}: --dhikr-h is not the strip's height {m['dhikrVar']} vs {h}")
+
     def assert_strip_still_in_the_layout(self, name, m):
         """The strip keeps its own box and the page keeps its height: nothing reflows, nothing scrolls."""
-        self.assertEqual(m["dhikrVar"], "1.6em", f"{name}: --dhikr-h changed {m}")
+        self.assert_reserve_is_the_strip(name, m)
         self.assertIsNotNone(m["bar"], f"{name}: no dhikr strip")
-        self.assertLessEqual(m["bar"]["bottom"], m["vh"] + 1, f"{name}: the strip left the bottom of the screen")
+        self.assertLessEqual(m["bar"]["top"], 1, f"{name}: the strip is not on the top edge {m['bar']}")
+        self.assertLessEqual(m["bar"]["bottom"], m["vh"] + 1, f"{name}: the strip left the screen")
         self.assertLessEqual(m["scrollY"], 0, f"{name}: the strip scrolled the page")
         self.assertLessEqual(m["scrollW"], m["vw"] + 1, f"{name}: the strip made the page scroll sideways")
 
@@ -321,10 +338,12 @@ class TestDhikrMotion(APICase):
                 self.assertLessEqual(line["sw"], line["cw"] + 1,
                                      f"width {w}: the dhikr is cut off by the wider button {line}")
 
-        # the expiry strip stays above the dhikr strip, and the button stays inside the dhikr strip's own box
-        self.assertIsNotNone(before["alert"], before)          # the strip above is really on screen
+        # the expiry strip keeps the bottom edge and the dhikr strip the top one, so the two never meet; the button
+        # stays inside the dhikr strip's own box
+        self.assertIsNotNone(before["alert"], before)          # the expiry strip is really on screen
         for name, m in (("before", before), ("during2", during2), ("after", after)):
-            self.assertLessEqual(m["alert"]["bottom"], m["bar"]["top"] + 1, f"{name}: the strips overlap {m}")
+            self.assertFalse(_overlaps(m["alert"], m["bar"]), f"{name}: the strips overlap {m}")
+            self.assertGreaterEqual(m["alert"]["bottom"], m["vh"] - 40, f"{name}: the expiry strip left the bottom {m}")
             self.assert_button_apart(name, m, resting=name != "during2")
 
         # a real click stops it: no animation left, and the next dhikr does not come for a whole cycle
@@ -382,26 +401,31 @@ class TestDhikrMotion(APICase):
         self.assertEqual(rest["place"], place, rest)
         self.assertEqual(rest["lang"], lang, f"{name}: the screen is not in {lang} {rest}")
         self.assertEqual(rest["dir"], direction, f"{name}: the page is not {direction} {rest}")
-        self.assertEqual(rest["dhikrVar"], "1.6em", f"{name}: --dhikr-h changed {rest}")
+        self.assert_reserve_is_the_strip(name, rest)
         self.assertIsNotNone(rest["bar"], f"{name}: no dhikr strip {rest}")
+        self.assertLessEqual(rest["bar"]["top"], 1, f"{name}: the strip is not on the top edge {rest}")
         self.assertLessEqual(rest["bar"]["bottom"], rest["vh"] + 1, f"{name}: the strip left the screen {rest}")
         self.assertLessEqual(rest["scrollW"], rest["vw"] + 1, f"{name}: the strip made the page scroll {rest}")
-        # the expiry strip is above the dhikr strip in every place
+        # the dhikr strip keeps the top edge and the expiry strip the bottom one in every place
         self.assertIsNotNone(rest["alert"], f"{name}: no expiry strip to check against {rest}")
-        self.assertLessEqual(rest["alert"]["bottom"], rest["bar"]["top"] + 1, f"{name}: the strips overlap {rest}")
+        self.assertFalse(_overlaps(rest["alert"], rest["bar"]), f"{name}: the strips overlap {rest}")
+        self.assertGreaterEqual(rest["alert"]["bottom"], rest["vh"] - rest["topbar"]["height"] - 2,
+                                f"{name}: the expiry strip left the bottom of the screen {rest}")
         # the button is inside the strip, and the dhikr text is not under it
         self.assertGreaterEqual(rest["stop"]["top"], rest["bar"]["top"] - 1, f"{name}: the button is outside {rest}")
         self.assertLessEqual(rest["stop"]["bottom"], rest["bar"]["bottom"] + 1, f"{name}: the button is outside {rest}")
         line = rest["lines"][0]["box"]
         self.assertFalse(not (line["right"] <= rest["stop"]["left"] + 1 or line["left"] >= rest["stop"]["right"] - 1),
                          f"{name}: the dhikr runs under the button {line} vs {rest['stop']}")
-        # the screen's own finish button stays above both strips, so nothing of the page covers the button
-        self.assertLessEqual(rest["done"]["bottom"], rest["bar"]["top"] + 1,
-                             f"{name}: «إتمام البيع» reaches into the dhikr strip {rest}")
-        # a bar standing on the bottom edge sits below the strip, never over it
-        if place == "bottom":
-            self.assertLessEqual(rest["bar"]["bottom"], rest["topbar"]["top"] + 1,
-                                 f"{name}: the dhikr strip is under the button bar {rest}")
+        # the screen's own finish button stays above the bottom strip and below the top one, so nothing of the page
+        # covers the button and the button covers neither strip
+        self.assertLessEqual(rest["done"]["bottom"], rest["alert"]["top"] + 1,
+                             f"{name}: «إتمام البيع» reaches into the expiry strip {rest}")
+        self.assertGreaterEqual(rest["done"]["top"], rest["bar"]["bottom"] - 1,
+                                f"{name}: «إتمام البيع» reaches into the dhikr strip {rest}")
+        # the bar is never on the dhikr strip, whichever edge of the screen it stands on
+        self.assertFalse(_overlaps(rest["bar"], rest["topbar"]),
+                         f"{name}: the dhikr strip runs under the button bar {rest}")
         # a bar on a side takes one end of the strip: the writing and the button stay clear of it
         if place in ("right", "left"):
             for part in (line, rest["stop"]):

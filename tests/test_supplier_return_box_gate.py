@@ -1,8 +1,8 @@
-"""The supplier by-box return sits behind its own permission (owner rule 06/12/2026: anything that moves stock or
-money stays behind a permission that is off for every role but his). The ungated box return is the one the source
-patch adds; this file proves the gate on all four ways in — the service, the cap, the cap route and the save route —
-and that the unit path (which existed before) is untouched: a 40-unit return gives the same numbers for a manager
-without the permission and for the owner with it.
+"""The supplier by-box return sat behind its own permission (owner rule 06/12/2026). Owner 15/12/2026 made the box
+the only way a multi-unit item goes back to a supplier, for everyone, so the permission still exists (and is still
+the owner's alone by default) but gates nothing: this file proves the four ways in — the service, the cap, the cap
+route and the save route — answer a manager without it, and that a 40-unit return (two whole boxes) gives the same
+numbers for a manager without the permission and for the owner with it.
 
 Reference case for the box numbers: 10 boxes of 20 units bought at 40.00 a box less the 20% line discount = 320.00
 on the invoice, so 3 boxes go back at 3 x 32.00 = 96.00 (never 3 x 40.00), 60 units leave the shelf and the
@@ -16,7 +16,6 @@ from starlette.testclient import TestClient
 from app import config
 from app.catalog import service as cat
 from app.core import people
-from app.core.errors import Forbidden
 from app.core.permissions import DEFAULT_ROLES
 from app.inventory import service as inv
 from app.procurement import returns, suppliers as sup
@@ -26,8 +25,6 @@ from tests.test_api import APICase, H
 
 PW = "Staff-Pass-2026"
 FUT = (date.today() + timedelta(days=400)).isoformat()
-LOCKED = ("مرتجع المورد بالعلبة مش متفعّل ليك — سيبها بالوحدة زي شاشة المرتجع العادية، "
-          "أو اطلب من المالك يفعّلهالك")
 # the same figures the unit return must give whoever records it: units off the shelf, piasters credited,
 # the invoice's net price a unit, the supplier's balance after, and the two ledger rows.
 UNIT_RETURN = {"units": 40, "total": 6400, "unit_value": 160, "on_hand": 160, "balance": 25600,
@@ -131,44 +128,37 @@ class TestDefaults(unittest.TestCase):
             self.assertNotIn("purchases.return_by_box", DEFAULT_ROLES[role][1], role)
 
 
-class TestLocked(Base):
-    def test_a_manager_who_may_approve_is_refused_by_the_service_and_nothing_moves(self):
+class TestNoLongerLocked(Base):
+    """Owner 15/12/2026: a multi-unit item goes back to the supplier in whole boxes only, for everyone. The key
+    above stays defined (and the owner's) but no longer opens or closes anything: a manager who may approve
+    purchases returns by the box through the service, the cap and both routes, with the owner's numbers."""
+
+    def test_a_manager_who_may_approve_returns_three_boxes_by_the_numbers(self):
         mgr = self.login("mgr1", PW)
         self.assertTrue(mgr.can("purchases.approve"))
         self.assertFalse(mgr.can("purchases.return_by_box"))
-        before = self.state()
-        with self.assertRaises(Forbidden) as e:
-            self.box_return(mgr, 1)
-        self.assertEqual(e.exception.message, LOCKED)
-        self.assertEqual(e.exception.code, "box_return_locked")
-        self.assertEqual(e.exception.details, {"permission": "purchases.return_by_box"})
-        self.assertEqual(self.state(), before)
+        r = self.box_return(mgr, 3)
+        self.assertEqual(r["total"], 9600)                                  # 3 x 32.00, never 3 x 40.00
+        self.assertEqual((self.on_hand(), self.balance(), self.ledger()), (140, 22400, [32000, -9600]))
 
-    def test_the_cap_is_refused_for_a_role_without_the_permission(self):
+    def test_the_cap_answers_a_role_without_the_key(self):
         mgr = self.login("mgr1", PW)
-        with self.assertRaises(Forbidden) as e:
-            returns.cap_for(self.db, mgr, self.sup, self.item, self.batch())
-        self.assertEqual(e.exception.details.get("permission"), "purchases.return_by_box")
-        cap = returns.cap_for(self.db, self.ctx, self.sup, self.item, self.batch())      # the owner still gets it
+        cap = returns.cap_for(self.db, mgr, self.sup, self.item, self.batch())
         self.assertEqual((cap["pack_size"], cap["left_boxes"], cap["left_units"], cap["box_value"]),
                          (20, 10, 200, 3200))
 
-    def test_the_cap_route_and_the_save_route_both_answer_403_and_save_nothing(self):
+    def test_the_cap_route_and_the_save_route_both_answer_the_manager(self):
         c = TestClient(self.app)
         self.http_login("mgr1", PW, client=c)
         batch = self.batch()
         cap = c.get(f"/api/supplier-returns/cap?supplier={self.sup}&item={self.item}&batch={batch}", headers=H)
-        self.assertEqual(cap.status_code, 403, cap.text)
-        self.assertEqual(cap.json()["error"]["details"]["permission"], "purchases.return_by_box")
-        before = self.state()
+        self.assertEqual(cap.status_code, 200, cap.text)
+        self.assertEqual(cap.json()["left_boxes"], 10)
         r = c.post("/api/supplier-returns", headers=H,
                    json={"supplier_id": self.sup, "lines": [{"item_id": self.item, "batch_id": batch,
                                                              "qty_packs": 1, "reason": "expired"}]})
-        self.assertEqual(r.status_code, 403, r.text)
-        body = r.json()["error"]
-        self.assertEqual((body["message"], body["code"]), (LOCKED, "box_return_locked"))
-        self.assertEqual(body["details"], {"permission": "purchases.return_by_box"})
-        self.assertEqual(self.state(), before)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((self.on_hand(), self.balance()), (180, 28800))
 
 
 class TestUnlocked(Base):

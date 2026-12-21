@@ -548,7 +548,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     req.headers.get("x-requested-with") != "pharm":
                 raise Unauthorized("طلب غير موثّق", code="csrf")
         if not token:
-            raise Unauthorized("سجّل الدخول أولًا")
+            raise Unauthorized(msg("auth.sign_in_first"))
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
@@ -664,7 +664,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         IS an approval — the owner's or the manager's PIN and a written reason — and the screen can only ask for it
         with a challenge. That refusal keeps its code, its 409 and its sentence: only a challenge is added, and only
         when it names cash.close, so every other refusal hands nothing, exactly as before."""
-        if e.code == "approval_required":
+        if e.code in ("approval_required", "pin_session_limited"):    # the PIN cut still offers the approval
             return True
         # the open over a delivery nobody checked is the same exception as the close (owner 10/12): without a
         # challenge the screen could never ask for the PIN, and a guard with no way out shuts the shop
@@ -842,7 +842,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          status_code=status)
             except Exception:   # never leak internals
                 log.exception("unhandled error on %s %s", req.method, req.url.path)
-                return J({"error": {"code": "internal", "message": "حدث خطأ غير متوقع"}},
+                internal = msg("api.internal")          # daily review 21/12 part C: the English screen's own words
+                if req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+                    internal = translate(internal) or internal
+                return J({"error": {"code": "internal", "message": internal}},
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
 
@@ -1160,6 +1163,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
 
+    upd_refresh = {"running": False}
+    upd_refresh_lock = threading.Lock()
+
+    def _cached_update_status() -> dict | None:
+        """What the owner's update check last learned, without a network call (device alert, every user every 5
+        minutes). A stale or empty cache starts ONE refresh in the background; nobody's request waits on it."""
+        v = upd_cache.get("v")
+        stale = upd_cache.get("at", 0) < time.time() - 600
+        with upd_refresh_lock:
+            start = (stale or v is None) and not upd_refresh["running"]
+            if start:
+                upd_refresh["running"] = True
+        if start:
+
+            def refresh():
+                try:
+                    _update_status()
+                except Exception:              # offline or no channel: the next check tries again
+                    pass
+                finally:
+                    upd_refresh["running"] = False
+            threading.Thread(target=refresh, name="device-alert-update-check", daemon=True).start()
+        return v
+
+    @handler
+    async def device_alert(req):
+        """SA-01 phase 1 (full review 15/12): the red line for every signed-in person — this server is not the
+        pharmacy's data PC, or this PC's program has had an update waiting for a week. No permission beyond a
+        session: the cashier is the one who must see it. Only the PC names and «old» leave. Never waits on the
+        network (see _cached_update_status)."""
+        from ..core import data_home
+        ctx = await run_in_threadpool(ctx_of, req)
+        out = await run_in_threadpool(data_home.status, db, ctx)
+        st = _cached_update_status()
+        if st is None:
+            days = 0                           # not known yet: never a false «old»
+        else:
+            smart = st.get("smart") or {}
+            # «up to date» counts only from a check that reached the channel; a failed one teaches nothing
+            known = bool(st.get("available")) or (bool(st.get("latest")) and bool(smart.get("enabled"))
+                                                  and not smart.get("error"))
+            days = await run_in_threadpool(lambda: data_home.outdated_days(
+                s.data_dir, bool(st.get("available")), time.time(), known=known))
+        out["outdated_days"] = days
+        out["outdated"] = days >= data_home.OUTDATED_DAYS
+        return J(out)
+
+    @handler
+    async def data_home_confirm(req):
+        """The owner records THIS PC as the pharmacy's data PC: his password typed again, from this PC's own
+        screen only (the name recorded is the server's own, so from another PC it would name the wrong one)."""
+        from ..core import data_home, security as _sec
+        ctx = ctx_of(req)
+        _own_screen_only(req)
+        if not own_pc(req):
+            raise Forbidden(msg("data_home.local_only"), code="data_home_local_only")
+        if not ctx.is_owner:
+            raise Forbidden(msg("data_home.owner_only"), code="data_home_owner_only")
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        u = db.one("SELECT password_hash FROM users WHERE id=?", (ctx.user_id,))
+        if not u or not _sec.verify_password(str((b or {}).get("password", "")), u["password_hash"]):
+            raise ValidationFailed(msg("data_home.wrong_password"), code="current_password_required")
+        return J(await run_in_threadpool(data_home.confirm, db, ctx))
+
     @handler
     async def system_update_run(req):
         ctx = ctx_of(req)
@@ -1390,7 +1458,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         users = {u["id"]: u for u in people.quick_users(db)}
         u = users.get(str(b.get("user_id", "")))
         if not u:
-            raise Unauthorized("الرقم السري غير صحيح", code="invalid_pin")
+            raise Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
         pin_limiter.check((client_ip(req), u["id"]))
         res = people.pin_login(db, u["org_id"], u["id"], str(b.get("pin", "")), ip=client_ip(req),
                                user_agent=req.headers.get("user-agent"))
@@ -1408,7 +1476,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import security as _sec
         reauth_limiter.check(ctx.user_id)
         if not _sec.verify_password(str(b.get("password", "")), u["password_hash"]):
-            raise ValidationFailed("كلمة المرور غير صحيحة")
+            raise ValidationFailed(msg("auth.current_password_wrong"))
         people.set_pin(db, ctx, ctx.user_id, str(b.get("pin", "")))
         return J({"ok": True})
 
@@ -1718,19 +1786,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         taxed = show and bool(r.get("tax_total"))       # part 3 item 6b: the tax credited back, on its own column
         from ..printing import settings as rs
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), rs.get(db, ctx.org_id)["time_format"])  # #206
+        # owner 15/12/2026: the slip counts the supplier's boxes, one row a line (its piaster pieces put back together)
         rows = "".join(
-            f"<tr><td>{i}</td><td>{e(l['name_en'] or l['name_ar'] or '')}</td><td>{e(l['batch_no'] or '')}</td>"
-            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
-            + (f"<td>{m(l['unit_value'])}</td>" + (f"<td>{m(l.get('tax_value'))}</td>" if taxed else "")
-               + f"<td>{m(l['unit_value'] * l['qty_base'] + (l.get('tax_value') or 0))}</td>" if show else "") + "</tr>"
-            for i, l in enumerate(r["lines"], 1))
+            f"<tr><td>{i}</td><td>{e(l['name'])}</td><td>{e(l['batch_no'] or '')}</td>"
+            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{e(l['qty_text'])}{' (بونص)' if l['is_bonus'] else ''}</td><td>{e(l['reason_label'])}</td>"
+            + (f"<td>{m(l['box_price'])}{'' if l['price_per'] == 'علبة' else ' للوحدة'}</td>" + (f"<td>{m(l['tax'])}</td>" if taxed else "")
+               + f"<td>{m(l['value'])}</td>" if show else "") + "</tr>"
+            for i, l in enumerate(returns.slip_lines(r["lines"]), 1))
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>مرتجع للمورد {r['return_no']}</title>
 <link rel="stylesheet" href="/static/doc.css"></head><body><main class="doc">
 <header><h1>{e(org)}</h1><h2>إذن مرتجع للمورد رقم {r['return_no']}</h2>
 <p>المورد: <b>{e(r['supplier'])}</b> · التاريخ: <bdi dir="ltr">{when}</bdi> · سجّله: {e(r['by_name'] or '')}{f" · إشعار المورد: {e(r['credit_note_no'])}" if r.get('credit_note_no') else ''}</p></header>
-<table><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية (وحدة)</th><th>السبب</th>
-{'<th>سعر الوحدة</th>' + ('<th>الضريبة</th>' if taxed else '') + '<th>القيمة</th>' if show else ''}</tr></thead><tbody>{rows}</tbody>
+<table><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية (علبة)</th><th>السبب</th>
+{'<th>سعر العلبة</th>' + ('<th>الضريبة</th>' if taxed else '') + '<th>القيمة</th>' if show else ''}</tr></thead><tbody>{rows}</tbody>
 {f'<tfoot><tr><th colspan="{8 if taxed else 7}">الإجمالي</th><th>{m(r["total"])}</th></tr></tfoot>' if show else ''}</table>
 {f'<p>ملاحظة: {e(r["note"])}</p>' if r.get('note') else ''}
 <div class="sign"><p>توقيع الصيدلية: ................</p><p>توقيع مندوب المورد: ................</p></div>
@@ -2336,6 +2405,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def approvers_list(req):
         ctx = ctx_of(req)
         own_pin = ctx.can(approvals.CASH_REFUND) and approvals.cash_refund_challenge_pending(ctx, req.state.session_token)
+        # SA-03: the owner or a manager alone may pass the courier-cash guard of his own shift with his own PIN
+        own_pin = own_pin or (ctx.can(approvals.COURIER_OVERRIDE)
+                              and approvals.courier_override_challenge_pending(ctx, req.state.session_token))
         return J({"approvers": people.approvers(db, ctx, include_self=own_pin)})
 
     @handler
@@ -2351,6 +2423,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
         own_pin = (perm == approvals.CASH_REFUND and method == "POST"
                    and re.fullmatch(r"/api/sales/[^/]+/(?:return|exchange)", path) is not None)
+        # SA-03: so does the courier-cash guard of the shift (close / open): the owner or a manager alone at night
+        # passes it with his own PIN and the written reason the close still demands; a cashier's role approves nobody
+        own_pin = own_pin or (perm == approvals.COURIER_OVERRIDE
+                              and f"{method} {path}" in approvals.COURIER_OVERRIDE_ACTIONS)
         approver_limiter.check(("approver", approver.lower()))   # the budget belongs to the PIN being guessed
         approver_limiter.check(("actor", ctx.user_id))          # and to the session asking, against spam
         ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
@@ -2444,7 +2520,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def backup_status(req):
         ctx = ctx_of(req)
         if req.method == "PUT":
-            autob.update_settings(ctx, await body(req))
+            b = await body(req)
+            # SA-04 (security review 15/12): the flash folder receives every hourly backup (password and PIN hashes
+            # inside). Changing WHERE it is goes from this PC's own screen only, like the local backup folder; the
+            # screen always sends the folder, so the same folder sent back from another PC still saves the rest.
+            if isinstance(b, dict) and "offsite_dir" in b:
+                now = str(autob.settings().get("offsite_dir") or "").strip()
+                if str(b.get("offsite_dir") or "").strip() != now:
+                    ctx.require("settings.manage")
+                    _own_screen_only(req)
+                    if not own_pc(req):
+                        raise Forbidden(msg("backup.flash_dir_local_only"), code="flash_dir_local_only")
+            autob.update_settings(ctx, b)
         out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
@@ -2459,7 +2546,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
         # screen, as the restore (security review 15/12)
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):          # the same this-PC rule as the flash folder (review of SA-04)
             raise Forbidden(msg("backup.local_dir_local_only"))
         b = await body(req)
         done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
@@ -3557,6 +3644,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     dry_run=fields.get("apply") != "1"))
 
     @handler
+    async def deadstock_program(req):
+        """«الرواكد» from the program's own sales and purchases (item 15): items with stock and no sale for N days."""
+        from ..reports import deadstock_program as dsp
+        ctx = await run_in_threadpool(ctx_of, req)
+        raw = req.query_params.get("days") or "90"
+        if not raw.isdigit():
+            raise ValidationFailed(msg("report.deadstock_days_invalid"), code="deadstock_days_invalid")
+        return J(await run_in_threadpool(lambda: dsp.report(db, ctx, days=int(raw))))
+
+    @handler
     async def proc_deadstock(req):
         """Dead/slow stock from 3 E-Stock exports (nothing is stored). ?format=xlsx downloads."""
         ctx = ctx_of(req)
@@ -3605,7 +3702,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if no is not None and not no.isdigit():
             raise ValidationFailed("رقم الفاتورة يجب أن يكون رقمًا")
         return J(Sales(db).list_sales(ctx_of(req), day=qp.get("day") or None, sale_no=int(no) if no else None,
-                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None))
+                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None,
+                                      with_colleagues=True))
 
     @handler
     async def sales_get(req):
@@ -3729,7 +3827,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     payments=b.get("payments") if isinstance(b.get("payments"), list) else None,
                                     # «خليها رصيد للعميل»: the change he leaves, kept as his credit in the same posting
                                     change_to_credit=(given - cash_part) if b.get("keep_change") is True and given > cash_part else 0,
-                                    manual_rounding=b.get("manual_rounding"))
+                                    manual_rounding=b.get("manual_rounding"),
+                                    credit_only_reason=b.get("credit_only_reason"))
         receipt = b.get("receipt") is True
         kept = given - cash_part if b.get("keep_change") is True and given > cash_part else 0
         if b.get("defer_devices") is True:
@@ -3821,6 +3920,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                        request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
                                        safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
                                        expected_refund_due=b.get("expected_refund_due"),
+                                       credit_only_reason=b.get("credit_only_reason"),
                                        expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
                                                            if b.get("expected_new_total") is not None else None))
         if not done.get("replayed"):        # the receipt, and the drawer only when cash really moves
@@ -3855,7 +3955,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales import customers as cu
         where, wp, rank, rp = cu.search_clause(req.query_params.get("q", ""))   # update 1: code, titles, spelling
         # every customer, none hidden for E-Stock's flags (owner 21/11); a deleted one is tagged
-        rows = db.all("SELECT c.id, c.name, c.name_alt, c.phone, c.phone2, c.phone3, c.address1, c.credit_limit,"
+        rows = db.all("SELECT c.id, c.name, c.name_alt, c.phone, c.phone2, c.phone3, c.address1, c.credit_limit, c.credit_only,"
                       f" {cu.CODE_SQL} estock_code FROM customers c"
                       f" WHERE c.org_id=? AND ({where}) ORDER BY {rank}, c.name LIMIT 30",
                       (ctx.org_id, *wp, *rp))
@@ -4184,6 +4284,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(hk.settings(db, ctx.org_id))
 
     @handler
+    async def hikma_counter_line_api(req):
+        """The claim's line «مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى» (plan item 9), off by default.
+        Whoever reads the claim sees whether it is on; the owner alone switches it, in a password session (a PIN session
+        never holds settings.manage), and `set_counter_line` writes the audit row."""
+        from ..reports import hikma_claim as hk
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(hk.set_counter_line(db, ctx, b.get(hk.COUNTER_FLAG)))
+        ctx.require("costs.read")
+        ctx.require("sales.totals")
+        return J({hk.COUNTER_FLAG: hk.counter_line_on(db, ctx.org_id),
+                  "can_switch": ctx.is_owner and ctx.can("settings.manage")})
+
+    @handler
     async def day_review_api(req):
         from ..reports.day_review import day_review
         return J(await off_loop(day_review, db, ctx_of(req), req.query_params.get("day") or None))
@@ -4229,13 +4344,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_float_preview(req):
         """Which notes stay in the drawer and which go to the treasury, for the count on the close screen."""
         from ..sales import shift_tools
-        from ..sales.cash import count_total
+        from ..sales.cash import DRAWER_MAX, _too_large, count_total
         ctx = ctx_of(req)
         ctx.require("cash.close")
         registers.require_current(db, ctx)
         b = await body(req)
         total, clean = count_total(b.get("denominations") or {})
-        target = shift_tools.get_target(db, ctx.org_id)          # the owner's float target: what the dialog names
+        if total > DRAWER_MAX:          # the close refuses this count; the preview refuses it before any work (P1-1)
+            raise _too_large()
         fl = b.get("float_left")
         if fl is not None:              # the closer typed his own float: show the notes for that amount (Codex P2)
             try:
@@ -4244,16 +4360,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise ValidationFailed(msg("cash.float_invalid"))
             if not 0 <= fl <= total:
                 raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large")
-        elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
-            from ..sales.cash import open_shift_id
-            sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
-            sid = sid or open_shift_id(db, ctx)
-            row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=? AND status='open'",
-                         (sid, ctx.org_id, ctx.branch_id)) if sid else None
-            wanted = min(row["opening_cash"] if row else 0, total)
-            fl = shift_tools.default_float(clean, wanted, total)
-            return J({**shift_tools.split_for(clean, target, fl), "wanted": wanted, "target": sum(target.values())})
-        return J({**shift_tools.split_for(clean, target, fl), "target": sum(target.values())})
+
+        def preview():                  # the note search runs off the server loop: one count never stops every till
+            target = shift_tools.get_target(db, ctx.org_id)      # the owner's float target: what the dialog names
+            if fl is None and b.get("empty_float"):    # the closer emptied the box: the close's own default (QA-31)
+                from ..sales.cash import open_shift_id
+                sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
+                sid = sid or open_shift_id(db, ctx)
+                row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=?"
+                             " AND status='open'", (sid, ctx.org_id, ctx.branch_id)) if sid else None
+                wanted = min(row["opening_cash"] if row else 0, total)
+                return {**shift_tools.split_for(clean, target, shift_tools.default_float(clean, wanted, total)),
+                        "wanted": wanted, "target": sum(target.values())}
+            return {**shift_tools.split_for(clean, target, fl), "target": sum(target.values())}
+        return J(await off_loop(preview))
 
     @handler
     async def cash_hunt(req):
@@ -4271,24 +4391,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         a cashier who may not see the drawer's figures cannot read them here either."""
         from ..printing import settings as rs
         ctx = ctx_of(req)
-        ctx.require("cash.close")
-        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
-        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
-                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
-                     " LEFT JOIN users o ON o.id=s.opened_by"
-                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
-                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
-        if not row:
-            raise NotFound(msg("shift.not_found"))
-        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
-        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        # the slip's own reader rule and figures live once, in sales.cash.slip_figures: the page and the paper the
+        # receipt printer gets (printing.documents.print_shift_slip) cannot drift apart
         from ..sales import cash as cash_mod
-        cash_mod._report_access(db, ctx, row)
-        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
-        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
-        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
-            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
-        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        row = cash_mod.slip_figures(db, ctx, req.path_params["id"])
+        org = row["org"]
         e = _html.escape
         m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
         tf = rs.get(db, ctx.org_id)["time_format"]
@@ -4430,6 +4537,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         await body(req)
         return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_slip(req):
+        """The short hand-over slip on the receipt printer (owner 20/12/2026: the page printed «؟» all over)."""
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_slip, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_supplier_return(req):
@@ -4675,7 +4789,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..printing import barcode as bc, labels as lb, service as ps, settings as rs
         ctx = ctx_of(req)
         ctx.require("items.read")
-        cfg = rs.get(db, ctx.org_id)
+        cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))
         w, h = ps.label_size(cfg, req.query_params.get("size"))
         wanted = []
         for part in (req.query_params.get("items") or "").split(",")[:200]:
@@ -4835,7 +4949,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(rs.save(db, ctx, await body(req)))
         cfg = rs.get(db, ctx.org_id)
-        return J({**cfg, "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"]})
+        device = registers.current(db, ctx)
+        # M-024: the screen shows (and saves) the calibration of the device it is open on
+        return J({**cfg, **rs.calibration(device, cfg),
+                  "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"],
+                  "device_register": {"id": device["id"], "name": device["name"]} if device else None})
 
     @handler
     async def health(req):
@@ -4926,6 +5044,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/setup", setup_status),
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
+        Route("/api/system/device-alert", device_alert),
+        Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
@@ -5086,6 +5206,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
+        Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
         Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
@@ -5145,6 +5266,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
         Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
         Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/shift-slip/{id}", print_shift_slip, methods=["POST"]),
         Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),
@@ -5170,6 +5292,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
         Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),

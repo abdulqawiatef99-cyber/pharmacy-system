@@ -45,7 +45,7 @@ class SuggestPermission(PlanCase):
         s = cat.create_supplier(self.db, self.ctx, name="مورد تجربة")
         from tests.test_api import H
         r = c.post("/api/supplier-returns", headers=H, json={"supplier_id": s, "lines": [
-            {"item_id": self.pan, "batch_id": self.batch, "qty_base": 1, "reason": "damaged"}]})
+            {"item_id": self.pan, "batch_id": self.batch, "qty_base": 2, "reason": "damaged"}]})     # a box of 2
         self.assertEqual(r.status_code, 200, r.text)
         self.assertNotIn("total", r.json())
-        self.assertEqual(sup.balance(self.db, self.ctx.org_id, s), -1500)     # valued by the server, unseen
+        self.assertEqual(sup.balance(self.db, self.ctx.org_id, s), -3000)     # valued by the server, unseen
