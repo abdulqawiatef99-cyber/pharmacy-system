@@ -107,14 +107,33 @@ class TestTheScreen(unittest.TestCase):
     def test_only_a_tab_on_this_pc_is_blocked(self):
         self.assertIn('const IS_THIS_PC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);', JS)
         self.assertIn('matchMedia("(display-mode: browser)")', JS)          # the --app window is «standalone»
-        self.assertIn("if (IS_THIS_PC && IN_A_TAB) {", JS)
+        # review 21/12: the question is asked behind the first screen, and only of a tab on this PC
+        at = JS.index("function checkAppWindowOnly() {")
+        self.assertIn("if (!(IS_THIS_PC && IN_A_TAB)) return;", JS[at:at + 800])
+
+    def test_the_first_screen_draws_before_the_guard_is_asked(self):
+        # a health call that hangs must never hold the login screen (review 21/12), so nothing is awaited before route()
+        at = JS.index("async function start() {")
+        body = JS[at:JS.index("start();", at)]
+        self.assertLess(body.index("route();"), body.index("checkAppWindowOnly();"))
+        self.assertNotIn("await", body.split("route();")[0])
 
     def test_no_screen_behind_a_blocked_tab(self):
         at = JS.index("async function route() {")
         self.assertIn("if (TAB_BLOCKED) return;", JS[at:at + 120])
 
+    def test_the_block_cancels_a_draw_already_on_its_way(self):
+        # review 21/12: /api/health answered before viewLogin's /api/auth/quick-users, and the login painted over the
+        # panel. Every screen's data goes through api(), and api() abandons a view that is no longer the screen.
+        at = JS.index("function onThisScreen() {")
+        self.assertIn("&& !TAB_BLOCKED", JS[at:at + 700])
+
     def test_never_a_dead_end(self):
         at = JS.index("function tabBlocked() {")
         body = JS[at:at + 2200]
         self.assertIn("TAB_BLOCKED = false;", body)                         # the window failed: the tab works
-        self.assertIn("catch { /* no answer: never block on a guess */ }", JS)
+        # a health call that never answers must never block: the guard gives up on its own and the tab works
+        at = JS.index("function checkAppWindowOnly() {")
+        guard = JS[at:at + 900]
+        self.assertIn("setTimeout(() => ctl.abort(), 4000)", guard)
+        self.assertIn(".catch(() => { /* no answer, or too slow: the tab works as it always did */ })", guard)

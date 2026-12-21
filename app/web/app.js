@@ -716,7 +716,10 @@ let navigation = 0;
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
   const id = navigation, hash = routeHash();
-  return () => id === navigation && hash === routeHash();
+  // A blocked tab has no screen: a view still waiting for its data when the block lands never reaches its paint, so
+  // the panel cannot be covered by a screen that was already on its way (review 21/12: /api/health answered before
+  // viewLogin's /api/auth/quick-users, and the login drew over the panel with no button to open the program window).
+  return () => id === navigation && hash === routeHash() && !TAB_BLOCKED;
 }
 
 // The screen's identity is its hash plus a count of the real changes of that hash. route() also runs again on the hash
@@ -13759,14 +13762,23 @@ function tabBlocked() {
     setTimeout(() => { TAB_BLOCKED = false; if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {}); route(); }, 1200);
   });
 }
+// The one question that can replace the first screen («this PC wants the program in its own window») is asked BEHIND
+// it, with a ceiling. It used to be awaited before route(), with no timer: a health call that never answered left the
+// page blank, the login screen included (review 21/12: a 120 s sleep on /api/health, no further request, nothing drawn).
+// A slow answer now costs the panel its own delay, never the pharmacist's first screen.
+function checkAppWindowOnly() {
+  if (!(IS_THIS_PC && IN_A_TAB)) return;
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 4000) : null;
+  fetch("/api/health", { credentials: "same-origin", signal: ctl ? ctl.signal : undefined })
+    .then((r) => r.json())
+    .then((h) => { if (h && h.app_window_only === true) tabBlocked(); })
+    .catch(() => { /* no answer, or too slow: the tab works as it always did */ })
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
 async function start() {
-  if (IS_THIS_PC && IN_A_TAB) {
-    let only = false;
-    try { only = (await (await fetch("/api/health", { credentials: "same-origin" })).json()).app_window_only === true; }
-    catch { /* no answer: never block on a guess */ }
-    if (only) { tabBlocked(); return; }
-  }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-  route();
+  route();                    // the login screen, and every other screen, draws now, whatever the server is doing
+  checkAppWindowOnly();       // the guard asks behind it and only replaces the screen when the answer is «window only»
 }
 start();
