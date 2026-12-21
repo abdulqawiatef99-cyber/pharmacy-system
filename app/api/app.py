@@ -1655,7 +1655,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qp = req.query_params
         offset = qp.get("offset") or "0"
         if not (offset.isascii() and offset.isdigit()) or len(offset) > 9:
-            raise ValidationFailed("رقم الصفحة غير صحيح")
+            raise ValidationFailed(msg("reports.page_invalid"))
         return J(await off_loop(invoices.report, db, ctx_of(req), date_from=qp.get("from", ""), date_to=qp.get("to", ""),
                                  types=[t for t in qp.get("types", "").split(",") if t], q=qp.get("q"),
                                  item_id=qp.get("item") or None, user_id=qp.get("user") or None, with_lines=qp.get("lines") == "1",
