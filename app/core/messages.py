@@ -1943,6 +1943,10 @@ MESSAGES.update({
         "ar": "الرسالة غير موجودة: حدّث الشاشة",
         "en": "Message not found: refresh the screen",
     },
+    "shortage_chat.one_cursor": {
+        "ar": "المؤشر واحد: إما قبل رسالة أو بعدها، لا الاثنان معًا",
+        "en": "One cursor only: either before a message or after it, not both",
+    },
     "shortage_chat.conversion_missing": {
         "ar": "هذا الصنف غير محوَّل من هذه الرسالة: حدّث الشاشة",
         "en": "That item was not converted from this message: refresh the screen",

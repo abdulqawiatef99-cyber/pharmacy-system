@@ -2161,7 +2161,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         chat = book.chat_enabled(db, ctx.org_id)
         ids = [i for i in (qp.get("ids") or "").split(",") if i][:100]
         return J({"items": await off_loop(book.listing, db, ctx, _qlimit(req, 200, 500),
-                                          qp.get("after") or None, chat),
+                                          qp.get("after") or None, chat, qp.get("before") or None),
                   "chat": chat,
                   "states": await off_loop(book.states, db, ctx, ids) if chat and ids else []})
 

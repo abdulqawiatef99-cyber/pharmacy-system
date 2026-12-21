@@ -12412,7 +12412,8 @@ function sbkMarkNext(current, pressed) {
 async function bookChatInto(host, st) {
   const canConv = !!st.can_convert;
   const first = await api("/api/shortage-book?limit=50"), msgs = first.items || [];
-  host.innerHTML = `<div class="sbk-chat-list" data-sbk-list></div>
+  host.innerHTML = `<div class="row"><button type="button" class="btn small secondary" data-sbk-older>رسايل أقدم</button></div>
+    <div class="sbk-chat-list" data-sbk-list></div>
     <form class="panel sbk-composer" data-sbk-form>
       <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
       <div class="sbk-unsent" data-sbk-unsent hidden><b>لم تُرسل الرسالة</b> <button type="button" class="btn small" data-sbk-retry>إعادة الإرسال</button></div>
@@ -12428,7 +12429,8 @@ async function bookChatInto(host, st) {
   const cam = form.querySelector("[data-sbk-cam]"), fileIn = form.querySelector("[data-sbk-file]");
   const stateLine = form.querySelector("[data-sbk-state]"), unsent = form.querySelector("[data-sbk-unsent]");
   const replyBar = form.querySelector("[data-sbk-replybar]"), replyWho = form.querySelector("[data-sbk-replywho]");
-  let replyTo = null, lastId = msgs.length ? msgs[msgs.length - 1].id : null, sendKey = null, busy = false;
+  let replyTo = null, lastId = msgs.length ? msgs[msgs.length - 1].id : null, sendKey = null, sendKeyFor = null,
+    busy = false;
   const byId = new Map();
   const node = (m) => { byId.set(m.id, m); const holder = document.createElement("ul"); holder.innerHTML = sbkBubble(m, canConv); return holder.firstElementChild; };
   const paint = (rows) => rows.forEach((m) => list.append(node(m)));
@@ -12442,6 +12444,24 @@ async function bookChatInto(host, st) {
   paint(msgs);
   list.scrollTop = list.scrollHeight;
   markSeen();
+  const older = host.querySelector("[data-sbk-older]");
+  older.hidden = msgs.length < 50;       // the whole book is on the screen: nothing older to ask for
+  const loadOlder = async () => {
+    const first = list.querySelector("[data-id]");
+    if (!first) return;
+    older.disabled = true;
+    try {
+      const res = await api(`/api/shortage-book?limit=50&before=${encodeURIComponent(first.dataset.id)}`);
+      // ما هو مرسوم بالفعل لا يُرسم تانيًا: الصفحة القديمة قد تتقاطع مع أول ما على الشاشة
+      const items = (res.items || []).filter((m) => !list.querySelector(`[data-id="${CSS.escape(m.id)}"]`));
+      if (!items.length) { older.hidden = true; return; }
+      const height = list.scrollHeight, top = list.scrollTop;
+      items.slice().reverse().forEach((m) => list.insertBefore(node(m), list.firstChild));
+      list.scrollTop = top + (list.scrollHeight - height);   // القارئ يبقى مكانه، والصفحة تكبر فوقه
+    } catch (err) { toast(err.message, true); }
+    finally { older.disabled = false; }
+  };
+  older.addEventListener("click", loadOlder);
   const setReply = (m) => {
     replyTo = m;
     replyBar.hidden = !m;
@@ -12463,15 +12483,27 @@ async function bookChatInto(host, st) {
     if (replyTo) fd.append("reply_to", replyTo.id);
     picked.forEach((f) => fd.append("image", f, f.name));
     busy = true; sendBtn.disabled = true; unsent.hidden = true;
-    // نفس المفتاح لكل محاولة إرسال لهذه الرسالة: إعادة الضغط بعد انقطاع تُعيد نفس الرسالة ولا تكتبها مرتين
+    // المفتاح مربوط بمحتوى الرسالة: إعادة الضغط بعد انقطاع بنفس النص والصور تُعيد المفتاح نفسه فلا تُكتب
+    // الرسالة مرتين، ولو تغيّر النص أو الصور أو الردّ فهي رسالة جديدة بمفتاح جديد، وإلا رُفض التعديل أبدًا
+    // بمفتاح قديم لأن السيرفر يرفض المفتاح الواحد بمحتوى مختلف (api.idempotency_mismatch)
+    const sig = [text.value, replyTo ? replyTo.id : "",
+      ...picked.map((f) => `${f.name}:${f.size}:${f.lastModified}`)].join("|");
+    if (sig !== sendKeyFor) sendKey = null;
     sendKey = sendKey || newKey();
+    sendKeyFor = sig;
     try {
       const saved = await api("/api/shortage-book", { method: "POST", form: fd, _key: sendKey });
-      sendKey = null;
+      sendKey = null; sendKeyFor = null;
       text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null);
       // المؤشر (lastId) يتحرك من نتيجة الجلب وحدها، لا من الإرسال: رسالة زميل وصلت بعد آخر جلب وقبل
       // رسالتي تبقى في الطريق، فلا يقفز فوقها الجلب القادم ولا تعدّها markSeen مقروءة
-      if (saved && saved.id) { list.append(node(saved)); list.scrollTop = list.scrollHeight; }
+      // الجلب الدوري قد يكون رسم الرسالة قبل وصول ردّ الإرسال: تُستبدل فقاعتها، ولا تُضاف فقاعة تانية
+      if (saved && saved.id) {
+        const drawn = list.querySelector(`[data-id="${CSS.escape(saved.id)}"]`);
+        if (drawn) drawn.replaceWith(node(saved));
+        else { byId.set(saved.id, saved); list.append(node(saved)); }
+        list.scrollTop = list.scrollHeight;
+      }
     } catch (err) {
       // النص والصور يبقون في مكانهم، وسطر واضح يقول إنها لم تُرسل مع زر إعادة
       unsent.hidden = false;

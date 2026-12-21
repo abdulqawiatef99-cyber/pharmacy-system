@@ -325,25 +325,31 @@ def post(db: Database, upload_dir: Path, ctx: Context, text, images=(), reply_to
 
 
 def listing(db: Database, ctx: Context, limit: int = 200, after: str | None = None,
-            chat: bool = False) -> list[dict]:
+            chat: bool = False, before: str | None = None) -> list[dict]:
     """The newest messages, oldest first (a chat reads downwards). Each one with its author, its time and its
     pictures; a message that became an item says which item, so the button is not offered twice.
 
     `after` asks only for what came after one message the screen already shows (the ten-second refresh);
+    `before` asks for the page just above one the screen already shows (the «رسايل أقدم» button);
+    the two are one cursor, not two: a call with both is refused rather than letting `after` win and
+    leaving the caller believing he paged backwards;
     `chat` adds the conversation fields — the quoted reply, the conversions with their marks, the invoice
     hint and the assistant's cards — and is only ever set while the owner's switch is open."""
     ctx.require("shortages.book")
+    if after and before:      # مؤشر واحد: لو قبل الاثنين لصمت `before` وقرأ المُنادي صفحة إلى الأمام
+        raise ValidationFailed(msg("shortage_chat.one_cursor"), code="one_cursor")
     where, params = ["m.org_id=?"], [ctx.org_id]
     # `after`: من المؤشر إلى الأمام، تصاعديًا. الأقدم أولًا بعد المؤشر، فما زاد عن الصفحة ينتظر الدورة القادمة
     # ولا يُقفز فوقه (بالترتيب التنازلي كان الجلب يأخذ أحدث ٥٠ ويترك الأقدم في الطريق إلى الأبد). والترتيب
     # بـrowid: ترتيب الإدخال، لا ساعة قد ترجع خطوة ولا معرّفًا لا يتبع الإدخال.
     order = " ORDER BY m.rowid ASC LIMIT ?" if after else " ORDER BY m.rowid DESC LIMIT ?"
-    if after:
+    if after or before:
         anchor = db.one("SELECT rowid FROM shortage_book_messages WHERE id=? AND org_id=?",
-                        (str(after), ctx.org_id))
+                        (str(after or before), ctx.org_id))
         if anchor is None:
             raise NotFound(msg("shortage_chat.message_missing"))
-        where.append("m.rowid>?")
+        # before: أحدث صفحة قبل المؤشر، ثم تُقلب فتُقرأ من الأقدم إلى الأحدث كما تقرأ الشاشة
+        where.append("m.rowid>?" if after else "m.rowid<?")
         params += [anchor["rowid"]]
     rows = list(db.all(_COLUMNS + " WHERE " + " AND ".join(where) + order,
                        (*params, max(1, int(limit)))))

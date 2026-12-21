@@ -5,6 +5,7 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+  "رسايل أقدم": "Older messages",
 "الفاتورة اتغيرت من شاشة تانية — راجعها واضغط إتمام البيع تاني": "The invoice changed on another screen — check it and press Complete Sale again.",
 "⚠ تاريخ البيع من البرنامج القديم ماتقراش، فالقايمة من بيع البرنامج بس.": "⚠ The old program's sales history could not be read, so the list is from the program's own sales only.",
 "(البرنامج القديم)": "(old program)",

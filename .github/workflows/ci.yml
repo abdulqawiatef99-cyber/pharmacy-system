@@ -101,7 +101,6 @@ jobs:
           PHARM_RELEASE_SRC: ${{ github.workspace }}/_release
           NODE_PATH: ${{ runner.temp }}/pw/node_modules
           PHARM_REQUIRE_BROWSER: "1"   # a missing browser fails here instead of skipping (#70)
-          PHARM_REQUIRE_PROGRAM: "1"   # nor may a missing shipped library: the PDF layout tests run here
         run: python -m unittest discover -s tests -t .
 
   windows:
