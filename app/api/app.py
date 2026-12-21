@@ -3279,7 +3279,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             offset = int(req.query_params.get("offset") or 0)
             limit = int(req.query_params.get("limit") or counting.PAGE)
         except (TypeError, ValueError):
-            raise ValidationFailed("رقم الصفحة غير صحيح")
+            raise ValidationFailed(msg("count.page_invalid"))
         return J(await off_loop(counting.progress, ctx, req.path_params["id"], offset=offset, limit=limit))
 
     @handler

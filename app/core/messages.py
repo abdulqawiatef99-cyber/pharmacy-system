@@ -1570,6 +1570,19 @@ MESSAGES.update({
         "ar": "الحساب غير معروف: أعد تحميل «الخزينة الرئيسية والحسابات» واختر الحساب من القائمة مرة أخرى",
         "en": "The account is not known: reload Main treasury and accounts and pick the account from the list again",
     },
+    # ---- قنوات الدفع (المدفوعات): الاسم والنوع والتكرار
+    "money.channel_name": {
+        "ar": "اسم قناة الدفع مطلوب (حرفان على الأقل) ونوعها بطاقة أو تحويل: عدّل في شاشة قنوات الدفع ثم احفظ",
+        "en": "A payment channel needs a name of at least two letters and a type, card or transfer: fix it in the payment channels screen, then save",
+    },
+    "money.channel_not_found": {
+        "ar": "قناة الدفع غير موجودة: أعد فتح شاشة قنوات الدفع واخترها من القائمة مرة أخرى",
+        "en": "That payment channel was not found: reopen the payment channels screen and choose it from the list again",
+    },
+    "money.channel_exists": {
+        "ar": "يوجد قناة دفع بهذا الاسم: اختر اسمًا آخر في شاشة قنوات الدفع ثم احفظ",
+        "en": "A payment channel with this name already exists: choose another name in the payment channels screen, then save",
+    },
     "money.opening_owner_only": {
         "ar": "الرصيد الافتتاحي للمالك وحده: ادخل بحساب المالك ثم أعد المحاولة",
         "en": "The opening balance is for the owner only: sign in as the owner, then try again",
@@ -1593,6 +1606,10 @@ MESSAGES.update({
     "money.count_invalid": {
         "ar": "المبلغ المعدود غير صحيح: اكتب مبلغًا صفرًا أو أكبر في خانة «المبلغ المعدود» ثم احفظ",
         "en": "The counted amount is not valid: write zero or more in the counted amount field, then save",
+    },
+    "count.page_invalid": {
+        "ar": "رقم الصفحة غير صحيح: ابدأ من الصفحة الأولى في شاشة الجرد ثم تنقّل من هناك",
+        "en": "The page number is not valid: start from the first page in the stock count screen, then page from there",
     },
 })
 MESSAGES.update({
