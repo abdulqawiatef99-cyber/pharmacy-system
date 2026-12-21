@@ -2,8 +2,8 @@
 // (financial/stock data must always be live; offline writes are a later phase).
 const CACHE = "pharm-shell-v67";
 const SHELL = ["/", "/static/app.css", "/static/app.js", "/static/scan.js", "/static/barcode-engine.js",
-  "/static/vendor/zxing-wasm/reader/index.js", "/static/vendor/zxing-wasm/reader/zxing_reader.wasm",
-  "/static/i18n-en.js", "/static/manifest.json", "/static/icon.svg"];
+  "/static/vendor/zxing-wasm/share.js", "/static/vendor/zxing-wasm/reader/index.js",
+  "/static/vendor/zxing-wasm/reader/zxing_reader.wasm", "/static/i18n-en.js", "/static/manifest.json", "/static/icon.svg"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

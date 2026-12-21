@@ -21,6 +21,15 @@ class TestTheOneReaderIsWhereEveryScreenReads(unittest.TestCase):
         self.assertLess(page.index("/static/barcode-engine.js"), page.index("/static/app.js"))
         self.assertIn("/static/scan.js", page)                          # the keyboard scanner is still there
 
+    def test_the_app_shell_keeps_every_file_the_reader_loads(self):
+        """reader/index.js imports ../share.js: a shell that keeps one without the other keeps a broken reader."""
+        sw = (WEB / "sw.js").read_text(encoding="utf-8")
+        vendor = WEB / "vendor" / "zxing-wasm"
+        files = [f for f in vendor.rglob("*") if f.suffix in (".js", ".wasm")]
+        self.assertEqual(len(files), 3)
+        for f in files:
+            self.assertIn(f'"/static/vendor/zxing-wasm/{f.relative_to(vendor).as_posix()}"', sw)
+
 
 class TestTheServerServesTheReaderAndLetsItRun(APICase):
     def test_the_page_allows_wasm_and_loads_a_versioned_engine(self):
