@@ -1,0 +1,230 @@
+// The program's one barcode reader. The camera on the sale screen, the purchase invoice and the stock count all
+// read through here, and every code it reads goes to the same place the keyboard scanner's code goes (scan.js's
+// onScan): the camera is a second way in, not a second flow.
+//
+// Two decoders behind one interface:
+//   - the browser's own BarcodeDetector, when it exists and can do the formats we need;
+//   - otherwise zxing-wasm, kept inside the program in app/web/vendor/zxing-wasm (MIT, its LICENSE beside it) and
+//     loaded from this program only. No CDN, no network, works offline.
+//
+// Three traps this file exists to avoid:
+//   1. new BarcodeDetector({formats}) THROWS NotSupportedError when one listed format is unknown to it; it does
+//      not skip it. So the detector is only ever given the intersection of what we want and what
+//      getSupportedFormats() says it has, and a detector that throws still leaves a working scanner.
+//   2. A detector without data_matrix reads nothing from a medicine box and still looks like it works (that was
+//      the stock-count bug this replaces). The native detector is used only if it can read data_matrix; if it
+//      cannot, the bundled reader does, because that is the code the pharmacy actually needs.
+//   3. No path ends with no scanner: absent detector, a detector that throws, a native read that fails at run
+//      time, or a native detector that lists nothing usable all end at the bundled reader.
+//
+//   const stop = await PharmBarcode.watch(video, { onCode: (code, format) => addByCode(code),
+//                                                  onUnreadable: () => toast("الكود مش مقروء…", true) });
+//   const codes = await PharmBarcode.detectFrame(canvas);        // [{raw, format}]
+//   PharmBarcode.plausible("1234567890");                        // {ok: false, reason: "length"}
+//
+// A classic script like scan.js: index.html loads it before app.js, and it needs no import map.
+(() => {
+// The formats the shop's own codes use: the five the stock count read before (a box's EAN/UPC, the supplier's
+// Code 128, a QR on a leaflet), the DataMatrix on a medicine box, and the two 2D codes a leaflet or a label may
+// carry. A scanner's GS1 code is one of these: GS1 DataMatrix arrives as data_matrix, GS1-128 as code_128.
+const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar",
+  "qr_code", "data_matrix", "pdf417", "aztec"];
+// zxing-wasm's names for the same formats (its BarcodeFormat list), and back again for the answer.
+const TO_ZXING = { ean_13: "EAN13", ean_8: "EAN8", upc_a: "UPCA", upc_e: "UPCE", code_128: "Code128",
+  code_39: "Code39", itf: "ITF", codabar: "Codabar", qr_code: "QRCode", data_matrix: "DataMatrix",
+  pdf417: "PDF417", aztec: "Aztec" };
+const FROM_ZXING = Object.fromEntries(Object.entries(TO_ZXING).map(([ours, theirs]) => [theirs, ours]));
+
+// Where this script was loaded from. The vendored files sit beside it, so a copy of the program under any path
+// (the pharmacy PC, a phone on the shop's network, a test) finds its own reader without a hard-coded /static.
+const SELF = (typeof document !== "undefined" && document.currentScript && document.currentScript.src) || "";
+
+// A test, or a second deployment, may point the engine somewhere else before the first read.
+//   globalThis.PharmBarcodeConfig = { baseUrl, moduleUrl, wasmUrl, BarcodeDetector }
+const cfg = () => (typeof globalThis !== "undefined" && globalThis.PharmBarcodeConfig) || {};
+const vendorUrl = (path) => {
+  const c = cfg();
+  if (path.endsWith(".wasm") && c.wasmUrl) return c.wasmUrl;
+  if (path.endsWith(".js") && c.moduleUrl) return c.moduleUrl;
+  // this program's own address: the script's, or the page's. Never another site's, never a download.
+  return new URL(path, c.baseUrl || SELF || (typeof location !== "undefined" ? location.href : "")).href;
+};
+const nativeDetector = () => cfg().BarcodeDetector || (typeof globalThis !== "undefined" ? globalThis.BarcodeDetector : null);
+
+let chosen = null;            // the promise of {engine, formats}, decided once
+let bundled = null;           // the promise of the zxing-wasm module, loaded once
+let readerCache = null;       // the detector for one format list
+let lastError = null;
+
+// What the native detector can do, as a promise of the usable format list, or null when it is no use to us.
+async function nativeFormats(formats) {
+  const Native = nativeDetector();
+  if (typeof Native !== "function") return null;                 // Firefox, Safari: no BarcodeDetector at all
+  let supported;
+  try {
+    supported = await Native.getSupportedFormats();
+  } catch {
+    return null;                                                 // a detector that cannot say what it reads is no use
+  }
+  if (!Array.isArray(supported)) return null;
+  const usable = formats.filter((f) => supported.includes(f));
+  // trap 2: without data_matrix the pharmacy's own medicine boxes cannot be read, so the bundled reader does it
+  if (formats.includes("data_matrix") && !usable.includes("data_matrix")) return null;
+  return usable.length ? usable : null;                          // trap 1: never hand it a format it does not have
+}
+
+async function choose(formats) {
+  const native = await nativeFormats(formats);
+  return native ? { engine: "native", formats: native } : { engine: "bundled", formats: [...formats] };
+}
+
+// Which decoder reads a code, and with which formats. Decided once; a native reader that fails at run time is
+// replaced by the bundled one, so a scan always has somewhere to go.
+function plan(formats = FORMATS) {
+  if (!chosen) chosen = choose(formats);
+  return chosen;
+}
+
+async function loadBundled() {
+  if (!bundled) {
+    bundled = (async () => {
+      const mod = await import(vendorUrl("vendor/zxing-wasm/reader/index.js"));
+      // the module asks for "zxing_reader.wasm" by name: it is the copy beside this script, never a download
+      mod.prepareZXingModule({
+        overrides: { locateFile: (path, prefix) => (/\.wasm$/i.test(path)
+          ? vendorUrl("vendor/zxing-wasm/reader/zxing_reader.wasm") : prefix + path) },
+      });
+      return mod;
+    })().catch((err) => { bundled = null; throw err; });
+  }
+  return bundled;
+}
+
+// One frame as ImageData. A phone camera hands over a video at its own size: reading it at that size keeps a
+// small dense DataMatrix readable, so nothing is scaled down here.
+function frameOf(source) {
+  if (!source) return null;
+  if (typeof ImageData !== "undefined" && source instanceof ImageData) return source;
+  const w = source.videoWidth || source.naturalWidth || source.width || 0;
+  const h = source.videoHeight || source.naturalHeight || source.height || 0;
+  if (!w || !h || typeof document === "undefined") return source;   // already pixels, or nothing to draw on
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(source, 0, 0, w, h);
+  return ctx.getImageData(0, 0, w, h);
+}
+
+const results = (list) => (list || []).filter((r) => r.isValid !== false)
+  .map((r) => ({ raw: r.text, format: FROM_ZXING[r.format] || r.format }));
+
+// The reader for one format list: a native detector or the bundled module, created once and reused for every
+// frame (a new detector per frame would cost more than the read itself).
+async function reader(formats = FORMATS) {
+  const key = formats.join(",");
+  const p = await plan(formats);
+  if (readerCache && readerCache.key === key && readerCache.engine === p.engine) return readerCache;
+  if (p.engine === "native") {
+    try {
+      const Native = nativeDetector();
+      readerCache = { key, engine: "native", formats: p.formats, det: new Native({ formats: [...p.formats] }) };
+      return readerCache;
+    } catch (err) {
+      // trap 3: a detector that refuses to be built (NotSupportedError on a format it claimed) leaves us the
+      // bundled reader, and the plan is rewritten so nothing tries the native one again
+      lastError = err;
+      chosen = Promise.resolve({ engine: "bundled", formats: [...formats] });
+    }
+  }
+  readerCache = { key, engine: "bundled", formats: [...formats], mod: await loadBundled() };
+  return readerCache;
+}
+
+// Reads every code in one frame. Never guesses: a frame with no readable code answers with an empty list.
+async function detectFrame(source, formats = FORMATS) {
+  const r = await reader(formats);
+  if (r.engine === "native") {
+    try {
+      const codes = await r.det.detect(frameOf(source));
+      return (codes || []).map((c) => ({ raw: c.rawValue, format: c.format }));
+    } catch (err) {
+      lastError = err;                                   // trap 3: the native read failed; the bundled one takes over
+      chosen = Promise.resolve({ engine: "bundled", formats: [...formats] });
+      readerCache = null;
+      return detectFrame(source, formats);
+    }
+  }
+  const input = frameOf(source);
+  if (!input) return [];
+  return results(await r.mod.readBarcodes(input, {
+    formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 }));
+}
+
+// A still picture (a file, a Blob, the bytes of a PNG): for a one-off read and for the tests. The bundled reader
+// decodes the picture itself; the native one takes an ImageBitmap of it.
+async function detectImage(source, formats = FORMATS) {
+  const r = await reader(formats);
+  if (r.engine === "native") {
+    const bitmap = typeof Blob !== "undefined" && source instanceof Blob ? await createImageBitmap(source) : source;
+    const codes = await r.det.detect(bitmap);
+    return (codes || []).map((c) => ({ raw: c.rawValue, format: c.format }));
+  }
+  return results(await r.mod.readBarcodes(source, {
+    formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 }));
+}
+
+// Is this what a code should look like, before anything is searched for it? A number is a barcode only at a
+// length barcodes have (8 EAN-8, 12 UPC-A, 13 EAN-13, 14 GTIN-14); anything else is a half-read code, and
+// searching for it would put a wrong item in front of the cashier. A GS1 code and the shop's own letters-and-
+// digits labels are taken as they are.
+const CODE_LENGTHS = [8, 12, 13, 14];
+function plausible(raw) {
+  const s = String(raw == null ? "" : raw).trim();
+  if (!s) return { ok: false, reason: "empty" };
+  if (/\(\d{2}\)/.test(s) || /^01\d{14}/.test(s)) return { ok: true };     // GS1 element string, bracketed or not
+  if (/^\d+$/.test(s)) return CODE_LENGTHS.includes(s.length) ? { ok: true } : { ok: false, reason: "length" };
+  return { ok: true };                                                    // the shop's own labels carry letters
+}
+
+// Watches a playing <video> until the first code, then stops by itself. The screen owns the stream: it opens the
+// camera, and closes it when this stop() is called. Nothing here keeps trying for ever: with no code by
+// timeoutMs the reader stops and says so, so a camera that cannot see the code never freezes the screen.
+async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, formats = FORMATS, everyMs = 150 } = {}) {
+  let stopped = false, timer = null, deadline = null;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    if (deadline) clearTimeout(deadline);
+    timer = deadline = null;
+  };
+  const fail = (err) => { lastError = err; stop(); if (onError) onError(err); };
+  deadline = setTimeout(() => { if (!stopped) { stop(); if (onUnreadable) onUnreadable(); } }, timeoutMs);
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const codes = await detectFrame(video, formats);
+      if (stopped) return;
+      if (codes.length) {
+        const code = codes[0];
+        stop();
+        try { navigator.vibrate?.(30); } catch { /* a phone that does not vibrate still reads the code */ }
+        if (onCode) onCode(code.raw, code.format);
+        return;
+      }
+    } catch (err) {
+      if (!stopped) fail(err);        // the reading already ended (time limit, or the screen closed): it was told once
+      return;
+    }
+    if (!stopped) timer = setTimeout(tick, everyMs);
+  };
+  timer = setTimeout(tick, 0);
+  return { stop, get engine() { return readerCache ? readerCache.engine : null; }, get stopped() { return stopped; } };
+}
+
+// The whole engine, as the screens and the tests see it.
+globalThis.PharmBarcode = { FORMATS, CODE_LENGTHS, plan, detectFrame, detectImage, plausible, watch,
+  get lastError() { return lastError; },
+  // a test (or a reload after an update) starts from a clean sheet: nothing is decided or loaded yet
+  reset() { chosen = null; bundled = null; readerCache = null; lastError = null; } };
+})();

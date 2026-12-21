@@ -5163,7 +5163,7 @@ async function viewCountSession(id, knownPage = null) {
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
-      ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
+      ${"BarcodeDetector" in window || globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>` : noEntryNote}
     <div class="row between mt">
       <span id="cntProg" class="badge b-info" hidden></span>
@@ -5415,23 +5415,28 @@ async function viewCountSession(id, knownPage = null) {
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   }) : null;
+  // The camera reads through the program's one reader (app/web/barcode-engine.js), the same one the sale screen
+  // and the purchase invoice use: the browser's own detector when it can read a medicine box's DataMatrix, the
+  // copy inside the program when it cannot. What it reads goes into the search box and through the same lookup
+  // the keyboard scanner uses.
   $("#cntCam")?.addEventListener("click", async () => {
     const video = $("#cntVideo");
+    let reading = null;
+    const close = () => {
+      reading?.stop();
+      const s = video.srcObject;
+      if (s) s.getTracks().forEach((t) => t.stop());
+      video.srcObject = null; video.hidden = true;
+    };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
       video.srcObject = stream; video.hidden = false; await video.play();
-      const det = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "code_128", "qr_code"] });
-      const tick = async () => {
-        if (video.hidden) return;
-        const codes = await det.detect(video).catch(() => []);
-        if (codes.length) {
-          stream.getTracks().forEach((t) => t.stop()); video.hidden = true;
-          q.value = codes[0].rawValue; lookup(); return;
-        }
-        requestAnimationFrame(tick);
-      };
-      tick();
-    } catch { toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
+      reading = await globalThis.PharmBarcode.watch(video, {
+        onCode: (code) => { close(); if (!current()) return; q.value = code; lookup(); },
+        onUnreadable: () => { close(); if (current()) toast("الكود غير مقروء، قرّب الكاميرا أو نظّفها", true); },
+        onError: () => { close(); if (current()) toast("تعذر قراءة الباركود من الكاميرا", true); },
+      });
+    } catch { close(); toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
   });
   let zeroNoteTimer = null;
   const showVariances = async () => {
