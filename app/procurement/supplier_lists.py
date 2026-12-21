@@ -234,7 +234,7 @@ def _line(cells: dict, disc) -> dict | None:
             flat = shown
         else:                                           # they disagree: the lower one is believed, and counted
             flat, split = min(from_net, shown), True
-        if flat is not None and (net is None or split):                        # the net price that goes with the discount believed
+        if flat is not None and (net is None or split):       # the net price that goes with it
             net = public - pp._half_up(Fraction(public * flat, 10000))
     else:
         flat = shown
@@ -373,7 +373,8 @@ def match_next(db: Database, ctx: Context, list_id, *, limit: int = MATCH_STEP) 
     _open(db, ctx, write=True)
     lst = _list(db, ctx, list_id)
     rows = db.all("SELECT id, raw_name, name_norm, raw_code, raw_barcode FROM supplier_list_lines WHERE org_id=?"
-                  " AND list_id=? AND match_status='new' ORDER BY line_no LIMIT ?", (ctx.org_id, lst["id"], max(1, min(limit, 500))))
+                  " AND list_id=? AND match_status='new' ORDER BY line_no LIMIT ?",
+                  (ctx.org_id, lst["id"], max(1, min(limit, 500))))
     # what a person confirmed for this supplier comes before a barcode or a code: a wrong barcode in the supplier's
     # file, corrected once, must not come back with his next list
     said = {a["alias_norm"]: a["item_id"] for a in db.all(
