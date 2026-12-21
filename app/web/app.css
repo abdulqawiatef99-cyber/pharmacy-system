@@ -685,6 +685,19 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-workspace .invoice-lines { max-block-size: max(180px, calc(var(--invoice-space) - var(--invoice-dock-size))); }
 }
 
+/* owner 21/12/2026, second round on 858: the owner's cost and profit ride the balance line, and that line wraps onto
+   a second one wherever the name cell is narrower than the figures. Measured in a real browser at 24 items: one line
+   from a 226px name cell (a 1260px window) up, two lines from 223px (1255px) down. The wrap alone costs nothing at
+   1255-1241 — the invoice still shows the 3 rows it showed before 858 — but from 1240 down it costs a whole row
+   (1200x768 and 1024x768 showed 2 rows where the screen before 858 showed 3), so a narrow window in the tall layout
+   hides them and the compact layout below hides them as before. The line says so when they are hidden (app.js
+   lineBalance draws .cost-hint), so the owner is never left guessing where his figures went. */
+#posCart .cost-hint { display: none; }
+@media screen and (max-width: 1240px) and (min-height: 651px) {
+  #posCart .line-cost { display: none; }
+  #posCart .cost-hint { display: inline; }
+}
+
 /* The compact cashier fills the space between the app header and the bottom of the screen. */
 @media screen and ((max-width: 1000px) or (max-height: 650px)) {
   body:has(.pos.invoice-workspace) { overflow: hidden; }
@@ -730,6 +743,12 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .cart td > .badge { line-height: 1.2; }
   #posCart .line-note .badge { padding: 0; border: 0; background: none; line-height: 1.2; }
   #posCart .line-notes * { line-height: 1.2; }
+  /* the same rule as the narrow tall window above, and the same mark on the line: on the compact layout the figures
+     wait for a screen with room, and the line says so instead of leaving a bare «·  ·» behind. The words do not fit
+     a phone row (measured: they pushed 390x650 from 75px to 91px a row), so here the ⓘ alone carries the tooltip. */
+  #posCart .line-cost { display: none; }
+  #posCart .cost-hint { display: inline; }
+  #posCart .cost-hint-words { display: none; }
   #posSafety:not(:empty), .pos-details.on {
     grid-area: lines; position: absolute; inset: 0; z-index: 2;
     overflow: auto; overscroll-behavior: contain; background: var(--panel);
