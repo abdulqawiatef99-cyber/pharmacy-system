@@ -54,6 +54,15 @@ class TestTheOwnersLineFigures(PlanCase):
         self.assertEqual(l["line_discount_bp"], 0)          # the percentage is there even with no discount
         self.assertEqual(d["total"], 4000)                  # the invoice's own money is untouched
 
+    def test_a_cost_with_a_fraction_of_a_piaster_rounds_half_up_like_the_profit_report(self):
+        # Codex on release 37: 1.006 EGP a unit read 100 piasters here and 101 in cost_piasters().
+        with self.db.transaction():
+            self.db.execute("UPDATE item_costs SET avg_cost='15.006' WHERE item_id=?", (self.pan,))
+        l = self.call("GET", f"/api/sales/{self.sid}")["lines"][0]
+        self.assertEqual(l["cost_unit"], 1501)              # 1500.6 piasters, half up
+        self.assertEqual(l["cost"], 3001)                   # 3001.2 for the two strips
+        self.assertEqual(l["margin"], 4000 - 3001)
+
     def test_a_discount_shows_its_percentage_and_the_cost_stays_exact(self):
         d = self.call("GET", f"/api/sales/{self.sid}")
         lid = d["lines"][0]["id"]
