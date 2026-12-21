@@ -5,6 +5,14 @@
 // themselves today - «قفل الشيفت», «في العلبة» and «تشغيلة» - so the English screen can show one of two
 // answers for the same phrase. Listed in tests/test_messages_slice1.py::TestEnglishKeysAreUnique.
 window.I18N_EN = {
+"جهاز بيانات الصيدلية": "The pharmacy's data PC",
+"⚠ لسه ماتسجلش جهاز بيانات الصيدلية.": "⚠ The pharmacy's data PC is not recorded yet.",
+"سجّل من الجهاز الرئيسي بس، اللي عليه البيع والبيانات الحقيقية. أي جهاز تاني بيشغّل البرنامج على بيانات لوحده هيطلع فيه سطر أحمر لكل الموظفين.": "Record it from the main PC only, the one with the sales and the real data. Any other PC running the program on its own data will show a red line to every member of staff.",
+"اكتب كلمة المرور بتاعتك": "Type your password",
+"سجّل الجهاز ده": "Record this PC",
+"خلّي الجهاز ده هو جهاز البيانات": "Make this PC the data PC",
+"مش قادر أقرا حالة الجهاز دلوقتي.": "Cannot read this PC's state right now.",
+"اتسجل الجهاز ده كجهاز بيانات الصيدلية": "This PC is recorded as the pharmacy's data PC",
 "افتحها بموافقة": "Open it with an approval",
 "موظف تاني": "another member of staff",
 "اكتب بيانات الروشتة": "Type the prescription details",

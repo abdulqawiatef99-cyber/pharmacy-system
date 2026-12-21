@@ -1095,6 +1095,26 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "data_home.local_only": {
+        "ar": "تسجيل جهاز بيانات الصيدلية يتم من شاشة الجهاز نفسه فقط",
+        "en": "The pharmacy's data PC is recorded from that PC's own screen only",
+    },
+    "data_home.owner_only": {
+        "ar": "تسجيل جهاز بيانات الصيدلية للمالك فقط",
+        "en": "Only the owner records the pharmacy's data PC",
+    },
+    "data_home.wrong_password": {
+        "ar": "كلمة المرور غير صحيحة، ولم يُسجَّل شيء",
+        "en": "The password is not correct; nothing was recorded",
+    },
+    "data_home.pin_session": {
+        "ar": "سجّل الدخول بكلمة المرور أولًا، وليس بالرقم السري",
+        "en": "Sign in with your password first, not with the PIN",
+    },
+    "data_home.no_name": {
+        "ar": "تعذّرت قراءة اسم هذا الجهاز من ويندوز، ولم يُسجَّل شيء",
+        "en": "This PC's name could not be read from Windows; nothing was recorded",
+    },
     "backup.flash_dir_local_only": {
         "ar": "مكان نسخة الفلاشة بيتغير من جهاز الصيدلية نفسه فقط",
         "en": "The flash drive folder is changed on the pharmacy's own PC only",

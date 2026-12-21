@@ -1160,6 +1160,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
 
+    upd_refresh = {"running": False}
+    upd_refresh_lock = threading.Lock()
+
+    def _cached_update_status() -> dict | None:
+        """What the owner's update check last learned, without a network call (device alert, every user every 5
+        minutes). A stale or empty cache starts ONE refresh in the background; nobody's request waits on it."""
+        v = upd_cache.get("v")
+        stale = upd_cache.get("at", 0) < time.time() - 600
+        with upd_refresh_lock:
+            start = (stale or v is None) and not upd_refresh["running"]
+            if start:
+                upd_refresh["running"] = True
+        if start:
+
+            def refresh():
+                try:
+                    _update_status()
+                except Exception:              # offline or no channel: the next check tries again
+                    pass
+                finally:
+                    upd_refresh["running"] = False
+            threading.Thread(target=refresh, name="device-alert-update-check", daemon=True).start()
+        return v
+
+    @handler
+    async def device_alert(req):
+        """SA-01 phase 1 (full review 15/12): the red line for every signed-in person — this server is not the
+        pharmacy's data PC, or this PC's program has had an update waiting for a week. No permission beyond a
+        session: the cashier is the one who must see it. Only the PC names and «old» leave. Never waits on the
+        network (see _cached_update_status)."""
+        from ..core import data_home
+        ctx = await run_in_threadpool(ctx_of, req)
+        out = await run_in_threadpool(data_home.status, db, ctx)
+        st = _cached_update_status()
+        if st is None:
+            days = 0                           # not known yet: never a false «old»
+        else:
+            smart = st.get("smart") or {}
+            # «up to date» counts only from a check that reached the channel; a failed one teaches nothing
+            known = bool(st.get("available")) or (bool(st.get("latest")) and bool(smart.get("enabled"))
+                                                  and not smart.get("error"))
+            days = await run_in_threadpool(lambda: data_home.outdated_days(
+                s.data_dir, bool(st.get("available")), time.time(), known=known))
+        out["outdated_days"] = days
+        out["outdated"] = days >= data_home.OUTDATED_DAYS
+        return J(out)
+
+    @handler
+    async def data_home_confirm(req):
+        """The owner records THIS PC as the pharmacy's data PC: his password typed again, from this PC's own
+        screen only (the name recorded is the server's own, so from another PC it would name the wrong one)."""
+        from ..core import data_home, security as _sec
+        ctx = ctx_of(req)
+        _own_screen_only(req)
+        if not own_pc(req):
+            raise Forbidden(msg("data_home.local_only"), code="data_home_local_only")
+        if not ctx.is_owner:
+            raise Forbidden(msg("data_home.owner_only"), code="data_home_owner_only")
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        u = db.one("SELECT password_hash FROM users WHERE id=?", (ctx.user_id,))
+        if not u or not _sec.verify_password(str((b or {}).get("password", "")), u["password_hash"]):
+            raise ValidationFailed(msg("data_home.wrong_password"), code="current_password_required")
+        return J(await run_in_threadpool(data_home.confirm, db, ctx))
+
     @handler
     async def system_update_run(req):
         ctx = ctx_of(req)
@@ -4968,6 +5033,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/setup", setup_status),
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
+        Route("/api/system/device-alert", device_alert),
+        Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
