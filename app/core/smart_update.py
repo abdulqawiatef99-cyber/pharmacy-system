@@ -502,12 +502,24 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
         return files
 
 
+def _is_junction(path: Path) -> bool:
+    """A Windows junction. `Path.is_junction` only exists from Python 3.12 while the preflight accepts 3.11
+    (same reason as the chunked hash above, M-060): there the reparse tag answers the same question."""
+    check = getattr(path, "is_junction", None)
+    if check is not None:
+        return check()
+    try:
+        return path.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except (OSError, AttributeError):        # no reparse tag on this platform: not a junction
+        return False
+
+
 def _verify_tree(root: Path, expected: dict, *metadata: str) -> None:
-    if not root.is_dir() or root.is_symlink() or root.is_junction():
+    if not root.is_dir() or root.is_symlink() or _is_junction(root):
         raise UpdateError("مجلد التحديث غير صالح")
     found = set()
     for path in root.rglob("*"):
-        if path.is_symlink() or path.is_junction():
+        if path.is_symlink() or _is_junction(path):
             raise UpdateError("ملفات التحديث لا تطابق التوقيع")
         name = path.relative_to(root).as_posix()
         if path.is_dir() or name in metadata:

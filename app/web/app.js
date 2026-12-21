@@ -755,6 +755,12 @@ const API_MAX_APPROVALS = 8;                    // more than any action needs; s
 // device's name is the pharmacy's own, and English mode swaps each half around it.
 const CARRY_SKIP_HEAD = "في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده:";
 const CARRY_SKIP_TAIL = "— اضبط ملصقاته من هنا لو هتستخدمه.";
+// A file whose numbers found no drawer leaves THIS machine at the program defaults: say he must set the
+// calibration by hand, not only that the file had nowhere to land (review of 0884b, 22/12).
+const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من الشاشة دي، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
+// The first screen after a clean start: a carry file that left a device unplaced did not come back clean, so the
+// ✓ badge must not say it did (review of 0884b v2, 22/12).
+const SETUP_CARRIED_LEFT = "اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة، بس في جهاز من ملف النقل مالقاش مكان على الجهاز ده:";
 const ONCE_MS = 4000, ONCE_SENT = new Map();
 // A money form whose every attempt lost its answer has an UNKNOWN outcome: sent again unchanged, however much
 // later, it carries the same key, so the server replays it or says it is unconfirmed instead of posting a second
@@ -2356,9 +2362,12 @@ async function viewSetupPrinters() {
   if (!ME) { location.hash = "#/login"; return; }
   const [c, pr] = await Promise.all([api("/api/settings/receipt"), api("/api/print/printers").catch(() => ({ printers: [] }))]);
   const carried = SETUP_CARRIED && SETUP_CARRIED.applied;
+  const leftDevices = (pr.calibration_skipped || []).map((d) => d.name || d.id);
   const opts = pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("");
   app.innerHTML = `<section class="panel login"><h1>الطابعات</h1>
-    ${carried ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
+    ${carried && !leftDevices.length ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
+      : carried ? `<p class="badge b-warn">${SETUP_CARRIED_LEFT} ${esc(leftDevices.join("، "))}</p>
+        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>`
       : `<p class="muted">اختار طابعة الإيصال وطابعة الملصقات، واطبع ملصق تجربة. تقدر تغيّرها بعدين من «البرنامج والنسخ الاحتياطي».</p>`}
     <form id="spForm">
       <datalist id="spList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${opts}</datalist>
@@ -6229,7 +6238,8 @@ async function renderReceiptCfg(c) {
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding">${[[0, "من غير تقريب"], [25, "ربع جنيه"], [50, "نص جنيه"], [100, "جنيه"]].map(([v, t]) => `<option value="${v}" ${rstep === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${moneyInput(rcfg.manual_limit)}" autocomplete="off">
       <span class="muted">زر «تقريب يدوي» في الدفع النقدي بيقرّب لأقرب جنيه تحت أو فوق، لحد المبلغ ده بس. صفر = الزر مقفول. الحد الأقصى 5 جنيه.</span></label>
-    ${(pr.calibration_skipped || []).length ? `<p class="muted">${CARRY_SKIP_HEAD} ${esc((pr.calibration_skipped || []).map((d) => d.name || d.id).join("، "))} ${CARRY_SKIP_TAIL}</p>` : ""}
+    ${(pr.calibration_skipped || []).length ? `<p class="muted">${CARRY_SKIP_HEAD} ${esc((pr.calibration_skipped || []).map((d) => d.name || d.id).join("، "))} ${CARRY_SKIP_TAIL}</p>
+      <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>` : ""}
     <fieldset class="lblp"><legend>طابعة الإيصال والدرج</legend>
       <label class="f">الطابعة <input name="receipt_target" list="prnList" dir="ltr" value="${esc(c.receipt_target || "")}" placeholder="${pr.env !== "none" ? esc(pr.env) : "browser"}"></label>
       <datalist id="prnList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("")}</datalist>
