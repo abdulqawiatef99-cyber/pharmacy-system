@@ -625,6 +625,26 @@ class TestSwitchingHttpsOnAndOff(APICase):
             self._sign_in(phone)
             self.assertEqual(phone.get("/api/settings/registers").json()["current"]["id"], rid)
 
+    def test_a_drawer_bound_over_https_is_still_this_drawer_when_https_is_off(self):
+        """Codex P2 on 886: a phone or a second till bound over https kept its drawer in a Secure cookie only, so
+        switching https off left the device with no drawer and the shift refused."""
+        self._sign_in(self.phone_https)
+        made = self.phone_https.post("/api/settings/registers", json={"name": "درج الموبايل"}, headers=H)
+        self.assertEqual(made.status_code, 201, made.text)
+        rid = max(r["id"] for r in self.phone_https.get("/api/settings/registers").json()["registers"])
+        bound = self.phone_https.post("/api/settings/registers/bind", json={"register_id": rid}, headers=H)
+        self.assertEqual(bound.status_code, 200, bound.text)
+        # what a browser would carry to the plain address: every cookie that is not Secure
+        kept = {}
+        for line in bound.headers.get_list("set-cookie"):
+            name, value = line.split(";")[0].split("=", 1)
+            if "secure" not in line.lower() and "max-age=0" not in line.lower():
+                kept[name] = value
+        self.assertEqual(set(kept), {"pharm_register"})
+        self._sign_in(self.phone_plain)
+        self.phone_plain.cookies.set("pharm_register", kept["pharm_register"], domain="192.168.1.20", path="/")
+        self.assertEqual(self.phone_plain.get("/api/settings/registers").json()["current"]["id"], rid)
+
     def test_the_screen_is_told_the_plain_port_to_go_back_to(self):
         self.mobile.plain_port = 8123
         self._sign_in(self.phone_https)
