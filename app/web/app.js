@@ -10776,6 +10776,19 @@ async function dayHealth(el) {
     <table><tbody>${rows(r.day)}</tbody></table><h3 class="mt">الجهاز</h3><table><tbody>${rows(r.pc)}</tbody></table>`;
 }
 // U2-29: where a drawer difference usually comes from (the shift history, open or not)
+// «دوّر على الفرق»: مبلغ الفرق نفسه بيدل على سببه (app/finance/drawer_clues.py). كل سطر مكان يُراجَع أولًا، وليس حكمًا.
+function drawerClue(c) {
+  const sales = (c.sales || []).map((x) => `<a href="#/sales/${esc(x.id)}">${esc(x.sale_no)}</a> <span class="muted small">${esc(stamp(x.completed_at))}</span>`).join("، ");
+  if (c.kind === "while_counting") return `بيع نقدي قبل الإغلاق مباشرة بنفس قيمة العجز: ${sales}. <span>لو تم أثناء العدّ، ففلوسه لم تدخل في العدّ.</span>`;
+  if (c.kind === "cash_was_not") return `فاتورة مسجلة نقدي بنفس قيمة العجز: ${sales}. <span>راجع جهاز البطاقات والتحويلات: قد تكون دُفعت من غير نقدية.</span>`;
+  if (c.kind === "other_was_cash") return `فاتورة مسجلة بطاقة أو تحويل أو آجل بنفس قيمة الزيادة: ${sales}. <span>قد تكون دُفعت نقدي.</span>`;
+  if (c.kind === "other_till") return `خزينة <b>${esc(c.register_name)}</b> فيها فرق عكسه <b><bdi>${money(c.difference)}</bdi> ج</b>. <span>قد تكون فلوس الخزينتين اتحطت في درج واحد.</span>`;
+  if (c.kind === "opening") return `رصيد البداية مكتوب <b>${money(c.opening_cash)} ج</b> والمتبقي من الشيفت السابق <b>${money(c.float_left)} ج</b>. <span>الفرق بينهما هو نفس فرق الخزينة.</span>`;
+  if (c.kind === "one_note") return c.read_as
+    ? `الفرق يساوي ورقة <b>${denomLabel(c.note)}</b> اتعدت على إنها <b>${denomLabel(c.read_as)}</b>، أو العكس. <span>أعد عدّ الفئتين.</span>`
+    : `الفرق يساوي ورقة واحدة <b>${denomLabel(c.note)}</b>. <span>أعد عدّ هذه الفئة أولًا.</span>`;
+  return `<span>لا يوجد مصروف مسجل في هذا الشيفت: لو خرجت فلوس من الخزينة لشراء شيء أو لأي شخص، فهي ظاهرة هنا عجزًا.</span>`;
+}
 function wireHunt() {
   $("#shHist")?.addEventListener("click", async (e) => {
     const sm = e.target.closest(".shSum");        // U3-8: the owner's summary, ready to copy (nothing is sent)
@@ -10808,7 +10821,8 @@ function wireHunt() {
     const b = e.target.closest(".shHunt"); if (!b) return;
     try {
       const h = await api(`/api/cash/shifts/${b.dataset.id}/hunt`), row = (x) => `<li>فاتورة ${x.sale_no}: الإجمالي ${money(x.total)}، نقدي ${money(x.paid_cash)}</li>`;
-      $("#shHuntOut").innerHTML = `<section class="panel"><h3>دوّر على الفرق (${money(h.difference || 0)} ج)</h3><ul>${h.hints.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      $("#shHuntOut").innerHTML = `<section class="panel"><h3>دوّر على الفرق (${money(h.difference || 0)} ج)</h3>
+        ${h.clues.length ? `<h4>ابدأ من هنا</h4><p class="muted small">أماكن تُراجَع أولًا لأن مبلغها يساوي الفرق، وليست حكمًا على أحد.</p><ol id="shClues">${h.clues.map((c) => `<li>${drawerClue(c)}</li>`).join("")}</ol>${h.hints.length ? "<h4>ملاحظات الشيفت</h4>" : ""}` : ""}<ul>${h.hints.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
         ${h.fractions.length ? `<h4>فواتير فيها قروش (${money(h.fractions_piasters)} ج قروش)</h4><ul>${h.fractions.slice(0, 50).map(row).join("")}</ul>` : ""}
         ${h.noncash_drawer_open.length ? `<h4>دفع غير نقدي والدرج اتفتح</h4><ul>${h.noncash_drawer_open.map(row).join("")}</ul>` : ""}
         ${h.mismatch.length ? `<h4>النقدي مش زي اللي دخل الخزينة</h4><ul>${h.mismatch.map(row).join("")}</ul>` : ""}

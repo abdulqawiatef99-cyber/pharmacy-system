@@ -4573,8 +4573,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_hunt(req):
+        from ..finance import drawer_clues
         from ..sales import shift_tools
-        return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
+
+        def hunt():
+            ctx, sid = ctx_of(req), req.path_params["id"]
+            found = shift_tools.difference_hunt(db, ctx, sid)          # checks who may read this shift
+            clues = drawer_clues.find(db, ctx, sid)
+            if any(c["kind"] != "no_payout" for c in clues):           # an amount that fits is a visible cause
+                found["hints"] = [h for h in found["hints"] if h != shift_tools.NO_CAUSE]
+            return {**found, "clues": clues}
+        return J(await off_loop(hunt))
 
     @handler
     async def shift_slip_page(req):
