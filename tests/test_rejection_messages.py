@@ -11,15 +11,18 @@ What this file enforces, and only this:
 
 What it does not do: it does not convert, and does not count as converted, the inline Arabic refusals
 still in these modules. Measured on this tree (21/12/2026, with `_arabic_literals_in_raises` on each
-module), 107 of them in 8 of the 19 modules this gate covers, counted per Arabic literal in the
+module), 129 of them in 9 of the 23 modules this gate covers, counted per Arabic literal in the
 arguments of a raise of a domain error:
-api/app.py 62, finance/money.py 16, safety/engine.py 19, core/approvals.py 3, sales/cash.py 2,
-sales/registers.py 2, sales/shift_tools.py 2, core/permissions.py 1; the other eleven carry none.
+api/app.py 61, procurement/returns.py 23, safety/engine.py 19, finance/money.py 16, core/approvals.py 3,
+sales/cash.py 2, sales/registers.py 2, sales/shift_tools.py 2, core/permissions.py 1; the other fourteen
+carry none.
+app/purchasing/service.py is one of the fourteen: it joined this gate in the purchasing patch and is at
+0, its last inline refusal (the line-tax sentence) being a key now.
 sales/refunds.py is out of scope (patch eadce869 owned it; it is at 0 since the refund-limit sentence
 became a key).
 `test_inline_arabic_raises_do_not_grow` is a ratchet on those numbers: they may only go down. A patch
 that raises one lowers it back in the same commit, or records the exception and its reason there; the
-number is never bumped to make a patch pass. In English mode those 107 refusals are still served in
+number is never bumped to make a patch pass. In English mode those 129 refusals are still served in
 Arabic.
 """
 from __future__ import annotations
@@ -54,6 +57,8 @@ CASHIER_MODULES = [
     "app/core/approvals.py",
     "app/catalog/service.py",
     "app/inventory/service.py",
+    "app/purchasing/service.py",
+    "app/procurement/returns.py",
     "app/safety/engine.py",
     "app/printing/settings.py",
     "app/printing/logo.py",
@@ -471,7 +476,12 @@ class TestRejectionMessages(unittest.TestCase):
             "app/sales/registers.py": 2, "app/sales/shift_tools.py": 2, "app/sales/estock_returns.py": 0,
             "app/core/permissions.py": 1, "app/sales/rounding.py": 0, "app/sales/change_fill.py": 0,
             "app/sales/channels.py": 0,
+            "app/purchasing/service.py": 0,
+            "app/procurement/returns.py": 23,
+            "app/printing/settings.py": 0, "app/printing/logo.py": 0,
         }
+        missing = set(CASHIER_MODULES) - set(expected)
+        assert not missing, f"modules in the gate with no ratchet line: {sorted(missing)}"
         grew = {}
         for module, allowed in expected.items():
             count = len(_arabic_literals_in_raises(ROOT / module))
