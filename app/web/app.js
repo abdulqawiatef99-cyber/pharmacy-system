@@ -289,6 +289,9 @@ const I18N_FULL_TEXT = [
   [/✓ الجهاز ده \(([^)]*)\) هو جهاز بيانات الصيدلية\./g, "✓ This PC ($1) is the pharmacy's data PC."],
   [/✕ النسخة دي معمولة على جهاز تاني: \(([^)]*)\)\. لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش\./g,
     "✕ This backup was made on another PC: ($1). If that is not the PC you want to go back to, do not restore it."],
+  // M-024: the device's name is inside the calibration sentence, so a full-text pattern
+  [/المعايرة فوق دي للجهاز اللي انت عليه بس \(([^)]*)\): المسافة والتحريك وعدد الملصقات والدقة والقلب وطريقة الإرسال\. أي جهاز تاني ليه معايرته لوحده، والجهاز الجديد يبدأ بالافتراضي\./g,
+    "This calibration belongs to the device you are on ($1): the gap, the shift, the labels per page, the DPI, the flip and the job variant. Any other device has its own calibration, and a new device starts at the default."],
   // UI P1-1: a colleague's invoice line — the seller's name and the time are inside the sentence
   [/الفاتورة (\d*) باعها (.+) \(([^)]*)\)/g, "Invoice $1 sold by $2 ($3)"],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
@@ -6150,6 +6153,7 @@ async function renderReceiptCfg(c) {
       <p class="muted lbRaw">إذا نزلت الطباعة لأسفل أو ظهر ملصق فارغ بين كل ملصقين: اكتب رقمًا سالبًا (ابدأ بـ -2)، واضغط «اطبع 3 ملصقات تجربة»، فتُطبع بالأرقام الظاهرة على الشاشة دون حفظ. عندما تخرج الثلاثة كاملة ومتتالية اضغط «احفظ».</p>
       <label class="f lbRaw">طريقة إرسال الملصق (للتجربة؛ الافتراضي current) <select name="label_variant" dir="ltr">${["current", "tear", "clamp", "tear_clamp", "per_label", "tear_clamp_per_label", "home", "all"]
         .map((v) => `<option value="${v}" ${(c.label_variant || "current") === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <p class="muted">المعايرة فوق دي للجهاز اللي انت عليه بس${c.device_register ? ` (${esc(c.device_register.name)})` : ""}: المسافة والتحريك وعدد الملصقات والدقة والقلب وطريقة الإرسال. أي جهاز تاني ليه معايرته لوحده، والجهاز الجديد يبدأ بالافتراضي.</p>
       <div class="row"><button type="button" class="btn small secondary lbRaw" id="lbCal">معايرة بكرة الملصقات</button>
         <button type="button" class="btn small secondary" id="lbTest">اطبع 3 ملصقات تجربة</button></div>
       <p class="muted">اسم طابعة ويندوز كما يظهر في "الأجهزة والطابعات". عند أي مشكلة في الطباعة المباشرة تُفتح صفحة الطباعة من المتصفح.</p></fieldset>

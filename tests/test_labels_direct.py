@@ -6,7 +6,7 @@ import tempfile
 from app.catalog import service as cat
 from app.core.errors import ValidationFailed
 from app.printing import labels as lb, settings as rs
-from app.printing.service import print_labels
+from app.printing.service import label_config, print_labels
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
 
@@ -110,7 +110,7 @@ class TestShift(Base):
         for bad in (11, -10.5, "2", True, None, float("nan")):
             with self.assertRaises(ValidationFailed, msg=repr(bad)):
                 rs.save(self.db, self.ctx, {"label_shift": bad})
-        self.assertEqual(rs.get(self.db, self.ctx.org_id)["label_shift"], 3.0)
+        self.assertEqual(label_config(self.db, self.ctx)["label_shift"], 3.0)   # M-024: the calibration is the device's
 
     def test_saved_shift_reaches_the_printer(self):
         rs.save(self.db, self.ctx, {"label_lang": "tspl", "label_size": "38x13", "label_shift": -3})
