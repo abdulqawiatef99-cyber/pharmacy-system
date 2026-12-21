@@ -3821,9 +3821,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # as the baseline (review 21/12: 20.00 of a 40.00 invoice read as if the invoice wanted 20.00)
             sale = await run_in_threadpool(Sales(db).get, ctx, req.path_params["id"])
             total = (sale.get("total") if sale else 0) or 0
-            raise ValidationFailed(msg("sale.cash_given_short").format(given=f"{given / 100:,.2f}",
-                                                                      cash=f"{cash_part / 100:,.2f}",
-                                                                      total=f"{total / 100:,.2f}"),
+            def pounds(p: int) -> str:          # integer piastres to «1,234.50» without a float on the way
+                return f"{p // 100:,}.{p % 100:02d}"
+            raise ValidationFailed(msg("sale.cash_given_short").format(given=pounds(given), cash=pounds(cash_part),
+                                                                      total=pounds(total)),
                                    code="cash_given_short",
                                    details={"given": given, "cash": cash_part, "total": total})
         done = await run_in_threadpool(Sales(db).complete, ctx, req.path_params["id"],
