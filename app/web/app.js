@@ -935,7 +935,7 @@ document.addEventListener("click", (e) => {
 // near-expiry strip on the bottom one. The layout reserves their height (--dhikr-h at the top, --alertbar-h at the
 // bottom) so nothing is ever drawn behind them, and the work-hours reminder is one toast WARN_MIN minutes before the
 // end of the person's hours. Neither stops work.
-let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false;
+let STAFF_UI = null, STAFF_TIMERS = [], STAFF_LOADING = null, WANT_EXPIRY = false, DHIKR_OBS = null;
 // the dhikr strip's own motion (owner 10/12): one line every 20 s, sliding down from the top of the strip in 0.6 s.
 // It is transform and opacity only, inside the strip's fixed 1.4em box, so the strip keeps its height and nothing
 // on the screen moves or scrolls. "off" in localStorage means someone pressed the button on this screen: the strip
@@ -947,6 +947,7 @@ function dhikrMotionStored() { try { return localStorage.getItem("dhikrMotion");
 function dhikrMotionSet(v) { try { localStorage.setItem("dhikrMotion", v); } catch { /* storage blocked: this screen only */ } }
 function staffUiStop() {                 // on sign-out and before every reload of the settings (review P1)
   STAFF_TIMERS.forEach(clearInterval); STAFF_TIMERS = [];
+  DHIKR_OBS?.disconnect(); DHIKR_OBS = null;      // the strip is going: nothing left to measure
   document.getElementById("dhikrBar")?.remove();
   const strip = document.getElementById("alertBar");
   if (strip) strip.hidden = true;
@@ -1092,7 +1093,20 @@ async function staffUi(force = false) {
     // in renderAlertBar): a rounded 1.6em is 7.7px taller than the strip's 1.4em box, and that slit stood between the
     // strip and the header with the page's own content showing through it once the page was scrolled (review of v1).
     // The strip's box and the slide are untouched: only the room the page gives it is now exactly its height.
-    document.body.style.setProperty("--dhikr-h", `${bar.offsetHeight}px`);
+    // And it is read again whenever that box changes, because the box is in em and follows the person's font size
+    // (Ctrl+/Ctrl- and the screen preferences): one reading at render left the strip 2.16px over the header at
+    // «كبير» and 4.39px at «أكبر», and a 2.33px slit at «صغير» (review of v2). The same way the top bar's own room is
+    // read and re-read (applyTopbar).
+    const measureDhikr = () => {
+      const h = bar.getBoundingClientRect().height;
+      if (h > 0) document.body.style.setProperty("--dhikr-h", `${Math.round(h * 100) / 100}px`);
+    };
+    measureDhikr();
+    if (window.ResizeObserver) {
+      DHIKR_OBS?.disconnect();
+      DHIKR_OBS = new ResizeObserver(measureDhikr);
+      DHIKR_OBS.observe(bar);
+    }
     paint(false); syncStop(); startTicker();
   }
   renderAlertBar(await strip);           // on the bottom edge now that the dhikr strip stands on the top one
