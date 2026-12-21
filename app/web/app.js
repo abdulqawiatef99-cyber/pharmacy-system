@@ -480,10 +480,85 @@ const usedTitle = "مستخدم: له رصيد أو حركة بيع أو شرا�
 const codeHtml = (it) => `<bdi dir="ltr" class="icode${it.ever_used ? " used" : ""}"${it.ever_used ? ` title="${usedTitle}"` : ""}>${esc(it.code || "")}</bdi>`;
 const codeCell = (it) => (it.code ? codeHtml(it) : "");
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
-async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false) {
+async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false, scan = false) {
   const sale = stock && location.hash === "#/pos" ? SALE?.id : null;
-  const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}`, { settleAfterNavigation });
+  // scan: the text came off a barcode, not off the keyboard, so the server answers only with what that code IS
+  // (a barcode, a GS1 code, this program's own label, an item code in full) and never with a name that looks like it
+  const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}${scan ? "&scan=1" : ""}`, { settleAfterNavigation });
   return r;
+}
+
+// The camera, as one thing on every screen: a preview in a card over the page (never in the screen's own layout,
+// so it neither zooms the phone nor pushes the table around), and the first code read closes it and goes to that
+// screen's own scan handler - the same one the keyboard scanner reaches. The reading itself is barcode-engine.js.
+function openCameraScan({ title = "امسح الباركود", onCode, onManual } = {}) {
+  if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
+  const d = document.createElement("dialog");
+  d.className = "scan-dialog";
+  d.innerHTML = `<div class="scan-box">
+    <div class="row between"><h3>${esc(title)}</h3><button type="button" class="btn secondary small" data-stop>إغلاق</button></div>
+    <video playsinline muted class="scanvideo"></video>
+    <p class="scan-hint" data-hint>قرّب الكود من الكادر وثبّت الهاتف</p>
+    <div class="row" data-actions hidden>
+      <button type="button" class="btn secondary small" data-by-name>ابحث بالاسم</button>
+    </div></div>`;
+  document.body.appendChild(d);
+  const video = d.querySelector("video"), hint = d.querySelector("[data-hint]"), actions = d.querySelector("[data-actions]");
+  let reading = null, stream = null, closed = false;
+  const release = () => {                      // whatever stream exists, now or when the permission finally answers
+    reading?.stop();
+    reading = null;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+  };
+  const close = () => {
+    closed = true;
+    release();
+    if (d.open) d.close();
+    d.remove();
+  };
+  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
+  d.querySelector("[data-stop]").addEventListener("click", close);
+  d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
+  d.showModal();
+  (async () => {
+    try {
+      const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
+      // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
+      // camera light on with nothing on the screen
+      if (closed) { got.getTracks().forEach((t) => t.stop()); return; }
+      stream = got;
+      video.srcObject = stream;
+      await video.play();
+      if (closed) { release(); return; }
+      reading = await globalThis.PharmBarcode.watch(video, {
+        onCode: (code, format) => { close(); onCode(code, format); },
+        onUnreadable: () => { hint.textContent = "الكود غير مقروء، قرّب الكاميرا أو نظّفها"; actions.hidden = false; },
+        onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
+      });
+    } catch {
+      if (closed) return;                      // nothing to say on a card that is already closed
+      // no HTTPS, or no camera permission: the card stays with the two ways to carry on by hand
+      hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
+      actions.hidden = false;
+    }
+  })();
+  return { close };
+}
+
+// A code the camera read: the length rule first (a half-read number is never searched for), then the screen's own
+// handler - which is the same one the keyboard scanner calls. Nothing here guesses an item.
+function takeCameraCode(code, format, onCode) {
+  const v = String(code || "").trim();
+  const check = globalThis.PharmBarcode.plausible(v, format);
+  if (!check.ok) {
+    toast(check.reason === "empty" ? "الكود فارغ، امسحه مرة أخرى" : "الكود ناقص — امسحه مرة أخرى أو اكتبه", true);
+    return false;
+  }
+  onCode(v);
+  return true;
 }
 const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-info search-hint">القسم: <bdi>${esc(h.section)}</bdi></p>`
@@ -676,6 +751,16 @@ const API_MAX_APPROVALS = 8;                    // more than any action needs; s
 // Money forms: the same POST (path + body) sent again within 4 seconds is a double click or a double
 // Enter, so it carries the SAME Idempotency-Key and the server replays or refuses it instead of posting
 // twice. Only these routes: repeating a cashier action on purpose (the same item scanned twice) stays two.
+// A device in the carry file that has no drawer on this machine (M-024). Two halves, each its own text: the
+// device's name is the pharmacy's own, and English mode swaps each half around it.
+const CARRY_SKIP_HEAD = "في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده:";
+const CARRY_SKIP_TAIL = "— اضبط ملصقاته من هنا لو هتستخدمه.";
+// A file whose numbers found no drawer leaves THIS machine at the program defaults: say he must set the
+// calibration by hand, not only that the file had nowhere to land (review of 0884b, 22/12).
+const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من الشاشة دي، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
+// The first screen after a clean start: a carry file that left a device unplaced did not come back clean, so the
+// ✓ badge must not say it did (review of 0884b v2, 22/12).
+const SETUP_CARRIED_LEFT = "اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة، بس في جهاز من ملف النقل مالقاش مكان على الجهاز ده:";
 const ONCE_MS = 4000, ONCE_SENT = new Map();
 // A money form whose every attempt lost its answer has an UNKNOWN outcome: sent again unchanged, however much
 // later, it carries the same key, so the server replays it or says it is unconfirmed instead of posting a second
@@ -1361,6 +1446,8 @@ async function route() {
     $("#bell").hidden = !ME.permissions.includes("notifications.read");
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
+    // كشكول النواقص: عدّاد ما لم يُقرأ على رابطه في الشريط العلوي، ويُحدَّث مع الجرس كل دقيقة
+    if (ME.permissions.includes("shortages.book")) { refreshBookBadge(); if (!route.sbkBadgeTimer) route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000); }
   }
   refreshEstockFrame();
   if (!ME) showStockAlert(null);
@@ -2277,9 +2364,12 @@ async function viewSetupPrinters() {
   if (!ME) { location.hash = "#/login"; return; }
   const [c, pr] = await Promise.all([api("/api/settings/receipt"), api("/api/print/printers").catch(() => ({ printers: [] }))]);
   const carried = SETUP_CARRIED && SETUP_CARRIED.applied;
+  const leftDevices = (pr.calibration_skipped || []).map((d) => d.name || d.id);
   const opts = pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("");
   app.innerHTML = `<section class="panel login"><h1>الطابعات</h1>
-    ${carried ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
+    ${carried && !leftDevices.length ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
+      : carried ? `<p class="badge b-warn">${SETUP_CARRIED_LEFT} ${esc(leftDevices.join("، "))}</p>
+        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>`
       : `<p class="muted">اختار طابعة الإيصال وطابعة الملصقات، واطبع ملصق تجربة. تقدر تغيّرها بعدين من «البرنامج والنسخ الاحتياطي».</p>`}
     <form id="spForm">
       <datalist id="spList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${opts}</datalist>
@@ -2878,6 +2968,7 @@ function quickAddHtml() {
   return `<section class="panel" id="qa" data-invoice="${esc(CUR.invoice.id)}" data-order="${esc(order.join(","))}"><h2>إضافة صنف للفاتورة</h2>
     <div class="row">
       <label class="f grow">الصنف (اسم أو كود أو باركود)<input id="qaQ" autocomplete="off" placeholder="اكتب الكود أو امسح الباركود"></label>
+      <button type="button" class="btn secondary small scan-btn" id="qaCam" title="امسح بالكاميرا" aria-label="امسح بالكاميرا">📷</button>
       ${invoiceCardButton("data-qa-card", "picked", purchaseCardKey())}
       ${order.map(key => `<div class="row" data-entry-field="${key}" ${key === "bonus" && warehouse ? "hidden" : ""}>${fields[key]}</div>`).join("")}
       <button class="btn" id="qaAdd" type="button">إضافة</button>
@@ -2892,6 +2983,13 @@ function bindQuickAdd() {
   const q = $("#qaQ");
   if (!q) return;
   const picker = $("#qa"), price = $("#qaPrice");
+  // receiving happens at the door with the boxes still shut: the camera sends the code through the same
+  // purchase-scan event the keyboard scanner raises, so the line, its expiry and its batch arrive the same way
+  $("#qaCam")?.addEventListener("click", () => openCameraScan({
+    title: "امسح صنف بالكاميرا",
+    onCode: (code, format) => takeCameraCode(code, format, (v) => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: v }))),
+    onManual: () => q.focus(),
+  }));
   let item = null, entryItemId;
   const warnPrice = () => showPurchasePriceWarning($("#qaPriceWarning", picker), item?.public_price, price.value);
   const showPicked = (it) => {
@@ -5159,7 +5257,7 @@ async function viewCountSession(id, knownPage = null) {
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
-      ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
+      ${"BarcodeDetector" in window || globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>` : noEntryNote}
     <div class="row between mt">
       <span id="cntProg" class="badge b-info" hidden></span>
@@ -5365,9 +5463,12 @@ async function viewCountSession(id, knownPage = null) {
   const lookup = async () => {
     const v = q.value.trim();
     if (!v) return;
-    const found = await findItems(v), res = found.items;
+    // a barcode (from the scanner or the camera) answers only with the item it is; a name typed by hand searches
+    const scanOnly = /^\d{8,}$/.test(v) || /\(\d{2}\)/.test(v);
+    const found = await findItems(v, 8, "", false, scanOnly), res = found.items;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
-    if (!res.length) return toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
+    if (!res.length) return toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
+      : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
@@ -5411,23 +5512,28 @@ async function viewCountSession(id, knownPage = null) {
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   }) : null;
+  // The camera reads through the program's one reader (app/web/barcode-engine.js), the same one the sale screen
+  // and the purchase invoice use: the browser's own detector when it can read a medicine box's DataMatrix, the
+  // copy inside the program when it cannot. What it reads goes into the search box and through the same lookup
+  // the keyboard scanner uses.
   $("#cntCam")?.addEventListener("click", async () => {
     const video = $("#cntVideo");
+    let reading = null;
+    const close = () => {
+      reading?.stop();
+      const s = video.srcObject;
+      if (s) s.getTracks().forEach((t) => t.stop());
+      video.srcObject = null; video.hidden = true;
+    };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
       video.srcObject = stream; video.hidden = false; await video.play();
-      const det = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "code_128", "qr_code"] });
-      const tick = async () => {
-        if (video.hidden) return;
-        const codes = await det.detect(video).catch(() => []);
-        if (codes.length) {
-          stream.getTracks().forEach((t) => t.stop()); video.hidden = true;
-          q.value = codes[0].rawValue; lookup(); return;
-        }
-        requestAnimationFrame(tick);
-      };
-      tick();
-    } catch { toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
+      reading = await globalThis.PharmBarcode.watch(video, {
+        onCode: (code, format) => { close(); takeCameraCode(code, format, (v) => { if (!current()) return; q.value = v; lookup(); }); },
+        onUnreadable: () => { close(); if (current()) toast("الكود غير مقروء، قرّب الكاميرا أو نظّفها", true); },
+        onError: () => { close(); if (current()) toast("تعذر قراءة الباركود من الكاميرا", true); },
+      });
+    } catch { close(); toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
   });
   let zeroNoteTimer = null;
   const showVariances = async () => {
@@ -6117,6 +6223,12 @@ function printLook(dataUrl) {
     img.src = dataUrl;
   });
 }
+// the shaping line on this screen: a fact he can read himself, never a warning (جزء ج, 21/12)
+const SHAPING_LABEL = "تشكيل الحروف العربية على الإيصال (raqm): ";
+const shapingLine = (pr) => pr.shaping
+  ? "متاح — الإصدار " + `<span dir="ltr">${esc(pr.shaping_version || "?")}</span>`
+  : "غير متاح على هذا الجهاز";
+
 async function renderReceiptCfg(c) {
   const order = (await api("/api/settings/sales")).line_order;
   const rcfg = ME.permissions.includes("settings.manage") ? await api("/api/settings/rounding") : { step: 0, manual_limit: 0 };
@@ -6148,11 +6260,14 @@ async function renderReceiptCfg(c) {
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding">${[[0, "من غير تقريب"], [25, "ربع جنيه"], [50, "نص جنيه"], [100, "جنيه"]].map(([v, t]) => `<option value="${v}" ${rstep === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${moneyInput(rcfg.manual_limit)}" autocomplete="off">
       <span class="muted">زر «تقريب يدوي» في الدفع النقدي بيقرّب لأقرب جنيه تحت أو فوق، لحد المبلغ ده بس. صفر = الزر مقفول. الحد الأقصى 5 جنيه.</span></label>
+    ${(pr.calibration_skipped || []).length ? `<p class="muted">${CARRY_SKIP_HEAD} ${esc((pr.calibration_skipped || []).map((d) => d.name || d.id).join("، "))} ${CARRY_SKIP_TAIL}</p>
+      <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>` : ""}
     <fieldset class="lblp"><legend>طابعة الإيصال والدرج</legend>
       <label class="f">الطابعة <input name="receipt_target" list="prnList" dir="ltr" value="${esc(c.receipt_target || "")}" placeholder="${pr.env !== "none" ? esc(pr.env) : "browser"}"></label>
       <datalist id="prnList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("")}</datalist>
       <p class="muted">اختر طابعة الإيصال من القائمة (طابعات ويندوز على هذا الجهاز) أو اكتب tcp:IP:9100 لطابعة شبكة. مع الطباعة المباشرة يُفتح الدرج تلقائيًا مع أي تحصيل نقدي (حسب الإعداد فوق). browser = الإيصال يُطبع من المتصفح والخزينة لا يُفتح.${pr.env !== "none" ? ` فارغ = إعداد الجهاز القديم (${esc(pr.env)}).` : " فارغ = من المتصفح."}</p>
-      ${pr.shaping ? "" : `<p><b>⚠ تشكيل الحروف العربية (raqm) غير متاح على هذا الجهاز: سيُطبع الإيصال من المتصفح، ولن يُفتح الدرج إلا إذا اختيرت الطابعة.</b></p>`}
+      ${pr.shaping ? "" : `<p><b>⚠ تشكيل الحروف العربية (raqm) غير متاح على هذا الجهاز: الإيصال العربي لا يُرسم هنا، فاطبعه من صفحة الفاتورة على الشاشة. ولا يُفتح الدرج إلا إذا اختيرت الطابعة.</b></p>`}
+      ${pr.shaping ? `<p class="muted">${SHAPING_LABEL}${shapingLine(pr)}</p>` : ""}
       <div class="row"><button type="button" class="btn small secondary" id="rcTest">اطبع صفحة تجربة</button><button type="button" class="btn small secondary" id="rcKick">افتح الدرج تجربة</button></div></fieldset>
     <fieldset class="lblp"><legend>شكل الملصق</legend>
       <label class="f">الباركود على الملصق <select name="label_barcode_source">
@@ -8997,7 +9112,8 @@ function drawPos(tabs) {
       <div class="pos-entry">
       <label class="f"><span class="pos-search-label">امسح الباركود أو الكود المربع، أو اكتب أول حروف الصنف</span>
         <span class="pos-search-compact">صنف أو باركود</span>
-        <input id="posQ" lang="en" class="big" autocomplete="off" autofocus></label>
+        <span class="pos-search-row"><input id="posQ" lang="en" class="big" autocomplete="off" autofocus>
+        <button type="button" class="btn secondary scan-btn" id="posCam" title="امسح صنف بالكاميرا" aria-label="امسح صنف بالكاميرا">📷</button>${ME.permissions.includes("shortages.book") ? `<button type="button" class="btn secondary pos-book" id="posBook" title="يفتح الكشكول فوق الفاتورة، والفاتورة تبقى كما هي">كشكول النواقص <span id="posBookBadge" class="badge b-err" hidden></span></button>` : ""}</span></label>
       <label class="small muted"><input type="checkbox" id="posAll" ${posShowAll() ? "checked" : ""}> اعرض كمان الأصناف اللي رصيدها صفر</label>
       <div id="posRes" class="results"></div>
       </div>
@@ -9044,8 +9160,15 @@ function drawPos(tabs) {
     catch (er) { toast(er.message, true); }
   }));
   $("#tabNew").addEventListener("click", newTab);
+  $("#posBook")?.addEventListener("click", () => { openBookDialog(); });
   const q = $("#posQ");
   q.value = "";                                   // update 1: never the old text after a reload
+  // the camera feeds the same POS.scan the keyboard scanner feeds: same search, same stock rules, same refusals
+  $("#posCam")?.addEventListener("click", () => openCameraScan({
+    title: "امسح صنف بالكاميرا",
+    onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v)),
+    onManual: () => q.focus(),
+  }));
   $("#posAll").addEventListener("change", (e) => {
     try { localStorage.setItem("posAll", e.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
     if (q.value.trim()) search(false, true).catch(() => {});
@@ -9059,20 +9182,26 @@ function drawPos(tabs) {
     const mine = live ? ++liveSeq : null, saleId = SALE.id;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
+    // a code off a barcode (given by POS.scan, or a full barcode typed in) is looked up exactly: a name that holds
+    // those digits is never a match, so a code nobody registered cannot put a wrong item on the bill
+    const scanOnly = given != null || /^\d{8,}$/.test(v);
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
-    const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true);
+    const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
     res = found.items;
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
-    const exactShort = !short || res[0]?.code === v || res[0]?.code === `E${v}`;
+    const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     if (!live && res.length === 1 && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "");
     }
-    $("#posRes").innerHTML = (found.hint?.kind === "gs1" && !res.length
-      ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>` : hintHtml(found.hint))
+    // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
+    $("#posRes").innerHTML = (found.hint && !res.length
+      ? (found.hint.kind === "gs1"
+        ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>`
+        : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint))
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
         <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
         <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)
@@ -12167,13 +12296,44 @@ async function viewShortages() {
 // with its author and its time and up to four pictures, and one button that turns it into an item on the
 // shortage list that already exists: the item is marked short and the message becomes its note. Nothing is sent
 // anywhere: the text is in the program's database and the pictures are files on the pharmacy's own PC.
-const sbkItemName = (m) => (PREFS.names === "both" && m.item_name_en && m.item_name_ar
-  ? `${m.item_name_ar} / ${m.item_name_en}` : (m.item_name_ar || m.item_name_en || ""));
+// The owner's request of 21/12/2026, in our words: the book reads like a WhatsApp chat, with an assistant that
+// suggests the item and the quantity and only suggests. The agreed plan keeps this old screen exactly as it is behind an owner switch that is off by default:
+// closed, every person sees the screen above, and the owner opens the conversation from the same screen.
+// الاسم يصل بشكلين: سطور الشاشة القديمة تحمل item_name_ar/item_name_en، وتحويلات المحادثة تحمل
+// name_ar/name_en. الاثنان مقروءان، فلا يظهر الاسم فارغًا في أي من الشاشتين.
+const sbkItemName = (m) => {
+  const ar = m.item_name_ar || m.name_ar || "", en = m.item_name_en || m.name_en || "";
+  return PREFS.names === "both" && ar && en ? `${ar} / ${en}` : (ar || en || "");
+};
+const sbkPreview = (p) => (p === "image" ? "صورة" : (p || ""));
+
 async function viewShortageBook() {
+  const st = await api("/api/shortage-book/settings");
+  if (!st.enabled) return viewShortageBookClassic(st);
+  app.innerHTML = `<section class="panel" id="sbk">
+    <div class="row between"><h1>كشكول النواقص</h1><div class="row">
+      <a class="btn secondary" href="#/shortages">شاشة النواقص</a>
+      ${st.owner ? `<button type="button" class="btn secondary" id="sbkClose">إغلاق الشكل الجديد</button>` : ""}</div></div>
+    <p class="muted">كل ما ينقص على الرف في مكان واحد: اكتب أو صوّر، وردّ على الرسالة، وعلّم «مطلوب» و«وصل». الصور تُحفظ على جهاز الصيدلية ولا تُرسل إلى أي مكان.</p>
+    <div id="sbkHost"></div></section>`;
+  $("#sbkClose")?.addEventListener("click", async (ev) => {
+    ev.currentTarget.disabled = true;
+    try {
+      await api("/api/shortage-book/switch", { method: "POST", body: { on: false } });
+      toast("✓ أُغلق الشكل الجديد");
+      viewShortageBook();
+    } catch (err) { toast(err.message, true); ev.currentTarget.disabled = false; }
+  });
+  await bookChatInto($("#sbkHost"), st);
+}
+
+// الشكل القديم (قائمة وزر) يبقى كما هو حرفيًا: هو ما يراه الجميع ما دام مفتاح المالك مغلقًا، وهو طريق الرجوع.
+async function viewShortageBookClassic(st) {
   const r = await api("/api/shortage-book?limit=500"), msgs = r.items || [];
   const canConv = ME.permissions.includes("shortages.convert");
   app.innerHTML = `<section class="panel" id="sbk">
     <div class="row between"><h1>كشكول النواقص (${msgs.length})</h1><a class="btn secondary" href="#/shortages">شاشة النواقص</a></div>
+    ${st && st.owner ? `<p class="muted">الشكل الجديد (المحادثة) مغلق، وهذه الشاشة تعمل كما هي. <button type="button" class="chip" id="sbkOpen">افتح الشكل الجديد</button></p>` : ""}
     <p class="muted">كل ما ينقص على الرف: اكتبه أو صوّره. كل رسالة باسم صاحبها ووقتها، والصور تُحفظ على جهاز الصيدلية ولا تُرسل إلى أي مكان.</p>
     ${msgs.length >= 500 ? `<p class="muted small">يظهر هنا آخر ٥٠٠ رسالة، والأقدم منها لا يظهر في الشاشة.</p>` : ""}
     <ul class="notes sbk-list">${msgs.map((m) => `<li data-msg="${esc(m.id)}"><div class="grow">
@@ -12205,15 +12365,213 @@ async function viewShortageBook() {
     try { await api("/api/shortage-book", { method: "POST", form: fd }); toast("✓ تم إرسال الرسالة"); viewShortageBook(); }
     catch (err) { toast(err.message, true); btn.disabled = false; }
   });
-  document.querySelectorAll(".sbk-conv").forEach((b) => b.addEventListener("click", () => sbkConvert(b.dataset.id)));
+  document.querySelectorAll(".sbk-conv").forEach((b) => b.addEventListener("click", () => sbkConvert(b.dataset.id, null, () => viewShortageBook())));
+  $("#sbkOpen")?.addEventListener("click", async (ev) => {
+    ev.currentTarget.disabled = true;
+    try {
+      await api("/api/shortage-book/switch", { method: "POST", body: { on: true } });
+      toast("✓ فُتح الشكل الجديد");
+      viewShortageBook();
+    } catch (err) { toast(err.message, true); ev.currentTarget.disabled = false; }
+  });
 }
+
+// ------------------------------------------------------------------ الشكل الجديد: المحادثة
+// فقاعة لكل رسالة باسم صاحبها ووقتها، والردّ على رسالة، وصورة من الكاميرا أو من ملف، وتحويل صنفًا صنفًا
+// («خلص أموكسيسيلين وبنادول» يصير صنفين، لكل واحد علامته)، وعلامة «مطلوب» ثم «وصل» بيد صاحب الصلاحية،
+// وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
+function sbkBubble(m, canConv) {
+  const own = ME.user && m.user_id === ME.user.id;
+  const convs = m.conversions || [];
+  return `<li class="sbk-msg${own ? " own" : ""}" data-id="${esc(m.id)}">
+    <div class="sbk-head"><b>${esc(m.by_name || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
+    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(sbkPreview(m.reply_to.preview))}</button>` : ""}
+    ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}
+    ${(m.images || []).length ? `<div class="proofs">${m.images.map((im) => `<figure><a href="/api/shortage-book/images/${esc(im.id)}" target="_blank"><img src="/api/shortage-book/images/${esc(im.id)}" alt="صورة في كشكول النواقص" loading="lazy"></a></figure>`).join("")}</div>` : ""}
+    ${convs.map((c) => `<div class="sbk-conv-row" data-cid="${esc(c.id)}">
+      <span class="badge b-ok">✓ في النواقص <bdi>${esc(sbkItemName(c))}</bdi></span>
+      ${c.status === "requested" ? `<span class="badge b-warn">مطلوب</span>` : ""}
+      ${c.status === "arrived" ? `<span class="badge b-ok">وصل</span>` : ""}
+      ${c.invoice_hint ? `<span class="sbk-hint">دخل في فاتورة شراء رقم ${esc(c.invoice_hint.invoice_no || "")}، الكمية ${esc(String(c.invoice_hint.qty))} علبة</span>` : ""}
+      ${canConv ? `<button type="button" class="chip sbk-mark${c.status === "requested" ? " on" : ""}" data-mark="requested" data-cid="${esc(c.id)}">مطلوب</button><button type="button" class="chip sbk-mark${c.status === "arrived" ? " on" : ""}" data-mark="arrived" data-cid="${esc(c.id)}">وصل</button>` : ""}
+    </div>`).join("")}
+    <!-- المساعد مفصول بقرار 22/12/2026: لا كارت اقتراح على الشاشة، والشخص يكتب الصنف أو يختاره بنفسه -->
+    <div class="sbk-acts">
+      <button type="button" class="chip sbk-reply">ردّ</button>
+      ${canConv ? `<button type="button" class="chip sbk-conv">${convs.length ? "حوّل صنفًا آخر" : "حوّل إلى صنف في النواقص"}</button>` : ""}
+    </div></li>`;
+}
+
+// العلامة التالية عند الضغط على زر: الزر المشتعل يُرجع خطوة واحدة للوراء، وغيره يعلّم. «وصل» ترجع
+// «مطلوب» (وليس حالة فاضية: «arrived» إلى فارغ ليست خطوة يقبلها السيرفر)، و«مطلوب» تُمسح.
+function sbkMarkNext(current, pressed) {
+  if (current !== pressed) return pressed;
+  return pressed === "arrived" ? "requested" : null;
+}
+
+async function bookChatInto(host, st) {
+  const canConv = !!st.can_convert;
+  const first = await api("/api/shortage-book?limit=50"), msgs = first.items || [];
+  host.innerHTML = `<div class="sbk-chat-list" data-sbk-list></div>
+    <form class="panel sbk-composer" data-sbk-form>
+      <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
+      <div class="sbk-unsent" data-sbk-unsent hidden><b>لم تُرسل الرسالة</b> <button type="button" class="btn small" data-sbk-retry>إعادة الإرسال</button></div>
+      <label class="f">الرسالة <textarea rows="2" maxlength="500" data-sbk-text placeholder="مثال: أموكسيسيلين 500 خلص من الرف"></textarea></label>
+      <div class="row mt">
+        <label class="btn small secondary">📷 صورة من الكاميرا <input type="file" accept="image/png,image/jpeg,image/webp" capture="environment" data-sbk-cam hidden></label>
+        <label class="btn small secondary">📎 صورة من ملف <input type="file" accept="image/png,image/jpeg,image/webp" multiple data-sbk-file hidden></label>
+        <button class="btn" type="submit" data-sbk-send>إرسال</button>
+        <span class="muted small" data-sbk-state></span>
+      </div></form>`;
+  const list = host.querySelector("[data-sbk-list]"), form = host.querySelector("[data-sbk-form]");
+  const text = form.querySelector("[data-sbk-text]"), sendBtn = form.querySelector("[data-sbk-send]");
+  const cam = form.querySelector("[data-sbk-cam]"), fileIn = form.querySelector("[data-sbk-file]");
+  const stateLine = form.querySelector("[data-sbk-state]"), unsent = form.querySelector("[data-sbk-unsent]");
+  const replyBar = form.querySelector("[data-sbk-replybar]"), replyWho = form.querySelector("[data-sbk-replywho]");
+  let replyTo = null, lastId = msgs.length ? msgs[msgs.length - 1].id : null, sendKey = null, busy = false;
+  const byId = new Map();
+  const node = (m) => { byId.set(m.id, m); const holder = document.createElement("ul"); holder.innerHTML = sbkBubble(m, canConv); return holder.firstElementChild; };
+  const paint = (rows) => rows.forEach((m) => list.append(node(m)));
+  const replace = (m) => { const old = list.querySelector(`[data-id="${CSS.escape(m.id)}"]`); if (old) old.replaceWith(node(m)); else byId.set(m.id, m); };
+  const shownIds = () => [...list.querySelectorAll("[data-id]")].map((n) => n.dataset.id).slice(-100);
+  const markSeen = async () => {
+    if (!lastId) return;
+    try { await api("/api/shortage-book/seen", { method: "POST", body: { id: lastId } }); setBookBadge(0); }
+    catch { /* لا اتصال: العدّاد يُصفَّر عند أول فتح */ }
+  };
+  paint(msgs);
+  list.scrollTop = list.scrollHeight;
+  markSeen();
+  const setReply = (m) => {
+    replyTo = m;
+    replyBar.hidden = !m;
+    replyWho.textContent = m ? `ردًّا على ${m.by_name || ""}: ${(m.body || "").slice(0, 60) || "صورة"}` : "";
+    if (m) text.focus();
+  };
+  form.querySelector("[data-sbk-replyoff]").addEventListener("click", () => setReply(null));
+  const files = () => [...(cam.files || []), ...(fileIn.files || [])];
+  const attach = () => { const n = files().length; stateLine.textContent = n ? `${n} صورة مختارة` : ""; };
+  cam.addEventListener("change", attach);
+  fileIn.addEventListener("change", attach);
+  const send = async () => {
+    if (busy) return;
+    const picked = files();
+    if (!text.value.trim() && !picked.length) { toast("اكتب الرسالة أو أضف صورة", true); return; }
+    if (picked.length > 4) { toast("أقصى عدد صور في الرسالة الواحدة 4", true); return; }
+    const fd = new FormData();
+    fd.append("text", text.value);
+    if (replyTo) fd.append("reply_to", replyTo.id);
+    picked.forEach((f) => fd.append("image", f, f.name));
+    busy = true; sendBtn.disabled = true; unsent.hidden = true;
+    // نفس المفتاح لكل محاولة إرسال لهذه الرسالة: إعادة الضغط بعد انقطاع تُعيد نفس الرسالة ولا تكتبها مرتين
+    sendKey = sendKey || newKey();
+    try {
+      const saved = await api("/api/shortage-book", { method: "POST", form: fd, _key: sendKey });
+      sendKey = null;
+      text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null);
+      // المؤشر (lastId) يتحرك من نتيجة الجلب وحدها، لا من الإرسال: رسالة زميل وصلت بعد آخر جلب وقبل
+      // رسالتي تبقى في الطريق، فلا يقفز فوقها الجلب القادم ولا تعدّها markSeen مقروءة
+      if (saved && saved.id) { list.append(node(saved)); list.scrollTop = list.scrollHeight; }
+    } catch (err) {
+      // النص والصور يبقون في مكانهم، وسطر واضح يقول إنها لم تُرسل مع زر إعادة
+      unsent.hidden = false;
+      toast(err.message, true);
+    } finally { busy = false; sendBtn.disabled = false; }
+  };
+  form.addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  form.querySelector("[data-sbk-retry]").addEventListener("click", () => send());
+  text.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Escape" && replyTo) setReply(null);
+  });
+  list.addEventListener("click", async (e) => {
+    const jump = e.target.closest(".sbk-quote");
+    if (jump) {
+      const t = list.querySelector(`[data-id="${CSS.escape(jump.dataset.jump)}"]`);
+      if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1200); }
+      return;
+    }
+    const b = e.target.closest("button");
+    if (!b) return;
+    const row = b.closest("[data-id]"), id = row && row.dataset.id, msg = byId.get(id) || null;
+    if (b.classList.contains("sbk-reply")) return setReply(msg);
+    if (b.classList.contains("sbk-conv")) return sbkConvert(id, null, (fresh) => replace(fresh));
+    const call = async (url, payload, okText) => {
+      b.disabled = true;
+      try { const res = await api(url, { method: "POST", body: payload }); if (res.message) replace(res.message); toast(okText); }
+      catch (err) { toast(err.message, true); }
+      finally { b.disabled = false; }
+    };
+    if (b.classList.contains("sbk-mark")) {
+      const cid = b.dataset.cid;
+      const conv = (msg?.conversions || []).find((c) => c.id === cid) || {};
+      // الضغط على العلامة المشتعلة يرفعها (خطوة واحدة للوراء)، والضغط على غيرها يعلّمها
+      const next = sbkMarkNext(conv.status || null, b.dataset.mark);
+      return call(`/api/shortage-book/${encodeURIComponent(id)}/conversions/${encodeURIComponent(cid)}/mark`, { status: next }, "✓ تغيّرت العلامة");
+    }
+  });
+  // تحديث كل عشر ثوانٍ: الجديد يُضاف، وما تغيّرت حالته (علامة أو تحويل أو اقتراح) تُعاد فقاعته وحدها
+  const timer = setInterval(async () => {
+    if (!document.contains(host)) { clearInterval(timer); return; }
+    if (document.hidden) return;
+    try {
+      const q = `/api/shortage-book?limit=50${lastId ? `&after=${encodeURIComponent(lastId)}` : ""}${shownIds().length ? `&ids=${encodeURIComponent(shownIds().join(","))}` : ""}`;
+      const res = await api(q);
+      (res.states || []).forEach((m) => replace(m));
+      const items = res.items || [];
+      const fresh = items.filter((m) => !list.querySelector(`[data-id="${CSS.escape(m.id)}"]`));
+      if (fresh.length) paint(fresh);
+      // المؤشر يتحرك بآخر ما ردّ به السيرفر، حتى لو كان كله معروضًا على الشاشة بالفعل: رسالتي أنا التي
+      // أضفتها بالضغط لا تُحرّك المؤشر، فبعد ٥٠ رسالة كانت الصفحة تُعاد ولا تتحرك أبدًا ورسالة الزميل تُقفز
+      if (items.length) { lastId = items[items.length - 1].id; markSeen(); }
+    } catch { /* الشبكة قطعت: المحاولة التالية */ }
+  }, 10000);
+}
+
+// عدّاد ما لم يُقرأ على رابط الكشكول في الشريط العلوي، وعلى زر شاشة البيع: يُحدَّث مع جرس الإشعارات كل دقيقة
+async function refreshBookBadge() {
+  if (!ME?.permissions?.includes("shortages.book") || document.hidden) return;
+  try { setBookBadge((await api("/api/shortage-book/settings")).unread); } catch { /* لا اتصال */ }
+}
+function setBookBadge(n) {
+  ["#sbkBadge", "#posBookBadge"].forEach((sel) => {
+    const b = $(sel);
+    if (!b) return;
+    b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n);
+  });
+}
+
+// زر شاشة البيع: الكشكول في ضغطة واحدة، ونافذة فوق الفاتورة، فلا يخرج البائع من بيعه ولا تضيع فاتورته
+async function openBookDialog() {
+  if (document.querySelector("dialog[data-sbk-dlg]")) return;
+  const dlg = document.createElement("dialog");
+  dlg.className = "approve sbk-dialog";
+  dlg.dataset.sbkDlg = "1";
+  dlg.innerHTML = `<div class="row between"><h2>كشكول النواقص</h2><button type="button" class="btn secondary" data-sbk-close>إغلاق</button></div>
+    <div data-sbk-host></div>`;
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.addEventListener("close", () => { dlg.remove(); $("#posQ")?.focus(); }, { once: true });
+  dlg.querySelector("[data-sbk-close]").addEventListener("click", () => dlg.close());
+  const st = await api("/api/shortage-book/settings");
+  const host = dlg.querySelector("[data-sbk-host]");
+  if (!st.enabled) {
+    const r = await api("/api/shortage-book?limit=50"), msgs = r.items || [];
+    host.innerHTML = `<p class="muted">الشكل الجديد مغلق، وهذه قائمة الرسائل. <a href="#/shortage-book">افتح الشاشة الكاملة</a></p>
+      <ul class="notes sbk-list">${msgs.map((m) => `<li><div class="grow"><div><b>${esc(m.by_name || "")}</b> <span class="muted">· ${esc(stamp(m.created_at))}</span></div>${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}</div></li>`).join("") || `<li class="muted">لا توجد رسائل بعد.</li>`}</ul>`;
+    return;
+  }
+  await bookChatInto(host, st);
+}
+
 // one message -> one item on the shortage list: pick the item, and the quantity asked for if it is known
-function sbkConvert(messageId) {
+function sbkConvert(messageId, prefill = null, done = null) {
   const dlg = document.createElement("dialog");
   dlg.className = "approve";
   dlg.innerHTML = `<form method="dialog"><h2>حوّل الرسالة إلى صنف في النواقص</h2>
     <label class="f mt">الصنف <input id="sbkQ" autocomplete="off" placeholder="اسم الصنف أو الباركود"></label>
     <div id="sbkRes" class="sbk-res"></div>
+    <div id="sbkDup" class="sbk-dup" hidden></div>
     <label class="f mt">الكمية المطلوبة (علب) — اختياري <input id="sbkQty" inputmode="numeric"></label>
     <p class="muted">يُسجَّل الصنف ناقصًا، ويُكتب نص الرسالة ملاحظةً عليه في شاشة النواقص. لو الرسالة أطول من ٢٠٠ حرف، الملاحظة تأخذ أول ٢٠٠ حرف، والنص كامل يبقى في الكشكول.</p>
     <div class="row mt"><button class="btn" value="ok" id="sbkGo" disabled>حوّل</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
@@ -12221,7 +12579,23 @@ function sbkConvert(messageId) {
   dlg.showModal();
   dlg.addEventListener("close", () => dlg.remove(), { once: true });
   let picked = null, seq = 0, timer = null;
-  const box = dlg.querySelector("#sbkRes");
+  const box = dlg.querySelector("#sbkRes"), dup = dlg.querySelector("#sbkDup"), go = dlg.querySelector("#sbkGo");
+  // الفحص على السيرفر قبل التحويل: الصنف ناقص في القائمة أو في طلبية لم تكتمل؟ البطاقة تقول ذلك وتعرض
+  // «أضف ملاحظتي»، والتحويل يمرّ كما هو: الملاحظة تُضاف إلى ملاحظة الصنف
+  const check = async (itemId) => {
+    dup.hidden = true;
+    dup.innerHTML = "";
+    go.textContent = "حوّل";
+    try {
+      const c = await api(`/api/shortage-book/${encodeURIComponent(messageId)}/check`, { method: "POST", body: { item_id: itemId } });
+      if (c.already_short || c.open_order) {
+        const why = c.already_short ? "الصنف ناقص في القائمة بالفعل" : "الصنف في طلبية لم تكتمل بعد";
+        dup.innerHTML = `<p class="muted">${esc(why)}${c.note ? ` — الملاحظة الحالية: <bdi>${esc(c.note)}</bdi>` : ""}</p>`;
+        dup.hidden = false;
+        go.textContent = "أضف ملاحظتي";
+      }
+    } catch { /* الفحص راحة: التحويل نفسه يفحص على السيرفر ويقول ما وجده */ }
+  };
   const search = async () => {
     const q = dlg.querySelector("#sbkQ").value.trim(), mine = ++seq;
     if (!q) { box.innerHTML = ""; return; }
@@ -12236,7 +12610,8 @@ function sbkConvert(messageId) {
         box.querySelectorAll(".sbk-pick").forEach((x) => x.classList.remove("on"));
         b.classList.add("on");
         picked = b.dataset.id;
-        dlg.querySelector("#sbkGo").disabled = false;
+        go.disabled = false;
+        check(picked);
       }));
     } catch (err) { if (mine === seq) toast(err.message, true); }
   };
@@ -12246,20 +12621,34 @@ function sbkConvert(messageId) {
     // (Codex on #800, P2: the old results stayed pickable after the text changed)
     picked = null;
     seq++;
-    dlg.querySelector("#sbkGo").disabled = true;
+    go.disabled = true;
+    go.textContent = "حوّل";
+    dup.hidden = true;
     box.innerHTML = "";
     clearTimeout(timer); timer = setTimeout(search, 250);
   });
+  if (prefill) {                                  // «تعديل» على اقتراح المساعد: الصنف والكمية جاهزين للتغيير
+    dlg.querySelector("#sbkQ").value = prefill.name || "";
+    if (prefill.qty) dlg.querySelector("#sbkQty").value = String(prefill.qty);
+    if (prefill.item_id) {
+      picked = prefill.item_id;
+      box.innerHTML = `<button type="button" class="chip sbk-pick on" data-id="${esc(prefill.item_id)}">${esc(prefill.name || "")}</button>`;
+      go.disabled = false;
+      check(picked);
+    }
+  }
   dlg.querySelector("form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (e.submitter?.value === "cancel") { dlg.close(); return; }
     if (!picked) return;
-    const btn = dlg.querySelector("#sbkGo");
+    const btn = go;
     btn.disabled = true;
     try {
-      await api(`/api/shortage-book/${encodeURIComponent(messageId)}/convert`,
+      const res = await api(`/api/shortage-book/${encodeURIComponent(messageId)}/convert`,
         { method: "POST", body: { item_id: picked, qty: dlg.querySelector("#sbkQty").value || null } });
-      dlg.close(); toast("✓ أُضيف إلى النواقص"); viewShortageBook();
+      dlg.close();
+      toast((res.warnings || []).length ? `✓ أُضيف إلى النواقص — ${res.warnings[0]}` : "✓ أُضيف إلى النواقص");
+      if (done && res?.message) done(res.message); else viewShortageBook();
     } catch (err) { toast(err.message, true); btn.disabled = false; }
   });
 }

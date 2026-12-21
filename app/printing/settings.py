@@ -127,7 +127,14 @@ def save_calibration(db: Database, ctx: Context, values: dict) -> dict:
     db.execute("UPDATE registers SET " + ", ".join(f"{k}=?" for k in keys)
                + " WHERE org_id=? AND branch_id=? AND id=?",
                (*[values[k] for k in keys], ctx.org_id, ctx.branch_id, ctx.register_id))
-    return {k: (row[k] if row is not None else None) for k in keys}
+    before = {k: (row[k] if row is not None else None) for k in keys}
+    if any(before[k] != values[k] for k in keys):
+        # M-024: the owner has just set this machine's label numbers by hand. The printing screen's line about a
+        # carried device that landed nowhere has been dealt with, so it goes — otherwise it stays until the next
+        # clean start and reads as "still missing" on a machine that prints fine.
+        from ..core import device_settings
+        device_settings.clear_skipped(device_settings.data_dir_for(db))
+    return before
 
 
 def label_barcode_source_ok(value) -> str:

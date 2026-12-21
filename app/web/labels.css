@@ -7,5 +7,6 @@ body { margin: 0; font-family: Tahoma, "Noto Sans Arabic", sans-serif; color: #0
 .lb .b { flex: 1; display: flex; min-height: 4mm; }
 .lb .b svg { width: 100%; height: 100%; fill: #000; }
 .lb .n { font-size: 8pt; font-weight: bold; direction: ltr; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb .n[dir="rtl"] { direction: rtl; }
 .lb .c b { font-size: 8pt; }
 @media screen { body.roll { display: flex; flex-wrap: wrap; gap: 4mm; padding: 4mm; background: #eee; } .lb { background: #fff; outline: 1px dashed #999; } }

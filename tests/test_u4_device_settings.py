@@ -287,6 +287,12 @@ class Screens(DBTestCase):
         # Codex P2 on #430: the restore uses the previewed copy, and another choice clears the preview
         self.assertIn('body: { source: p.source.id, groups }', js)
         self.assertIn('if (groups.includes("screen")) { ME.ui = await api("/api/settings/ui"); applyNav(); }', js)
+        # Review of 0884b v2: the first screen after a clean start must not show a clean ✓ when the carry file
+        # left a device unplaced — the label numbers on this machine are his to set by hand.
+        self.assertIn("carried && !leftDevices.length", js)
+        self.assertIn("pr.calibration_skipped", js.split("async function viewSetupPrinters")[1].split("async function")[0])
+        self.assertIn("SETUP_CARRIED_LEFT", js)
+        self.assertIn("CARRY_SKIP_ACTION", js.split("async function viewSetupPrinters")[1].split("async function")[0])
         self.assertIn('$("#dvSrc").addEventListener("change", () => { $("#dvPrev").innerHTML = ""; });', js)
         bat = (ROOT / "scripts" / "windows" / "launch-fresh-start.bat").read_text(encoding="ascii")
         exp = bat.index("export-device-settings")

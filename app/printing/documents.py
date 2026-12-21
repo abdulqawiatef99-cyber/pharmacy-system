@@ -14,7 +14,7 @@ from ..core import accounts, audit
 from ..core.permissions import Context
 from ..db import Database
 from . import escpos
-from .service import PrintFailed, require_destination
+from .service import PrintFailed, failure_text, require_destination
 
 log = logging.getLogger("pharm.print")
 
@@ -231,7 +231,9 @@ def _send(db: Database, ctx: Context, rows: Rows, cfg: dict, action: str, entity
     except escpos.PrinterError as e:
         with db.transaction():
             audit.record(db, ctx, action, entity, entity_id, after={"outcome": "not_printed", "error": str(e)[:200]})
-        raise PrintFailed(str(e)) from e
+        # the same helper the sale receipt uses: one place decides what a failed print says, in the screen's
+        # language — a document path used to put the exception's own English text on an Arabic screen
+        raise PrintFailed(failure_text(e, str(e))) from e
     with db.transaction():
         audit.record(db, ctx, action, entity, entity_id, after={"outcome": "sent"})
     return {"ok": True}

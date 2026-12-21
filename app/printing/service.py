@@ -159,14 +159,26 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
                              after={"drawer": open_drawer, "outcome": "not_printed", "error": str(e)[:200]})
         # A paper longer than the printer can be given has its own sentence: «الإيصال لم يطبع» sent the
         # cashier to check power and paper for a receipt that would never fit (review of PR 703, owner 8 Dec).
-        reason = (msg("print.receipt_too_long", length=f"{e.rows / 8000:.1f}", limit=f"{e.limit / 8000:.1f}")
-                  if isinstance(e, escpos.PrinterTooLong) else msg("print.receipt_failed"))
+        reason = failure_text(e)
         raise PrintFailed(reason, details={"drawer_opened": bool(drawer)}) from e
     with db.transaction():
         audit.record(db, ctx, "print.receipt", "sale", sale_id, after={"drawer": open_drawer, "outcome": "sent"})
         if open_drawer:
             audit.record(db, ctx, "cash.drawer_auto", "sale", sale_id, after={"with_receipt": True, "outcome": "sent"})
     return {"ok": True}
+
+
+def failure_text(e: Exception, fallback: str | None = None) -> str:
+    """Why the receipt did not print, in the words that send the cashier to the right place.
+
+    Each cause that is not the printer's own has its own sentence: a paper longer than the printer can take
+    (PrinterTooLong), and a copy of the program that cannot shape Arabic at all (ShapingMissing) — that one used
+    to say «راجع الطابعة (التشغيل، الورق، الاتصال)», which sends him to a cable and a roll for a missing library."""
+    if isinstance(e, escpos.ShapingMissing):
+        return msg("print.receipt_shaping_missing")
+    if isinstance(e, escpos.PrinterTooLong):
+        return msg("print.receipt_too_long", length=f"{e.rows / 8000:.1f}", limit=f"{e.limit / 8000:.1f}")
+    return msg("print.receipt_failed") if fallback is None else fallback
 
 
 def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes | None = None,
@@ -277,7 +289,9 @@ def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | Non
                               cashier="أمين صندوق تجريبي", given=given, return_days=return_window_days(db, ctx.org_id))
     except escpos.PrinterError as exc:
         log.warning("receipt sample: %s", exc)
-        raise ValidationFailed(msg("print.failed")) from exc
+        # the same helper as the counter: one cause, one sentence. The preview used to say «راجع الطابعة
+        # (التشغيل، الورق، الاتصال)» on the very screen that reports the library is missing
+        raise ValidationFailed(failure_text(exc, msg("print.failed"))) from exc
     buf = io.BytesIO()
     image.point(lambda p: 255 if p > escpos.THRESHOLD else 0, mode="1").save(buf, "PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -340,7 +354,7 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
     except Exception as e:  # noqa: BLE001 — the sale is saved; report the device problem, never fail the sale
         log.exception("checkout devices failed for sale %s", sale.get("id"))
         # a printing failure must reach the screen as words, never as a raw exception text (M-064)
-        out["message"] = msg("print.receipt_failed") if isinstance(e, escpos.PrinterError) \
+        out["message"] = failure_text(e) if isinstance(e, escpos.PrinterError) \
             else msg("print.checkout_devices_failed")
         out["receipt"] = "failed" if want_receipt else "none"
         out["drawer"] = "failed" if want_drawer and out["drawer"] == "none" else out["drawer"]
@@ -400,7 +414,17 @@ def printers(db: Database, ctx: Context) -> dict:
     """What the settings screen offers: the Windows printers on this PC and whether Arabic can be drawn."""
     ctx.require("settings.manage")
     return {"printers": escpos.windows_printers(), "shaping": escpos.shaping_available(),
+            "shaping_version": escpos.shaping_version(),
             "env": os.environ.get("PHARM_PRINTER", "none").strip() or "none"}
+
+
+def printers_payload(db: Database, ctx: Context) -> dict:
+    """/api/print/printers: the printer list the settings screen draws, plus the devices a carry file brought that
+    have no drawer on this machine (M-024). A separate builder so the printer list itself is untouched."""
+    from ..core import device_settings
+    out = printers(db, ctx)
+    out["calibration_skipped"] = device_settings.skipped_devices(device_settings.data_dir_for(db))
+    return out
 
 
 def print_test(db: Database, ctx: Context, target: str | None = None) -> dict:

@@ -24,6 +24,83 @@ PROGRAM_FILES = ["manage.py", "launcher.py", "release_bootstrap.py", "release_pr
 SHA_OLD, SHA_NEW = "a" * 40, "b" * 40
 
 
+class _WithoutIsJunction(type(Path())):
+    """A path as Python 3.11 has it: no is_junction, so _is_junction has to read the reparse tag."""
+    is_junction = None
+
+
+class TestPython311Compatibility(unittest.TestCase):
+    """The preflight accepts 3.11 (manage.py:422), so nothing on the update path may use an attribute that
+    only exists from 3.12. M-060 was hashlib.file_digest (every prepare died with AttributeError and the
+    update button answered 500 instead of an Arabic reason); Path.is_junction in _verify_tree was the same
+    bug, still in place until the 3.11 run of the installer rehearsal found it."""
+
+    def test_verify_tree_still_checks_a_junction_where_path_is_junction_does_not_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "release"
+            root.mkdir()
+            (root / "manage.py").write_text("x = 1\n", encoding="utf-8")
+            expected = {"manage.py": releases.file_sha256(root / "manage.py")}
+            real = getattr(Path, "is_junction", None)   # absent on 3.11: the very case this test is about
+            if real is not None:
+                del Path.is_junction
+            try:
+                su._verify_tree(root, expected)      # no AttributeError
+                self.assertFalse(su._is_junction(root))
+                self.assertEqual(su._is_junction(Path(tmp)), False)
+            finally:
+                if real is not None:
+                    Path.is_junction = real
+
+    def _junction(self, link: Path, target: Path, tmp: str) -> None:
+        """`mklink /J` needs no elevation, unlike `mklink /D`. If the runner refuses, say which red it is."""
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                              capture_output=True, text=True)
+        self.assertEqual(made.returncode, 0,
+                         f"this Windows runner refused to create a junction under {tmp} (mklink exit "
+                         f"{made.returncode}: {made.stdout}{made.stderr}). That is the environment refusing to "
+                         f"make a junction, not the reparse-tag fallback failing: this run says nothing either "
+                         f"way about _is_junction, and the fallback is still untested here.")
+
+    @unittest.skipUnless(os.name == "nt", "a junction is Windows only; the Windows CI job runs this")
+    def test_a_junction_is_still_refused_by_the_fallback(self):
+        """The reparse-tag fallback is what protects a 3.11 machine, and only Windows can show it refusing a
+        real junction. Both places that ask are covered: the root of the tree and a child inside an otherwise
+        valid tree (the per-entry check in the walk). The plain folder passing is the control: a wrong constant
+        would refuse everything and be caught here instead of shipping as protection that refuses nothing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root, elsewhere = Path(tmp) / "release", Path(tmp) / "elsewhere"
+            root.mkdir()
+            elsewhere.mkdir()
+            (root / "manage.py").write_text("x = 1\n", encoding="utf-8")
+            manifest = {"manage.py": releases.file_sha256(root / "manage.py")}
+            su._verify_tree(_WithoutIsJunction(root), manifest)          # a plain folder passes
+            self._junction(root / "inner", elsewhere, tmp)               # a junction inside a valid tree
+            with self.assertRaises(UpdateError):
+                su._verify_tree(_WithoutIsJunction(root), manifest)      # the per-entry check refuses it
+            linked = Path(tmp) / "linked"
+            self._junction(linked, root, tmp)
+            with self.assertRaises(UpdateError):
+                su._verify_tree(_WithoutIsJunction(linked), manifest)    # the root check refuses it
+
+    def test_verify_tree_still_refuses_a_symlink_where_path_is_junction_does_not_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "release"
+            root.mkdir()
+            (root / "manage.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "linked").symlink_to(root / "manage.py")
+            real = getattr(Path, "is_junction", None)
+            if real is not None:
+                del Path.is_junction
+            try:
+                with self.assertRaises(UpdateError):
+                    su._verify_tree(root, {"manage.py": releases.file_sha256(root / "manage.py")})
+            finally:
+                if real is not None:
+                    Path.is_junction = real
+
+
+
 def copy_program(dest: Path) -> None:
     for name in PROGRAM_FILES:
         shutil.copy2(REPO / name, dest / name)
