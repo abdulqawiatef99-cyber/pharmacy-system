@@ -4766,4 +4766,5 @@ window.I18N_EN = {
 "الشهادة جاهزة، وHTTPS مقفول دلوقتي: ركّبها على الموبايل الأول، وبعدين اضغط «شغّل HTTPS للموبايل» تحت": "The certificate is ready and HTTPS is off right now: install it on the phone first, then press Turn on HTTPS for phones below.",
 "الأسماء التي ليست تحت .local لم تدخل شهادة الصيدلية:": "Names that are not under .local were left out of the pharmacy certificate:",
 "افتح البرنامج بعنوان الجهاز على الشبكة، أو اجعل الاسم ينتهي بـ .local.": "Open the program by the PC's address on the network, or make the name end in .local.",
+"العنوان بقى:": "The address is now:",
 };

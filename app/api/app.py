@@ -158,10 +158,14 @@ def cookie_set(req: Request, resp, token: str, *, base: str = COOKIE, max_age: i
     resp.delete_cookie(other, path="/")
 
 
-def cookie_clear(req: Request, resp) -> None:
-    """Both names, whichever connection this is: the phone never keeps a session it cannot use."""
-    for n in (COOKIE, COOKIE + SECURE_COOKIE_SUFFIX, registers.COOKIE, registers.COOKIE + SECURE_COOKIE_SUFFIX):
+def cookie_clear(resp) -> None:
+    """Both names of the person's session, whichever connection this is: the phone never keeps a session it cannot
+    use. Never the drawer's cookie: that one says which device this is, not who is signed in, and the owner binds a
+    device and then signs out so that the cashier can sign in (Codex on 886)."""
+    for n in (COOKIE, COOKIE + SECURE_COOKIE_SUFFIX):
         resp.delete_cookie(n, path="/")
+
+
 MAX_JSON = 256 * 1024
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
@@ -1466,7 +1470,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for token in tokens:
             accounts.logout(db, token)
         resp = J({"ok": True})
-        cookie_clear(req, resp)          # both names: whichever connection the phone comes back on
+        cookie_clear(resp)          # both names: whichever connection the phone comes back on
         return resp
 
     @handler
@@ -2529,6 +2533,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({**cur, "addresses": [scheme_port.format(ip) + "/" for ip in _lan_addresses()],
                   "active_now": listening_lan, "launcher": os.environ.get("PHARM_LAUNCHER") == "1",
                   "https_ready": on, "https_port": mobile.port if on else None,
+                  # the plain address's port: a phone that switches https off goes there, its own page is gone
+                  "plain_port": getattr(mobile, "plain_port", None) or (None if on else port),
                   "https_error": getattr(mobile, "error", None) if cur["https"] else None,
                   "https_skipped": list(getattr(mobile, "skipped", ()) or ()),
                   "root_ca_url": ("/api/system/tls/root-ca"
