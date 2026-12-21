@@ -4768,6 +4768,8 @@ window.I18N_EN = {
 "افتح البرنامج بعنوان الجهاز على الشبكة، أو اجعل الاسم ينتهي بـ .local.": "Open the program by the PC's address on the network, or make the name end in .local.",
 "الرسائل والمهام": "Messages and tasks",
 "مهام مطلوبة مني": "Tasks asked of me",
+"مهمة متأخرة مطلوبة منك": "late tasks asked of you",
+"مهمة مفتوحة مطلوبة منك": "open tasks asked of you",
 "مهام طلبتها من غيري": "Tasks I asked of others",
 "الرسائل والمهام بين الموظفين": "Messages and tasks between the staff",
 "رسائل": "Messages",

@@ -12,6 +12,7 @@ from datetime import timedelta
 from app.core import accounts, people
 from app.core.clock import local_today
 from app.core.errors import Conflict, DomainError, Forbidden, NotFound, ValidationFailed
+from app.reports import service as reports
 from app.staff import messages as sm
 from tests.test_api import APICase, H
 
@@ -172,6 +173,9 @@ class TestTasks(Base):
         self.assertEqual([t["body"] for t in sm.tasks(self.db, self.a)["mine"]], ["متأخرة", "قريبة", "بلا يوم", "قديمة"])
         self.assertTrue(sm.tasks(self.db, self.a)["mine"][0]["overdue"])
         self.assertEqual(sm.summary(self.db, self.a)["overdue"], 1)
+        home = [(a["level"], a["text"]) for a in reports.home(self.db, self.a)["alerts"] if a["link"] == "#/messages"]
+        self.assertEqual(home, [("error", "1 مهمة متأخرة مطلوبة منك"), ("info", "2 مهمة مفتوحة مطلوبة منك")])
+        self.assertNotIn("#/messages", [a["link"] for a in reports.home(self.db, self.ctx)["alerts"]])
         with self.db.transaction():
             self.db.execute("UPDATE staff_messages SET done_at='2026-01-01T00:00:00.000000Z' WHERE id=?", (old["id"],))
         self.assertNotIn("قديمة", [t["body"] for t in sm.tasks(self.db, self.a)["mine"]])

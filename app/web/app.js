@@ -1455,7 +1455,7 @@ async function route() {
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
     // كشكول النواقص: عدّاد ما لم يُقرأ على رابطه في الشريط العلوي، ويُحدَّث مع الجرس كل دقيقة
     if (ME.permissions.includes("shortages.book")) { refreshBookBadge(); if (!route.sbkBadgeTimer) route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000); }
-    refreshStaffBadge();
+    if (setStaffBadge.user !== ME.user.id) { setStaffBadge(0); refreshStaffBadge(); }
     if (!route.staffMsgTimer) route.staffMsgTimer = setInterval(refreshStaffBadge, 60000);
   }
   refreshEstockFrame();
