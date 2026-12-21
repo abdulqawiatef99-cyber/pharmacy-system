@@ -3624,7 +3624,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if no is not None and not no.isdigit():
             raise ValidationFailed("رقم الفاتورة يجب أن يكون رقمًا")
         return J(Sales(db).list_sales(ctx_of(req), day=qp.get("day") or None, sale_no=int(no) if no else None,
-                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None))
+                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None,
+                                      with_colleagues=True))
 
     @handler
     async def sales_get(req):
