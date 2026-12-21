@@ -1919,3 +1919,236 @@ MESSAGES.update({    "print.label_barcode_source_invalid": {
         "ar": "صورة اللوجو فارغة (كلها بيضاء): اختر صورة فيها رسم ثم ارفعها من «صورة اللوجو» في «شكل الإيصال»",
         "en": "Logo picture is blank (all white): choose a picture that has a drawing in it, then upload it in «Logo picture» in «Receipt layout»",
     },})
+MESSAGES.update({
+    # ---------------------------------------- الشراء: كل رسائل فاتورة الشراء (863 review, 21/12)
+    # The purchase screen's refusals lived in app/purchasing/service.py as Arabic literals, so the English
+    # screen had no text for them and the gate in tests/test_rejection_messages.py could not see them.
+    "purchase.file_missing": {
+        "ar": "الملف غير موجود",
+        "en": "The file was not found",
+    },
+    "purchase.file_original_missing": {
+        "ar": "ملف الفاتورة الأصلي غير موجود على هذا الجهاز",
+        "en": "The invoice's original file is not on this computer",
+    },
+    "purchase.file_empty": {
+        "ar": "الملف فارغ",
+        "en": "The file is empty",
+    },
+    "purchase.file_too_large": {
+        "ar": "حجم الملف أكبر من المسموح",
+        "en": "The file is larger than allowed",
+    },
+    "purchase.file_already_invoice": {
+        "ar": "هذا الملف سُجّل من قبل كفاتورة",
+        "en": "This file was already recorded as an invoice",
+    },
+    "purchase.branch_missing": {
+        "ar": "لا يوجد فرع محدد للمستخدم",
+        "en": "The user has no branch selected",
+    },
+    "purchase.invoice_number_duplicate": {
+        "ar": "توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+        "en": "An invoice with the same number from the same supplier is already recorded",
+    },
+    "purchase.supplier_missing": {
+        "ar": "المورد غير موجود",
+        "en": "The supplier was not found",
+    },
+    "purchase.invoice_total_over_ceiling": {
+        "ar": "إجمالي الفاتورة أكبر من الحد المسموح",
+        "en": "The invoice total is larger than the allowed limit",
+    },
+    "purchase.invoice_missing": {
+        "ar": "الفاتورة غير موجودة",
+        "en": "The invoice was not found",
+    },
+    "purchase.pay_supplier_first": {
+        "ar": "حدد المورد قبل الدفع",
+        "en": "Choose the supplier before paying",
+    },
+    "purchase.pay_reference_required": {
+        "ar": "اكتب رقم التحويل أو العملية في «مرجع الدفع»",
+        "en": "Enter the transfer or transaction number in «Payment reference»",
+    },
+    "purchase.date_invalid": {
+        "ar": "التاريخ غير صحيح",
+        "en": "The date is not valid",
+    },
+    "purchase.order_invalid": {
+        "ar": "ترتيب غير صحيح",
+        "en": "The order is not valid",
+    },
+    "purchase.invoice_not_draft": {
+        "ar": "الفاتورة معتمدة أو ملغاة ولا يمكن تعديلها",
+        "en": "The invoice is approved or cancelled and cannot be edited",
+    },
+    "purchase.stale_version_other_user": {
+        "ar": "عُدّلت الفاتورة من مستخدم آخر، حدّث الصفحة",
+        "en": "The invoice was edited by another user: refresh the page",
+    },
+    "purchase.value_negative": {
+        "ar": "القيمة لا تكون بالسالب",
+        "en": "A value cannot be negative",
+    },
+    "purchase.paid_amount_invalid": {
+        "ar": "المبلغ المدفوع غير صحيح",
+        "en": "The amount paid is not valid",
+    },
+    "purchase.paid_amount_negative": {
+        "ar": "المبلغ المدفوع لا يكون بالسالب",
+        "en": "The amount paid cannot be negative",
+    },
+    "purchase.payment_method_missing": {
+        "ar": "اختر طريقة الدفع من القائمة",
+        "en": "Choose the payment method from the list",
+    },
+    "purchase.invoice_date_invalid": {
+        "ar": "تاريخ فاتورة المورد غير صحيح",
+        "en": "The supplier invoice date is not valid",
+    },
+    "purchase.invoice_date_future": {
+        "ar": "تاريخ فاتورة المورد بعد النهارده: مستحيل، راجع التاريخ",
+        "en": "The supplier invoice date is after today: impossible, check the date",
+    },
+    "purchase.line_missing": {
+        "ar": "السطر غير موجود",
+        "en": "The line was not found",
+    },
+    "purchase.item_missing": {
+        "ar": "الصنف غير موجود",
+        "en": "The item was not found",
+    },
+    "purchase.expiry_unreadable": {
+        "ar": "تاريخ صلاحية غير مفهوم (مثال: 05/2027)",
+        "en": "The expiry date is not understood (for example 05/2027)",
+    },
+    "purchase.item_name_required": {
+        "ar": "اسم الصنف مطلوب",
+        "en": "The item name is required",
+    },
+    "purchase.line_total_over_ceiling": {
+        "ar": "إجمالي السطر أكبر من الحد المسموح",
+        "en": "The line total is larger than the allowed limit",
+    },
+    "purchase.qty_with_bonus_over_ceiling": {
+        "ar": "الكمية مع البونص أكبر من الحد المسموح للصنف",
+        "en": "The quantity with the bonus is larger than the limit allowed for the item",
+    },
+    "purchase.merge_qty_first": {
+        "ar": "اكتب كمية السطرين الأول وبعدين ادمج",
+        "en": "Enter both lines' quantities first, then merge",
+    },
+    "purchase.merge_fix_tax": {
+        "ar": "صحّح ضريبة السطر وإجماليه قبل الدمج",
+        "en": "Correct the line's tax and total before merging",
+    },
+    "purchase.merge_needs_review": {
+        "ar": "في السطرين قيمة لم تُراجَع بعد؛ أكّدها أولًا ثم ادمج",
+        "en": "A value on the two lines has not been reviewed yet: confirm it first, then merge",
+    },
+    "purchase.merge_not_identical": {
+        "ar": "السطران غير متطابقين (الصنف والتشغيلة والصلاحية والسعر وهامش الموزع): لا يمكن دمجهما",
+        "en": "The two lines are not identical (item, batch, expiry, price and the distributor's margin): they cannot be merged",
+    },
+    "purchase.merge_changes_total": {
+        "ar": "السطران لن يُدمجا دون أن يتغير إجمالي الفاتورة؛ عدّل الكمية يدويًا",
+        "en": "The two lines cannot be merged without changing the invoice total: edit the quantity by hand",
+    },
+    "purchase.qty_positive": {
+        "ar": "الكمية لازم رقم صحيح أكبر من صفر",
+        "en": "The quantity must be a whole number greater than zero",
+    },
+    "purchase.split_expiry_unreadable": {
+        "ar": "الصلاحية غير مفهومة (مثال: 1128 أو 11/2028)",
+        "en": "The expiry is not understood (for example 1128 or 11/2028)",
+    },
+    "purchase.split_same_expiry": {
+        "ar": "هذه صلاحية السطر نفسها",
+        "en": "This is the line's own expiry",
+    },
+    "purchase.split_fix_tax": {
+        "ar": "صحّح ضريبة السطر وإجماليه قبل التقسيم",
+        "en": "Correct the line's tax and total before splitting",
+    },
+    "purchase.split_changes_total": {
+        "ar": "التقسيم كان هيغيّر إجمالي السطر؛ قسّمه يدويًا",
+        "en": "The split would change the line total: split it by hand",
+    },
+    "purchase.issue_not_overridable": {
+        "ar": "هذا التنبيه لا يمكن تجاوزه",
+        "en": "This warning cannot be overridden",
+    },
+    "purchase.issue_reason_required": {
+        "ar": "اكتب سبب واضح لقبول الفرق",
+        "en": "Write a clear reason for accepting the difference",
+    },
+    "purchase.issue_gone": {
+        "ar": "هذا الفرق غير موجود الآن في الفاتورة",
+        "en": "That difference is no longer on the invoice",
+    },
+    "purchase.stock_price_mode_missing": {
+        "ar": "اختر طريقة تسعير الرصيد",
+        "en": "Choose how the stock is priced",
+    },
+    "purchase.stock_price_review": {
+        "ar": "راجع سعر الرصيد الحالي قبل الاعتماد",
+        "en": "Review the current stock price before approving",
+    },
+    "purchase.invoice_date_future_approve": {
+        "ar": "تاريخ فاتورة المورد بعد النهارده: مستحيل، صحّح التاريخ قبل الاعتماد",
+        "en": "The supplier invoice date is after today: impossible, correct the date before approving",
+    },
+    "purchase.negative_amount": {
+        "ar": "في الفاتورة قيمة بالسالب؛ لا يمكن اعتمادها",
+        "en": "The invoice carries a negative amount and cannot be approved",
+    },
+    "purchase.negative_total": {
+        "ar": "إجمالي الفاتورة بالسالب (الخصم الإضافي أكبر من إجمالي الأصناف)؛ لا يمكن اعتمادها",
+        "en": "The invoice total is negative (the extra discount is larger than the lines' total) and it cannot be approved",
+    },
+    "purchase.price_changed": {
+        "ar": "الرصيد أو السعر تغيّر. راجع الأسعار مرة أخرى قبل الاعتماد",
+        "en": "The stock or the price changed: review the prices again before approving",
+    },
+    "purchase.cancel_reason_required": {
+        "ar": "اكتب سبب إلغاء فاتورة الشراء",
+        "en": "Write the reason for cancelling the purchase invoice",
+    },
+    "purchase.stale_version": {
+        "ar": "عُدّلت الفاتورة، حدّث الصفحة",
+        "en": "The invoice was edited: refresh the page",
+    },
+    "purchase.invoice_already_cancelled": {
+        "ar": "الفاتورة ملغاة بالفعل",
+        "en": "The invoice is already cancelled",
+    },
+    "purchase.stock_not_available": {
+        "ar": "الكمية غير متاحة في المخزون (ربما بيعت)",
+        "en": "That quantity is not available in stock (it may have sold)",
+    },
+    "purchase.paid_over_total": {
+        "ar": "المدفوع ({paid} ج) أكبر من إجمالي الفاتورة ({total} ج): مستحيل، والدفعة المقدمة من شاشة دفع الموردين",
+        "en": "The amount paid ({paid} EGP) is larger than the invoice total ({total} EGP): impossible, and the deposit is made from the suppliers' payment screen",
+    },
+    "purchase.paid_over_due": {
+        "ar": "المورد عنده رصيد لنا؛ المستحق بعد هذه الفاتورة {due} ج فقط. اكتب المدفوع الآن بحد أقصى هذا المبلغ أو اختر آجل",
+        "en": "The supplier has a balance owed to us; what this invoice leaves due is {due} EGP only. Enter the amount paid now at most this, or choose credit",
+    },
+    "purchase.fields_not_editable": {
+        "ar": "حقول غير قابلة للتعديل: {fields}",
+        "en": "Fields that cannot be edited: {fields}",
+    },
+    "purchase.tax_included_invalid": {
+        "ar": "اختر إذا كانت ضريبة السطر مضافة أو مشمولة",
+        "en": "Choose whether the line tax is added on top or included",
+    },
+    "purchase.value_invalid": {
+        "ar": "قيمة غير صحيحة: {field}",
+        "en": "A value is not valid: {field}",
+    },
+    "purchase.split_too_big": {
+        "ar": "الكمية لازم أقل من كمية السطر ({qty})",
+        "en": "The quantity must be less than the line's quantity ({qty})",
+    },
+})

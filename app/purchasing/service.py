@@ -25,6 +25,7 @@ from ..catalog.normalize import normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -153,7 +154,7 @@ class Purchasing:
                         " purchase_invoices pi WHERE pi.org_id=f.org_id AND pi.source_file_id=f.id)",
                         (file_id, ctx.org_id))
         if not r:
-            raise NotFound("الملف غير موجود")
+            raise NotFound(msg("purchase.file_missing"))
         # the registered path is a record of where the file was written, not where to read it: after a restore
         # into another folder (or on another PC) the old absolute path may still exist, and reading it made a
         # restore look complete with the restored copy missing (#324 X26). Same layout as the backup uses.
@@ -165,7 +166,7 @@ class Purchasing:
         sub = (parent,) if parent in ORG_FOLDERS and parent != r["org_id"] else ()
         path = self.s.upload_dir.joinpath(r["org_id"], *sub, stored.name)
         if stored.name in ("", ".", "..") or not path.is_file():
-            raise NotFound("ملف الفاتورة الأصلي غير موجود على هذا الجهاز")
+            raise NotFound(msg("purchase.file_original_missing"))
         return path.read_bytes(), r["mime_type"], r["filename"]
 
     # ------------------------------------------------------------ import
@@ -174,9 +175,9 @@ class Purchasing:
         ctx.require("purchases.create")
         accounts.require_feature(self.db, ctx, "purchasing")
         if not data:
-            raise ValidationFailed("الملف فارغ")
+            raise ValidationFailed(msg("purchase.file_empty"))
         if len(data) > self.s.max_upload_bytes:
-            raise ValidationFailed("حجم الملف أكبر من المسموح")
+            raise ValidationFailed(msg("purchase.file_too_large"))
         kind, mime = files.sniff(data, filename)
         if supplier_id:
             catalog.get_supplier(self.db, ctx, supplier_id)
@@ -186,7 +187,7 @@ class Purchasing:
             "SELECT pi.id FROM purchase_invoices pi JOIN source_files f ON f.id=pi.source_file_id"
             " WHERE pi.org_id=? AND f.sha256=? AND pi.status<>'cancelled'", (ctx.org_id, sha))
         if dup:
-            raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+            raise Conflict(msg("purchase.file_already_invoice"), code="duplicate_file",
                            details={"invoice_id": dup["id"]})
 
         extracted = files.extract_structured(kind, data)
@@ -240,7 +241,7 @@ class Purchasing:
     def _create_from_extraction(self, ctx: Context, ex: ExtractedInvoice, kind: str,
                                 file_id: str | None, supplier_id: str | None) -> str:
         if not ctx.branch_id:
-            raise ValidationFailed("لا يوجد فرع محدد للمستخدم")
+            raise ValidationFailed(msg("purchase.branch_missing"))
         if supplier_id:      # a supplier id typed by the caller: this pharmacy's own, or nothing is created (#324 S5/X11)
             self._own_supplier(ctx, supplier_id)
         # a supplier name read with low confidence is never linked by itself: the invoice's liability would go
@@ -257,7 +258,7 @@ class Purchasing:
         if supplier_id and ex.invoice_no:
             dup = self.duplicate_of(ctx, supplier_id, ex.invoice_no)
             if dup:
-                raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                raise Conflict(msg("purchase.invoice_number_duplicate"),
                                code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         rows = []
@@ -267,7 +268,7 @@ class Purchasing:
         # inside a write transaction and are out of this patch's scope: _rematch (from update_header) and add_line.
         dup = self._duplicate_file_id(ctx, file_id)   # the same file twice: refuse before the matching work
         if dup:
-            raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+            raise Conflict(msg("purchase.file_already_invoice"), code="duplicate_file",
                            details={"invoice_id": dup})
         for n, l in enumerate(ex.lines, start=1):
             row = {
@@ -289,7 +290,7 @@ class Purchasing:
             # import_file before either draft existed, and both could be approved (#324 S18)
             dup = self._duplicate_file_id(ctx, file_id)
             if dup:
-                raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+                raise Conflict(msg("purchase.file_already_invoice"), code="duplicate_file",
                                details={"invoice_id": dup})
             # the program's own serial (0041, owner: shown next to the supplier's invoice number), per branch
             self.db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'purchase',1)"
@@ -330,7 +331,7 @@ class Purchasing:
 
     def _own_supplier(self, ctx: Context, supplier_id: str) -> None:
         if not self.db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id)):
-            raise NotFound("المورد غير موجود")
+            raise NotFound(msg("purchase.supplier_missing"))
 
     def _apply_match(self, ctx: Context, row: dict, supplier_id: str | None) -> None:
         r = matching.match_line(self.db, ctx.org_id, raw_name=row["raw_name"],
@@ -355,7 +356,7 @@ class Purchasing:
             (inv_id, ctx.org_id))]
         comp = validation.computed_total(inv, lines)
         if comp is not None and abs(comp) > MAX_SAFE:
-            raise ValidationFailed("إجمالي الفاتورة أكبر من الحد المسموح")
+            raise ValidationFailed(msg("purchase.invoice_total_over_ceiling"))
         # lines being typed may still lack qty/total: sort without comparing None to int
         h = hashlib.sha256(json.dumps(sorted(
             # the distributor's margin only when there is one: invoices without it keep the hash they had (B3)
@@ -373,7 +374,7 @@ class Purchasing:
         ctx.require("purchases.read")
         r = self.db.one("SELECT branch_id FROM purchase_invoices WHERE id=? AND org_id=?", (inv_id, ctx.org_id))
         if not r:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("purchase.invoice_missing"))
         return replace(ctx, branch_id=r["branch_id"])
 
     def scan_item(self, ctx: Context, inv_id: str, raw: str) -> dict:
@@ -427,7 +428,7 @@ class Purchasing:
         r = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                         (inv_id, ctx.org_id))
         if not r:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("purchase.invoice_missing"))
         lines = [dict(x) for x in self.db.all(
             "SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=? ORDER BY line_no",
             (inv_id, ctx.org_id))]
@@ -541,17 +542,15 @@ class Purchasing:
             return None
         amount = net_total if plan["amount"] is None else plan["amount"]
         if amount > net_total:
-            raise ValidationFailed(f"المدفوع ({amount / 100:,.2f} ج) أكبر من إجمالي الفاتورة ({net_total / 100:,.2f} ج):"
-                                   " مستحيل، والدفعة المقدمة من شاشة دفع الموردين", code="pay_above_total")
+            raise ValidationFailed(msg("purchase.paid_over_total", paid=f"{amount / 100:,.2f}", total=f"{net_total / 100:,.2f}"), code="pay_above_total")
         if amount <= 0:
             return None
         if not inv["supplier_id"]:
-            raise ValidationFailed("حدد المورد قبل الدفع")
+            raise ValidationFailed(msg("purchase.pay_supplier_first"))
         from ..procurement import suppliers
         due = suppliers.balance(self.db, ctx.org_id, inv["supplier_id"]) + net_total
         if amount > max(due, 0):     # the supplier already holds money of ours: that credit is used first (review P2)
-            raise ValidationFailed(f"المورد عنده رصيد لينا؛ المستحق بعد الفاتورة دي {max(due, 0) / 100:,.2f} ج بس."
-                                   " اكتب المدفوع دلوقتي بحد أقصى ده أو اختار آجل", code="pay_above_due",
+            raise ValidationFailed(msg("purchase.paid_over_due", due=f"{max(due, 0) / 100:,.2f}"), code="pay_above_due",
                                    details={"due": max(due, 0), "amount": amount})
         ctx.require("suppliers.pay")
         from ..finance import money
@@ -560,7 +559,7 @@ class Purchasing:
             money.drawer_check(self.db, ctx, amount)       # an open shift, and never below zero
         elif src != money.OUTSIDE and not plan["ref"] and \
                 money._account(self.db, ctx, src)["kind"] in ("bank", "wallet"):    # the kind only, no balance (Codex P2)
-            raise ValidationFailed("اكتب رقم التحويل أو العملية في «مرجع الدفع»", code="pay_ref_required")
+            raise ValidationFailed(msg("purchase.pay_reference_required"), code="pay_ref_required")
         return {**plan, "amount": amount}
 
     def pay_plan(self, ctx: Context, inv: dict) -> dict:
@@ -650,7 +649,7 @@ class Purchasing:
             try:
                 d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
             except ValueError:
-                raise ValidationFailed("التاريخ غير صحيح")
+                raise ValidationFailed(msg("purchase.date_invalid"))
             where += " AND coalesce(pi.invoice_date, substr(pi.created_at,1,10)) BETWEEN ? AND ?"
             params += [d1.isoformat(), d2.isoformat()]
             dated = True
@@ -660,7 +659,7 @@ class Purchasing:
              date_to: str | None = None, supplier_id: str | None = None, order: str | None = None) -> list[dict]:
         ctx.require("purchases.read")
         if (order or "newest") not in LIST_ORDERS:
-            raise ValidationFailed("ترتيب غير صحيح")
+            raise ValidationFailed(msg("purchase.order_invalid"))
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
         # owner decision F1 (17/11) / review full-2026-12-04 M-039: the invoice's own money columns are the
         # owner's too, not only the invoice screen's - the list and its totals used to hand them to every
@@ -698,11 +697,11 @@ class Purchasing:
         inv = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                           (inv_id, ctx.org_id))
         if not inv:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("purchase.invoice_missing"))
         if inv["status"] != "draft":
-            raise Conflict("الفاتورة معتمدة أو ملغاة ولا يمكن تعديلها", code="not_draft")
+            raise Conflict(msg("purchase.invoice_not_draft"), code="not_draft")
         if version is not None and inv["version"] != version:
-            raise Conflict("عُدّلت الفاتورة من مستخدم آخر، حدّث الصفحة", code="stale_version",
+            raise Conflict(msg("purchase.stale_version_other_user"), code="stale_version",
                            details={"current_version": inv["version"]})
         return dict(inv)
 
@@ -713,7 +712,7 @@ class Purchasing:
         ctx.require("purchases.edit")
         bad = set(changes) - EDITABLE_HEADER_FIELDS
         if bad:
-            raise ValidationFailed(f"حقول غير قابلة للتعديل: {', '.join(sorted(bad))}")
+            raise ValidationFailed(msg("purchase.fields_not_editable", fields=", ".join(sorted(bad))))
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             clean = {}
@@ -724,18 +723,18 @@ class Purchasing:
                     try:
                         v = whole_number(v)          # piasters: 100.5 or true is refused, never cut
                     except (TypeError, ValueError):
-                        raise ValidationFailed(f"قيمة غير صحيحة: {k}")
+                        raise ValidationFailed(msg("purchase.value_invalid", field=k))
                     if v < 0:
-                        raise ValidationFailed("القيمة لا تكون بالسالب")
+                        raise ValidationFailed(msg("purchase.value_negative"))
                 if k in ("extra_discount", "extra_tax") and v is None:
                     v = 0
                 if k == "pay_amount" and v is not None:
                     try:
                         v = whole_number(v)
                     except (TypeError, ValueError):
-                        raise ValidationFailed("المبلغ المدفوع غير صحيح")
+                        raise ValidationFailed(msg("purchase.paid_amount_invalid"))
                     if v < 0:
-                        raise ValidationFailed("المبلغ المدفوع لا يكون بالسالب")
+                        raise ValidationFailed(msg("purchase.paid_amount_negative"))
                 if k == "pay_source":
                     v = (str(v).strip() or None) if v is not None else None
                     if v not in (None, PAY_CREDIT, "drawer", "treasury", "outside"):
@@ -744,7 +743,7 @@ class Purchasing:
                             v = money.resolve(self.db, ctx, v)
                             money._account(self.db, ctx, v)
                         except NotFound:
-                            raise ValidationFailed("اختر طريقة الدفع من القائمة", code="unknown_source")
+                            raise ValidationFailed(msg("purchase.payment_method_missing"), code="unknown_source")
                 if k == "pay_ref":
                     v = (str(v or "").strip()[:60]) or None
                 if k == "invoice_date" and v:
@@ -756,11 +755,11 @@ class Purchasing:
                         try:
                             iso = date.fromisoformat(str(v)).isoformat()
                         except (TypeError, ValueError):
-                            raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                            raise ValidationFailed(msg("purchase.invoice_date_invalid"))
                     d = date.fromisoformat(iso)
                     from ..sales.service import local_today
                     if d > local_today():          # U2-0: a supplier invoice is never dated after today
-                        raise ValidationFailed("تاريخ فاتورة المورد بعد النهارده: مستحيل، راجع التاريخ",
+                        raise ValidationFailed(msg("purchase.invoice_date_future"),
                                                code="invoice_date_future")
                     v = d.isoformat()
                 clean[k] = v
@@ -769,7 +768,7 @@ class Purchasing:
                 dup = self.duplicate_of(ctx, clean.get("supplier_id", inv["supplier_id"]), clean["invoice_no"],
                                         exclude_id=inv_id)
                 if dup:
-                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                    raise Conflict(msg("purchase.invoice_number_duplicate"),
                                    code="duplicate_invoice", details={"invoice_id": dup})
             if clean:
                 sets = ", ".join(f"{k}=?" for k in clean)
@@ -777,7 +776,7 @@ class Purchasing:
                     self.db.execute(f"UPDATE purchase_invoices SET {sets} WHERE id=?",
                                     (*clean.values(), inv_id))
                 except sqlite3.IntegrityError as e:
-                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                    raise Conflict(msg("purchase.invoice_number_duplicate"),
                                    code="duplicate_invoice") from e
                 after = dict(clean)
                 if "supplier_id" in clean and (clean["supplier_id"] or None) != (inv["supplier_id"] or None):
@@ -814,13 +813,13 @@ class Purchasing:
         ctx.require("purchases.edit")
         bad = set(changes) - EDITABLE_LINE_FIELDS - {"confirm_fields"}
         if bad:
-            raise ValidationFailed(f"حقول غير قابلة للتعديل: {', '.join(sorted(bad))}")
+            raise ValidationFailed(msg("purchase.fields_not_editable", fields=", ".join(sorted(bad))))
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             line = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=?"
                                " AND org_id=?", (line_id, inv_id, ctx.org_id))
             if not line:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             line = dict(line)
             before = {k: line.get(k) for k in changes if k != "confirm_fields"}
             src, conf = json.loads(line["field_sources"]), json.loads(line["field_confidence"])
@@ -836,7 +835,7 @@ class Purchasing:
                     if v:
                         if not self.db.one("SELECT 1 FROM items WHERE id=? AND org_id=?"
                                            " AND status='active'", (v, ctx.org_id)):
-                            raise NotFound("الصنف غير موجود")
+                            raise NotFound(msg("purchase.item_missing"))
                         upd.update(item_id=v, match_status="confirmed", match_method=(
                             line["match_method"] if v == line["item_id"] and line["match_method"]
                             else "manual"))
@@ -866,13 +865,13 @@ class Purchasing:
                     upd[k] = v
                 elif k == "tax_included":
                     if v is not None and (type(v) is not int or v not in (0, 1)):
-                        raise ValidationFailed("اختار إذا كانت ضريبة السطر مضافة أو مشمولة")
+                        raise ValidationFailed(msg("purchase.tax_included_invalid"), code="tax_included_invalid")
                     upd[k] = v
                 elif k == "expiry_date":
                     if v:
                         iso, prec = parse_expiry(v, compact=True)
                         if not iso:
-                            raise ValidationFailed("تاريخ صلاحية غير مفهوم (مثال: 05/2027)")
+                            raise ValidationFailed(msg("purchase.expiry_unreadable"))
                         upd.update(expiry_date=iso, expiry_precision=prec)
                     else:
                         upd.update(expiry_date=None, expiry_precision=None)
@@ -880,7 +879,7 @@ class Purchasing:
                     upd[k] = (str(v).strip().upper() or None) if v else None
                 elif k == "raw_name":
                     if not str(v or "").strip():
-                        raise ValidationFailed("اسم الصنف مطلوب")
+                        raise ValidationFailed(msg("purchase.item_name_required"))
                     upd[k] = str(v).strip()
                 if k != "item_id":
                     src[k], conf[k] = "user", 1.0
@@ -903,11 +902,11 @@ class Purchasing:
                     raise ValidationFailed(validation.MESSAGES[code], code=code)
             amount = validation.effective_amount(merged, draft=True)
             if amount is not None and abs(amount) > MAX_SAFE:
-                raise ValidationFailed("إجمالي السطر أكبر من الحد المسموح")
+                raise ValidationFailed(msg("purchase.line_total_over_ceiling"))
             if merged["item_id"] and merged["qty"]:
                 item = catalog.item_row(self.db, ctx, merged["item_id"])
                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
-                    raise ValidationFailed("الكمية مع البونص أكبر من الحد المسموح للصنف")
+                    raise ValidationFailed(msg("purchase.qty_with_bonus_over_ceiling"))
             if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
                 # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
                 # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
@@ -943,11 +942,11 @@ class Purchasing:
                             " WHERE invoice_id=?", (inv_id,))["n"]
             name = str(data.get("raw_name") or "").strip()
             if not name and not data.get("item_id"):
-                raise ValidationFailed("اسم الصنف مطلوب")
+                raise ValidationFailed(msg("purchase.item_name_required"))
             if not name:
                 it = catalog.item_row(self.db, ctx, data["item_id"])
                 if not it:
-                    raise NotFound("الصنف غير موجود")
+                    raise NotFound(msg("purchase.item_missing"))
                 name = it["name_en"] or it["name_ar"]
             row = {"id": new_id(), "invoice_id": inv_id, "org_id": ctx.org_id, "line_no": n,
                    "raw_name": name, "raw_code": None, "raw_barcode": data.get("raw_barcode"),
@@ -977,7 +976,7 @@ class Purchasing:
             line = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=?"
                                " AND org_id=?", (line_id, inv_id, ctx.org_id))
             if not line:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             self.db.execute("DELETE FROM purchase_invoice_lines WHERE id=?", (line_id,))
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
@@ -994,24 +993,24 @@ class Purchasing:
             a, b = (self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",
                                 (x, inv_id, ctx.org_id)) for x in (line_id, other_id))
             if not a or not b or line_id == other_id:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             keys = ("item_id", "public_price", "discount_bp", "unit_net_price", "expiry_date", "expiry_precision",
                     "distributor_margin")
             # a value still waiting for a person (low-confidence reading, unconfirmed match) is never merged away
             # (Codex P1 on #406): it is confirmed first
             if a["qty"] is None or b["qty"] is None:
-                raise ValidationFailed("اكتب كمية السطرين الأول وبعدين ادمج", code="not_mergeable")
+                raise ValidationFailed(msg("purchase.merge_qty_first"), code="not_mergeable")
             for ln in (a, b):
                 if ln["tax_included"] is not None and validation.line_total_mismatch(dict(ln)):
-                    raise ValidationFailed("صحّح ضريبة السطر وإجماليه قبل الدمج", code="line_total_mismatch")
+                    raise ValidationFailed(msg("purchase.merge_fix_tax"), code="line_total_mismatch")
                 src, conf = json.loads(ln["field_sources"] or "{}"), json.loads(ln["field_confidence"] or "{}")
                 if ln["match_status"] == "suggested" or any(c < validation.LOW_CONFIDENCE and src.get(f) != "user"
                                                             for f, c in conf.items()):
-                    raise ValidationFailed("في السطرين قيمة لسه محتاجة مراجعة؛ أكّدها الأول وبعدين ادمج",
+                    raise ValidationFailed(msg("purchase.merge_needs_review"),
                                            code="not_mergeable")
             if not a["item_id"] or a["tax_included"] != b["tax_included"] or any(a[k] != b[k] for k in keys) or \
                     (a["batch_no"] or "").strip().upper() != (b["batch_no"] or "").strip().upper():
-                raise ValidationFailed("السطرين مش متطابقين (الصنف والتشغيلة والصلاحية والسعر وهامش الموزع): مينفعش يتدمجوا",
+                raise ValidationFailed(msg("purchase.merge_not_identical"),
                                        code="not_mergeable")
             # in payable amounts (validation.effective_amount): a total printed without tax on one line and with
             # tax on the other must not change what the invoice pays (Codex P1 on #406)
@@ -1023,7 +1022,7 @@ class Purchasing:
                       else (pay_a + pay_b if pay_a is not None and pay_b is not None else None)}
             if (pay_a is None) != (pay_b is None) or (merged["line_total"] is None and (a["line_total"], b["line_total"]) != (None, None)) \
                     or (pay_a is not None and validation.line_amount(merged, draft=True) != pay_a + pay_b):
-                raise ValidationFailed("السطرين مش هيتدمجوا من غير ما إجمالي الفاتورة يتغير؛ عدّل الكمية يدويًا", code="not_mergeable")
+                raise ValidationFailed(msg("purchase.merge_changes_total"), code="not_mergeable")
             sources = json.loads(a["field_sources"])
             if a["tax_included"] is not None and merged["line_total"] is not None:
                 sources["line_total"] = "allocated"
@@ -1044,10 +1043,10 @@ class Purchasing:
         with the same item and prices; the original keeps the rest. The bonus stays on the original line."""
         ctx.require("purchases.edit")
         if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
-            raise ValidationFailed("الكمية لازم رقم صحيح أكبر من صفر")
+            raise ValidationFailed(msg("purchase.qty_positive"))
         iso, prec = parse_expiry(expiry, compact=True)
         if not iso:
-            raise ValidationFailed("الصلاحية مش مفهومة (مثال: 1128 أو 11/2028)")
+            raise ValidationFailed(msg("purchase.split_expiry_unreadable"))
         from ..sales.service import local_today
         if date.fromisoformat(iso) < local_today():
             raise ValidationFailed(validation.MESSAGES["expired"], code="expired")
@@ -1058,13 +1057,13 @@ class Purchasing:
             a = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",
                             (line_id, inv_id, ctx.org_id))
             if not a:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             if not a["qty"] or qty >= a["qty"]:
-                raise ValidationFailed(f"الكمية لازم أقل من كمية السطر ({a['qty'] or 0})", code="split_too_big")
+                raise ValidationFailed(msg("purchase.split_too_big", qty=a['qty'] or 0), code="split_too_big")
             if iso == a["expiry_date"]:
-                raise ValidationFailed("دي نفس صلاحية السطر")
+                raise ValidationFailed(msg("purchase.split_same_expiry"))
             if a["tax_included"] is not None and validation.line_total_mismatch(dict(a)):
-                raise ValidationFailed("صحّح ضريبة السطر وإجماليه قبل التقسيم", code="line_total_mismatch")
+                raise ValidationFailed(msg("purchase.split_fix_tax"), code="line_total_mismatch")
             # whole piasters: the new line takes its share rounded down, the original keeps the rest, so the two always
             # add up to what the line had (independent review: a None share dropped the tax from the invoice)
             half_up = lambda v: None if v is None else (2 * v * qty + a["qty"]) // (2 * a["qty"])   # noqa: E731
@@ -1099,7 +1098,7 @@ class Purchasing:
                 self.db.execute("UPDATE purchase_invoice_lines SET line_total=? WHERE id=? AND org_id=?",
                                 (row["line_total"], row["id"], ctx.org_id))
             if pay is not None and validation.line_amount(row, draft=True) + validation.line_amount(rest, draft=True) != pay:
-                raise ValidationFailed("التقسيم كان هيغيّر إجمالي السطر؛ قسّمه يدويًا", code="split_changes_total")
+                raise ValidationFailed(msg("purchase.split_changes_total"), code="split_changes_total")
             self.db.execute("UPDATE purchase_invoice_lines SET qty=?, line_total=?, tax_amount=?, field_sources=?"
                             " WHERE id=? AND org_id=?",
                             (rest["qty"], rest["line_total"], rest["tax_amount"], json.dumps(rest_sources),
@@ -1122,7 +1121,7 @@ class Purchasing:
             inv, lines = self._load(ctx, inv_id)
             line = next((l for l in lines if l["id"] == line_id), None)
             if not line:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             data = {"name_en": line["raw_name"], **item}
             if ctx.allowed("items.price"):
                 data.setdefault("public_price", line["public_price"])
@@ -1136,9 +1135,9 @@ class Purchasing:
         """Accept a known discrepancy (e.g. supplier rounding) with a written reason."""
         ctx.require("purchases.approve")
         if code not in validation.ACKNOWLEDGEABLE:
-            raise ValidationFailed("هذا التنبيه لا يمكن تجاوزه")
+            raise ValidationFailed(msg("purchase.issue_not_overridable"))
         if len((reason or "").strip()) < 5:
-            raise ValidationFailed("اكتب سبب واضح لقبول الفرق")
+            raise ValidationFailed(msg("purchase.issue_reason_required"))
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             lines = [dict(r) for r in self.db.all(
@@ -1147,7 +1146,7 @@ class Purchasing:
             now = next((i for i in self.issues(ctx, dict(inv), lines)
                         if i.code == code and (i.line_id or None) == (line_id or None)), None)
             if now is None:
-                raise ValidationFailed("هذا الفرق غير موجود الآن في الفاتورة", code="issue_not_found")
+                raise ValidationFailed(msg("purchase.issue_gone"), code="issue_not_found")
             acks = json.loads(inv["acknowledged_issues"])
             # the figures accepted are kept with the reason: the acceptance covers this difference only (#324 S25)
             acks.append({"code": code, "line_id": line_id, "reason": reason.strip(), "details": now.details,
@@ -1227,7 +1226,7 @@ class Purchasing:
     def set_price_review_default(self, ctx: Context, value: str) -> str:
         ctx.require("settings.manage")
         if value not in ("keep", "all", "per_batch"):
-            raise ValidationFailed("اختار طريقة تسعير الرصيد")
+            raise ValidationFailed(msg("purchase.stock_price_mode_missing"))
         with self.db.transaction():
             previous = self.price_review_default(ctx)
             self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'purchase_price_default', ?)"
@@ -1247,19 +1246,19 @@ class Purchasing:
         changes = review["changes"]
         if require_review and changes and (not isinstance(decisions, dict) or token != review["token"]
                                            or decisions.keys() != {c["item_id"] for c in changes}):
-            raise Conflict("راجع سعر الرصيد الحالي قبل الاعتماد", code="purchase_price_review")
+            raise Conflict(msg("purchase.stock_price_review"), code="purchase_price_review")
         recorded = []
         for change in changes:
             choice = (decisions or {}).get(change["item_id"], {"mode": "keep"})
             if not isinstance(choice, dict) or choice.get("mode") not in ("keep", "all", "per_batch"):
-                raise ValidationFailed("اختار طريقة تسعير الرصيد")
+                raise ValidationFailed(msg("purchase.stock_price_mode_missing"))
             mode = choice["mode"]
             if mode != "keep":
                 ctx.require("items.price")      # #448: repricing stock needs price authority; "keep" does not
             selected = choice.get("batches", []) if mode == "per_batch" else []
             ids = {b["id"] for b in change["batches"]}
             if not isinstance(selected, list) or any(not isinstance(b, str) or b not in ids for b in selected):
-                raise ValidationFailed("اختار من التشغيلات المعروضة")
+                raise ValidationFailed(msg("catalog.stock_price_batches"))
             applied = []
             for batch in change["batches"]:
                 old = batch["public_price"] if batch["public_price"] is not None else change["old"]
@@ -1320,7 +1319,7 @@ class Purchasing:
             if inv["invoice_date"]:
                 from ..sales.service import local_today
                 if date.fromisoformat(inv["invoice_date"]) > local_today():     # U2-0: an import may carry it
-                    raise Conflict("تاريخ فاتورة المورد بعد النهارده: مستحيل، صحّح التاريخ قبل الاعتماد",
+                    raise Conflict(msg("purchase.invoice_date_future_approve"),
                                    code="invoice_date_future")
             amounts = [validation.effective_amount(l, draft=True) for l in lines]
             cost_ups: list[str] = []
@@ -1328,17 +1327,17 @@ class Purchasing:
             prices_not_applied: dict[str, str] = {}
             if any(a < 0 for a in amounts) or inv["extra_discount"] < 0 or inv["extra_tax"] < 0:
                 # second line of defence, as for the total below: never a negative unit cost
-                raise Conflict("في الفاتورة قيمة بالسالب؛ لا يمكن اعتمادها", code="negative_amount")
+                raise Conflict(msg("purchase.negative_amount"), code="negative_amount")
             gross = sum(amounts)
             net_total = gross - inv["extra_discount"] + inv["extra_tax"]
             if net_total < 0:     # never a negative supplier balance or unit cost, whatever validation said
-                raise Conflict("إجمالي الفاتورة بالسالب (الخصم الإضافي أكبر من إجمالي الأصناف)؛ لا يمكن اعتمادها",
+                raise Conflict(msg("purchase.negative_total"),
                                code="negative_total", details={"lines_amount": gross, "total": net_total})
             pay = self._pay_now(ctx, inv, net_total)      # checked before anything is written
             price_review = self._price_review(ctx, lines)
             if require_price_review and (price_token is not None or price_review["changes"]) and (
                     version is None or price_token != price_review["token"]):
-                raise Conflict("الرصيد أو السعر اتغير. راجع الأسعار تاني قبل الاعتماد", code="purchase_price_review")
+                raise Conflict(msg("purchase.price_changed"), code="purchase_price_review")
             reviewed = self._apply_price_review(ctx, price_review, price_decisions, price_token,
                                                 require_review=require_price_review)
             moved = 0
@@ -1508,16 +1507,16 @@ class Purchasing:
 
     def cancel(self, ctx: Context, inv_id: str, reason: str, version: int | None) -> dict:
         if len((reason or "").strip()) < 5:
-            raise ValidationFailed("اكتب سبب الإلغاء")
+            raise ValidationFailed(msg("purchase.cancel_reason_required"))
         with self.db.transaction():
             inv = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                               (inv_id, ctx.org_id))
             if not inv:
-                raise NotFound("الفاتورة غير موجودة")
+                raise NotFound(msg("purchase.invoice_missing"))
             if version is not None and inv["version"] != version:
-                raise Conflict("عُدّلت الفاتورة، حدّث الصفحة", code="stale_version")
+                raise Conflict(msg("purchase.stale_version"), code="stale_version")
             if inv["status"] == "cancelled":
-                raise Conflict("الفاتورة ملغاة بالفعل")
+                raise Conflict(msg("purchase.invoice_already_cancelled"))
             reversed_units = returned_units = credited = 0
             if inv["status"] == "approved":
                 ctx.require("purchases.cancel")
@@ -1536,7 +1535,7 @@ class Purchasing:
                     theirs = sum(p["left"] for p in receipts if p["seq"] > me["seq"] and p["ref_id"] != inv_id)
                     have = inventory.batch_qty(self.db, ctx.org_id, m["branch_id"], m["item_id"], m["batch_id"])
                     if have - theirs < me["left"]:
-                        raise Conflict("الكمية غير متاحة في المخزون (ربما بيعت)", code="insufficient_stock",
+                        raise Conflict(msg("purchase.stock_not_available"), code="insufficient_stock",
                                        details={"item_id": m["item_id"], "available": max(have - theirs, 0),
                                                 "requested": me["left"]})
                     inventory.post_movement(self.db, ctx, item_id=m["item_id"],

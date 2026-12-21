@@ -2970,7 +2970,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # QA-29: a refused number never leaves a cancelled empty draft behind (checked before creating)
         dup = purch.duplicate_of(ctx, sid, head.get("invoice_no"))
         if dup:
-            raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل", code="duplicate_invoice",
+            raise Conflict(msg("purchase.invoice_number_duplicate"), code="duplicate_invoice",
                            details={"invoice_id": dup})
         inv_id = purch.create_manual(ctx, supplier_id=sid)
         if head:
