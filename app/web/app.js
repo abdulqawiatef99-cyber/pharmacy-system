@@ -701,7 +701,10 @@ let navigation = 0;
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
   const id = navigation, hash = routeHash();
-  return () => id === navigation && hash === routeHash();
+  // A blocked tab has no screen: a view still waiting for its data when the block lands never reaches its paint, so
+  // the panel cannot be covered by a screen that was already on its way (review 21/12: /api/health answered before
+  // viewLogin's /api/auth/quick-users, and the login drew over the panel with no button to open the program window).
+  return () => id === navigation && hash === routeHash() && !TAB_BLOCKED;
 }
 
 // The screen's identity is its hash plus a count of the real changes of that hash. route() also runs again on the hash
