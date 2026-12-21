@@ -1068,3 +1068,7 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
   .sbk-msg { max-inline-size: 100%; }
   .sbk-chat-list { max-block-size: none; }
 }
+
+/* «الليستة والمقارنة»: the best offer of a row, and a quantity box that fits a phone */
+.slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
+.slQty { width: 5em; min-width: 0; }

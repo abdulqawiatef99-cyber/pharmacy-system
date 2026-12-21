@@ -3804,6 +3804,79 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_supplier_costs(req):
         return J(await off_loop(Procurement(db).supplier_costs, ctx_of(req), req.path_params["id"]))
 
+    # ------------------------------------------------ «الليستة والمقارنة» (supplier lists)
+    @handler
+    async def suplist_all(req):
+        from ..procurement import supplier_lists as sl
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            data, name, sup, day, mapping, sheet = await _suplist_file(req)
+            return J(await run_in_threadpool(sl.save, db, ctx, supplier_id=sup, data=data, file_name=name,
+                                             list_date=day, mapping=mapping, sheet=sheet))
+        return J(await off_loop(sl.overview, db, ctx))
+
+    async def _suplist_file(req):
+        data, name, f = await _upload(req)
+        try:
+            mapping = json.loads(f["mapping"]) if f.get("mapping") else None
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.columns_invalid"))
+        return data, name, f.get("supplier_id"), f.get("list_date"), mapping, f.get("sheet") or None
+
+    @handler
+    async def suplist_read(req):
+        from ..procurement import supplier_lists as sl
+        ctx = ctx_of(req)
+        data, name, sup, _day, mapping, sheet = await _suplist_file(req)
+        return J(await off_loop(sl.read_file, db, ctx, supplier_id=sup, data=data, file_name=name, mapping=mapping,
+                                sheet=sheet))
+
+    @handler
+    async def suplist_switch(req):
+        from ..procurement import supplier_lists as sl
+        b = await body(req)
+        return J(sl.set_enabled(db, ctx_of(req), b.get("enabled")))
+
+    @handler
+    async def suplist_compare(req):
+        from ..procurement import supplier_lists as sl
+        qp = req.query_params
+        try:
+            n = {k: whole_number(qp.get(k) or d) for k, d in (("period", 7), ("max_age", sl.AGE_DEFAULT),
+                                                              ("offset", 0), ("limit", sl.PAGE))}
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.compare_invalid"))
+        return J(await off_loop(sl.compare, db, ctx_of(req), scope=qp.get("scope") or "needed", q=qp.get("q") or "",
+                                **n))
+
+    @handler
+    async def suplist_lines(req):
+        from ..procurement import supplier_lists as sl
+        qp = req.query_params
+        try:
+            offset = whole_number(qp.get("offset") or 0)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.state_invalid"))
+        return J(await off_loop(sl.lines, db, ctx_of(req), req.path_params["id"], state=qp.get("state") or "suggested",
+                                q=qp.get("q") or "", offset=offset))
+
+    @handler
+    async def suplist_match(req):
+        from ..procurement import supplier_lists as sl
+        return J(await run_in_threadpool(sl.match_next, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def suplist_decide(req):
+        from ..procurement import supplier_lists as sl
+        b = await body(req)
+        return J(await run_in_threadpool(sl.decide, db, ctx_of(req), req.path_params["id"], req.path_params["line_id"],
+                                         item_id=b.get("item_id"), none=b.get("none") is True))
+
+    @handler
+    async def suplist_remove(req):
+        from ..procurement import supplier_lists as sl
+        return J(sl.remove(db, ctx_of(req), req.path_params["id"]))
+
     @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
@@ -5455,6 +5528,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/message", proc_message, methods=["POST"]),
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
+        Route("/api/procurement/lists", suplist_all, methods=["GET", "POST"]),
+        Route("/api/procurement/lists/read", suplist_read, methods=["POST"]),
+        Route("/api/procurement/lists/switch", suplist_switch, methods=["POST"]),
+        Route("/api/procurement/lists/compare", suplist_compare),
+        Route("/api/procurement/lists/{id}/lines", suplist_lines),
+        Route("/api/procurement/lists/{id}/lines/{line_id}", suplist_decide, methods=["POST"]),
+        Route("/api/procurement/lists/{id}/match", suplist_match, methods=["POST"]),
+        Route("/api/procurement/lists/{id}/remove", suplist_remove, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
         Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
