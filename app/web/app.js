@@ -12159,7 +12159,6 @@ const sbkItemName = (m) => {
   const ar = m.item_name_ar || m.name_ar || "", en = m.item_name_en || m.name_en || "";
   return PREFS.names === "both" && ar && en ? `${ar} / ${en}` : (ar || en || "");
 };
-const SBK_REASON = { exact: "اسم الصنف مكتوب كما هو", prefix: "أول كلمة من اسم الصنف", match: "أقرب اسم في البحث" };
 const sbkPreview = (p) => (p === "image" ? "صورة" : (p || ""));
 
 async function viewShortageBook() {
@@ -12234,11 +12233,10 @@ async function viewShortageBookClassic(st) {
 // ------------------------------------------------------------------ الشكل الجديد: المحادثة
 // فقاعة لكل رسالة باسم صاحبها ووقتها، والردّ على رسالة، وصورة من الكاميرا أو من ملف، وتحويل صنفًا صنفًا
 // («خلص أموكسيسيلين وبنادول» يصير صنفين، لكل واحد علامته)، وعلامة «مطلوب» ثم «وصل» بيد صاحب الصلاحية،
-// وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، واقتراح المساعد المحلي (يقترح فقط: القبول هو convert
-// نفسه)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
+// وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
 function sbkBubble(m, canConv) {
   const own = ME.user && m.user_id === ME.user.id;
-  const convs = m.conversions || [], sugg = m.suggestions || [];
+  const convs = m.conversions || [];
   return `<li class="sbk-msg${own ? " own" : ""}" data-id="${esc(m.id)}">
     <div class="sbk-head"><b>${esc(m.by_name || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
     ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(sbkPreview(m.reply_to.preview))}</button>` : ""}
@@ -12251,11 +12249,7 @@ function sbkBubble(m, canConv) {
       ${c.invoice_hint ? `<span class="sbk-hint">دخل في فاتورة شراء رقم ${esc(c.invoice_hint.invoice_no || "")}، الكمية ${esc(String(c.invoice_hint.qty))} علبة</span>` : ""}
       ${canConv ? `<button type="button" class="chip sbk-mark${c.status === "requested" ? " on" : ""}" data-mark="requested" data-cid="${esc(c.id)}">مطلوب</button><button type="button" class="chip sbk-mark${c.status === "arrived" ? " on" : ""}" data-mark="arrived" data-cid="${esc(c.id)}">وصل</button>` : ""}
     </div>`).join("")}
-    ${sugg.map((s) => `<div class="sbk-sugg" data-sid="${esc(s.id)}">
-      <div>اقتراح المساعد: <b>${esc(s.name_ar || s.name_en || "")}</b>${s.qty ? `<span class="muted"> — الكمية ${esc(String(s.qty))}</span>` : ""}</div>
-      <div class="muted small">${esc(SBK_REASON[s.reason] || SBK_REASON.match)} — راجعه قبل الموافقة، والمساعد لا يسجّل شيئًا بنفسه</div>
-      <div class="row"><button type="button" class="btn small sbk-accept">✓ موافق</button><button type="button" class="btn small secondary sbk-edit">✎ تعديل</button><button type="button" class="btn small secondary sbk-reject">✗ رفض</button></div>
-    </div>`).join("")}
+    <!-- المساعد مفصول بقرار 22/12/2026: لا كارت اقتراح على الشاشة، والشخص يكتب الصنف أو يختاره بنفسه -->
     <div class="sbk-acts">
       <button type="button" class="chip sbk-reply">ردّ</button>
       ${canConv ? `<button type="button" class="chip sbk-conv">${convs.length ? "حوّل صنفًا آخر" : "حوّل إلى صنف في النواقص"}</button>` : ""}
@@ -12356,21 +12350,12 @@ async function bookChatInto(host, st) {
     const row = b.closest("[data-id]"), id = row && row.dataset.id, msg = byId.get(id) || null;
     if (b.classList.contains("sbk-reply")) return setReply(msg);
     if (b.classList.contains("sbk-conv")) return sbkConvert(id, null, (fresh) => replace(fresh));
-    if (b.classList.contains("sbk-edit")) {
-      const sid = b.closest("[data-sid]").dataset.sid;
-      const s = (msg?.suggestions || []).find((x) => x.id === sid);
-      return sbkConvert(id, s ? { item_id: s.item_id, name: s.name_ar || s.name_en || "", qty: s.qty } : null,
-        (fresh) => replace(fresh));
-    }
     const call = async (url, payload, okText) => {
       b.disabled = true;
       try { const res = await api(url, { method: "POST", body: payload }); if (res.message) replace(res.message); toast(okText); }
       catch (err) { toast(err.message, true); }
       finally { b.disabled = false; }
     };
-    const sid = b.closest("[data-sid]")?.dataset.sid;
-    if (b.classList.contains("sbk-accept")) return call(`/api/shortage-book/${encodeURIComponent(id)}/suggestion/${encodeURIComponent(sid)}`, { decision: "accepted" }, "✓ أُضيف إلى النواقص");
-    if (b.classList.contains("sbk-reject")) return call(`/api/shortage-book/${encodeURIComponent(id)}/suggestion/${encodeURIComponent(sid)}`, { decision: "rejected" }, "✓ رُفض الاقتراح");
     if (b.classList.contains("sbk-mark")) {
       const cid = b.dataset.cid;
       const conv = (msg?.conversions || []).find((c) => c.id === cid) || {};
@@ -12387,8 +12372,12 @@ async function bookChatInto(host, st) {
       const q = `/api/shortage-book?limit=50${lastId ? `&after=${encodeURIComponent(lastId)}` : ""}${shownIds().length ? `&ids=${encodeURIComponent(shownIds().join(","))}` : ""}`;
       const res = await api(q);
       (res.states || []).forEach((m) => replace(m));
-      const fresh = (res.items || []).filter((m) => !list.querySelector(`[data-id="${CSS.escape(m.id)}"]`));
-      if (fresh.length) { paint(fresh); lastId = fresh[fresh.length - 1].id; markSeen(); }
+      const items = res.items || [];
+      const fresh = items.filter((m) => !list.querySelector(`[data-id="${CSS.escape(m.id)}"]`));
+      if (fresh.length) paint(fresh);
+      // المؤشر يتحرك بآخر ما ردّ به السيرفر، حتى لو كان كله معروضًا على الشاشة بالفعل: رسالتي أنا التي
+      // أضفتها بالضغط لا تُحرّك المؤشر، فبعد ٥٠ رسالة كانت الصفحة تُعاد ولا تتحرك أبدًا ورسالة الزميل تُقفز
+      if (items.length) { lastId = items[items.length - 1].id; markSeen(); }
     } catch { /* الشبكة قطعت: المحاولة التالية */ }
   }, 10000);
 }

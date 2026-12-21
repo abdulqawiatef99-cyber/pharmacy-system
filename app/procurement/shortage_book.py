@@ -38,7 +38,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
-from . import shortage_assist, suppliers
+from . import suppliers
 
 MAX_TEXT = 500                       # one message, long enough for a list of items and short enough to read
 MAX_IMAGES = 4                       # a picture of the empty shelf and one of the box is usually enough
@@ -202,6 +202,7 @@ def _replies(db: Database, org_id: str, rows: list[dict]) -> dict[str, dict]:
 
 
 def _suggestions(db: Database, org_id: str, message_ids: list[str]) -> dict[str, list[dict]]:
+    """مفصولة بقرار 22/12/2026 — محفوظة كما هي حتى يعود المساعد بقاعدة المطابقة التامة."""
     """الاقتراح المنتظر فقط: ما قبله شخص أو رفضه لا يُعرض مرة أخرى."""
     if not message_ids:
         return {}
@@ -236,18 +237,19 @@ def _decorate(db: Database, org_id: str, rows: list[dict]) -> list[dict]:
     convs = _conversions(db, org_id, ids)
     hints = _invoice_hints(db, org_id, [c for cs in convs.values() for c in cs])
     replies = _replies(db, org_id, rows)
-    suggestions = _suggestions(db, org_id, ids)
     for r in rows:
         r["reply_to"] = replies.get(r.get("reply_to_id") or "")
         r["conversions"] = convs.get(r["id"], [])
         for c in r["conversions"]:
             c["invoice_hint"] = hints.get(c["id"])
-        r["suggestions"] = suggestions.get(r["id"], [])
+        r["suggestions"] = []              # المساعد مفصول (قرار 22/12): لا كارت يُعرض
     return rows
 
 
 def _record_suggestions(db: Database, ctx: Context, message_id: str, text: str) -> None:
-    """المساعد المحلي: يقرأ النص، ويحفظ سطوره هو فقط. لا يمسّ صنفًا ولا مخزونًا ولا ملاحظة."""
+    """المساعد المحلي: يقرأ النص، ويحفظ سطوره هو فقط. لا يمسّ صنفًا ولا مخزونًا ولا ملاحظة.
+    مفصولة بقرار 22/12/2026: لا تُنادى من أي مكان، والاستيراد صار داخل الدالة حتى تبقى الوحدة غير مستوردة."""
+    from . import shortage_assist  # noqa: F401  — الاستيراد هنا وحده، فلا تُحمَّل الوحدة ما دام المساعد مفصولًا
     found = shortage_assist.suggest(db, ctx, text)
     if not found:
         return                            # غير متأكد: لا كارت ولا صف
@@ -260,6 +262,7 @@ def _record_suggestions(db: Database, ctx: Context, message_id: str, text: str) 
 
 
 def prune_suggestions(db: Database, org_id: str) -> int:
+    """مفصولة بقرار 22/12/2026 — لا تُنادى، ومحفوظة حتى يعود المساعد."""
     """الاقتراحات التي لم تُقبل وتجاوزت ٩٠ يومًا: تُمسح، فالجدول يكبر مع كل رسالة ولا أحد يمسحه (الخطة، ١٢).
     المقبول يبقى: هو الدليل على ما فعله المساعد. تُنادى مع كتابة رسالة، فالسطر الذي يُمسح قديم جدًا."""
     cut = (datetime.now(timezone.utc) - timedelta(days=SUGGEST_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -315,16 +318,8 @@ def post(db: Database, upload_dir: Path, ctx: Context, text, images=(), reply_to
         audit.record(db, ctx, "shortage_book.post", "shortage_book", mid,
                      after={"chars": len(body), "images": len(files),
                             "reply_to": parent["id"] if parent else None})
-    # المساعد بعد الحفظ: الرسالة تُكتب أولًا ولا يوقفها الاقتراح أبدًا، وفشله لا يفشل الإرسال
-    if chat and body:
-        try:
-            _record_suggestions(db, ctx, mid, body)
-        except Exception:                      # الاقتراح راحة، لا شرط: رسالة وصلت لا تُفشل بسببه
-            pass
-        try:
-            prune_suggestions(db, ctx.org_id)  # التنظيف مع أي رسالة جديدة، ولو لم يجد المساعد شيئًا
-        except Exception:                      # قاعدة مشغولة الآن: التنظيف يعود مع الرسالة التالية
-            pass
+    # المساعد مفصول بقرار 22/12/2026: لا يُنادى هنا ولا في أي مسار. الكشكول يعمل بلا اقتراح واحد:
+    # الشخص يكتب الصنف أو يختاره، والكشكول يسجّل ما اختاره هو. يعود المساعد لما يحقق قاعدة المطابقة التامة.
     m = _one(db, ctx.org_id, mid)
     return _decorate(db, ctx.org_id, [m])[0] if chat else m
 
@@ -565,15 +560,19 @@ def mark(db: Database, ctx: Context, message_id: str, conversion_id: str, status
 def seen(db: Database, ctx: Context, message_id: str) -> dict:
     """آخر رسالة رآها هذا الشخص: بها يُحسب عدّاد ما لم يُقرأ، ولكل شخص عدّاده."""
     _require_chat(db, ctx)
-    m = db.one("SELECT created_at FROM shortage_book_messages WHERE id=? AND org_id=?",
+    m = db.one("SELECT rowid, created_at FROM shortage_book_messages WHERE id=? AND org_id=?",
                (message_id, ctx.org_id))
     if m is None:
         raise NotFound(msg("shortage_chat.message_missing"))
     with db.transaction():
         had = db.one("SELECT last_seen_at, last_seen_id FROM shortage_book_reads WHERE org_id=? AND user_id=?",
                      (ctx.org_id, ctx.user_id))
-        newer = had is None or not had["last_seen_at"] or (m["created_at"], message_id) > (had["last_seen_at"],
-                                                                                           had["last_seen_id"] or "")
+        # المقارنة بـrowid (ترتيب الإدخال) لا بالوقت والمعرّف: رسالتان في نفس المللي ثانية ترتيب معرّفهما
+        # عشوائي، فكان فتح رسالة قديمة يرجّع العدّاد لوراء
+        anchor = None if had is None or not had["last_seen_id"] else db.one(
+            "SELECT rowid FROM shortage_book_messages WHERE id=? AND org_id=?",
+            (had["last_seen_id"], ctx.org_id))
+        newer = had is None or not had["last_seen_at"] or anchor is None or m["rowid"] > anchor["rowid"]
         if newer:                          # العدّاد لا يرجع لوراء لو فتح شخص رسالة قديمة
             db.execute("INSERT INTO shortage_book_reads (org_id, user_id, last_seen_id, last_seen_at, updated_at)"
                        " VALUES (?,?,?,?,?) ON CONFLICT(org_id, user_id) DO UPDATE SET"
@@ -593,12 +592,17 @@ def unread(db: Database, ctx: Context) -> int:
     base = "SELECT count(*) c FROM shortage_book_messages WHERE org_id=? AND coalesce(user_id,'')<>?"
     if had is None or not had["last_seen_at"]:
         return int(db.one(base, (ctx.org_id, ctx.user_id))["c"])
-    return int(db.one(base + " AND (created_at>? OR (created_at=? AND id>?))",
-                      (ctx.org_id, ctx.user_id, had["last_seen_at"], had["last_seen_at"],
-                       had["last_seen_id"] or ""))["c"])
+    # المقارنة بـrowid (ترتيب الإدخال): رسالتان في نفس المللي ثانية ترتيب معرّفهما عشوائي، فكان العدّاد
+    # يقرأ الجديدة كأنها قديمة ويسقط رسالة لم تُقرأ
+    anchor = db.one("SELECT rowid FROM shortage_book_messages WHERE id=? AND org_id=?",
+                    (had["last_seen_id"] or "", ctx.org_id))
+    if anchor is None:
+        return int(db.one(base, (ctx.org_id, ctx.user_id))["c"])
+    return int(db.one(base + " AND rowid>?", (ctx.org_id, ctx.user_id, anchor["rowid"]))["c"])
 
 
 def suggestion_decide(db: Database, ctx: Context, message_id: str, suggestion_id: str, decision) -> dict:
+    """مفصولة بقرار 22/12/2026: لا مسار يصل إليها، ومحفوظة حتى يعود المساعد."""
     """قبول الاقتراح = التحويل نفسه بيد صاحب الصلاحية (convert)، ورفضه سطر فقط. المساعد لا يكتب."""
     _require_chat(db, ctx)
     if decision not in ("accepted", "rejected"):

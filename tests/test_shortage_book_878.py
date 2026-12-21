@@ -48,19 +48,26 @@ class TestTheFractionalQuantity(Base):
         self.assertEqual(assist.quantity("علبتين اوجمنتين"), 2)
         self.assertIsNone(assist.quantity("اموكسيسيلين ٥٠٠"))      # تركيز، مش كمية
 
-    def test_the_card_offers_the_item_with_no_quantity(self):
+    def test_no_card_is_offered_at_all(self):
+        """المساعد مفصول بقرار 22/12: الرسالة التي كانت تُنتج كارتًا لم تعد تُنتج شيئًا."""
         self.open_chat()
         m = book.post(self.db, self.up, self.a, "اموكسيسيلين 1.5 علبة")
-        self.assertEqual(len(m["suggestions"]), 1)
-        self.assertEqual(m["suggestions"][0]["item_id"], self.amox)
-        self.assertIsNone(m["suggestions"][0]["qty"])
+        self.assertEqual(m["suggestions"], [])
+        row = book.listing(self.db, self.ctx, 50, chat=True)[0]
+        self.assertEqual(row["suggestions"], [])
+        self.assertEqual(self.db.one("SELECT count(*) c FROM shortage_assist_suggestions")["c"], 0)
 
-    def test_accepting_the_card_saves_no_quantity(self):
-        self.open_chat()
-        m = book.post(self.db, self.up, self.a, "اموكسيسيلين ١٫٥ علبة")
-        book.suggestion_decide(self.db, self.ctx, m["id"], m["suggestions"][0]["id"], "accepted")
-        row = [x for x in sup.shortages(self.db, self.ctx) if x["id"] == self.amox][0]
-        self.assertIsNone(row["asked_qty"])                       # لا ١٥ ولا ١٫٥: بلا كمية
+    def test_the_suggestion_route_is_gone(self):
+        self.http_login()
+        m = book.post(self.db, self.up, self.a, "اموكسيسيلين خلص")
+        r = self.c.post(f"/api/shortage-book/{m['id']}/suggestion/anything",
+                        json={"decision": "accepted"}, headers={**H, "Idempotency-Key": "sug-1"})
+        self.assertIn(r.status_code, (404, 405), r.text)
+
+    def test_the_assistant_module_is_not_imported_by_the_book(self):
+        import app.procurement.shortage_book as sb
+        self.assertFalse(hasattr(sb, "shortage_assist"),
+                         "shortage_assist must stay unimported while the assistant is off")
 
 
 class TestTheNameOnTheOldScreen(Base):
@@ -167,8 +174,11 @@ const { chromium } = require('playwright');
   await p.waitForSelector('.sbk-chat-list');
   await p.locator('[data-sbk-text]').fill('اموكسيسيلين خلص من الرف');
   await p.locator('[data-sbk-send]').click();
-  await p.waitForSelector('.sbk-sugg .sbk-accept', { timeout: 15000 });
-  await p.locator('.sbk-sugg .sbk-accept').first().click();
+  await p.locator('.sbk-msg .sbk-conv').first().click();
+  await p.locator('#sbkQ').fill('اموكسيسيلين');
+  await p.waitForSelector('.sbk-pick', { timeout: 15000 });
+  await p.locator('.sbk-pick').first().click();
+  await p.locator('#sbkGo').click();
   await p.waitForSelector('.sbk-conv-row', { timeout: 15000 });
 
   // «مطلوب» ثم «وصل»
@@ -237,11 +247,7 @@ class TestTheFractionalWording(Base):
     كلها، ويُقرأ على الرسالة كاملة قبل تقسيمها."""
 
     def test_the_owners_own_sentence_has_no_quantity(self):
-        self.open_chat()
-        m = book.post(self.db, self.up, self.a, "اموكسيسيلين علبتين ونص")
-        self.assertEqual(len(m["suggestions"]), 1)
-        self.assertEqual(m["suggestions"][0]["item_id"], self.amox)
-        self.assertIsNone(m["suggestions"][0]["qty"])          # علبتين ونص ليست ٢
+        self.assertIsNone(assist.quantity("اموكسيسيلين علبتين ونص", 3, "شريط"))   # علبتين ونص ليست ٢
 
     def test_every_fractional_wording_gives_no_quantity(self):
         for text in ("اموكسيسيلين علبتين ونص", "اموكسيسيلين ونص علبة", "اموكسيسيلين نص علبة",
@@ -250,17 +256,13 @@ class TestTheFractionalWording(Base):
             self.assertIsNone(assist.quantity(text), text)
 
     def test_the_fraction_is_read_before_the_message_is_split(self):
-        self.open_chat()
-        m = book.post(self.db, self.up, self.a, "بنادول ونص، اموكسيسيلين علبتين")
-        self.assertEqual([s["item_id"] for s in m["suggestions"]], [self.pan, self.amox])
-        self.assertEqual([s["qty"] for s in m["suggestions"]], [None, None])
+        # الكسر في أول الرسالة يلغي الكمية عن الجزء الثاني أيضًا (القراءة على الرسالة كاملة قبل التقسيم)
+        self.assertTrue(assist._has_fraction("بنادول ونص، اموكسيسيلين علبتين"))
+        self.assertIsNone(assist.quantity("بنادول ونص", 3, "شريط"))
 
     def test_a_whole_quantity_without_a_fraction_still_parses(self):
-        self.open_chat()
-        self.assertEqual(assist.quantity("اموكسيسيلين علبتين"), 2)
-        self.assertEqual(assist.quantity("اموكسيسيلين ٢ علبة"), 2)
-        m = book.post(self.db, self.up, self.a, "اموكسيسيلين علبتين")
-        self.assertEqual(m["suggestions"][0]["qty"], 2)
+        self.assertEqual(assist.quantity("اموكسيسيلين علبتين", 3, "شريط"), 2)
+        self.assertEqual(assist.quantity("اموكسيسيلين ٢ علبة", 3, "شريط"), 2)
 
 
 NAME_SCRIPT = r"""
@@ -279,8 +281,11 @@ const { chromium } = require('playwright');
   await p.waitForSelector('.sbk-chat-list');
   await p.locator('[data-sbk-text]').fill('اموكسيسيلين خلص من الرف');
   await p.locator('[data-sbk-send]').click();
-  await p.waitForSelector('.sbk-sugg .sbk-accept', { timeout: 15000 });
-  await p.locator('.sbk-sugg .sbk-accept').first().click();
+  await p.locator('.sbk-msg .sbk-conv').first().click();
+  await p.locator('#sbkQ').fill('اموكسيسيلين');
+  await p.waitForSelector('.sbk-pick', { timeout: 15000 });
+  await p.locator('.sbk-pick').first().click();
+  await p.locator('#sbkGo').click();
   await p.waitForSelector('.sbk-conv-row', { timeout: 15000 });
   out.chatName = await p.locator('.sbk-conv-row .badge.b-ok').first().innerText();
   // والشاشة القديمة: نفس الدالة تقرأ الشكل الآخر من الاسم (item_name_ar)
@@ -360,6 +365,67 @@ const { chromium } = require('playwright');
 """
 
 
+FIFTY_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}; globalThis.__sbk = out;
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/shortage-book');
+  await p.waitForSelector('#sbkOpen');
+  await p.locator('#sbkOpen').click();
+  await p.waitForSelector('.sbk-chat-list');
+  await p.waitForTimeout(300);
+  const shown = (t) => [...document.querySelectorAll('.sbk-text')].filter((n) => n.textContent === t).length;
+  // خمسون رسالة من يدي، كل واحدة تظهر في الشاشة قبل التالية
+  for (let i = 0; i < 50; i++) {
+    const t = 'رسالتي ' + i;
+    await p.locator('[data-sbk-text]').fill(t);
+    await p.locator('[data-sbk-send]').click();
+    await p.waitForFunction((x) => [...document.querySelectorAll('.sbk-text')].some((n) => n.textContent === x), t,
+      { timeout: 15000 });
+  }
+  out.sent = await p.evaluate(() => [...document.querySelectorAll('.sbk-text')].filter((n) => n.textContent.startsWith('رسالتي ')).length);
+  // ورسالة الزميل تصل بعدها، عبر الواجهة نفسها
+  out.colleaguePosted = await p.evaluate(async () => {
+    const r = await fetch('/api/shortage-book', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm',
+                 'Idempotency-Key': 'colleague-after-fifty' },
+      body: JSON.stringify({ text: 'رسالة الزميل بعد الخمسين' }),
+    });
+    return r.status;
+  });
+  out.colleague = await p.waitForFunction(() => [...document.querySelectorAll('.sbk-text')].some((n) => n.textContent.includes('رسالة الزميل بعد الخمسين')),
+    { timeout: 16000 }).then(() => true).catch(() => false);
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => {
+  console.error('STEP FAILED: ' + (e && e.message));
+  console.error('PARTIAL: ' + JSON.stringify(globalThis.__sbk || {}));
+  process.exit(1);
+});
+"""
+
+
+@needs_browser
+class TestThePointerAfterFifty(APICase):
+    """P2 (كودكس، الجولة الرابعة): بعد ٥٠ رسالة في الجلسة، المؤشر يتحرك بآخر ما ردّ به السيرفر،
+    فرسالة الزميل التي تصل بعدها تظهر في التحديث القادم ولا تُقفز."""
+
+    def test_a_colleagues_message_after_fifty_sends_still_arrives(self):
+        # رسالة واحدة قبل فتح الشاشة: بها يبدأ المؤشر عند آخر ما جُلب، وهو شرط الخطأ (مؤشر واقف على رسالة)
+        book.post(self.db, self.s.upload_dir, self.ctx, "رسالة قبل الفتح")
+        out = run_node(self, FIFTY_SCRIPT, "owner", OWNER_PW)
+        self.assertEqual(out["sent"], 50, json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["colleaguePosted"], 200, json.dumps(out, ensure_ascii=False))
+        self.assertTrue(out["colleague"], json.dumps(out, ensure_ascii=False))
+
+
 @needs_browser
 class TestThePointerAfterSending(APICase):
     """P2: المؤشر يتحرك من نتيجة الجلب وحدها — رسالة الزميل التي وصلت قبل رسالتي لا تُقفز ولا تُعلَّم مقروءة."""
@@ -431,25 +497,14 @@ class TestTheQuantityInBoxes(Base):
             with self.subTest(word=word):
                 self.assertEqual(assist.quantity(f"اموكسيسيلين {word} علبة", 3, "شريط"), n)
 
-    def test_the_card_reads_the_box_of_the_item(self):
-        self.open_chat()
-        strip_box = cat.create_item(self.db, self.ctx, {
-            "name_en": "Clavox 500mg 3 strip box", "name_ar": "كلافوكس ٥٠٠",
-            "pack_size": 3, "base_unit_name": "شريط", "pack_unit_name": "علبة", "public_price": 9000})
-        m = book.post(self.db, self.up, self.a, "كلافوكس ٣ شرايط")
-        card = [s for s in m["suggestions"] if s["item_id"] == strip_box]
-        self.assertEqual(len(card), 1, m["suggestions"])
-        self.assertEqual(card[0]["qty"], 1)                       # ثلاث شرايط = علبة واحدة
+    def test_the_box_of_the_item_is_what_converts(self):
+        # نفس الرسالة على علبتين مختلفتين: ٣ شرايط = علبة واحدة حين العلبة ٣ شرايط، ولا كمية حين العلبة ٢٠ قرصًا
+        self.assertEqual(assist.quantity("كلافوكس ٣ شرايط", 3, "شريط"), 1)
+        self.assertIsNone(assist.quantity("كلافوكس ٣ شرايط", 20, "قرص"))
 
     def test_a_box_that_does_not_divide_gives_no_quantity(self):
-        self.open_chat()
-        tablet_box = cat.create_item(self.db, self.ctx, {
-            "name_en": "Augmentin 1g 20 tab box", "name_ar": "اوجمنتين ١ جم",
-            "pack_size": 20, "base_unit_name": "قرص", "pack_unit_name": "علبة", "public_price": 12000})
-        m = book.post(self.db, self.up, self.a, "اوجمنتين ٣ شرايط")
-        card = [s for s in m["suggestions"] if s["item_id"] == tablet_box]
-        self.assertEqual(len(card), 1, m["suggestions"])
-        self.assertIsNone(card[0]["qty"])                         # شريط في علبة أقراص: لا نعرف كم فيه
+        self.assertIsNone(assist.quantity("اوجمنتين ٣ شرايط", 20, "قرص"))   # شريط في علبة أقراص: لا نعرف كم فيه
+        self.assertIsNone(assist.quantity("اوجمنتين ٣ شرايط", 2, "شريط"))   # ٣ ÷ ٢ ليست علبة كاملة
 
 
 class TestTheRefreshCursor(Base):

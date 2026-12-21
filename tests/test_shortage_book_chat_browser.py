@@ -52,9 +52,12 @@ const { chromium } = require('playwright');
   });
 
   // 3) كارت المساعد: القبول هو التحويل، ثم العلامة بيد صاحب الصلاحية
-  await p.waitForSelector('.sbk-sugg .sbk-accept', { timeout: 10000 });
-  out.cards = await p.locator('.sbk-sugg').count();
-  await p.locator('.sbk-sugg .sbk-accept').first().click();
+  out.cards = await p.locator('.sbk-sugg').count();          // المساعد مفصول: ولا كارت واحد
+  await p.locator('.sbk-msg .sbk-conv').first().click();
+  await p.locator('#sbkQ').fill('اموكسيسيلين');
+  await p.waitForSelector('.sbk-pick', { timeout: 15000 });
+  await p.locator('.sbk-pick').first().click();
+  await p.locator('#sbkGo').click();
   await p.waitForSelector('.sbk-conv-row', { timeout: 10000 });
   out.converted = await p.locator('.sbk-conv-row .badge.b-ok').first().innerText();
   await p.locator('.sbk-conv-row .sbk-mark[data-mark="requested"]').first().click();
@@ -98,11 +101,7 @@ const { chromium } = require('playwright');
   await p.locator('[data-sbk-send]').click();
   await p.waitForFunction(() => document.querySelectorAll('.sbk-msg').length >= 4, { timeout: 10000 });
   const last = p.locator('.sbk-msg').last();
-  await last.locator('.sbk-sugg').first().waitFor({ timeout: 10000 });
-  out.twoCards = await last.locator('.sbk-sugg').count();
-  await last.locator('.sbk-sugg .sbk-accept').first().click();
-  await p.waitForTimeout(800);
-  out.oneLeftAfterAccept = await last.locator('.sbk-sugg').count();
+  out.twoCards = await last.locator('.sbk-sugg').count();    // ولا كرتين: المساعد مفصول
 
   // 8) «لم تُرسل»: الرسالة تبقى، وسطر واضح، وإعادة الإرسال تكتبها مرة واحدة
   let fails = 3;
@@ -213,7 +212,7 @@ class TestTheBookInARealBrowser(APICase):
         self.assertEqual(out["text"], "اموكسيسيلين خلص من الرف")
         self.assertEqual(out["author"], "Owner")
         self.assertTrue(out["pictureDrawn"])                       # الصورة من مسارها بالمعرّف، وقد رُسمت فعلًا
-        self.assertGreaterEqual(out["cards"], 1)
+        self.assertEqual(out["cards"], 0)                         # المساعد مفصول (قرار 22/12)
         self.assertIn("في النواقص", out["converted"])
         self.assertEqual(out["requested"], "مطلوب")
         self.assertEqual(out["hintBefore"], 0)
@@ -225,8 +224,7 @@ class TestTheBookInARealBrowser(APICase):
         self.assertTrue(out["replyText"])
         self.assertFalse(out["pwned"])                             # وسم في الرسالة لم يُنفَّذ
         self.assertTrue(out["shownRaw"])                           # ويُعرض كما كُتب
-        self.assertEqual(out["twoCards"], 2)                       # صنفان في رسالة واحدة: كرتان
-        self.assertEqual(out["oneLeftAfterAccept"], 1)             # كل واحدة تُقبل وحدها
+        self.assertEqual(out["twoCards"], 0)                       # المساعد مفصول: ولا كارت
         self.assertTrue(out["unsentShown"])
         self.assertEqual(out["textKept"], "رسالة الشبكة")
         self.assertEqual(out["sentOnce"], 1)

@@ -388,134 +388,6 @@ class TestDuplicatesAtConversion(Base):
             book.convert_check(self.db, self.a, self.m["id"], self.pan)
 
 
-class TestTheAssistant(Base):
-    def setUp(self):
-        super().setUp()
-        self.open_chat()
-
-    def test_it_reads_the_item_and_the_quantity_and_writes_nothing(self):
-        before = self.db.one("SELECT count(*) c FROM stock_movements")["c"]
-        m = book.post(self.db, self.up, self.a, "اموكسيسيلين ٥٠٠ محتاجين ٣ علب")
-        s = m["suggestions"][0]
-        self.assertEqual((s["item_id"], s["qty"], s["reason"]), (self.amox, 3, "prefix"))
-        self.assertIsNone(self.db.one("SELECT shortage_at FROM items WHERE id=?", (self.amox,))["shortage_at"])
-        self.assertEqual(self.db.one("SELECT count(*) c FROM stock_movements")["c"], before)
-        self.assertEqual(sup._notes(self.db, self.ctx.org_id), {})
-        row = self.db.one("SELECT outcome FROM shortage_assist_suggestions WHERE message_id=?", (m["id"],))
-        self.assertEqual(row["outcome"], "pending")
-
-    def test_a_message_naming_two_items_gets_two_cards(self):
-        m = book.post(self.db, self.up, self.a, "اموكسيسيلين وبنادول خلصوا")
-        self.assertEqual([s["item_id"] for s in m["suggestions"]], [self.amox, self.pan])
-
-    def test_the_candidates_kept_with_a_card_are_capped(self):
-        for i in range(7):                       # أسماء تحتوي الاسم ولا تبدأ به: خلف الفائز الواضح
-            cat.create_item(self.db, self.ctx, {"name_en": f"Amoxicillin syrup {i}",
-                                                "name_ar": f"شراب اموكسيسيلين {i}",
-                                                "pack_size": 1, "public_price": 1000})
-        m = book.post(self.db, self.up, self.a, "اموكسيسيلين خلص")
-        self.assertEqual(m["suggestions"][0]["item_id"], self.amox)
-        row = self.db.one("SELECT candidates_json FROM shortage_assist_suggestions WHERE message_id=?", (m["id"],))
-        self.assertEqual(len(json.loads(row["candidates_json"])), assist.MAX_CANDIDATES)
-
-    def test_no_more_than_five_cards_for_one_message(self):
-        names = ["اوجمنتين", "فولتارين", "كونجستال", "زنتاك"]
-        for i, n in enumerate(names):
-            cat.create_item(self.db, self.ctx, {"name_en": f"Item {i}", "name_ar": n, "pack_size": 1,
-                                                "public_price": 1000})
-        m = book.post(self.db, self.up, self.a, " و ".join(["اموكسيسيلين", "بنادول"] + names))
-        self.assertEqual(len(m["suggestions"]), assist.MAX_SUGGESTIONS)     # ستة أصناف، خمسة كروت
-
-    def test_a_number_inside_the_item_name_is_not_a_quantity(self):
-        m = book.post(self.db, self.up, self.a, "بنادول ٥٠٠ خلص من الرف")
-        self.assertEqual(m["suggestions"][0]["item_id"], self.pan)
-        self.assertIsNone(m["suggestions"][0]["qty"])         # ٥٠٠ تركيز، مش كمية
-
-    def test_two_close_candidates_produce_no_card(self):
-        cat.create_item(self.db, self.ctx, {"name_en": "Augmentin 1g 14 tab", "name_ar": "اوجمنتين ١ جم",
-                                            "pack_size": 2, "public_price": 12000})
-        cat.create_item(self.db, self.ctx, {"name_en": "Augmentin 625mg 14 tab", "name_ar": "اوجمنتين ٦٢٥",
-                                            "pack_size": 2, "public_price": 9000})
-        m = book.post(self.db, self.up, self.a, "اوجمنتين خلص")
-        self.assertEqual(m["suggestions"], [])                # تركيزان: المساعد لا يخمّن
-        self.assertEqual(self.db.one("SELECT count(*) c FROM shortage_assist_suggestions")["c"], 0)
-
-    def test_a_name_outside_the_catalog_produces_no_card(self):
-        m = book.post(self.db, self.up, self.a, "حاجة اسمها كذا مش موجودة")
-        self.assertEqual(m["suggestions"], [])
-
-    def test_a_message_with_no_words_produces_no_card(self):
-        m = book.post(self.db, self.up, self.a, "", [(PNG, "رف.png")])
-        self.assertEqual(m["suggestions"], [])
-
-    def test_the_parser_reads_arabic_and_english_numbers(self):
-        self.assertEqual(assist.quantity("محتاجين ٣ علب"), 3)
-        self.assertEqual(assist.quantity("اطلب 12 علبة"), 12)
-        # والكيس يُحوَّل إلى علب بعدد الوحدات في العلبة (كودكس، الجولة الرابعة): ١٢ كيسًا وعلبتها ١٢ = علبة واحدة
-        self.assertEqual(assist.quantity("اطلب 12 كيس", 12, "كيس"), 1)
-        self.assertEqual(assist.quantity("علبتين اوجمنتين"), 2)
-        self.assertIsNone(assist.quantity("اموكسيسيلين ٥٠٠"))
-        self.assertIsNone(assist.quantity("شريط بنادول ٥"))
-        self.assertEqual(assist.query_text("اموكسيسيلين ٥٠٠ محتاجين ٣ علب"), "اموكسيسيلين")
-
-    def test_a_person_who_cannot_read_items_gets_no_suggestion(self):
-        people.set_exception(self.db, self.ctx, self.aid, "items.read", "deny")
-        closed = self.login("asst", PW)
-        m = book.post(self.db, self.up, closed, "اموكسيسيلين ٥٠٠ محتاجين ٣ علب")
-        self.assertEqual(m["suggestions"], [])
-
-    def test_an_unaccepted_card_is_pruned_after_ninety_days_and_an_accepted_one_stays(self):
-        old = book.post(self.db, self.up, self.a, "اموكسيسيلين خلص")["suggestions"][0]["id"]
-        kept = book.post(self.db, self.up, self.a, "بنادول خلص")["suggestions"][0]["id"]
-        book.suggestion_decide(self.db, self.ctx, book.listing(self.db, self.ctx, 50, chat=True)[1]["id"],
-                               kept, "accepted")
-        with self.db.transaction():                   # صفّان قديمان: أحدهما لم يُقبل
-            self.db.execute("UPDATE shortage_assist_suggestions SET created_at='2026-01-01T00:00:00.000Z'")
-        book.post(self.db, self.up, self.a, "رسالة جديدة تكتب سطرًا")
-        rows = {r["id"] for r in self.db.all("SELECT id FROM shortage_assist_suggestions")}
-        self.assertNotIn(old, rows)
-        self.assertIn(kept, rows)
-
-
-class TestAcceptAndReject(Base):
-    def setUp(self):
-        super().setUp()
-        self.open_chat()
-        self.m = book.post(self.db, self.up, self.a, "اموكسيسيلين ٥٠٠ محتاجين ٣ علب")
-        self.sid = self.m["suggestions"][0]["id"]
-
-    def test_accept_converts_through_the_same_convert_path(self):
-        r = book.suggestion_decide(self.db, self.ctx, self.m["id"], self.sid, "accepted")
-        self.assertEqual(r["message"]["conversions"][0]["item_id"], self.amox)
-        row = [x for x in sup.shortages(self.db, self.ctx) if x["id"] == self.amox][0]
-        self.assertEqual((row["note"], row["asked_qty"]), ("اموكسيسيلين ٥٠٠ محتاجين ٣ علب", 3))
-        self.assertIsNotNone(self.db.one("SELECT shortage_at FROM items WHERE id=?", (self.amox,))["shortage_at"])
-        self.assertEqual(self.db.one("SELECT outcome FROM shortage_assist_suggestions WHERE id=?",
-                                     (self.sid,))["outcome"], "accepted")
-
-    def test_accepting_twice_is_refused(self):
-        book.suggestion_decide(self.db, self.ctx, self.m["id"], self.sid, "accepted")
-        with self.assertRaises(NotFound):
-            book.suggestion_decide(self.db, self.ctx, self.m["id"], self.sid, "accepted")
-        self.assertEqual(self.db.one("SELECT count(*) c FROM shortage_book_conversions WHERE message_id=?",
-                                     (self.m["id"],))["c"], 1)
-
-    def test_reject_writes_a_row_only(self):
-        book.suggestion_decide(self.db, self.ctx, self.m["id"], self.sid, "rejected")
-        self.assertIsNone(self.db.one("SELECT shortage_at FROM items WHERE id=?", (self.amox,))["shortage_at"])
-        self.assertEqual(book.listing(self.db, self.ctx, 50, chat=True)[0]["suggestions"], [])
-
-    def test_a_person_without_the_convert_permission_cannot_accept_but_can_reject(self):
-        with self.assertRaises(Forbidden):
-            book.suggestion_decide(self.db, self.a, self.m["id"], self.sid, "accepted")
-        self.assertEqual(book.suggestion_decide(self.db, self.a, self.m["id"], self.sid, "rejected")["outcome"],
-                         "rejected")
-
-    def test_a_bad_decision_is_refused(self):
-        with self.assertRaises(ValidationFailed):
-            book.suggestion_decide(self.db, self.ctx, self.m["id"], self.sid, "maybe")
-
-
 class TestSafety(Base):
     def setUp(self):
         super().setUp()
@@ -554,9 +426,8 @@ class TestBackupCoversTheNewTables(Base):
         book.convert(self.db, self.ctx, m["id"], self.amox, 3)
         conv = book.listing(self.db, self.ctx, 50, chat=True)[0]["conversions"][0]["id"]
         book.mark(self.db, self.ctx, m["id"], conv, "requested")
-        cards = book.listing(self.db, self.ctx, 50, chat=True)[0]["suggestions"]
-        self.assertEqual(len(cards), 2)
-        book.suggestion_decide(self.db, self.ctx, m["id"], cards[0]["id"], "rejected")
+        # المساعد مفصول (قرار 22/12): لا كروت، والنسخة الاحتياطية تُختبر على الرسالة والتحويل والصورة
+        self.assertEqual(book.listing(self.db, self.ctx, 50, chat=True)[0]["suggestions"], [])
         image_id = m["images"][0]["id"]
         arch = backup.create(self.db, self.up, self.tmp / "bk")
         self.assertEqual(backup.verify_archive(arch)["problems"], [])
@@ -567,8 +438,6 @@ class TestBackupCoversTheNewTables(Base):
             ctx2 = self.login("owner", "Owner-Pass-2026", org_id=self.ctx.org_id) if False else self.ctx
             row = db2.one("SELECT status FROM shortage_book_conversions WHERE message_id=?", (m["id"],))
             self.assertEqual(row["status"], "requested")
-            self.assertEqual(db2.one("SELECT count(*) c FROM shortage_assist_suggestions WHERE message_id=?"
-                                     " AND outcome='rejected'", (m["id"],))["c"], 1)
             self.assertEqual(db2.one("SELECT count(*) c FROM shortage_book_messages WHERE id=?",
                                      (m["id"],))["c"], 1)
             self.assertEqual(db2.one("SELECT reply_to_id FROM shortage_book_messages WHERE id=?",

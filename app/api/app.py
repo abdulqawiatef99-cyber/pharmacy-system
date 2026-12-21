@@ -2151,13 +2151,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          req.path_params["cid"], b.get("status")))
 
     @handler
-    async def shortage_book_suggestion(req):
-        from ..procurement import shortage_book as book
-        b = await body(req)
-        return J(await run_in_threadpool(book.suggestion_decide, db, ctx_of(req), req.path_params["id"],
-                                         req.path_params["sid"], str(b.get("decision") or "")))
-
-    @handler
     async def shortage_book_image(req):
         from ..procurement import shortage_book as book
         data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
@@ -5249,7 +5242,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/shortage-book/{id}/check", shortage_book_check, methods=["POST"]),
         Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
         Route("/api/shortage-book/{id}/conversions/{cid}/mark", shortage_book_mark, methods=["POST"]),
-        Route("/api/shortage-book/{id}/suggestion/{sid}", shortage_book_suggestion, methods=["POST"]),
         Route("/api/shortage-book/images/{id}", shortage_book_image),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
