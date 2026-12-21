@@ -9556,6 +9556,35 @@ function lineDiscount(l) {
   return `<span class="line-note line-disc"><span>خصم</span> <bdi>${money(l.line_discount)}</bdi> <span>ج</span> <bdi>(${pct(l.line_discount_bp)}%)</bdi>${l.invoice_share ? ` <span>+ نصيبه من خصم الفاتورة</span> <bdi>${money(l.invoice_share)}</bdi>` : ""}</span>`;
 }
 
+// owner 20/12/2026: «إظهار للمالك نسبة خصم الأصناف و سعر الشراء او التكلفة». The server sends these figures to the
+// owner's own invoice only (sales.service._owner_line_costs), so nothing here decides who may read them; a line with
+// no recorded cost says so instead of showing a made-up one.
+// They ride on the balance line under the item's name, not on a line of their own: a line of their own under every
+// item cost the cashier's invoice a whole line of height per item — five visible lines became three at 1366x768
+// (21/12). No discount is drawn here: the discount column already carries the percentage, and «خصم 0%» on every
+// normal line is noise.
+// The separator before each part sits INSIDE its own span, so hiding the figures (the narrow-window rule in app.css)
+// leaves no «·  ·» hanging on the line (review of the first fix, 21/12). Where they are hidden the line says so:
+// .cost-hint is display:none until that same rule turns it on.
+function lineBalance(l) {
+  const bits = [];
+  if (l.item.stock != null && !estockLookOn()) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look shows it elsewhere
+  if (l.cost !== undefined) {
+    const inner = [];
+    if (l.cost == null) inner.push(`<span>التكلفة مش معروفة</span>`);
+    else {
+      // the line's own cost, so it reconciles with the line's total and the profit beside it; the unit's share is in
+      // the tooltip
+      const unit = l.cost_unit != null && l.qty_base > 1 ? ` title="${esc(`${money(l.cost_unit)} ج للوحدة`)}"` : "";
+      inner.push(`<span${unit}>تكلفة <bdi>${money(l.cost)}</bdi></span>`);
+      if (l.margin != null) inner.push(`<span class="profit">ربح <bdi>${money(l.margin)}</bdi></span>`);
+    }
+    bits.push(`<span class="line-cost"> · ${inner.join(" · ")}</span>`);
+    bits.push(`<span class="cost-hint" title="التكلفة والربح بيظهروا على شاشة أوسع"> · <bdi>ⓘ</bdi><span class="cost-hint-words"> مخفية</span></span>`);
+  }
+  return bits.length ? `<div class="muted small">${bits.join("")}</div>` : "";
+}
+
 // owner 10/12/2026 (the inspectors' test purchase): an item with a legal dispensing rule opens a full-screen red
 // warning the cashier must close himself; the second warning comes on saving (renderFindings, reg_* findings)
 // the red warning once per ingredient per invoice, for the sale screen and the exchange screen (Codex P2 on #789)
@@ -9606,7 +9635,7 @@ function renderCart(findings = null) {
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
-          ${l.item.stock != null && !estockLookOn() ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
+          ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
