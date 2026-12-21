@@ -204,7 +204,8 @@ def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes
             log.exception("Could not render the receipt social line")
     lines = escpos.receipt_lines(org, sale, when, cfg, seller=seller, cashier=cashier,
                                  given=given, return_days=return_days)
-    return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes))
+    return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes),
+                                 lang="en" if cfg.get("receipt_lang") == "en" else "ar")
 
 
 # M-023: the receipt states the owner can meet, each with a sample of its own in the preview
