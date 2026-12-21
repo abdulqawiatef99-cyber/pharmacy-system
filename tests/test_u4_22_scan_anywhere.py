@@ -8,21 +8,21 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, a, bb] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   await p.goto(base + '/#/pos');
   await p.waitForSelector('#posQ');
   const lines = () => p.locator('table.cart [data-minus]').count();
-  const UNITS = () => [...document.querySelectorAll('table.cart tbody tr .qty b')].reduce((t, b) => t + (parseInt(b.innerText) || 0), 0);
-  const waitUnits = (n) => p.waitForFunction((n) => [...document.querySelectorAll('table.cart tbody tr .qty b')]
-    .reduce((t, b) => t + (parseInt(b.innerText) || 0), 0) === n, n);
+  const UNITS = () => [...document.querySelectorAll('table.cart tbody tr')].reduce((t, r) => t + (parseInt(lineQty(r)) || 0), 0);
+  const waitUnits = (n) => p.waitForFunction((n) => [...document.querySelectorAll('table.cart tbody tr')]
+    .reduce((t, r) => t + (parseInt(lineQty(r)) || 0), 0) === n, n);
   const waitLines = (n) => p.waitForFunction((n) => document.querySelectorAll('table.cart [data-minus]').length === n, n);
   const scan = async (code) => { await p.keyboard.type(code, { delay: 2 }); await p.keyboard.press('Enter'); };
   await p.locator('#posQ').focus();

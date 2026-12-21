@@ -67,8 +67,11 @@ console.log(JSON.stringify([
         # Codex on #490: 1 box saved, 0 boxes + 2 strips typed, then − must take one strip, not a box
         out = self.run_js("console.log(JSON.stringify([qtyStep(3, 3), qtyStep(2, 3), qtyStep(4, 3), qtyStep(5, 1)]));")
         self.assertEqual(out, [3, 1, 1, 1])
-        self.assertIn("q = typedQty(l), n = q - step(l, q)", JS)
-        self.assertIn("const q = typedQty(l); patchLine(l.id, { qty_base: q + step(l, q) })", JS)
+        # v2 (review 20/12): the step reads the typed quantity of either field — the box/strip pair or the typed
+        # number of a one-piece line — and counts from it after the field's own save lands
+        self.assertIn("const l = line(id), typed = typedQty(l);", JS)
+        self.assertIn("const q = typed !== l.qty_base ? typed : now.qty_base;", JS)
+        self.assertIn("const n = q + dir * step(l, q);", JS)
 
     def test_the_screen_uses_them(self):
         self.assertIn("data-qp=", JS)                      # boxes field on each cart line
