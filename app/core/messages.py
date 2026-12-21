@@ -1373,14 +1373,6 @@ MESSAGES.update({
         "ar": "اختر نوع طابعة الملصقات أولًا (تعريف ويندوز أو TSPL أو ZPL) من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات»، ثم أعد التجربة",
         "en": "Choose the label printer type first (Windows driver, TSPL or ZPL) in Program and backup → Printed invoice and labels → Label printer, then try again",
     },
-    "print.label_dpi_invalid": {
-        "ar": "دقة الطابعة غير صحيحة: اختر 203 أو 300 من «دقة الطابعة» ثم أعد المحاولة",
-        "en": "The printer resolution is not valid: choose 203 or 300 in Printer resolution, then try again",
-    },
-    "print.label_gap_invalid": {
-        "ar": "المسافة بين الملصقات غير صحيحة: اكتب رقمًا من 0 إلى 10 مم في «المسافة بين الملصقات» ثم أعد المحاولة",
-        "en": "The gap between labels is not valid: write a number from 0 to 10 mm in the label gap field, then try again",
-    },
     "print.label_printer_required": {
         "ar": "لم تختر طابعة الملصقات: اخترها من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات» ثم أعد المحاولة",
         "en": "No label printer is chosen: choose it in Program and backup → Printed invoice and labels → Label printer, then try again",
