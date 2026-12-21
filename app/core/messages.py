@@ -292,6 +292,22 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تغيّرت طريقة إرجاع المبلغ بعد شاشة التأكيد: راجع الأرقام وأعد التأكيد",
         "en": "The way the money goes back changed after the confirmation screen: check the figures and confirm again",
     },
+    "sale.refund_original_limit": {
+        "ar": "المبلغ المتاح على وسائل الدفع الأصلية {total} ج: {methods}. قلّل مبلغ المرتجع في «مرتجع واستبدال» ثم أعد المحاولة",
+        "en": "The amount available on the original payment methods is {total} EGP: {methods}. Reduce the refund in «Returns and exchange», then try again",
+    },
+    # The refund-limit sentence lists the four payment methods in the pharmacy's own refund_order. Each item is
+    # its own key so the sentence translates whole, and a method that took money and holds none now says so:
+    # "wallet 0.00 (not approved yet)" is a different fact from "the wallet took nothing".
+    "sale.method_card_pending": {"ar": "بطاقة {amount} (غير متاح الآن)", "en": "card {amount} (not available now)"},
+    "sale.method_transfer_pending": {"ar": "محفظة {amount} (غير متاح الآن)", "en": "wallet {amount} (not available now)"},
+    "sale.method_cash_pending": {"ar": "نقدي {amount} (غير متاح الآن)", "en": "cash {amount} (not available now)"},
+    "sale.method_credit_pending": {"ar": "حساب العميل {amount} (غير متاح الآن)", "en": "customer account {amount} (not available now)"},
+    "sale.method_card": {"ar": "بطاقة {amount}", "en": "card {amount}"},
+    "sale.method_transfer": {"ar": "محفظة {amount}", "en": "wallet {amount}"},
+    "sale.method_cash": {"ar": "نقدي {amount}", "en": "cash {amount}"},
+    "sale.method_credit": {"ar": "حساب العميل {amount}", "en": "customer account {amount}"},
+    "sale.list_separator": {"ar": "، ", "en": ", "},
     "sale.exchange_new_invoice": {
         "ar": "فاتورة الاستبدال تكون فاتورة جديدة: افتح فاتورة استبدال جديدة وأضف فيها أصناف البدل",
         "en": "An exchange invoice is a new invoice: open a new exchange invoice and add the replacement items",
@@ -1014,6 +1030,11 @@ def msg(key: str, **values) -> str:
     return text.format(**values) if values else text
 
 
+_LIST_LABELS = ("sale.method_card", "sale.method_transfer", "sale.method_cash", "sale.method_credit",
+                 "sale.method_card_pending", "sale.method_transfer_pending", "sale.method_cash_pending",
+                 "sale.method_credit_pending")
+
+
 def translate(text) -> str | None:
     """The English of a text this module produced, or None when it did not produce it.
 
@@ -1024,10 +1045,20 @@ def translate(text) -> str | None:
     """
     if not isinstance(text, str):
         return None
+    separator = MESSAGES["sale.list_separator"]
     try:
         for entry in MESSAGES.values():
             if entry["ar"] == text:
                 return entry["en"]
+        # A list built at run time (the refund limit's four methods) is several of this module's own texts
+        # joined by the list separator: each piece translates on its own, so an English screen does not get
+        # half an Arabic sentence. Tried before the templates, or a lazy {amount} would swallow the list.
+        parts = text.split(separator["ar"])
+        labels = [MESSAGES[key]["ar"].split("{")[0] for key in _LIST_LABELS]
+        if len(parts) > 1 and all(any(p.startswith(label) for label in labels) for p in parts):
+            pieces = [translate(piece) for piece in parts]
+            if all(pieces):
+                return separator["en"].join(pieces)
         for pattern, english in _templates():
             match = pattern.match(text)
             if match:

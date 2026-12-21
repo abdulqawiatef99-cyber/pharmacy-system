@@ -107,6 +107,38 @@ def original_capacity(db, ctx, sale, rounding_left, *, rules, verified_only=Fals
     return [(key, cap) for method in rules["refund_order"] for key, cap in caps.items() if key[0] == method]
 
 
+
+def _methods_sentence(sale, limits, rules):
+    """The four payment methods in the pharmacy's refund_order, each with its label and what is left on it.
+    A method that took money and holds none now is said so: "wallet 0.00 (not approved yet)" is a different
+    fact from "the wallet took nothing", and the cashier needs the second half of it."""
+    from .service import egp
+    paid = {"cash": sale["paid_cash"] or 0, "card": sale["paid_card"] or 0,
+            "transfer": sale["paid_transfer"] or 0,
+            "credit": (sale["on_credit"] or 0) if sale["customer_id"] else 0}
+    parts = []
+    for method in rules["refund_order"]:
+        if method not in limits:
+            continue
+        amount = egp(limits[method])
+        # a method that took money and holds none now is said so, not printed as a bare zero
+        pending = not limits[method] and bool(paid.get(method))
+        if method == "card":
+            part = (msg("sale.method_card_pending").format(amount=amount) if pending
+                    else msg("sale.method_card").format(amount=amount))
+        elif method == "transfer":
+            part = (msg("sale.method_transfer_pending").format(amount=amount) if pending
+                    else msg("sale.method_transfer").format(amount=amount))
+        elif method == "cash":
+            part = (msg("sale.method_cash_pending").format(amount=amount) if pending
+                    else msg("sale.method_cash").format(amount=amount))
+        else:
+            part = (msg("sale.method_credit_pending").format(amount=amount) if pending
+                    else msg("sale.method_credit").format(amount=amount))
+        parts.append(part)
+    return msg("sale.list_separator").join(parts)
+
+
 def allocate(db, ctx, sale, amount, rounding, rounding_left, *, rules, only=None):
     from .service import egp
     caps = original_capacity(db, ctx, sale, rounding_left, rules=rules)
@@ -115,9 +147,8 @@ def allocate(db, ctx, sale, amount, rounding, rounding_left, *, rules, only=None
     total = sum(cap for _, cap in caps)
     if amount > total:
         limits = {method: sum(cap for (m, _), cap in caps if m == method) for method in METHODS}
-        raise Conflict(f"المبلغ المتاح على وسائل الدفع الأصلية {egp(total)} ج "
-                       f"(بطاقة {egp(limits['card'])}، محفظة {egp(limits['transfer'])}، "
-                       f"نقدي {egp(limits['cash'])}، حساب العميل {egp(limits['credit'])})",
+        raise Conflict(msg("sale.refund_original_limit").format(
+                           total=egp(total), methods=_methods_sentence(sale, limits, rules)),
                        code="refund_original_limit", details={"refund": amount, **{
                            f"max_{method}": cap for method, cap in limits.items()}})
     # A positive cash rounding belongs to cash even if another tender would otherwise take it.
