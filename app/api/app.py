@@ -548,7 +548,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     req.headers.get("x-requested-with") != "pharm":
                 raise Unauthorized("طلب غير موثّق", code="csrf")
         if not token:
-            raise Unauthorized("سجّل الدخول أولًا")
+            raise Unauthorized(msg("auth.sign_in_first"))
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
@@ -1458,7 +1458,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         users = {u["id"]: u for u in people.quick_users(db)}
         u = users.get(str(b.get("user_id", "")))
         if not u:
-            raise Unauthorized("الرقم السري غير صحيح", code="invalid_pin")
+            raise Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
         pin_limiter.check((client_ip(req), u["id"]))
         res = people.pin_login(db, u["org_id"], u["id"], str(b.get("pin", "")), ip=client_ip(req),
                                user_agent=req.headers.get("user-agent"))
