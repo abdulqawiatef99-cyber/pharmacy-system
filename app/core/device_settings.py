@@ -288,6 +288,7 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
     screen uses (printing.settings): a field that fails is dropped (the default stays), never stored as it is
     (a printer target is never a file path). Returns (JSON, dropped fields)."""
     from ..printing import settings as rs
+    from ..printing.escpos import RECEIPT_TEMPLATES
     from ..printing.labels import DEFAULT_FIELDS, LANGS
     v = _jload(raw)
     if not isinstance(v, dict):
@@ -302,6 +303,16 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
         "paper": one_of(80, 58), "names": one_of("en", "ar", "both"), "label_lang": one_of(*LANGS),
         "label_barcode_source": rs.label_barcode_source_ok, "label_text_lang": one_of("ar", "en"), "label_dpi": one_of(203, 300), "drawer_timing": one_of(*rs.DRAWER_TIMINGS),
         "time_format": one_of("12", "24"), "copies": one_of(1, 2, 3),
+        # جزء ج (21/12): the language of the customer's copy, and whether the last line is the owner's own words.
+        # Both are his settings; without them a restore put the receipt back to Arabic and let the program's own
+        # footer take his line (Codex on release 38). `footer_own` is None on a record written before the flag
+        # existed, and None has to survive as None: get() reads it as "not known", and a false there is what
+        # swallowed a footer he wrote.
+        "receipt_lang": one_of("ar", "en"),
+        "footer_own": lambda x: x if x is None or isinstance(x, bool) else _bad(),
+        # the receipt template the screen offers (escpos.RECEIPT_TEMPLATES: مفصّل / مختصر / خط كبير): a value the
+        # screen cannot offer is not a template this version prints
+        "template": one_of(*RECEIPT_TEMPLATES),
         "label_gap": lambda x: x if is_int(x) and 0 <= x <= 10 else _bad(),
         "auto_receipt_min": lambda x: x if is_int(x) and 0 <= x <= 100_000_000 else _bad(),
         "lines": lambda x: [str(s or "").strip()[:60] for s in x[:3]] if isinstance(x, list) else _bad(),
@@ -316,7 +327,7 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
     for k in ("qr_text", "qr2_text", "qr_facebook", "qr_whatsapp", "qr_instapay"):   # 741: the social line comes back too
         checks[k] = lambda x: str(x or "").strip()[:213]
     for k in ("show_cashier", "show_customer", "show_expiry", "show_return_policy", "auto_receipt", "drawer_on_cash",
-              "show_item_count", "show_change"):
+              "show_item_count", "show_change", "show_item_discount", "show_invoice_discount", "show_rounding"):
         checks[k] = lambda x: x if isinstance(x, bool) else _bad()
     out, dropped = {}, []
     for k, x in v.items():
