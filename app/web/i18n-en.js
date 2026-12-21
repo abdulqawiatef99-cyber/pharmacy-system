@@ -3930,7 +3930,7 @@ window.I18N_EN = {
 "لأ": "No",
 "⏰ شيفتك بيخلص الساعة 0 (فاضل 0 دقيقة): لو هتمشي اقفل الشيفت وسجّل انصرافك": "⏰ Your shift ends at 0 (0 minutes left): if you are leaving, close the shift and sign out of attendance",
 "الذِكر ومواعيد الشغل": "Dhikr and work hours",
-"شريط ذِكر صغير تحت الشاشة (مبيغطيش أي زر ومبيوقفش البيع)": "A small dhikr strip at the bottom of the screen (covers no button, never stops a sale)",
+"شريط ذِكر صغير فوق الشاشة (مبيغطيش أي زر ومبيوقفش البيع)": "A small dhikr strip at the top of the screen (covers no button, never stops a sale)",
 "الذِكر": "Dhikr",
 "إيقاف حركة الذكر": "Stop the dhikr motion",
 "تشغيل حركة الذكر": "Start the dhikr motion",
