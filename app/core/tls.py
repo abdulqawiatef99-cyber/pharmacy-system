@@ -106,7 +106,7 @@ def _write_key(path: Path, key) -> None:
                                        serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()))
     try:
-        os.chmod(path, 0o600)          # Windows ACLs handle it there; best-effort here
+        os.chmod(path, 0o600)          # 0600 where the filesystem has it; on Windows a no-op, see SECURITY.md
     except OSError:
         pass
 
@@ -136,18 +136,26 @@ def _permitted(host: str) -> bool:
     return any(ip in ipaddress.ip_network(n) for n in LOCAL_NETS)
 
 
-def _constraints(hosts) -> x509.NameConstraints:
-    """The names this authority may sign for: the private ranges it serves, plus the local names only."""
+def _local_name(value: str) -> bool:
+    """A name this authority may sign for: `localhost`, or a name under `.local` (mDNS, which never exists on
+    the internet). Anything else — a real domain — is not added to the permitted set and is refused."""
+    v = str(value).strip().lower().rstrip(".")
+    return v == "localhost" or v.endswith(".local")
+
+
+def _permitted_host(host: str) -> bool:
+    return _permitted(host) if _is_ip(host) else _local_name(host)
+
+
+def _constraints() -> x509.NameConstraints:
+    """The names this authority may sign for: the private ranges it serves, and the local names only. Nothing
+    a caller passes can widen this (review 22/12): a host name is never added, only `localhost` and `.local`."""
     names = [x509.DNSName(n) for n in LOCAL_NAMES]
-    for h in hosts:
-        if _is_ip(h) or h in LOCAL_NAMES:
-            continue
-        names.append(x509.DNSName(h))          # a local name the caller serves on (a LAN host name)
     nets = [x509.IPAddress(ipaddress.ip_network(n)) for n in LOCAL_NETS]
     return x509.NameConstraints(permitted_subtrees=names + nets, excluded_subtrees=None)
 
 
-def _create_root(folder: Path, now: datetime.datetime, hosts=()) -> tuple[Path, Path]:
+def _create_root(folder: Path, now: datetime.datetime) -> tuple[Path, Path]:
     key = rsa.generate_private_key(public_exponent=65537, key_size=KEY_BITS)
     name = _subject("Pharmacy Platform Local CA")
     cert = (x509.CertificateBuilder()
@@ -161,7 +169,7 @@ def _create_root(folder: Path, now: datetime.datetime, hosts=()) -> tuple[Path, 
                                          data_encipherment=False, key_agreement=False, key_cert_sign=True,
                                          crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-            .add_extension(_constraints(hosts), critical=True)      # critical: a client that cannot read it refuses
+            .add_extension(_constraints(), critical=True)      # critical: a client that cannot read it refuses
             .sign(key, hashes.SHA256()))
     root_cert, root_key = folder / ROOT_CERT, folder / ROOT_KEY
     _write_key(root_key, key)
@@ -170,11 +178,11 @@ def _create_root(folder: Path, now: datetime.datetime, hosts=()) -> tuple[Path, 
     return root_cert, root_key
 
 
-def _load_or_create_root(folder: Path, now: datetime.datetime, hosts=()) -> tuple[Path, Path]:
+def _load_or_create_root(folder: Path, now: datetime.datetime) -> tuple[Path, Path]:
     root_cert, root_key = folder / ROOT_CERT, folder / ROOT_KEY
     have_cert, have_key = root_cert.is_file(), root_key.is_file()
     if not have_cert and not have_key:
-        return _create_root(folder, now, hosts)
+        return _create_root(folder, now)
     if have_cert != have_key:
         raise TlsError(msg("net.tls_root_incomplete"))
     cert = _read_cert(root_cert)
@@ -283,15 +291,16 @@ def prepare(data_dir, hosts, *, now: datetime.datetime | None = None) -> Materia
     A damaged file raises TlsError: a new authority made quietly would leave every phone trusting a root that
     no longer exists, and a quiet plain-http shop network is worse than no shop network at all."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
+    wanted = normalise_hosts(hosts)
+    outside = [h for h in wanted if not _permitted_host(h)]
+    if outside:
+        # the authority may only sign for the shop's own network, so a certificate for a public address or a real
+        # domain would be refused by the phone anyway: say it here, in the log and on the screen, before any file
+        # is written, instead of handing out one that cannot work
+        raise TlsError(msg("net.tls_address_not_local", address="، ".join(outside)))
     folder = folder_of(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    wanted = normalise_hosts(hosts)
-    outside = [h for h in wanted if _is_ip(h) and not _permitted(h)]
-    if outside:
-        # the authority may only sign for the shop's own network, so a certificate for a public address would be
-        # refused by the phone anyway: say it here, in the log and on the screen, instead of handing out one
-        raise TlsError(msg("net.tls_address_not_local", address="، ".join(outside)))
-    root_cert, root_key = _load_or_create_root(folder, now, wanted)
+    root_cert, root_key = _load_or_create_root(folder, now)
     cert_path, key_path = folder / SERVER_CERT, folder / SERVER_KEY
     have_cert, have_key = cert_path.is_file(), key_path.is_file()
     if not have_cert and not have_key:

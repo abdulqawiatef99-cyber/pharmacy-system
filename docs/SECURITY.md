@@ -152,7 +152,10 @@ choice can be made later without repeating the analysis.
 - **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
   extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,
   172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, fe80::/10 and ::1/128, the same ranges
-  the Host check calls the shop's network. A certificate this root signs for anything else is refused at
+  the Host check calls the shop's network. No caller can widen that: a host name is never added to the permitted
+  set, only `localhost` and `.local` are names this authority may sign for, and a public host name or an address
+  outside those ranges is refused before any file is written, with a message naming it. A certificate this root
+  signs for anything else is refused at
   verification, whatever the key is used for, so the root cannot vouch for a public site if its key ever leaves
   the PC. `tests/test_tls_inside_program.py` proves it the hard way: a certificate minted from this very root for
   `www.example.com` and for `8.8.8.8` is refused by a client that trusts only this root ("permitted subtree

@@ -114,7 +114,7 @@ class TestTheAuthority(unittest.TestCase):
         with self.assertRaises(tls.TlsError):
             self._prepare()
 
-    @unittest.skipIf(os.name == "nt", "Windows ACLs, not chmod")
+    @unittest.skipIf(os.name == "nt", "chmod is a no-op on Windows (see docs/SECURITY.md)")
     def test_the_private_keys_are_readable_by_this_user_only(self):
         m = self._prepare()
         for f in (m.root_key, m.key):
@@ -253,6 +253,29 @@ class TestTheRootCanOnlySignForTheShopNetwork(unittest.TestCase):
         with self.assertRaises(tls.TlsError) as e:
             tls.prepare(self.tmp, ["203.0.113.5"])
         self.assertIn("203.0.113.5", str(e.exception))
+
+    def test_a_real_domain_name_is_refused_before_a_certificate_is_made(self):
+        """Review 22/12: a caller passing a public host name must not widen what the authority may sign for."""
+        fresh = self.tmp / "fresh"
+        fresh.mkdir()
+        with self.assertRaises(tls.TlsError) as e:
+            tls.prepare(fresh, ["pharmacy.example.com", "192.168.1.20"])
+        self.assertIn("pharmacy.example.com", str(e.exception))
+        self.assertFalse(tls.folder_of(fresh).exists(), "no file at all is written for a refused name")
+
+    def test_a_local_name_still_works_and_is_covered_by_the_dot_local_subtree(self):
+        from cryptography import x509
+        fresh = self.tmp / "local"
+        fresh.mkdir()
+        m = tls.prepare(fresh, ["printer.local", "192.168.1.20"])
+        cert = x509.load_pem_x509_certificate(m.cert.read_bytes())
+        names, ips = tls.cert_hosts(cert)
+        self.assertIn("printer.local", names)
+        self.assertIn("192.168.1.20", ips)
+        root = x509.load_pem_x509_certificate(m.root_cert.read_bytes())
+        permitted = root.extensions.get_extension_for_class(x509.NameConstraints).value.permitted_subtrees
+        dns = {g.value for g in permitted if isinstance(g, x509.DNSName)}
+        self.assertEqual(dns, {"localhost", ".local"}, "a caller's name is never added to the permitted set")
 
 
 class TestTheSecondPort(DBTestCase):

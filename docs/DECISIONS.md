@@ -424,7 +424,8 @@ code ships through the smart update), no cloud service, no account, nothing expo
 manual step left is installing `pharmacy-root-ca.crt` on each phone once. `tls/` is not yet inside a backup: a
 restore onto a new PC makes a new authority and the phones trust it again (follow-up).
 **What the authority may sign for (review 21/12).** The root carries a critical NameConstraints extension: DNS
-`localhost` and `.local`, and the shop's own address ranges (the same ones `hostcheck.LAN_NETS` serves). Without
+`localhost` and `.local`, and the shop's own address ranges (the same ones `hostcheck.LAN_NETS` serves); a name
+a caller passes is never added to that set, so nothing outside it can be signed for. Without
 it, a root with an unencrypted key on a pharmacy PC could vouch for any site in the world if that key ever left
 the machine; with it the client refuses any certificate outside those names, whatever the key is used for. A
 certificate whose subject CN is an address is itself refused under a DNS constraint, so the program names its

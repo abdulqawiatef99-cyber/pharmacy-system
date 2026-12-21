@@ -1963,8 +1963,8 @@ MESSAGES.update({
         "en": "The HTTPS listener did not start on port {port} (the port is taken or the certificate was refused): the shop network is not open, and this device works normally",
     },
     "net.tls_address_not_local": {
-        "ar": "عنوان الجهاز {address} ليس على شبكة محلية، وشهادة الصيدلية مسموح لها بشبكة الصيدلية فقط: وصّل الجهاز على شبكة محلية، أو أوقف HTTPS للهواتف وارجع إلى http",
-        "en": "This PC's address {address} is not on a local network, and the pharmacy certificate is only allowed to sign for the shop's network: put the PC on a local network, or turn HTTPS for phones off and go back to plain http",
+        "ar": "العنوان أو الاسم {address} ليس على شبكة الصيدلية المحلية، وشهادة الصيدلية مسموح لها بشبكة الصيدلية فقط (عناوين الشبكة المحلية، وlocalhost، والأسماء المنتهية بـ .local): وصّل الجهاز على شبكة محلية، أو أوقف HTTPS للهواتف وارجع إلى http",
+        "en": "The address or name {address} is not on the shop's local network, and the pharmacy certificate may only sign for it (local network addresses, localhost, and names ending in .local): put the PC on a local network, or turn HTTPS for phones off and go back to plain http",
     },
     "net.tls_ca_missing": {
         "ar": "شهادة الجذر غير موجودة على هذا الجهاز: شغّل HTTPS للهواتف أولًا من شاشة الشبكة",
