@@ -1446,8 +1446,12 @@ async function route() {
     $("#bell").hidden = !ME.permissions.includes("notifications.read");
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
-    // كشكول النواقص: عدّاد ما لم يُقرأ على رابطه في الشريط العلوي، ويُحدَّث مع الجرس كل دقيقة
-    if (ME.permissions.includes("shortages.book")) { refreshBookBadge(); if (!route.sbkBadgeTimer) route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000); }
+    // كشكول النواقص: عدّاد ما لم يُقرأ على رابطه في الشريط العلوي، ويُحدَّث مع الجرس كل دقيقة. مرة لكل من يدخل، لا مع
+    // كل شاشة: طلب زيادة في كل تنقل كان يبطّئ فتح الشاشات
+    if (ME.permissions.includes("shortages.book") && route.sbkBadgeUser !== ME.user.id) {
+      route.sbkBadgeUser = ME.user.id; clearInterval(route.sbkBadgeTimer);
+      refreshBookBadge(); route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000);
+    }
   }
   refreshEstockFrame();
   if (!ME) showStockAlert(null);
