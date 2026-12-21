@@ -7,17 +7,52 @@ it could leave the pharmacy without a scanner, each pinned here:
   ever handed the formats getSupportedFormats() lists (a fake detector records what it was given);
 - a detector without data_matrix reads nothing from a medicine box, so the bundled reader is used instead;
 - a detector that throws while being built still ends at the bundled reader.
-The bundled reader is not a stub: it decodes the DataMatrix sample in tests/fixtures, through the vendored
+The bundled reader is not a stub: it decodes the DataMatrix sample drawn below, through the vendored
 zxing_reader.wasm, so "chosen" is proven to mean "reads".
 """
 import json
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent.parent / "app" / "web"
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "datamatrix_gs1_medicine_box.png"
+# A made-up medicine box code, (01)06223456789013(17)270531(10)AB1234, one character per square. The test draws the
+# picture itself: scripts/check_secrets.py keeps pictures out of the repository, and this needs no exception to it.
+MEDICINE_BOX = """
+#.#.#.#.#.#.#.#.#.
+##.....###.#.....#
+#...#....#...#.#..
+#.###..#...#...###
+###.#.....#..###..
+#.####.###..###..#
+##.#..###.##.##.#.
+##.#.#.##...#.##.#
+#...#.#.#..###.#..
+##..###.....#.#..#
+#..#...#...#####..
+#####.#.#..#.#####
+####..##.#....#.#.
+#.##.##.####.#.#.#
+###..#....##.####.
+##.#.#..#.##...#.#
+#.#..##.#....#.##.
+##################
+""".split()
+
+
+def draw_medicine_box(path: Path) -> None:
+    from PIL import Image
+    side, quiet = 8, 5                       # pixels per square, white squares around (the reader needs a white edge)
+    n = len(MEDICINE_BOX) + 2 * quiet
+    im = Image.new("L", (n, n), 255)
+    for y, row in enumerate(MEDICINE_BOX):
+        for x, square in enumerate(row):
+            if square == "#":
+                im.putpixel((x + quiet, y + quiet), 0)
+    im.resize((n * side, n * side), Image.Resampling.NEAREST).save(path)
+
 
 HARNESS = r"""
 const fs = require("node:fs");
@@ -126,8 +161,11 @@ const out = {};
 class TestBarcodeEngine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        r = subprocess.run([shutil.which("node"), "-e", HARNESS, str(WEB / "barcode-engine.js"), str(WEB), str(FIXTURE)],
-                           capture_output=True, text=True, timeout=120)
+        with tempfile.TemporaryDirectory() as tmp:
+            picture = Path(tmp) / "medicine_box.png"
+            draw_medicine_box(picture)
+            r = subprocess.run([shutil.which("node"), "-e", HARNESS, str(WEB / "barcode-engine.js"), str(WEB),
+                                str(picture)], capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stderr
         cls.out = json.loads(r.stdout.strip().splitlines()[-1])
 
