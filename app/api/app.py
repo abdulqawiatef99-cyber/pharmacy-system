@@ -3644,6 +3644,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     dry_run=fields.get("apply") != "1"))
 
     @handler
+    async def deadstock_program(req):
+        """«الرواكد» from the program's own sales and purchases (item 15): items with stock and no sale for N days."""
+        from ..reports import deadstock_program as dsp
+        ctx = await run_in_threadpool(ctx_of, req)
+        raw = req.query_params.get("days") or "90"
+        if not raw.isdigit():
+            raise ValidationFailed(msg("report.deadstock_days_invalid"), code="deadstock_days_invalid")
+        return J(await run_in_threadpool(lambda: dsp.report(db, ctx, days=int(raw))))
+
+    @handler
     async def proc_deadstock(req):
         """Dead/slow stock from 3 E-Stock exports (nothing is stored). ?format=xlsx downloads."""
         ctx = ctx_of(req)
@@ -4381,24 +4391,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         a cashier who may not see the drawer's figures cannot read them here either."""
         from ..printing import settings as rs
         ctx = ctx_of(req)
-        ctx.require("cash.close")
-        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
-        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
-                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
-                     " LEFT JOIN users o ON o.id=s.opened_by"
-                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
-                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
-        if not row:
-            raise NotFound(msg("shift.not_found"))
-        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
-        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        # the slip's own reader rule and figures live once, in sales.cash.slip_figures: the page and the paper the
+        # receipt printer gets (printing.documents.print_shift_slip) cannot drift apart
         from ..sales import cash as cash_mod
-        cash_mod._report_access(db, ctx, row)
-        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
-        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
-        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
-            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
-        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        row = cash_mod.slip_figures(db, ctx, req.path_params["id"])
+        org = row["org"]
         e = _html.escape
         m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
         tf = rs.get(db, ctx.org_id)["time_format"]
@@ -4540,6 +4537,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         await body(req)
         return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_slip(req):
+        """The short hand-over slip on the receipt printer (owner 20/12/2026: the page printed «؟» all over)."""
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_slip, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_supplier_return(req):
@@ -4785,7 +4789,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..printing import barcode as bc, labels as lb, service as ps, settings as rs
         ctx = ctx_of(req)
         ctx.require("items.read")
-        cfg = rs.get(db, ctx.org_id)
+        cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))
         w, h = ps.label_size(cfg, req.query_params.get("size"))
         wanted = []
         for part in (req.query_params.get("items") or "").split(",")[:200]:
@@ -4945,7 +4949,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(rs.save(db, ctx, await body(req)))
         cfg = rs.get(db, ctx.org_id)
-        return J({**cfg, "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"]})
+        device = registers.current(db, ctx)
+        # M-024: the screen shows (and saves) the calibration of the device it is open on
+        return J({**cfg, **rs.calibration(device, cfg),
+                  "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"],
+                  "device_register": {"id": device["id"], "name": device["name"]} if device else None})
 
     @handler
     async def health(req):
@@ -5198,6 +5206,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
+        Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
         Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
@@ -5257,6 +5266,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
         Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
         Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/shift-slip/{id}", print_shift_slip, methods=["POST"]),
         Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),

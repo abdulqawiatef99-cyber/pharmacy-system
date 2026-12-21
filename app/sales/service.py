@@ -944,6 +944,12 @@ class Sales:
                 for l in lines:
                     l["line_discount"] = l["discount"] - l["invoice_share"]
                     l["line_discount_bp"] = equivalent_bp(l["line_discount"], l["gross"])
+            if ctx.is_owner:
+                # owner 20/12/2026: «إظهار للمالك نسبة خصم الأصناف و سعر الشراء او التكلفة». Each line carries what
+                # it costs him and what it leaves, so the margin is in front of him on the invoice he is writing.
+                # OWNER ONLY — not a permission another account can be granted: no other role reads the cost here.
+                # Read-only figures for the screen: no price, stock or money rule moves.
+                self._owner_line_costs(ctx, s, lines)
         from ..printing import settings as ps
         s["line_order"] = line_order(self.db, ctx.org_id)
         s["lines"] = sort_lines(lines, s["line_order"], ps.get(self.db, ctx.org_id).get("names", "en"))
@@ -1693,6 +1699,25 @@ class Sales:
             if loss > 0:
                 out[l["id"]] = (loss, l, disc)
         return out
+
+    def _owner_line_costs(self, ctx: Context, s: dict, lines: list) -> None:
+        """What each line costs and leaves, for the owner's own sale invoice (owner 20/12/2026).
+
+        Integer piasters, the same cost the below-cost guard and the profit report use: the branch's average cost of
+        the units (`item_costs.avg_cost` is EGP per base unit), or the hospital lots' own cost on a hospital-store
+        invoice. None where the cost is not known — the screen says «من غير تكلفة» rather than a made-up figure."""
+        hospital = store_of(s) == "hospital"
+        for l in lines:
+            if hospital:
+                cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                l["cost"], l["cost_unit"] = (int(cost) if cost is not None else None), None
+            else:
+                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
+                                (ctx.org_id, s["branch_id"], l["item_id"]))
+                unit = Decimal(c["avg_cost"]) * 100 if c and c["avg_cost"] is not None else None
+                l["cost_unit"] = int(unit) if unit is not None else None
+                l["cost"] = int(unit * l["qty_base"]) if unit is not None else None
+            l["margin"] = l["net"] - l["cost"] if l["cost"] is not None else None
 
     def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
         """Exact piasters: the hospital lots' own cost of these allocations; None when any has no cost (unknown)."""
@@ -2649,6 +2674,10 @@ class Sales:
             lo, hi = local_day_bounds(d)
             q += " AND s.completed_at>=? AND s.completed_at<?"
             params += [lo, hi]
+            # the same ceiling the date range has: a day is listed whole. At 200 a busy till's list (and the total
+            # the screen adds up from it, and the printed copy) stopped at the 200th invoice and said nothing
+            # (review part أ, 21/12/2026: 205 invoices read as 200)
+            limit = 5000
         q += " ORDER BY s.completed_at DESC LIMIT ?"
         params.append(min(limit, 5000))
         rows = [dict(r) for r in self.db.all(q, tuple(params))]

@@ -9,14 +9,14 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, a, bb] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   p.on('dialog', (d) => d.accept());
   await p.goto(base + '/#/pos');
@@ -45,8 +45,8 @@ const { chromium } = require('playwright');
   await p.fill(mix ? 'dialog [name=p]' : 'dialog [name=u]', '3');
   if (mix) await p.fill('dialog [name=u]', '0');
   await p.keyboard.press('Enter');
-  await p.waitForFunction(() => /^3\b/.test(document.querySelector('table.cart tbody tr .qty b')?.innerText ?? ''));
-  out.qty = await p.locator('table.cart tbody tr .qty b').first().innerText();
+  await p.waitForFunction(() => /^3\b/.test(lineQty(document.querySelector('table.cart tbody tr'))));
+  out.qty = await p.evaluate(() => lineQty(document.querySelector('table.cart tbody tr')));
   await p.keyboard.press('Delete');
   await p.waitForFunction(() => document.querySelectorAll('table.cart [data-minus]').length === 1);
   out.linesAfterDelete = await p.locator('table.cart [data-minus]').count();
