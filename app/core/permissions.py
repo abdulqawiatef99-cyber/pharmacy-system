@@ -146,6 +146,8 @@ class Context:
     register_id: int | None = 1                 # internal calls use the main register unless scoped explicitly
     register_device_hash: str | None = field(default=None, repr=False)
     register_legacy_local: bool = False
+    # rights the person has but a PIN sign-in does not carry (accounts.resolve_session); empty for a password session
+    pin_cut: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def is_owner(self) -> bool:
@@ -166,5 +168,11 @@ class Context:
         if perm not in PERMISSIONS:
             raise ValueError(f"unknown permission {perm}")
         if not self.allowed(perm):
+            if perm in self.pin_cut:
+                # his own right, cut only by the quick PIN sign-in: the answer is his password, not the owner. The
+                # approval stays possible (the screen offers it second), so the refusal carries the same details.
+                from .messages import msg
+                raise Forbidden(msg("auth.pin_session_limited"), code="pin_session_limited",
+                                details={"permission": perm, "label": PERMISSIONS[perm], "pin_session": True})
             raise Forbidden(f"ليس لديك صلاحية: {PERMISSIONS[perm]}", code="approval_required",
                             details={"permission": perm, "label": PERMISSIONS[perm]})
