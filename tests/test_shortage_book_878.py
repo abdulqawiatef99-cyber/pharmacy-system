@@ -15,7 +15,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from app.catalog import service as cat
-from app.core.errors import Conflict
+from app.core.errors import Conflict, ValidationFailed
 from app.core.messages import MESSAGES
 from app.procurement import shortage_assist as assist
 from app.procurement import shortage_book as book
@@ -538,3 +538,244 @@ class TestTheRefreshCursor(Base):
         ids = self._messages(60)
         rows = book.listing(self.db, self.ctx, 50, ids[0])
         self.assertEqual([r["id"] for r in rows], ids[1:51])       # الأقدم بعد المؤشر، لا الأحدث
+
+
+class TestTwoMessagesInOneMillisecond(Base):
+    """P1: رسالتان في نفس المللي ثانية، ومعرّف المكتوبة ثانيًا يسبق معرّف الأولى في الترتيب. الترتيب
+    بـrowid (ترتيب الإدخال)، فقراءة الأولى لا تُقرئ الثانية، ولو أن المعرّف يوحي بغير ذلك."""
+
+    def setUp(self):
+        super().setUp()
+        self.open_chat()
+        self.ts = "2026-12-21T10:00:00.000000Z"
+        small, big = sorted([new_id(), new_id()])
+        self.first, self.second = big, small     # المكتوبة أولًا معرّفها الأكبر: (created_at, id) يقرأها كالأحدث
+        with self.db.transaction():
+            for mid in (self.first, self.second):
+                self.db.execute("INSERT INTO shortage_book_messages (id, org_id, user_id, body, created_at)"
+                                " VALUES (?,?,?,?,?)", (mid, self.ctx.org_id, self.aid, mid, self.ts))
+
+    def test_the_second_message_is_still_unread_after_opening_the_first(self):
+        self.assertEqual(book.unread(self.db, self.ctx), 2)
+        book.seen(self.db, self.ctx, self.first)
+        # بالترتيب (created_at, id) كان العدّاد يقرأ صفرًا هنا: معرّف الأولى أكبر، فالثانية تبدو مقروءة
+        self.assertEqual(book.unread(self.db, self.ctx), 1)
+        book.seen(self.db, self.ctx, self.second)
+        self.assertEqual(book.unread(self.db, self.ctx), 0)
+
+    def test_a_last_seen_message_that_is_gone_leaves_everything_unread(self):
+        book.seen(self.db, self.ctx, self.second)
+        with self.db.transaction():
+            self.db.execute("DELETE FROM shortage_book_messages WHERE id=?", (self.second,))
+        self.assertEqual(book.unread(self.db, self.ctx), 1)
+
+
+OLDER_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}; globalThis.__sbk = out;
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/shortage-book');
+  await p.waitForSelector('#sbkOpen');
+  await p.locator('#sbkOpen').click();
+  await p.waitForSelector('.sbk-chat-list');
+  await p.waitForTimeout(400);
+  out.first = await p.evaluate(() => document.querySelectorAll('[data-sbk-list] [data-id]').length);  // أحدث ٥٠
+  out.anchor = await p.evaluate(() => {
+    const list = document.querySelector('[data-sbk-list]');
+    list.scrollTop = 0;
+    const a = list.querySelector('[data-id]');
+    return { id: a.dataset.id, top: a.getBoundingClientRect().top - list.getBoundingClientRect().top };
+  });
+  await p.locator('[data-sbk-older]').click();
+  out.grew = await p.waitForFunction(() => document.querySelectorAll('[data-sbk-list] [data-id]').length === 60)
+    .then(() => true).catch(() => false);
+  Object.assign(out, await p.evaluate((id) => {
+    const list = document.querySelector('[data-sbk-list]');
+    const rows = [...list.querySelectorAll('[data-id]')];
+    const n = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    const firstText = rows[0].querySelector('.sbk-text');
+    return { topAfter: n ? n.getBoundingClientRect().top - list.getBoundingClientRect().top : null,
+             total: rows.length, unique: new Set(rows.map((r) => r.dataset.id)).size,
+             oldest: firstText ? firstText.textContent : '' };
+  }, out.anchor.id));
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => {
+  console.error('STEP FAILED: ' + (e && e.message));
+  console.error('PARTIAL: ' + JSON.stringify(globalThis.__sbk || {}));
+  process.exit(1);
+});
+"""
+
+
+@needs_browser
+class TestTheOlderMessagesInABrowser(Base):
+    """P2: زر «رسايل أقدم» يجلب ما قبل أول رسالة على الشاشة، يضيفه فوقها، ولا يكرّر ما هو مرسوم،
+    والقارئ يبقى مكانه."""
+
+    def test_the_older_page_arrives_above_without_duplicates(self):
+        base = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+        with self.db.transaction():
+            for i in range(60):
+                self.db.execute("INSERT INTO shortage_book_messages (id, org_id, user_id, body, created_at)"
+                                " VALUES (?,?,?,?,?)",
+                                (new_id(), self.ctx.org_id, self.aid, f"رسالة {i}",
+                                 (base + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")))
+        out = run_node(self, OLDER_SCRIPT, "owner", OWNER_PW)
+        self.assertEqual(out["first"], 50, json.dumps(out, ensure_ascii=False))
+        self.assertTrue(out["grew"], json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["total"], 60, json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["unique"], 60, json.dumps(out, ensure_ascii=False))   # ولا واحدة مرسومة مرتين
+        self.assertEqual(out["oldest"], "رسالة 0", json.dumps(out, ensure_ascii=False))
+        self.assertLessEqual(abs(out["topAfter"] - out["anchor"]["top"]), 2, json.dumps(out, ensure_ascii=False))
+
+
+DOUBLE_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}; globalThis.__sbk = out;
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/shortage-book');
+  await p.waitForSelector('#sbkOpen');
+  await p.locator('#sbkOpen').click();
+  await p.waitForSelector('.sbk-chat-list');
+  await p.waitForTimeout(300);
+  // ردّ الإرسال يتأخر ١٣ ثانية، والرسالة تُكتب على السيرفر فورًا: دورة الجلب (١٠ ثوانٍ) ترسمها أولًا،
+  // ثم يصل ردّ الإرسال — فقاعة واحدة لا اثنتان
+  await p.route('**/api/shortage-book', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const res = await route.fetch();
+    const body = await res.text();
+    await new Promise((r) => setTimeout(r, 13000));
+    await route.fulfill({ response: res, body });
+  });
+  const text = 'رسالة جت مرتين؟';
+  const t0 = Date.now();
+  await p.locator('[data-sbk-text]').fill(text);
+  await p.locator('[data-sbk-send]').click();
+  out.drawn = await p.waitForFunction((t) => [...document.querySelectorAll('.sbk-text')].some((n) => n.textContent === t), text)
+    .then(() => true).catch(() => false);
+  await p.waitForTimeout(Math.max(0, 16000 - (Date.now() - t0)));    // ردّ الإرسال يصل بعد الجلب
+  out.bubbles = await p.evaluate((t) => [...document.querySelectorAll('.sbk-text')].filter((n) => n.textContent === t).length, text);
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => {
+  console.error('STEP FAILED: ' + (e && e.message));
+  console.error('PARTIAL: ' + JSON.stringify(globalThis.__sbk || {}));
+  process.exit(1);
+});
+"""
+
+
+@needs_browser
+class TestTheSecondBubbleInABrowser(APICase):
+    """P2: الجلب الدوري قد يرسم الرسالة قبل وصول ردّ الإرسال — تُستبدل فقاعتها، ولا تُضاف فقاعة ثانية."""
+
+    def test_a_message_the_poll_drew_first_is_not_drawn_twice(self):
+        out = run_node(self, DOUBLE_SCRIPT, "owner", OWNER_PW)
+        self.assertTrue(out["drawn"], json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["bubbles"], 1, json.dumps(out, ensure_ascii=False))
+
+
+class TestOneCursorOnly(Base):
+    """P3: بعد وقبل معًا مؤشران متناقضان. الطلب يُرفض، ولا يصمت `before` فيظن المُنادي أنه قرأ صفحة للوراء."""
+
+    def test_a_call_with_both_cursors_is_refused(self):
+        first = book.post(self.db, self.up, self.a, "اول رسالة")
+        second = book.post(self.db, self.up, self.a, "تاني رسالة")
+        with self.assertRaises(ValidationFailed) as err:
+            book.listing(self.db, self.ctx, 50, after=first["id"], before=second["id"])
+        self.assertIn("المؤشر واحد", str(err.exception))
+        self.assertEqual(book.listing(self.db, self.ctx, 50, after=first["id"])[0]["id"], second["id"])
+        self.assertEqual(book.listing(self.db, self.ctx, 50, before=second["id"])[0]["id"], first["id"])
+
+
+LOST_RESPONSE_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, mode] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}; globalThis.__sbk = out;
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/shortage-book');
+  await p.waitForSelector('#sbkOpen');
+  await p.locator('#sbkOpen').click();
+  await p.waitForSelector('.sbk-chat-list');
+  await p.waitForTimeout(300);
+  // أول إرسال: يصل السيرفر وتُكتب الرسالة، والردّ يضيع في الطريق (الشبكة قطعت)
+  let dropped = false;
+  await p.route('**/api/shortage-book', async (route) => {
+    if (route.request().method() !== 'POST' || dropped) return route.continue();
+    dropped = true;
+    await route.fetch();                    // الرسالة تُكتب على السيرفر
+    return route.fulfill({ status: 503, contentType: 'text/plain', body: 'gateway timeout' });   // والردّ يضيع
+  });
+  await p.locator('[data-sbk-text]').fill('نص اول ضاع ردّه');
+  await p.locator('[data-sbk-send]').click();
+  out.unsent = await p.waitForFunction(() => !document.querySelector('[data-sbk-unsent]').hidden)
+    .then(() => true).catch(() => false);
+  if (mode === 'retry') {
+    // إعادة الإرسال بلا تعديل: نفس المفتاح، فلا تُكتب الرسالة مرتين
+    await p.locator('[data-sbk-retry]').click();
+    out.second = await p.waitForFunction(() => [...document.querySelectorAll('.sbk-text')]
+      .some((n) => n.textContent === 'نص اول ضاع ردّه'), null, { timeout: 15000 }).then(() => true).catch(() => false);
+    out.bubbles = await p.evaluate(() => [...document.querySelectorAll('.sbk-text')]
+      .filter((n) => n.textContent === 'نص اول ضاع ردّه').length);
+  } else {
+    // الكاشير عدّل النص: دي رسالة تانية، ولازم تتبعت بمفتاح جديد
+    await p.locator('[data-sbk-text]').fill('نص معدّل بعد الانقطاع');
+    await p.locator('[data-sbk-send]').click();
+    out.second = await p.waitForFunction(() => [...document.querySelectorAll('.sbk-text')]
+      .some((n) => n.textContent === 'نص معدّل بعد الانقطاع'), null, { timeout: 15000 }).then(() => true).catch(() => false);
+  }
+  out.toast = await p.evaluate(() => {
+    const t = document.querySelector('#toast');
+    return t && !t.hidden ? t.textContent : '';
+  });
+  out.stored = await p.evaluate(async () => {
+    const r = await (await fetch('/api/shortage-book?limit=50')).json();
+    return (r.items || []).map((m) => m.body);
+  });
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => {
+  console.error('STEP FAILED: ' + (e && e.message));
+  console.error('PARTIAL: ' + JSON.stringify(globalThis.__sbk || {}));
+  process.exit(1);
+});
+"""
+
+
+@needs_browser
+class TestTheLostSendResponseInABrowser(APICase):
+    """P2: ردّ الإرسال يضيع والكاشير يعدّل النص. الرسالة الجديدة تُرسل مرة واحدة بمفتاح جديد، ولا يقفلها
+    المفتاح القديم (السيرفر يرفض المفتاح الواحد بمحتوى مختلف). وإعادة الإرسال بلا تعديل تبقى بنفس المفتاح."""
+
+    def test_an_edited_message_after_a_lost_response_is_sent_once(self):
+        out = run_node(self, LOST_RESPONSE_SCRIPT, "owner", OWNER_PW, "edit")
+        self.assertTrue(out["unsent"], json.dumps(out, ensure_ascii=False))
+        self.assertTrue(out["second"], json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["stored"].count("نص اول ضاع ردّه"), 1, json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["stored"].count("نص معدّل بعد الانقطاع"), 1, json.dumps(out, ensure_ascii=False))
+
+    def test_the_retry_without_editing_keeps_the_key_and_does_not_double(self):
+        """الحرس: إعادة الإرسال بنفس النص تُعيد المفتاح نفسه، فالرسالة تبقى واحدة (ردّ ضائع لا يكتب مرتين)."""
+        out = run_node(self, LOST_RESPONSE_SCRIPT, "owner", OWNER_PW, "retry")
+        self.assertTrue(out["unsent"], json.dumps(out, ensure_ascii=False))
+        self.assertTrue(out["second"], json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["bubbles"], 1, json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["stored"].count("نص اول ضاع ردّه"), 1, json.dumps(out, ensure_ascii=False))

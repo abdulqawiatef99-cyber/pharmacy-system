@@ -87,6 +87,11 @@ regimens (F8) are all *expected need*, not purchase orders. They will share one 
 open→fulfilled/cancelled, due date, optional customer) read by procurement. Purchase orders
 (F9) are a separate entity created only by an explicit approval. Prevents three parallel lists.
 
+**Shortage-book chat without its assistant (2026-12-22).** The chat ships without the helper that reads a message and
+proposes an item and a quantity. `app/procurement/shortage_assist.py`, `_suggestions`, `prune_suggestions` and
+`suggestion_decide` stay in the tree on purpose and are not imported: the helper returns in its own change once every
+number in a message is explained (a readable quantity, or a number that is in the matched item's own name).
+
 ## ADR-014 Contact consent is recorded once per customer and channel (2026-10-24, design only)
 `contact_consents(customer, channel: phone|whatsapp|sms, granted_at, revoked_at, by)`. Every feature
 that contacts customers (F8 reminders, F15 "item arrived") checks it. Only the minimum contact
