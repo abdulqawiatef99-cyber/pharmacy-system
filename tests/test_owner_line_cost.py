@@ -108,7 +108,8 @@ class TestTheLineShowsThem(unittest.TestCase):
         self.assertIsNotNone(m, "lineBalance is missing")
         src = ("const money = (p) => (p == null ? '' : (p / 100).toFixed(2));\n"
                "const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n"
-               "const fmtStock = (q) => String(q);\n" + m.group(0) + body)
+               "const fmtStock = (q) => String(q);\n"
+               "const estockLookOn = () => false;\n" + m.group(0) + body)
         r = subprocess.run([shutil.which("node"), "-e", src], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
