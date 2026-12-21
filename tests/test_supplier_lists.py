@@ -119,6 +119,10 @@ class TestReading(Base):
         self.assertEqual([x["problem"] for x in r["first"]], ["zero_price", "above_public", None])
         self.assertEqual((r["problems"], r["skipped"]), (2, 1))
 
+    def test_a_damaged_number_never_stops_the_file(self):
+        r = self.read(xlsx([["Aaa", 100, 1e30], ["Bbb", 1e30, 70], ["Ccc", 100, 70]], head=["الصنف", "سعر الجمهور", "الصافي"]))
+        self.assertEqual([(x["problem"], x["real_bp"]) for x in r["first"]], [("price", None), (None, None), (None, 3000)])
+
     def test_a_file_with_no_header_is_read_by_the_columns_the_person_names(self):
         data = xlsx([["Zedocal 500 mg 20 tab", 100, 25], ["Norvexin 10 mg 30 tab", 60, 30]], head=None)
         self.assertFalse(self.read(data)["ready"])
@@ -232,6 +236,13 @@ class TestTying(Base):
         nxt = self.keep([[1, "Zedocl 500 mg 20 tab", 100, 27]])
         self.assertEqual(self.kept(nxt)[0]["match_status"], "auto")
         self.assertEqual(self.row(self.zed)["offers"][self.s1]["bp"], 2700)
+
+    def test_a_corrected_barcode_does_not_come_back_with_the_next_list(self):
+        cat.add_barcode(self.db, self.ctx, self.zed, "6220000000017")
+        head, row = ["الصنف", "باركود", "خصم"], ["Norvexin 10 mg", "6220000000017", 25]      # his file has the wrong one
+        lid = self.keep([row], head=head, day=TODAY - timedelta(days=1))
+        sl.decide(self.db, self.ctx, lid, self.kept(lid)[0]["id"], item_id=self.nor)
+        self.assertEqual(self.kept(self.keep([row], head=head))[0]["item_id"], self.nor)
 
     def test_not_ours_stays_so_on_the_next_list(self):
         lid = self.keep([[1, "Something Else Entirely", 100, 25]], day=TODAY - timedelta(days=1))
