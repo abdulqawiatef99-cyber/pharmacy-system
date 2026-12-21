@@ -43,6 +43,8 @@ DEFAULTS = {"paper": 80, "template": "detailed", "title": "", "lines": ["", ""],
             "show_item_discount": True, "show_invoice_discount": True, "show_rounding": False}
 _KEEP = object()
 LABEL_SIZES = ("38x25", "50x30", "58x40")
+# M-024: the numbers that belong to the printing device itself, not to the pharmacy
+CALIBRATION_KEYS = ("label_gap", "label_shift", "label_rows", "label_dpi", "label_flip", "label_variant")
 DRAWER_TIMINGS = ("before", "with", "after")
 
 
@@ -74,6 +76,29 @@ def get(db: Database, org_id: str) -> dict:
     out["label_fields"] = {**DEFAULT_FIELDS, **{k: bool(v) for k, v in (out["label_fields"] or {}).items() if k in DEFAULT_FIELDS}}
     out["has_logo"] = bool(db.one("SELECT 1 FROM org_settings WHERE org_id=? AND key=?", (org_id, logo.KEY)))
     return out
+
+
+def calibration(register=None, defaults: dict | None = None) -> dict:
+    """M-024: the label calibration of one device (a registers row): its own numbers, else the pharmacy's
+    record, else the program defaults. A device never inherits another device's numbers."""
+    base = {k: (defaults or DEFAULTS)[k] for k in CALIBRATION_KEYS}
+    if register is None:
+        return base
+    return {k: (register[k] if register[k] is not None else base[k]) for k in CALIBRATION_KEYS}
+
+
+def save_calibration(db: Database, ctx: Context, values: dict) -> dict:
+    """M-024: write the calibration to the device that is saving (the caller holds the transaction).
+    Returns what the device had before, for the audit record."""
+    keys = [k for k in CALIBRATION_KEYS if k in values]
+    if not keys or ctx.register_id is None or not ctx.branch_id:
+        return {}
+    row = db.one("SELECT " + ", ".join(keys) + " FROM registers WHERE org_id=? AND branch_id=? AND id=?",
+                 (ctx.org_id, ctx.branch_id, ctx.register_id))
+    db.execute("UPDATE registers SET " + ", ".join(f"{k}=?" for k in keys)
+               + " WHERE org_id=? AND branch_id=? AND id=?",
+               (*[values[k] for k in keys], ctx.org_id, ctx.branch_id, ctx.register_id))
+    return {k: (row[k] if row is not None else None) for k in keys}
 
 
 def label_barcode_source_ok(value) -> str:
@@ -274,11 +299,22 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
               "show_item_count", "show_change", "show_item_discount", "show_invoice_discount", "show_rounding"):
         if k in data:
             new[k] = bool(data[k])
+    device = {k: new[k] for k in CALIBRATION_KEYS if k in data}
+    on_device = bool(device) and ctx.register_id is not None
+    if on_device:
+        for k in device:            # the pharmacy's record keeps the defaults a device without its own reads
+            new[k] = cur[k]
     if data.get("preview") is True:
         from .service import receipt_preview
         preview_logo = logo.get_png(db, ctx.org_id) if png is _KEEP else png
-        return {"png": receipt_preview(db, ctx, new, preview_logo)}
+        # M-023: the screen picks which receipt state to preview (cash, delivery, credit, void)
+        return {"png": receipt_preview(db, ctx, new, preview_logo, sample=str(data.get("sample") or "store"))}
     with db.transaction():
+        if on_device:               # M-024: the calibration stays with the device that saved it
+            before = save_calibration(db, ctx, device)
+            if any(before.get(k) != device[k] for k in device):   # a save that changed nothing leaves no audit row
+                audit.record(db, ctx, "settings.label_calibration", "register", str(ctx.register_id),
+                             before=before, after=device)
         if png is not _KEEP:
             audit.record(db, ctx, "settings.receipt_logo", "organization", ctx.org_id,
                          after=logo.store(db, ctx.org_id, png))
@@ -286,4 +322,10 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
                    " DO UPDATE SET value=excluded.value", (ctx.org_id, json.dumps(new, ensure_ascii=False)))
         if set(data) != {"logo"}:          # a logo-only upload leaves the settings record alone
             audit.record(db, ctx, "settings.receipt", "organization", ctx.org_id, before=cur, after=new)
-    return get(db, ctx.org_id)
+    out = get(db, ctx.org_id)
+    if ctx.register_id is not None:        # M-024: the screen gets back what this device prints with
+        from ..sales import registers
+        row = registers.current(db, ctx)
+        if row is not None:
+            out.update(calibration(row, out))
+    return out

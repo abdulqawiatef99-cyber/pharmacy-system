@@ -357,9 +357,10 @@ class TestRunnerInBrowser(APICase):
         self.assertEqual(post["B14 settings"], "FAIL")
         self.assertIn("0 → -2", out["post"]["md"])
         self.assertEqual(post["B5 page"], "PASS", out["post"]["md"])
-        same = self.run_plan([{"fn": "post", "args": [snap, {"sameBoot": True, "audit": 3}]}])
+        # settings save + its device's calibration row (M-024: label_shift is the device's own) + 2 logins
+        same = self.run_plan([{"fn": "post", "args": [snap, {"sameBoot": True, "audit": 4}]}])
         self.assertEqual(self.results(same["post"])["B5 boot_id"], "FAIL")
-        self.assertEqual(self.results(same["post"])["B13 audit"], "PASS", same["post"]["md"])   # settings save + 2 logins
+        self.assertEqual(self.results(same["post"])["B13 audit"], "PASS", same["post"]["md"])
 
     def req(self, method, url, expected=200, **kw):
         r = self.c.request(method, url, headers=H, **kw)

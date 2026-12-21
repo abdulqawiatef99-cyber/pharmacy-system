@@ -140,7 +140,7 @@ class TestShiftPapers(APICase):
         fn = fn[:fn.index("const body = { shift_id: sh.id")]
         self.assertIn('app.querySelector("[data-slip]").addEventListener("click"', fn)
         self.assertIn('if (ME.permissions.includes("cash.see_expected")) printDoc("shift", r.id);', fn)
-        self.assertIn("else printInFrame(slipUrl);", fn)
+        self.assertIn("else printDoc(\"shift-slip\", r.id);", fn)      # owner 20/12: on the printer, not a page
 
 
 if __name__ == "__main__":

@@ -158,7 +158,9 @@ class TestSavedVariant(Sent):
         t = _text(self.sent[-1][1])
         self.assertIn("SET TEAR ON", t)
         self.assertEqual(t.count("PRINT 1\r\n"), 2)
-        a = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='settings.receipt' ORDER BY rowid DESC LIMIT 1")["after_json"])
+        # M-024: the calibration is the device's own, so it is recorded on the device
+        a = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='settings.label_calibration'"
+                                   " ORDER BY rowid DESC LIMIT 1")["after_json"])
         self.assertEqual(a["label_variant"], "tear_clamp_per_label")
 
     def test_save_refuses_unknown_and_stale_value_falls_back(self):
