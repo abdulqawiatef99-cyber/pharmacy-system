@@ -131,7 +131,24 @@ def _read_db(path: Path) -> dict:
                         for r in con.execute("SELECT kind, name, is_active, sort FROM payment_channels WHERE org_id=?"
                                              " ORDER BY kind, sort, name", (org["id"],))
                         if r["kind"] in ("card", "transfer")]
-        return {"pharmacy": org["name"], "settings": settings, "channels": channels}
+        calibration = []
+        if "registers" in tables:               # 0067: the label numbers belong to the device, not to the record
+            from ..printing.settings import CALIBRATION_KEYS, DEFAULTS, calibration as cal_of
+            cols = {r[1] for r in con.execute("PRAGMA table_info(registers)")}
+            have = [k for k in CALIBRATION_KEYS if k in cols]
+            if have:
+                try:
+                    rec = json.loads(settings.get("receipt") or "{}")
+                except ValueError:
+                    rec = {}
+                base = {k: (rec.get(k, DEFAULTS[k]) if isinstance(rec, dict) else DEFAULTS[k])
+                        for k in CALIBRATION_KEYS}
+                for r in con.execute(f"SELECT id, branch_id, name, {', '.join(have)} FROM registers"
+                                     " WHERE org_id=? ORDER BY branch_id, id", (org["id"],)):
+                    own = {k: r[k] for k in have if r[k] is not None}     # NULL = this device had none of its own
+                    calibration.append({"id": r["id"], "branch_id": r["branch_id"], "name": r["name"],
+                                        "values": _clean_calibration({**base, **own})})
+        return {"pharmacy": org["name"], "settings": settings, "channels": channels, "calibration": calibration}
     except sqlite3.Error as e:
         raise ValidationFailed(f"تعذّرت قراءة النسخة: {e}") from e
     finally:
@@ -235,6 +252,13 @@ def preview(db: Database, ctx: Context, src: dict) -> dict:
             same = sorted(map(row, snap["channels"])) == sorted(map(row, cur["channels"]))
         else:
             same = all(_jload(snap["settings"].get(k)) == _jload(cur["settings"].get(k)) for k in keys)
+        if g == "printing":
+            dev = _calibration_for(db, ctx.org_id, snap, ctx.branch_id, ctx.register_id)
+            if dev is not None:
+                here = _register_calibration(db, ctx.org_id, ctx.branch_id, ctx.register_id) or {}
+                if any(here.get(k) != v for k, v in dev["values"].items()):
+                    lines = lines + [_calibration_line(dev)]
+                    same = False
         groups.append({"key": g, "title": title, "lines": lines, "available": bool(lines), "same": same,
                        "default": default and bool(lines) and not same})
     return {"source": {k: src[k] for k in ("id", "kind", "name", "when")}, "pharmacy": snap["pharmacy"],
@@ -345,6 +369,118 @@ def _calibration_to_device(db: Database, org_id: str, branch_id: str, register_i
     return json.dumps(cfg, ensure_ascii=False)
 
 
+_CAL_WORDS = {"label_gap": "المسافة بين الملصقات", "label_shift": "تحريك الطباعة (مم)",
+              "label_rows": "الملصقات في صفحة ويندوز", "label_dpi": "دقة الطابعة", "label_flip": "قلب الملصق",
+              "label_variant": "طريقة إرسال الملصق"}
+
+
+def _clean_calibration(values) -> dict:
+    """The device numbers of an older copy, through the same checks the settings screen uses: a value that
+    fails is dropped (the device keeps what it has), never written as it comes."""
+    from ..printing import settings as rs
+    if not isinstance(values, dict):
+        return {}
+    out: dict = {}
+    checks = {
+        "label_gap": lambda x: x if isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 10 else _bad(),
+        "label_shift": rs.label_shift_ok,
+        "label_rows": rs.label_rows_ok,
+        "label_dpi": lambda x: x if x in (203, 300) and not isinstance(x, bool) else _bad(),
+        "label_flip": lambda x: rs.label_flip_ok(bool(x) if isinstance(x, int) and not isinstance(x, bool) else x),
+        "label_variant": rs.label_variant_ok,
+    }
+    for k, check in checks.items():
+        if k not in values:
+            continue
+        try:
+            out[k] = check(values[k])
+        except (ValidationFailed, TypeError, ValueError):
+            continue
+    return out
+
+
+def _register_calibration(db: Database, org_id: str, branch_id: str | None,
+                          register_id: int | None) -> dict | None:
+    """The numbers this device prints with now: its own row, else the pharmacy's record, else the defaults."""
+    from ..printing.settings import CALIBRATION_KEYS, DEFAULTS, calibration as cal_of
+    if register_id is None or not branch_id:
+        return None
+    row = db.one("SELECT " + ", ".join(CALIBRATION_KEYS) + " FROM registers"
+                 " WHERE org_id=? AND branch_id=? AND id=?", (org_id, branch_id, register_id))
+    if row is None:
+        return None
+    base = DEFAULTS
+    rec = db.one("SELECT value FROM org_settings WHERE org_id=? AND key='receipt'", (org_id,))
+    if rec:
+        try:
+            cfg = json.loads(rec["value"])
+        except ValueError:
+            cfg = None
+        if isinstance(cfg, dict):          # a device with no numbers of its own printed with the record's
+            base = {k: cfg.get(k, DEFAULTS[k]) for k in CALIBRATION_KEYS}
+    return cal_of(row, base)
+
+
+def _calibration_for(db: Database, org_id: str, snap: dict, branch_id: str | None,
+                     register_id: int | None) -> dict | None:
+    """M-024: the older copy's row for THIS device. The copy is a backup of this same database, so the branch
+    and the register id are the same; a copy written by another installation falls back to the same name on
+    the same branch, and never to another device's numbers (the review finding on branches)."""
+    rows = snap.get("calibration") or []
+    if register_id is None or not branch_id:
+        return None
+    for r in rows:
+        if r["branch_id"] == branch_id and r["id"] == register_id:
+            return r
+    me = db.one("SELECT name FROM registers WHERE org_id=? AND branch_id=? AND id=?",
+                (org_id, branch_id, register_id))
+    name = ((me["name"] or "").strip().casefold() if me else "")
+    if not name:
+        return None
+    for r in rows:
+        if r["branch_id"] == branch_id and (r["name"] or "").strip().casefold() == name:
+            return r
+    return None
+
+
+def _write_calibration(db: Database, org_id: str, branch_id: str, register_id: int, values) -> dict:
+    """Write one device's numbers to its own row. Returns what was written, for the audit record."""
+    from ..printing.settings import CALIBRATION_KEYS
+    clean = _clean_calibration(values)
+    keys = [k for k in CALIBRATION_KEYS if k in clean]
+    if not keys:
+        return {}
+    db.execute("UPDATE registers SET " + ", ".join(f"{k}=?" for k in keys)
+               + " WHERE org_id=? AND branch_id=? AND id=?",
+               (*[clean[k] for k in keys], org_id, branch_id, register_id))
+    return {k: clean[k] for k in keys}
+
+
+def _reset_record_calibration(db: Database, org_id: str) -> None:
+    """The pharmacy's record goes back to the program defaults once the numbers have landed on the device:
+    a device added later starts there, never at another device's numbers."""
+    from ..printing.settings import CALIBRATION_KEYS, DEFAULTS
+    row = db.one("SELECT value FROM org_settings WHERE org_id=? AND key='receipt'", (org_id,))
+    if row is None:
+        return
+    try:
+        cfg = json.loads(row["value"])
+    except ValueError:
+        return
+    if not isinstance(cfg, dict):
+        return
+    for k in CALIBRATION_KEYS:
+        cfg[k] = DEFAULTS[k]
+    db.execute("UPDATE org_settings SET value=? WHERE org_id=? AND key='receipt'",
+               (json.dumps(cfg, ensure_ascii=False), org_id))
+
+
+def _calibration_line(dev: dict) -> str:
+    vals = dev["values"]
+    return (f"ملصقات هذا الجهاز ({dev['name']}): "
+            + "، ".join(f"{_CAL_WORDS[k]}: {vals[k]}" for k in _CAL_WORDS if k in vals))
+
+
 def _apply(db: Database, org_id: str, snap: dict, groups: list[str], register_id: int | None = None,
            branch_id: str | None = None) -> dict:
     """Write the chosen groups (caller holds the transaction). Returns what changed, for the audit record.
@@ -387,7 +523,10 @@ def _apply(db: Database, org_id: str, snap: dict, groups: list[str], register_id
                 val, dropped = _clean_receipt(val)
                 if dropped:
                     changed["receipt_dropped"] = dropped
-                if register_id is not None and branch_id is not None:
+                if register_id is not None and branch_id is not None \
+                        and _calibration_for(db, org_id, snap, branch_id, register_id) is None:
+                    # a copy from before 0067 keeps the numbers in the record; after 0067 they are the
+                    # device's own row, handled once the group's settings are written
                     val = _calibration_to_device(db, org_id, branch_id, register_id, val)
             elif key in _CASH_KEYS:
                 # review full-2026-12-04 M-130: the money settings of an old copy are validated here, with the
@@ -406,6 +545,13 @@ def _apply(db: Database, org_id: str, snap: dict, groups: list[str], register_id
                        " DO UPDATE SET value=excluded.value", (org_id, key, val))
             changed[key] = ("لوجو" if key == "receipt_logo" else
                             {"before": _jload(before["value"]) if before else None, "after": _jload(val)})
+        if g == "printing" and register_id is not None and branch_id is not None:
+            row = _calibration_for(db, org_id, snap, branch_id, register_id)
+            if row is not None:
+                wrote = _write_calibration(db, org_id, branch_id, register_id, row["values"])
+                if wrote:
+                    changed["label_calibration"] = wrote
+                    _reset_record_calibration(db, org_id)
     return changed
 
 
@@ -492,9 +638,14 @@ def carry_out(db: Database, out: Path) -> dict:
         raise ValidationFailed("no pharmacy in this database")
     cur = _current(db, org["id"])
     keys = {k for g in CARRY_GROUPS for k in GROUPS[g][1]}
+    main = db.one("SELECT branch_id, id, name FROM registers WHERE org_id=? ORDER BY branch_id, id LIMIT 1", (org["id"],))
     data = {"format": 1, "pharmacy": org["name"], "written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "settings": {k: v for k, v in cur["settings"].items() if k in keys},
             "channels": [{k: c[k] for k in ("kind", "name", "is_active", "sort")} for c in cur["channels"]]}
+    if main is not None:                      # M-024: the numbers this device prints with go with them
+        device = _register_calibration(db, org["id"], main["branch_id"], main["id"])
+        if device:
+            data["calibration"] = device
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     tmp.replace(out)
@@ -518,7 +669,12 @@ def carry_in(db: Database, data_dir: Path, org_id: str, user_id: str | None) -> 
                              and c.get("kind") in ("card", "transfer") and isinstance(c.get("name"), str) and c["name"].strip()]}
         for c in snap["channels"]:
             c["is_active"], c["sort"] = int(bool(c.get("is_active", 1))), int(c.get("sort") or 0)
-        main = db.one("SELECT branch_id, id FROM registers WHERE org_id=? ORDER BY branch_id, id LIMIT 1", (org_id,))
+        main = db.one("SELECT branch_id, id, name FROM registers WHERE org_id=? ORDER BY branch_id, id LIMIT 1",
+                      (org_id,))
+        cal = _clean_calibration(data.get("calibration"))
+        if main is not None and cal:          # M-024: the new device prints with the numbers of the old one
+            snap["calibration"] = [{"id": main["id"], "branch_id": main["branch_id"], "name": main["name"],
+                                    "values": cal}]
         with db.transaction():
             changed = _apply(db, org_id, snap, list(CARRY_GROUPS),
                              main["id"] if main else None, main["branch_id"] if main else None)
