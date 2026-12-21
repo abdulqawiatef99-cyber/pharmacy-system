@@ -1095,6 +1095,10 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "backup.flash_dir_local_only": {
+        "ar": "مكان نسخة الفلاشة بيتغير من جهاز الصيدلية نفسه فقط",
+        "en": "The flash drive folder is changed on the pharmacy's own PC only",
+    },
     "backup.local_dir_local_only": {
         "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
         "en": "The backups place is changed on the pharmacy's own PC only",

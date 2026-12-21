@@ -2452,7 +2452,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def backup_status(req):
         ctx = ctx_of(req)
         if req.method == "PUT":
-            autob.update_settings(ctx, await body(req))
+            b = await body(req)
+            # SA-04 (security review 15/12): the flash folder receives every hourly backup (password and PIN hashes
+            # inside). Changing WHERE it is goes from this PC's own screen only, like the local backup folder; the
+            # screen always sends the folder, so the same folder sent back from another PC still saves the rest.
+            if isinstance(b, dict) and "offsite_dir" in b:
+                now = str(autob.settings().get("offsite_dir") or "").strip()
+                if str(b.get("offsite_dir") or "").strip() != now:
+                    ctx.require("settings.manage")
+                    _own_screen_only(req)
+                    if not own_pc(req):
+                        raise Forbidden(msg("backup.flash_dir_local_only"), code="flash_dir_local_only")
+            autob.update_settings(ctx, b)
         out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
@@ -2467,7 +2478,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
         # screen, as the restore (security review 15/12)
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):          # the same this-PC rule as the flash folder (review of SA-04)
             raise Forbidden(msg("backup.local_dir_local_only"))
         b = await body(req)
         done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
@@ -3613,7 +3624,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if no is not None and not no.isdigit():
             raise ValidationFailed("رقم الفاتورة يجب أن يكون رقمًا")
         return J(Sales(db).list_sales(ctx_of(req), day=qp.get("day") or None, sale_no=int(no) if no else None,
-                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None))
+                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None,
+                                      with_colleagues=True))
 
     @handler
     async def sales_get(req):
