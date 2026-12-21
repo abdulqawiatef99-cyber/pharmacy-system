@@ -2352,6 +2352,90 @@ MESSAGES.update({
 })
 
 MESSAGES.update({
+    # ------------------------------------------------------------------ الليستة والمقارنة
+    "suplist.switched_off": {
+        "ar": "شاشة «الليستة والمقارنة» مغلقة: يفتحها المالك من الشاشة نفسها",
+        "en": "The «Lists and comparison» screen is off: the owner turns it on from the screen itself",
+    },
+    "suplist.switch_owner_only": {
+        "ar": "تشغيل «الليستة والمقارنة» وإيقافها للمالك فقط",
+        "en": "Only the owner turns «Lists and comparison» on or off",
+    },
+    "suplist.switch_invalid": {
+        "ar": "اختر تشغيل الشاشة أو إيقافها",
+        "en": "Choose to turn the screen on or off",
+    },
+    "suplist.supplier_missing": {
+        "ar": "اختر المورد صاحب الليستة من القائمة",
+        "en": "Choose the supplier this list belongs to",
+    },
+    "suplist.supplier_stopped": {
+        "ar": "المورد موقوف: شغّله من «الموردون وحساباتهم» قبل حفظ ليستته",
+        "en": "This supplier is stopped: turn it on in Suppliers before saving its list",
+    },
+    "suplist.list_missing": {
+        "ar": "الليستة غير موجودة أو حلّت محلها ليستة أحدث: حدّث الشاشة",
+        "en": "The list is not there, or a newer one replaced it: refresh the screen",
+    },
+    "suplist.line_missing": {
+        "ar": "سطر الليستة غير موجود: حدّث الشاشة",
+        "en": "The list line is not there: refresh the screen",
+    },
+    "suplist.file_empty": {
+        "ar": "الملف فارغ: اختر ملف الليستة الذي أرسله المورد",
+        "en": "The file is empty: choose the list file the supplier sent",
+    },
+    "suplist.file_kind": {
+        "ar": "الليستة تُقرأ من ملف Excel (.xlsx) أو CSV فقط: اطلبها من المورد بهذه الصيغة",
+        "en": "A list is read from an Excel (.xlsx) or CSV file only: ask the supplier for one of these",
+    },
+    "suplist.sheet_missing": {
+        "ar": "الورقة المختارة غير موجودة في الملف: اختر ورقة من القائمة",
+        "en": "The chosen sheet is not in the file: choose one from the list",
+    },
+    "suplist.too_many_rows": {
+        "ar": "الليستة أكبر من {limit} سطر: قسّم الملف",
+        "en": "The list has more than {limit} lines: split the file",
+    },
+    "suplist.columns_invalid": {
+        "ar": "اختيار الأعمدة غير صحيح: كل نوع يُختار لعمود واحد فقط",
+        "en": "The column choice is not valid: each kind goes to one column only",
+    },
+    "suplist.columns_needed": {
+        "ar": "حدّد عمود اسم الصنف، وعمود الخصم أو السعر بعد الخصم",
+        "en": "Choose the item name column, and the discount or the price after discount column",
+    },
+    "suplist.no_lines": {
+        "ar": "لا يوجد في الملف سطر فيه صنف وخصم أو سعر: راجع اختيار الأعمدة",
+        "en": "No line in the file has an item with a discount or a price: check the columns",
+    },
+    "suplist.date_invalid": {
+        "ar": "اكتب تاريخ الليستة",
+        "en": "Enter the date of the list",
+    },
+    "suplist.date_future": {
+        "ar": "تاريخ الليستة لا يكون بعد اليوم",
+        "en": "The date of the list cannot be after today",
+    },
+    "suplist.newer_exists": {
+        "ar": "توجد ليستة أحدث لهذا المورد بتاريخ {date}: لا تحل ليستة أقدم محلها",
+        "en": "This supplier has a newer list dated {date}: an older one does not replace it",
+    },
+    "suplist.state_invalid": {
+        "ar": "اختر نوع السطور من القائمة",
+        "en": "Choose which lines to show from the list",
+    },
+    "suplist.pick_item": {
+        "ar": "اختر الصنف، أو اضغط «ليس عندنا»",
+        "en": "Choose the item, or press «Not ours»",
+    },
+    "suplist.compare_invalid": {
+        "ar": "اختيارات المقارنة غير صحيحة: اخترها من القوائم",
+        "en": "The comparison choices are not valid: choose them from the lists",
+    },
+})
+
+MESSAGES.update({
     # ------------------------------------------------------------------ عرض التصريف
     "clearance.choice_invalid": {
         "ar": "اختر المدة من القائمة",

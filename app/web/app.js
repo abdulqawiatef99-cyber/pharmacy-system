@@ -283,6 +283,24 @@ const I18N_FULL_TEXT = [
   [/(\d+) سطر بدون تكلفة: خارج الفرق/g, "$1 lines without a cost: left out of the difference"],
   [/(\d+) سطر بدون تكلفة/g, "$1 lines without a cost"],
   [/^(\d+) شهور$/g, "$1 months"],
+  // «الليستة والمقارنة»: counts, prices and the supplier's own words inside the sentences
+  [/أكمل ربط الأصناف \((\d+)\)/g, "Go on tying items ($1)"],
+  [/جارٍ ربط الأصناف… باقي (\d+) سطر/g, "Tying items… $1 lines left"],
+  [/ربط أصناف ليستة (.*)/g, "Tie the items of the list: $1"],
+  [/سطور بدون سعر لن تدخل: (\d+)/g, "lines without a price are left out: $1"],
+  [/مثال: (.*) — الخصم الحقيقي (\S+)(?: · بعد الخصم ([\d.,]+) ج)?$/g, (m, n, d, x) => `Example: ${n} — real discount ${d}${x ? ` · after discount ${x} EGP` : ""}`],
+  [/(\d+) سطر خصمها لا يطابق السعر بعد الخصم: يُحسب الأقل/g, "$1 lines have a discount that does not match the price after discount: the lower one counts"],
+  [/(\d+) سطر سعرها غير صحيح: تظهر ولا تُرشَّح/g, "$1 lines have a wrong price: shown, never recommended"],
+  [/حُفظت الليستة: (\d+) سطر/g, "The list is saved: $1 lines"],
+  [/([\d.,]+) ج للعلبة/g, "$1 EGP a box"],
+  [/بونص مكتوب: (.*)/g, "Bonus as written: $1"],
+  [/له (\d+) سطر آخر في الليستة/g, "$1 more lines in the list"],
+  [/(\d+) صنف، منها (\d+) له عرض صالح\./g, "$1 items, $2 with a usable offer."],
+  [/(\d+) سطر في الليست ينتظر الربط ولا يظهر هنا/g, "$1 list lines wait to be tied and are not shown here"],
+  [/· الأعلى في (\d+)/g, "· best for $1"],
+  [/سعر الجمهور في الليستة ([\d.,]+) ج/g, "Public price in the list $1 EGP"],
+  [/آخر شراء كان أعلى: (.*)/g, "The last purchase was better: $1"],
+  [/أُضيف للطلبية: (\d+) صنف/g, "Added to the order: $1 items"],
   [/السعر اتغير من ([\d.,]+) لـ ([\d.,]+): تغيّر سعر الرصيد الحالي \(([^)]*)\) للسعر الجديد؟/g,
     "The price changed from $1 to $2. Reprice the current stock ($3)?"],
   [/سعر الجمهور اتغير من ([\d.,]+) لـ ([\d.,]+)/g, "The public price changed from $1 to $2"],
@@ -1290,6 +1308,7 @@ const routes = [
   [/^#\/procurement$/, viewProcurement],
   [/^#\/deadstock$/, viewDeadstock],
   [/^#\/clearance$/, viewClearance],
+  [/^#\/supplier-lists$/, viewSupplierLists],
   [/^#\/sales$/, async () => { await viewSales(); estockPanel("list", "sale"); }],
   [/^#\/system$/, viewSystem],
   [/^#\/registers$/, viewRegisters],
@@ -1559,7 +1578,7 @@ const SCREENS = {
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
   expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
   shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
-  procurement: ["الطلبية", "purchases.read"], deadstock: ["الرواكد", "purchases.read"], clearance: ["عرض التصريف", "costs.read"], recalls: ["تنبيهات السحب", "items.read"],
+  procurement: ["الطلبية", "purchases.read"], "supplier-lists": ["الليستة والمقارنة", "costs.read"], deadstock: ["الرواكد", "purchases.read"], clearance: ["عرض التصريف", "costs.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
   staff: ["الحضور والرواتب", "payroll.manage"], system: ["البرنامج والنسخ الاحتياطي", null], me: ["المظهر واللغة ورقمي السري", null],
   feedback: ["الشكاوى والمقترحات", null], groups: ["المجموعات العلاجية", "items.read"], notifications: ["الإشعارات", "notifications.read"],
@@ -1655,6 +1674,7 @@ const HELP = {
   recalls: ["تنبيهات السحب: الصق منشور هيئة الدواء وراجع التشغيلات المطابقة.", []],
   counts: ["الجرد: ابدأ جردًا شاملًا أو جزئيًا، وسجّل الكميات، ثم راجع الفروق واعتمد.", ["لكل عجز أو زيادة سبب."]],
   procurement: ["الطلبية: الأصناف المنتظمة اللي هتخلص، والكشكول وطلبات العملاء، مقسمة على الموردين بأعلى خصم حقيقي.", ["اختار المدة: أسبوع (الافتراضي) أو أسبوعين أو شهر؛ الأعمدة التلاتة ظاهرة جنب بعض.", "التنبيهات (غالي، ثلاجة، خصم أقل، مطابقة مش مؤكدة) محتاجة موافقتك قبل الطلب.", "بعد ما تبعت الطلبية بنفسك اضغط «اتبعتت: تابعها»، وبعدين علّم كل صنف: وصل، وصل جزء، أو مش موجود عنده.", "لا يطلب البرنامج ولا يبعت شيئًا من تلقاء نفسه."]],
+  "supplier-lists": ["الليستة والمقارنة: ليستة أسعار كل مورد جنب الأخرى، وأعلى خصم حقيقي لكل صنف قبل الطلب.", ["ارفع ليستة المورد (Excel أو CSV)، وراجع الأعمدة قبل الحفظ.", "البرنامج يربط الأصناف المؤكدة وحدها، والباقي ينتظر تأكيدك مرة واحدة ثم يتذكره.", "اختر الأصناف من جدول المقارنة وأضفها إلى الطلبية.", "لا يطلب البرنامج ولا يرسل شيئًا، ولا يغيّر أي سعر."]],
   deadstock: ["الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.", []],
   clearance: ["عرض التصريف: قريب الانتهاء والراكد في عرض واحد جاهز، ومعه أصناف مطلوبة في السوق.", ["علّم الأصناف وعدّل الكمية واكتب الخصم.", "الملخص يعرض ما يدفعه المشتري وتكلفته علينا والفرق.", "ملف Excel للمشتري بدون تكلفة.", "لا يُحفظ شيء ولا يتحرك رصيد: عند الاتفاق سجّل فاتورة بيع."]],
   system: ["البرنامج: التحديث، والنسخ الاحتياطي، وشكل الإيصال، وأجهزة البطاقات.", []],
@@ -8504,6 +8524,277 @@ const PR_ORDER = {
   },
 };
 
+// The order as an Excel file: every supplier on his own sheet, or one supplier's file under his name
+async function orderXlsx(groups, supplier = "") {
+  const res = await fetch("/api/procurement/plan.xlsx", { method: "POST", body: JSON.stringify({ groups }), credentials: "same-origin",
+    headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "Idempotency-Key": newKey() } });
+  if (!res.ok) {
+    let msg = "التنزيل فشل"; try { msg = (await res.json()).error.message || msg; } catch { /* not JSON */ }
+    toast(msg, true); return;
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const name = supplier.replace(/[\\/:*?"<>|]/g, " ").trim();
+  const a = Object.assign(document.createElement("a"), { href: url, download: `${["الطلبية", name].filter(Boolean).join(" ")}.xlsx` });
+  document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+
+// ------------------------------------------------------------------ supplier lists («الليستة والمقارنة»)
+const SL_FIELDS = [["raw_name", "اسم الصنف"], ["discount_pct", "الخصم"], ["public_price", "سعر الجمهور"], ["unit_net_price", "السعر بعد الخصم"],
+  ["bonus_qty", "البونص"], ["expiry_date", "الصلاحية"], ["raw_barcode", "الباركود"], ["raw_code", "الكود"]];
+const SL_WHY = { zero_price: "السعر صفر: راجعه", price: "السعر غير صحيح: راجعه", above_public: "أعلى من سعر الجمهور", no_discount: "الخصم غير معروف",
+  implausible: "خصم غير منطقي: راجعه", near_expiry: "صلاحية أقل من 3 شهور", old_list: "ليستة قديمة" };
+const SL_STATES = [["suggested", "تحتاج تأكيد"], ["unmatched", "بدون صنف مشابه"], ["auto", "مربوطة تلقائيًا"], ["confirmed", "مربوطة بتأكيد"], ["none", "ليست عندنا"]];
+
+async function viewSupplierLists() {
+  const here = onThisScreen();
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>الليستة والمقارنة</h1><a href="#/procurement">الطلبية</a></div>
+    <p class="muted">ارفع ليستة كل مورد، ويعرض البرنامج خصم كل مورد للصنف الواحد جنب الآخر، والأعلى خصمًا مميّز. للمقارنة فقط: لا يتغيّر سعر، ولا يُرسل شيء لأي مورد.</p>
+    <div id="slSwitch"></div></section><div id="slBody"></div>`;
+  let ov;
+  const load = async () => { ov = await api("/api/procurement/lists"); };
+  try { await load(); } catch (e) { $("#slSwitch").textContent = e.message; return; }
+  const flip = async (on) => {
+    try { await api("/api/procurement/lists/switch", { method: "POST", body: { enabled: on } }); viewSupplierLists(); }
+    catch (e) { toast(e.message, true); }
+  };
+  if (!ov.enabled) {
+    $("#slSwitch").innerHTML = `<p><b>الشاشة مغلقة.</b></p>${ov.can_switch ? `<button type="button" class="btn" id="slOn">شغّل الليستة والمقارنة</button>` : `<p class="muted">يفتحها المالك من هنا.</p>`}`;
+    $("#slOn")?.addEventListener("click", () => flip(true));
+    return;
+  }
+  if (ov.can_switch) {
+    $("#slSwitch").innerHTML = `<button type="button" class="chip tgl" id="slOff">أوقف الشاشة</button>`;
+    $("#slOff").addEventListener("click", () => { if (confirm("توقف شاشة الليستة والمقارنة؟ الليست المحفوظة تبقى كما هي.")) flip(false); });
+  }
+  const opts = (list, on) => list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(on) ? "selected" : ""}>${t}</option>`).join("");
+  $("#slBody").innerHTML = `
+  <section class="panel"><h2>ليست الموردين</h2><div id="slLists"></div>
+    ${ov.can_edit ? `<form id="slForm" class="row">
+      <label class="f">المورد <select name="supplier_id" id="slSup"><option value="">اختر المورد</option>${ov.suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select></label>
+      <label class="f"><span>تاريخ الليستة</span> ${dmyField('name="list_date"', localDay())}</label>
+      <label class="f">الملف <input type="file" name="file" accept=".xlsx,.csv" required></label>
+      <button class="btn" type="submit">اقرأ الملف</button></form><div id="slRead"></div>` : ""}</section>
+  <section class="panel" id="slReview" hidden></section>
+  <section class="panel"><h2>المقارنة</h2>
+    <div class="row">
+      <label class="f">الأصناف <select id="slScope">${opts([["needed", "النواقص المطلوبة"], ["order", "أصناف الطلبية"], ["all", "كل أصناف الليست"]], "needed")}</select></label>
+      <label class="f">المدة <select id="slPeriod">${opts([[7, "أسبوع"], [14, "أسبوعين"], [30, "شهر"]], 7)}</select></label>
+      <label class="f">الليستة تُعتبر قديمة بعد <select id="slAge">${ov.ages.map((d) => `<option value="${d}" ${d === ov.age_default ? "selected" : ""}>${d} يوم</option>`).join("")}</select></label>
+      <label class="f">بحث <input id="slQ" type="search" autocomplete="off"></label></div>
+    <div id="slCmp" class="muted">…</div></section>`;
+  supPicker($("#slSup"));
+
+  // ---- the current lists
+  const drawLists = () => {
+    $("#slLists").innerHTML = ov.lists.length ? `<div class="tablewrap"><table><thead><tr><th>المورد</th><th>تاريخ الليستة</th><th>السطور</th><th>مربوطة</th><th>تحتاج تأكيد</th><th></th></tr></thead><tbody>
+      ${ov.lists.map((l) => `<tr data-l="${esc(l.id)}"><td>${esc(l.supplier)}</td><td>${esc(dmy(l.list_date))}${l.age_days > +($("#slAge").value) ? ` <span class="badge b-warn">ليستة قديمة</span>` : ""}</td>
+        <td class="num">${l.line_count}</td><td class="num">${l.tied}</td><td class="num">${l.suggested}</td>
+        <td>${l.left && ov.can_edit ? `<button type="button" class="btn small" data-go="${esc(l.id)}">أكمل ربط الأصناف (${l.left})</button> ` : ""}<button type="button" class="btn small secondary" data-rev="${esc(l.id)}">راجع الأصناف</button>
+          ${ov.can_edit ? `<button type="button" class="chip tgl" data-rm="${esc(l.id)}">أزِل</button>` : ""}</td></tr>`).join("")}</tbody></table></div><p id="slGo" class="muted"></p>`
+      : `<p class="muted">لا توجد ليستة محفوظة. ارفع أول ليستة من هنا.</p>`;
+  };
+  const refresh = async () => { await load(); if (here()) { drawLists(); await compare(); } };
+  let tying = false;
+  const tie = async (id) => {                 // in steps: selling goes on between them, and leaving the page stops here
+    if (tying) return;
+    tying = true;
+    try {
+      for (;;) {
+        const r = await api(`/api/procurement/lists/${encodeURIComponent(id)}/match`, { method: "POST", body: {} });
+        if (!here()) return;
+        if ($("#slGo")) $("#slGo").textContent = r.left ? `جارٍ ربط الأصناف… باقي ${r.left} سطر` : "";
+        if (!r.left || !r.matched) break;
+      }
+      await refresh();
+    } catch (e) { toast(e.message, true); } finally { tying = false; }
+  };
+  $("#slLists").addEventListener("click", async (e) => {
+    const go = e.target.closest("[data-go]"), rev = e.target.closest("[data-rev]"), rm = e.target.closest("[data-rm]");
+    if (go) { go.disabled = true; await tie(go.dataset.go); }
+    if (rev) review(rev.dataset.rev, "suggested");
+    if (rm && confirm("تُزال هذه الليستة من المقارنة؟")) {
+      try { await api(`/api/procurement/lists/${encodeURIComponent(rm.dataset.rm)}/remove`, { method: "POST", body: {} }); $("#slReview").hidden = true; await refresh(); }
+      catch (er) { toast(er.message, true); }
+    }
+  });
+
+  // ---- a new list: read it, let the person see the columns, then keep it
+  const form = $("#slForm");
+  const send = (path, extra = {}) => {
+    const fd = new FormData();
+    fd.set("file", form.file.files[0]); fd.set("supplier_id", form.supplier_id.value); fd.set("list_date", isoDmy(form.list_date));
+    Object.entries(extra).forEach(([k, v]) => { if (v) fd.set(k, v); });
+    return api(path, { method: "POST", form: fd });
+  };
+  const chosen = () => {
+    const m = {}; $("#slRead").querySelectorAll("[data-col]").forEach((x) => { if (x.value) m[x.dataset.col] = x.value; });
+    return JSON.stringify(m);
+  };
+  const sheetNow = () => $("#slSheet")?.value || "";
+  const drawRead = (r) => {
+    const width = Math.max(r.header.length, ...r.sample.map((x) => x.length));
+    const cols = [...Array(width).keys()];
+    $("#slRead").innerHTML = `<h3>راجع الأعمدة قبل الحفظ</h3>
+      ${r.sheets.length > 1 ? `<label class="f">الورقة <select id="slSheet">${r.sheets.map((t) => `<option value="${esc(t)}" ${t === r.sheet ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>` : ""}
+      <div class="tablewrap"><table><thead><tr>${cols.map((j) => `<th><select data-col="${j}" aria-label="نوع العمود"><option value="">لا يُستخدم</option>${opts(SL_FIELDS, r.columns[j] || "")}</select></th>`).join("")}</tr>
+        <tr>${cols.map((j) => `<th>${esc(r.header[j] || "")}</th>`).join("")}</tr></thead>
+        <tbody>${r.sample.map((x) => `<tr>${cols.map((j) => `<td>${esc(x[j] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+      ${r.ready ? `<p>سطور فيها خصم أو سعر: <b>${r.lines}</b>${r.skipped ? ` · سطور بدون سعر لن تدخل: ${r.skipped}` : ""}</p>` : `<p class="badge b-warn">حدّد عمود اسم الصنف، وعمود الخصم أو السعر بعد الخصم</p>`}
+      ${r.first.length ? `<p class="muted">مثال: ${esc(r.first[0].raw_name)} — الخصم الحقيقي ${prPct(r.first[0].real_bp)}${r.first[0].net_price != null ? ` · بعد الخصم ${money(r.first[0].net_price)} ج` : ""}</p>` : ""}
+      ${r.discount_columns > 1 ? `<p class="badge b-warn">في الملف أكثر من عمود خصم: تأكد أن المختار هو الخصم الذي تُحاسب به</p>` : ""}
+      ${r.split ? `<p class="badge b-warn">${r.split} سطر خصمها لا يطابق السعر بعد الخصم: يُحسب الأقل</p>` : ""}
+      ${r.problems ? `<p class="badge b-warn">${r.problems} سطر سعرها غير صحيح: تظهر ولا تُرشَّح</p>` : ""}
+      <button type="button" class="btn" id="slSave" ${r.ready && r.lines ? "" : "disabled"}>احفظ الليستة</button>`;
+    const again = async (keep) => { try { drawRead(await send("/api/procurement/lists/read", { sheet: sheetNow(), mapping: keep ? chosen() : "" })); } catch (e) { toast(e.message, true); if ($("#slSave")) $("#slSave").disabled = true; } };
+    $("#slRead").querySelectorAll("[data-col]").forEach((x) => x.addEventListener("change", () => {
+      // one column for each kind: choosing it here takes it from the other column
+      $("#slRead").querySelectorAll("[data-col]").forEach((y) => { if (y !== x && x.value && y.value === x.value) y.value = ""; });
+      again(true);
+    }));
+    $("#slSheet")?.addEventListener("change", () => again(false));
+    $("#slSave").addEventListener("click", async () => {
+      $("#slSave").disabled = true;
+      try {
+        const out = await send("/api/procurement/lists", { sheet: sheetNow(), mapping: chosen() });
+        toast(out.already_saved ? "هذه الليستة محفوظة من قبل" : `حُفظت الليستة: ${out.lines} سطر`);
+        $("#slRead").innerHTML = ""; form.file.value = "";
+        await load(); drawLists(); await tie(out.id);
+      } catch (e) { toast(e.message, true); if ($("#slSave")) $("#slSave").disabled = false; }
+    });
+  };
+  form?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!form.supplier_id.value) { toast("اختر المورد صاحب الليستة", true); return; }
+    $("#slRead").innerHTML = `<p class="muted">جارٍ قراءة الملف…</p>`;
+    try { drawRead(await send("/api/procurement/lists/read")); } catch (er) { $("#slRead").innerHTML = ""; toast(er.message, true); }
+  });
+  // another supplier or another file is another reading: what was approved for the first one is not saved under it
+  form?.addEventListener("change", (e) => { if (e.target.name === "supplier_id" || e.target.name === "file") $("#slRead").innerHTML = ""; });
+
+  // ---- tying the lines a person must decide
+  async function review(id, state, q = "", offset = 0) {
+    const box = $("#slReview"); box.hidden = false;
+    let r;
+    try { r = await api(`/api/procurement/lists/${encodeURIComponent(id)}/lines?state=${state}&offset=${offset}&q=${encodeURIComponent(q)}`); }
+    catch (e) { toast(e.message, true); return; }
+    const sup = ov.lists.find((l) => l.id === id)?.supplier || "";
+    const n = { suggested: r.suggested, unmatched: r.unmatched, none: r.none };
+    box.innerHTML = `<h2>ربط أصناف ليستة ${esc(sup)}</h2>
+      <div class="row">${SL_STATES.map(([k, t]) => `<button type="button" class="chip tgl ${k === state ? "on" : ""}" data-st="${k}">${t}${n[k] == null ? "" : ` (${n[k]})`}</button>`).join("")}
+        <label class="f">بحث في الليستة <input id="slLQ" type="search" value="${esc(q)}" autocomplete="off"></label></div>
+      <div class="tablewrap"><table><thead><tr><th>الاسم في الليستة</th><th>الخصم</th><th>الصنف عندنا</th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr data-line="${esc(x.id)}"><td><bdi>${esc(x.raw_name)}</bdi>${x.public_price != null ? `<div class="muted">${money(x.public_price)} ج</div>` : ""}</td><td>${prPct(x.real_bp)}</td>
+        <td>${x.item_id && x.label && !x.candidates ? `<b>${esc(x.label)}</b>${x.item_price != null ? ` <span class="muted">${money(x.item_price)} ج</span>` : ""}` : ""}
+          ${ov.can_edit ? `<div class="cands">${(x.candidates || []).slice(0, 4).map((c) => `<button type="button" class="btn small secondary" data-tie="${esc(c.item_id)}">${esc(c.label)}${c.public_price != null ? ` · ${money(c.public_price)} ج` : ""}</button>`).join("")}</div>
+            <div class="row"><input class="slFind" type="search" placeholder="ابحث عن صنف آخر" autocomplete="off"><button type="button" class="chip tgl" data-none>ليس عندنا</button></div><div class="cands slFound"></div>` : ""}</td></tr>`).join("")
+        || `<tr><td colspan="3" class="muted">لا توجد سطور هنا</td></tr>`}</tbody></table></div>
+      ${r.total > r.rows.length + offset || offset ? `<div class="row"><button type="button" class="btn small secondary" id="slPrev" ${offset ? "" : "disabled"}>السابق</button><span class="muted">${offset + 1} - ${offset + r.rows.length} من ${r.total}</span><button type="button" class="btn small secondary" id="slNext" ${r.total > offset + r.rows.length ? "" : "disabled"}>التالي</button></div>` : ""}
+      <button type="button" class="btn small" id="slDone">تم: حدّث المقارنة</button>`;
+    box.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => review(id, b.dataset.st)));
+    $("#slLQ").addEventListener("change", (e) => review(id, state, e.target.value.trim()));
+    $("#slPrev")?.addEventListener("click", () => review(id, state, q, Math.max(0, offset - 30)));
+    $("#slNext")?.addEventListener("click", () => review(id, state, q, offset + 30));
+    $("#slDone").addEventListener("click", () => { box.hidden = true; refresh().catch((e) => toast(e.message, true)); });
+    const decide = async (tr, body) => {
+      if (tr.dataset.busy) return;
+      tr.dataset.busy = "1";
+      try {
+        await api(`/api/procurement/lists/${encodeURIComponent(id)}/lines/${encodeURIComponent(tr.dataset.line)}`, { method: "POST", body });
+        tr.remove();
+        if (!box.querySelector("[data-line]")) review(id, state, q);       // the page is finished: the next lines
+      } catch (e) { delete tr.dataset.busy; toast(e.message, true); }
+    };
+    box.querySelectorAll("[data-line]").forEach((tr) => {
+      tr.addEventListener("click", (e) => {
+        const t = e.target.closest("[data-tie]");
+        if (t) decide(tr, { item_id: t.dataset.tie });
+        else if (e.target.closest("[data-none]")) decide(tr, { none: true });
+      });
+      let seq = 0;
+      tr.querySelector(".slFind")?.addEventListener("input", async (e) => {
+        const v = e.target.value.trim(), mine = ++seq, out = tr.querySelector(".slFound");
+        if (v.length < 2) { out.innerHTML = ""; return; }
+        try {
+          const its = await api(`/api/items?q=${encodeURIComponent(v)}`);
+          if (mine === seq) out.innerHTML = its.slice(0, 8).map((it) => `<button type="button" class="btn small secondary" data-tie="${esc(it.id)}">${esc(it.name_en || it.name_ar || "")}</button>`).join("");
+        } catch (er) { toast(er.message, true); }
+      });
+    });
+    box.scrollIntoView({ block: "start" });
+  }
+
+  // ---- the comparison
+  const st = { rows: [], offset: 0, seq: 0 };
+  const nameOf = (sid) => st.lists.find((l) => l.supplier_id === sid)?.supplier || "";
+  const cell = (o, best) => !o ? "—" : `<div class="${best ? "slBest" : o.why_not ? "muted" : ""}">${best ? "<b>✓ " : ""}${prPct(o.bp)}${best ? "</b>" : ""}${o.box != null ? `<div class="muted">${money(o.box)} ج للعلبة</div>` : ""}
+    ${o.offer ? `<span class="badge">بونص <bdi>${esc(o.offer)}</bdi></span>` : o.note ? `<span class="badge">بونص مكتوب: ${esc(o.note)}</span>` : ""}${o.expiry_date ? `<div class="muted">الصلاحية: ${esc(dmy(o.expiry_date))}</div>` : ""}
+    ${o.why_not ? `<span class="badge b-warn">${SL_WHY[o.why_not]}</span>` : ""}${o.more ? `<div class="muted">له ${o.more} سطر آخر في الليستة</div>` : ""}</div>`;
+  const compare = async (offset = 0) => {
+    const mine = ++st.seq, box = $("#slCmp");
+    if (!ov.lists.length) { box.className = "muted"; box.textContent = "ارفع ليستة مورد واحد على الأقل."; return; }
+    box.className = "muted"; box.textContent = "جارٍ الحساب…";
+    const p = new URLSearchParams({ scope: $("#slScope").value, period: $("#slPeriod").value, max_age: $("#slAge").value, q: $("#slQ").value.trim(), offset });
+    let r;
+    try { r = await api(`/api/procurement/lists/compare?${p}`); } catch (e) { if (mine === st.seq) box.textContent = e.message; return; }
+    if (mine !== st.seq || !here()) return;
+    st.rows = r.rows; st.lists = r.lists;
+    const phone = matchMedia("(max-width: 700px)").matches;          // a phone reads the offers under each other, the best first
+    const ranked = (row) => Object.keys(row.offers).sort((a, b) => (b === row.best) - (a === row.best) || !!row.offers[a].why_not - !!row.offers[b].why_not || (row.offers[b].bp ?? -1) - (row.offers[a].bp ?? -1));
+    const wait = r.lists.reduce((a, l) => a + l.suggested + l.left, 0);
+    box.className = "";
+    box.innerHTML = `<p>${r.total} صنف، منها ${r.with_offer} له عرض صالح.${wait ? ` <span class="badge b-warn">${wait} سطر في الليست ينتظر الربط ولا يظهر هنا</span>` : ""}</p>
+      <div class="row">${p.get("scope") === "needed" ? `<button type="button" class="btn" id="slAddAll">أضف كل المعروض للطلبية من أعلى خصم</button>` : ""}<a href="#/procurement">افتح الطلبية</a></div>
+      <div class="tablewrap"><table><thead><tr><th>الصنف</th>${phone ? "<th>العروض</th>" : r.lists.map((l) => `<th>${esc(l.supplier)}<div class="muted">${esc(dmy(l.list_date))} · الأعلى في ${l.best_for}</div></th>`).join("")}<th>الكمية (علبة)</th><th>المورد</th><th></th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr data-item="${esc(x.item_id)}"><td>${esc(x.label)}<div class="muted">${money(x.public_price)} ج</div>
+          ${x.best && x.public_price != null && x.offers[x.best].public_price != null && x.offers[x.best].public_price !== x.public_price ? `<span class="badge b-warn">سعر الجمهور في الليستة ${money(x.offers[x.best].public_price)} ج</span>` : ""}
+          ${x.better_bought ? `<div class="muted">آخر شراء كان أعلى: ${esc(x.better_bought.supplier || "")} ${prPct(x.better_bought.bp)} (${esc(dmy(x.better_bought.date))})</div>` : ""}</td>
+        ${phone ? `<td>${ranked(x).map((s) => `<div>${esc(nameOf(s))}: ${cell(x.offers[s], s === x.best)}</div>`).join("") || "—"}</td>` : r.lists.map((l) => `<td>${cell(x.offers[l.supplier_id], l.supplier_id === x.best)}</td>`).join("")}
+        <td><input type="number" class="slQty" min="1" step="1" value="${x.packs}" aria-label="الكمية (علبة)"></td>
+        <td><select class="slPick" aria-label="المورد">${x.best ? "" : `<option value="">اختر المورد</option>`}${ranked(x).map((s) => `<option value="${esc(s)}" ${s === (x.in_order || x.best) ? "selected" : ""}>${esc(nameOf(s))}</option>`).join("")}</select></td>
+        <td><button type="button" class="btn small ${x.in_order == null ? "" : "secondary"}" data-add>${x.in_order == null ? "أضف للطلبية" : "في الطلبية ✓"}</button></td></tr>`).join("") || `<tr><td colspan="${phone ? 5 : r.lists.length + 4}" class="muted">لا توجد أصناف هنا</td></tr>`}</tbody></table></div>
+      ${r.total > r.rows.length ? `<div class="row"><button type="button" class="btn small secondary" id="slCPrev" ${offset ? "" : "disabled"}>السابق</button><span class="muted">${offset + 1} - ${offset + r.rows.length} من ${r.total}</span><button type="button" class="btn small secondary" id="slCNext" ${offset + r.rows.length < r.total ? "" : "disabled"}>التالي</button></div>` : ""}`;
+    $("#slCPrev")?.addEventListener("click", () => compare(Math.max(0, offset - 200)));
+    $("#slCNext")?.addEventListener("click", () => compare(offset + 200));
+    $("#slAddAll")?.addEventListener("click", () => add([...box.querySelectorAll("[data-item]")].filter((tr) => {
+      const x = st.rows.find((y) => y.item_id === tr.dataset.item); return x.best && x.in_order == null;
+    }), true));
+    box.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => add([b.closest("tr")])));
+  };
+  // The picked lines join the plan's own order list on the server: read it, add to it, and save on the copy just read,
+  // so a list another PC is working on is never overwritten (the plan's rule)
+  let adding = false;
+  const add = async (trs, best = false) => {
+    if (adding) return;
+    const put = {};
+    for (const tr of trs) {
+      const x = st.rows.find((y) => y.item_id === tr.dataset.item), packs = prPacks(digits(tr.querySelector(".slQty").value));
+      const sid = best ? x.best : tr.querySelector(".slPick").value;
+      if (!packs) { toast("اكتب الكمية (علبة واحدة على الأقل)", true); return; }
+      if (!sid) { toast("اختر المورد لهذا الصنف", true); return; }
+      put[x.item_id] = { label: x.label, packs, supplier_id: sid, supplier_name: null };
+    }
+    const n = Object.keys(put).length;
+    if (!n) { toast("لا توجد أصناف جديدة لها عرض صالح", true); return; }
+    adding = true;
+    try {
+      // an edit still waiting on the order screen goes first: sent after this one it would carry the list without these lines
+      if (!(await PR_ORDER.flush())) { toast("لا يمكن حفظ الطلبية على السيرفر الآن: افتح الطلبية وراجعها أولًا", true); return; }
+      const d = await api("/api/procurement/draft");
+      const r = await api("/api/procurement/draft", { method: "PUT", body: { lines: { ...d.lines, ...put }, based_on: d.rev } });
+      PR_RAW.set(r.lines); prBase = r.rev ?? null; prDirty = false;
+      trs.forEach((tr) => {
+        const x = st.rows.find((y) => y.item_id === tr.dataset.item), b = tr.querySelector("[data-add]");
+        x.in_order = put[x.item_id].supplier_id; b.textContent = "في الطلبية ✓"; b.classList.add("secondary");
+      });
+      toast(`أُضيف للطلبية: ${n} صنف`);
+    } catch (e) { toast(e.message, true); } finally { adding = false; }
+  };
+  ["#slScope", "#slPeriod", "#slQ"].forEach((q) => $(q).addEventListener("change", () => compare()));
+  $("#slAge").addEventListener("change", () => { drawLists(); compare(); });
+  drawLists();
+  compare();
+}
+
 // ------------------------------------------------------------------ clearance offer («عرض التصريف»)
 async function viewClearance() {
   const here = onThisScreen(), pick = new Map(), known = new Map();      // pick: line key -> { packs, bp } as typed
@@ -8618,7 +8909,7 @@ async function viewClearance() {
       headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "Idempotency-Key": newKey() } });
     if (!res.ok) { let t = "التنزيل فشل"; try { t = (await res.json()).error.message || t; } catch { /* not JSON */ } toast(t, true); return; }
     const url = URL.createObjectURL(await res.blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: "عرض-التصريف.xlsx" });
+    const a = Object.assign(document.createElement("a"), { href: url, download: `${"عرض التصريف"}.xlsx` });
     document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
   });
   load();
@@ -8736,6 +9027,7 @@ async function viewProcurement() {
         ${sid ? `<label class="f">اسمه عند المورد <input class="prName" data-id="${esc(l.item_id)}" value="${esc(l.supplier_name || "")}" placeholder="${esc(l.label)}"></label>` : ""}
         <button type="button" class="chip tgl prDel" data-id="${esc(l.item_id)}">شيل</button></li>`).join("")}</ul>
       <div class="row">${sid ? `<button type="button" class="btn small secondary prMsgBtn">نص الرسالة (للنسخ)</button>
+        <button type="button" class="btn small secondary prSupXlsx">ملف Excel لهذا المورد</button>
         <button type="button" class="btn small prSent">اتبعتت: تابعها</button>` : `<span class="muted">اختار مورد للأصناف دي من الجدول.</span>`}</div></div>`).join("")
       : "لسه مفيش أصناف في الطلبية.");
     $("#prTakeServer")?.addEventListener("click", () => { takeServer(); });
@@ -8922,6 +9214,7 @@ async function viewProcurement() {
       } catch (er) { toast(er.message, true); }
       return;
     }
+    if (e.target.closest(".prSupXlsx")) { await orderXlsx([{ supplier_id: sid, lines: lines(sid) }], supName(sid)); return; }
     const sentBtn = e.target.closest(".prSent");
     if (sentBtn) {
       if (sentBtn.disabled) return;
@@ -8985,15 +9278,7 @@ async function viewProcurement() {
     const g = groups();
     const body = { groups: Object.keys(g).map((sid) => ({ supplier_id: sid || null, lines: lines(sid) })) };
     if (!body.groups.length) { toast("الطلبية فاضية", true); return; }
-    const res = await fetch("/api/procurement/plan.xlsx", { method: "POST", body: JSON.stringify(body), credentials: "same-origin",
-      headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "Idempotency-Key": newKey() } });
-    if (!res.ok) {
-      let msg = "التنزيل فشل"; try { msg = (await res.json()).error.message || msg; } catch { /* not JSON */ }
-      toast(msg, true); return;
-    }
-    const url = URL.createObjectURL(await res.blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: "الطلبية.xlsx" });
-    document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    await orderXlsx(body.groups);
   });
   $("#prForm").addEventListener("submit", (e) => { e.preventDefault(); load().catch((er) => toast(er.message, true)); });
   load().catch((er) => toast(er.message, true));
