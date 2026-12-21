@@ -1831,3 +1831,86 @@ MESSAGES.update({
         "en": "That PIN is too easy to guess: choose another",
     },
 })
+
+# Part A pass (21/12/2026): the printer settings and the logo. Each sentence uses the screen's own
+# words for the control it is about, copied from app.js and app/web/i18n-en.js, and names the page
+# «شكل الإيصال» / «Receipt layout».
+MESSAGES.update({    "print.label_barcode_source_invalid": {
+        "ar": "الباركود على الملصق غير معروف: اختر «كود الصنف» أو «الكود الدولي» في «شكل الإيصال» ثم أعد المحاولة",
+        "en": "Barcode on the label is not known: choose «item code» or «international code» in «Receipt layout», then try again",
+    },    "print.label_shift_invalid": {
+        "ar": "تحريك الطباعة خارج المدى: المسموح {limit} مم لأعلى أو لأسفل، واكتب رقمًا واحدًا في «تحريك الطباعة لأعلى/لأسفل» في «شكل الإيصال»",
+        "en": "Move the print up/down is out of range: {limit} mm up or down is allowed; type one number in «Move the print up/down (mm)» in «Receipt layout»",
+    },    "print.label_variant_invalid": {
+        "ar": "طريقة إرسال الملصق غير معروفة: اختر واحدة من القائمة في «طابعة الملصقات» في «شكل الإيصال» ثم أعد المحاولة",
+        "en": "Label send method is not known: choose one from the list under «Label printer» in «Receipt layout», then try again",
+    },    "print.label_a4_grid_invalid": {
+        "ar": "شبكة ورق A4 غير صحيحة: اكتب الأعمدة × الصفوف في «شبكة ورق A4 (أعمدة × صفوف)» في «شكل الإيصال»، مثل 6x24",
+        "en": "A4 sheet grid is not valid: type columns × rows in «A4 sheet grid (columns × rows)» in «Receipt layout», such as 6x24",
+    },    "print.label_rows_invalid": {
+        "ar": "عدد الملصقات في صفحة ويندوز غير صحيح: اختر من 1 إلى 4 في «شكل الإيصال»",
+        "en": "Labels per Windows page is not valid: choose between 1 and 4 in «Receipt layout»",
+    },    "print.label_flip_invalid": {
+        "ar": "«اقلب الملصق (إذا طُبع مقلوبًا)» غير محدد: اختره أو اتركه فارغًا في «شكل الإيصال»",
+        "en": "«Flip the label (if it prints upside down)» is not set: tick it or leave it empty in «Receipt layout»",
+    },    "print.target_invalid": {
+        "ar": "مكان الطابعة غير صحيح: اكتب عنوان شبكة مثل tcp:192.168.1.50:9100 أو طابعة ويندوز مثل {example} في «مكان الطابعة» في «شكل الإيصال»",
+        "en": "Printer location is not valid: type a network address such as tcp:192.168.1.50:9100, or a Windows printer such as {example}, in «Printer location» in «Receipt layout»",
+    },    "print.driver_needs_windows_printer": {
+        "ar": "عن طريق تعريف الطابعة في ويندوز يحتاج طابعة ويندوز: اختر «النوع» = «عن طريق تعريف الطابعة في ويندوز» مع مكان طابعة يبدأ بـ win: في «شكل الإيصال»",
+        "en": "«Windows printer driver» needs a Windows printer: set «Type» to «Windows printer driver» with a printer location that starts with win: in «Receipt layout»",
+    },    "print.paper_invalid": {
+        "ar": "مقاس ورق الإيصال غير صحيح: اختر 80 مم أو 58 مم في «شكل الإيصال»",
+        "en": "Receipt paper width is not valid: choose 80 mm or 58 mm in «Receipt layout»",
+    },    "print.template_invalid": {
+        "ar": "قالب الإيصال غير معروف: اختر قالبًا من القائمة في «شكل الإيصال»",
+        "en": "Receipt template is not known: choose one from the list in «Receipt layout»",
+    },    "print.names_language_invalid": {
+        "ar": "أسماء الأصناف غير صحيحة: اختر إنجليزي أو عربي أو الاثنان في «شكل الإيصال»",
+        "en": "Item names is not valid: choose English, Arabic or both in «Receipt layout»",
+    },    "print.label_fields_invalid": {
+        "ar": "حقول الملصق غير صحيحة: اختر الحقول التي تريدها تحت «شكل الملصق» في «شكل الإيصال» ثم أعد المحاولة",
+        "en": "Label fields are not valid: tick the fields you want under «Label layout» in «Receipt layout», then try again",
+    },    "print.label_text_lang_invalid": {
+        "ar": "لغة بيانات الملصق غير صحيحة: اختر عربي أو إنجليزي في «شكل الإيصال»",
+        "en": "Label text language is not valid: choose Arabic or English in «Receipt layout»",
+    },    "print.label_printer_kind_invalid": {
+        "ar": "نوع طابعة الملصقات غير معروف: اختر «النوع» من القائمة في «طابعة الملصقات» في «شكل الإيصال»",
+        "en": "Label printer type is not known: choose «Type» from the list under «Label printer» in «Receipt layout»",
+    },    "print.label_dpi_invalid": {
+        "ar": "دقة الطابعة غير صحيحة: اختر 203 أو 300 في «شكل الإيصال»",
+        "en": "Printer resolution is not valid: choose 203 or 300 in «Receipt layout»",
+    },    "print.label_gap_invalid": {
+        "ar": "المسافة بين الملصقات غير صحيحة: اكتب من 0 إلى 10 مم في «شكل الإيصال»",
+        "en": "Gap between labels is not valid: type 0 to 10 mm in «Receipt layout»",
+    },    "print.auto_receipt_min_invalid": {
+        "ar": "«من مبلغ (ج)» غير صحيح: اكتب المبلغ بالجنيه، وصفر يعني كل الفواتير، في «شكل الإيصال»",
+        "en": "«From amount (EGP)» is not valid: type the amount in pounds, where zero means every invoice, in «Receipt layout»",
+    },    "print.drawer_timing_invalid": {
+        "ar": "توقيت فتح الدرج مع الإيصال غير صحيح: اختر قبل الإيصال أو مع الإيصال أو بعد الإيصال في «شكل الإيصال»",
+        "en": "When the drawer opens with the receipt is not valid: choose before the receipt, with the receipt or after the receipt in «Receipt layout»",
+    },    "print.time_format_invalid": {
+        "ar": "شكل الوقت غير صحيح: اختر 12 ساعة أو 24 ساعة في «شكل الإيصال»",
+        "en": "Time format is not valid: choose 12 hours or 24 hours in «Receipt layout»",
+    },    "print.copies_invalid": {
+        "ar": "عدد النسخ غير صحيح: اختر من 1 إلى 3 في «شكل الإيصال»",
+        "en": "Copies is not valid: choose between 1 and 3 in «Receipt layout»",
+    },    "print.lines_invalid": {
+        "ar": "سطور الإيصال غير صحيحة: اكتب كل سطر في خانته (سطر 1، سطر 2، آخر سطر) في «شكل الإيصال» ثم أعد المحاولة",
+        "en": "Receipt lines are not valid: type each line in its own box (Line 1, Line 2, Last line) in «Receipt layout», then try again",
+    },    "print.logo_format_invalid": {
+        "ar": "صورة اللوجو غير صحيحة: اختر صورة PNG أو JPG في «صورة اللوجو» في «شكل الإيصال»",
+        "en": "Logo picture is not valid: choose a PNG or JPG picture in «Logo picture» in «Receipt layout»",
+    },    "print.logo_too_large": {
+        "ar": "صورة اللوجو كبيرة: الحد {limit} ك.ب. صغّرها ثم ارفعها من «صورة اللوجو» في «شكل الإيصال»",
+        "en": "Logo picture is too large: the limit is {limit} KB. Shrink it, then upload it in «Logo picture» in «Receipt layout»",
+    },    "print.logo_dimensions_too_big": {
+        "ar": "أبعاد صورة اللوجو كبيرة جدًا: صغّرها ثم ارفعها من «صورة اللوجو» في «شكل الإيصال»",
+        "en": "Logo picture dimensions are too big: shrink it, then upload it in «Logo picture» in «Receipt layout»",
+    },    "print.logo_unreadable": {
+        "ar": "تعذر قراءة صورة اللوجو: أعد حفظها صورة PNG أو JPG ثم ارفعها من «صورة اللوجو» في «شكل الإيصال»",
+        "en": "Logo picture could not be read: save it again as a PNG or JPG picture, then upload it in «Logo picture» in «Receipt layout»",
+    },    "print.logo_blank": {
+        "ar": "صورة اللوجو فارغة (كلها بيضاء): اختر صورة فيها رسم ثم ارفعها من «صورة اللوجو» في «شكل الإيصال»",
+        "en": "Logo picture is blank (all white): choose a picture that has a drawing in it, then upload it in «Logo picture» in «Receipt layout»",
+    },})

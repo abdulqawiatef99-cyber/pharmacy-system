@@ -55,6 +55,8 @@ CASHIER_MODULES = [
     "app/catalog/service.py",
     "app/inventory/service.py",
     "app/safety/engine.py",
+    "app/printing/settings.py",
+    "app/printing/logo.py",
 ]
 
 ERROR_CLASSES = {"ValidationFailed", "Conflict", "Forbidden", "NotFound", "Unauthorized", "DomainError"}
@@ -476,3 +478,17 @@ class TestRejectionMessages(unittest.TestCase):
             if count > allowed:
                 grew[module] = f"{count} (was {allowed})"
         assert not grew, f"new inline Arabic refusals in converted modules: {grew}"
+
+
+    def test_the_printing_modules_carry_no_inline_arabic_refusal(self):
+        """The receipt settings and the logo: converted by the printing patch, at zero, and they may not grow back."""
+        left = {rel: _arabic_literals_in_raises(ROOT / rel)
+                for rel in ("app/printing/settings.py", "app/printing/logo.py")}
+        assert not any(left.values()), f"inline Arabic refusals are back in the printing modules: {left}"
+
+
+    def test_the_printing_modules_carry_no_inline_arabic_refusal(self):
+        """The receipt settings and the logo: converted by the printing patch, at zero, and they may not grow back."""
+        left = {rel: _arabic_literals_in_raises(ROOT / rel)
+                for rel in ("app/printing/settings.py", "app/printing/logo.py")}
+        assert not any(left.values()), f"inline Arabic refusals are back in the printing modules: {left}"
