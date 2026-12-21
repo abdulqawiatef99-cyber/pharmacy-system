@@ -93,7 +93,7 @@ class TestR25OlderAnswerNeverWins(NodeCase):
         start = JS.index("const API = { busy: 0, last: 0 };")
         end = JS.index("\n}\n", JS.index("async function api(")) + 3
         out = self.node("""
-let APPROVAL = null, ME = {}, n = 0; const location = { hash: "" };
+let APPROVAL = null, ME = {}, n = 0, TAB_BLOCKED = false; const location = { hash: "" };
 function newKey() { return "k" + (++n); }
 function approvalHeaders() { return {}; }
 async function askApproval() { return false; }

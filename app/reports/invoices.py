@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.errors import ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import pharmacy_tz
@@ -39,7 +40,7 @@ def _utc(local: str, end: bool = False) -> str:
                 d = d.replace(second=59, microsecond=999999)
         d = d.replace(fold=1 if end else 0, tzinfo=tz)
     except (TypeError, ValueError):
-        raise ValidationFailed("التاريخ أو الساعة غير صحيحين")
+        raise ValidationFailed(msg("reports.datetime_invalid"))
     return d.astimezone(timezone.utc).strftime(_F)
 
 
@@ -85,10 +86,10 @@ def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: l
     after that invoice, wherever it now sits), so no invoice is listed twice and none is skipped."""
     ctx.require("sales.totals")
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-        raise ValidationFailed("رقم الصفحة غير صحيح")
+        raise ValidationFailed(msg("reports.page_invalid"))
     lo, hi = _utc(date_from), _utc(date_to, end=True)
     if hi < lo:
-        raise ValidationFailed("النهاية قبل البداية")
+        raise ValidationFailed(msg("reports.end_before_start"))
     as_of = datetime.now(timezone.utc).strftime(_F)
     cursor = None
     try:
@@ -100,9 +101,9 @@ def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: l
             if not last_id or "|" in last_id:
                 raise ValueError(after)
     except (TypeError, ValueError):
-        raise ValidationFailed("رقم الصفحة غير صحيح")
+        raise ValidationFailed(msg("reports.page_invalid"))
     if (datetime.strptime(hi, _F) - datetime.strptime(lo, _F)).days > 400:
-        raise ValidationFailed("الفترة سنة على الأكثر")
+        raise ValidationFailed(msg("reports.period_too_long"))
     types = [t for t in (types or []) if t in TYPES]
     drafts = "draft" in types
     when = "s.created_at" if drafts else "s.completed_at"
