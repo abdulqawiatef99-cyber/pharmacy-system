@@ -631,6 +631,31 @@ class TestSwitchingHttpsOnAndOff(APICase):
         self.assertEqual(self.phone_https.get("/api/system/network").json()["plain_port"], 8123)
 
 
+    def test_an_old_https_session_never_comes_back_when_https_is_switched_on_again(self):
+        """Codex P1 on 886: the owner signs in on a phone over https and switches https off; a cashier signs in on the
+        same phone over the plain address, which neither sees nor can delete the owner's Secure cookie. When https
+        comes back, that cookie must open nothing."""
+        self._sign_in(self.phone_https)
+        self.assertEqual(self.phone_https.get("/api/me").status_code, 200)
+        desk = TestClient(self.https_app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
+        self._sign_in(desk)
+        for on in (False, True):
+            r = desk.put("/api/system/network", json={"lan": True, "https": on}, headers=H)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(self.phone_https.get("/api/me").status_code, 401, f"https={on}")
+            self.assertEqual(desk.get("/api/me").status_code, 200, "the till itself stays signed in")
+            self._sign_in(self.phone_https)            # a new sign-in works, and the next switch ends it too
+
+    def test_turning_the_network_on_or_off_alone_ends_no_session(self):
+        self._sign_in(self.phone_https)
+        desk = TestClient(self.https_app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
+        self._sign_in(desk)
+        now = desk.get("/api/system/network").json()["https"]
+        r = desk.put("/api/system/network", json={"lan": True, "https": now}, headers=H)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.phone_https.get("/api/me").status_code, 200)
+
+
 class TestTheKillSwitch(APICase):
     """`https: false` goes back to the plain address exactly as it was before 21/12."""
 
