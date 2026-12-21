@@ -4700,4 +4700,13 @@ window.I18N_EN = {
 "فاتورة توصيل": "Delivery invoice",
 "بيع آجل": "Credit sale",
 "إيصال إلغاء": "Void slip",
+"إذا تغيّر عنوان الكمبيوتر (بعد إعادة تشغيل الراوتر) ستجد العنوان الجديد هنا، والشهادة بتتحدث لوحدها من غير ما تلمس الموبايل.": "If the PC's address changes (after a router restart) the new address appears here, and the certificate renews itself without touching the phone.",
+"بعد كده الموبايل بيفتح على https، وكاميرا الباركود بتشتغل من غير أي إعداد مخفي في كروم.": "After that the phone opens over https, and the barcode camera works with no hidden Chrome setting.",
+"نزّل شهادة الصيدلية": "Download the pharmacy certificate",
+"أوقف HTTPS للموبايل (يرجع http زي الأول)": "Turn off HTTPS for phones (back to plain http as before)",
+"شغّل HTTPS للموبايل": "Turn on HTTPS for phones",
+"شهادة الصيدلية على الموبايل (مرة واحدة لكل موبايل):": "The pharmacy certificate on the phone (once per phone):",
+"نزّل الشهادة من هنا، وحطّها في ملفات الموبايل (Downloads) — واتساب مابيركّبهاش. على الموبايل: الإعدادات ← الأمان ← التشفير وبيانات الاعتماد ← تركيب شهادة ← شهادة CA ← اختار الملف. أندرويد هيحذّرك إن الشهادة بتسمح بمراقبة الشبكة وبيطلب رقم القفل: كمّل.": "Download the certificate here and put it in the phone's Downloads folder; WhatsApp cannot install it. On the phone: Settings, Security, Encryption and credentials, Install a certificate, CA certificate, choose the file. Android warns that the certificate allows network monitoring and asks for the screen lock: continue.",
+"الموبايل اللي مافيهوش الشهادة هيفتح الصفحة بتحذير «الاتصال مش خاص» والكاميرا مش هتشتغل.": "A phone without the certificate opens the page with a \"your connection is not private\" warning, and the camera does not work.",
+"الشهادة جاهزة، وHTTPS مقفول دلوقتي: ركّبها على الموبايل الأول، وبعدين اضغط «شغّل HTTPS للموبايل» تحت": "The certificate is ready and HTTPS is off right now: install it on the phone first, then press Turn on HTTPS for phones below.",
 };

@@ -242,9 +242,28 @@ def cmd_init(a, s):
     print("تم إنشاء الصيدلية:", org["org_id"])
 
 
+def _network_prefs(s) -> dict:
+    """What the owner chose on the network screen (data\\network.json, the same file launcher.py reads):
+    `lan` opens the shop network at all, `https` serves it over TLS — off is the kill switch that goes back to
+    the plain address exactly as it was.
+
+    A fresh install starts with https on (the phone camera needs it, ADR-031). A config that already exists
+    without the key starts with it OFF: that pharmacy is already selling from its phones over plain http, and
+    switching them to https before the certificate is installed on them would stop the phones with a warning
+    and no word about why (review 21/12). The owner turns it on with the button on the network screen."""
+    import json
+    f = Path(s.data_dir) / "network.json"
+    try:
+        cur = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cur = {}
+    default_https = not f.exists()
+    return {"lan": bool(cur.get("lan")), "https": bool(cur["https"]) if "https" in cur else default_https}
+
+
 def cmd_serve(a, s):
     import uvicorn
-    from app.api.app import create_app
+    from app.api.app import create_app, _lan_addresses
     # a second copy of the program (or a restore from the command line) must not write the same database: the
     # installed launcher holds this lock already, so only a direct `manage.py serve` takes it here
     # (Codex audit 2026-12-10, U4)
@@ -270,9 +289,34 @@ def cmd_serve(a, s):
     import threading
     from app.catalog import matching          # update 1: the fuzzy index is built at start, not on a keystroke
     threading.Thread(target=matching.prewarm, args=(db,), daemon=True, name="fuzzy-prewarm").start()
-    web_app = create_app(db, s, auto_backup=True)
+    # The shop network (phones) is served over https from this PC's own certificate authority, on a second
+    # port; the plain port below stays exactly as it is for this device (the cashier window, the launcher's
+    # health check, the installer's check). A damaged certificate is loud and leaves the shop network closed:
+    # it never falls back to plain http (tls).
+    net = _network_prefs(s)
+    mobile = None
+    if net["lan"] and not a.no_tls:
+        from app.core import tls as tlsmod
+        mobile = tlsmod.MobileHttps(port=a.tls_port)
+        try:
+            mobile.material = tlsmod.prepare(s.data_dir, _lan_addresses())
+        except tlsmod.TlsError as e:
+            mobile.error = str(e)
+            print(f"HTTPS: {e}", file=sys.stderr)
+            if net["https"]:
+                a.host = "127.0.0.1"      # the device keeps working; the shop network gets nothing, never plain
+    web_app = create_app(db, s, auto_backup=True, mobile_https=mobile)
     # The installed launcher remains in place on a smart update, so the candidate itself must guard its API.
     web_app.add_middleware(UpdateAdmission, home=home_of(s.data_dir))
+    if mobile is not None and mobile.material is not None:
+        from app.core import tools_folder
+        tools_folder.publish_ca(mobile.material.root_cert, Path(s.data_dir).parent)
+        # https off is a real choice (the owner's kill switch, or a shop network that was already on before
+        # 21/12): the certificate is ready to install on the phones from the network screen, and nothing is
+        # served over TLS until he turns it on there.
+        if net["https"] and not mobile.start(web_app, host=a.host, log_config=None):
+            print(f"HTTPS: {mobile.error}", file=sys.stderr)
+            a.host = "127.0.0.1"
     uvicorn.run(web_app, host=a.host, port=a.port, proxy_headers=False,
                 server_header=False, log_config=uvicorn_log_config())
 
@@ -986,6 +1030,9 @@ def main(argv=None):
     sv = sub.add_parser("serve")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--tls-port", type=int, default=int(os.environ.get("PHARM_TLS_PORT", "8443")),
+                    help="the shop-network https port (tls)")
+    sv.add_argument("--no-tls", action="store_true", help="serve the shop network in plain http, as before 21/12")
     b = sub.add_parser("backup")
     b.add_argument("--dest", default=None, help="default: the backups folder next to the data folder")
     v = sub.add_parser("verify")

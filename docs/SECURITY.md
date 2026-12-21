@@ -136,15 +136,53 @@ choice can be made later without repeating the analysis.
   Meanwhile `BACKUP.md` should say plainly that a backup equals full access.
 
 ### LAN exposure (phones on the pharmacy Wi-Fi, #140 item 4)
-- **Now:** LAN mode binds `0.0.0.0` (every adapter, including Radmin VPN) over plain HTTP. The Host check
+- **Now (21/12/2026, ADR-031):** the shop network is served over HTTPS by the program itself, on a second port
+  (`0.0.0.0:8443`), from a certificate authority this PC makes on first run and keeps in `data/tls/`; the phone
+  trusts `pharmacy-root-ca.crt` once (the network screen downloads it, and it is copied to the owner's tools
+  folder). The plain port stays for this device only (the cashier window, the launcher's health check, the
+  installer's check), and a phone that opens the old plain address is redirected to https. The authority is
+  never replaced quietly: a damaged or half-present certificate leaves the shop network closed (never plain
+  http) with the exact file to fix on screen, and the device keeps working. `https: false` on the network
+  screen is the kill switch back to the plain address as before. The camera needs no Chrome flag. A fresh
+  install starts with HTTPS on; a config written before 21/12 (`{"lan": true}` with no `https` key) starts with
+  it off, because that pharmacy is already selling from its phones over plain http and switching them by
+  itself would stop them with a Chrome warning and no word about why — the owner presses «شغّل HTTPS للموبايل»
+  after installing the certificate. The certificate is made and downloadable from the network screen either
+  way, so the phone can be ready before the switch.
+- **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
+  extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,
+  172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, fe80::/10 and ::1/128, the same ranges
+  the Host check calls the shop's network. A certificate this root signs for anything else is refused at
+  verification, whatever the key is used for, so the root cannot vouch for a public site if its key ever leaves
+  the PC. `tests/test_tls_inside_program.py` proves it the hard way: a certificate minted from this very root for
+  `www.example.com` and for `8.8.8.8` is refused by a client that trusts only this root ("permitted subtree
+  violation"), while the program's own certificate and one for the shop's address verify. Two limits worth
+  knowing: the constraint is enforced by the verifying client (proved here with OpenSSL, which is what the
+  program and its tests use; Chrome/BoringSSL also enforces name constraints, and the phone is not testable from
+  here), and a shop Wi-Fi that is **not** on a private range cannot be covered — a certificate for that address
+  would be refused, so the program refuses to issue one and says so, and that pharmacy stays on plain http with
+  the kill switch.
+- **The private key on disk:** the four files live in `data/tls`. On Linux/macOS the program sets the two keys
+  to `0600` itself (a test asserts it). On **Windows** `chmod` is a no-op: the keys are protected by the ACL they
+  inherit from the data folder, which sits under the owner's own profile (`%LOCALAPPDATA%\PharmacyPlatform`), so
+  another Windows user of the same PC cannot read them by default — but the program does not set or verify that
+  ACL, and an administrator of the machine can read the file. That is a known limit, not a guarantee this code
+  makes; the name constraints above are what keeps the key from being useful for anything but this shop's network.
+- **Installing the authority on an Android phone (once per phone):** on the PC, network screen →
+  «نزّل شهادة الصيدلية» (the same file is in the owner's tools folder as `pharmacy-root-ca.crt`). Put it in the
+  phone's Downloads folder; WhatsApp cannot install it. On the phone: Settings → Security → Encryption and
+  credentials → Install a certificate → **CA certificate** → choose the file. Android warns that a CA
+  certificate allows network monitoring and asks for the screen lock: continue. Menu names differ by brand
+  (Samsung, Xiaomi and stock Android each word the path differently). A phone without the certificate opens the
+  page with `NET::ERR_CERT_AUTHORITY_INVALID` («الاتصال مش خاص») and the camera does not work.
+- **Before that (still true of the plain port):** LAN mode binds `0.0.0.0` (every adapter, including Radmin VPN). The Host check
   (#136, PR #154) serves only the address the request arrived on, and only when that address is a private
   shop-network range (#140 item 4): a connection that arrived on the Radmin VPN adapter (26.x) or on a
   public address is refused, and a loopback `Host` name sent from the network is refused. The register and
   LAN screens list only the addresses the check serves, so the phone URL they print is one that answers.
-- **Design:** bind only to the shop LAN address the owner picks on the LAN screen (re-checked at every start,
-  fallback to 127.0.0.1 if it is gone), plus a Windows Firewall rule for the Private profile only, added by
-  the installer. Phones then need HTTPS: a local certificate authority created on the PC and installed on each
-  phone once (also needed for the camera).
+- **Still open (design):** bind only to the shop LAN address the owner picks on the LAN screen (re-checked at
+  every start, fallback to 127.0.0.1 if it is gone), plus a Windows Firewall rule for the Private profile only,
+  added by the installer. The certificate half of this is done (above); the picked-address bind is not.
 - **Trade-offs:** a DHCP address change hides the program from phones until the owner picks again (a fixed
   address on the router avoids it); the firewall rule needs admin once at install; certificate setup on each
   phone is a manual step. Until then: keep LAN mode off, or on only on a Wi-Fi with a password customers do

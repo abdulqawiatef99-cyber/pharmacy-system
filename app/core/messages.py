@@ -1919,3 +1919,55 @@ MESSAGES.update({    "print.label_barcode_source_invalid": {
         "ar": "صورة اللوجو فارغة (كلها بيضاء): اختر صورة فيها رسم ثم ارفعها من «صورة اللوجو» في «شكل الإيصال»",
         "en": "Logo picture is blank (all white): choose a picture that has a drawing in it, then upload it in «Logo picture» in «Receipt layout»",
     },})
+
+MESSAGES.update({
+    # ------------------------------------------------------- شبكة الصيدلية على HTTPS (tls)
+    "net.tls_root_unreadable": {
+        "ar": "ملف شهادة الجذر تالف ({file}): أعده من نسخة احتياطية، أو احذف فولدر tls وابدأ من جديد، ثم ركّب الشهادة على الهواتف مرة أخرى",
+        "en": "The root certificate file is damaged ({file}): restore it from a backup, or delete the tls folder to start again and install the certificate on the phones again",
+    },
+    "net.tls_root_incomplete": {
+        "ar": "شهادة الجذر ناقصة: يوجد ملف واحد فقط من root-ca.crt و root-ca.key. أعد الملفين من نسخة احتياطية، أو احذف فولدر tls وابدأ من جديد، ثم ركّب الشهادة على الهواتف مرة أخرى",
+        "en": "The root certificate is incomplete: only one of root-ca.crt and root-ca.key is there. Restore both from a backup, or delete the tls folder to start again and install the certificate on the phones again",
+    },
+    "net.tls_root_not_ca": {
+        "ar": "ملف root-ca.crt ليس شهادة جهة إصدار: احذف فولدر tls وابدأ من جديد، ثم ركّب الشهادة على الهواتف مرة أخرى",
+        "en": "root-ca.crt is not a certificate authority: delete the tls folder to start again and install the certificate on the phones again",
+    },
+    "net.tls_root_expired": {
+        "ar": "شهادة الجذر انتهت صلاحيتها: احذف فولدر tls وابدأ من جديد، ثم ركّب الشهادة على الهواتف مرة أخرى",
+        "en": "The root certificate has expired: delete the tls folder to start again and install the certificate on the phones again",
+    },
+    "net.tls_key_unreadable": {
+        "ar": "ملف مفتاح الشهادة تالف ({file}): احذف الشهادة والمفتاح من فولدر tls وأعد تشغيل البرنامج، وهو يعملهما مرة أخرى من نفس شهادة الجذر",
+        "en": "The certificate key file is damaged ({file}): delete the certificate and its key from the tls folder and restart the program, which makes them again from the same root",
+    },
+    "net.tls_server_unreadable": {
+        "ar": "ملف شهادة الجهاز تالف ({file}): احذف server.crt و server.key من فولدر tls وأعد تشغيل البرنامج، وهو يعملهما مرة أخرى من نفس شهادة الجذر",
+        "en": "The server certificate file is damaged ({file}): delete server.crt and server.key from the tls folder and restart the program, which makes them again from the same root",
+    },
+    "net.tls_server_incomplete": {
+        "ar": "شهادة الجهاز ناقصة: يوجد ملف واحد فقط من server.crt و server.key. احذف الاثنين من فولدر tls وأعد تشغيل البرنامج",
+        "en": "The server certificate is incomplete: only one of server.crt and server.key is there. Delete both from the tls folder and restart the program",
+    },
+    "net.tls_server_key_mismatch": {
+        "ar": "مفتاح شهادة الجهاز لا يطابقها: احذف server.crt و server.key من فولدر tls وأعد تشغيل البرنامج",
+        "en": "The server key does not match the server certificate: delete server.crt and server.key from the tls folder and restart the program",
+    },
+    "net.tls_server_foreign": {
+        "ar": "شهادة الجهاز ليست موقّعة من شهادة الجذر الخاصة بنا: احذف server.crt و server.key من فولدر tls وأعد تشغيل البرنامج",
+        "en": "The server certificate is not signed by our own root certificate: delete server.crt and server.key from the tls folder and restart the program",
+    },
+    "net.tls_listener_failed": {
+        "ar": "مستمع HTTPS لم يعمل على البورت {port} (البورت مشغول أو الشهادة مرفوضة): شبكة الصيدلية غير مفتوحة، والجهاز يعمل عادي",
+        "en": "The HTTPS listener did not start on port {port} (the port is taken or the certificate was refused): the shop network is not open, and this device works normally",
+    },
+    "net.tls_address_not_local": {
+        "ar": "عنوان الجهاز {address} ليس على شبكة محلية، وشهادة الصيدلية مسموح لها بشبكة الصيدلية فقط: وصّل الجهاز على شبكة محلية، أو أوقف HTTPS للهواتف وارجع إلى http",
+        "en": "This PC's address {address} is not on a local network, and the pharmacy certificate is only allowed to sign for the shop's network: put the PC on a local network, or turn HTTPS for phones off and go back to plain http",
+    },
+    "net.tls_ca_missing": {
+        "ar": "شهادة الجذر غير موجودة على هذا الجهاز: شغّل HTTPS للهواتف أولًا من شاشة الشبكة",
+        "en": "The root certificate is not on this PC: turn on HTTPS for phones on the network screen first",
+    },
+})

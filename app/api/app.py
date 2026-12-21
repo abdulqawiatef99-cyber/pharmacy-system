@@ -64,7 +64,7 @@ from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
 from ..printing import documents as print_docs
 from ..printing import service as printing
-from .hostcheck import address_kind
+from .hostcheck import address_kind, split_host
 import html as _html
 
 log = logging.getLogger("pharm.api")
@@ -212,6 +212,10 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["X-Frame-Options"] = "SAMEORIGIN" if printable else "DENY"
         resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+        if request.url.scheme == "https":
+            # the shop network only, and only on the TLS listener: sending this on http://127.0.0.1 would lock the
+            # cashier's own window out of the program after the first https visit (tls)
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000"
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         elif printable:
@@ -222,6 +226,43 @@ class SecurityHeaders(BaseHTTPMiddleware):
             # Revalidate with the ETag on every load: no heuristic caching of an old app.js after an update (#85).
             resp.headers.setdefault("Cache-Control", "no-cache")
         return resp
+
+
+class MobileHttpsRedirect:
+    """A phone that opens the old plain address is sent to the same address on the https port (owner 21/12).
+
+    Runs after the Host check, so the name it redirects to is one the program already answers, and before every
+    route, so no screen, cookie or password is ever served in plain to the shop network. The device itself
+    (loopback) is never touched: its port stays exactly as it is."""
+
+    def __init__(self, app, mobile):
+        self.app, self.mobile = app, mobile
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and getattr(self.mobile, "active", False) and scope.get("scheme") != "https":
+            server = scope.get("server") or (None, None)
+            if address_kind(server[0] if server else None) == "lan":
+                name = ""
+                for k, v in scope.get("headers") or ():
+                    if k == b"host":
+                        name = v.decode("latin-1")
+                        break
+                parsed = split_host(name)
+                if parsed:
+                    target = f"https://{parsed[0]}:{self.mobile.port}{scope.get('path') or '/'}"
+                    query = scope.get("query_string") or b""
+                    if query:
+                        target += "?" + query.decode("latin-1")
+                    code = 301 if scope.get("method") in ("GET", "HEAD") else 308
+                    body = f'<a href="{target}">{target}</a>'.encode("utf-8")
+                    await send({"type": "http.response.start", "status": code,
+                                "headers": [(b"location", target.encode("latin-1")),
+                                            (b"content-type", b"text/html; charset=utf-8"),
+                                            (b"content-length", str(len(body)).encode()),
+                                            (b"cache-control", b"no-store")]})
+                    await send({"type": "http.response.body", "body": body})
+                    return
+        await self.app(scope, receive, send)
 
 
 class RateLimiter:
@@ -440,7 +481,11 @@ class RateLimiter:
 
 
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
-               purchasing: Purchasing | None = None, *, auto_backup: bool = False) -> Starlette:
+               purchasing: Purchasing | None = None, *, auto_backup: bool = False,
+               mobile_https=None) -> Starlette:
+    """`mobile_https` is the shop-network TLS listener (app.core.tls.MobileHttps): when it is there the phones are
+    redirected to it, the cookie is Secure on it, HSTS is sent on it and the network screen prints its address.
+    Without it the program behaves exactly as before (the device, and a plain LAN when the owner turned that on)."""
     s = settings or config_mod.load()
     from ..core import backup as _backup
     # a file the backup screen read and the owner did not restore is a whole copy of the pharmacy database: it
@@ -511,6 +556,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     def client_ip(req: Request) -> str:
         return req.client.host if req.client else "?"
+
+    def cookie_secure(req: Request, s) -> bool:
+        """A Secure cookie on the https listener, and only there: the cashier's window on http://127.0.0.1 must
+        keep its session, so PHARM_COOKIE_SECURE stays an override for an emergency, not the switch (tls)."""
+        return s.cookie_secure or req.url.scheme == "https"
 
     def direct_peer(req: Request) -> bool:
         """Nothing in front of us rewrote the address, so the peer is the real client and not a local proxy."""
@@ -965,7 +1015,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             out["token"] = res["token"]
         resp = J(out)
         resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict",
-                        secure=s.cookie_secure, max_age=int(accounts.SESSION_TTL.total_seconds()),
+                        secure=cookie_secure(req, s), max_age=int(accounts.SESSION_TTL.total_seconds()),
                         path="/")
         return resp
 
@@ -1068,7 +1118,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             _rnd.set_step(db, accounts.resolve_session(db, res["token"]), b.get("rounding"))
         ctx = accounts.resolve_session(db, res["token"])
         resp = J({"me": accounts.me(db, ctx), "carried": carried}, status_code=201)
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=s.cookie_secure,
+        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=cookie_secure(req, s),
                         max_age=int(accounts.SESSION_TTL.total_seconds()), path="/")
         return resp
 
@@ -1464,7 +1514,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                user_agent=req.headers.get("user-agent"))
         ctx = accounts.resolve_session(db, res["token"])
         resp = J({"me": accounts.me(db, ctx), "expires_at": res["expires_at"]})
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=s.cookie_secure,
+        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=cookie_secure(req, s),
                         max_age=int(accounts.SESSION_TTL.total_seconds()), path="/")
         return resp
 
@@ -2306,7 +2356,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if req.url.hostname and req.url.hostname not in LOOPBACK:
                 hosts.add(req.url.hostname)
             authorities = [f"[{h.strip('[]')}]" if ":" in h else h for h in sorted(hosts)]
-            out.update(lan_urls=[f"http://{h}:{port}" for h in authorities],
+            mobile = getattr(app.state, "mobile_https", None)
+            base = f"https://{{}}:{mobile.port}" if mobile is not None and mobile.active else f"http://{{}}:{port}"
+            out.update(lan_urls=[base.format(h) for h in authorities],
                        allowed_hosts=list(s.allowed_hosts))
         return J(out)
 
@@ -2322,7 +2374,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         data = await body(req)
         row, token = registers.bind(db, ctx, _int(data.get("register_id"), "الخزينة"))
         resp = J({"current": row})
-        resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=s.cookie_secure,
+        resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=cookie_secure(req, s),
                         max_age=registers.COOKIE_AGE, path="/")
         return resp
 
@@ -2341,7 +2393,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def system_network(req):
-        """Mobiles on the pharmacy Wi-Fi: on/off (owner). Takes effect after the program restarts itself."""
+        """Mobiles on the pharmacy Wi-Fi: on/off (owner). Takes effect after the program restarts itself.
+
+        The shop network is served over https, from the certificate authority this PC made for itself (tls);
+        `https: false` is the kill switch that goes back to the plain address exactly as it was before 21/12."""
         ctx = ctx_of(req)
         ctx.require("settings.manage")
         f = s.data_dir / "network.json"
@@ -2349,19 +2404,45 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             cur = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cur = {"lan": False}
+        # a fresh install starts with https on; a config written before 21/12 (no key) starts with it off, so a
+        # pharmacy already selling from its phones keeps working until the owner turns it on here
+        default_https = not f.exists()
+        cur = {"lan": bool(cur.get("lan")), "https": bool(cur["https"]) if "https" in cur else default_https}
         if req.method == "PUT":
-            want = bool((await body(req)).get("lan"))
-            f.write_text(json.dumps({"lan": want}), encoding="utf-8")
+            b = await body(req)
+            want = {"lan": bool(b["lan"]) if "lan" in b else cur["lan"],
+                    "https": bool(b["https"]) if "https" in b else cur["https"]}
+            f.write_text(json.dumps(want), encoding="utf-8")
             with db.transaction():
-                audit.record(db, ctx, "system.network", "system", None, before=cur, after={"lan": want})
-            cur = {"lan": want}
+                audit.record(db, ctx, "system.network", "system", None, before=cur, after=want)
+            cur = want
             if os.environ.get("PHARM_LAUNCHER") == "1":
                 threading.Timer(1.5, lambda: os._exit(75)).start()
                 cur["restarting"] = True
         listening_lan = req.url.hostname not in ("127.0.0.1", "localhost") or os.environ.get("PHARM_HOST") == "0.0.0.0"
         port = req.url.port or 80
-        return J({**cur, "addresses": [f"http://{ip}:{port}/" for ip in _lan_addresses()], "active_now": listening_lan,
-                  "launcher": os.environ.get("PHARM_LAUNCHER") == "1"})
+        mobile = getattr(app.state, "mobile_https", None)
+        on = bool(mobile is not None and mobile.active)
+        scheme_port = f"https://{{}}:{mobile.port}" if on else f"http://{{}}:{port}"
+        return J({**cur, "addresses": [scheme_port.format(ip) + "/" for ip in _lan_addresses()],
+                  "active_now": listening_lan, "launcher": os.environ.get("PHARM_LAUNCHER") == "1",
+                  "https_ready": on, "https_port": mobile.port if on else None,
+                  "https_error": getattr(mobile, "error", None) if cur["https"] else None,
+                  "root_ca_url": ("/api/system/tls/root-ca"
+                                  if mobile is not None and mobile.material is not None else None)})
+
+    @handler
+    async def tls_root_ca(req):
+        """The pharmacy's own certificate authority, as the file the owner sends to his phone once (tls)."""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        mobile = getattr(app.state, "mobile_https", None)
+        path = mobile.material.root_cert if mobile is not None and mobile.material is not None else None
+        if path is None or not Path(path).is_file():
+            raise NotFound(msg("net.tls_ca_missing"))
+        return FileResponse(Path(path), media_type="application/x-x509-ca-cert",
+                            filename="pharmacy-root-ca.crt",
+                            headers={"Cache-Control": "no-store"})
 
     @handler
     async def attendance_me(req):
@@ -5330,6 +5411,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/cash/close", cash_close, methods=["POST"]),
         Route("/api/cash/shifts", cash_shifts),
         Route("/api/system/slow-requests", slow_requests),
+        Route("/api/system/tls/root-ca", tls_root_ca),
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
@@ -5411,8 +5493,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     from .hostcheck import HostAllowlist
     from ..core.smart_update import InFlight
-    app = Starlette(routes=routes, middleware=[Middleware(HostAllowlist, extra_hosts=s.allowed_hosts),
-                                               Middleware(SecurityHeaders), Middleware(InFlight)], lifespan=lifespan)
+    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts)]
+    if mobile_https is not None:
+        stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https))
+    stack += [Middleware(SecurityHeaders), Middleware(InFlight)]
+    app = Starlette(routes=routes, middleware=stack, lifespan=lifespan)
+    app.state.mobile_https = mobile_https
     app.state.db = db
     app.state.autobackup = autob
     return app

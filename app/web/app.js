@@ -6039,27 +6039,47 @@ function renderAppWindow(w) {
   });
 }
 function renderLan(n) {
+  const https = !!n.https_ready;
+  const urls = n.addresses || [];
   $("#lanBox").innerHTML = `
     <p>عند تفعيلها، يستطيع أي هاتف متصل بشبكة الصيدلية نفسها فتح البرنامج والبيع أو الجرد، ويُسجَّل كل شيء على البيانات نفسها الموجودة على الكمبيوتر — دون إنترنت ودون خادم.</p>
     <p class="badge ${n.lan ? "b-ok" : "b-plain"}">${n.lan ? "✓ مفعّلة" : "متوقفة (الافتراضي)"}</p>
-    ${n.lan && n.addresses.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${n.addresses.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}
-      <p class="muted">إذا تغيّر عنوان الكمبيوتر (بعد إعادة تشغيل الراوتر) ستجد العنوان الجديد هنا.</p>` : ""}
+    ${n.lan && https && urls.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${urls.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}
+      <p class="muted">إذا تغيّر عنوان الكمبيوتر (بعد إعادة تشغيل الراوتر) ستجد العنوان الجديد هنا، والشهادة بتتحدث لوحدها من غير ما تلمس الموبايل.</p>` : ""}
+    ${n.lan && !https && urls.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${urls.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}` : ""}
+    ${n.https_error ? `<p class="badge b-err">✕ ${esc(n.https_error)}</p>` : ""}
+    ${n.lan && n.root_ca_url ? `<p class="mt"><b>شهادة الصيدلية على الموبايل (مرة واحدة لكل موبايل):</b></p>
+      <p><a class="btn secondary" href="${esc(n.root_ca_url)}" download>نزّل شهادة الصيدلية</a></p>
+      <p class="small">نزّل الشهادة من هنا، وحطّها في ملفات الموبايل (Downloads) — واتساب مابيركّبهاش. على الموبايل: الإعدادات ← الأمان ← التشفير وبيانات الاعتماد ← تركيب شهادة ← شهادة CA ← اختار الملف. أندرويد هيحذّرك إن الشهادة بتسمح بمراقبة الشبكة وبيطلب رقم القفل: كمّل.</p>
+      <p class="small muted">الموبايل اللي مافيهوش الشهادة هيفتح الصفحة بتحذير «الاتصال مش خاص» والكاميرا مش هتشتغل.</p>
+      ${https ? `<p class="small muted">بعد كده الموبايل بيفتح على https، وكاميرا الباركود بتشتغل من غير أي إعداد مخفي في كروم.</p>`
+        : `<p class="small">الشهادة جاهزة، وHTTPS مقفول دلوقتي: ركّبها على الموبايل الأول، وبعدين اضغط «شغّل HTTPS للموبايل» تحت.</p>`}` : ""}
     <ul class="muted">
       <li>في أول مرة سيسألك ويندوز عن السماح للبرنامج على الشبكة: اختر "Private networks" ثم اضغط Allow.</li>
       <li>اجعل كلمة سر الشبكة قوية، ولا تفعّلها على شبكة مفتوحة للعملاء.</li>
-      <li>لن تمسح كاميرا الهاتف الباركود عبر الشبكة (يمنعها المتصفح دون HTTPS)؛ اكتب الاسم أو استخدم قارئ باركود بلوتوث.</li>
       <li>الدخول السريع بالرقم السري على كمبيوتر الصيدلية فقط؛ ويدخل الهاتف باسم المستخدم وكلمة المرور.</li></ul>
-    <button class="btn ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
+    <div class="row">
+      <button class="btn ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
+      ${n.lan ? `<button class="btn secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
+    </div>
     ${!n.launcher ? `<p class="muted">يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى.</p>` : ""}`;
+  const restart = async (b) => {
+    b.textContent = "يعيد البرنامج تشغيل نفسه…";
+    const wait = async () => { try { await fetch("/api/health"); location.reload(); } catch { setTimeout(wait, 1500); } };
+    setTimeout(wait, 4000);
+  };
   $("#lanGo").addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
       const r = await api("/api/system/network", { method: "PUT", body: { lan: !n.lan } });
-      if (r.restarting) {
-        e.target.textContent = "يعيد البرنامج تشغيل نفسه…";
-        const wait = async () => { try { await fetch("/api/health"); location.reload(); } catch { setTimeout(wait, 1500); } };
-        setTimeout(wait, 4000);
-      } else renderLan(await api("/api/system/network"));
+      if (r.restarting) restart(e.target); else renderLan(await api("/api/system/network"));
+    } catch (err) { e.target.disabled = false; toast(err.message, true); }
+  });
+  $("#httpsGo")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api("/api/system/network", { method: "PUT", body: { https: !n.https } });
+      if (r.restarting) restart(e.target); else renderLan(await api("/api/system/network"));
     } catch (err) { e.target.disabled = false; toast(err.message, true); }
   });
 }
