@@ -209,10 +209,9 @@ def _scan(db: Database, ctx: Context, q: str, limit: int) -> dict:
     GS1 2D code, a label this program printed, or an item code typed in full answers; anything else is
     "not_registered" and the screen offers the name search instead.
 
-    A stopped item's barcode still answers: the item is returned, exactly as the plain search returns it, and adding
-    it to a sale is refused with the same generic not-found message the plain search path gives. There is no message
-    of its own for a suspended item yet; what this function must not do is answer "not on any item", which names a
-    different problem than the one the cashier has.
+    A stopped item's barcode still answers, as it does in the plain search: the item is returned with its
+    status, and the sale screen refuses it with a message that names the item and says it is suspended. What this
+    function must not do is answer "not on any item", which names a different problem than the one the cashier has.
     """
     found: dict[str, dict] = {}
     hint = None
