@@ -2649,6 +2649,10 @@ class Sales:
             lo, hi = local_day_bounds(d)
             q += " AND s.completed_at>=? AND s.completed_at<?"
             params += [lo, hi]
+            # the same ceiling the date range has: a day is listed whole. At 200 a busy till's list (and the total
+            # the screen adds up from it, and the printed copy) stopped at the 200th invoice and said nothing
+            # (review part أ, 21/12/2026: 205 invoices read as 200)
+            limit = 5000
         q += " ORDER BY s.completed_at DESC LIMIT ?"
         params.append(min(limit, 5000))
         rows = [dict(r) for r in self.db.all(q, tuple(params))]
