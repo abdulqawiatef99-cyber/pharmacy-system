@@ -6174,6 +6174,7 @@ function renderLan(n) {
       <button class="btn ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
       ${n.lan ? `<button class="btn secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
     </div>
+    ${n.lan ? `<p class="small muted">بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.</p>` : ""}
     ${!n.launcher ? `<p class="muted">يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى.</p>` : ""}`;
   const restart = async (b, plain = "") => {
     b.textContent = "يعيد البرنامج تشغيل نفسه…";

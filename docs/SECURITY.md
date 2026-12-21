@@ -151,7 +151,9 @@ choice can be made later without repeating the analysis.
   way, so the phone can be ready before the switch. The session cookie and the device cookie each have a second
   name on https (`pharm_sid_s`, `pharm_register_s`): a browser refuses to let a plain http response replace a
   Secure cookie of the same name, so without it a phone that signed in over https and then met https switched off
-  looked signed in and got 401. Logout clears both names. No HSTS is sent: a year on an address that may be a name
+  looked signed in and got 401. Logout clears both names, and switching https on or off ends every session signed in
+  from the shop network (a phone cannot delete the Secure cookie of the other connection, so an old one would
+  come back with the old person's rights); this PC's own sessions stay. No HSTS is sent: a year on an address that may be a name
   would block going back to plain, and this program has to switch both ways.
 - **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
   extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,

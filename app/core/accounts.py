@@ -1,6 +1,7 @@
 """Organizations, users, memberships, sessions, entitlements."""
 from __future__ import annotations
 
+import ipaddress
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -227,6 +228,29 @@ def logout(db: Database, token: str) -> None:
         if row:   # when someone left the program, next to auth.login (review d-security 6: shift disputes)
             audit.record(db, None, "auth.logout", "user", row["user_id"], after={"ip": row["ip"]},
                          org_id=row["org_id"], user_id=row["user_id"])
+
+
+def end_network_sessions(db: Database) -> int:
+    """End every session signed in from the shop network; this device's own sessions stay. Called inside the caller's
+    transaction when the https switch of the shop network changes.
+
+    A Secure cookie is neither sent nor replaceable over the plain address, so a phone keeps the session it had on
+    https while someone else signs in on the plain address, and brings it back when https returns: the owner's
+    rights in the cashier's hand, with no sign-in (Codex on 886). No cookie arrives to say which session that is, so
+    the switch itself ends them all and each phone signs in once. The switch belongs to this PC, not to one
+    pharmacy on it, so there is no org filter."""
+    def from_the_network(ip: str | None) -> bool:
+        try:
+            address = ipaddress.ip_address(ip or "")
+        except ValueError:
+            return False                  # not an address: no connection from the network
+        return not (getattr(address, "ipv4_mapped", None) or address).is_loopback
+    ended = [r["id"] for r in db.all("SELECT id, ip FROM sessions WHERE revoked_at IS NULL")
+             if from_the_network(r["ip"])]
+    now = iso(utcnow())
+    for sid in ended:
+        db.execute("UPDATE sessions SET revoked_at=? WHERE id=?", (now, sid))
+    return len(ended)
 
 
 def change_password(db: Database, ctx: Context, old: str, new: str, *, keep_token: str | None = None) -> None:

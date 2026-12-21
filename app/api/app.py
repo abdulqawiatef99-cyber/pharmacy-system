@@ -2520,7 +2520,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     "https": bool(b["https"]) if "https" in b else cur["https"]}
             f.write_text(json.dumps(want), encoding="utf-8")
             with db.transaction():
-                audit.record(db, ctx, "system.network", "system", None, before=cur, after=want)
+                ended = accounts.end_network_sessions(db) if want["https"] != cur["https"] else 0
+                audit.record(db, ctx, "system.network", "system", None, before=cur,
+                             after={**want, **({"sessions_ended": ended} if ended else {})})
             cur = want
             if os.environ.get("PHARM_LAUNCHER") == "1":
                 threading.Timer(1.5, lambda: os._exit(75)).start()
