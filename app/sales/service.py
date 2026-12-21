@@ -1710,13 +1710,13 @@ class Sales:
         for l in lines:
             if hospital:
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
-                l["cost"], l["cost_unit"] = (int(cost) if cost is not None else None), None
+                l["cost"], l["cost_unit"] = (cost_piasters(cost) if cost is not None else None), None
             else:
                 c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                                 (ctx.org_id, s["branch_id"], l["item_id"]))
                 unit = Decimal(c["avg_cost"]) * 100 if c and c["avg_cost"] is not None else None
-                l["cost_unit"] = int(unit) if unit is not None else None
-                l["cost"] = int(unit * l["qty_base"]) if unit is not None else None
+                l["cost_unit"] = cost_piasters(unit) if unit is not None else None
+                l["cost"] = cost_piasters(unit * l["qty_base"]) if unit is not None else None
             l["margin"] = l["net"] - l["cost"] if l["cost"] is not None else None
 
     def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
