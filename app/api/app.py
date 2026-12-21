@@ -1690,6 +1690,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(suggest_sections.suggest, db, ctx_of(req)))
 
     @handler
+    async def sections_by_form(req):
+        from ..catalog import suggest_sections
+        return J({"added": await run_in_threadpool(suggest_sections.add_form_sections, db, ctx_of(req))})
+
+    @handler
+    async def shelf_guide_view(req):
+        from ..catalog import suggest_sections
+        return J(await off_loop(suggest_sections.shelf_guide, db, ctx_of(req)))
+
+    @handler
     async def contracts_api(req):
         from ..sales import contracts as k
         ctx = ctx_of(req)
@@ -5380,6 +5390,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/supplier-returns/{id}", supplier_returns_api),
         Route("/supplier-return/{id}", supplier_return_page),
         Route("/api/categories/suggest", sections_suggest),
+        Route("/api/categories/by-form", sections_by_form, methods=["POST"]),
+        Route("/api/categories/shelf-guide", shelf_guide_view),
         Route("/api/contracts", contracts_api, methods=["GET", "POST"]),
         Route("/api/contracts/{id}", contracts_api, methods=["POST"]),
         Route("/api/contracts/{id}/report", contract_report),

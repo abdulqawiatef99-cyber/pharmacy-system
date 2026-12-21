@@ -1619,7 +1619,7 @@ const HELP = {
   purchases: ["فواتير الشراء: ارفع ملف الفاتورة أو أدخلها يدويًا، وراجعها ثم اعتمدها.", ["لا يتغير المخزون إلا بعد الاعتماد.", "الخانات المنقطة تحتاج إلى مراجعة قبل الاعتماد."]],
   items: ["الأصناف: ابحث بالاسم العربي أو الإنجليزي أو الكود أو الباركود.", ["حدد أصنافًا بعلامة ✓ لنقلها إلى قسم أو وضع علامة عليها أو تثبيتها في البيع السريع.", "اضغط على الصنف لفتح بطاقته."]],
   "items/1": ["بطاقة الصنف: الرصيد والتشغيلات والأسعار والحركة والمثيل والبديل.", ["التسوية تحتاج إلى سبب، وتظهر في تقرير خسائر المخزون.", "المثيل يظهر عند كتابة المادة الفعالة والتركيز والشكل في تعديل الصنف."]],
-  categories: ["الأقسام تنظّم الأصناف وتحدد ما لا يُقبل إرجاعه.", ["\"اقتراح\" يقترح قسمًا للأصناف التي بدون قسم، وأنت من يعتمد."]],
+  categories: ["الأقسام تنظّم الأصناف وتحدد ما لا يُقبل إرجاعه.", ["\"اقتراح\" يقترح قسمًا للأصناف التي بدون قسم، وأنت من يعتمد.", "«أضف أقسام الأشكال الدوائية» يضيف قسمًا للأقراص وقسمًا للشراب وقسمًا للقطرات وهكذا، وبعدها «اقتراح» يوزّع عليها أصناف قسم «أدوية».", "«دليل الأرفف» يقول كل قسم مكانه فين، ويطلّع الأصناف اللي على رف مش بتاعها. الطباعة وExcel من نفس المكان.", "المكان بيتكتب في بطاقة الصنف، خانة «المكان (الرف)»."]],
   groups: ["المجموعات العلاجية: أنت من يحدد ما هو بديل لما.", ["أضف مواد فعالة أو أصنافًا بعينها إلى المجموعة.", "البرنامج لا يخمّن أي بديل من تلقاء نفسه."]],
   shift: ["الشيفت والخزينة: افتح الشيفت برصيد البداية، وأغلقه بعدّ النقدية فئةً فئة.", ["لا يظهر المتوقع للموظف إلا بعد الإغلاق.", "أي فرق يحتاج إلى سبب مكتوب."]],
   suppliers: ["الموردون: الحسابات والدفعات وكشف الحساب.", ["اضغط على المورد لعرض كشف حسابه وتسجيل دفعة."]],
@@ -4927,6 +4927,28 @@ async function viewGroups() {
   }));
 }
 
+// the dosage-form sections (app/catalog/suggest_sections.py FORM_SECTIONS), offered while one of them is missing
+const CAT_FORMS = ["أقراص وكبسولات", "شراب ومعلق", "قطرات عين وأذن وأنف", "نقط بالفم", "كريمات ومراهم", "لبوس", "فوار وأكياس", "بخاخات واستنشاق"];
+const shelfPlaces = (s) => s.places.map((p) => `${p.place} (${p.items})`).join("، ");
+// the guide a person hangs by the shelves, and under it the places that mix sections: what does not belong there
+function drawShelfGuide(box, g) {
+  const rows = g.sections.filter((s) => s.items);
+  box.innerHTML = `<div class="row mt">${reportTools("shelf")}</div><div id="shelfRep">
+    <div class="tablewrap"><table><thead><tr><th>القسم</th><th>يتحط فيه إيه</th><th>الرف أو المكان</th><th>عدد الأصناف</th></tr></thead>
+      <tbody>${rows.map((s) => `<tr><td><b>${esc(s.name)}</b> ${markChip(s.mark)}</td><td>${esc(s.about || "—")}</td><td>${esc(shelfPlaces(s) || "—")}</td><td>${s.items}</td></tr>`).join("")
+        || `<tr><td colspan="4" class="muted">لا توجد أصناف في الأقسام بعد</td></tr>`}</tbody></table></div>
+    <h3 class="mt">أرفف عليها أكتر من قسم (${g.mixed.length})</h3>
+    ${g.mixed.length ? "" : `<p class="muted">كل رف مسجل عليه أصناف قسم واحد بس</p>`}
+    <ul class="plain">${g.mixed.map((m) => `<li class="mt"><b>${esc(m.place)}</b>: <span>أغلبه ${esc(m.section)} (${m.items})</span>
+      <ul>${m.odd.map((o) => `<li><b>${esc(o.section)} (${o.items})</b>: ${o.names.map((n) => `<a href="#/items/${esc(n.id)}">${bidi(upperEn(n.name_en || n.name_ar))}</a>`).join("، ")}${o.items > o.names.length ? "…" : ""}</li>`).join("")}</ul></li>`).join("")}</ul>
+    ${g.no_place ? `<p class="muted">${g.no_place} صنف من غير مكان مسجل: اكتب المكان في بطاقة الصنف علشان يظهر في الدليل.</p>` : ""}
+    ${g.no_section ? `<p class="muted">${g.no_section} صنف من غير قسم.</p>` : ""}</div>`;
+  wireTools("shelf", () => ({ title: "دليل الأرفف", subtitle: "", el: $("#shelfRep"), sheets: [
+    { name: "دليل الأرفف", columns: [Tx("القسم"), Tx("يتحط فيه إيه"), Tx("الرف أو المكان"), N("عدد الأصناف")], rows: rows.map((s) => [s.name, s.about, shelfPlaces(s), s.items]) },
+    { name: "أرفف مخلوطة", columns: [Tx("الرف أو المكان"), Tx("أغلبه"), Tx("القسم الغريب"), N("عدد الأصناف"), Tx("الأصناف")],
+      rows: g.mixed.flatMap((m) => m.odd.map((o) => [m.place, m.section, o.section, o.items, o.names.map((n) => n.name_en || n.name_ar).join("، ")])) }] }));
+}
+
 async function viewCategories() {
   const cats = await loadCats(true), owner = ME.permissions.includes("items.no_return");
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>الأقسام</h1></div></div>
@@ -4941,7 +4963,21 @@ async function viewCategories() {
     ${canW() ? `<form class="panel row" id="catNew"><label class="f">قسم جديد <input name="name" required></label><button class="btn">أضف</button></form>
     <section class="panel"><h2>توزيع الأصناف التي بدون قسم</h2>
       <p class="muted">يقترح البرنامج قسمًا لكل صنف من كلمات اسمه وشكله الدوائي (مثال: AMP / VIAL = حقن، INSULIN = ثلاجة، SHAMPOO = عناية). <b>هذا اقتراح فقط:</b> راجع كل مجموعة وأزِل العلامة عن الخطأ، ثم "انقلها إلى القسم". ما ليس واضحًا يبقى بدون قسم.</p>
-      <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>` : ""}`;
+      <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>
+    ${CAT_FORMS.every((n) => cats.some((c) => c.name === n)) ? "" : `<section class="panel" id="catForms"><h2>قسم لكل شكل دوائي</h2>
+      <p class="muted">علشان الحقن ماتتحطش مع الأقراص، ولا قطرة العين مع النقط اللي بالفم: البرنامج يضيف الأقسام دي، وبعدها «اقتراح» يوزّع عليها أصناف قسم «أدوية» كمان. مفيش صنف يتنقل غير لما تراجعه وتوافق.</p>
+      <p>${CAT_FORMS.map((n) => `<span class="badge b-info">${esc(n)}</span>`).join(" ")}</p>
+      <button class="btn secondary" id="catFormsGo" type="button">أضف أقسام الأشكال الدوائية</button></section>`}` : ""}
+    <section class="panel"><div class="row between"><h2>دليل الأرفف</h2><button class="btn secondary" id="shelfGo" type="button">اعرض الدليل</button></div>
+      <p class="muted">كل قسم وإيه اللي يتحط فيه وعلى أنهي رف، تطبعه وتعلّقه. وتحته الأرفف اللي عليها أصناف من أكتر من قسم.</p>
+      <div id="shelfBox"></div></section>`;
+  $("#catFormsGo")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try { const r = await api("/api/categories/by-form", { method: "POST", body: {} }); toast(`✓ اتضاف ${r.added.length} قسم. اضغط «اقتراح» علشان توزّع الأصناف`); viewCategories(); }
+    catch (err) { toast(err.message, true); }
+  }));
+  $("#shelfGo").addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try { drawShelfGuide($("#shelfBox"), await api("/api/categories/shelf-guide")); } catch (err) { toast(err.message, true); }
+  }));
   document.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", async () => {
     const tr = b.closest("tr"), g = (n) => tr.querySelector(`[name=${n}]`);
     try {
@@ -4959,7 +4995,7 @@ async function viewCategories() {
             <button class="btn small" data-apply="${gi}">انقلها إلى القسم</button></p>
           <ul class="plain cols">${g.items.map((it) => `<li><label class="chk"><input type="checkbox" data-it="${gi}" value="${esc(it.id)}" checked> ${itemHtml(it)}</label></li>`).join("")}</ul>
           ${g.count > g.items.length ? `<p class="muted">يظهر أول ${g.items.length} من ${g.count}. إذا كان خيار "اختر الكل" محددًا، ستُنقل البقية معها؛ أزِل علامة "اختر الكل" لنقل المحدد فقط.</p>` : ""}</details>`).join("")
-        || `<p class="muted">لا توجد اقتراحات</p>`}<p class="muted">${r.unmatched} صنف غير واضح من اسمه — يبقى بدون قسم (يمكنك توزيعها من شاشة الأصناف باستخدام التصفية).</p>`;
+        || `<p class="muted">لا توجد اقتراحات</p>`}${r.unclear_drops ? `<p class="badge b-warn">${r.unclear_drops} صنف نقط اسمه مش بيقول للعين ولا بالفم: حدد قسمه بنفسك من شاشة الأصناف</p>` : ""}<p class="muted">${r.unmatched} صنف غير واضح من اسمه — يبقى بدون قسم (يمكنك توزيعها من شاشة الأصناف باستخدام التصفية).</p>`;
       document.querySelectorAll("[data-all]").forEach((c) => c.addEventListener("change", () => document.querySelectorAll(`[data-it="${c.dataset.all}"]`).forEach((x) => { x.checked = c.checked; })));
       document.querySelectorAll("[data-apply]").forEach((b) => b.addEventListener("click", async () => {
         const gi = b.dataset.apply, g = r.groups[gi], all = document.querySelector(`[data-all="${gi}"]`).checked;
