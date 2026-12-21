@@ -24,8 +24,10 @@ from app.sales.service import local_today
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase, H
+from tests.clockpin import pinned_day
 
 T = local_today()
+load_tests = pinned_day(T)
 
 
 def years(n, days=0):

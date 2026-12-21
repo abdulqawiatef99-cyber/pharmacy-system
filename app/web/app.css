@@ -911,3 +911,70 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
 .sbk-res { display: grid; gap: 4px; max-block-size: 240px; overflow: auto; margin-block: .4rem; }
 .sbk-res .chip { text-align: start; }
 .sbk-res .chip.on { outline: 2px solid var(--accent); }
+
+/* E-Stock-like layout: per-user opt-in only. Reuse the active theme's palette and alert colors. */
+#estockDock[hidden] { display: none; }
+@media print { #estockDock, #estockSaleTools { display: none !important; } }
+@media screen {
+  #estockDock:not([hidden]) {
+    display: flex; gap: 6px; padding: 6px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  #estockDock a {
+    color: var(--ink); border: 1px solid var(--line); border-radius: 6px; text-decoration: none;
+    display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
+    white-space: nowrap; padding: 4px 7px; font-size: .875rem;
+  }
+  #estockDock a:is(:hover, [aria-current="page"]) { background: var(--zebra); text-decoration: underline; }
+  #estockDock a span, #estockSaleTools button span:first-child { font-size: 1.15em; line-height: 1; }
+  #estockSaleTools {
+    display: flex; gap: 5px; flex-wrap: wrap; align-content: start;
+    padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  #estockSaleTools h2 { flex: 1 0 100%; font-size: 1rem; margin: 0; padding-block-end: 4px; }
+  #estockSaleTools button { display: inline-flex; gap: 5px; align-items: center; }
+  body[data-estock] .pos-bar .sum.due { background: var(--zebra); border: 1px solid var(--line); padding: 4px 6px; }
+  body[data-estock] #posCart .cart { min-inline-size: 720px; }
+  /* Only the ten-column cart shows Balance; separate it from Before discount in both screen directions. */
+  body[data-estock] #posCart .cart:has(thead th:nth-child(10)) :is(th, td):nth-child(7) {
+    border-inline-start: 2px solid var(--muted);
+  }
+  body[data-estock] #app:is([data-estock-screen="items"], [data-estock-screen="purchases"], [data-estock-screen="sales"], [data-estock-screen="reports"], [data-estock-screen="owner-reports"]) :is(th, td) {
+    padding-block: 4px;
+  }
+  body[data-estock] #app:is([data-estock-screen="sales"], [data-estock-screen="reports"], [data-estock-screen="owner-reports"]) .range,
+  body[data-estock] #app[data-estock-screen="items"] .row:has(> label > #q) {
+    padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--zebra);
+  }
+  body[data-estock] #app[data-estock-screen="purchases"] #pTabs { padding: 4px; border-block-end: 2px solid var(--line); }
+}
+@media screen and (min-width: 1001px) and (min-height: 651px) {
+  body[data-estock="dock"] #app { --estock-dock-width: 7.5rem; padding-right: calc(var(--estock-dock-width) + 28px); }
+  #estockDock:not([hidden]) {
+    position: fixed; z-index: 4; top: 50%; right: 12px; transform: translateY(-50%);
+    width: 7.5rem; max-height: 56dvh; flex-direction: column; overflow-y: auto;
+  }
+  body[data-topbar="right"] #estockDock { right: calc(var(--topbar-size) + 12px); }
+  #estockDock a { min-height: 47px; flex-direction: column; gap: 2px; }
+  body[data-estock] .pos.invoice-workspace {
+    direction: ltr; grid-template-columns: minmax(106px, 7.5rem) minmax(218px, 249px) minmax(0, 1fr);
+    grid-template-areas: "estock-tools estock-pay estock-work";
+  }
+  body[data-estock] .pos-main { grid-area: estock-work; }
+  body[data-estock] #posCart .cart :is(th, td) { padding-inline: 5px; }
+  body[data-estock] .pos-side { grid-area: estock-pay; }
+  body[data-estock] .pos-bar .paym { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-estock] .pos-bar .paym button { min-inline-size: 0; padding-inline: 3px; }
+  html[dir="rtl"] body[data-estock] .pos.invoice-workspace > * { direction: rtl; }
+  #estockSaleTools {
+    grid-area: estock-tools; flex-direction: column; position: sticky; top: var(--invoice-sticky-top);
+    max-height: var(--invoice-space); overflow: auto;
+  }
+  #estockSaleTools h2 { flex: none; }
+  #estockSaleTools button { width: 100%; justify-content: flex-start; text-align: start; }
+}
+@media screen and ((max-width: 1000px) or (max-height: 650px)) {
+  #estockDock:not([hidden]) { overflow-x: auto; flex-wrap: nowrap; border-inline: 0; border-radius: 0; }
+  #estockDock a { flex: 0 0 auto; }
+  #estockSaleTools { margin-block: 4px; }
+}
