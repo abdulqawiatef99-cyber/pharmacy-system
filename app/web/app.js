@@ -289,6 +289,9 @@ const I18N_FULL_TEXT = [
   [/✓ الجهاز ده \(([^)]*)\) هو جهاز بيانات الصيدلية\./g, "✓ This PC ($1) is the pharmacy's data PC."],
   [/✕ النسخة دي معمولة على جهاز تاني: \(([^)]*)\)\. لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش\./g,
     "✕ This backup was made on another PC: ($1). If that is not the PC you want to go back to, do not restore it."],
+  // M-024: the device's name is inside the calibration sentence, so a full-text pattern
+  [/المعايرة فوق دي للجهاز اللي انت عليه بس \(([^)]*)\): المسافة والتحريك وعدد الملصقات والدقة والقلب وطريقة الإرسال\. أي جهاز تاني ليه معايرته لوحده، والجهاز الجديد يبدأ بالافتراضي\./g,
+    "This calibration belongs to the device you are on ($1): the gap, the shift, the labels per page, the DPI, the flip and the job variant. Any other device has its own calibration, and a new device starts at the default."],
   // UI P1-1: a colleague's invoice line — the seller's name and the time are inside the sentence
   [/الفاتورة (\d*) باعها (.+) \(([^)]*)\)/g, "Invoice $1 sold by $2 ($3)"],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
