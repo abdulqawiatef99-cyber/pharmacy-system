@@ -1310,6 +1310,14 @@ MESSAGES.update({
         "ar": "الإيصال لم يطبع: الفاتورة محفوظة. راجع الطابعة (التشغيل، الورق، الاتصال) من «البرنامج والنسخ الاحتياطي ← طابعة الإيصال والدرج»، أو اطبع الفاتورة من المتصفح، ثم أعد المحاولة",
         "en": "The receipt did not print: the invoice is saved. Check the printer (power, paper, connection) in Program and backup → Receipt printer and drawer, or print the invoice from the browser, then try again",
     },
+    # جزء ج (21/12): the receipt could not be drawn because this copy of the program cannot shape Arabic. It used
+    # to answer «راجع الطابعة (التشغيل، الورق، الاتصال)» — a cable and a roll for a library that is not on the PC.
+    "print.receipt_shaping_missing": {
+        "ar": "الإيصال محتاج مكتبة تشكيل الحروف العربية، وهي غير موجودة في نسخة البرنامج على هذا الجهاز: "
+              "الفاتورة محفوظة، اطبعها من صفحة الفاتورة على الشاشة",
+        "en": "This copy of the program on this PC cannot join Arabic letters, so the receipt cannot be drawn here: "
+              "the invoice is saved, print it from the invoice page on screen",
+    },
     "print.receipt_too_long": {
         "ar": "الإيصال أطول من الحد المسموح للطابعة ({length} متر، والحد {limit} متر): الفاتورة محفوظة، اطبعها من صفحة الفاتورة على الشاشة",
         "en": "The receipt is longer than the printer can be given ({length} m, the limit {limit} m): the invoice is saved, print it from the invoice page on the screen",
@@ -1372,14 +1380,6 @@ MESSAGES.update({
     "print.label_type_required": {
         "ar": "اختر نوع طابعة الملصقات أولًا (تعريف ويندوز أو TSPL أو ZPL) من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات»، ثم أعد التجربة",
         "en": "Choose the label printer type first (Windows driver, TSPL or ZPL) in Program and backup → Printed invoice and labels → Label printer, then try again",
-    },
-    "print.label_dpi_invalid": {
-        "ar": "دقة الطابعة غير صحيحة: اختر 203 أو 300 من «دقة الطابعة» ثم أعد المحاولة",
-        "en": "The printer resolution is not valid: choose 203 or 300 in Printer resolution, then try again",
-    },
-    "print.label_gap_invalid": {
-        "ar": "المسافة بين الملصقات غير صحيحة: اكتب رقمًا من 0 إلى 10 مم في «المسافة بين الملصقات» ثم أعد المحاولة",
-        "en": "The gap between labels is not valid: write a number from 0 to 10 mm in the label gap field, then try again",
     },
     "print.label_printer_required": {
         "ar": "لم تختر طابعة الملصقات: اخترها من «البرنامج والنسخ الاحتياطي ← شكل الفاتورة المطبوعة والملصقات ← طابعة الملصقات» ثم أعد المحاولة",

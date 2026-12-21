@@ -39,6 +39,10 @@ GROUPS = {
 }
 CARRY_GROUPS = ("printing", "logo", "cards", "screen")      # what a clean start keeps by itself
 CARRY_FILE = "device_settings_carry.json"
+# What 0050's branch_main_register trigger calls a new device's first register. A register still carrying this
+# name says nothing about which device it is, so it is the one case where the carry file's own device may be
+# re-pointed at it; a name the pharmacy chose is a device it knows, and nothing is poured onto it.
+DEFAULT_REGISTER_NAME = "الجهاز الرئيسي"
 OFFSITE_EXTRA = (Path("D:/PharmacyPlatform-backups"),)
 MAX_ZIPS = 20
 MAX_VALUE = 2 * 1024 * 1024                                  # one setting value (the logo is far smaller)
@@ -288,6 +292,7 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
     screen uses (printing.settings): a field that fails is dropped (the default stays), never stored as it is
     (a printer target is never a file path). Returns (JSON, dropped fields)."""
     from ..printing import settings as rs
+    from ..printing.escpos import RECEIPT_TEMPLATES
     from ..printing.labels import DEFAULT_FIELDS, LANGS
     v = _jload(raw)
     if not isinstance(v, dict):
@@ -302,6 +307,16 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
         "paper": one_of(80, 58), "names": one_of("en", "ar", "both"), "label_lang": one_of(*LANGS),
         "label_barcode_source": rs.label_barcode_source_ok, "label_text_lang": one_of("ar", "en"), "label_dpi": one_of(203, 300), "drawer_timing": one_of(*rs.DRAWER_TIMINGS),
         "time_format": one_of("12", "24"), "copies": one_of(1, 2, 3),
+        # جزء ج (21/12): the language of the customer's copy, and whether the last line is the owner's own words.
+        # Both are his settings; without them a restore put the receipt back to Arabic and let the program's own
+        # footer take his line (Codex on release 38). `footer_own` is None on a record written before the flag
+        # existed, and None has to survive as None: get() reads it as "not known", and a false there is what
+        # swallowed a footer he wrote.
+        "receipt_lang": one_of("ar", "en"),
+        "footer_own": lambda x: x if x is None or isinstance(x, bool) else _bad(),
+        # the receipt template the screen offers (escpos.RECEIPT_TEMPLATES: مفصّل / مختصر / خط كبير): a value the
+        # screen cannot offer is not a template this version prints
+        "template": one_of(*RECEIPT_TEMPLATES),
         "label_gap": lambda x: x if is_int(x) and 0 <= x <= 10 else _bad(),
         "auto_receipt_min": lambda x: x if is_int(x) and 0 <= x <= 100_000_000 else _bad(),
         "lines": lambda x: [str(s or "").strip()[:60] for s in x[:3]] if isinstance(x, list) else _bad(),
@@ -316,7 +331,7 @@ def _clean_receipt(raw: str) -> tuple[str, list[str]]:
     for k in ("qr_text", "qr2_text", "qr_facebook", "qr_whatsapp", "qr_instapay"):   # 741: the social line comes back too
         checks[k] = lambda x: str(x or "").strip()[:213]
     for k in ("show_cashier", "show_customer", "show_expiry", "show_return_policy", "auto_receipt", "drawer_on_cash",
-              "show_item_count", "show_change"):
+              "show_item_count", "show_change", "show_item_discount", "show_invoice_discount", "show_rounding"):
         checks[k] = lambda x: x if isinstance(x, bool) else _bad()
     out, dropped = {}, []
     for k, x in v.items():
@@ -631,6 +646,28 @@ def restore(db: Database, ctx: Context, src: dict, chosen) -> dict:
 
 
 # ------------------------------------------------------------------ clean start carry-over
+def _carried_registers(db: Database, org_id: str) -> list[dict]:
+    """Every device that ever set a number of its own, with the numbers it prints with (its own, else the
+    pharmacy's record). A device that never set one is not carried: it already prints with the record."""
+    from ..printing.settings import CALIBRATION_KEYS, DEFAULTS
+
+    rec = db.one("SELECT value FROM org_settings WHERE org_id=? AND key='receipt'", (org_id,))
+    try:
+        cfg = json.loads(rec["value"]) if rec else {}
+    except ValueError:
+        cfg = {}
+    base = {k: (cfg.get(k, DEFAULTS[k]) if isinstance(cfg, dict) else DEFAULTS[k]) for k in CALIBRATION_KEYS}
+    out = []
+    for row in db.all("SELECT * FROM registers WHERE org_id=? ORDER BY branch_id, id", (org_id,)):
+        own = {k: row[k] for k in CALIBRATION_KEYS if row[k] is not None}
+        if not own:
+            continue
+        values = _clean_calibration({**base, **own})
+        if values:
+            out.append({"id": row["id"], "branch_id": row["branch_id"], "name": row["name"], "values": values})
+    return out
+
+
 def carry_out(db: Database, out: Path) -> dict:
     """manage.py export-device-settings: launch-fresh-start.bat writes this before it renames the data folder."""
     org = db.one("SELECT id, name FROM organizations LIMIT 1")
@@ -646,10 +683,61 @@ def carry_out(db: Database, out: Path) -> dict:
         device = _register_calibration(db, org["id"], main["branch_id"], main["id"])
         if device:
             data["calibration"] = device
+        # ... and every other device that has numbers of its own, each named: a pharmacy can print from two
+        # tills, and a file that silently carries "the first one" loses the second till's numbers
+        data["calibration_id"] = {"branch_id": main["branch_id"], "id": main["id"]}
+        data["registers"] = _carried_registers(db, org["id"])
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     tmp.replace(out)
     return {"keys": sorted(data["settings"]), "channels": len(data["channels"])}
+
+
+SKIPPED_FILE = "carry-skipped.json"
+
+
+def _write_skipped(data_dir: Path, carried, here: set) -> None:
+    """A device in the carry file that has no row on this machine: written where the screens read it, because a
+    label printed with numbers nobody chose must not be the only way the pharmacy finds out."""
+    left = [{"id": r.get("id"), "name": r.get("name")} for r in carried
+            if (r.get("branch_id"), r.get("id")) not in here]
+    f = Path(data_dir) / SKIPPED_FILE
+    try:
+        if left:
+            f.write_text(json.dumps(left, ensure_ascii=False), encoding="utf-8")
+        else:
+            f.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def data_dir_for(db: Database) -> Path:
+    """The data folder the carry files live in. Not the database file's folder: PHARM_DB_PATH may point anywhere,
+    and a warning that silently never appears is the same silence this whole change is about."""
+    try:
+        from .. import config
+        return Path(config.load().data_dir)
+    except Exception:                        # a test or a tool that built the db by hand: the db's own folder
+        return Path(db.path).parent
+
+
+def clear_skipped(data_dir: Path) -> bool:
+    """The owner has set this machine's label numbers: the file's devices are no longer 'unplaced', they were
+    dealt with by hand. Called from the settings save that changed a calibration value."""
+    try:
+        (Path(data_dir) / SKIPPED_FILE).unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def skipped_devices(data_dir: Path) -> list[dict]:
+    """The devices a carry file brought that this machine has no drawer for ([] when there are none)."""
+    try:
+        data = json.loads((Path(data_dir) / SKIPPED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
 
 def carry_in(db: Database, data_dir: Path, org_id: str, user_id: str | None) -> dict | None:
@@ -671,16 +759,59 @@ def carry_in(db: Database, data_dir: Path, org_id: str, user_id: str | None) -> 
             c["is_active"], c["sort"] = int(bool(c.get("is_active", 1))), int(c.get("sort") or 0)
         main = db.one("SELECT branch_id, id, name FROM registers WHERE org_id=? ORDER BY branch_id, id LIMIT 1",
                       (org_id,))
-        cal = _clean_calibration(data.get("calibration"))
-        if main is not None and cal:          # M-024: the new device prints with the numbers of the old one
-            snap["calibration"] = [{"id": main["id"], "branch_id": main["branch_id"], "name": main["name"],
-                                    "values": cal}]
+        carried = [r for r in (data.get("registers") or [])
+                   if isinstance(r, dict) and isinstance(r.get("values"), dict)]
+        if carried:                           # every device in the file, matched to this machine by branch and id
+            # the single `calibration` entry is the device the file was written on, and it is what a person
+            # hand-edits: it replaces that device's numbers in the list, with anything the screen would refuse
+            # dropped (that device then keeps the pharmacy's record for the number)
+            cal = _clean_calibration(data.get("calibration"))
+            src = data.get("calibration_id") if isinstance(data.get("calibration_id"), dict) else None
+            for r in carried:
+                if src and r.get("branch_id") == src.get("branch_id") and r.get("id") == src.get("id"):
+                    r["values"] = cal
+            # the machine that starts now has its own branch id: the entry that belongs to the device this file
+            # was written on is re-pointed at it, so _calibration_for finds it. The other entries keep their own
+            # ids and land only if this machine really has that device.
+            if main is not None:
+                here_ids = {(r["branch_id"], r["id"]) for r in db.all(
+                    "SELECT branch_id, id FROM registers WHERE org_id=?", (org_id,))}
+                matched = any((r.get("branch_id"), r.get("id")) in here_ids for r in carried)
+                for r in carried:
+                    same_name = (r.get("name") or "").strip().casefold() == (main["name"] or "").strip().casefold()
+                    same_src = bool(src) and r.get("branch_id") == src.get("branch_id") and r.get("id") == src.get("id")
+                    # the same device means the same name (a machine that kept only another till must not have
+                    # the first till's numbers poured onto it). A clean start mints a NEW branch id and leaves the
+                    # register on the default name, so a single register that matched nothing AND still carries
+                    # that default name is the fresh install of the device the file came from. A register the
+                    # pharmacy named («كاشير الوحيد») is a device it chose: the file's numbers do not land on it
+                    # even when it is the only one there, and the screen says they landed nowhere.
+                    default_name = (main["name"] or "").strip().casefold() == DEFAULT_REGISTER_NAME.casefold()
+                    single_and_unmatched = len(here_ids) == 1 and not matched and default_name
+                    if (same_name and (same_src or not src)) or (single_and_unmatched and same_src):
+                        r["branch_id"], r["id"] = main["branch_id"], main["id"]
+                        break
+            snap["calibration"] = carried
+        else:
+            cal = _clean_calibration(data.get("calibration"))
+            if main is not None and cal:      # a file written by the build that carried only the main device
+                snap["calibration"] = [{"id": main["id"], "branch_id": main["branch_id"], "name": main["name"],
+                                        "values": cal}]
         with db.transaction():
             changed = _apply(db, org_id, snap, list(CARRY_GROUPS),
                              main["id"] if main else None, main["branch_id"] if main else None)
+            here = {(r["branch_id"], r["id"]) for r in db.all(
+                "SELECT branch_id, id FROM registers WHERE org_id=?", (org_id,))}
+            want = [(r.get("branch_id"), r.get("id")) for r in (snap.get("calibration") or [])]
+            carried_ids = [i for b, i in want if (b, i) in here]
+            skipped_ids = [i for b, i in want if (b, i) not in here]
+            _write_skipped(data_dir, snap.get("calibration") or [], here)
             audit.record(db, None, "settings.restore_devices", "organization", org_id,
                          after={"source": CARRY_FILE, "kind": "clean_start", "groups": list(CARRY_GROUPS),
-                                "changed": changed}, org_id=org_id, user_id=user_id)
+                                "changed": changed,
+                                # a device that landed nowhere must not read as a clean success (M-024)
+                                "registers_carried": carried_ids, "registers_skipped": skipped_ids},
+                         org_id=org_id, user_id=user_id)
     except (OSError, ValueError, TypeError, ValidationFailed) as e:
         try:
             f.replace(f.with_suffix(".bad"))
