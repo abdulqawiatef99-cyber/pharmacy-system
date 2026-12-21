@@ -6,6 +6,9 @@ from app.finance import payroll as pay
 from app.reports import owner as owner_reports
 from tests.test_cashier_acceptance import Base
 from tests.test_owner_reports import D
+from tests.clockpin import pinned_day
+
+load_tests = pinned_day(D)
 
 
 class OwnerReportAveragesRoundHalfUp(Base):

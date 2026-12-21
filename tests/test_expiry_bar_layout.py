@@ -211,18 +211,20 @@ class TestExpiryBarLayout(APICase):
             if bottom.get("quick") and bottom.get("strip"):
                 self.assertLessEqual(bottom["quick"]["bottom"], bottom["strip"]["top"] + 1,
                                      f"pos {w}: the quick-sale row is under the strip at the end of the page")
-        # both strips: the warning strip sits directly on top of the dhikr one, inside the screen
+        # both strips: the warning strip keeps the bottom edge and the dhikr strip stands on the top one (owner,
+        # note of 20/12), so the two never meet and neither covers a button
         d = out["dhikr"]
         self.assertIsNotNone(d["strip"])
         self.assertIsNotNone(d["dhikr"])
-        self.assertLessEqual(d["strip"]["bottom"], d["dhikr"]["top"] + 1, d)
-        self.assertLessEqual(d["dhikr"]["bottom"], d["vh"] + 1, d)
+        self.assertLessEqual(d["dhikr"]["top"], 1, d)
+        self.assertGreaterEqual(d["strip"]["bottom"], d["vh"] - 40, d)
+        self.assertLessEqual(d["dhikr"]["bottom"], d["strip"]["top"] + 1, d)
         self.assertLessEqual(d["done"]["bottom"], d["strip"]["top"] + 1, d)
         # nothing to warn about: no bar at all, and the page gives the height back
         z = out["zero"]
         self.assertIsNone(z["strip"], z)
-        self.assertLess(z["bodyPad"], 30, z)        # only the dhikr strip's own reserve is left (1.6em)
-        self.assertLessEqual(z["done"]["bottom"], z["dhikr"]["top"] + 1, z)
+        self.assertLess(z["bodyPad"], 30, z)        # only the strip's own reserve at the top is left (~18px)
+        self.assertLessEqual(z["dhikr"]["top"], 1, z)          # the dhikr strip keeps the top edge
         self.assertLessEqual(z["done"]["bottom"], z["vh"] + 1, z)
         for name in ("pos-1366", "pos-1024", "pos-412", "purchase-1366", "purchase-1024", "purchase-412",
                      "both-strips-1024", "no-warnings-1024"):
