@@ -85,7 +85,7 @@ def _static_v(name: str) -> str:
 
 
 # Shell assets referenced by index.html; each gets its content hash in the URL (#85).
-SHELL_ASSETS = ("app.css", "app.js", "scan.js", "i18n-en.js", "manifest.json", "icon.svg")
+SHELL_ASSETS = ("app.css", "app.js", "scan.js", "barcode-engine.js", "i18n-en.js", "manifest.json", "icon.svg")
 
 
 def _web_build() -> str:
@@ -155,7 +155,10 @@ def auto_once(path: str) -> bool:
     return path in AUTO_ONCE_PATHS or any(path.startswith(a) and path.endswith(b)
                                           for a, b in AUTO_ONCE_SUFFIXES)
 
-CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
+# 'wasm-unsafe-eval' lets the browser compile the WebAssembly the bundled barcode reader is made of
+# (app/web/vendor/zxing-wasm). It is narrower than 'unsafe-eval': it allows WebAssembly compilation and nothing
+# else, so no string is ever run as JavaScript. Everything the reader loads is this program's own /static files.
+CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
@@ -2828,8 +2831,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         stock_first = query.get("stock") in ("first", "only")
         only_stock = query.get("stock") == "only"
         # the stock filter looks at up to 500 name matches, not the first 10x (Codex on #400)
+        # scan=1: the text came off a barcode (the scanner or the camera), so only what that code IS answers - a
+        # name that merely holds those digits is never a match (see catalog.search._scan)
         res = item_search(db, ctx, query.get("q", ""), 500 if stock_first else limit,
-                          category=query.get("category") or None)
+                          category=query.get("category") or None, scan=query.get("scan") == "1")
         cats = {c["id"]: c for c in db.all("SELECT id, name, mark, no_return FROM categories WHERE org_id=?", (ctx.org_id,))}
         for r in res["items"]:
             c = cats.get(r.get("category_id"))
@@ -3006,7 +3011,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # QA-29: a refused number never leaves a cancelled empty draft behind (checked before creating)
         dup = purch.duplicate_of(ctx, sid, head.get("invoice_no"))
         if dup:
-            raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل", code="duplicate_invoice",
+            raise Conflict(msg("purchase.invoice_number_duplicate"), code="duplicate_invoice",
                            details={"invoice_id": dup})
         inv_id = purch.create_manual(ctx, supplier_id=sid)
         if head:
@@ -4609,7 +4614,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def print_printers(req):
-        return J(await run_in_threadpool(printing.printers, db, ctx_of(req)))
+        return J(await run_in_threadpool(printing.printers_payload, db, ctx_of(req)))
 
     @handler
     async def print_test(req):
@@ -4846,6 +4851,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 <p class="f">{e(footer)}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
+    def _text_dir(text: str) -> str:
+        """Which way a line runs, for a cell that has to say it: Arabic and Hebrew run right to left."""
+        from ..printing.escpos import text_direction
+        return text_direction(text)
+
     def _label_barcode_ok(cfg: dict, it, data: dict) -> None:
         """QA-29: a barcode that cannot be drawn (Code 128 is English letters and digits only; an Arabic item code
         with no barcode) is refused with what to do, before anything prints. It was a 500 inside the hidden print
@@ -4894,7 +4904,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
             mark = f'<div class="b">{bc.svg(data["value"])[0]}</div>' if on["barcode"] else ""   # text-only: no 4 mm box
-            name = f'<div class="n">{e(data["name"][:40])}</div>' if on["name"] else ""
+            # the name follows its own direction: forced ltr, a long Arabic name lost its beginning to the
+            # ellipsis and the label read «٢٠ قرص فوار سريع الذوبان» with no drug name on it (جزء ج، 21/12)
+            name = (f'<div class="n" dir="{_text_dir(data["name"])}">{e(data["name"][:40])}</div>'
+                    if on["name"] else "")
             left = data["code"] if on["code"] else data["value"] if on["digits"] else ""
             bottom = (f'<div class="c"><span>{e(left)}</span><span>{e(data["expiry"]) if on["expiry"] else ""}</span>'
                       f'<b>{e(data["price"]) if on["price"] else ""}</b></div>') if (left or on["expiry"] or on["price"]) else ""
@@ -5051,9 +5064,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             signed_in = False
         out = {"ok": True, "app_window_only": app_window.only(s.data_dir)}
         if local or signed_in:
+            from ..printing import escpos as _paper
             from ..version import __version__
             out.update(version=__version__, schema=db.one("SELECT max(version) v FROM schema_migrations")["v"],
-                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build())
+                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build(),
+                       # whether this copy can join Arabic letters on the receipt, and which library version:
+                       # the installer carries it and the in-app update may not, so the program answers for itself
+                       receipt_shaping={"available": _paper.shaping_available(),
+                                        "version": _paper.shaping_version()})
         return J(out)
 
     async def open_app_window(req):

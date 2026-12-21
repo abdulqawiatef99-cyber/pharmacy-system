@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from app.core.errors import ValidationFailed
 from app.purchasing.importers import files
+from tests.helpers import needs_libraries
 
 ROWS = ["رقم الفاتورة: ف-501",
         "الصنف;الكمية;سعر الجمهور;الاجمالي",
@@ -91,11 +92,15 @@ class TestBrokenFiles(unittest.TestCase):
             files.read_excel_sheets(buf.getvalue())
         self.assertIn("Excel", e.exception.message)
 
+    # the PDF reader is pdfplumber, a shipped library: without it nothing can be asked about a PDF
+    @needs_libraries("pdfplumber")
     def test_a_corrupt_pdf_is_a_clear_refusal(self):
         with self.assertRaises(ValidationFailed) as e:
             files.read_pdf(b"%PDF-1.4\n garbage")
         self.assertIn("PDF", e.exception.message)
 
+    # the PDF reader is pdfplumber, a shipped library: without it nothing can be asked about a PDF
+    @needs_libraries("pdfplumber")
     def test_a_pdf_without_text_goes_to_the_image_reader(self):
         grid, texts, has_text = files.read_pdf(blank_pdf())
         self.assertFalse(has_text)

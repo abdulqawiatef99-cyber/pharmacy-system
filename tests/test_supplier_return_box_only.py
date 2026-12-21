@@ -85,7 +85,7 @@ class TestAStripIsRefused(Base):
             with self.assertRaises(ValidationFailed) as e:
                 self.ret(ctx, qty_base=1)
             self.assertEqual(e.exception.code, "return_whole_box")
-            self.assertIn("بالعلبة الكاملة بس", e.exception.message)
+            self.assertIn("بالعلبة الكاملة فقط", e.exception.message)
             self.assertEqual(e.exception.details, {"pack_size": 3, "qty_base": 1})
         with self.assertRaises(ValidationFailed):            # 4 strips: a box and a strip, still not whole boxes
             self.ret(self.ctx, qty_base=4)
@@ -100,7 +100,8 @@ class TestAStripIsRefused(Base):
                                                              "qty_base": 1, "reason": "expired"}]})
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(r.json()["error"]["code"], "return_whole_box")
-        self.assertIn("«Strip tab» بيترجع للمورد بالعلبة الكاملة بس (العلبة فيها 3 وحدة)", r.json()["error"]["message"])
+        self.assertIn("«Strip tab» يُرجع للمورد بالعلبة الكاملة فقط (العلبة فيها 3 وحدة)",
+                      r.json()["error"]["message"])
         self.assertEqual(self.state(), before)
 
     def test_a_strip_from_the_invoice_return_is_refused_too(self):

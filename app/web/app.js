@@ -480,10 +480,85 @@ const usedTitle = "مستخدم: له رصيد أو حركة بيع أو شرا�
 const codeHtml = (it) => `<bdi dir="ltr" class="icode${it.ever_used ? " used" : ""}"${it.ever_used ? ` title="${usedTitle}"` : ""}>${esc(it.code || "")}</bdi>`;
 const codeCell = (it) => (it.code ? codeHtml(it) : "");
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
-async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false) {
+async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false, scan = false) {
   const sale = stock && location.hash === "#/pos" ? SALE?.id : null;
-  const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}`, { settleAfterNavigation });
+  // scan: the text came off a barcode, not off the keyboard, so the server answers only with what that code IS
+  // (a barcode, a GS1 code, this program's own label, an item code in full) and never with a name that looks like it
+  const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}${scan ? "&scan=1" : ""}`, { settleAfterNavigation });
   return r;
+}
+
+// The camera, as one thing on every screen: a preview in a card over the page (never in the screen's own layout,
+// so it neither zooms the phone nor pushes the table around), and the first code read closes it and goes to that
+// screen's own scan handler - the same one the keyboard scanner reaches. The reading itself is barcode-engine.js.
+function openCameraScan({ title = "امسح الباركود", onCode, onManual } = {}) {
+  if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
+  const d = document.createElement("dialog");
+  d.className = "scan-dialog";
+  d.innerHTML = `<div class="scan-box">
+    <div class="row between"><h3>${esc(title)}</h3><button type="button" class="btn secondary small" data-stop>إغلاق</button></div>
+    <video playsinline muted class="scanvideo"></video>
+    <p class="scan-hint" data-hint>قرّب الكود من الكادر وثبّت الهاتف</p>
+    <div class="row" data-actions hidden>
+      <button type="button" class="btn secondary small" data-by-name>ابحث بالاسم</button>
+    </div></div>`;
+  document.body.appendChild(d);
+  const video = d.querySelector("video"), hint = d.querySelector("[data-hint]"), actions = d.querySelector("[data-actions]");
+  let reading = null, stream = null, closed = false;
+  const release = () => {                      // whatever stream exists, now or when the permission finally answers
+    reading?.stop();
+    reading = null;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+  };
+  const close = () => {
+    closed = true;
+    release();
+    if (d.open) d.close();
+    d.remove();
+  };
+  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
+  d.querySelector("[data-stop]").addEventListener("click", close);
+  d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
+  d.showModal();
+  (async () => {
+    try {
+      const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
+      // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
+      // camera light on with nothing on the screen
+      if (closed) { got.getTracks().forEach((t) => t.stop()); return; }
+      stream = got;
+      video.srcObject = stream;
+      await video.play();
+      if (closed) { release(); return; }
+      reading = await globalThis.PharmBarcode.watch(video, {
+        onCode: (code, format) => { close(); onCode(code, format); },
+        onUnreadable: () => { hint.textContent = "الكود غير مقروء، قرّب الكاميرا أو نظّفها"; actions.hidden = false; },
+        onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
+      });
+    } catch {
+      if (closed) return;                      // nothing to say on a card that is already closed
+      // no HTTPS, or no camera permission: the card stays with the two ways to carry on by hand
+      hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
+      actions.hidden = false;
+    }
+  })();
+  return { close };
+}
+
+// A code the camera read: the length rule first (a half-read number is never searched for), then the screen's own
+// handler - which is the same one the keyboard scanner calls. Nothing here guesses an item.
+function takeCameraCode(code, format, onCode) {
+  const v = String(code || "").trim();
+  const check = globalThis.PharmBarcode.plausible(v, format);
+  if (!check.ok) {
+    toast(check.reason === "empty" ? "الكود فارغ، امسحه مرة أخرى" : "الكود ناقص — امسحه مرة أخرى أو اكتبه", true);
+    return false;
+  }
+  onCode(v);
+  return true;
 }
 const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-info search-hint">القسم: <bdi>${esc(h.section)}</bdi></p>`
@@ -676,6 +751,16 @@ const API_MAX_APPROVALS = 8;                    // more than any action needs; s
 // Money forms: the same POST (path + body) sent again within 4 seconds is a double click or a double
 // Enter, so it carries the SAME Idempotency-Key and the server replays or refuses it instead of posting
 // twice. Only these routes: repeating a cashier action on purpose (the same item scanned twice) stays two.
+// A device in the carry file that has no drawer on this machine (M-024). Two halves, each its own text: the
+// device's name is the pharmacy's own, and English mode swaps each half around it.
+const CARRY_SKIP_HEAD = "في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده:";
+const CARRY_SKIP_TAIL = "— اضبط ملصقاته من هنا لو هتستخدمه.";
+// A file whose numbers found no drawer leaves THIS machine at the program defaults: say he must set the
+// calibration by hand, not only that the file had nowhere to land (review of 0884b, 22/12).
+const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من الشاشة دي، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
+// The first screen after a clean start: a carry file that left a device unplaced did not come back clean, so the
+// ✓ badge must not say it did (review of 0884b v2, 22/12).
+const SETUP_CARRIED_LEFT = "اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة، بس في جهاز من ملف النقل مالقاش مكان على الجهاز ده:";
 const ONCE_MS = 4000, ONCE_SENT = new Map();
 // A money form whose every attempt lost its answer has an UNKNOWN outcome: sent again unchanged, however much
 // later, it carries the same key, so the server replays it or says it is unconfirmed instead of posting a second
@@ -2279,9 +2364,12 @@ async function viewSetupPrinters() {
   if (!ME) { location.hash = "#/login"; return; }
   const [c, pr] = await Promise.all([api("/api/settings/receipt"), api("/api/print/printers").catch(() => ({ printers: [] }))]);
   const carried = SETUP_CARRIED && SETUP_CARRIED.applied;
+  const leftDevices = (pr.calibration_skipped || []).map((d) => d.name || d.id);
   const opts = pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("");
   app.innerHTML = `<section class="panel login"><h1>الطابعات</h1>
-    ${carried ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
+    ${carried && !leftDevices.length ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
+      : carried ? `<p class="badge b-warn">${SETUP_CARRIED_LEFT} ${esc(leftDevices.join("، "))}</p>
+        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>`
       : `<p class="muted">اختار طابعة الإيصال وطابعة الملصقات، واطبع ملصق تجربة. تقدر تغيّرها بعدين من «البرنامج والنسخ الاحتياطي».</p>`}
     <form id="spForm">
       <datalist id="spList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${opts}</datalist>
@@ -2880,6 +2968,7 @@ function quickAddHtml() {
   return `<section class="panel" id="qa" data-invoice="${esc(CUR.invoice.id)}" data-order="${esc(order.join(","))}"><h2>إضافة صنف للفاتورة</h2>
     <div class="row">
       <label class="f grow">الصنف (اسم أو كود أو باركود)<input id="qaQ" autocomplete="off" placeholder="اكتب الكود أو امسح الباركود"></label>
+      <button type="button" class="btn secondary small scan-btn" id="qaCam" title="امسح بالكاميرا" aria-label="امسح بالكاميرا">📷</button>
       ${invoiceCardButton("data-qa-card", "picked", purchaseCardKey())}
       ${order.map(key => `<div class="row" data-entry-field="${key}" ${key === "bonus" && warehouse ? "hidden" : ""}>${fields[key]}</div>`).join("")}
       <button class="btn" id="qaAdd" type="button">إضافة</button>
@@ -2894,6 +2983,13 @@ function bindQuickAdd() {
   const q = $("#qaQ");
   if (!q) return;
   const picker = $("#qa"), price = $("#qaPrice");
+  // receiving happens at the door with the boxes still shut: the camera sends the code through the same
+  // purchase-scan event the keyboard scanner raises, so the line, its expiry and its batch arrive the same way
+  $("#qaCam")?.addEventListener("click", () => openCameraScan({
+    title: "امسح صنف بالكاميرا",
+    onCode: (code, format) => takeCameraCode(code, format, (v) => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: v }))),
+    onManual: () => q.focus(),
+  }));
   let item = null, entryItemId;
   const warnPrice = () => showPurchasePriceWarning($("#qaPriceWarning", picker), item?.public_price, price.value);
   const showPicked = (it) => {
@@ -5161,7 +5257,7 @@ async function viewCountSession(id, knownPage = null) {
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
-      ${"BarcodeDetector" in window ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
+      ${"BarcodeDetector" in window || globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>` : noEntryNote}
     <div class="row between mt">
       <span id="cntProg" class="badge b-info" hidden></span>
@@ -5367,9 +5463,12 @@ async function viewCountSession(id, knownPage = null) {
   const lookup = async () => {
     const v = q.value.trim();
     if (!v) return;
-    const found = await findItems(v), res = found.items;
+    // a barcode (from the scanner or the camera) answers only with the item it is; a name typed by hand searches
+    const scanOnly = /^\d{8,}$/.test(v) || /\(\d{2}\)/.test(v);
+    const found = await findItems(v, 8, "", false, scanOnly), res = found.items;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
-    if (!res.length) return toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
+    if (!res.length) return toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
+      : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
@@ -5413,23 +5512,28 @@ async function viewCountSession(id, knownPage = null) {
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   }) : null;
+  // The camera reads through the program's one reader (app/web/barcode-engine.js), the same one the sale screen
+  // and the purchase invoice use: the browser's own detector when it can read a medicine box's DataMatrix, the
+  // copy inside the program when it cannot. What it reads goes into the search box and through the same lookup
+  // the keyboard scanner uses.
   $("#cntCam")?.addEventListener("click", async () => {
     const video = $("#cntVideo");
+    let reading = null;
+    const close = () => {
+      reading?.stop();
+      const s = video.srcObject;
+      if (s) s.getTracks().forEach((t) => t.stop());
+      video.srcObject = null; video.hidden = true;
+    };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
       video.srcObject = stream; video.hidden = false; await video.play();
-      const det = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "code_128", "qr_code"] });
-      const tick = async () => {
-        if (video.hidden) return;
-        const codes = await det.detect(video).catch(() => []);
-        if (codes.length) {
-          stream.getTracks().forEach((t) => t.stop()); video.hidden = true;
-          q.value = codes[0].rawValue; lookup(); return;
-        }
-        requestAnimationFrame(tick);
-      };
-      tick();
-    } catch { toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
+      reading = await globalThis.PharmBarcode.watch(video, {
+        onCode: (code, format) => { close(); takeCameraCode(code, format, (v) => { if (!current()) return; q.value = v; lookup(); }); },
+        onUnreadable: () => { close(); if (current()) toast("الكود غير مقروء، قرّب الكاميرا أو نظّفها", true); },
+        onError: () => { close(); if (current()) toast("تعذر قراءة الباركود من الكاميرا", true); },
+      });
+    } catch { close(); toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
   });
   let zeroNoteTimer = null;
   const showVariances = async () => {
@@ -6099,6 +6203,12 @@ function printLook(dataUrl) {
     img.src = dataUrl;
   });
 }
+// the shaping line on this screen: a fact he can read himself, never a warning (جزء ج, 21/12)
+const SHAPING_LABEL = "تشكيل الحروف العربية على الإيصال (raqm): ";
+const shapingLine = (pr) => pr.shaping
+  ? "متاح — الإصدار " + `<span dir="ltr">${esc(pr.shaping_version || "?")}</span>`
+  : "غير متاح على هذا الجهاز";
+
 async function renderReceiptCfg(c) {
   const order = (await api("/api/settings/sales")).line_order;
   const rcfg = ME.permissions.includes("settings.manage") ? await api("/api/settings/rounding") : { step: 0, manual_limit: 0 };
@@ -6130,11 +6240,14 @@ async function renderReceiptCfg(c) {
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding">${[[0, "من غير تقريب"], [25, "ربع جنيه"], [50, "نص جنيه"], [100, "جنيه"]].map(([v, t]) => `<option value="${v}" ${rstep === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${moneyInput(rcfg.manual_limit)}" autocomplete="off">
       <span class="muted">زر «تقريب يدوي» في الدفع النقدي بيقرّب لأقرب جنيه تحت أو فوق، لحد المبلغ ده بس. صفر = الزر مقفول. الحد الأقصى 5 جنيه.</span></label>
+    ${(pr.calibration_skipped || []).length ? `<p class="muted">${CARRY_SKIP_HEAD} ${esc((pr.calibration_skipped || []).map((d) => d.name || d.id).join("، "))} ${CARRY_SKIP_TAIL}</p>
+      <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>` : ""}
     <fieldset class="lblp"><legend>طابعة الإيصال والدرج</legend>
       <label class="f">الطابعة <input name="receipt_target" list="prnList" dir="ltr" value="${esc(c.receipt_target || "")}" placeholder="${pr.env !== "none" ? esc(pr.env) : "browser"}"></label>
       <datalist id="prnList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("")}</datalist>
       <p class="muted">اختر طابعة الإيصال من القائمة (طابعات ويندوز على هذا الجهاز) أو اكتب tcp:IP:9100 لطابعة شبكة. مع الطباعة المباشرة يُفتح الدرج تلقائيًا مع أي تحصيل نقدي (حسب الإعداد فوق). browser = الإيصال يُطبع من المتصفح والخزينة لا يُفتح.${pr.env !== "none" ? ` فارغ = إعداد الجهاز القديم (${esc(pr.env)}).` : " فارغ = من المتصفح."}</p>
-      ${pr.shaping ? "" : `<p><b>⚠ تشكيل الحروف العربية (raqm) غير متاح على هذا الجهاز: سيُطبع الإيصال من المتصفح، ولن يُفتح الدرج إلا إذا اختيرت الطابعة.</b></p>`}
+      ${pr.shaping ? "" : `<p><b>⚠ تشكيل الحروف العربية (raqm) غير متاح على هذا الجهاز: الإيصال العربي لا يُرسم هنا، فاطبعه من صفحة الفاتورة على الشاشة. ولا يُفتح الدرج إلا إذا اختيرت الطابعة.</b></p>`}
+      ${pr.shaping ? `<p class="muted">${SHAPING_LABEL}${shapingLine(pr)}</p>` : ""}
       <div class="row"><button type="button" class="btn small secondary" id="rcTest">اطبع صفحة تجربة</button><button type="button" class="btn small secondary" id="rcKick">افتح الدرج تجربة</button></div></fieldset>
     <fieldset class="lblp"><legend>شكل الملصق</legend>
       <label class="f">الباركود على الملصق <select name="label_barcode_source">
@@ -8979,7 +9092,8 @@ function drawPos(tabs) {
       <div class="pos-entry">
       <label class="f"><span class="pos-search-label">امسح الباركود أو الكود المربع، أو اكتب أول حروف الصنف</span>
         <span class="pos-search-compact">صنف أو باركود</span>
-        <span class="pos-q-wrap"><input id="posQ" lang="en" class="big" autocomplete="off" autofocus>${ME.permissions.includes("shortages.book") ? `<button type="button" class="btn secondary pos-book" id="posBook" title="يفتح الكشكول فوق الفاتورة، والفاتورة تبقى كما هي">كشكول النواقص <span id="posBookBadge" class="badge b-err" hidden></span></button>` : ""}</span></label>
+        <span class="pos-search-row"><input id="posQ" lang="en" class="big" autocomplete="off" autofocus>
+        <button type="button" class="btn secondary scan-btn" id="posCam" title="امسح صنف بالكاميرا" aria-label="امسح صنف بالكاميرا">📷</button>${ME.permissions.includes("shortages.book") ? `<button type="button" class="btn secondary pos-book" id="posBook" title="يفتح الكشكول فوق الفاتورة، والفاتورة تبقى كما هي">كشكول النواقص <span id="posBookBadge" class="badge b-err" hidden></span></button>` : ""}</span></label>
       <label class="small muted"><input type="checkbox" id="posAll" ${posShowAll() ? "checked" : ""}> اعرض كمان الأصناف اللي رصيدها صفر</label>
       <div id="posRes" class="results"></div>
       </div>
@@ -9029,6 +9143,12 @@ function drawPos(tabs) {
   $("#posBook")?.addEventListener("click", () => { openBookDialog(); });
   const q = $("#posQ");
   q.value = "";                                   // update 1: never the old text after a reload
+  // the camera feeds the same POS.scan the keyboard scanner feeds: same search, same stock rules, same refusals
+  $("#posCam")?.addEventListener("click", () => openCameraScan({
+    title: "امسح صنف بالكاميرا",
+    onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v)),
+    onManual: () => q.focus(),
+  }));
   $("#posAll").addEventListener("change", (e) => {
     try { localStorage.setItem("posAll", e.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
     if (q.value.trim()) search(false, true).catch(() => {});
@@ -9042,20 +9162,26 @@ function drawPos(tabs) {
     const mine = live ? ++liveSeq : null, saleId = SALE.id;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
+    // a code off a barcode (given by POS.scan, or a full barcode typed in) is looked up exactly: a name that holds
+    // those digits is never a match, so a code nobody registered cannot put a wrong item on the bill
+    const scanOnly = given != null || /^\d{8,}$/.test(v);
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
-    const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true);
+    const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
     res = found.items;
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
-    const exactShort = !short || res[0]?.code === v || res[0]?.code === `E${v}`;
+    const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     if (!live && res.length === 1 && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "");
     }
-    $("#posRes").innerHTML = (found.hint?.kind === "gs1" && !res.length
-      ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>` : hintHtml(found.hint))
+    // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
+    $("#posRes").innerHTML = (found.hint && !res.length
+      ? (found.hint.kind === "gs1"
+        ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>`
+        : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint))
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
         <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
         <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)

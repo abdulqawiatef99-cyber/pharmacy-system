@@ -60,6 +60,14 @@ class PrinterError(RuntimeError):
     pass
 
 
+class ShapingMissing(PrinterError):
+    """This machine cannot join Arabic letters, so no Arabic receipt can be drawn here at all.
+
+    Its own class for the same reason as PrinterTooLong below: without it the sale receipt answered «راجع الطابعة
+    (التشغيل، الورق، الاتصال)» — a cable and a roll of paper — when the answer was a library missing from the
+    program on this PC. The printer is fine; the copy of the program is not complete."""
+
+
 class PrinterTooLong(PrinterError):
     """The paper asked for is longer than the printer can be given (check_length).
 
@@ -83,6 +91,18 @@ def find_font() -> str:
 
 def shaping_available() -> bool:
     return bool(features.check("raqm"))
+
+
+def shaping_version() -> str | None:
+    """The version of the Arabic shaping library on this machine (raqm), or None when it is not there.
+
+    Without it no Arabic receipt can be drawn here: the renderer refuses rather than print letters that are not
+    joined (ShapingMissing), so the cashier is told the real cause and prints the invoice from the screen. Whoever
+    asks whether this copy can shape Arabic reads it here, without a terminal."""
+    try:
+        return features.version("raqm") or None
+    except (ValueError, AttributeError):        # an older Pillow without features.version
+        return None
 
 
 def upper_en(value: str | None) -> str:
@@ -128,7 +148,7 @@ def render_receipt(lines: list[ReceiptRow], width: int = DOTS_80MM, font_path: s
     from .labels import bold_font
 
     if not shaping_available():
-        raise PrinterError("مكتبة تشكيل الحروف العربية (raqm) غير متاحة؛ الإيصال العربي سيظهر مقطعًا")
+        raise ShapingMissing("the Arabic shaping library (raqm) is not on this machine")
     fp = font_path or find_font()
     bold_path = bold_font(fp)
     size = 24 if width >= DOTS_80MM else 20

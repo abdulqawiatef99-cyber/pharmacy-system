@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inv
@@ -164,7 +165,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
     ctx.require("purchases.approve")
     sup = db.one("SELECT id, name FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id))
     if not sup:
-        raise NotFound("المورد غير موجود")
+        raise NotFound(msg("purchase.supplier_missing"))
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         raise ValidationFailed("أضف الأصناف المرتجعة")
     clean = []
@@ -182,25 +183,23 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                                (batch_id, ctx.org_id)):
             # the Hikma hospital's own lot (0039) is not the pharmacy's stock: returning it took the hospital's
             # units off its store and credited the pharmacy's account at the supplier with their value
-            raise Conflict("التشغيلة دي من مخزن مستشفى الحكمة، مش من رصيد الصيدلية: مرتجع المورد بيتعمل من رصيد"
-                           " الصيدلية بس", code="hospital_lot")
+            raise Conflict(msg("returns.hospital_lot"), code="hospital_lot")
         ps = _pack_size(db, ctx, item_id)
         if packs is not None:
             # owner 05/12/2026 7:53 PM: the quantity is the supplier's box, not the strip
             if not isinstance(packs, int) or isinstance(packs, bool) or packs <= 0:
                 raise ValidationFailed("عدد العلب غير صحيح")
             if qty is not None and qty != packs * ps:
-                raise ValidationFailed("الكمية بالعلبة والوحدة مش متطابقين")
+                raise ValidationFailed(msg("returns.box_units_mismatch"))
             qty = packs * ps
         if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:     # true is not 1 unit
-            raise ValidationFailed("الكمية غير صحيحة")
+            raise ValidationFailed(msg("inventory.qty_invalid"))
         if ps > 1 and qty % ps:
             # owner 05/12 and 15/12/2026: no strip goes back to a supplier, we buy by the box; for every user, not
             # only the owner (purchases.return_by_box no longer decides it). What is left short of a box stays.
             name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?",
                           (item_id, ctx.org_id))["n"]
-            raise ValidationFailed(f"«{name}» بيترجع للمورد بالعلبة الكاملة بس (العلبة فيها {ps} وحدة): {qty} وحدة"
-                                   f" مش علب كاملة. اكتب عدد العلب، واللي مايكملش علبة مايترجعش للمورد",
+            raise ValidationFailed(msg("returns.whole_box_needed", name=name, pack=ps, qty=qty),
                                    code="return_whole_box", details={"pack_size": ps, "qty_base": qty})
         if reason not in REASONS:
             raise ValidationFailed("اختر سبب المرتجع لكل صنف")
@@ -242,11 +241,10 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 # the no-invoice rules below (value capped at its cost), as it had for everyone but the owner.
                 cap = cap_for(db, ctx, supplier_id, item_id, batch_id)
                 if cap["supplier_mismatch"]:
-                    raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
+                    raise Conflict(msg("returns.supplier_mismatch"),
                                    code="return_supplier_mismatch", details=cap)
                 if cap["bought_units"] and qty > cap["left_units"]:
-                    raise Conflict(f"عدد العلب أكبر من اللي اشتريته من المورد ده؛ الفاضل {cap['left_boxes']} علبة"
-                                   f" ({cap['left_units']} وحدة)", code="return_exceeds_bought", details=cap)
+                    raise Conflict(msg("returns.exceeds_bought", left_boxes=cap['left_boxes'], left_units=cap['left_units']), code="return_exceeds_bought", details=cap)
             available = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
             if qty > available:
                 lot = "التشغيلة" if batch_id else "الرصيد بدون تشغيلة"
@@ -327,7 +325,7 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             return [(qty, 0, 0, None, 0)]
     if not receipts:
         if traced:
-            raise Conflict("مفيش فاتورة شراء من المورد ده للرصيد المختار؛ اختر المورد اللي سلّم الكمية",
+            raise Conflict(msg("returns.supplier_mismatch"),
                            code="return_supplier_mismatch")
         if not at_cost:
             cap, bound = _value_cap(db, ctx, item_id, batch_id, cost)
@@ -342,7 +340,7 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                 else:                       # a typed box value: the line's figure against the line's cost
                     what = f"«{name}»: قيمة المرتجع ({want / 100:,.2f} ج) أعلى من تكلفة الكمية ({cap * qty / 100:,.2f} ج)"
                 if len((note or "").strip()) < 3:
-                    raise ValidationFailed(f"{what} ومفيش فاتورة شراء ليه: اكتب السبب في الملاحظة",
+                    raise ValidationFailed(msg("returns.reason_required", what=what),
                                            code="reason_required", details={"cap": cap, "value": value, "line_total": want})
                 if not ctx.allowed("purchases.return_over_cost"):
                     raise Forbidden(what, code="approval_required",
@@ -468,7 +466,7 @@ def _invoice(db: Database, ctx: Context, supplier_id: str, invoice_no: str | Non
          + ("id=?" if invoice_id else "invoice_no=?") + " ORDER BY approved_at DESC LIMIT 1")
     r = db.one(q, (ctx.org_id, supplier_id, invoice_id or str(invoice_no or "").strip()))
     if not r:
-        raise NotFound("مفيش فاتورة شراء معتمدة بالرقم ده للمورد ده")
+        raise NotFound(msg("returns.invoice_not_found"))
     return r
 
 
@@ -635,7 +633,7 @@ def create_from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_id
     ctx.require("purchases.approve")
     sup = db.one("SELECT id, name FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id))
     if not sup:
-        raise NotFound("المورد غير موجود")
+        raise NotFound(msg("purchase.supplier_missing"))
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         raise ValidationFailed("أضف الأصناف المرتجعة")
     cn = (str(credit_note_no).strip()[:40] or None) if credit_note_no else None
@@ -643,45 +641,44 @@ def create_from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_id
     with db.transaction():
         inv_row = _invoice(db, ctx, supplier_id, invoice_id=invoice_id)
         if inv_row["branch_id"] != ctx.branch_id:      # its units are that branch's stock (independent review)
-            raise Conflict("الفاتورة دي اتسلمت في فرع تاني؛ المرتجع منها بيتعمل من نفس الفرع", code="other_branch")
+            raise Conflict(msg("returns.other_branch"), code="other_branch")
         by_id = {l["id"]: l for l in _invoice_lines(db, ctx, inv_row["id"])}
         plan, partial = [], []
         ids = [str(ln.get("purchase_line_id") or "") for ln in lines if isinstance(ln, dict)]
         if len(ids) != len(lines) or len(set(ids)) != len(ids):      # one entry per line (Codex P1 on #396)
-            raise ValidationFailed("كل سطر من الفاتورة مرة واحدة بس", code="duplicate_line")
+            raise ValidationFailed(msg("returns.one_line_once"), code="duplicate_line")
         for ln in lines:
             l = by_id.get(str(ln.get("purchase_line_id") or ""))
             if not l:
-                raise NotFound("السطر مش من الفاتورة دي")
+                raise NotFound(msg("returns.line_not_in_invoice"))
             pu, bu, reason = ln.get("paid_units", 0), ln.get("bonus_units", 0), ln.get("reason")
             for v in (pu, bu):
                 if not isinstance(v, int) or isinstance(v, bool) or v < 0:
-                    raise ValidationFailed("الكمية غير صحيحة")
+                    raise ValidationFailed(msg("inventory.qty_invalid"))
             if not pu and not bu:
                 continue
             ps = l["pack_size"]
             if ps > 1 and (pu % ps or bu % ps):
                 # owner 05/12 and 15/12/2026: the supplier takes back whole boxes only, the box he delivered
-                raise ValidationFailed(f"«{l['name']}» بيترجع للمورد بالعلبة الكاملة بس (العلبة فيها {ps} وحدة):"
-                                       f" اكتب عدد علب، واللي مايكملش علبة مايترجعش للمورد",
+                raise ValidationFailed(msg("returns.whole_box_needed_plain", name=l['name'], pack=ps),
                                        code="return_whole_box", details={"pack_size": ps, "paid_units": pu,
                                                                           "bonus_units": bu})
             if reason not in REASONS:
                 raise ValidationFailed("اختر سبب المرتجع لكل صنف")
             if (pu > l["paid_units"] - l["paid_returned"] or bu > l["bonus_units"] - l["bonus_returned"]
                     or pu + bu > l["receipt_left"]):
-                raise Conflict(f"«{l['name']}»: الكمية أكبر من اللي فاضل من السطر ده", code="return_exceeds")
+                raise Conflict(msg("returns.exceeds_line", name=l['name']), code="return_exceeds")
             if l["bonus_units"] and (pu != l["paid_units"] - l["paid_returned"] or bu != l["bonus_units"] - l["bonus_returned"]):
                 partial.append(l["name"])
             if inv.batch_qty(db, ctx.org_id, ctx.branch_id, l["item_id"], l["batch_id"]) < pu + bu:
-                raise Conflict(f"«{l['name']}»: الرصيد الموجود من التشغيلة دي أقل من الكمية", code="insufficient_stock")
+                raise Conflict(msg("returns.insufficient_stock", name=l['name']), code="insufficient_stock")
             plan.append((l, pu, bu, reason))
         if not plan:
             raise ValidationFailed("اكتب كمية المرتجع", code="empty_return")
         if partial:
             ctx.require("purchases.return_bonus_part")
             if len(why) < 3:
-                raise ValidationFailed("السطر ده عليه بونص: بيترجع كله (المدفوع والبونص) — أو اكتب سبب المرتجع الجزئي",
+                raise ValidationFailed(msg("returns.bonus_line_whole"),
                                        code="bonus_line_whole", details={"items": partial})
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
                    " ON CONFLICT(org_id, branch_id, kind) DO NOTHING", (ctx.org_id, ctx.branch_id))
