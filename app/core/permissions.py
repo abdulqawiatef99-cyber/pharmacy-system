@@ -42,6 +42,7 @@ PERMISSIONS: dict[str, str] = {
     "inventory.read": "عرض المخزون",
     "shortages.book": "كشكول النواقص: كتابة الرسائل والصور",
     "shortages.convert": "تحويل رسالة في كشكول النواقص إلى صنف ناقص",
+    "staff.messages": "الرسائل والمهام بين الموظفين",
     "inventory.adjust": "تسويات المخزون",
     "inventory.expired_bulk_zero": "تصفير المنتهي جماعي (تسوية واحدة للتشغيلات المنتهية المختارة، بسبب مكتوب)",
     "inventory.count": "تسجيل الجرد",
@@ -90,6 +91,7 @@ GROUPS: list[tuple[str, list[str]]] = [
                          "items.groups", "suppliers.read", "suppliers.write", "suppliers.pay", "suppliers.pay_advance"]),
     ("المخزون", ["inventory.read", "inventory.count", "inventory.adjust", "inventory.expired_bulk_zero"]),
     ("كشكول النواقص", ["shortages.book", "shortages.convert"]),
+    ("الرسائل والمهام", ["staff.messages"]),
     ("النقدية", ["cash.close", "cash.manage", "expenses.record", "expenses.approve", "balances.correct"]),
     ("السلامة الدوائية", ["safety.read", "safety.override", "safety.override_critical",
                           "safety.manage", "safety.approve"]),
@@ -98,7 +100,7 @@ GROUPS: list[tuple[str, list[str]]] = [
 assert sorted(p for _, ps in GROUPS for p in ps) == sorted(PERMISSIONS), "every permission in one group"
 
 _EMPLOYEE = ["items.read", "suppliers.read", "purchases.read", "purchases.create", "purchases.edit",
-             "inventory.read", "inventory.count", "shortages.book", "safety.read", "sales.read", "sales.create",
+             "inventory.read", "inventory.count", "shortages.book", "staff.messages", "safety.read", "sales.read", "sales.create",
              "sales.return", "cash.close", "expenses.record"]
 
 # code -> (display name, permissions, default max discount in basis points)
@@ -122,10 +124,11 @@ PIN_SESSION_PERMISSIONS = frozenset({
     "items.read", "inventory.read", "safety.read", "sales.read", "sales.create", "sales.return", "cash.close",
     "sales.credit",      # kept only when the person has it (role or per-person grant): Codex P2 on #525
     "shortages.book",    # the notebook is the staff's own: a PIN login keeps it (converting an item does not)
+    "staff.messages",    # a task must reach the assistant however he signs in
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-15-expired-bulk-zero"
+ROLES_VERSION = "2026-12-22-staff-messages"
 
 
 @dataclass(frozen=True)

@@ -2271,6 +2271,41 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                                         "Cache-Control": "private, max-age=3600",
                                                         "X-Content-Type-Options": "nosniff"})
 
+    # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
+    @handler
+    async def staff_messages_view(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(sm.post, db, ctx, b.get("to"), b.get("text"), b.get("task", False),
+                                             b.get("due"), b.get("reply_to")))
+        qp = req.query_params
+        return J(await off_loop(sm.conversation, db, ctx, qp.get("with") or "", _qlimit(req, 50, sm.MAX_PAGE),
+                                qp.get("before") or None))
+
+    @handler
+    async def staff_messages_people(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        return J({"people": await off_loop(sm.people, db, ctx), "tasks": await off_loop(sm.tasks, db, ctx)})
+
+    @handler
+    async def staff_messages_summary(req):
+        from ..staff import messages as sm
+        return J(await off_loop(sm.summary, db, ctx_of(req)))
+
+    @handler
+    async def staff_messages_seen(req):
+        from ..staff import messages as sm
+        return J(await run_in_threadpool(sm.seen, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def staff_messages_state(req):
+        from ..staff import messages as sm
+        b = await body(req)
+        return J(await run_in_threadpool(sm.set_state, db, ctx_of(req), req.path_params["id"], b.get("state")))
+
     @handler
     async def customers_all(req):
         from ..sales import customers as cu
@@ -5406,6 +5441,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
         Route("/api/shortage-book/{id}/conversions/{cid}/mark", shortage_book_mark, methods=["POST"]),
         Route("/api/shortage-book/images/{id}", shortage_book_image),
+        Route("/api/staff-messages", staff_messages_view, methods=["GET", "POST"]),
+        Route("/api/staff-messages/people", staff_messages_people),
+        Route("/api/staff-messages/summary", staff_messages_summary),
+        Route("/api/staff-messages/{id}/seen", staff_messages_seen, methods=["POST"]),
+        Route("/api/staff-messages/{id}/state", staff_messages_state, methods=["POST"]),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
