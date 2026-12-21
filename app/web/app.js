@@ -6321,18 +6321,20 @@ function renderBackup(b) {
         <label class="f">+ نسخة من كل أسبوع لآخر <input class="narrow" type="number" name="keep_weekly" min="0" max="52" value="${c.keep_weekly}"> أسابيع</label>
         <p class="muted">النسخ اليومية والأسبوعية حتى إذا اكتُشف خطأ بعد أيام، تجد نسخة سابقة له.</p></div>
       <div><b>نسخة خارج الجهاز</b>
-        <label class="f">ذاكرة فلاش أو قرص خارجي أو مجلد Google Drive على الجهاز (المسار كامل)
+        <label class="f">ذاكرة فلاش أو قرص خارجي على الجهاز — مش فولدر بيتزامن مع النت (المسار كامل)
           <input name="offsite_dir" value="${esc(c.offsite_dir)}" placeholder="E:\\نسخ الصيدلية" dir="auto"></label>
+        ${b.offsite_drive_unchecked ? `<p class="badge b-warn">⚠ اسم الفولدر مفيهوش برنامج مزامنة، بس مش قادر أتأكد إن حرف القرص ده بيوصل لفين (ويندوز مردّش) — اتأكد إنه مش فولدر بيتزامن مع النت</p>` : ""}
         <label class="f">على الفلاشة: آخر <input class="narrow" type="number" name="offsite_keep_last" min="1" max="100" value="${c.offsite_keep_last ?? 10}"> نسخ</label>
         <label class="f">+ نسخة من كل يوم لآخر <input class="narrow" type="number" name="offsite_keep_daily" min="0" max="60" value="${c.offsite_keep_daily ?? 7}"> يوم</label>
         <label class="f">+ نسخة من كل أسبوع لآخر <input class="narrow" type="number" name="offsite_keep_weekly" min="0" max="52" value="${c.offsite_keep_weekly ?? 4}"> أسابيع</label>
         <p class="muted">الفلاشة ليها عدد نسخ لوحدها عشان ماتتمليش؛ ولو اتملت، أقدم نسخة عليها بتتمسح الأول.</p>
+        ${b.offsite_cloud ? `<p class="badge b-warn">⚠ ${BK_CARD.cloud_folder}</p>` : ""}
         ${!c.offsite_dir ? `<p class="badge b-warn">⚠ لا توجد نسخة خارج الجهاز — إذا تعطل الجهاز ستضيع النسخ معه</p>`
           : b.offsite_stale ? `<p class="badge b-warn">⚠ آخر نسخة خارج الجهاز ${st.offsite_at ? esc(st.offsite_at.slice(0, 10)) : "لا يوجد"}${st.offsite_error ? ` — ${esc(st.offsite_error)}` : ""}</p>`
           : `<p class="badge b-ok">✓ آخر نسخة خارج الجهاز ${esc(stamp(st.offsite_at))}</p>`}</div>
       <div class="row"><button class="btn">احفظ</button><button class="btn secondary" type="button" id="bkNow">اعمل نسخة الآن</button></div>
     </form>
-    ${bkLocalHtml(b.local)}
+    ${bkLocalHtml(b.local, b.local_cloud)}
     <details class="mt"><summary>النسخ الموجودة (${b.files.length}) — المساحة ${MB(b.total_bytes)} — المجلد ${esc(b.folder)}</summary>
       <table><tbody>${b.files.map((f) => `<tr><td dir="ltr">${esc(f.name)}</td><td>${MB(f.bytes)}</td><td>${f.auto ? "تلقائي" : "يدوي / قبل تحديث"}</td></tr>`).join("")}</tbody></table></details>`;
   $("#bkForm").addEventListener("submit", async (e) => {
@@ -6366,10 +6368,11 @@ function renderBackup(b) {
 }
 // Owner 15/12/2026: nothing of the program's on C (Windows is reinstalled by formatting it); the backups on D. The
 // server copies every backup to the new folder and checks each one before it switches; the old ones stay.
-function bkLocalHtml(l) {
+function bkLocalHtml(l, cloud) {
   if (!l) return "";
   return `<div class="panel mt" id="bkLocal"><b>مكان النسخ الاحتياطي على الجهاز</b>
     <p>المكان الحالي: <b dir="ltr" data-raw>${esc(l.folder)}</b></p>
+    ${cloud ? `<p class="badge b-warn">⚠ المكان ده بيتزامن مع النت — النسخ بتطلع من جهاز الصيدلية؛ غيّر المكان من هنا</p>` : ""}
     ${l.env ? `<p class="badge b-warn">⚠ المكان متحدد من إعداد تشغيل البرنامج، وهو الأقوى من الاختيار هنا</p>`
       : `<form id="bkLocalForm" class="row"><label class="f">المكان الجديد (المسار كامل على قرص الجهاز)
           <input name="local_dir" value="${esc(l.chosen)}" placeholder="D:\\PharmacyBackups" dir="ltr"></label>
@@ -12476,6 +12479,7 @@ const BK_CARD = {
   scheduler_dead: "النسخ التلقائي متوقف",
   scheduler_stuck: "نسخة احتياطية بدأت ولم تنتهِ",
   incomplete: "النسخة ناقصها ملفات فواتير",
+  cloud_folder: "النسخ بتروح على فولدر بيتزامن مع النت — غيّرها من جهاز الصيدلية",
 };
 function backupCard(b) {
   if (!b) return "";

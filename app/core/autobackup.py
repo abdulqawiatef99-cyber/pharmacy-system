@@ -9,8 +9,9 @@
 - A registered attachment (invoice file, transfer screenshot) that is missing or changed on disk does
   not stop the backups: the database is backed up, the file is named "-auto-incomplete", the owner is
   warned with the file names, and the newest complete backup is never pruned.
-- Off-site copy: the newest backup is also copied to a folder the owner picks (USB disk,
-  external drive, a Google Drive folder synced on the PC), with its own retention (offsite_keep_*, default
+- Off-site copy: the newest backup is also copied to a folder the owner picks (USB disk or an
+  external drive on this PC; a folder that syncs to the internet is refused, and a folder saved before that
+  check keeps working with a warning on the screen instead of being blocked), with its own retention (offsite_keep_*, default
   10 / 7 / 4), applied after each copy is written and checked; when that folder is full, copies there go
   before the copy only to make room for it, the ones that retention drops first. Each PC copies into
   its own subfolder there (the PC's name plus a random tag kept in the data folder) and prunes only that
@@ -59,6 +60,7 @@ KEEP_LIMITS = (("keep_last", 1, 100), ("keep_daily", 0, 60), ("keep_weekly", 0, 
                ("offsite_keep_last", 1, 100), ("offsite_keep_daily", 0, 60), ("offsite_keep_weekly", 0, 52))
 OFFSITE_MARGIN_BYTES = 64 * 1024 ** 2   # room left on the flash drive beyond the new backup itself
 OFFSITE_STALE_DAYS = 3
+CLOUD_CACHE_SECONDS = 60         # how long a "is this a sync folder?" answer is reused: health() is polled
 # "-auto-incomplete": the database inside is good but a registered attachment was missing or changed
 NAME = re.compile(r"^pharmacy-backup-(\d{8})-(\d{6})(?:-\d+)?-auto(-incomplete)?\.zip$")
 INCOMPLETE = "-auto-incomplete.zip"
@@ -69,7 +71,7 @@ STALE_NOTIFY_HOURS = 24          # one notification a day while it stays stale
 STUCK_SECONDS = 45 * 60          # a single run longer than this is reported as stuck
 MIN_FREE_BYTES = 1024 ** 3       # warn below 1 GiB free, or below twice (database + last backup)
 # reasons that are a warning (the data is still being backed up); every other reason is an error
-WARNINGS = ("low_disk", "offsite_stale", "incomplete")
+WARNINGS = ("low_disk", "offsite_stale", "cloud_folder", "incomplete")
 # one short line per reason for the screen (F114), worst first; the same wording as the notifications
 LINES = {"failed": "آخر نسخة احتياطية تلقائية فشلت",
          "never": "لم تُعمل أي نسخة احتياطية منذ تشغيل البرنامج",
@@ -79,6 +81,7 @@ LINES = {"failed": "آخر نسخة احتياطية تلقائية فشلت",
          "stale": "النسخة الاحتياطية التلقائية متأخرة",
          "low_disk": "مساحة القرص قليلة للنسخ الاحتياطي",
          "offsite_stale": "النسخة الموجودة خارج الجهاز قديمة",
+         "cloud_folder": "نسختك على فولدر بيتزامن مع النت (ون درايف أو دروب بوكس أو جوجل درايف) — غيّرها من جهاز الصيدلية",
          "incomplete": "النسخة الاحتياطية ناقصها ملفات فواتير"}
 
 _instance: "AutoBackup | None" = None
@@ -242,6 +245,7 @@ class AutoBackup:
         self.run_started: float | None = None        # time.monotonic() while a run is in progress
         self.restarts = 0
         self._own = {"a": 0, "n": 0}                 # audit rows / notifications written by the current run
+        self._cloud_cache: dict[str, tuple[float, bool]] = {}   # folder text -> (monotonic, answer)
         # Database.change_marker() as it will read once this run's own writes are in, if nobody else wrote (e7)
         self._clean: str | None = None
 
@@ -313,6 +317,18 @@ class AutoBackup:
                     # drive letter the owner mapped himself (Z:) is still allowed.
                     raise ValidationFailed("مسار شبكة (\\\\server\\share) مرفوض للنسخ الاحتياطي؛ استخدم قرصًا "
                                            "متصلًا بالجهاز (زي Z:) أو فلاشة، وبعدين اضبطه من هنا")
+                # checked when the folder changes (the screen always sends it): an old setting never blocks the
+                # other settings, and its own warning is the screen's to show (review P2). "Changed" is the folder,
+                # not the text: a trailing separator or different capitals is the same folder on Windows (review
+                # 848 v2, P3-2).
+                old_dir = str(cfg.get("offsite_dir") or "").strip()
+                try:
+                    changed = not old_dir or Path(old_dir).resolve() != p.resolve()
+                except (OSError, ValueError):
+                    changed = d != old_dir
+                if changed and (backup_location.cloud_synced(p) or backup_location.cloud_synced(p.resolve())):
+                    from .messages import msg
+                    raise ValidationFailed(msg("backup.cloud_folder"), code="backup_cloud_folder")
                 off, local = p.resolve(), self.backup_dir.resolve()
                 if off == local or backup_location._inside(off, local) or backup_location._inside(local, off):
                     raise ValidationFailed("هذا هو مجلد النسخ نفسه على الجهاز؛ اختر ذاكرة فلاش أو قرصًا آخر")
@@ -684,6 +700,29 @@ class AutoBackup:
         want = st.get("last_bytes")
         return isinstance(want, int) and want > 0 and size != want
 
+    def _cloud_folder(self, folder) -> bool:
+        """Is this folder one that a known sync program copies to the internet? (review 848 P1-2: the check on
+        saving only runs when the folder changes, so a folder saved before it keeps taking every backup and has to
+        be named on the screen.) Cheap: no disk read, only the path, the environment and, on Windows, the mapped
+        drive's own target."""
+        d = str(folder or "").strip()
+        if not d:
+            return False
+        now = time.monotonic()
+        hit = self._cloud_cache.get(d)
+        if hit is not None and now - hit[0] < CLOUD_CACHE_SECONDS:
+            return hit[1]
+        p = Path(d)
+        try:
+            # resolve() follows a junction or a link, so a backups folder that is a junction into OneDrive is caught
+            # (review 848 v3: abspath did not, and lost that). It costs a filesystem walk, which is why the answer
+            # is kept for CLOUD_CACHE_SECONDS: health() is polled, this is not a per-request path.
+            answer = backup_location.cloud_synced(p) or backup_location.cloud_synced(p.resolve())
+        except (OSError, ValueError):
+            answer = backup_location.cloud_synced(p)
+        self._cloud_cache[d] = (now, answer)
+        return answer
+
     def health(self, *, detail: bool = False) -> dict:
         """One summary of "is the pharmacy's data being backed up?", cheap enough to poll: two small files
         and one look at the newest backup file, no database query. Safe for every signed-in user
@@ -727,6 +766,14 @@ class AutoBackup:
         off = self._when(st.get("offsite_at"))
         if cfg.get("offsite_dir") and good and (off is None or now - off > timedelta(days=OFFSITE_STALE_DAYS)):
             reasons.append("offsite_stale")          # a folder is set, there is a backup, and no recent copy of it
+        cloud = self._cloud_folder(cfg.get("offsite_dir"))
+        local_cloud = self._cloud_folder(self.backup_dir)
+        if cloud or local_cloud:
+            # a folder saved before this check (or by hand in the settings file) still gets every backup: refusing
+            # the copy now would leave the pharmacy with no off-device copy at all, which is worse than the leak.
+            # The same goes for the backups' own folder when Windows moved the program's data into OneDrive. Both
+            # are named here, on the backup screen and on the home card, and the owner changes them himself.
+            reasons.append("cloud_folder")
         if st.get("last_warning"):
             reasons.append("incomplete")
         level = "ok" if not reasons else "warning" if all(r in WARNINGS for r in reasons) else "error"
@@ -735,7 +782,8 @@ class AutoBackup:
                "last_fresh_at": fresh.isoformat(timespec="seconds") if fresh else None,
                "last_fail_at": st.get("last_fail_at"), "age_min": age, "limit_min": limit, "scheduler": scheduler,
                "scheduler_restarts": self.restarts, "low_disk": bool(st.get("low_disk")),
-               "free_bytes": st.get("free_bytes"), "reasons": reasons}
+               "free_bytes": st.get("free_bytes"), "reasons": reasons,
+               "offsite_cloud": cloud, "local_cloud": local_cloud}
         if detail:
             out["last_error"] = st.get("last_error")
         return out
@@ -887,10 +935,18 @@ class AutoBackup:
         shown = {k: v for k, v in st.items() if k not in ("fingerprint", "db_changes")}
         by_org = shown.get("last_warning_files")
         shown["last_warning_files"] = (by_org or {}).get(ctx.org_id, []) if isinstance(by_org, dict) else []
+        offsite = str(cfg.get("offsite_dir") or "").strip()
+        offsite_cloud = self._cloud_folder(offsite)
         return {"settings": cfg, "state": shown, "health": self.health(detail=True), "local": self.local_info(),
                 "folder": str(self.backup_dir), "next_at": due.isoformat(timespec="minutes") if due else None,
-                "offsite_stale": bool(cfg.get("offsite_dir")) and (
+                "offsite_stale": bool(offsite) and (
                     not off or datetime.fromisoformat(off) < datetime.now() - timedelta(days=OFFSITE_STALE_DAYS)),
+                "offsite_cloud": offsite_cloud,
+                "local_cloud": self._cloud_folder(self.backup_dir),
+                # never both: when the folder's own name already names a client, the screen says that and nothing
+                # else (review 848 v3: the panel showed «syncs to the internet» and «was not checked» together)
+                "offsite_drive_unchecked": bool(offsite) and not offsite_cloud
+                and backup_location.drive_unchecked(Path(offsite)),
                 "total_bytes": sum(f.stat().st_size for f in files),
                 "files": [{"name": f.name, "bytes": f.stat().st_size, "auto": bool(NAME.match(f.name)),
                            "at": datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="minutes")}
