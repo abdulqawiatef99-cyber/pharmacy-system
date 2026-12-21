@@ -1779,3 +1779,76 @@ MESSAGES.update({
         "en": "That PIN is too easy to guess: choose another",
     },
 })
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ كشكول النواقص بالشكل الجديد
+    "shortage_chat.off": {
+        "ar": "كشكول النواقص بالشكل الجديد مغلق. يفتحه المالك من شاشة الكشكول أولًا، والشاشة القديمة تعمل كما هي",
+        "en": "The new shortage book screen is closed. The owner opens it from the shortage book screen first; "
+              "the old screen works as it is",
+    },
+    "shortage_chat.owner_only": {
+        "ar": "فتح وإغلاق كشكول النواقص بالشكل الجديد للمالك فقط",
+        "en": "Only the owner opens or closes the new shortage book screen",
+    },
+    "shortage_chat.switch_invalid": {
+        "ar": "اختر فتح الشكل الجديد أو إغلاقه",
+        "en": "Choose whether to open the new screen or close it",
+    },
+    "shortage_chat.reply_missing": {
+        "ar": "الرسالة التي تردّ عليها غير موجودة في هذه الصيدلية",
+        "en": "The message being answered is not in this pharmacy",
+    },
+    "shortage_chat.message_missing": {
+        "ar": "الرسالة غير موجودة: حدّث الشاشة",
+        "en": "Message not found: refresh the screen",
+    },
+    "shortage_chat.conversion_missing": {
+        "ar": "هذا الصنف غير محوَّل من هذه الرسالة: حدّث الشاشة",
+        "en": "That item was not converted from this message: refresh the screen",
+    },
+    "shortage_chat.converted_already": {
+        "ar": "هذا الصنف محوَّل من هذه الرسالة بالفعل",
+        "en": "That item is already converted from this message",
+    },
+    "shortage_chat.mark_invalid": {
+        "ar": "العلامة غير صحيحة: اختر مطلوب أو وصل أو إزالة العلامة",
+        "en": "The mark is not valid: choose requested, arrived, or no mark",
+    },
+    "shortage_chat.mark_later": {
+        "ar": "الحالتان «وصل جزئي» و«ملغي» تُكتبان مع دورة الطلب الكاملة، وليستا في هذه النسخة",
+        "en": "The states partly arrived and cancelled come with the full order cycle; they are not in this version",
+    },
+    "shortage_chat.mark_step": {
+        "ar": "لا يمكن تغيير العلامة من {current} إلى {next} في خطوة واحدة: أزل العلامة الحالية أولًا",
+        "en": "The mark cannot change from {current} to {next} in one step: remove the current mark first",
+    },
+    "shortage_chat.mark_none": {
+        "ar": "بدون علامة",
+        "en": "no mark",
+    },
+    "shortage_chat.mark_requested": {
+        "ar": "مطلوب",
+        "en": "requested",
+    },
+    "shortage_chat.mark_arrived": {
+        "ar": "وصل",
+        "en": "arrived",
+    },
+    "shortage_chat.decision_invalid": {
+        "ar": "اختر قبول الاقتراح أو رفضه",
+        "en": "Choose to accept the suggestion or to reject it",
+    },
+    "shortage_chat.suggestion_missing": {
+        "ar": "الاقتراح غير موجود أو حُسم بالفعل",
+        "en": "The suggestion is not there, or it was already decided",
+    },
+    "shortage_chat.already_short": {
+        "ar": "الصنف ناقص في القائمة بالفعل: ستُضاف ملاحظتك إلى ملاحظته",
+        "en": "The item is already on the shortage list: your note is added to its note",
+    },
+    "shortage_chat.in_open_order": {
+        "ar": "الصنف في طلبية لم تكتمل بعد: ستُضاف ملاحظتك إلى ملاحظته",
+        "en": "The item is in an order that is not complete yet: your note is added to its note",
+    },
+})

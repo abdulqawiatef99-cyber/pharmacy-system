@@ -1,0 +1,212 @@
+"""المساعد المحلي لكشكول النواقص: يقرأ نص الرسالة ويقترح الصنف والكمية — يقترح فقط ولا يكتب شيئًا.
+
+The owner asked for an assistant inside the shortage book that reads the message and suggests the item and the
+quantity (21/12/2026), and the agreed plan added one thing to it: a message may name more than one item
+(«أموكسيسيلين وبنادول»), and the assistant may propose a card for each of them, each accepted on its own. It
+never splits a message into records by itself: its only write is its own suggestion row, and the real write
+stays `shortage_book.convert()` in the hand of the person who holds `shortages.convert`.
+
+This module is free, offline, deterministic and answers in milliseconds:
+- it turns each piece of the sentence into a search query and a quantity; the matching itself is
+  `catalog.search.search`, which already knows the pharmacy's Arabic spellings, its learned aliases, its
+  supplier codes and its barcodes;
+- one clear winner becomes a card. Two close candidates, or nothing close enough, produce no card at all: the
+  assistant says nothing rather than guess between two strengths or two forms;
+- the quantity comes only from what the person wrote. A sentence with no number gets no quantity, and the card
+  then offers the item alone;
+- every suggestion carries the reason it was made, and the candidates it saw, so a person can check it and a
+  rejected suggestion can teach the vocabulary file later.
+"""
+from __future__ import annotations
+
+import re
+
+from ..catalog import normalize
+from ..catalog import search as catalog_search
+from ..core.numbers import DIGIT_TABLE
+from ..core.permissions import Context
+from ..db import Database
+
+# الأرقام كما تُكتب في المحادثة: ٢ و 2، وكلمات مثل «اتنين» و«نص» و«ربع».
+_NUMBER_WORDS: dict[str, int] = {
+    "واحد": 1, "واحدة": 1, "اتنين": 2, "اثنين": 2, "اتنتين": 2, "تلاتة": 3,
+    "ثلاثة": 3, "تلات": 3, "اربعة": 4, "أربعة": 4, "اربع": 4, "خمسة": 5, "خمس": 5, "ستة": 6, "ست": 6,
+    "سبعة": 7, "سبع": 7, "تمانية": 8, "ثمانية": 8, "تمن": 8, "تسعة": 9, "تسع": 9, "عشرة": 10, "عشر": 10,
+    "عشرين": 20, "عشرون": 20, "تلاتين": 30, "ثلاثين": 30, "خمسين": 50, "مية": 100, "مائة": 100,
+}
+# كلمات الوحدة: تُزال من نص البحث حتى يبقى اسم الصنف وحده، ولا تُقرأ كمية.
+_UNIT_WORDS = {
+    "علبة", "علب", "علبه", "شريط", "شرايط", "شرائط", "كيس", "اكياس", "أكياس", "امبول", "أمبول", "امبولات",
+    "برطمان", "برطمانات", "زجاجة", "زجاجه", "كرتونة", "كرتونه", "كراتين", "باكت", "باكيت", "بوكس", "دستة",
+    "وحدة", "وحدات", "قطعة", "قطع", "حبة", "حبات", "قرص", "اقراص", "أقراص", "لبوس", "نقط", "فيال",
+}
+# كلمات الحالة التي لا تعني صنفًا: «خلص» و«ناقص» و«اطلب» تقال في كل رسالة تقريبًا.
+_STOP_WORDS = {
+    "خلص", "خلصت", "ناقص", "ناقصة", "مش", "غير", "موجود", "موجودة", "مفيش", "لا", "يوجد", "اطلب", "اطلبوا",
+    "محتاج", "محتاجين", "عايز", "عايزين", "من", "على", "في", "الرف", "الرفوف", "الصيدلية",
+    "المخزن", "باقي", "فاضل", "كام", "منه", "منها", "برجاء", "لو", "سمحت", "يا", "ريت", "ياريت", "مطلوب",
+    "وصل", "وصلت", "وصلوا", "جديد", "الكمية", "عدد", "برشام", "دوا", "علاج", "صنف", "الصنف", "هذا", "هذه",
+    "خلصوا", "ناقصين", "محتاجينه", "محتاجينها", "برضه", "كمان", "تاني", "تانى",
+}
+_NUM = re.compile(r"^\d{1,6}$")
+# صيغ المثنى: «علبتين» كمية ٢، وهي كلمة واحدة لا رقم بجانبها.
+_DUAL = {"علبتين": 2, "شريطين": 2, "كيسين": 2, "برطمانين": 2, "امبولتين": 2, "أمبولتين": 2, "كرتونتين": 2,
+         "باكيتين": 2, "زجاجتين": 2, "قرصين": 2, "حبتين": 2, "قطعتين": 2}
+# ما يجعل الرقم كمية: كلمة وحدة قبله أو بعده، أو كلمة «عدد».
+_QTY_LEAD = {"عدد", "كمية", "الكمية"}
+
+# فاصل بين صنفين داخل رسالة واحدة: سطر جديد، فاصلة، علامة جمع، شرطة، أو «و» بين كلمتين.
+_SEP = re.compile(r"[\n\r،,;؛+&/|]|\s+and\s+", re.IGNORECASE)
+MAX_SUGGESTIONS = 5      # سقف الاقتراحات المحفوظة للرسالة الواحدة (الخطة، البند ١٢)
+MAX_CANDIDATES = 5       # سقف الأصناف المحفوظة مع كل اقتراح
+
+
+def quantity(text: str) -> int | None:
+    """الكمية المكتوبة في الرسالة: كلمة عدد، أو رقم بجانبه وحدة («٣ علب»). رقم وحده داخل اسم الصنف
+    مثل «٥٠٠» في «اموكسيسيلين ٥٠٠» ليس كمية، ولا يُخترع منه شيء."""
+    if not isinstance(text, str):
+        return None
+    words = [w for w in (re.sub(r"[^\w\u0621-\u064A]", "", raw) for raw in text.translate(DIGIT_TABLE).split()) if w]
+    for w in words:
+        if w in _NUMBER_WORDS:
+            return _NUMBER_WORDS[w]
+        if w in _DUAL:
+            return _DUAL[w]
+    for i, w in enumerate(words):
+        if not _NUM.match(w):
+            continue
+        n = int(w)
+        if not 1 <= n <= 100000:          # نفس حد الكمية في شاشة النواقص (suppliers.QTY_MAX)
+            continue
+        prev = words[i - 1] if i else ""
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        if prev in _UNIT_WORDS or nxt in _UNIT_WORDS or prev in _QTY_LEAD:
+            return n
+    return None
+
+
+def query_text(text: str) -> str:
+    """نص البحث: الرسالة بعد إزالة الأرقام وكلمات الوحدة وكلمات الحالة، فيبقى اسم الصنف وحده."""
+    if not isinstance(text, str):
+        return ""
+    plain = text.translate(DIGIT_TABLE)
+    words = []
+    for raw in plain.split():
+        word = re.sub(r"[^\w\u0621-\u064A%]", "", raw)
+        if (not word or word.isdigit() or word in _UNIT_WORDS or word in _DUAL or word in _STOP_WORDS
+                or word in _NUMBER_WORDS):
+            continue
+        words.append(word)
+    return " ".join(words)[:100]
+
+
+def _split_wa(chunk: str) -> list[str]:
+    """«اموكسيسيلين وبنادول» جزءان: «و» الملتصقة بأول الكلمة تفصل صنفين، ولا تفصل «وصل» ولا «واحد» ولا
+    «وحدة» عن كلامها، لأنها كلمات حالة أو وحدة أو عدد لا أسماء أصناف."""
+    parts, cur = [], []
+    for w in chunk.split():
+        if w == "و":
+            if cur:
+                parts.append(" ".join(cur))
+                cur = []
+            continue
+        bare = w[1:] if (w.startswith("و") and len(w) > 2) else ""
+        if (bare and cur and bare not in _STOP_WORDS and bare not in _NUMBER_WORDS
+                and bare not in _UNIT_WORDS and w not in _STOP_WORDS and w not in _NUMBER_WORDS
+                and w not in _UNIT_WORDS):
+            parts.append(" ".join(cur))
+            cur = [bare]
+        else:
+            cur.append(w)
+    if cur:
+        parts.append(" ".join(cur))
+    return parts
+
+
+def segments(text: str) -> list[str]:
+    """أجزاء الرسالة: كل جزء قد يكون صنفًا. رسالة بلا فاصل ترجع جزءًا واحدًا هو نصها كله."""
+    if not isinstance(text, str):
+        return []
+    out: list[str] = []
+    for chunk in _SEP.split(text):
+        out.extend(_split_wa(chunk))
+    parts = [p.strip() for p in out if p.strip()]
+    return parts or ([text.strip()] if text.strip() else [])
+
+
+def _score(item: dict, query: str, rank: int) -> int:
+    """ثقة المطابقة من 0 إلى 1000: اسم مكتوب كما هو 1000، وبداية الاسم 850، وبعدها ترتيب البحث يتناقص."""
+    want = normalize.normalize_text(query)
+    if not want:
+        return 0
+    names = [normalize.normalize_text(item.get("name_ar")), normalize.normalize_text(item.get("name_en"))]
+    if want in names:
+        return 1000
+    if any(n and (n.startswith(want) or want.startswith(n)) for n in names if n):
+        return 850
+    return max(300, 700 - rank * 60)
+
+
+MIN_SCORE = 850        # أقل من ذلك لا كارت: المساعد لا يخمّن
+CLEAR_LEAD = 120       # الفارق بين الأول والتاني: لو قريبين، لا كارت
+
+
+def suggest_one(db: Database, ctx: Context, text: str, limit: int = 8) -> dict | None:
+    """اقتراح واحد لجزء واحد من الرسالة، أو لا شيء. لا يكتب أي شيء: يُرجع ما يراه، وshortage_book هو من
+    يحفظ السطر."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if not ctx.can("items.read"):          # من لا يقرأ الأصناف لا يُقترح له صنف
+        return None
+    q = query_text(text)
+    if not q:
+        return None
+    try:
+        found = catalog_search.search(db, ctx, q, limit=limit).get("items") or []
+    except Exception:                      # البحث لا يوقف رسالة أبدًا: أسوأ نتيجة ألا يقترح شيئًا
+        return None
+    scored = []
+    for rank, item in enumerate(found):
+        if item.get("is_service") or item.get("status") not in (None, "active"):
+            continue                       # خدمة أو صنف موقوف لا يدخل قائمة النواقص أصلًا
+        scored.append((_score(item, q, rank), item))
+    if not scored:
+        return None
+    scored.sort(key=lambda pair: -pair[0])
+    top_score, top = scored[0]
+    if top_score < MIN_SCORE:
+        return None
+    if len(scored) > 1 and top_score - scored[1][0] < CLEAR_LEAD:
+        return None                        # صنفان قريبان (تركيزان، شكلان): لا تخمين
+    return {
+        "item_id": top["id"],
+        "name_ar": top.get("name_ar"),
+        "name_en": top.get("name_en"),
+        "pack_size": top.get("pack_size"),
+        "base_unit_name": top.get("base_unit_name"),
+        "qty": quantity(text),
+        "score": top_score,
+        "reason": "exact" if top_score >= 1000 else ("prefix" if top_score >= 850 else "match"),
+        "candidates": [{"item_id": i["id"], "name_ar": i.get("name_ar"), "name_en": i.get("name_en"),
+                        "score": s} for s, i in scored[:MAX_CANDIDATES]],
+    }
+
+
+def suggest(db: Database, ctx: Context, text: str) -> list[dict]:
+    """اقتراح لكل صنف في الرسالة، حتى MAX_SUGGESTIONS، بلا تكرار للصنف الواحد. رسالة بلا فاصل تُجرَّب
+    كاملة مرة واحدة؛ رسالة بأجزاء يُجرَّب كل جزء وحده، فإن لم يعطِ جزءٌ شيئًا لا يُخترع له كارت."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    parts = segments(text)
+    for part in parts:
+        s = suggest_one(db, ctx, part)
+        if s and s["item_id"] not in seen:
+            seen.add(s["item_id"])
+            out.append(s)
+        if len(out) >= MAX_SUGGESTIONS:
+            break
+    if not out and len(parts) > 1:         # فاصل لم يكن بين صنفين (نص فيه «و» عادية): الرسالة كلها مرة واحدة
+        s = suggest_one(db, ctx, text)
+        if s:
+            out.append(s)
+    return out
