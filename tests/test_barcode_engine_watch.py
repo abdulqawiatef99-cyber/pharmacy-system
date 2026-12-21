@@ -55,6 +55,9 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   // the screen closes the camera while a frame is still being read, and that frame does hold a code
   use(async () => { await sleep(40); return CODE; });
   out.closedMidFrame = await run({ timeoutMs: 200 }, 250, async (w) => { await sleep(10); w.stop(); });
+  // the time limit passes while a frame is still being read, and that reading then fails
+  use(async () => { await sleep(60); throw new Error("late"); }, { moduleUrl: "file:///nowhere/missing.js" });
+  out.failsLate = await run({ timeoutMs: 20 }, 250);
   console.log(JSON.stringify(out));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -87,6 +90,9 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
 
     def test_a_reader_that_fails_says_so_once_and_the_time_limit_stays_quiet(self):
         self.ended("fails", [["error"]])
+
+    def test_a_reading_that_fails_after_the_time_limit_is_not_a_second_message(self):
+        self.ended("failsLate", [["unreadable"]])
 
     def test_closing_the_camera_ends_it_in_silence(self):
         self.ended("closed", [])
