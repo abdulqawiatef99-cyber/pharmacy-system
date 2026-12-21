@@ -37,6 +37,25 @@ def run_node(case, script, *args, behind=None):
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
+# Owner 20/12/2026: a one-piece (or service) line's quantity is a typed field on the line now; a packed line still
+# shows its boxes and strips in a <b>. A test asks for the number the cashier sees, wherever the screen puts it.
+# Review 20/12: on a typed field this is the text in the field, and that text may not be saved yet (a refused
+# quantity, or a number the save has not taken). A test that means «the quantity the invoice will be saved with»
+# must read the field's data-was (the quantity it was drawn from) or wait for the save; lineQty alone can pass on a
+# number the server never took.
+QTY = r"""
+  const QTYFN = () => {
+    window.lineQty = (row) => {
+      const f = row && row.querySelector(".qty [data-qty]");
+      if (f) return f.value;
+      const b = row && row.querySelector(".qty b");
+      return b ? b.innerText : "";
+    };
+  };
+  await p.addInitScript(QTYFN);       // any reload of the page
+  await p.evaluate(QTYFN);            // and the page that is already open
+"""
+
 LOGIN = r"""
   const b = await chromium.launch();
   const p = await b.newPage();

@@ -20,6 +20,7 @@ from app.catalog.search import search
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import DBTestCase, OWNER_PW, needs_browser
+from tests.pos_browser import QTY
 from tests.test_api import APICase
 
 JS = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
@@ -58,6 +59,7 @@ const { chromium } = require('playwright');
   await p.waitForSelector('#loginForm');
   await p.evaluate(async ([u, w]) => fetch('/api/auth/login', { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ username: u, password: w }) }), [user, pw]);
+""" + QTY + r"""
   await p.goto(base + '/#/pos');
   await p.waitForSelector('#posQ');
   await p.locator('#posQ').pressSequentially('تجربة', { delay: 60 });       // a person typing, no Enter
@@ -71,7 +73,7 @@ const { chromium } = require('playwright');
   await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
   await p.waitForTimeout(800);
   const linesAfterScan = await p.locator('table.cart [data-minus]').count();
-  const qty = await p.locator('table.cart tbody tr .qty b').first().innerText();
+  const qty = await p.evaluate(() => lineQty(document.querySelector('table.cart tbody tr')));
   // Codex on #42: a slow answer for "صنف" arrives after the text became "1" -> it must not show
   await p.route('**/api/items?q=*', async (route) => { await new Promise((r) => setTimeout(r, 1200)); await route.continue(); });
   await p.locator('#posQ').fill('');
@@ -87,7 +89,7 @@ const { chromium } = require('playwright');
   await p.locator('#posQ').pressSequentially(code2, { delay: 5 }); await p.keyboard.press('Enter');
   await p.waitForTimeout(3500);
   const linesAfterTwoScans = await p.locator('table.cart [data-minus]').count();
-  const qtys = await p.locator('table.cart tbody tr .qty b').allInnerTexts();
+  const qtys = await p.evaluate(() => [...document.querySelectorAll('table.cart tbody tr')].map((r) => lineQty(r)));
   console.log(JSON.stringify({ listed, linesAfterTyping, linesAfterScan, qty, staleShown, linesAfterTwoScans, qtys }));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

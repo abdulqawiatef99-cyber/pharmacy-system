@@ -9243,12 +9243,15 @@ function keepTypedQty() {
   // owner 20/12/2026: the typed quantity of a single-unit line survives the redraw too (the line stays editable)
   cart?.querySelectorAll("[data-qty]").forEach((inp) => {
     if (inp.value !== inp.defaultValue || inp === active)
-      kept.push({ line: inp.dataset.qty, key: "qty", value: inp.value, focus: inp === active, at: inp.selectionStart });
+      kept.push({ line: inp.dataset.qty, was: inp.dataset.was, key: "qty", value: inp.value, focus: inp === active,
+                  at: inp.selectionStart });
   });
   return () => kept.forEach((k) => {
     if (k.key === "qty") {                       // the typed quantity field of a single-unit line
       const inp = $(`[data-qty="${CSS.escape(k.line)}"]`, $("#posCart"));
-      if (!inp) return;
+      // the line's saved quantity moved under the typed text (its own save landed, or + / − stepped it): the
+      // field shows what is saved now, not the number it was drawn from, as the box/strip pair already does
+      if (!inp || inp.dataset.was !== k.was) return;
       inp.value = k.value;
       if (k.focus) { inp.focus(); try { inp.setSelectionRange(k.at, k.at); } catch { /* not a text field */ } }
       return;
@@ -9325,7 +9328,7 @@ function renderCart(findings = null) {
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
             ? `<b>${qtyText(l.qty_base, l.item)}</b>`
-            : `<input class="qn qtyin" data-qty="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
+            : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
           ${l.item.pack_size > 1 && !l.item.is_service ? `<div class="qty mix" data-qline="${esc(l.id)}" data-was="${l.qty_base}">
             <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
             <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
@@ -9384,7 +9387,10 @@ function renderCart(findings = null) {
     const save = async () => {
       if (POS.redrawing || !inp.isConnected) return;
       const q = typedLineQty(inp.value);
-      if (q == null) { toast("الكمية غير صحيحة: اكتب عدد صحيح", true); renderCart(); return; }
+      if (q == null) {                       // never saved: the field goes back to the number the line holds
+        inp.value = String(l.qty_base);
+        toast("الكمية غير صحيحة: اكتب عدد صحيح", true); renderCart(); return;
+      }
       if (q === l.qty_base) return;
       if (q === 0) return dropLine(l);
       await patchLine(l.id, { qty_base: q });

@@ -9,14 +9,14 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, a, bb, bId] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   const H = { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' };
   await p.goto(base + '/#/pos');
@@ -53,7 +53,7 @@ const { chromium } = require('playwright');
   await p.waitForSelector('#payGiven:not([disabled])');
   await p.locator('#payGiven').click();
   await p.keyboard.type('200', { delay: 80 });
-  await p.waitForFunction(() => /^2\b/.test([...document.querySelectorAll('table.cart tbody tr .qty b')].map((b) => b.innerText).join(' ').match(/\d+/g)?.slice(-1)[0] ?? ''), null, { timeout: 15000 });
+  await p.waitForFunction(() => /^2\b/.test([...document.querySelectorAll('table.cart tbody tr')].map((r) => lineQty(r)).join(' ').match(/\d+/g)?.slice(-1)[0] ?? ''), null, { timeout: 15000 });
   out.givenAfterCheck = await p.locator('#payGiven').inputValue();
   out.focusAfterCheck = await p.evaluate(() => document.activeElement.id);
   await p.unrouteAll({ behavior: 'ignoreErrors' });

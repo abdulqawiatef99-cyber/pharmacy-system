@@ -18,7 +18,7 @@ from app.catalog import service as cat
 from app.core.numbers import MAX_SAFE, normalize_digits, whole_number
 from app.inventory import service as inv
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase, H
 
 AR = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
@@ -100,7 +100,7 @@ SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, code, pno, cid, itemName] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   p.on('dialog', (d) => d.accept());
   await p.evaluate(async () => {
@@ -187,8 +187,8 @@ const { chromium } = require('playwright');
   out.typedQty = await box.inputValue();
   await p.keyboard.press('Enter');
   await until(() => !document.querySelector('dialog[open]'), 'dialog closed');
-  await until(() => /^3\b/.test(document.querySelector('table.cart tbody tr .qty b')?.innerText ?? ''), 'line qty');
-  out.lineQty = await p.locator('table.cart tbody tr .qty b').first().innerText();
+  await until(() => /^3\b/.test(lineQty(document.querySelector('table.cart tbody tr'))), 'line qty');
+  out.lineQty = await p.evaluate(() => lineQty(document.querySelector('table.cart tbody tr')));
   globalThis.__step = '3-tender';
   await p.keyboard.press('F10');
   const tender = await p.waitForSelector('#payGiven');
