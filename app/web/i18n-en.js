@@ -4767,4 +4767,5 @@ window.I18N_EN = {
 "الأسماء التي ليست تحت .local لم تدخل شهادة الصيدلية:": "Names that are not under .local were left out of the pharmacy certificate:",
 "افتح البرنامج بعنوان الجهاز على الشبكة، أو اجعل الاسم ينتهي بـ .local.": "Open the program by the PC's address on the network, or make the name end in .local.",
 "العنوان بقى:": "The address is now:",
+"بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.": "After HTTPS is switched, every phone signs in again once.",
 };
