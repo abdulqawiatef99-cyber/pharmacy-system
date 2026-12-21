@@ -6175,9 +6175,16 @@ function renderLan(n) {
       ${n.lan ? `<button class="btn secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
     </div>
     ${!n.launcher ? `<p class="muted">يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى.</p>` : ""}`;
-  const restart = async (b) => {
+  const restart = async (b, plain = "") => {
     b.textContent = "يعيد البرنامج تشغيل نفسه…";
-    const wait = async () => { try { await fetch("/api/health"); location.reload(); } catch { setTimeout(wait, 1500); } };
+    if (plain) {        // this page came from the https address, and that address is closed now: go to the plain one
+      b.insertAdjacentHTML("afterend", `<p class="mt" id="lanPlain">العنوان بقى: <a class="lan-url" dir="ltr" href="${esc(plain)}">${esc(plain)}</a></p>`);
+      setTimeout(() => { location.href = plain; }, 9000);
+      return;
+    }
+    // redirect: "manual": on the plain address the answer after switching https on is a move to the https one. That
+    // answer already says the program is back, and following it from here would fail for ever
+    const wait = async () => { try { await fetch("/api/health", { redirect: "manual" }); location.reload(); } catch { setTimeout(wait, 1500); } };
     setTimeout(wait, 4000);
   };
   $("#lanGo").addEventListener("click", async (e) => {
@@ -6191,7 +6198,8 @@ function renderLan(n) {
     e.target.disabled = true;
     try {
       const r = await api("/api/system/network", { method: "PUT", body: { https: !n.https } });
-      if (r.restarting) restart(e.target); else renderLan(await api("/api/system/network"));
+      const plain = n.https && location.protocol === "https:" && n.plain_port ? `http://${location.hostname}:${n.plain_port}/` : "";
+      if (r.restarting) restart(e.target, plain); else renderLan(await api("/api/system/network"));
     } catch (err) { e.target.disabled = false; toast(err.message, true); }
   });
 }

@@ -604,10 +604,31 @@ class TestSwitchingHttpsOnAndOff(APICase):
         r = self.phone_https.post("/api/auth/logout", headers=H)
         self.assertEqual(r.status_code, 200, r.text)
         cleared = r.headers.get_list("set-cookie")
-        for name in ("pharm_sid", "pharm_sid_s", "pharm_register", "pharm_register_s"):
+        for name in ("pharm_sid", "pharm_sid_s"):
             self.assertTrue(any(c.startswith(name + "=") and ("Max-Age=0" in c or "expires" in c.lower())
                                 for c in cleared), name)
         self.assertEqual(self.phone_https.get("/api/me").status_code, 401)
+
+    def test_logout_leaves_the_device_bound_to_its_drawer(self):
+        """Codex P1 on 886: the owner binds the second till, signs out, and the cashier signs in on it. The drawer's
+        cookie says which device this is, not who is signed in, so signing out never takes it away."""
+        for phone in (self.phone_https, self.phone_plain):
+            self._sign_in(phone)
+            made = phone.post("/api/settings/registers", json={"name": f"درج {phone.base_url.scheme}"}, headers=H)
+            self.assertIn(made.status_code, (200, 201), made.text)
+            rid = max(r["id"] for r in phone.get("/api/settings/registers").json()["registers"])
+            bound = phone.post("/api/settings/registers/bind", json={"register_id": rid}, headers=H)
+            self.assertEqual(bound.status_code, 200, bound.text)
+            r = phone.post("/api/auth/logout", headers=H)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertFalse([c for c in r.headers.get_list("set-cookie") if c.startswith("pharm_register")])
+            self._sign_in(phone)
+            self.assertEqual(phone.get("/api/settings/registers").json()["current"]["id"], rid)
+
+    def test_the_screen_is_told_the_plain_port_to_go_back_to(self):
+        self.mobile.plain_port = 8123
+        self._sign_in(self.phone_https)
+        self.assertEqual(self.phone_https.get("/api/system/network").json()["plain_port"], 8123)
 
 
 class TestTheKillSwitch(APICase):
