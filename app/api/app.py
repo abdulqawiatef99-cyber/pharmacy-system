@@ -3905,6 +3905,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
 
     @handler
+    async def proc_keep_box(req):
+        """The whole-box rule: the owner's switch, or one item's own answer when item_id is given."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        if b.get("item_id"):
+            return J(pp.set_keep_box_item(db, ctx_of(req), b["item_id"], b.get("keep")))
+        return J(pp.set_keep_box(db, ctx_of(req), enabled=b.get("enabled")))
+
+    @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
         b = await body(req)
@@ -5555,6 +5564,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/message", proc_message, methods=["POST"]),
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
+        Route("/api/procurement/keep-box", proc_keep_box, methods=["POST"]),
         Route("/api/procurement/clearance", clearance_offer),
         Route("/api/procurement/clearance/price", clearance_price, methods=["POST"]),
         Route("/api/procurement/clearance.xlsx", clearance_xlsx, methods=["POST"]),

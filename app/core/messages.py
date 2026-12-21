@@ -2462,3 +2462,19 @@ MESSAGES.update({
         "en": "«{name}» has no public price: enter it in the item card first",
     },
 })
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ قاعدة العلبة الكاملة في الطلبية
+    "keepbox.owner_only": {
+        "ar": "تشغيل قاعدة العلبة الكاملة وإيقافها للمالك فقط",
+        "en": "Only the owner turns the whole-box rule on or off",
+    },
+    "keepbox.choice_invalid": {
+        "ar": "اختر تشغيل قاعدة العلبة الكاملة أو إيقافها",
+        "en": "Choose to turn the whole-box rule on or off",
+    },
+    "keepbox.reason": {
+        "ar": "لا توجد علبة كاملة على الرف (الباقي {qty} وحدة): علبة لمن يطلب علبة",
+        "en": "No whole box on the shelf ({qty} units left): one box for whoever asks for a box",
+    },
+})

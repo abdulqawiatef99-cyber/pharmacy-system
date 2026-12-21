@@ -4867,4 +4867,12 @@ window.I18N_EN = {
 "يدفع المشتري": "The buyer pays",
 "خسارة": "Loss",
 "الصنف موجود في القائمة": "The item is already in the list",
+
+"علبة كاملة دائمًا": "Always a whole box",
+"القاعدة العامة": "General rule",
+"أوقف القاعدة": "Turn the rule off",
+"شغّل القاعدة": "Turn the rule on",
+"✓ قاعدة العلبة الكاملة تعمل: الصنف المنتظم الذي بقي منه شريط أو شريطان تُضاف له علبة (ما عدا الغالي والثلاجة).": "✓ The whole-box rule is on: a steady item with only a strip or two left gets a box (not the expensive and fridge items).",
+"قاعدة العلبة الكاملة مغلقة: إذا بقي من الصنف شريط أو شريطان تُضاف له علبة لمن يطلب علبة.": "The whole-box rule is off: when only a strip or two of an item are left, it adds a box for whoever asks for a box.",
+"نعم": "Yes",
 };

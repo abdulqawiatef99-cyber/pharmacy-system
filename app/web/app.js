@@ -276,6 +276,7 @@ const I18N_AFTER = { "صورة": "pictures", "اختلاف": "differences", "ت�
 // words that come next to numbers ("3 فاتورة", "76.45 ج", "5 يوم") and a few fixed bits
 const NUM = "(\\d[\\d.,]*)";
 const I18N_FULL_TEXT = [
+  [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
   [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
   [/غير موجود عند: (.*)/g, "Not available at: $1"],
@@ -8930,7 +8931,7 @@ async function viewProcurement() {
     </form>
     <div class="row" id="prChips">${PR_CHIPS.map(([k, t]) => `<button type="button" class="chip tgl" data-chip="${k}">${t}</button>`).join("")}
       <label class="f">المورد <select id="prSupSel"><option value="">كل الموردين</option></select></label></div>
-    <p class="muted" id="prCounts"></p>
+    <p class="muted" id="prCounts"></p><div id="prKeep"></div>
   </section>
   <section class="panel"><div class="tablewrap"><table>
     <thead><tr><th>الصنف</th><th>الحالة</th><th>الرصيد</th><th>وصل ومش متسجل</th><th>متطلب</th>
@@ -8977,7 +8978,8 @@ async function viewProcurement() {
     document.querySelectorAll(".prP").forEach((th) => th.classList.toggle("on", th.dataset.p === st.period));
     $("#prBody").innerHTML = v.map((r) => `<tr class="${r.shown ? "" : "muted"}"><td>${esc(r.label)}${r.asked ? ` <span class="badge b-warn">مطلوب</span>` : ""}${r.supply ? ` <span class="badge">مستلزمات</span>` : ""}
       <div class="muted">${r.reasons.map(esc).join("<br>")}</div>
-      <button type="button" class="chip tgl prPrice" data-id="${esc(r.item_id)}">السعر اتغيّر؟</button></td>
+      <button type="button" class="chip tgl prPrice" data-id="${esc(r.item_id)}">السعر اتغيّر؟</button>
+      ${st.keep?.enabled && st.keep.can_pick && r.pack_size > 1 ? `<label class="f">علبة كاملة دائمًا <select class="prKeepSel" data-id="${esc(r.item_id)}"><option value="">القاعدة العامة</option><option value="1" ${r.keep_box === true ? "selected" : ""}>نعم</option><option value="0" ${r.keep_box === false ? "selected" : ""}>لا</option></select></label>` : ""}</td>
       <td><span class="badge ${CLASS_AR[r.class][1]}">${CLASS_AR[r.class][0]}</span></td>
       <td>${r.on_hand}</td><td>${r.arrived || "—"}</td><td>${r.on_order || "—"}</td>
       ${["7", "14", "30"].map((p) => `<td class="${p === st.period ? "on" : "muted"}">${r.qty[p]}</td>`).join("")}
@@ -9136,7 +9138,7 @@ async function viewProcurement() {
         }
       }
     }
-    st.all = out.all_suppliers;
+    st.all = out.all_suppliers; st.keep = out.keep_box; drawKeep();
     st.sups = Object.fromEntries(out.all_suppliers.map((s) => [s.id, s.name]));
     $("#prSupSel").innerHTML = `<option value="">كل الموردين</option>${out.all_suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
     if (st.sup && !st.sups[st.sup]) st.sup = "";
@@ -9174,7 +9176,22 @@ async function viewProcurement() {
     if (o[r.item_id]) { delete o[r.item_id]; PR_ORDER.set(o); } else add(r);
     draw();
   });
-  $("#prBody").addEventListener("change", (e) => {
+  const drawKeep = () => {
+    const k = st.keep, box = $("#prKeep"); if (!k || !box) return;
+    box.innerHTML = k.enabled || k.can_switch ? `<div class="row"><span class="${k.enabled ? "" : "muted"}">${k.enabled ? "✓ قاعدة العلبة الكاملة تعمل: الصنف المنتظم الذي بقي منه شريط أو شريطان تُضاف له علبة (ما عدا الغالي والثلاجة)." : "قاعدة العلبة الكاملة مغلقة: إذا بقي من الصنف شريط أو شريطان تُضاف له علبة لمن يطلب علبة."}</span>
+      ${k.can_switch ? `<button type="button" class="btn small secondary" id="prKeepTog">${k.enabled ? "أوقف القاعدة" : "شغّل القاعدة"}</button>` : ""}</div>` : "";
+    $("#prKeepTog")?.addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { await api("/api/procurement/keep-box", { method: "POST", body: { enabled: !k.enabled } }); await load(); } catch (er) { toast(er.message, true); e.target.disabled = false; }
+    });
+  };
+  $("#prBody").addEventListener("change", async (e) => {
+    const kb = e.target.closest(".prKeepSel");
+    if (kb) {
+      try { await api("/api/procurement/keep-box", { method: "POST", body: { item_id: kb.dataset.id, keep: kb.value === "" ? null : kb.value === "1" } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+      await load().catch((er) => toast(er.message, true)); return;
+    }
     const s = e.target.closest(".prSup");
     if (s) {
       st.pick[s.dataset.id] = s.value;
