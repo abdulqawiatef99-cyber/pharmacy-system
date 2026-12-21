@@ -312,8 +312,9 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
     with db.transaction():
         if on_device:               # M-024: the calibration stays with the device that saved it
             before = save_calibration(db, ctx, device)
-            audit.record(db, ctx, "settings.label_calibration", "register", str(ctx.register_id),
-                         before=before, after=device)
+            if any(before.get(k) != device[k] for k in device):   # a save that changed nothing leaves no audit row
+                audit.record(db, ctx, "settings.label_calibration", "register", str(ctx.register_id),
+                             before=before, after=device)
         if png is not _KEEP:
             audit.record(db, ctx, "settings.receipt_logo", "organization", ctx.org_id,
                          after=logo.store(db, ctx.org_id, png))
