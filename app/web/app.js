@@ -6097,6 +6097,12 @@ function printLook(dataUrl) {
     img.src = dataUrl;
   });
 }
+// the shaping line on this screen: a fact he can read himself, never a warning (جزء ج, 21/12)
+const SHAPING_LABEL = "تشكيل الحروف العربية على الإيصال (raqm): ";
+const shapingLine = (pr) => pr.shaping
+  ? "متاح — الإصدار " + `<span dir="ltr">${esc(pr.shaping_version || "?")}</span>`
+  : "غير متاح على هذا الجهاز";
+
 async function renderReceiptCfg(c) {
   const order = (await api("/api/settings/sales")).line_order;
   const rcfg = ME.permissions.includes("settings.manage") ? await api("/api/settings/rounding") : { step: 0, manual_limit: 0 };
@@ -6133,6 +6139,7 @@ async function renderReceiptCfg(c) {
       <datalist id="prnList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("")}</datalist>
       <p class="muted">اختر طابعة الإيصال من القائمة (طابعات ويندوز على هذا الجهاز) أو اكتب tcp:IP:9100 لطابعة شبكة. مع الطباعة المباشرة يُفتح الدرج تلقائيًا مع أي تحصيل نقدي (حسب الإعداد فوق). browser = الإيصال يُطبع من المتصفح والخزينة لا يُفتح.${pr.env !== "none" ? ` فارغ = إعداد الجهاز القديم (${esc(pr.env)}).` : " فارغ = من المتصفح."}</p>
       ${pr.shaping ? "" : `<p><b>⚠ تشكيل الحروف العربية (raqm) غير متاح على هذا الجهاز: سيُطبع الإيصال من المتصفح، ولن يُفتح الدرج إلا إذا اختيرت الطابعة.</b></p>`}
+      ${pr.shaping ? `<p class="muted">${SHAPING_LABEL}${shapingLine(pr)}</p>` : ""}
       <div class="row"><button type="button" class="btn small secondary" id="rcTest">اطبع صفحة تجربة</button><button type="button" class="btn small secondary" id="rcKick">افتح الدرج تجربة</button></div></fieldset>
     <fieldset class="lblp"><legend>شكل الملصق</legend>
       <label class="f">الباركود على الملصق <select name="label_barcode_source">
