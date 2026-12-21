@@ -52,7 +52,6 @@ class SlipCase(APICase):
 
 
 class TestTheSlipPrintsLikeEveryOtherPaper(SlipCase):
-    @unittest.skipUnless(escpos.shaping_available(), "The receipt picture needs libraqm (missing on Windows CI)")
     def test_the_short_slip_reaches_the_receipt_printer(self):
         sid = self.close_shift()
         self.printer()
@@ -84,7 +83,6 @@ class TestTheSlipPrintsLikeEveryOtherPaper(SlipCase):
 
 
 class TestTheSlipKeepsItsOwnReaderRule(SlipCase):
-    @unittest.skipUnless(escpos.shaping_available(), "The receipt picture needs libraqm (missing on Windows CI)")
     def test_the_owner_prints_the_slip_of_the_shift_he_closed(self):
         sid = self.close_shift()
         self.printer()

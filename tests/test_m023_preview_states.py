@@ -4,8 +4,6 @@ slip looks like before printing a real one. The preview now has a sample per sta
 import re
 from pathlib import Path
 
-import unittest
-
 from app.printing import escpos, service as ps, settings as rs
 from tests.test_api import APICase, H
 
@@ -71,7 +69,6 @@ class TestPreviewStates(APICase):
         self.assertIn("ألغاها: مدير تجريبي", self.texts(out, "small"))
         self.assertFalse(any("المرتجع خلال" in t for t in self.texts(out, "small")))   # no return policy on a void
 
-    @unittest.skipUnless(escpos.shaping_available(), "The receipt picture needs libraqm (missing on Windows CI)")
     def test_each_state_is_a_different_picture_and_an_unknown_one_falls_back(self):
         self.http_login()
 

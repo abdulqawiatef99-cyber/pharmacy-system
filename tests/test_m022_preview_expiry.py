@@ -2,8 +2,6 @@
 The preview's synthetic sale had no lots, and the expiry line is built from the line's lots, so switching
 the option on changed nothing on the screen: the owner had to print a real invoice to see it. The preview
 now carries lots the way a real sale line does. Synthetic data only."""
-import unittest
-
 from app.printing import escpos, service as ps, settings as rs
 from tests.test_api import APICase, H
 
@@ -31,7 +29,6 @@ class TestPreviewExpiry(APICase):
         self.assertFalse(rs.DEFAULTS["show_expiry"])
         self.assertEqual(self.expiry_rows(self.lines()), [])
 
-    @unittest.skipUnless(escpos.shaping_available(), "The receipt picture needs libraqm (missing on Windows CI)")
     def test_the_preview_picture_changes_with_the_option(self):
         """Through the real settings call: the toggle reaches the bitmap the owner looks at."""
         self.http_login()
