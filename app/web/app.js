@@ -80,6 +80,14 @@ function mixedQty(packs, units, ps) {
   const q = p * Math.max(1, ps || 1) + u;
   return q > 0 && Number.isSafeInteger(q) ? q : null;
 }
+// owner 20/12/2026: «الكمية لازم يكون ينفع تتعدل كتابة مش بس علامة + و -». A whole number of base units typed
+// into the line's own field, or null when the text is not one (empty, a fraction, a letter): the screen says so
+// and leaves the line as it was, never saves a guess. «0» is a real 0 here — the caller removes the line, exactly
+// as the − button does at 1.
+function typedLineQty(text) {
+  const t = digits(text).trim();
+  return /^\d{1,6}$/.test(t) ? Number(t) : null;
+}
 // stocktake (ADR-021): the counted quantity is the same box + unit pair a sale line asks for (UX-27), and a
 // typed «0» is a real count («مفيش على الرف»), which is why this is not mixedQty: base units out, whole parts only.
 // An EMPTY pair is not a count of zero: it is refused (null), so a stray Enter on the empty form saves nothing
@@ -9539,7 +9547,22 @@ function keepTypedQty() {
       kept.push({ line: box.dataset.qline, was: box.dataset.was, key: inp.hasAttribute("data-qp") ? "qp" : "qu",
                   value: inp.value, focus: inp === active, at: inp.selectionStart });
   }));
+  // owner 20/12/2026: the typed quantity of a single-unit line survives the redraw too (the line stays editable)
+  cart?.querySelectorAll("[data-qty]").forEach((inp) => {
+    if (inp.value !== inp.defaultValue || inp === active)
+      kept.push({ line: inp.dataset.qty, was: inp.dataset.was, key: "qty", value: inp.value, focus: inp === active,
+                  at: inp.selectionStart });
+  });
   return () => kept.forEach((k) => {
+    if (k.key === "qty") {                       // the typed quantity field of a single-unit line
+      const inp = $(`[data-qty="${CSS.escape(k.line)}"]`, $("#posCart"));
+      // the line's saved quantity moved under the typed text (its own save landed, or + / − stepped it): the
+      // field shows what is saved now, not the number it was drawn from, as the box/strip pair already does
+      if (!inp || inp.dataset.was !== k.was) return;
+      inp.value = k.value;
+      if (k.focus) { inp.focus(); try { inp.setSelectionRange(k.at, k.at); } catch { /* not a text field */ } }
+      return;
+    }
     const box = $(`[data-qline="${CSS.escape(k.line)}"]`, $("#posCart"));
     if (!box || box.dataset.was !== k.was) return;
     const inp = box.querySelector(`[data-${k.key}]`);
@@ -9639,7 +9662,9 @@ function renderCart(findings = null) {
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
-          <b>${qtyText(l.qty_base, l.item)}</b><button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
+          ${l.item.pack_size > 1 && !l.item.is_service
+            ? `<b>${qtyText(l.qty_base, l.item)}</b>`
+            : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
           ${l.item.pack_size > 1 && !l.item.is_service ? `<div class="qty mix" data-qline="${esc(l.id)}" data-was="${l.qty_base}">
             <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
             <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
@@ -9681,17 +9706,57 @@ function renderCart(findings = null) {
       inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); inp.blur(); $("#posQ")?.focus(); } });
     });
   });
-  // UX-27 review: a quantity typed in the line's fields and not saved yet is the base for + / −
+  // UX-27 review: a quantity typed in the line's fields and not saved yet is the base for + / −. owner 20/12: the
+  // typed number field of a one-piece line counts as well — reading only the box/strip pair made + step the saved
+  // quantity while the field's own save was still on its way (typed 6, pressed +, and the line landed at 2 or 5).
   const typedQty = (l) => {
     const box = $(`[data-qline="${CSS.escape(l.id)}"]`, $("#posCart"));
-    return (box && mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size)) || l.qty_base;
+    if (box) return mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size) || l.qty_base;
+    const inp = $(`[data-qty="${CSS.escape(l.id)}"]`, $("#posCart"));
+    const q = inp ? typedLineQty(inp.value) : null;
+    return q == null ? l.qty_base : q;
   };
-  $("#posCart").querySelectorAll("[data-plus]").forEach((b) => b.addEventListener("click", () => { const l = line(b.dataset.plus); const q = typedQty(l); patchLine(l.id, { qty_base: q + step(l, q) }); }));
-  $("#posCart").querySelectorAll("[data-minus]").forEach((b) => b.addEventListener("click", async () => {
-    const l = line(b.dataset.minus), q = typedQty(l), n = q - step(l, q);     // Codex on #490: the typed quantity's step
-    if (n <= 0) { SALE = await api(`/api/sales/${SALE.id}/lines/${l.id}`, { method: "DELETE" }); renderCart(); renderSide(); }
-    else patchLine(l.id, { qty_base: n });
-  }));
+  // owner 20/12/2026: the quantity is typed on the line itself (single-unit and service lines, which have no box
+  // and strip pair to type in). Saved once when the cashier leaves the field or presses Enter; a text that is not a
+  // whole number changes nothing and says so; the server still refuses beyond stock.
+  $("#posCart").querySelectorAll("[data-qty]").forEach((inp) => {
+    const l = line(inp.dataset.qty);
+    const save = async () => {
+      if (POS.redrawing || !inp.isConnected) return;
+      const q = typedLineQty(inp.value);
+      if (q == null) {                       // never saved: the field goes back to the number the line holds
+        inp.value = String(l.qty_base);
+        toast("الكمية غير صحيحة: اكتب عدد صحيح", true); renderCart(); return;
+      }
+      if (q === l.qty_base) return;
+      if (q === 0) return dropLine(l);
+      await patchLine(l.id, { qty_base: q });
+    };
+    inp.addEventListener("focus", () => inp.select());
+    inp.addEventListener("change", save);
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); inp.blur(); $("#posQ")?.focus(); } });
+  });
+  // One change, not two: a number typed and + / − pressed straight away (the field never left) is saved by the
+  // field's own blur, so the step waits for that save and counts from what the line holds then. Both writes are
+  // tracked in POS.saving, so F9 and the next step wait for them too (review 20/12, P2).
+  const stepLine = async (id, dir) => {
+    const l = line(id), typed = typedQty(l);
+    if (POS.saving) await POS.saving.catch(() => {});
+    const now = (SALE.lines || []).find((x) => x.id === id) || l;
+    const q = typed !== l.qty_base ? typed : now.qty_base;        // what the cashier wrote wins over the old line
+    const n = q + dir * step(l, q);
+    if (n > 0) return patchLine(l.id, { qty_base: n });
+    return dropLine(l);
+  };
+  // «٠» or − at 1 takes the line off, with the same POS.saving every other line change keeps
+  const dropLine = (l) => {
+    POS.saving = api(`/api/sales/${SALE.id}/lines/${l.id}`, { method: "DELETE" })
+      .then((d) => { SALE = d; renderCart(); renderSide(); return true; })
+      .catch((er) => { toast(er.message, true); renderCart(); return false; });
+    return POS.saving;
+  };
+  $("#posCart").querySelectorAll("[data-plus]").forEach((b) => b.addEventListener("click", () => stepLine(b.dataset.plus, 1)));
+  $("#posCart").querySelectorAll("[data-minus]").forEach((b) => b.addEventListener("click", () => stepLine(b.dataset.minus, -1)));
   // UX-27 PR2: typing in one field fills the other; the typed one is what is saved (and remembered)
   const sendDisc = (id, mode, text) => {
     const body = discBody(mode, text);
