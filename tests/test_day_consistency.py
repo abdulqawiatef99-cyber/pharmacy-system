@@ -9,9 +9,11 @@ from app.reports import invoices, owner
 from app.reports.service import sales_report
 from app.sales import channels, contracts
 from tests.test_cashier_acceptance import Base
+from tests.clockpin import pinned_day
 from app.core.clock import local_today
 
 D = local_today().isoformat()
+load_tests = pinned_day(D)
 
 
 class TestDay(Base):

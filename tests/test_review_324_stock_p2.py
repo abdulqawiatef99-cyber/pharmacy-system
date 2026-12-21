@@ -14,9 +14,11 @@ from app.core.clock import local_today
 from app.inventory import service as inv
 from app.procurement.service import Procurement, import_consumption
 from tests.helpers import DBTestCase
+from tests.clockpin import pinned_day
 
 T = local_today()       # the pharmacy's day (Cairo), never the PC's: a machine in another zone
                         # was asking the report for yesterday while the sale was filed under today
+load_tests = pinned_day(T)
 GTIN = "0106221025012345"
 G = "\x1d"
 

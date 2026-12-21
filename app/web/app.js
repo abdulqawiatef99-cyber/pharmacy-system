@@ -279,6 +279,18 @@ const I18N_FULL_TEXT = [
   // item 15: the day the program started selling is inside the sentence
   [/⚠ البرنامج بيبيع من (\S+) بس: صنف «ماتباعش» ممكن يكون اتباع على البرنامج القديم قبلها\./g,
     "⚠ The program has been selling only since $1: an item «not sold» may have sold on the old program before that."],
+  // SA-01 phase 1: the PC names are inside the sentences, so full-text patterns, never keys written with 0s
+  [/✕ الجهاز ده \(([^)]*)\) مش جهاز بيانات الصيدلية \(([^)]*)\)\. أي بيع هنا مش هيوصل للجهاز الرئيسي — ماتبيعش عليه وبلّغ المالك\./g,
+    "✕ This PC ($1) is not the pharmacy's data PC ($2). A sale here does not reach the main PC — do not sell on it and tell the owner."],
+  [/⚠ البرنامج على الجهاز ده قديم \(فيه تحديث مستني من ([\d.,]+) يوم\) — بلّغ المالك يحدّثه\./g,
+    "⚠ The program on this PC is old (an update has been waiting $1 days) — tell the owner to update it."],
+  [/✕ الجهاز المسجل هو \(([^)]*)\)، والجهاز ده \(([^)]*)\)\. أي بيع هنا مش بيوصل للجهاز المسجل\./g,
+    "✕ The recorded PC is ($1), and this PC is ($2). A sale here does not reach the recorded PC."],
+  [/✓ الجهاز ده \(([^)]*)\) هو جهاز بيانات الصيدلية\./g, "✓ This PC ($1) is the pharmacy's data PC."],
+  [/✕ النسخة دي معمولة على جهاز تاني: \(([^)]*)\)\. لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش\./g,
+    "✕ This backup was made on another PC: ($1). If that is not the PC you want to go back to, do not restore it."],
+  // UI P1-1: a colleague's invoice line — the seller's name and the time are inside the sentence
+  [/الفاتورة (\d*) باعها (.+) \(([^)]*)\)/g, "Invoice $1 sold by $2 ($3)"],
   // the shift opening warning: the numbers are inside the sentence, so a full-text pattern with capture groups
   [/⚠ الشيفت فتح بأكثر من الفكة المتبقية بـ([\d.,]+) ج \(الفكة المتبقية ([\d.,]+) ج\)\. الفرق مسجّل في الأوديت ووصل إشعار للمالك/g,
     "⚠ Shift opened with more than the float left, by $1 EGP (the float left is $2 EGP). The gap is in the audit and the owner was notified"],
@@ -548,6 +560,51 @@ function confirmSimilarItem(err) {
     ? confirm(`يوجد صنف مشابه: ${names}\nهل أنت متأكد أنه صنف مختلف؟`)
     : confirm(`يوجد صنف مشابه: ${names}\nإضافته تاني محتاجة موافقة المالك أو المدير. تكمل؟`);
 }
+// UI P1-3 (full review 15/12): a screen the person may open with his own password but not with the quick PIN
+// sign-in. The honest answer is «sign in with your password»; the owner's or manager's approval stays as a second
+// choice (a late-night delivery is received by the pharmacist himself, not by waking the owner).
+async function pinLimitedChoice(details, message) {
+  let dlg = $("#pinLimitedDlg");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "pinLimitedDlg"; document.body.append(dlg); }
+  dlg.innerHTML = `<form method="dialog" class="approve">
+    <h2>دي محتاجة دخول بكلمة المرور</h2>
+    <p class="badge b-warn">⚠ ${esc(details?.label || message)}</p>
+    <p class="muted">إنت داخل بالرقم السري، وده بيفتح البيع والمرتجع بس. ادخل بكلمة المرور بتاعتك وهتفتح الشاشة من غير موافقة حد.</p>
+    <div class="row mt"><button class="btn" value="password">ادخل بكلمة المرور</button>
+      <button class="btn secondary" value="approve">اطلب موافقة المالك أو المدير</button>
+      <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
+  </form>`;
+  dlg.showModal();
+  return await new Promise((resolve) => {
+    dlg.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = e.submitter?.value || "cancel"; dlg.close(); resolve(v); }, { once: true });
+    dlg.addEventListener("cancel", () => resolve("cancel"), { once: true });
+  });
+}
+// The way back to his own password. The page is reloaded on purpose (review of item 7, P1): a box that was open
+// (a new customer at the sale screen), a «saving» flag or a disabled screen would otherwise stay over the login
+// form. The same warnings as «خروج» come first; the user name and the screen he asked for survive the reload.
+const LOGIN_PREFILL_KEY = "pharm-login-prefill";
+async function signInWithPassword() {
+  const warn = [];
+  if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+  try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
+  if (warn.length && !confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return false;
+  try { sessionStorage.setItem(LOGIN_PREFILL_KEY, JSON.stringify({ user: ME?.user?.username || "", back: routeHash() })); } catch { /* private mode: no prefill */ }
+  staffUiStop(); STAFF_UI = null;
+  await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+  screenMemory.clearAll();
+  // one real load and nothing drawn before it: the reloaded page finds no session and opens the sign-in by
+  // itself (a hash change first drew a sign-in form the reload then wiped — typed text could be lost)
+  location.reload();
+  return true;
+}
+function takeLoginPrefill() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(LOGIN_PREFILL_KEY) || "null");
+    sessionStorage.removeItem(LOGIN_PREFILL_KEY);
+    return v && typeof v === "object" ? v : null;
+  } catch { return null; }
+}
 async function askApproval(details, message, method, path, operation) {
   let list = [];
   try { list = (await api("/api/approvers")).approvers; } catch { /* offline */ }
@@ -757,10 +814,18 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   // one approval per distinct permission the action needs (a late restricted return of someone else's
   // invoice needs four), each added to the same token; a permission asked twice means it was not granted
   const perm = data?.error?.details?.permission;
-  if (!quiet403 && !r.ok && r.status === 403 && data?.error?.code === "approval_required" && _approvals < API_MAX_APPROVALS
-      && !_asked.includes(perm) && data.error.details?.challenge) {
+  if (!quiet403 && !r.ok && r.status === 403 && ["approval_required", "pin_session_limited"].includes(data?.error?.code)
+      && _approvals < API_MAX_APPROVALS && !_asked.includes(perm) && data.error.details?.challenge) {
     // the person left that screen: no box here, and the write is not sent again from this one
     if (sentFrom && (sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH)) throw approvalLeftScreen();
+    // UI P1-3: his own right, cut only by the PIN sign-in — his password first, the approval second
+    if (data.error.code === "pin_session_limited") {
+      const choice = await pinLimitedChoice(data.error.details, data.error.message);
+      if (choice === "password" && await signInWithPassword()) return new Promise(() => {});   // the page reloads
+      if (choice !== "approve") {
+        const err = new Error(data.error.message); err.code = data.error.code; err.details = data.error.details; throw err;
+      }
+    }
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
@@ -1247,6 +1312,11 @@ async function route() {
     $("#navShortageBook").hidden = !ME.permissions.includes("shortages.book");
     $("#navOwnerRep").hidden = !ME.permissions.includes("sales.totals");
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
+    // UI P1-3 (full review 15/12): every other link to a screen this person cannot open is not drawn — a PIN
+    // sign-in carries fewer rights, and «الشراء» / «الجرد» / «المصروفات» used to open an approval box instead
+    document.querySelectorAll("#topbar nav a[data-nav]").forEach((a) => {
+      if (!a.id && SCREENS[a.dataset.nav]?.[1]) a.hidden = !canScreen(a.dataset.nav);
+    });
     if (!ME.ui) { try { ME.ui = await api("/api/settings/ui"); } catch { ME.ui = null; } }   // login answers without it
     applyNav();
     applyTopbar();
@@ -1265,6 +1335,12 @@ async function route() {
     refreshBackupAlert(); route.backupTimer = setInterval(refreshBackupAlert, 300000);
   }
   if (ME && !route.badgeChecked) { route.badgeChecked = true; checkUpdateBadge(); }
+  // SA-01 phase 1: «not the pharmacy's data PC» / «this PC's program is old», for every signed-in person
+  if (!ME) { showDeviceAlert(null); clearInterval(route.deviceTimer); route.deviceTimer = null; route.deviceUser = null; }
+  else if (route.deviceUser !== ME.user.id) {
+    route.deviceUser = ME.user.id; clearInterval(route.deviceTimer);
+    refreshDeviceAlert(); route.deviceTimer = setInterval(refreshDeviceAlert, 300000);
+  }
   // (د) the top menu brings a screen back the way it was left; a back link to the list opens the list
   if (await screenEnter(hash)) return;
   document.querySelectorAll("[data-nav]").forEach((a) =>
@@ -1300,6 +1376,29 @@ function showBackupAlert(h) {
   for (const id of ["#bkBadge", "#bkBadgeSys"]) { const x = $(id); if (x) x.hidden = !(h && h.warn); }
   const bk = $("#bkBadge");
   if (bk) bk.title = h && h.warn ? (h.failed ? "النسخة الاحتياطية فشلت" : "النسخة الاحتياطية متأخرة") : "";
+}
+// SA-01 phase 1 (full review 15/12): every copy of the program runs on its own data. A server that is not the
+// PC the owner recorded as the pharmacy's data PC shows a red line to everyone — a sale here does not reach the
+// main PC. Before the owner records it nothing shows here: he is asked on «البرنامج والنسخ الاحتياطي» only, so no
+// screen moves down for a line nobody else can act on.
+async function refreshDeviceAlert() {
+  if (!ME || document.hidden) { if (!ME) showDeviceAlert(null); return; }
+  const user = ME.user.id;
+  try { const d = await api("/api/system/device-alert"); if (ME?.user.id === user) showDeviceAlert(d); } catch { /* offline: keep what is shown */ }
+}
+function deviceAlertText(d) { return deviceAlertLines(d).join(" "); }
+function deviceAlertLines(d) {
+  const lines = [];
+  if (d.other_pc) lines.push(`✕ الجهاز ده (${d.this_pc || "غير معروف"}) مش جهاز بيانات الصيدلية (${d.home}). أي بيع هنا مش هيوصل للجهاز الرئيسي — ماتبيعش عليه وبلّغ المالك.`);
+  if (d.outdated) lines.push(`⚠ البرنامج على الجهاز ده قديم (فيه تحديث مستني من ${d.outdated_days} يوم) — بلّغ المالك يحدّثه.`);
+  return lines;
+}
+function showDeviceAlert(d) {
+  const bar = $("#deviceAlert");
+  if (!bar) return;
+  const text = d ? deviceAlertText(d) : "";
+  bar.hidden = !text;
+  bar.innerHTML = d ? deviceAlertLines(d).map((l) => `<div>${esc(l)}</div>`).join("") : "";
 }
 // #202: red banner while the last stock integrity check found balances that do not match the stock ledger
 async function refreshStockAlert() {
@@ -2159,6 +2258,9 @@ async function viewLogin() {
     <label class="f">كلمة المرور <input name="password" type="password" autocomplete="current-password" required></label><br>
     <button class="btn" type="submit">دخول</button>
   </form>`;
+  const prefill = takeLoginPrefill();   // UI P1-3: back from a PIN sign-in to his own password
+  if (prefill?.user) { $("#loginForm").username.value = prefill.user; $("#loginForm").password.focus(); }
+  const back = typeof prefill?.back === "string" && /^#\/[\w\-/]*$/.test(prefill.back) && prefill.back !== "#/login" ? prefill.back : null;
   let quickUser = null;
   document.querySelectorAll("[data-u]").forEach((b) => b.addEventListener("click", () => {
     quickUser = b.dataset.u;
@@ -2179,7 +2281,7 @@ async function viewLogin() {
     try {
       const r = await api("/api/auth/login", { method: "POST",
         body: { username: f.get("username"), password: f.get("password") } });
-      ME = r.me; location.hash = "#/home";
+      ME = r.me; location.hash = back || "#/home";
     } catch (err) { toast(err.message, true); }
   });
 }
@@ -5734,10 +5836,32 @@ async function viewRegisters() {
   }));
 }
 
+// SA-01 phase 1: the owner records THIS PC as the one that holds the pharmacy's data (his password again,
+// from this PC's own screen). Any other PC running the program then shows the red line to everyone.
+function renderDataHome(d) {
+  const box = $("#dhBox");
+  if (!box) return;
+  if (!d) { box.innerHTML = `<p class="muted">مش قادر أقرا حالة الجهاز دلوقتي.</p>`; return; }
+  const state = d.unset ? `<p class="badge b-warn">⚠ لسه ماتسجلش جهاز بيانات الصيدلية.</p>`
+    : d.other_pc ? `<p class="badge b-err">✕ الجهاز المسجل هو (${esc(d.home)})، والجهاز ده (${esc(d.this_pc)}). أي بيع هنا مش بيوصل للجهاز المسجل.</p>`
+      : `<p class="badge b-ok">✓ الجهاز ده (${esc(d.this_pc)}) هو جهاز بيانات الصيدلية.</p>`;
+  box.innerHTML = `${state}
+    <p class="muted">سجّل من الجهاز الرئيسي بس، اللي عليه البيع والبيانات الحقيقية. أي جهاز تاني بيشغّل البرنامج على بيانات لوحده هيطلع فيه سطر أحمر لكل الموظفين.</p>
+    ${d.unset || d.other_pc ? `<label class="f">اكتب كلمة المرور بتاعتك <input id="dhPw" type="password" autocomplete="current-password"></label>
+    <p class="row"><button class="btn" type="button" id="dhGo">${d.unset ? "سجّل الجهاز ده" : "خلّي الجهاز ده هو جهاز البيانات"}</button></p>` : ""}`;
+  $("#dhGo")?.addEventListener("click", async () => {
+    try {
+      const out = await api("/api/system/data-home", { method: "POST", body: { password: $("#dhPw").value } });
+      toast("اتسجل الجهاز ده كجهاز بيانات الصيدلية");
+      renderDataHome(out); showDeviceAlert(out);
+    } catch (e) { toast(e.message, true); }
+  });
+}
 async function viewSystem() {
   if (!ME.permissions.includes("settings.manage")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
   app.innerHTML = `<section class="panel"><h1>النسخ الاحتياطي</h1><div id="bkBox"><p class="muted">…</p></div></section>
     <section class="panel" id="bkRestorePanel"><h1>استرجاع نسخة احتياطية</h1><div id="bkRestore"><p class="muted">…</p></div></section>
+    ${isOwnerMe() ? `<section class="panel" id="dhPanel"><h1>جهاز بيانات الصيدلية</h1><div id="dhBox"><p class="muted">…</p></div></section>` : ""}
     <section class="panel"><h1>الهاتف المحمول على شبكة الصيدلية</h1><div id="lanBox"></div><p><a href="#/registers">هذا الجهاز — تشغيل جهاز فرعي</a></p></section>
     <section class="panel"><h1>شكل الفاتورة المطبوعة والملصقات</h1><div id="rcBox"></div></section>
     <section class="panel" id="dvPanel"><h1>رجّع إعدادات الأجهزة والطباعة من نسخة قديمة</h1><div id="dvBox"><p class="muted">…</p></div></section>
@@ -5747,6 +5871,7 @@ async function viewSystem() {
       ${isOwnerMe() ? `<p><a class="btn secondary" href="#/estock-move">نقل من إي ستوك</a></p>` : ""}
       <div id="awBox"></div>
       <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
+  if (isOwnerMe()) api("/api/system/device-alert").then(renderDataHome, () => renderDataHome(null));   // never holds the screen
   renderBackup(await api("/api/backup"));
   renderRestorePanel(await api("/api/backup/restore-result").catch(() => ({})));
   renderChannels((await api("/api/payment-channels")).channels);
@@ -6277,6 +6402,7 @@ function showRestoreFile(info) {
       <div>عدد الأصناف<b>${info.items === null || info.items === undefined ? "غير معروف" : info.items}</b></div>
       <div>آخر بيع<b>${esc(info.last_sale_at ? dayDmy(info.last_sale_at) : "لا يوجد")}</b></div>
     </div>
+    ${info.other_device ? `<p class="badge b-err">✕ النسخة دي معمولة على جهاز تاني: (${esc(info.other_device)}). لو مش ده الجهاز اللي عايز ترجعله، ماتسترجعهاش.</p>` : ""}
     ${(info.warnings_ar || []).length ? `<p class="badge b-warn">⚠ النسخة فيها تحذيرات — البيانات مقروءة، لكن دي مش نسخة نظيفة:</p>
       <ul class="notes">${info.warnings_ar.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
     <p class="badge b-warn">⚠ الاسترجاع يستبدل بيانات هذا الجهاز بالتي في الملف. نحفظ بياناتك الحالية في نسخة قبلها، ولو فشلت أي خطوة لا يتغير شيء.</p>
@@ -6846,6 +6972,18 @@ async function viewSalesAdvanced() {
   load();
 }
 
+// UI P1-1 (full review 15/12): an invoice another person sold is shown as one line — number, day, time and seller,
+// no items and no amounts — and opens on its own page, which asks for the owner's or a manager's approval
+// (return of someone else's invoice) the way it always did. It used to be silently missing: «لا توجد فواتير».
+function colleagueStubs(list) {
+  if (!list?.length) return "";
+  return `<div class="mt">${list.map((x) => `<p class="row"><span class="badge b-info">الفاتورة ${x.sale_no ?? ""} باعها ${esc(x.seller || "موظف تاني")} (${esc(dayDmy(x.completed_at))} ${hhmm(x.completed_at)})</span>${x.status === "voided" ? ` <span class="badge b-err">ملغاة</span>` : ""}
+    <button type="button" class="btn small secondary" data-colleague="${esc(x.id)}">افتحها بموافقة</button></p>`).join("")}</div>`;
+}
+function bindColleagueStubs(box) {
+  box?.querySelectorAll("[data-colleague]").forEach((b) => b.addEventListener("click", () => { location.hash = `#/sales/${b.dataset.colleague}`; }));
+}
+
 async function viewSalesSimple() {
   const all = ME.permissions.includes("sales.totals");
   app.innerHTML = `
@@ -6855,8 +6993,8 @@ async function viewSalesSimple() {
       <button class="btn secondary" id="sGo">عرض</button></div></section>
   <section class="panel" id="sRep"><div class="row between"><h2 id="sTitle"></h2>${reportTools("sales-list")}</div>
     <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الوقت</th><th>العميل</th><th>الأصناف</th>
-    <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><p id="sSum"></p></section>`;
-  let rows = [], askedQ = null;                      // the question the rows answer: the title is built from it, not stored
+    <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><div id="sOthers" class="noprint"></div><p id="sSum"></p></section>`;
+  let rows = [], others = [], askedQ = null;        // the question the rows answer: the title is built from it, not stored
   const subOf = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(localDay())}`);
   // the day line on the paper and in the Excel file is the day the rows were asked for, not the day the
   // button was pressed: a list left open past midnight printed yesterday's invoices under today's date (P2)
@@ -6865,13 +7003,16 @@ async function viewSalesSimple() {
     const no = $("#sNo").value.trim();
     const day = localDay();                          // the day this answer belongs to, kept with the answer
     rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${day}`}`);
+    others = rows.filter((r) => r.other_seller); rows = rows.filter((r) => !r.other_seller);   // UI P1-1
     askedQ = { no, f, t, day };
     $("#sTitle").innerHTML = no || !all ? esc(subOf(askedQ)) : subSpan(f, t);
     $("#sBody").innerHTML = rows.map((r) => `<tr class="clickable" data-id="${r.id}"><td><b>${r.sale_no ?? ""}</b></td>
       <td>${esc(dayDmy(r.completed_at))}</td><td>${hhmm(r.completed_at)}</td><td>${esc(r.customer || "—")}</td><td>${r.lines}</td><td><b>${money(r.total)}</b></td>
       <td>${money(r.paid_cash)} / ${money(r.paid_card)} / ${money(r.paid_transfer || 0)} / ${money(r.on_credit)}</td><td>${r.returned_total ? money(r.returned_total) : ""}</td>
       <td>${r.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : SALE_ST[r.status]}</td></tr>`).join("")
-      || `<tr><td colspan="9" class="muted">لا توجد فواتير</td></tr>`;
+      || (others.length ? "" : `<tr><td colspan="9" class="muted">لا توجد فواتير</td></tr>`);
+    $("#sOthers").innerHTML = colleagueStubs(others);
+    bindColleagueStubs($("#sOthers"));
     const ok = rows.filter((r) => r.status !== "voided");
     const tot = ok.reduce((a, r) => a + r.total, 0), ret = ok.reduce((a, r) => a + (r.returned_total || 0), 0);
     $("#sSum").innerHTML = rows.length ? `<b>${ok.length} فاتورة — ${money(tot)} ج${ret ? ` · مرتجع ${money(ret)} · الصافي ${money(tot - ret)} ج` : ""}</b>` : "";
@@ -7105,10 +7246,13 @@ async function viewExchange() {
     e.preventDefault();
     try {
       const r = await api(`/api/returns/find?q=${encodeURIComponent(e.target.q.value)}`);
-      $("#exList").innerHTML = r.sales.length ? `<table><thead><tr><th>الفاتورة</th><th>اليوم</th><th>العميل</th><th>الإجمالي</th><th></th></tr></thead><tbody>
-        ${r.sales.map((x) => `<tr class="clickable" data-xs="${esc(x.id)}"><td>${x.sale_no}</td><td>${esc(dayOf(x.completed_at))}</td><td>${esc(x.customer || "")}</td><td class="num">${money(x.total)}</td>
-          <td>${x.in_window ? "" : `<span class="badge b-warn">بعد المدة</span>`}</td></tr>`).join("")}</tbody></table>` : H("مفيش فواتير بالبحث ده");
+      const mine = r.sales.filter((x) => !x.other_seller), others = r.sales.filter((x) => x.other_seller);
+      $("#exList").innerHTML = (mine.length ? `<table><thead><tr><th>الفاتورة</th><th>اليوم</th><th>العميل</th><th>الإجمالي</th><th></th></tr></thead><tbody>
+        ${mine.map((x) => `<tr class="clickable" data-xs="${esc(x.id)}"><td>${x.sale_no}</td><td>${esc(dayOf(x.completed_at))}</td><td>${esc(x.customer || "")}</td><td class="num">${money(x.total)}</td>
+          <td>${x.in_window ? "" : `<span class="badge b-warn">بعد المدة</span>`}</td></tr>`).join("")}</tbody></table>` : others.length ? "" : H("مفيش فواتير بالبحث ده"))
+        + colleagueStubs(others);
       $("#exList").querySelectorAll("[data-xs]").forEach((tr) => tr.addEventListener("click", () => open(tr.dataset.xs).catch((err) => toast(err.message, true))));
+      bindColleagueStubs($("#exList"));
     } catch (err) { toast(err.message, true); }
   });
 }
