@@ -449,6 +449,23 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "النقدية في الخزينة لا تكفي لإرجاع {owed} ج للعميل. حوّل المبلغ من الخزينة الرئيسية إلى الخزينة (الخزينة الرئيسية والحسابات ← تحويل بين الحسابات)، أو اطلبه من المدير، ثم ألغِ الفاتورة مرة أخرى. النقدية في الخزينة الآن {balance} ج.",
         "en": "The drawer does not hold enough cash to give {owed} EGP back to the customer. Move the amount from the main safe to the drawer (Main safe and accounts → Transfer between accounts), or ask the manager, then void the invoice again. The drawer now holds {balance} EGP.",
     },
+    # ---- فواتير البيع (تقارير): الفترة والترقيم. كل نص يقول الشاشة والخطوة التالية
+    "reports.datetime_invalid": {
+        "ar": "التاريخ أو الساعة غير صحيحين: راجع التاريخ في شاشة فواتير البيع ثم أعد المحاولة",
+        "en": "The date or time is not valid: check the date in the sales invoices screen, then try again",
+    },
+    "reports.page_invalid": {
+        "ar": "رقم الصفحة غير صحيح: ابدأ من الصفحة الأولى في فواتير البيع ثم تنقّل من هناك",
+        "en": "The page number is not valid: start from the first page in sales invoices, then page from there",
+    },
+    "reports.end_before_start": {
+        "ar": "النهاية قبل البداية: بدّل التاريخين في فواتير البيع ثم أعد المحاولة",
+        "en": "The end comes before the start: swap the two dates in sales invoices, then try again",
+    },
+    "reports.period_too_long": {
+        "ar": "الفترة أطول من الحد المسموح (400 يوم): اختر فترة أقصر في فواتير البيع ثم أعد المحاولة",
+        "en": "The period is longer than the limit (400 days): choose a shorter period in sales invoices, then try again",
+    },
 }
 
 MESSAGES.update({
