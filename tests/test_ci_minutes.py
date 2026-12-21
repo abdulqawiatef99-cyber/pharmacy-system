@@ -43,6 +43,31 @@ class TestCiMinutes(unittest.TestCase):
         for path in ("app/printing/", "installer/", "scripts/windows/", "app/migrations/", "requirements"):
             self.assertIn(path, self.ci)
 
+    def test_windows_fribidi_cache_key_is_the_vcpkg_recipe_not_the_date(self):
+        win = self.ci[self.ci.index("\n  windows:\n"):]
+        keys = [l.strip() for l in win.splitlines() if l.strip().startswith("key: fribidi-x64-windows")]
+        self.assertEqual(len(keys), 1, win)                              # one cache, one key
+        # what the build is made from: the vcpkg port (portfile, version, patches), hashed by the runner itself
+        self.assertIn("steps.fribidi-recipe.outputs.recipe", keys[0])
+        self.assertIn(r"ports\fribidi", win)
+        self.assertIn("Get-FileHash", win)
+        normal_key = keys[0].split("||")[0]
+        for per_run in ("run_id", "run_number", "run_attempt", "github.sha", "date"):
+            self.assertNotIn(per_run, normal_key)                        # the normal key never changes per run
+        recipe = win[win.index("- name: FriBiDi recipe"):win.index("- uses: actions/cache@v4")]
+        self.assertIn("continue-on-error: true", recipe)                 # an unreadable port is a miss, not a red job
+        self.assertIn("$recipe = ''", recipe)                            # ...it writes no recipe at all
+        # ...and the key then falls back to a per-run value, so an abnormal run always misses and always builds
+        self.assertIn("format('unknown-{0}', github.run_id)", keys[0])
+
+    def test_windows_fribidi_still_builds_on_a_miss_and_checks_a_hit(self):
+        win = self.ci[self.ci.index("\n  windows:\n"):]
+        self.assertIn('vcpkg.exe" install fribidi:x64-windows', win)      # the build is still there, for a miss
+        self.assertIn("if ($dlls.Count -eq 0)", win)                      # ...and only the miss runs it
+        self.assertIn("continue-on-error: true", win)                     # a cache outage cannot fail the job
+        self.assertIn("features.check('fribidi')", win)                   # a hit is verified like a build
+        self.assertIn("timeout-minutes: 65", win)                         # the limit is not raised to hide the build
+
     def test_runner_images_are_pinned(self):
         for f in WF.glob("*.yml"):
             text = f.read_text(encoding="utf-8")
