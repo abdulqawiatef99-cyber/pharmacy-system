@@ -3804,6 +3804,33 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_supplier_costs(req):
         return J(await off_loop(Procurement(db).supplier_costs, ctx_of(req), req.path_params["id"]))
 
+    # ------------------------------------------------ «عرض التصريف» (clearance offer; nothing is stored)
+    @handler
+    async def clearance_offer(req):
+        from ..procurement import clearance as cl
+        qp = req.query_params
+        if qp.get("item_id"):
+            return J(await off_loop(cl.item_lines, db, ctx_of(req), qp["item_id"]))
+        try:
+            days, months = whole_number(qp.get("days") or 90), whole_number(qp.get("months") or 6)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("clearance.choice_invalid"))
+        return J(await off_loop(cl.offer, db, ctx_of(req), days=days, months=months))
+
+    @handler
+    async def clearance_price(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return J(await off_loop(cl.price, db, ctx_of(req), b.get("lines")))
+
+    @handler
+    async def clearance_xlsx(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
+
     @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
@@ -5455,6 +5482,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/message", proc_message, methods=["POST"]),
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
+        Route("/api/procurement/clearance", clearance_offer),
+        Route("/api/procurement/clearance/price", clearance_price, methods=["POST"]),
+        Route("/api/procurement/clearance.xlsx", clearance_xlsx, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
         Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),

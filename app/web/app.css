@@ -1068,3 +1068,6 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
   .sbk-msg { max-inline-size: 100%; }
   .sbk-chat-list { max-block-size: none; }
 }
+
+/* «عرض التصريف»: number boxes that fit a phone */
+.clQty, .clNum { width: 6em; min-width: 0; }
