@@ -151,6 +151,20 @@ class TestCarryCarriesTheCalibration(DBTestCase):
                                        " ORDER BY rowid DESC LIMIT 1")["after_json"])
         self.assertEqual(sorted(after["registers_carried"]), [1, 2])
 
+    def test_the_same_register_number_in_two_branches_is_two_devices(self):
+        """A register id is only unique inside its branch: a log keyed by the number alone lost one of the two."""
+        with self.db.transaction():
+            for b in ("br2", "br3"):
+                self.db.execute("INSERT INTO branches (id, org_id, name) VALUES (?,?,?)", (b, self.ctx.org_id, b))
+                if not self.db.one("SELECT 1 FROM registers WHERE org_id=? AND branch_id=? AND id=1", (self.ctx.org_id, b)):
+                    self.db.execute("INSERT INTO registers (org_id, branch_id, id, name, active) VALUES (?,?,1,?,1)",
+                                    (self.ctx.org_id, b, b))
+            snap = {"calibration": [{"branch_id": "br2", "id": 1, "name": "a", "values": {"label_gap": 5}},
+                                    {"branch_id": "br3", "id": 1, "name": "b", "values": {"label_gap": 6}}]}
+            wrote = device_settings._write_carried_devices(self.db, self.ctx.org_id, snap, None)
+        self.assertEqual([(d["branch_id"], d["id"], d["values"]["label_gap"]) for d in wrote],
+                         [("br2", 1, 5), ("br3", 1, 6)])
+
     def test_the_log_names_only_the_registers_that_got_numbers(self):
         """Review of 0884b: an old-format file can carry a device whose values are empty. That device writes
         nothing (_write_calibration returns {}), and the audit named it anyway — carried: [1, 2] while device 2 got
