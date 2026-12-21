@@ -113,6 +113,8 @@ const out = {};
     tenDigits: PharmBarcode.plausible("1234567890"),
     gs1: PharmBarcode.plausible("(01)06223456789013(17)270531(10)AB1234"),
     ownLabel: PharmBarcode.plausible("a1b2c3d4e5f6"),
+    shopLabel: PharmBarcode.plausible("4321", "code_128"),
+    shortItf: PharmBarcode.plausible("4321", "itf"),
     empty: PharmBarcode.plausible("  "),
   };
   console.log(JSON.stringify(out));
@@ -176,6 +178,13 @@ class TestBarcodeEngine(unittest.TestCase):
             self.assertTrue(p[good]["ok"], good)
         self.assertEqual(p["tenDigits"], {"ok": False, "reason": "length"})
         self.assertEqual(p["empty"], {"ok": False, "reason": "empty"})
+
+    def test_the_programs_own_short_label_is_read_and_a_cut_number_is_not(self):
+        """The label carries the item code (4321) as Code 128, which checks itself. ITF does not: a piece of a long
+        code reads as a short one there, and could be another item's code."""
+        p = self.out["plausible"]
+        self.assertEqual(p["shopLabel"], {"ok": True})
+        self.assertEqual(p["shortItf"], {"ok": False, "reason": "length"})
 
 
 class TestTheBundledCopyIsInsideTheProgram(unittest.TestCase):

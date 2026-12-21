@@ -1,8 +1,15 @@
 """Compiled-build evaluation (docs/PROTECTION_PLAN.md, layer 3): the workflow and its script are a
 measurement only. These tests pin what they may never do (run by themselves, publish, read a secret,
 write into the repository) and check the script's own arithmetic on small made-up folders.
+
+Nothing here needs a compiled build, a toolchain or the program's own Python: the tests read the workflow,
+the script and the entry, and where a check uses one of the shipped libraries they ask this interpreter what
+it really has instead of assuming a full install. `manage.py selftest` itself needs python>=3.11 and every
+shipped library (manage.py:422), so on a machine without them the selftest line is the machine's answer —
+what it must never do is claim a pass there.
 """
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -20,6 +27,62 @@ WORKFLOW = ROOT / ".github" / "workflows" / "compiled-build-eval.yml"
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 import compiled_build_eval as ev  # noqa: E402
 import compiled_eval_entry as entry  # noqa: E402
+
+# What the probe exercises, and the modules each of those needs. The probe may answer "OK" only for a
+# library this machine really has, so the test asks the interpreter instead of assuming the full install.
+PROBE_NEEDS = {
+    "sqlite": ("sqlite3",),
+    "web_files": (),
+    "migrations": (),
+    "excel(openpyxl)": ("openpyxl",),
+    "pdf(pdfplumber)": ("pdfplumber",),
+    "pdf(pypdfium2)": ("pypdfium2",),
+    "arabic_receipt(pillow)": ("PIL",),
+    "signature(cryptography)": ("cryptography",),
+    "tls(certifi)": ("certifi", "requests"),
+    "server(uvicorn)": ("python_multipart", "starlette", "uvicorn"),
+    "windows_printing(pywin32)": () if os.name != "nt" else ("win32print",),
+}
+
+
+def missing_here(modules) -> list[str]:
+    """The modules of that set this interpreter cannot import (empty when the machine has them all)."""
+    return [m for m in modules if importlib.util.find_spec(m) is None]
+
+
+def pdf_problems(blob: bytes) -> list[str]:
+    """What a reader needs from a hand-written PDF: every offset in the xref table points at its own object,
+    startxref points at that table, /Size counts every object, and the stream's /Length is its real length."""
+    if not blob.startswith(b"%PDF-1."):
+        return ["no %PDF-1.x header"]
+    if b"\ntrailer\n" not in blob or b"\nstartxref\n" not in blob:
+        return ["no trailer or no startxref"]
+    table = blob.index(b"\nxref\n") + 1
+    header_end = blob.index(b"\n", table + 5)
+    first, count = blob[table + 5:header_end].split()
+    if int(first) != 0:
+        return [f"the xref table starts at object {first.decode()}, not 0"]
+    problems, offsets = [], []
+    for n in range(int(count)):
+        row = blob[header_end + 1 + 20 * n:header_end + 1 + 20 * n + 20]
+        if not re.fullmatch(rb"\d{10} \d{5} [nf] \n", row):
+            return [f"xref row {n} is not a table row: {row!r}"]
+        offsets.append(int(row[:10]))
+    problems += [f"object {n} is not at its xref offset {off}"
+                 for n, off in enumerate(offsets[1:], 1) if not blob.startswith(f"{n} 0 obj".encode(), off)]
+    startxref = int(blob.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+    if not blob.startswith(b"xref", startxref):
+        problems.append("startxref does not point at the xref table")
+    if f"/Size {int(count)}".encode() not in blob[blob.index(b"trailer"):]:
+        problems.append("/Size does not count every object")
+    declared = re.search(rb"/Length (\d+) >>\nstream\n", blob)
+    if not declared:
+        problems.append("the content stream has no /Length")
+    else:
+        end = declared.end() + int(declared.group(1))
+        if blob[end:end + 10] != b"\nendstream":
+            problems.append("/Length is not the real length of the stream")
+    return problems
 
 
 class TestWorkflow(unittest.TestCase):
@@ -250,13 +313,21 @@ class TestIsolation(unittest.TestCase):
             self.assertFalse(env.get("ANTHROPIC_API_KEY"))
 
     def test_a_whole_check_run_leaves_the_callers_database_and_folders_untouched(self):
+        """The run's own verdict (0, or 1 on a machine without python>=3.11 and the shipped libraries,
+        manage.py:422) is the program's health; what this test pins is that the run happened and that
+        nothing outside its temporary folder was written."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            real = Path(tmp) / "real"
+            real, out = Path(tmp) / "real", Path(tmp) / "out"
             real.mkdir()
             inherited = {k: str(real / v) for k, v in self.OUTSIDE.items()}
             with mock.patch.dict(os.environ, inherited), contextlib.redirect_stdout(io.StringIO()):
-                code = ev.cmd_check("python", Path(tmp) / "out", None)
-            self.assertEqual(code, 0)
+                code = ev.cmd_check("python", out, None)
+            if os.environ.get("PHARM_REQUIRE_PROGRAM") == "1":
+                self.assertEqual(code, 0)            # CI has every library: a failing check run must fail here
+            else:
+                self.assertIn(code, (0, 1))          # 1 on a machine without python>=3.11 and the shipped libraries
+            report = json.loads((out / "report-python.json").read_text(encoding="utf-8"))
+            self.assertIn("probe", report)                                 # the checks really ran
             self.assertEqual(list(real.iterdir()), [])                     # no database, no backup, nothing
 
 
@@ -307,26 +378,55 @@ class TestStaleOutput(unittest.TestCase):
 
 class TestEntry(unittest.TestCase):
     def test_the_hand_written_pdf_is_read_back(self):
+        """reportlab is test-only, so the probe's PDF is written by hand: its own table of offsets has to be
+        right, which is what a reader goes by, and the text has to be in its content stream."""
+        blob = entry._tiny_pdf("PROBE 12345")
+        self.assertEqual(pdf_problems(blob), [])
+        self.assertIn(b"(PROBE 12345) Tj", blob)
+        if missing_here(PROBE_NEEDS["pdf(pdfplumber)"]):
+            if os.environ.get("PHARM_REQUIRE_PROGRAM") == "1":
+                self.fail("pdfplumber is not installed and PHARM_REQUIRE_PROGRAM=1: the text cannot be read back")
+            self.skipTest("pdfplumber not installed here: the offsets and the text in the stream are checked, "
+                          "the file is not read back")
         import pdfplumber
-        with pdfplumber.open(io.BytesIO(entry._tiny_pdf("PROBE 12345"))) as doc:
+        with pdfplumber.open(io.BytesIO(blob)) as doc:
             self.assertIn("PROBE 12345", doc.pages[0].extract_text())
 
     def test_probe_reports_every_library_and_never_raises(self):
+        """Every shipped library is listed, and each answer matches this machine: "OK" only for a library that
+        imports here, "FAIL" for one that does not. A probe that hid a missing library would fail this."""
         result = entry.probe()
-        for name in ("sqlite", "web_files", "migrations", "excel(openpyxl)", "pdf(pdfplumber)", "pdf(pypdfium2)",
-                     "arabic_receipt(pillow)", "signature(cryptography)", "tls(certifi)", "server(uvicorn)",
-                     "windows_printing(pywin32)"):
+        for name, modules in PROBE_NEEDS.items():
             self.assertIn(name, result)
-            self.assertFalse(result[name].startswith("FAIL"), f"{name}: {result[name]}")
+            absent = missing_here(modules)
+            if absent:
+                self.assertTrue(result[name].startswith("FAIL"),
+                                f"{name} says {result[name]!r} but {', '.join(absent)} is not installed here")
+            else:
+                self.assertFalse(result[name].startswith("FAIL"), f"{name}: {result[name]}")
 
     def test_other_command_lines_go_to_the_program_unchanged(self):
+        """`import manage; manage.main()`: the command line must reach manage.py and come back with the same
+        answer, which is checked against manage.py run directly on this machine. So the test holds whether the
+        program's selftest passes here or not — selftest needs python>=3.11 and the shipped libraries
+        (manage.py:422), a fact about the machine, not about the forwarding."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            r = subprocess.run([sys.executable, str(ev.ENTRY), "selftest", "--quick"], capture_output=True, text=True,
-                               encoding="utf-8", cwd=tmp,
-                               env={**os.environ, "PHARM_DATA_DIR": str(Path(tmp) / "data"), "PYTHONUTF8": "1",
-                                    "PYTHONPATH": str(ROOT), "PHARM_PRINTER": "none"})
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("SELFTEST PASSED", r.stdout)
+            env = {**os.environ, "PHARM_DATA_DIR": str(Path(tmp) / "data"), "PYTHONUTF8": "1",
+                   "PYTHONPATH": str(ROOT), "PHARM_PRINTER": "none"}
+
+            def run(program):
+                return subprocess.run([sys.executable, str(program), "selftest", "--quick"], capture_output=True,
+                                      text=True, encoding="utf-8", cwd=tmp, env=env)
+
+            through_entry, direct = run(ev.ENTRY), run(ROOT / "manage.py")
+            self.assertIn("version", through_entry.stdout)                     # manage.main() really ran
+            self.assertEqual(through_entry.stdout, direct.stdout)              # the same answer, not a summary
+            self.assertEqual(through_entry.returncode, direct.returncode,
+                             through_entry.stdout + through_entry.stderr)
+            if sys.version_info >= (3, 11) and not [m for mods in PROBE_NEEDS.values() for m in missing_here(mods)]:
+                self.assertIn("SELFTEST PASSED", through_entry.stdout)         # the verdict, where it means something
+            else:
+                self.assertIn("SELFTEST FAILED", through_entry.stdout)         # never a pass on what it lacks
 
     def test_the_entry_is_not_part_of_the_program(self):
         """Nothing under app/ or the launcher may import the evaluation files."""

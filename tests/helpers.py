@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -30,6 +31,15 @@ def _browser_missing() -> str | None:
     if r.returncode == 3:
         return "Playwright's Chromium is not installed"
     return "Node Playwright not available" if r.returncode else None
+
+
+def needs_libraries(*modules):
+    """A test that reads a real PDF or Excel cannot run where the program's own library is not installed.
+    CI installs requirements-dev, so there PHARM_REQUIRE_PROGRAM=1 makes a missing library fail instead."""
+    absent = [m for m in modules if importlib.util.find_spec(m) is None]
+    why = None if os.environ.get("PHARM_REQUIRE_PROGRAM") == "1" or not absent \
+        else f"{', '.join(absent)} not installed (runs in CI)"
+    return unittest.skipIf(why is not None, why)
 
 
 def needs_browser(cls):

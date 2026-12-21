@@ -8,6 +8,7 @@ from pathlib import Path
 from openpyxl import Workbook
 
 from app.purchasing.importers.files import extract_structured
+from tests.helpers import needs_libraries
 
 
 def supplier_workbook(*, extra_footers=(), include_unit_price=True, public_total="اجمالى جمهور"):
@@ -202,6 +203,7 @@ class TestSupplierWorkbook(unittest.TestCase):
         self.assertEqual(invoice.declared_total, Decimal("440.00"))
 
 
+@needs_libraries("pdfplumber")
 class TestSupplierPdf(unittest.TestCase):
     def test_explicit_arabic_percent_is_not_an_excel_fraction(self):
         lines = ["الصنف;الكمية;السعر;الخصم", "نباتيل تجريبي;1;100;٠٫٥٪"]

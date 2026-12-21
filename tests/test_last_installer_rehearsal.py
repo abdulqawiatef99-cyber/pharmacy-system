@@ -18,10 +18,18 @@ import launcher
 import release_bootstrap as releases
 from app.core import smart_update as su
 from tests.test_smart_update import SHA_NEW, SmartUpdateBase
+from tests.helpers import needs_libraries
 
 MARK = "\nREHEARSAL_UPDATER = 2   # the updater itself changed in this batch\n"
 
 
+# The rehearsal runs the program's own selftest on the new release before it swaps (that is the gate the
+# <<تحديث>> button goes through), so it needs the program's own libraries installed. CI installs
+# requirements-dev, and PHARM_REQUIRE_PROGRAM=1 there makes a missing one fail instead of skipping.
+needs_program = needs_libraries("openpyxl", "pdfplumber", "PIL", "starlette", "uvicorn", "multipart")
+
+
+@needs_program
 class SmartUpdateLauncher(SmartUpdateBase):
     def press_update_now(self):
         """The owner presses «حدّث دلوقتي»; the program leaves for the launcher when quiet (exit 75 mocked)."""

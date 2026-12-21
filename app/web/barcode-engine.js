@@ -176,12 +176,14 @@ async function detectImage(source, formats = FORMATS) {
 // Is this what a code should look like, before anything is searched for it? A number is a barcode only at a
 // length barcodes have (8 EAN-8, 12 UPC-A, 13 EAN-13, 14 GTIN-14); anything else is a half-read code, and
 // searching for it would put a wrong item in front of the cashier. A GS1 code and the shop's own letters-and-
-// digits labels are taken as they are.
+// digits labels are taken as they are. The program's own label carries the item code, often 3 to 5 digits, as
+// Code 128: that symbol has a check character of its own, so a short number read from it was read whole.
 const CODE_LENGTHS = [8, 12, 13, 14];
-function plausible(raw) {
+function plausible(raw, format = "") {
   const s = String(raw == null ? "" : raw).trim();
   if (!s) return { ok: false, reason: "empty" };
   if (/\(\d{2}\)/.test(s) || /^01\d{14}/.test(s)) return { ok: true };     // GS1 element string, bracketed or not
+  if (format === "code_128") return { ok: true };
   if (/^\d+$/.test(s)) return CODE_LENGTHS.includes(s.length) ? { ok: true } : { ok: false, reason: "length" };
   return { ok: true };                                                    // the shop's own labels carry letters
 }

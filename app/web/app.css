@@ -189,6 +189,23 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
   .lines td input { min-width: 0; }
 }
 .scanvideo { width: 100%; max-height: 50vh; border-radius: 10px; margin-top: 8px; }
+/* The camera is for the phone: the counter PC has a hardware scanner and a cashier who knows that screen, so
+   nothing new appears on it (plan, section 6). Under 700px it is 44x44 and shares the search row, where it adds no
+   height and covers nothing - measured in test_barcode_camera_layout at 390x650. */
+.scan-btn { display: none; }
+@media (max-width: 700px) { .scan-btn { display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0; } }
+/* .btn and .pos-actions .btn set 40px and outrank one class: the id is what makes the measured height 44 */
+#posCam, #qaCam { min-height: 44px; min-width: 44px; }
+#posCam { flex: 0 0 auto; align-self: center; }
+/* the camera shares the search row with the field: it sits beside the field instead of under it (a button in the
+   search column cost a whole extra row on a 390x650 phone) */
+.pos-search-row { display: flex; gap: 6px; align-items: center; }
+.pos-search-row input { flex: 1 1 auto; min-width: 0; }
+.scan-dialog { padding: 14px; }
+.scan-box h3 { margin: 0; font-size: 1rem; }
+.scan-box video { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; display: block; margin-top: 8px; }
+.scan-hint { margin: 8px 0 0; font-weight: 600; }
 /* the count screen's own list of items: it scrolls inside a bounded box (the sticky header stays put) instead of
    growing the page with every item, so 379 items or 30,000 leave the page the same length; the variance box still
    sits below it on the page, as it did before */
