@@ -85,7 +85,7 @@ def _static_v(name: str) -> str:
 
 
 # Shell assets referenced by index.html; each gets its content hash in the URL (#85).
-SHELL_ASSETS = ("app.css", "app.js", "scan.js", "i18n-en.js", "manifest.json", "icon.svg")
+SHELL_ASSETS = ("app.css", "app.js", "scan.js", "barcode-engine.js", "i18n-en.js", "manifest.json", "icon.svg")
 
 
 def _web_build() -> str:
@@ -155,7 +155,10 @@ def auto_once(path: str) -> bool:
     return path in AUTO_ONCE_PATHS or any(path.startswith(a) and path.endswith(b)
                                           for a, b in AUTO_ONCE_SUFFIXES)
 
-CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
+# 'wasm-unsafe-eval' lets the browser compile the WebAssembly the bundled barcode reader is made of
+# (app/web/vendor/zxing-wasm). It is narrower than 'unsafe-eval': it allows WebAssembly compilation and nothing
+# else, so no string is ever run as JavaScript. Everything the reader loads is this program's own /static files.
+CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,

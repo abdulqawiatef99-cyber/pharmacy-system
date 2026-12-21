@@ -26,6 +26,10 @@ exports/
 *.png
 !app/web/*.png
 !docs/**/*.png
+# a picture a test reads (a barcode sample, for instance) is part of the test, not data: the rule above dropped
+# tests/fixtures/datamatrix_gs1_medicine_box.png from a patch once, and the test that reads it then failed with
+# "no such file" on every clean tree while passing on the machine that made it
+!tests/fixtures/*.png
 
 # ---- secrets
 .env

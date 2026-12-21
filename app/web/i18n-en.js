@@ -4706,4 +4706,6 @@ window.I18N_EN = {
 
 "في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده": "The carry file has label numbers for a device this machine does not have",
 "— اضبط ملصقاته من هنا لو هتستخدمه.": "— set its labels here if you will use it.",
+"الكود غير مقروء، قرّب الكاميرا أو نظّفها": "The code cannot be read: move the camera closer or clean it",
+"تعذر قراءة الباركود من الكاميرا": "The barcode could not be read from the camera",
 };
