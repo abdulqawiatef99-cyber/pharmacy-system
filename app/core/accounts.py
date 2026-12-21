@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..db import Database, new_id
 from . import audit, notify, security
+from .messages import msg
 from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
 from dataclasses import replace
 
@@ -107,7 +108,7 @@ def add_user(db: Database, ctx: Context, *, username: str, full_name: str, passw
 def login(db: Database, username: str, password: str, *, org_id: str | None = None,
           ip: str | None = None, user_agent: str | None = None) -> dict:
     """Authenticate before applying any failed-attempt policy."""
-    generic = Unauthorized("اسم المستخدم أو كلمة المرور غير صحيحة", code="invalid_credentials")
+    generic = Unauthorized(msg("auth.invalid_credentials"), code="invalid_credentials")
     user = db.one("SELECT * FROM users WHERE username=?", (username.strip(),))
     if user is None:
         security.dummy_verify(password)
@@ -179,7 +180,7 @@ def _new_session(db: Database, user_id: str, org_id: str, ip: str | None, user_a
 
 def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
     if not token:
-        raise Unauthorized("سجّل الدخول أولًا")
+        raise Unauthorized(msg("auth.sign_in_first"))
     row = db.one(
         "SELECT s.*, u.is_active AS user_active, m.role_id, m.branch_id, m.is_active AS m_active,"
         " o.status AS org_status FROM sessions s"
@@ -191,11 +192,11 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
     if (row is None or row["revoked_at"] or parse_iso(row["expires_at"]) <= now
             or parse_iso(row["last_seen_at"]) + SESSION_IDLE <= now
             or not row["user_active"] or not row["m_active"] or row["org_status"] != "active"):
-        raise Unauthorized("انتهت الجلسة، سجّل الدخول مرة أخرى", code="session_expired")
+        raise Unauthorized(msg("auth.session_expired"), code="session_expired")
     access = effective_access(db, row["org_id"], row["user_id"])
     if row["auth_method"] == "pin":
         if access["role_code"] not in PIN_LOGIN_ROLES:
-            raise Unauthorized("سجّل الدخول بكلمة المرور", code="session_expired")
+            raise Unauthorized(msg("auth.password_sign_in"), code="session_expired")
         # what the PIN cut takes away from this person's own rights: a refusal on one of these is «sign in with
         # your password», not «ask the owner» (full review 15/12, UI P1-3)
         pin_cut = frozenset(access["permissions"] - PIN_SESSION_PERMISSIONS)
@@ -231,7 +232,7 @@ def logout(db: Database, token: str) -> None:
 def change_password(db: Database, ctx: Context, old: str, new: str, *, keep_token: str | None = None) -> None:
     user = db.one("SELECT * FROM users WHERE id=?", (ctx.user_id,))
     if not security.verify_password(old, user["password_hash"]):
-        raise ValidationFailed("كلمة المرور الحالية غير صحيحة")
+        raise ValidationFailed(msg("auth.current_password_wrong_full"))
     problems = security.check_password_policy(new)
     if problems:
         raise ValidationFailed("؛ ".join(problems))
