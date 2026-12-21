@@ -276,6 +276,9 @@ const I18N_FULL_TEXT = [
   [/تم: الزيادة تتسجل على تشغيلة (\S+) عند اعتماد الجرد/g, "Done: the increase is booked on batch $1 when the count is approved"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
+  // item 15: the day the program started selling is inside the sentence
+  [/⚠ البرنامج بيبيع من (\S+) بس: صنف «ماتباعش» ممكن يكون اتباع على البرنامج القديم قبلها\./g,
+    "⚠ The program has been selling only since $1: an item «not sold» may have sold on the old program before that."],
   // SA-01 phase 1: the PC names are inside the sentences, so full-text patterns, never keys written with 0s
   [/✕ الجهاز ده \(([^)]*)\) مش جهاز بيانات الصيدلية \(([^)]*)\)\. أي بيع هنا مش هيوصل للجهاز الرئيسي — ماتبيعش عليه وبلّغ المالك\./g,
     "✕ This PC ($1) is not the pharmacy's data PC ($2). A sale here does not reach the main PC — do not sell on it and tell the owner."],
@@ -419,6 +422,7 @@ async function savePrefs(changes) {
   const p = await api("/api/me/prefs", { method: "PUT", body: changes });
   if (ME) ME.prefs = p;
   applyPrefs(p);
+  refreshEstockFrame();
   if ("lang" in changes || changes.reset) await setLanguage(p.lang);
   return p;
 }
@@ -1324,6 +1328,7 @@ async function route() {
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
   }
+  refreshEstockFrame();
   if (!ME) showStockAlert(null);
   else if (ME.stock_alert !== undefined) { showStockAlert(ME.stock_alert); delete ME.stock_alert; }
   else refreshStockAlert();
@@ -1431,6 +1436,44 @@ const SCREENS = {
 };
 const canScreen = (k) => !!SCREENS[k] && (!SCREENS[k][1] || ME.permissions.includes(SCREENS[k][1]));
 
+// Opt-in shell only. These links reuse the existing routes and screen grants. The old app's cash-supply
+// action has no exact equivalent; nothing here redirects it to the central treasury or performs a write.
+const ESTOCK_LINKS = [["shortages", "النواقص", "≡"], ["items", "الأصناف", "▦"],
+  ["purchases", "المشتريات", "＋"], ["sales", "المبيعات", "▤"], ["customers", "العملاء", "◎"]];
+const estockLookOn = () => !!ME && PREFS.estock_preview === "on";
+function refreshEstockFrame() {
+  const enabled = estockLookOn() && !TAB_BLOCKED;
+  const screen = routeHash().split("/")[1] || "home";
+  let nav = $("#estockDock");
+  if (!enabled) {
+    delete document.body.dataset.estock;
+    delete app.dataset.estockScreen;
+    if (nav) nav.hidden = true;
+    return;
+  }
+  const links = ESTOCK_LINKS.filter(([key]) => canScreen(key));
+  document.body.dataset.estock = links.length ? "dock" : "on";
+  app.dataset.estockScreen = screen;
+  if (!nav) {
+    nav = document.createElement("nav");
+    nav.id = "estockDock";
+    nav.setAttribute("aria-label", "اختصارات إي ستوك");
+    app.before(nav);
+    invoiceChromeObserver?.observe(nav);
+  }
+  nav.hidden = !links.length;
+  const key = links.map(([route]) => route).join(",");
+  if (nav.dataset.links !== key) {
+    nav.dataset.links = key;
+    nav.innerHTML = links.map(([route, label, icon]) => `<a href="#/${route}" data-nav="${route}"><span aria-hidden="true">${icon}</span><b>${label}</b></a>`).join("");
+  }
+  for (const link of nav.querySelectorAll("a")) {
+    if (link.dataset.nav === screen) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+
 // Owner 07/12 (ease report, item 19-1): the eight tasks the counter does most, one tap from the home screen. Links
 // only — the screen behind each tile owns its own rules, and a tile whose screen this person may not open is not
 // drawn at all.
@@ -1478,7 +1521,7 @@ const HELP = {
   recalls: ["تنبيهات السحب: الصق منشور هيئة الدواء وراجع التشغيلات المطابقة.", []],
   counts: ["الجرد: ابدأ جردًا شاملًا أو جزئيًا، وسجّل الكميات، ثم راجع الفروق واعتمد.", ["لكل عجز أو زيادة سبب."]],
   procurement: ["الطلبية: الأصناف المنتظمة اللي هتخلص، والكشكول وطلبات العملاء، مقسمة على الموردين بأعلى خصم حقيقي.", ["اختار المدة: أسبوع (الافتراضي) أو أسبوعين أو شهر؛ الأعمدة التلاتة ظاهرة جنب بعض.", "التنبيهات (غالي، ثلاجة، خصم أقل، مطابقة مش مؤكدة) محتاجة موافقتك قبل الطلب.", "بعد ما تبعت الطلبية بنفسك اضغط «اتبعتت: تابعها»، وبعدين علّم كل صنف: وصل، وصل جزء، أو مش موجود عنده.", "لا يطلب البرنامج ولا يبعت شيئًا من تلقاء نفسه."]],
-  deadstock: ["الرواكد: من تقارير البرنامج القديم.", []],
+  deadstock: ["الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.", []],
   system: ["البرنامج: التحديث، والنسخ الاحتياطي، وشكل الإيصال، وأجهزة البطاقات.", []],
   registers: ["هذا الجهاز: اعرف الخزينة اللي المتصفح مربوط بيها.", ["المالك أو المدير يقدر يربط خزينة ويضبط طابعاتها من هنا."]],
   users: ["المستخدمون: الأدوار والصلاحيات وحدود الخصم.", []],
@@ -2573,10 +2616,12 @@ function sizeInvoiceLayout() {
   const header = $("#topbar"), alerts = [$("#staleBar"), $("#stockAlert"), $("#backupAlert")];
   const fit = () => {
     app.style.setProperty("--invoice-header", `${header.offsetHeight}px`);
-    app.style.setProperty("--invoice-alerts", `${alerts.reduce((sum, el) => sum + el.offsetHeight, 0)}px`);
+    const dock = $("#estockDock");
+    const inFlow = dock && !dock.hidden && getComputedStyle(dock).position !== "fixed";
+    app.style.setProperty("--invoice-alerts", `${alerts.reduce((sum, el) => sum + el.offsetHeight, 0) + (inFlow ? dock.offsetHeight : 0)}px`);
   };
   invoiceChromeObserver = new ResizeObserver(fit);
-  [header, ...alerts].forEach((el) => invoiceChromeObserver.observe(el));
+  [header, ...alerts, $("#estockDock")].filter(Boolean).forEach((el) => invoiceChromeObserver.observe(el));
   fit();
 }
 
@@ -6747,6 +6792,13 @@ function invoicePaidLine(r) {
   return `<p id="iDetPay"><b>طريقة الدفع:</b> ${parts.join(" · ") || "—"}${r.kind === "delivery" ? ` <span class="badge ${courier ? "b-warn" : "b-info"}">${courier ? "توصيل: النقدي مع مندوب التوصيل ولم يصل إلى الخزينة" : "توصيل"}</span>` : ""}</p>`;
 }
 
+// The expiry of each box a line was sold from (owner 15/12), one batch per line: «06/2027 × 2 علبة», «—» if none.
+function saleExpiries(x) {
+  const ex = (x.expiries || []).filter((a) => a.qty > 0);
+  if (!ex.length) return "—";
+  return ex.map((a) => `<bdi>${a.expiry_date ? `${esc(a.expiry_date.slice(5, 7))}/${esc(a.expiry_date.slice(0, 4))}` : "—"}</bdi> × <bdi>${esc(fmtStock(a.qty, x))}</bdi>`).join("<br>");
+}
+
 async function viewSalesAdvanced() {
   const can = (p) => ME.permissions.includes(p);
   const now = new Date();
@@ -6903,8 +6955,8 @@ async function viewSalesAdvanced() {
       <span class="row noprint">${r.status !== "draft" ? `<a class="btn small secondary" href="#/sales/${esc(r.id)}">افتح الفاتورة</a>` : ""}<button class="btn small secondary" id="iDetClose">✕ إغلاق</button></span></div>
       <p class="muted">${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} · ${esc(r.seller || "")}${r.void_reason ? ` · سبب الإلغاء: ${esc(r.void_reason)}` : ""}</p>
       ${invoicePaidLine(r)}
-      <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>المُرتجع منها</th><th>سعر الجمهور</th><th>قبل الخصم</th><th>الخصم</th><th>بعد الخصم</th>${can("items.write") ? `<th class="noprint"></th>` : ""}</tr></thead><tbody>
-      ${(r.items || []).map((x) => `<tr><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x))}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td>
+      <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>الصلاحية</th><th>المُرتجع منها</th><th>سعر الجمهور</th><th>قبل الخصم</th><th>الخصم</th><th>بعد الخصم</th>${can("items.write") ? `<th class="noprint"></th>` : ""}</tr></thead><tbody>
+      ${(r.items || []).map((x) => `<tr><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x))}</td><td class="iDetExp">${saleExpiries(x)}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td>
         <td>${(x.official_prices || []).map((p) => `${salePriceQty(p, { pack_unit: x.pack_unit_name, base_unit: x.base_unit_name })} × ${money(p.price)}`).join("<br>")}</td>
         <td class="num">${money(x.gross)}</td>
         <td>${money(x.gross - x.net)}${x.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(x.invoice_share)}</div>` : ""}</td><td class="num"><b>${money(x.net)}</b></td>
@@ -7438,10 +7490,17 @@ function confirmInline(btn, ms = 10000) {
 
 // ------------------------------------------------------------------ dead stock
 async function viewDeadstock() {
+  // item 15 (full review 15/12): the program is the cashier since 21/11, so the list comes from its own sales; the
+  // E-Stock files stay below for the old program's history
   app.innerHTML = `
   <section class="panel">
     <h1>الرواكد</h1>
-    <p class="muted">إلى أن ينتقل البيع إلى هذا البرنامج، تكون المبيعات على E-Stock. صدّر هذه التقارير الثلاثة (Excel - Data Only) وارفعها هنا. لا يُحفظ أي شيء.</p>
+    <p class="muted">الأصناف اللي عليها رصيد في الصيدلية وماتباعتش من المدة دي، من بيع البرنامج نفسه. الأغلى الأول.</p>
+    <div class="row"><label class="f">ماتباعتش من<select id="dpDays">${[30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === 90 ? "selected" : ""}>${d} يوم</option>`).join("")}</select></label></div>
+    <div id="dpOut"><p class="muted">…</p></div>
+  </section>
+  <section class="panel"><details id="dsOld"><summary>من ملفات البرنامج القديم (إي ستوك)</summary>
+    <p class="muted">لتاريخ البرنامج القديم بس: صدّر التقارير الثلاثة (Excel - Data Only) وارفعها هنا. لا يُحفظ أي شيء.</p>
     <form id="dsForm" class="row">
       <label class="f">1) كميات الأصناف طبقًا لتواريخ الصلاحية<input type="file" name="stock" accept=".xlsx" required></label>
       <label class="f">2) حركة بيع الأصناف — آخر 12 شهر (عدد الأصناف 99999)<input type="file" name="sales" accept=".xlsx" required></label>
@@ -7450,8 +7509,27 @@ async function viewDeadstock() {
       <div class="row"><button class="btn" type="submit">احسب</button>
         <button class="btn secondary" type="button" id="dsXlsx" disabled>تنزيل Excel</button></div>
     </form>
-  </section>
+  </details></section>
   <div id="dsOut"></div>`;
+  const drawProgram = async () => {
+    const days = $("#dpDays").value;
+    try {
+      const r = await api(`/api/reports/deadstock?days=${days}`);
+      const since = r.history_since && r.history_since.slice(0, 10) > new Date(Date.now() - days * 86400000).toISOString().slice(0, 10)
+        ? `<p class="badge b-warn">⚠ البرنامج بيبيع من ${esc(dayDmy(r.history_since))} بس: صنف «ماتباعش» ممكن يكون اتباع على البرنامج القديم قبلها.</p>` : "";
+      $("#dpOut").innerHTML = `${since}${r.archive_unreadable ? `<p class="badge b-warn">⚠ تاريخ البيع من البرنامج القديم ماتقراش، فالقايمة من بيع البرنامج بس.</p>` : ""}
+        <div class="totals"><div>الأصناف<b>${r.items}</b></div><div>بسعر الجمهور<b>${money(r.value_price)} ج</b></div>
+          ${r.show_cost ? `<div>بالتكلفة<b>${money(r.value_cost)} ج</b>${r.unknown_cost ? `<span>${r.unknown_cost} صنف من غير تكلفة</span>` : ""}</div>` : ""}</div>
+        ${r.truncated ? `<p class="muted">معروض أول ${r.rows.length} صنف.</p>` : ""}
+        <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد</th><th>آخر بيع</th><th>آخر شراء</th><th>بسعر الجمهور</th>${r.show_cost ? "<th>بالتكلفة</th>" : ""}</tr></thead><tbody>
+        ${r.rows.map((x) => `<tr><td>${itemHtml(x)}<div class="raw">${esc(x.code || "")}</div></td><td>${esc(fmtStock(x.qty, x))}</td>
+          <td>${x.last_sale ? esc(dayDmy(x.last_sale)) : x.last_sale_old_month ? `<span>${esc(x.last_sale_old_month.slice(5, 7) + "/" + x.last_sale_old_month.slice(0, 4))}</span> <span class="muted">(البرنامج القديم)</span>` : "ماتباعش على البرنامج"}</td><td>${x.last_purchase ? esc(dayDmy(x.last_purchase)) : "—"}</td>
+          <td class="num">${money(x.value_price)}</td>${r.show_cost ? `<td class="num">${x.value_cost == null ? "—" : money(x.value_cost)}</td>` : ""}</tr>`).join("")
+          || `<tr><td colspan="6" class="muted">مفيش أصناف راكدة في المدة دي</td></tr>`}</tbody></table></div>`;
+    } catch (err) { $("#dpOut").innerHTML = ""; toast(err.message, true); }
+  };
+  $("#dpDays").addEventListener("change", drawProgram);
+  drawProgram();
   const form = $("#dsForm");
   const SEG = { dead: "ديد ستوك", stagnant: "راكد", slow: "بطيء", new: "جديد" };
   const HINT = { dead: "لم يُبع خلال الفترة، وآخر شراء منذ 6 أشهر أو أكثر", stagnant: "لم يُبع، واشتُري منذ 3 إلى 6 أشهر",
@@ -8651,6 +8729,11 @@ let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
 function placePosActions() {
   const row = $(".pos-actions");
   if (!row) return;
+  const rail = $("#estockSaleTools");
+  if (rail) {
+    const host = POS_COMPACT.matches ? $("#posTools .pos-tools-content") : $(".pos.invoice-workspace");
+    if (host && rail.parentElement !== host) host.prepend(rail);
+  }
   if (!POS_ACTIONS_HOME) {                    // where the row is drawn: kept once, so it goes back to its own place
     POS_ACTIONS_HOME = row.parentElement;
     POS_ACTIONS_AFTER = row.previousElementSibling;
@@ -8856,6 +8939,7 @@ function drawPos(tabs) {
       </details>
     </section>
     <aside class="pos-side invoice-side panel" id="posSide"></aside>
+    ${estockLookOn() ? estockSaleToolsHtml() : ""}
   </div>`;
   sizeInvoiceLayout();
   renderCart(); renderSide();                    // renderCart draws the quick row too (syncQuick)
@@ -8989,6 +9073,31 @@ function drawPos(tabs) {
   POS_ACTIONS_AFTER = null;
   placePosActions();
   bindPosExtras();
+  $("#estockSaleTools")?.addEventListener("click", (e) => {
+    const action = e.target.closest("[data-estock-click]")?.dataset.estockClick;
+    if (!action || POS.completing) return;
+    if (action === "item") { $("#posQ")?.focus(); return; }
+    if (action === "remove") {
+      if (POS_SEL >= 0) document.querySelectorAll("#posCart tbody tr")[POS_SEL]?.querySelector("[data-rm]")?.click();
+      return;
+    }
+    document.getElementById(action)?.click();
+  });
+}
+
+function estockSaleToolsHtml() {
+  const actions = [["tabNew", "＋", "فاتورة جديدة"], ["posDone", "✓", "إتمام البيع"],
+    ["posDeliv", "▤", "التوصيلات المفتوحة"], ["item", "⌕", "بحث عن صنف"], ["remove", "×", "إزالة الصنف"]];
+  if (lastSale()) actions.push(["posLast", "▧", "اطبع آخر إيصال"]);
+  return `<aside id="estockSaleTools" aria-label="أدوات فاتورة البيع"><h2>فاتورة البيع</h2>${actions.map(([id, icon, label]) =>
+    `<button type="button" class="btn small secondary" data-estock-click="${id}"><span aria-hidden="true">${icon}</span><span>${label}</span></button>`).join("")}</aside>`;
+}
+
+function syncEstockSaleActions() {
+  const rail = $("#estockSaleTools");
+  if (!rail) return;
+  rail.querySelector('[data-estock-click="posDone"]').disabled = $("#posDone")?.disabled !== false;
+  rail.querySelector('[data-estock-click="remove"]').disabled = POS_SEL < 0 || !SALE?.lines.length;
 }
 
 
@@ -9095,6 +9204,7 @@ function posMark() {
   const rows = [...document.querySelectorAll("#posCart tbody tr")].filter((r) => !r.querySelector("td[colspan]"));
   if (POS_SEL >= rows.length) POS_SEL = rows.length - 1;
   rows.forEach((r, i) => r.classList.toggle("sel", i === POS_SEL));
+  syncEstockSaleActions();
   if (POS_SEL >= 0) revealCartRow(rows[POS_SEL]);
 }
 function revealCartRow(row) {
@@ -9446,7 +9556,7 @@ function renderCart(findings = null) {
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
-          ${l.item.stock != null ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
+          ${l.item.stock != null && !estockLookOn() ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
@@ -9464,6 +9574,7 @@ function renderCart(findings = null) {
         <td><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
         || `<tr><td colspan="7" class="muted">امسح أول صنف</td></tr>`}</tbody>
     </table></div>`;
+  if (estockLookOn()) estockCartColumns(s.lines);
   } finally { POS.redrawing = false; }
   restoreLines();
   restoreTyped();
@@ -9524,6 +9635,29 @@ function renderCart(findings = null) {
     SALE = await api(`/api/sales/${SALE.id}/lines/${b.dataset.rm}`, { method: "DELETE" }); renderCart(); renderSide();
   }));
   if (findings) { app.inert = false; renderFindings(findings); }
+}
+
+// Reuse the cart nodes so the existing controls, handlers and focus restoration all stay in one place.
+function estockCartColumns(lines) {
+  const table = $("#posCart .cart");
+  if (!table) return;
+  const stockVisible = ME.permissions.includes("inventory.read");
+  const cell = (tag, txt) => { const c = document.createElement(tag); c.textContent = txt; return c; };
+  const head = table.tHead.rows[0], h = [...head.cells];
+  h[2].textContent = "سعر البيع";
+  h[5].textContent = "بعد الخصم";
+  head.append(h[0], h[3], cell("th", "الوحدة"), h[1], h[2], ...(stockVisible ? [cell("th", "الرصيد")] : []),
+    cell("th", "قبل الخصم"), h[4], h[5], h[6]);
+  [...table.tBodies[0].rows].forEach((row, i) => {
+    const r = [...row.cells], line = lines[i];
+    if (!line) { r[0].colSpan = head.cells.length; return; }
+    const item = line.item;
+    const unit = item.pack_size > 1 && !item.is_service ? `${packName(item)} / ${unitName(item)}` : unitName(item);
+    const gross = cell("td", line.problem === "no_price" ? "—" : money(line.gross));
+    gross.className = "num";
+    row.append(r[0], r[3], cell("td", unit), r[1], r[2],
+      ...(stockVisible ? [cell("td", item.stock == null ? "—" : fmtStock(item.stock, item))] : []), gross, r[4], r[5], r[6]);
+  });
 }
 
 function chanOptions(kind, sel) {
@@ -9655,7 +9789,7 @@ function renderSide() {
     </div>
     </div>
     <div class="pos-bar">
-      <div class="sum due"><span>المطلوب</span><b>${moneyParts(dueNow(s))}</b></div>
+      <div class="sum due"><span>${estockLookOn() ? "الصافي المطلوب" : "المطلوب"}</span><b>${moneyParts(dueNow(s))}</b></div>
       <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
       <div class="pos-tender">
         ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
@@ -9668,6 +9802,7 @@ function renderSide() {
       </div>
     </div>`;
   restoreSide();
+  syncEstockSaleActions();
   $("#posDetailsToggle").addEventListener("click", (e) => {
     POS.details = $("#posDetails").classList.toggle("on");
     e.currentTarget.setAttribute("aria-expanded", POS.details);
@@ -13133,7 +13268,7 @@ function viewMe() {
       <label><span class="swatch sw-contrast"><i></i><i></i></span><span><input type="radio" name="theme" value="contrast" ${themeChoice === "contrast" ? "checked" : ""}> تباين عالي</span></label>
       <label><span class="swatch" aria-hidden="true">E-Stock</span><span><input type="radio" name="theme" value="estock" aria-describedby="estockPreviewNote" ${themeChoice === "estock" ? "checked" : ""}> إي ستوك (تجريبي)</span></label>
     </div>
-    <p id="estockPreviewNote" class="muted small">الاختيار بيتحفظ، والمظهر الحالي بيفضل زي ما هو لحد ما شكل إي ستوك يجهز.</p>
+    <p id="estockPreviewNote" class="muted small">الاختيار بيغيّر ترتيب العرض والاختصارات بس. اختار أي مظهر تاني عشان ترجع للشكل المعتاد.</p>
     <h2 class="mt">لون البرنامج</h2>
     <div class="accents">${ACCENTS.map(([c, n]) => `<button type="button" class="acc-${c.slice(1).toLowerCase()} ${cur === c ? "on" : ""}" data-acc="${c}" title="${n}" aria-label="${n}"></button>`).join("")}
       <label class="f">لون آخر <input type="color" id="accPick" value="${cur.toLowerCase()}"></label></div>
