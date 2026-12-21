@@ -69,14 +69,53 @@ class TestBuildSpeed(unittest.TestCase):
             return form, work
 
         self.assertEqual([old_way(w) for w in works[:2000]], [new_way(w) for w in works[:2000]])
-        best_old = best_new = 1e9
-        for _ in range(3):
-            t = time.perf_counter()
-            for w in works:
-                old_way(w)
-            best_old = min(best_old, time.perf_counter() - t)
-            t = time.perf_counter()
-            for w in works:
-                new_way(w)
-            best_new = min(best_new, time.perf_counter() - t)
-        self.assertLess(best_new, best_old * 0.95, (best_new, best_old))
+        # The product itself must keep using the needle filter, so count the regex searches parse_name makes
+        # on these names. A count does not care how busy the machine is; it is what catches the filter being
+        # dropped from the parser (today parse_name searches 7,113 times where the old way searches 144,000).
+        class _Counting:
+            def __init__(self, rx):
+                self._rx, self.searches = rx, 0
+
+            def search(self, work):
+                self.searches += 1
+                return self._rx.search(work)
+
+            def sub(self, repl, work):
+                return self._rx.sub(repl, work)
+
+        saved = N._FORM_CHECKS
+        counters = [_Counting(rx) for rx, _code, _needles in saved]
+        N._FORM_CHECKS = [(c, code, needles) for c, (_rx, code, needles) in zip(counters, saved)]
+        try:
+            for name in self.names:
+                N.parse_name(name)
+        finally:
+            N._FORM_CHECKS = saved
+        searches = sum(c.searches for c in counters)
+        self.assertGreater(searches, 0, "parse_name does not go through the needle-filtered patterns")
+        self.assertLess(searches, len(self.names) * len(saved) * 0.25, searches)
+
+        def measure():
+            best_old = best_new = 1e9
+            for _ in range(3):
+                t = time.perf_counter()
+                for w in works:
+                    old_way(w)
+                best_old = min(best_old, time.perf_counter() - t)
+                t = time.perf_counter()
+                for w in works:
+                    new_way(w)
+                best_new = min(best_new, time.perf_counter() - t)
+            return best_new, best_old
+
+        best_new, best_old = measure()
+        if not best_new < best_old * 0.95:
+            # A busy machine compresses the gap between the two ways (16/12 on the runner: 59.4 ms against
+            # 60.2 ms, the same code 27% apart on a quiet one). Measure once more before failing, as
+            # tests/test_perf_scale.py does. This buys noise tolerance only: the margin today is about 29%
+            # and the bar asks for 5%, so a real 20-30% slowdown would still pass. The search count above is
+            # the durable half.
+            first = (best_new, best_old)
+            best_new, best_old = measure()
+            self.assertLess(best_new, best_old * 0.95,
+                            f"over the bar twice: first {first}, then {(best_new, best_old)}")
