@@ -2152,3 +2152,65 @@ MESSAGES.update({
         "en": "The quantity must be less than the line's quantity ({qty})",
     },
 })
+
+MESSAGES.update({
+    # ---------------------------------------- المرتجعات: نصوص الرفض التي كانت مكتوبة داخل الكود
+    # The gate in tests/test_rejection_messages.py can only see a refusal that is a key, so the returns
+    # screen's colloquial sentences became keys with their English half (21/12).
+    "returns.invoice_not_found": {
+        "ar": "لا توجد فاتورة شراء معتمدة بهذا الرقم لهذا المورد",
+        "en": "No approved purchase invoice carries this number from this supplier",
+    },
+    "returns.hospital_lot": {
+        "ar": "هذه التشغيلة من مخزن مستشفى الحكمة وليست من رصيد الصيدلية: مرتجع المورد يُعمل من رصيد الصيدلية فقط",
+        "en": "This batch belongs to the Hikma hospital store, not to the pharmacy's own stock: a supplier return is made from the pharmacy's stock only",
+    },
+    "returns.whole_box_needed": {
+        "ar": "«{name}» يُرجع للمورد بالعلبة الكاملة فقط (العلبة فيها {pack} وحدة): {qty} وحدة ليست علبًا كاملة. اكتب عدد العلب، وما لا يكمل علبة لا يُرجع للمورد",
+        "en": "«{name}» goes back to the supplier in whole boxes only (a box holds {pack} units): {qty} units are not whole boxes. Enter a number of boxes; what does not fill a box cannot go back",
+    },
+    "returns.supplier_mismatch": {
+        "ar": "لا توجد فاتورة شراء من هذا المورد للرصيد المختار؛ اختر المورد الذي سلّم الكمية",
+        "en": "No purchase invoice from this supplier covers the chosen stock: choose the supplier who delivered it",
+    },
+    "returns.other_branch": {
+        "ar": "هذه الفاتورة سُلّمت في فرع آخر؛ والمرتجع منها يُعمل من الفرع نفسه",
+        "en": "This invoice was delivered to another branch; a return from it is made in that same branch",
+    },
+    "returns.box_units_mismatch": {
+        "ar": "الكمية بالعلبة والوحدة غير متطابقتين",
+        "en": "The quantity in boxes and in units do not agree",
+    },
+    "returns.line_not_in_invoice": {
+        "ar": "السطر ليس من هذه الفاتورة",
+        "en": "That line does not belong to this invoice",
+    },
+    "returns.whole_box_needed_plain": {
+        "ar": "«{name}» يُرجع للمورد بالعلبة الكاملة فقط (العلبة فيها {pack} وحدة): اكتب عدد علب، وما لا يكمل علبة لا يُرجع للمورد",
+        "en": "«{name}» goes back to the supplier in whole boxes only (a box holds {pack} units): enter a number of boxes; what does not fill a box cannot go back",
+    },
+    "returns.one_line_once": {
+        "ar": "كل سطر من الفاتورة مرة واحدة فقط",
+        "en": "Each line of the invoice goes back once only",
+    },
+    "returns.exceeds_line": {
+        "ar": "«{name}»: الكمية أكبر من المتبقي من هذا السطر",
+        "en": "«{name}»: the quantity is larger than what is left on this line",
+    },
+    "returns.insufficient_stock": {
+        "ar": "«{name}»: الرصيد الموجود من هذه التشغيلة أقل من الكمية",
+        "en": "«{name}»: the stock in this batch is less than the quantity",
+    },
+    "returns.bonus_line_whole": {
+        "ar": "هذا السطر عليه بونص: يُرجع كله (المدفوع والبونص) — أو اكتب سبب المرتجع الجزئي",
+        "en": "This line carries a bonus: it goes back whole (paid and bonus) — or write the reason for a partial return",
+    },
+    "returns.exceeds_bought": {
+        "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
+        "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
+    },
+    "returns.reason_required": {
+        "ar": "{what} ولا توجد فاتورة شراء له: اكتب السبب في الملاحظة",
+        "en": "{what} and it has no purchase invoice: write the reason in the note",
+    },
+})
