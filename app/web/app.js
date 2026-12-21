@@ -496,8 +496,15 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
 // The camera, as one thing on every screen: a preview in a card over the page (never in the screen's own layout,
 // so it neither zooms the phone nor pushes the table around), and the first code read closes it and goes to that
 // screen's own scan handler - the same one the keyboard scanner reaches. The reading itself is barcode-engine.js.
+// one camera card at a time: a second press while a camera is opening or running does nothing and gets the card
+// that is already there (Codex 885: two quick presses opened two attempts, and the first one's end closed the
+// second one's stream). Each attempt owns only its own stream and its own reading, so ending one can never stop
+// another - and the ten-second stop of the reader never leaves a dead preview: the card offers to read again on
+// the camera it already has open (887).
+let CAM = null;
 function openCameraScan({ title = "امسح الباركود", onCode, onManual } = {}) {
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
+  if (CAM) return CAM;                        // opening or running: the press changes nothing
   const d = document.createElement("dialog");
   d.className = "scan-dialog";
   d.innerHTML = `<div class="scan-box">
@@ -505,11 +512,14 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
     <video playsinline muted class="scanvideo"></video>
     <p class="scan-hint" data-hint>قرّب الكود من الكادر وثبّت الهاتف</p>
     <div class="row" data-actions hidden>
+      <button type="button" class="btn secondary small" data-again hidden>امسح مرة أخرى</button>
       <button type="button" class="btn secondary small" data-by-name>ابحث بالاسم</button>
     </div></div>`;
   document.body.appendChild(d);
   const video = d.querySelector("video"), hint = d.querySelector("[data-hint]"), actions = d.querySelector("[data-actions]");
-  let reading = null, stream = null, closed = false;
+  const again = d.querySelector("[data-again]");
+  const idle = "قرّب الكود من الكادر وثبّت الهاتف";
+  let reading = null, stream = null, closed = false, handle = null, starting = false;
   const release = () => {                      // whatever stream exists, now or when the permission finally answers
     reading?.stop();
     reading = null;
@@ -518,39 +528,69 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
     video.srcObject = null;
   };
   const close = () => {
+    if (closed) return;
     closed = true;
     release();
+    if (CAM === handle) CAM = null;            // the next press opens a new card
     if (d.open) d.close();
     d.remove();
   };
-  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
-  d.querySelector("[data-stop]").addEventListener("click", close);
-  d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
-  d.showModal();
-  (async () => {
-    try {
-      const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  const stoppedHint = "انتهى وقت القراءة. امسح الكود مرة أخرى.";
+  const readAgain = () => { actions.hidden = false; again.hidden = false; hint.textContent = stoppedHint; };
+  const run = async () => {
+    // one reader at a time (Codex 887): a second press while one is starting changes nothing, and an earlier
+    // reading is stopped before it is replaced, so no reader is ever left decoding a stream nobody owns
+    if (closed || starting) return;
+    starting = true;
+    again.hidden = true;
+    hint.textContent = idle;
+    reading?.stop();
+    // the camera opened once stays open for the next attempt; only a stream that really ended is asked for again
+    if (!(stream && stream.getVideoTracks().some((t) => t.readyState === "live"))) {
+      let got = null;
+      try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+      catch {
+        starting = false;
+        if (closed) return;                    // nothing to say on a card that is already closed
+        // no HTTPS, or no camera permission: the card stays with the ways to carry on by hand
+        hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
+        actions.hidden = false;
+        return;
+      }
       // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
       // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
       // camera light on with nothing on the screen
-      if (closed) { got.getTracks().forEach((t) => t.stop()); return; }
+      if (closed) { starting = false; got.getTracks().forEach((t) => t.stop()); return; }
       stream = got;
       video.srcObject = stream;
-      await video.play();
-      if (closed) { release(); return; }
-      reading = await globalThis.PharmBarcode.watch(video, {
-        onCode: (code, format) => { close(); onCode(code, format); },
-        onUnreadable: () => { hint.textContent = "الكود غير مقروء، قرّب الكاميرا أو نظّفها"; actions.hidden = false; },
-        onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
-      });
-    } catch {
-      if (closed) return;                      // nothing to say on a card that is already closed
-      // no HTTPS, or no camera permission: the card stays with the two ways to carry on by hand
-      hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
-      actions.hidden = false;
     }
-  })();
-  return { close };
+    try { await video.play(); } catch { /* a preview that will not play is not a refused camera */ }
+    if (closed) { starting = false; release(); return; }
+    const mine = await globalThis.PharmBarcode.watch(video, {
+      onCode: (code, format) => { close(); onCode(code, format); },
+      onUnreadable: () => {
+        // the reader calls this only from its own ten-second deadline, after it has stopped itself: a frame that
+        // holds no code is not reported at all, the reader simply keeps reading (measured: the hint stays on the
+        // idle line until the time is up, tests/test_camera_single_and_restart). So this is always the stop - the
+        // card says the time is up and offers to read again, never a preview that can never read
+        readAgain();
+      },
+      onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
+    });
+    reading = mine;                            // the one reader this card owns, kept so close() can always stop it
+    starting = false;
+    if (closed) { reading.stop(); return; }
+    if (reading.stopped) readAgain();
+  };
+  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
+  d.querySelector("[data-stop]").addEventListener("click", close);
+  again.addEventListener("click", () => { if (!closed) run(); });
+  d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
+  handle = { close, get closed() { return closed; } };
+  CAM = handle;
+  d.showModal();
+  run();
+  return handle;
 }
 
 // A code the camera read: the length rule first (a half-read number is never searched for), then the screen's own
@@ -762,7 +802,7 @@ const CARRY_SKIP_HEAD = "في ملف النقل أرقام ملصقات لجها
 const CARRY_SKIP_TAIL = "— اضبط ملصقاته من هنا لو هتستخدمه.";
 // A file whose numbers found no drawer leaves THIS machine at the program defaults: say he must set the
 // calibration by hand, not only that the file had nowhere to land (review of 0884b, 22/12).
-const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من الشاشة دي، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
+const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من «البرنامج والنسخ الاحتياطي»، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
 // The first screen after a clean start: a carry file that left a device unplaced did not come back clean, so the
 // ✓ badge must not say it did (review of 0884b v2, 22/12).
 const SETUP_CARRIED_LEFT = "اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة، بس في جهاز من ملف النقل مالقاش مكان على الجهاز ده:";
@@ -2374,7 +2414,8 @@ async function viewSetupPrinters() {
   app.innerHTML = `<section class="panel login"><h1>الطابعات</h1>
     ${carried && !leftDevices.length ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
       : carried ? `<p class="badge b-warn">${SETUP_CARRIED_LEFT} ${esc(leftDevices.join("، "))}</p>
-        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>`
+        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>
+        <p><a class="btn small secondary" href="#/system">افتح شاشة المعايرة</a></p>`
       : `<p class="muted">اختار طابعة الإيصال وطابعة الملصقات، واطبع ملصق تجربة. تقدر تغيّرها بعدين من «البرنامج والنسخ الاحتياطي».</p>`}
     <form id="spForm">
       <datalist id="spList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${opts}</datalist>
@@ -12501,6 +12542,9 @@ async function bookChatInto(host, st) {
   const attach = () => { const n = files().length; stateLine.textContent = n ? `${n} صورة مختارة` : ""; };
   cam.addEventListener("change", attach);
   fileIn.addEventListener("change", attach);
+  // what is in the composer right now: the words, the reply and the pictures, as one value to compare
+  const draft = () => [text.value, replyTo ? replyTo.id : "",
+    ...files().map((f) => `${f.name}:${f.size}:${f.lastModified}`)].join("|");
   const send = async () => {
     if (busy) return;
     const picked = files();
@@ -12514,15 +12558,15 @@ async function bookChatInto(host, st) {
     // المفتاح مربوط بمحتوى الرسالة: إعادة الضغط بعد انقطاع بنفس النص والصور تُعيد المفتاح نفسه فلا تُكتب
     // الرسالة مرتين، ولو تغيّر النص أو الصور أو الردّ فهي رسالة جديدة بمفتاح جديد، وإلا رُفض التعديل أبدًا
     // بمفتاح قديم لأن السيرفر يرفض المفتاح الواحد بمحتوى مختلف (api.idempotency_mismatch)
-    const sig = [text.value, replyTo ? replyTo.id : "",
-      ...picked.map((f) => `${f.name}:${f.size}:${f.lastModified}`)].join("|");
+    const sig = draft();
     if (sig !== sendKeyFor) sendKey = null;
     sendKey = sendKey || newKey();
     sendKeyFor = sig;
     try {
       const saved = await api("/api/shortage-book", { method: "POST", form: fd, _key: sendKey });
       sendKey = null; sendKeyFor = null;
-      text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null);
+      // a slow answer: what he wrote meanwhile is a new message that was never sent, so it stays in the composer
+      if (draft() === sig) { text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null); }
       // المؤشر (lastId) يتحرك من نتيجة الجلب وحدها، لا من الإرسال: رسالة زميل وصلت بعد آخر جلب وقبل
       // رسالتي تبقى في الطريق، فلا يقفز فوقها الجلب القادم ولا تعدّها markSeen مقروءة
       // الجلب الدوري قد يكون رسم الرسالة قبل وصول ردّ الإرسال: تُستبدل فقاعتها، ولا تُضاف فقاعة تانية
@@ -12579,8 +12623,9 @@ async function bookChatInto(host, st) {
       const res = await api(q);
       (res.states || []).forEach((m) => replace(m));
       const items = res.items || [];
-      const fresh = items.filter((m) => !list.querySelector(`[data-id="${CSS.escape(m.id)}"]`));
-      if (fresh.length) paint(fresh);
+      // in the server's own order: a colleague's message that came before mine goes above mine, not under it
+      const drawn = (m) => list.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+      if (items.some((m) => !drawn(m))) items.forEach((m) => list.append(drawn(m) || node(m)));
       // المؤشر يتحرك بآخر ما ردّ به السيرفر، حتى لو كان كله معروضًا على الشاشة بالفعل: رسالتي أنا التي
       // أضفتها بالضغط لا تُحرّك المؤشر، فبعد ٥٠ رسالة كانت الصفحة تُعاد ولا تتحرك أبدًا ورسالة الزميل تُقفز
       if (items.length) { lastId = items[items.length - 1].id; markSeen(); }
