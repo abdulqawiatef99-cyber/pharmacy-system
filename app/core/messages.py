@@ -1095,6 +1095,10 @@ MESSAGES.update({
         "ar": "الاسترجاع يتم من جهاز الصيدلية نفسه فقط",
         "en": "A restore runs on the pharmacy's own PC only",
     },
+    "report.deadstock_days_invalid": {
+        "ar": "المدة لازم تكون 30 أو 60 أو 90 أو 180 أو 365 يوم",
+        "en": "The period must be 30, 60, 90, 180 or 365 days",
+    },
     "auth.pin_session_limited": {
         "ar": "هذه الخطوة تحتاج الدخول بكلمة المرور، وليس بالرقم السري",
         "en": "This step needs a sign-in with your password, not the PIN",

@@ -276,6 +276,9 @@ const I18N_FULL_TEXT = [
   [/تم: الزيادة تتسجل على تشغيلة (\S+) عند اعتماد الجرد/g, "Done: the increase is booked on batch $1 when the count is approved"],
   [/إلغاء (\d+) فاتورة بـ ([\d.,]+) ج · مرتجع نقدي (\d+) بـ ([\d.,]+) ج/g, "$1 voids for $2 EGP · $3 cash refunds for $4 EGP"],
   [/الفواتير ([\d.,]+) إلى ([\d.,]+) من ([\d.,]+)/g, "Invoices $1 to $2 of $3"],
+  // item 15: the day the program started selling is inside the sentence
+  [/⚠ البرنامج بيبيع من (\S+) بس: صنف «ماتباعش» ممكن يكون اتباع على البرنامج القديم قبلها\./g,
+    "⚠ The program has been selling only since $1: an item «not sold» may have sold on the old program before that."],
   // SA-01 phase 1: the PC names are inside the sentences, so full-text patterns, never keys written with 0s
   [/✕ الجهاز ده \(([^)]*)\) مش جهاز بيانات الصيدلية \(([^)]*)\)\. أي بيع هنا مش هيوصل للجهاز الرئيسي — ماتبيعش عليه وبلّغ المالك\./g,
     "✕ This PC ($1) is not the pharmacy's data PC ($2). A sale here does not reach the main PC — do not sell on it and tell the owner."],
@@ -1475,7 +1478,7 @@ const HELP = {
   recalls: ["تنبيهات السحب: الصق منشور هيئة الدواء وراجع التشغيلات المطابقة.", []],
   counts: ["الجرد: ابدأ جردًا شاملًا أو جزئيًا، وسجّل الكميات، ثم راجع الفروق واعتمد.", ["لكل عجز أو زيادة سبب."]],
   procurement: ["الطلبية: الأصناف المنتظمة اللي هتخلص، والكشكول وطلبات العملاء، مقسمة على الموردين بأعلى خصم حقيقي.", ["اختار المدة: أسبوع (الافتراضي) أو أسبوعين أو شهر؛ الأعمدة التلاتة ظاهرة جنب بعض.", "التنبيهات (غالي، ثلاجة، خصم أقل، مطابقة مش مؤكدة) محتاجة موافقتك قبل الطلب.", "بعد ما تبعت الطلبية بنفسك اضغط «اتبعتت: تابعها»، وبعدين علّم كل صنف: وصل، وصل جزء، أو مش موجود عنده.", "لا يطلب البرنامج ولا يبعت شيئًا من تلقاء نفسه."]],
-  deadstock: ["الرواكد: من تقارير البرنامج القديم.", []],
+  deadstock: ["الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.", []],
   system: ["البرنامج: التحديث، والنسخ الاحتياطي، وشكل الإيصال، وأجهزة البطاقات.", []],
   registers: ["هذا الجهاز: اعرف الخزينة اللي المتصفح مربوط بيها.", ["المالك أو المدير يقدر يربط خزينة ويضبط طابعاتها من هنا."]],
   users: ["المستخدمون: الأدوار والصلاحيات وحدود الخصم.", []],
@@ -7435,10 +7438,17 @@ function confirmInline(btn, ms = 10000) {
 
 // ------------------------------------------------------------------ dead stock
 async function viewDeadstock() {
+  // item 15 (full review 15/12): the program is the cashier since 21/11, so the list comes from its own sales; the
+  // E-Stock files stay below for the old program's history
   app.innerHTML = `
   <section class="panel">
     <h1>الرواكد</h1>
-    <p class="muted">إلى أن ينتقل البيع إلى هذا البرنامج، تكون المبيعات على E-Stock. صدّر هذه التقارير الثلاثة (Excel - Data Only) وارفعها هنا. لا يُحفظ أي شيء.</p>
+    <p class="muted">الأصناف اللي عليها رصيد في الصيدلية وماتباعتش من المدة دي، من بيع البرنامج نفسه. الأغلى الأول.</p>
+    <div class="row"><label class="f">ماتباعتش من<select id="dpDays">${[30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === 90 ? "selected" : ""}>${d} يوم</option>`).join("")}</select></label></div>
+    <div id="dpOut"><p class="muted">…</p></div>
+  </section>
+  <section class="panel"><details id="dsOld"><summary>من ملفات البرنامج القديم (إي ستوك)</summary>
+    <p class="muted">لتاريخ البرنامج القديم بس: صدّر التقارير الثلاثة (Excel - Data Only) وارفعها هنا. لا يُحفظ أي شيء.</p>
     <form id="dsForm" class="row">
       <label class="f">1) كميات الأصناف طبقًا لتواريخ الصلاحية<input type="file" name="stock" accept=".xlsx" required></label>
       <label class="f">2) حركة بيع الأصناف — آخر 12 شهر (عدد الأصناف 99999)<input type="file" name="sales" accept=".xlsx" required></label>
@@ -7447,8 +7457,27 @@ async function viewDeadstock() {
       <div class="row"><button class="btn" type="submit">احسب</button>
         <button class="btn secondary" type="button" id="dsXlsx" disabled>تنزيل Excel</button></div>
     </form>
-  </section>
+  </details></section>
   <div id="dsOut"></div>`;
+  const drawProgram = async () => {
+    const days = $("#dpDays").value;
+    try {
+      const r = await api(`/api/reports/deadstock?days=${days}`);
+      const since = r.history_since && r.history_since.slice(0, 10) > new Date(Date.now() - days * 86400000).toISOString().slice(0, 10)
+        ? `<p class="badge b-warn">⚠ البرنامج بيبيع من ${esc(dayDmy(r.history_since))} بس: صنف «ماتباعش» ممكن يكون اتباع على البرنامج القديم قبلها.</p>` : "";
+      $("#dpOut").innerHTML = `${since}${r.archive_unreadable ? `<p class="badge b-warn">⚠ تاريخ البيع من البرنامج القديم ماتقراش، فالقايمة من بيع البرنامج بس.</p>` : ""}
+        <div class="totals"><div>الأصناف<b>${r.items}</b></div><div>بسعر الجمهور<b>${money(r.value_price)} ج</b></div>
+          ${r.show_cost ? `<div>بالتكلفة<b>${money(r.value_cost)} ج</b>${r.unknown_cost ? `<span>${r.unknown_cost} صنف من غير تكلفة</span>` : ""}</div>` : ""}</div>
+        ${r.truncated ? `<p class="muted">معروض أول ${r.rows.length} صنف.</p>` : ""}
+        <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد</th><th>آخر بيع</th><th>آخر شراء</th><th>بسعر الجمهور</th>${r.show_cost ? "<th>بالتكلفة</th>" : ""}</tr></thead><tbody>
+        ${r.rows.map((x) => `<tr><td>${itemHtml(x)}<div class="raw">${esc(x.code || "")}</div></td><td>${esc(fmtStock(x.qty, x))}</td>
+          <td>${x.last_sale ? esc(dayDmy(x.last_sale)) : x.last_sale_old_month ? `<span>${esc(x.last_sale_old_month.slice(5, 7) + "/" + x.last_sale_old_month.slice(0, 4))}</span> <span class="muted">(البرنامج القديم)</span>` : "ماتباعش على البرنامج"}</td><td>${x.last_purchase ? esc(dayDmy(x.last_purchase)) : "—"}</td>
+          <td class="num">${money(x.value_price)}</td>${r.show_cost ? `<td class="num">${x.value_cost == null ? "—" : money(x.value_cost)}</td>` : ""}</tr>`).join("")
+          || `<tr><td colspan="6" class="muted">مفيش أصناف راكدة في المدة دي</td></tr>`}</tbody></table></div>`;
+    } catch (err) { $("#dpOut").innerHTML = ""; toast(err.message, true); }
+  };
+  $("#dpDays").addEventListener("change", drawProgram);
+  drawProgram();
   const form = $("#dsForm");
   const SEG = { dead: "ديد ستوك", stagnant: "راكد", slow: "بطيء", new: "جديد" };
   const HINT = { dead: "لم يُبع خلال الفترة، وآخر شراء منذ 6 أشهر أو أكثر", stagnant: "لم يُبع، واشتُري منذ 3 إلى 6 أشهر",
