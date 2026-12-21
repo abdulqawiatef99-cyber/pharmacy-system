@@ -1373,6 +1373,19 @@ MESSAGES.update({
         "ar": "الأصناف المختارة تحتاج أكثر من {max} ملصقًا: اختر أصنافًا أقل أو قلّل عدد الملصقات ثم أعد الطباعة",
         "en": "The items you chose need more than {max} labels: choose fewer items or lower the label count, then print again",
     },
+    # the second question before a large or an unlikely label run (owner's note 18)
+    "print.labels_confirm": {
+        "ar": "عدد كبير من الملصقات: {total} ملصق.{lines}\nراجع العدد قبل الطباعة. تطبعهم؟",
+        "en": "A large number of labels: {total}.{lines}\nCheck the count before printing. Print them?",
+    },
+    "print.labels_confirm_line": {
+        "ar": "«{name}»: {count} ملصق",
+        "en": "«{name}»: {count} labels",
+    },
+    "print.labels_confirm_line_stock": {
+        "ar": "«{name}»: {count} ملصق، والموجود في المخزون {boxes} علبة",
+        "en": "«{name}»: {count} labels, and {boxes} boxes in stock",
+    },
     "print.label_count_invalid": {
         "ar": "عدد الملصقات غير صحيح: اكتب عددًا صحيحًا أكبر من صفر في خانة «العدد» ثم أعد الطباعة",
         "en": "The label count is not valid: write a whole number above zero in the Count field, then print again",

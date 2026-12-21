@@ -607,8 +607,45 @@ def _driver_labels(cfg: dict, wanted: list[tuple[dict, int]], dropped: set | Non
     return driver.print_pages(name, make)
 
 
+# Owner's note 18 («اي كمية كبيرة او غير منطقية الباركود ميطبعهاش غير بتأكيد تاني»): these runs are asked about again.
+LABELS_LARGE = 100        # one item, or the whole run is twice this: a large run, whatever is on the shelf
+LABELS_OVER_STOCK = 20    # one item above this and above the boxes the pharmacy has: not a sensible run
+
+
+def confirm_large_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], confirmed: bool) -> None:
+    """Refuse a large or an unlikely label run (Conflict «labels_confirm») until the person confirms it a second
+    time. The question names the item and the count, and the boxes in stock only to who may read the stock. Nothing
+    is printed and nothing is recorded before it. An item he may not see is skipped here as the print skips it."""
+    if confirmed:
+        return
+    per: dict[str, int] = {}
+    for iid, n in wanted:
+        per[iid] = per.get(iid, 0) + n
+    lines, total = [], 0
+    for iid, n in per.items():
+        it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
+        if not it or (it["hidden"] and not ctx.can("items.hidden")):
+            continue
+        total += n
+        if n <= LABELS_OVER_STOCK:
+            continue
+        units = db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=? AND item_id=?",
+                       (ctx.org_id, ctx.branch_id, iid))["q"]
+        boxes = -(-max(0, units) // max(1, it["pack_size"] or 1))         # an opened box still wears a label
+        if n < LABELS_LARGE and n <= boxes:
+            continue
+        name = it["name_en"] or it["name_ar"] or it["code"] or ""
+        lines.append(msg("print.labels_confirm_line_stock", name=name, count=n, boxes=boxes) if ctx.can("inventory.read")
+                     else msg("print.labels_confirm_line", name=name, count=n))
+    if not lines and total < 2 * LABELS_LARGE:
+        return
+    shown = "\n".join(lines[:5])
+    raise Conflict(msg("print.labels_confirm", total=total, lines=f"\n{shown}" if shown else ""), code="labels_confirm",
+                   details={"labels": total, "items": len(lines)})
+
+
 def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, size: str | None = None,
-                 target: str | None = None) -> dict:
+                 target: str | None = None, confirmed: bool = False) -> dict:
     """Barcode labels straight to the label printer (TSPL for Xprinter/TSC, ZPL for Zebra)."""
     from . import labels as lb
     ctx.require("items.read")
@@ -624,6 +661,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
     total = sum(n for _, n in wanted)
     if total > lb.MAX_LABELS:
         raise ValidationFailed(msg("print.label_count_too_many", max=lb.MAX_LABELS))
+    confirm_large_labels(db, ctx, wanted, confirmed)
     imgs, dropped = [], set()
     try:
         datas = []
