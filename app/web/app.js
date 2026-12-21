@@ -12153,8 +12153,12 @@ async function viewShortages() {
 // The owner's request of 21/12/2026, in our words: the book reads like a WhatsApp chat, with an assistant that
 // suggests the item and the quantity and only suggests. The agreed plan keeps this old screen exactly as it is behind an owner switch that is off by default:
 // closed, every person sees the screen above, and the owner opens the conversation from the same screen.
-const sbkItemName = (m) => (PREFS.names === "both" && m.item_name_en && m.item_name_ar
-  ? `${m.item_name_ar} / ${m.item_name_en}` : (m.item_name_ar || m.item_name_en || ""));
+// الاسم يصل بشكلين: سطور الشاشة القديمة تحمل item_name_ar/item_name_en، وتحويلات المحادثة تحمل
+// name_ar/name_en. الاثنان مقروءان، فلا يظهر الاسم فارغًا في أي من الشاشتين.
+const sbkItemName = (m) => {
+  const ar = m.item_name_ar || m.name_ar || "", en = m.item_name_en || m.name_en || "";
+  return PREFS.names === "both" && ar && en ? `${ar} / ${en}` : (ar || en || "");
+};
 const SBK_REASON = { exact: "اسم الصنف مكتوب كما هو", prefix: "أول كلمة من اسم الصنف", match: "أقرب اسم في البحث" };
 const sbkPreview = (p) => (p === "image" ? "صورة" : (p || ""));
 
@@ -12325,7 +12329,9 @@ async function bookChatInto(host, st) {
       const saved = await api("/api/shortage-book", { method: "POST", form: fd, _key: sendKey });
       sendKey = null;
       text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null);
-      if (saved && saved.id) { list.append(node(saved)); lastId = saved.id; list.scrollTop = list.scrollHeight; markSeen(); }
+      // المؤشر (lastId) يتحرك من نتيجة الجلب وحدها، لا من الإرسال: رسالة زميل وصلت بعد آخر جلب وقبل
+      // رسالتي تبقى في الطريق، فلا يقفز فوقها الجلب القادم ولا تعدّها markSeen مقروءة
+      if (saved && saved.id) { list.append(node(saved)); list.scrollTop = list.scrollHeight; }
     } catch (err) {
       // النص والصور يبقون في مكانهم، وسطر واضح يقول إنها لم تُرسل مع زر إعادة
       unsent.hidden = false;

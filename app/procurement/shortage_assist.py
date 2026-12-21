@@ -54,6 +54,9 @@ _NUM = re.compile(r"^\d{1,6}$")
 _FRACTION = re.compile(r"^\d{1,6}[.\u066B]\d{1,6}$")
 # ما يُقصّ من طرفي الكلمة قبل فحص الكسر: علامات ترقيم حول الرقم لا داخله («(1.5)» أو «1.5،»).
 _TRIM = ".,;:!?()[]{}\u00ab\u00bb\"'\u2026\u060c\u061b"
+# كسر بالكلام: «ونص»، «وربع»، «إلا ربع»، «نص علبة»، «وثلاثة أرباع». أي كسر في الرسالة يلغي الكمية كلها:
+# لا نصف علبة في كارت الصنف، والاقتراح يعرض الصنف وحده بلا كمية.
+_FRACTION_WORDS = {"نص", "نصف", "ربع", "أرباع", "ارباع", "ربعاً", "نصفاً"}
 # صيغ المثنى: «علبتين» كمية ٢، وهي كلمة واحدة لا رقم بجانبها.
 _DUAL = {"علبتين": 2, "شريطين": 2, "كيسين": 2, "برطمانين": 2, "امبولتين": 2, "أمبولتين": 2, "كرتونتين": 2,
          "باكيتين": 2, "زجاجتين": 2, "قرصين": 2, "حبتين": 2, "قطعتين": 2}
@@ -66,10 +69,27 @@ MAX_SUGGESTIONS = 5      # سقف الاقتراحات المحفوظة للرس
 MAX_CANDIDATES = 5       # سقف الأصناف المحفوظة مع كل اقتراح
 
 
+def _has_fraction(text: str) -> bool:
+    """هل في النص كسر — بفاصلة عشرية («1.5»، «١٫٥») أو بالكلام («ونص»، «وربع»، «إلا ربع»، «وثلاثة أرباع»)؟
+    يُفحص على الرسالة كاملة قبل تقسيمها إلى أصناف، وإلا ضاع الكسر في جزء وبقي الرقم في جزء آخر."""
+    if not isinstance(text, str):
+        return False
+    for raw in text.translate(DIGIT_TABLE).split():
+        if _FRACTION.match(raw.strip(_TRIM)):
+            return True
+        word = re.sub(r"[^\w\u0621-\u064A]", "", raw)
+        bare = word[1:] if word.startswith("و") and len(word) > 2 else word
+        if bare in _FRACTION_WORDS:      # «ونص» و«وربع»: الكسر بعد واو العطف
+            return True
+    return False
+
+
 def quantity(text: str) -> int | None:
     """الكمية المكتوبة في الرسالة: كلمة عدد، أو رقم بجانبه وحدة («٣ علب»). رقم وحده داخل اسم الصنف
     مثل «٥٠٠» في «اموكسيسيلين ٥٠٠» ليس كمية، ولا يُخترع منه شيء."""
     if not isinstance(text, str):
+        return None
+    if _has_fraction(text):              # كسر في الرسالة: لا كمية أصلًا
         return None
     # الكلمة تحمل شكلها الخام (لقراءة الكسر) وشكلها بعد إزالة الترقيم (لقراءة الرقم الصحيح والكلمات)
     tokens = []
@@ -164,9 +184,9 @@ MIN_SCORE = 850        # أقل من ذلك لا كارت: المساعد لا �
 CLEAR_LEAD = 120       # الفارق بين الأول والتاني: لو قريبين، لا كارت
 
 
-def suggest_one(db: Database, ctx: Context, text: str, limit: int = 8) -> dict | None:
+def suggest_one(db: Database, ctx: Context, text: str, limit: int = 8, qty_allowed: bool = True) -> dict | None:
     """اقتراح واحد لجزء واحد من الرسالة، أو لا شيء. لا يكتب أي شيء: يُرجع ما يراه، وshortage_book هو من
-    يحفظ السطر."""
+    يحفظ السطر. `qty_allowed=False` عندما يحمل جزء آخر من الرسالة كسرًا: الكمية تُلغى للرسالة كلها."""
     if not isinstance(text, str) or not text.strip():
         return None
     if not ctx.can("items.read"):          # من لا يقرأ الأصناف لا يُقترح له صنف
@@ -197,7 +217,7 @@ def suggest_one(db: Database, ctx: Context, text: str, limit: int = 8) -> dict |
         "name_en": top.get("name_en"),
         "pack_size": top.get("pack_size"),
         "base_unit_name": top.get("base_unit_name"),
-        "qty": quantity(text),
+        "qty": quantity(text) if qty_allowed else None,
         "score": top_score,
         "reason": "exact" if top_score >= 1000 else ("prefix" if top_score >= 850 else "match"),
         "candidates": [{"item_id": i["id"], "name_ar": i.get("name_ar"), "name_en": i.get("name_en"),
@@ -210,16 +230,19 @@ def suggest(db: Database, ctx: Context, text: str) -> list[dict]:
     كاملة مرة واحدة؛ رسالة بأجزاء يُجرَّب كل جزء وحده، فإن لم يعطِ جزءٌ شيئًا لا يُخترع له كارت."""
     out: list[dict] = []
     seen: set[str] = set()
+    # الكسر يُقرأ على الرسالة كاملة قبل التقسيم: «بنادول ونص، اموكسيسيلين علبتين» كسر في أولها، فلا كمية
+    # في أي جزء منها — لا ٢ في الجزء الثاني بعد أن ضاع الكسر في الجزء الأول
+    qty_allowed = not _has_fraction(text)
     parts = segments(text)
     for part in parts:
-        s = suggest_one(db, ctx, part)
+        s = suggest_one(db, ctx, part, qty_allowed=qty_allowed)
         if s and s["item_id"] not in seen:
             seen.add(s["item_id"])
             out.append(s)
         if len(out) >= MAX_SUGGESTIONS:
             break
     if not out and len(parts) > 1:         # فاصل لم يكن بين صنفين (نص فيه «و» عادية): الرسالة كلها مرة واحدة
-        s = suggest_one(db, ctx, text)
+        s = suggest_one(db, ctx, text, qty_allowed=qty_allowed)
         if s:
             out.append(s)
     return out

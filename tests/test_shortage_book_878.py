@@ -18,6 +18,7 @@ from app.core.errors import Conflict
 from app.core.messages import MESSAGES
 from app.procurement import shortage_assist as assist
 from app.procurement import shortage_book as book
+from app.db import new_id
 from app.procurement import suppliers as sup
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
@@ -228,3 +229,149 @@ class TestTheArrivedButtonInABrowser(APICase):
                          json.dumps(out["afterBack"]["toast"], ensure_ascii=False))
         self.assertIn("مطلوب", out["reloaded"]["badges"])           # محفوظة على السيرفر
         self.assertNotIn("وصل", out["reloaded"]["badges"])
+
+
+class TestTheFractionalWording(Base):
+    """الجولة التانية من كودكس (21/12): الكسر بالكلام («ونص»، «وربع»، «إلا ربع»، «وثلاثة أرباع») يلغي الكمية
+    كلها، ويُقرأ على الرسالة كاملة قبل تقسيمها."""
+
+    def test_the_owners_own_sentence_has_no_quantity(self):
+        self.open_chat()
+        m = book.post(self.db, self.up, self.a, "اموكسيسيلين علبتين ونص")
+        self.assertEqual(len(m["suggestions"]), 1)
+        self.assertEqual(m["suggestions"][0]["item_id"], self.amox)
+        self.assertIsNone(m["suggestions"][0]["qty"])          # علبتين ونص ليست ٢
+
+    def test_every_fractional_wording_gives_no_quantity(self):
+        for text in ("اموكسيسيلين علبتين ونص", "اموكسيسيلين ونص علبة", "اموكسيسيلين نص علبة",
+                     "اموكسيسيلين ربع علبة", "اموكسيسيلين وربع علبة", "اموكسيسيلين إلا ربع علبة",
+                     "اموكسيسيلين وثلاثة أرباع علبة", "اموكسيسيلين ثلاثة أرباع علبة"):
+            self.assertIsNone(assist.quantity(text), text)
+
+    def test_the_fraction_is_read_before_the_message_is_split(self):
+        self.open_chat()
+        m = book.post(self.db, self.up, self.a, "بنادول ونص، اموكسيسيلين علبتين")
+        self.assertEqual([s["item_id"] for s in m["suggestions"]], [self.pan, self.amox])
+        self.assertEqual([s["qty"] for s in m["suggestions"]], [None, None])
+
+    def test_a_whole_quantity_without_a_fraction_still_parses(self):
+        self.open_chat()
+        self.assertEqual(assist.quantity("اموكسيسيلين علبتين"), 2)
+        self.assertEqual(assist.quantity("اموكسيسيلين ٢ علبة"), 2)
+        m = book.post(self.db, self.up, self.a, "اموكسيسيلين علبتين")
+        self.assertEqual(m["suggestions"][0]["qty"], 2)
+
+
+NAME_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}; globalThis.__sbk = out;
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/shortage-book');
+  await p.waitForSelector('#sbkOpen');
+  await p.locator('#sbkOpen').click();
+  await p.waitForSelector('.sbk-chat-list');
+  await p.locator('[data-sbk-text]').fill('اموكسيسيلين خلص من الرف');
+  await p.locator('[data-sbk-send]').click();
+  await p.waitForSelector('.sbk-sugg .sbk-accept', { timeout: 15000 });
+  await p.locator('.sbk-sugg .sbk-accept').first().click();
+  await p.waitForSelector('.sbk-conv-row', { timeout: 15000 });
+  out.chatName = await p.locator('.sbk-conv-row .badge.b-ok').first().innerText();
+  // والشاشة القديمة: نفس الدالة تقرأ الشكل الآخر من الاسم (item_name_ar)
+  await p.locator('#sbkClose').click();
+  await p.waitForSelector('.sbk-list', { timeout: 15000 });
+  out.classicName = await p.locator('.sbk-list .badge.b-ok').first().innerText();
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => {
+  console.error('STEP FAILED: ' + (e && e.message));
+  console.error('PARTIAL: ' + JSON.stringify(globalThis.__sbk || {}));
+  process.exit(1);
+});
+"""
+
+
+@needs_browser
+class TestTheConvertedNameInABrowser(APICase):
+    """P2: اسم الصنف المحوَّل يظهر في المحادثة (name_ar) وفي الشاشة القديمة (item_name_ar) — الاثنان."""
+
+    def setUp(self):
+        super().setUp()
+        cat.create_item(self.db, self.ctx, {"name_en": "Amoxicillin 500mg 20 cap",
+                                            "name_ar": "اموكسيسيلين ٥٠٠", "pack_size": 3,
+                                            "public_price": 9000})
+
+    def test_the_converted_item_name_is_drawn_on_both_screens(self):
+        out = run_node(self, NAME_SCRIPT, "owner", OWNER_PW)
+        self.assertIn("اموكسيسيلين", out["chatName"], json.dumps(out, ensure_ascii=False))
+        self.assertIn("اموكسيسيلين", out["classicName"], json.dumps(out, ensure_ascii=False))
+
+
+POINTER_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}; globalThis.__sbk = out;
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.goto(base + '/#/shortage-book');
+  await p.waitForSelector('#sbkOpen');
+  await p.locator('#sbkOpen').click();
+  await p.waitForSelector('.sbk-chat-list');
+  await p.waitForTimeout(400);
+  // رسالة زميل تصل بعد آخر جلب وقبل إرسالي — من نفس الكشكول، عبر الواجهة نفسها
+  out.colleaguePosted = await p.evaluate(async () => {
+    const r = await fetch('/api/shortage-book', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm',
+                 'Idempotency-Key': 'colleague-before-my-send' },
+      body: JSON.stringify({ text: 'رسالة الزميل قبل رسالتي' }),
+    });
+    return r.status;
+  });
+  await p.locator('[data-sbk-text]').fill('رسالتي أنا');
+  await p.locator('[data-sbk-send]').click();
+  await p.waitForFunction(() => [...document.querySelectorAll('.sbk-text')].some((n) => n.textContent === 'رسالتي أنا'),
+    { timeout: 15000 });
+  out.mine = true;
+  // دورة التحديث القادمة (١٠ ثوانٍ): رسالة الزميل لازم تظهر، ولا تكون سبقت واتقفلت
+  out.colleague = await p.waitForFunction(() => [...document.querySelectorAll('.sbk-text')].some((n) => n.textContent.includes('رسالة الزميل')),
+    { timeout: 14000 }).then(() => true).catch(() => false);
+  out.apiItems = await p.evaluate(async () => {
+    const r = await (await fetch('/api/shortage-book?limit=50')).json();
+    return (r.items || []).map((m) => m.body);
+  });
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => {
+  console.error('STEP FAILED: ' + (e && e.message));
+  console.error('PARTIAL: ' + JSON.stringify(globalThis.__sbk || {}));
+  process.exit(1);
+});
+"""
+
+
+@needs_browser
+class TestThePointerAfterSending(APICase):
+    """P2: المؤشر يتحرك من نتيجة الجلب وحدها — رسالة الزميل التي وصلت قبل رسالتي لا تُقفز ولا تُعلَّم مقروءة."""
+
+    def setUp(self):
+        super().setUp()
+        cat.create_item(self.db, self.ctx, {"name_en": "Amoxicillin 500mg 20 cap",
+                                            "name_ar": "اموكسيسيلين ٥٠٠", "pack_size": 3,
+                                            "public_price": 9000})
+
+    def test_a_colleagues_message_that_arrived_before_my_send_is_not_skipped(self):
+        out = run_node(self, POINTER_SCRIPT, "owner", OWNER_PW)
+        self.assertEqual(out["colleaguePosted"], 200, json.dumps(out, ensure_ascii=False))
+        self.assertTrue(out["mine"])
+        self.assertTrue(out["colleague"], json.dumps(out, ensure_ascii=False))
+        self.assertIn("رسالة الزميل قبل رسالتي", out["apiItems"])      # السيرفر يحملها، والواجهة هي التي أسقطتها
