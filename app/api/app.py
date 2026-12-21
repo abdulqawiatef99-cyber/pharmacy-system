@@ -4570,7 +4570,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def print_printers(req):
-        return J(await run_in_threadpool(printing.printers, db, ctx_of(req)))
+        return J(await run_in_threadpool(printing.printers_payload, db, ctx_of(req)))
 
     @handler
     async def print_test(req):

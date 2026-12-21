@@ -676,6 +676,10 @@ const API_MAX_APPROVALS = 8;                    // more than any action needs; s
 // Money forms: the same POST (path + body) sent again within 4 seconds is a double click or a double
 // Enter, so it carries the SAME Idempotency-Key and the server replays or refuses it instead of posting
 // twice. Only these routes: repeating a cashier action on purpose (the same item scanned twice) stays two.
+// A device in the carry file that has no drawer on this machine (M-024). Two halves, each its own text: the
+// device's name is the pharmacy's own, and English mode swaps each half around it.
+const CARRY_SKIP_HEAD = "في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده:";
+const CARRY_SKIP_TAIL = "— اضبط ملصقاته من هنا لو هتستخدمه.";
 const ONCE_MS = 4000, ONCE_SENT = new Map();
 // A money form whose every attempt lost its answer has an UNKNOWN outcome: sent again unchanged, however much
 // later, it carries the same key, so the server replays it or says it is unconfirmed instead of posting a second
@@ -6134,6 +6138,7 @@ async function renderReceiptCfg(c) {
     <label class="f">تقريب إجمالي الفاتورة (لأقرب) <select name="rounding">${[[0, "من غير تقريب"], [25, "ربع جنيه"], [50, "نص جنيه"], [100, "جنيه"]].map(([v, t]) => `<option value="${v}" ${rstep === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     <label class="f">أقصى تقريب يدوي عند الدفع (جنيه) <input name="manual_limit" inputmode="decimal" value="${moneyInput(rcfg.manual_limit)}" autocomplete="off">
       <span class="muted">زر «تقريب يدوي» في الدفع النقدي بيقرّب لأقرب جنيه تحت أو فوق، لحد المبلغ ده بس. صفر = الزر مقفول. الحد الأقصى 5 جنيه.</span></label>
+    ${(pr.calibration_skipped || []).length ? `<p class="muted">${CARRY_SKIP_HEAD} ${esc((pr.calibration_skipped || []).map((d) => d.name || d.id).join("، "))} ${CARRY_SKIP_TAIL}</p>` : ""}
     <fieldset class="lblp"><legend>طابعة الإيصال والدرج</legend>
       <label class="f">الطابعة <input name="receipt_target" list="prnList" dir="ltr" value="${esc(c.receipt_target || "")}" placeholder="${pr.env !== "none" ? esc(pr.env) : "browser"}"></label>
       <datalist id="prnList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${pr.printers.map((n) => `<option value="win:${esc(n)}">`).join("")}</datalist>

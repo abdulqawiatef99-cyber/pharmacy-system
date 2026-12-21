@@ -418,6 +418,15 @@ def printers(db: Database, ctx: Context) -> dict:
             "env": os.environ.get("PHARM_PRINTER", "none").strip() or "none"}
 
 
+def printers_payload(db: Database, ctx: Context) -> dict:
+    """/api/print/printers: the printer list the settings screen draws, plus the devices a carry file brought that
+    have no drawer on this machine (M-024). A separate builder so the printer list itself is untouched."""
+    from ..core import device_settings
+    out = printers(db, ctx)
+    out["calibration_skipped"] = device_settings.skipped_devices(device_settings.data_dir_for(db))
+    return out
+
+
 def print_test(db: Database, ctx: Context, target: str | None = None) -> dict:
     """A short Arabic test receipt on the printer being set up (no sale, no drawer)."""
     from . import settings as rs

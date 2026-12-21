@@ -4703,4 +4703,7 @@ window.I18N_EN = {
 "فاتورة توصيل": "Delivery invoice",
 "بيع آجل": "Credit sale",
 "إيصال إلغاء": "Void slip",
+
+"في ملف النقل أرقام ملصقات لجهاز مش موجود على الجهاز ده": "The carry file has label numbers for a device this machine does not have",
+"— اضبط ملصقاته من هنا لو هتستخدمه.": "— set its labels here if you will use it.",
 };
