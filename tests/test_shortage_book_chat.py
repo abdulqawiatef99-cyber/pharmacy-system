@@ -450,7 +450,9 @@ class TestTheAssistant(Base):
 
     def test_the_parser_reads_arabic_and_english_numbers(self):
         self.assertEqual(assist.quantity("محتاجين ٣ علب"), 3)
-        self.assertEqual(assist.quantity("اطلب 12 كيس"), 12)
+        self.assertEqual(assist.quantity("اطلب 12 علبة"), 12)
+        # والكيس يُحوَّل إلى علب بعدد الوحدات في العلبة (كودكس، الجولة الرابعة): ١٢ كيسًا وعلبتها ١٢ = علبة واحدة
+        self.assertEqual(assist.quantity("اطلب 12 كيس", 12, "كيس"), 1)
         self.assertEqual(assist.quantity("علبتين اوجمنتين"), 2)
         self.assertIsNone(assist.quantity("اموكسيسيلين ٥٠٠"))
         self.assertIsNone(assist.quantity("شريط بنادول ٥"))

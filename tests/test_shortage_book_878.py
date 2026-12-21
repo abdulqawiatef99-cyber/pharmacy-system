@@ -12,6 +12,7 @@
    للمفتاح المفتوح وحده.
 """
 import json
+from datetime import datetime, timedelta, timezone
 
 from app.catalog import service as cat
 from app.core.errors import Conflict
@@ -43,7 +44,7 @@ class TestTheFractionalQuantity(Base):
         self.assertEqual(assist.quantity("اموكسيسيلين 2 علبة"), 2)
         self.assertEqual(assist.quantity("اموكسيسيلين ٢ علبة"), 2)
         self.assertEqual(assist.quantity("محتاجين ٣ علب"), 3)
-        self.assertEqual(assist.quantity("اطلب 12 كيس"), 12)
+        self.assertEqual(assist.quantity("اطلب 12 علبة"), 12)
         self.assertEqual(assist.quantity("علبتين اوجمنتين"), 2)
         self.assertIsNone(assist.quantity("اموكسيسيلين ٥٠٠"))      # تركيز، مش كمية
 
@@ -375,3 +376,110 @@ class TestThePointerAfterSending(APICase):
         self.assertTrue(out["mine"])
         self.assertTrue(out["colleague"], json.dumps(out, ensure_ascii=False))
         self.assertIn("رسالة الزميل قبل رسالتي", out["apiItems"])      # السيرفر يحملها، والواجهة هي التي أسقطتها
+
+
+class TestTheQuantityInBoxes(Base):
+    """الجولة الرابعة (كودكس، 21/12): الكارت يسأل بالعلبة. ما كُتب بغير العلبة يُحوَّل بعدد الوحدات في العلبة،
+    ولا كمية إن لم يخرج التحويل صحيحًا أو لم تكن الوحدة وحدة العلبة نفسها."""
+
+    # (ما كُتب في الرسالة، عدد الوحدات في العلبة، وحدة العلبة، الكمية المتوقعة)
+    CASES = [
+        ("اموكسيسيلين ٣", 3, "شريط", None),             # رقم بلا وحدة داخل الاسم: ليس كمية
+        ("محتاجين عدد ٣", 3, "شريط", 3),                # «عدد ٣» بلا وحدة: علب
+        ("اموكسيسيلين ٣ علب", 3, "شريط", 3),            # علبة
+        ("اموكسيسيلين علبتين", 3, "شريط", 2),           # علبتين
+        ("اموكسيسيلين ٣ علب", 20, "قرص", 3),            # العلبة نفسها: لا قسمة
+        ("اموكسيسيلين ٣ شرايط", 3, "شريط", 1),          # P1: ثلاث شرايط وعلبتها ثلاث شرايط = علبة
+        ("اموكسيسيلين ٦ شرايط", 3, "شريط", 2),          # ست شرايط = علبتان
+        ("اموكسيسيلين ٣ شرايط", 2, "شريط", None),       # ٣ ÷ ٢ ليست صحيحة
+        ("اموكسيسيلين ٣ شرايط", 20, "قرص", None),       # الوحدة ليست وحدة العلبة: لا نعرف كم شريطًا فيها
+        ("اموكسيسيلين ٤٠ قرص", 20, "قرص", 2),           # تحويل صحيح
+        ("اموكسيسيلين ١٢ كيس", 12, "كيس", 1),
+        ("اموكسيسيلين ١٢ كيس", 10, "كيس", None),
+        ("اموكسيسيلين ١٠ أمبول", 5, "أمبول", 2),
+        ("اموكسيسيلين ٣ أمبول", 5, "أمبول", None),
+        ("اموكسيسيلين شريط", 3, "شريط", None),          # بلا رقم: لا كمية
+        ("اموكسيسيلين نص علبة", 3, "شريط", None),       # كسر
+        ("اموكسيسيلين ونص", 3, "شريط", None),
+        ("اموكسيسيلين إلا ربع", 3, "شريط", None),
+        ("اموكسيسيلين 1.5 علبة", 3, "شريط", None),
+        ("اموكسيسيلين ١٫٥ علبة", 3, "شريط", None),
+        ("اموكسيسيلين ٢ علبة", None, "unit", 2),        # بلا مقاس: العلبة كما هي
+        # الكرتونة والدستة أكبر من العلبة، وعدد العلب فيها مش مسجّل: لا كمية بدل كمية ×١٢ غلط
+        ("اموكسيسيلين ٣ كراتين", 12, "كيس", None),
+        ("اموكسيسيلين كرتونتين", 12, "كيس", None),
+        ("اموكسيسيلين دستة", 12, "كيس", None),
+        ("اموكسيسيلين ٢ دستة", 12, "كيس", None),
+        # أرقام بالكلام: ثلاث كانت ناقصة من القائمة
+        ("اموكسيسيلين ثلاث شرايط", 3, "شريط", 1),
+        ("اموكسيسيلين ثلاثة علب", 3, "شريط", 3),
+        ("اموكسيسيلين تلات علب", 3, "شريط", 3),
+        ("اموكسيسيلين اربعين قرص", 20, "قرص", 2),
+        ("اموكسيسيلين ستين قرص", 20, "قرص", 3),
+        ("اموكسيسيلين مية علبة", 20, "قرص", 100),
+        ("اموكسيسيلين ميتين قرص", 20, "قرص", 10),
+    ]
+
+    def test_the_quantity_table(self):
+        for text, pack, unit, want in self.CASES:
+            with self.subTest(text=text, pack=pack, unit=unit):
+                self.assertEqual(assist.quantity(text, pack, unit), want)
+
+    def test_every_number_word_reads_as_its_number(self):
+        """كل كلمة عدد في الجدول تُقرأ رقمها: الجدول كله مثبّت، فالفقرة الجاية تبان من الاختبار مش من الشارع."""
+        for word, n in sorted(assist._NUMBER_WORDS.items(), key=lambda kv: (kv[1], kv[0])):
+            with self.subTest(word=word):
+                self.assertEqual(assist.quantity(f"اموكسيسيلين {word} علبة", 3, "شريط"), n)
+
+    def test_the_card_reads_the_box_of_the_item(self):
+        self.open_chat()
+        strip_box = cat.create_item(self.db, self.ctx, {
+            "name_en": "Clavox 500mg 3 strip box", "name_ar": "كلافوكس ٥٠٠",
+            "pack_size": 3, "base_unit_name": "شريط", "pack_unit_name": "علبة", "public_price": 9000})
+        m = book.post(self.db, self.up, self.a, "كلافوكس ٣ شرايط")
+        card = [s for s in m["suggestions"] if s["item_id"] == strip_box]
+        self.assertEqual(len(card), 1, m["suggestions"])
+        self.assertEqual(card[0]["qty"], 1)                       # ثلاث شرايط = علبة واحدة
+
+    def test_a_box_that_does_not_divide_gives_no_quantity(self):
+        self.open_chat()
+        tablet_box = cat.create_item(self.db, self.ctx, {
+            "name_en": "Augmentin 1g 20 tab box", "name_ar": "اوجمنتين ١ جم",
+            "pack_size": 20, "base_unit_name": "قرص", "pack_unit_name": "علبة", "public_price": 12000})
+        m = book.post(self.db, self.up, self.a, "اوجمنتين ٣ شرايط")
+        card = [s for s in m["suggestions"] if s["item_id"] == tablet_box]
+        self.assertEqual(len(card), 1, m["suggestions"])
+        self.assertIsNone(card[0]["qty"])                         # شريط في علبة أقراص: لا نعرف كم فيه
+
+
+class TestTheRefreshCursor(Base):
+    """P2: مع `after` تُقرأ الرسائل تصاعديًا من المؤشر، فما زاد عن الصفحة ينتظر الدورة القادمة ولا يُقفز فوقه."""
+
+    def _messages(self, n: int) -> list[str]:
+        ids = []
+        base = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+        with self.db.transaction():
+            for i in range(n):
+                mid = new_id()
+                self.db.execute("INSERT INTO shortage_book_messages (id, org_id, user_id, body, created_at)"
+                                " VALUES (?,?,?,?,?)",
+                                (mid, self.ctx.org_id, self.aid, f"رسالة {i}",
+                                 (base + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")))
+                ids.append(mid)
+        return ids
+
+    def test_more_than_a_page_between_polls_skips_nothing(self):
+        ids = self._messages(60)
+        seen, cursor = [ids[0]], ids[0]
+        for _ in range(5):                                        # نفس ما تفعله الشاشة: صفحة كل دورة من المؤشر
+            rows = book.listing(self.db, self.ctx, 50, cursor, chat=False)
+            if not rows:
+                break
+            seen += [r["id"] for r in rows]
+            cursor = rows[-1]["id"]
+        self.assertEqual(seen, ids)                               # ٦٠ رسالة، كلها بالترتيب، ولا واحدة سقطت
+
+    def test_the_first_page_after_a_cursor_is_the_oldest_of_what_arrived(self):
+        ids = self._messages(60)
+        rows = book.listing(self.db, self.ctx, 50, ids[0])
+        self.assertEqual([r["id"] for r in rows], ids[1:51])       # الأقدم بعد المؤشر، لا الأحدث

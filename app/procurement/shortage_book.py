@@ -339,17 +339,21 @@ def listing(db: Database, ctx: Context, limit: int = 200, after: str | None = No
     hint and the assistant's cards — and is only ever set while the owner's switch is open."""
     ctx.require("shortages.book")
     where, params = ["m.org_id=?"], [ctx.org_id]
+    # `after`: من المؤشر إلى الأمام، تصاعديًا. الأقدم أولًا بعد المؤشر، فما زاد عن الصفحة ينتظر الدورة القادمة
+    # ولا يُقفز فوقه (بالترتيب التنازلي كان الجلب يأخذ أحدث ٥٠ ويترك الأقدم في الطريق إلى الأبد). والترتيب
+    # بـrowid: ترتيب الإدخال، لا ساعة قد ترجع خطوة ولا معرّفًا لا يتبع الإدخال.
+    order = " ORDER BY m.rowid ASC LIMIT ?" if after else " ORDER BY m.rowid DESC LIMIT ?"
     if after:
-        anchor = db.one("SELECT created_at, id FROM shortage_book_messages WHERE id=? AND org_id=?",
+        anchor = db.one("SELECT rowid FROM shortage_book_messages WHERE id=? AND org_id=?",
                         (str(after), ctx.org_id))
         if anchor is None:
             raise NotFound(msg("shortage_chat.message_missing"))
-        where.append("(m.created_at>? OR (m.created_at=? AND m.id>?))")
-        params += [anchor["created_at"], anchor["created_at"], anchor["id"]]
-    rows = list(db.all(_COLUMNS + " WHERE " + " AND ".join(where)
-                       + " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+        where.append("m.rowid>?")
+        params += [anchor["rowid"]]
+    rows = list(db.all(_COLUMNS + " WHERE " + " AND ".join(where) + order,
                        (*params, max(1, int(limit)))))
-    rows.reverse()
+    if not after:
+        rows.reverse()
     imgs = _images(db, ctx.org_id, [r["id"] for r in rows])
     out = []
     for r in rows:

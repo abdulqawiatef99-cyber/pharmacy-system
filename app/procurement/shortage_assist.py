@@ -29,10 +29,12 @@ from ..db import Database
 
 # الأرقام كما تُكتب في المحادثة: ٢ و 2، وكلمات مثل «اتنين» و«نص» و«ربع».
 _NUMBER_WORDS: dict[str, int] = {
-    "واحد": 1, "واحدة": 1, "اتنين": 2, "اثنين": 2, "اتنتين": 2, "تلاتة": 3,
+    "واحد": 1, "واحدة": 1, "اتنين": 2, "اثنين": 2, "اتنتين": 2, "تلاتة": 3, "ثلاث": 3,
     "ثلاثة": 3, "تلات": 3, "اربعة": 4, "أربعة": 4, "اربع": 4, "خمسة": 5, "خمس": 5, "ستة": 6, "ست": 6,
     "سبعة": 7, "سبع": 7, "تمانية": 8, "ثمانية": 8, "تمن": 8, "تسعة": 9, "تسع": 9, "عشرة": 10, "عشر": 10,
-    "عشرين": 20, "عشرون": 20, "تلاتين": 30, "ثلاثين": 30, "خمسين": 50, "مية": 100, "مائة": 100,
+    "عشرين": 20, "عشرون": 20, "تلاتين": 30, "ثلاثين": 30, "اربعين": 40, "أربعين": 40, "خمسين": 50,
+    "ستين": 60, "سبعين": 70, "تمانين": 80, "ثمانين": 80, "تسعين": 90, "مية": 100, "مائة": 100,
+    "ميتين": 200, "مائتين": 200,
 }
 # كلمات الوحدة: تُزال من نص البحث حتى يبقى اسم الصنف وحده، ولا تُقرأ كمية.
 _UNIT_WORDS = {
@@ -62,6 +64,29 @@ _DUAL = {"علبتين": 2, "شريطين": 2, "كيسين": 2, "برطماني�
          "باكيتين": 2, "زجاجتين": 2, "قرصين": 2, "حبتين": 2, "قطعتين": 2}
 # ما يجعل الرقم كمية: كلمة وحدة قبله أو بعده، أو كلمة «عدد».
 _QTY_LEAD = {"عدد", "كمية", "الكمية"}
+# عائلات الوحدة: ما يكتبه الشخص في الرسالة وما يسجّله كارت الصنف (عربي أو إنجليزي) عائلة واحدة.
+# الشاشة تسأل بالعلبة، فما ليس علبة يُقسم على عدد الوحدات في العلبة (pack_size)، ولا كمية إن لم تخرج
+# القسمة عددًا صحيحًا — «اموكسيسيلين ٣ شرايط» وعلبته ٣ شرايط = علبة واحدة، وعلبته ٢٠ قرصًا = لا كمية.
+_UNIT_FAMILY = {
+    "علبة": "box", "علب": "box", "علبه": "box", "علبتين": "box", "باكت": "box", "باكيت": "box",
+    "باكيتين": "box", "بوكس": "box", "box": "box", "pack": "box",
+    # الكرتونة والدستة أكبر من العلبة، وكارت الصنف مبيقولش كام علبة فيها: بلا كمية أحسن من كمية غلط
+    # (٣ كراتين وعلبة الصنف ١٢ كيس = ٣٦ علبة، مش ٣).
+    "كرتونة": "carton", "كرتونه": "carton", "كراتين": "carton", "كرتونتين": "carton", "carton": "carton",
+    "دستة": "dozen", "دستتين": "dozen", "dozen": "dozen",
+    "شريط": "strip", "شرايط": "strip", "شرائط": "strip", "شريطين": "strip", "strip": "strip",
+    "كيس": "sachet", "اكياس": "sachet", "أكياس": "sachet", "كيسين": "sachet", "sachet": "sachet",
+    "امبول": "ampoule", "أمبول": "ampoule", "امبولات": "ampoule", "امبولتين": "ampoule",
+    "أمبولتين": "ampoule", "ampoule": "ampoule",
+    "برطمان": "jar", "برطمانات": "jar", "برطمانين": "jar", "jar": "jar",
+    "زجاجة": "bottle", "زجاجه": "bottle", "زجاجتين": "bottle", "bottle": "bottle",
+    "فيال": "vial", "vial": "vial", "نقط": "drop", "drop": "drop",
+    "لبوس": "suppository", "suppository": "suppository",
+    "قرص": "tablet", "اقراص": "tablet", "أقراص": "tablet", "قرصين": "tablet",
+    "حبة": "tablet", "حبات": "tablet", "حبتين": "tablet", "tablet": "tablet",
+    "قطعة": "piece", "قطع": "piece", "قطعتين": "piece", "piece": "piece",
+    "وحدة": "unit", "وحدات": "unit", "unit": "unit",
+}
 
 # فاصل بين صنفين داخل رسالة واحدة: سطر جديد، فاصلة، علامة جمع، شرطة، أو «و» بين كلمتين.
 _SEP = re.compile(r"[\n\r،,;؛+&/|]|\s+and\s+", re.IGNORECASE)
@@ -84,9 +109,11 @@ def _has_fraction(text: str) -> bool:
     return False
 
 
-def quantity(text: str) -> int | None:
-    """الكمية المكتوبة في الرسالة: كلمة عدد، أو رقم بجانبه وحدة («٣ علب»). رقم وحده داخل اسم الصنف
-    مثل «٥٠٠» في «اموكسيسيلين ٥٠٠» ليس كمية، ولا يُخترع منه شيء."""
+def quantity(text: str, pack_size=None, base_unit=None) -> int | None:
+    """الكمية المكتوبة في الرسالة **بالعلب**، أو لا شيء. الكارت يسأل بالعلبة، فما كُتب بغير العلبة يُحوَّل:
+    «٣ شرايط» وعلبة الصنف ٣ شرايط = علبة واحدة. ولا كمية إن لم يكن التحويل عددًا صحيحًا، ولا إن كانت الوحدة
+    المكتوبة ليست وحدة العلبة (لا نعرف كم شريطًا في العلبة). وبلا وحدة مكتوبة: «عدد ٣» ثلاث علب، ورقم وحده
+    مثل «٥٠٠» في اسم الصنف ليس كمية أصلًا. وأي كسر — رقمًا أو كلامًا — يلغي الكمية."""
     if not isinstance(text, str):
         return None
     if _has_fraction(text):              # كسر في الرسالة: لا كمية أصلًا
@@ -98,23 +125,37 @@ def quantity(text: str) -> int | None:
         if clean:
             tokens.append((raw.strip(_TRIM), clean))
     words = [clean for _raw, clean in tokens]
-    for w in words:
-        if w in _NUMBER_WORDS:
-            return _NUMBER_WORDS[w]
-        if w in _DUAL:
-            return _DUAL[w]
+    box_family = _UNIT_FAMILY.get((base_unit or "").strip(), "")
+    size = pack_size if isinstance(pack_size, int) and not isinstance(pack_size, bool) and pack_size > 0 else None
     for i, (raw, w) in enumerate(tokens):
-        if not _NUM.match(w):
+        unit = ""
+        if w in _NUMBER_WORDS:
+            n = _NUMBER_WORDS[w]
+        elif w in _DUAL:
+            n, unit = _DUAL[w], w          # «علبتين» و«شريطين»: الكلمة نفسها وحدة وكمية
+        elif _NUM.match(w) and not _FRACTION.match(raw):
+            n = int(w)
+        else:
             continue
-        if _FRACTION.match(raw):         # «1.5» و«١٫٥» كسر: لا يصير كمية
-            continue
-        n = int(w)
         if not 1 <= n <= 100000:          # نفس حد الكمية في شاشة النواقص (suppliers.QTY_MAX)
             continue
-        prev = words[i - 1] if i else ""
-        nxt = words[i + 1] if i + 1 < len(words) else ""
-        if prev in _UNIT_WORDS or nxt in _UNIT_WORDS or prev in _QTY_LEAD:
+        if not unit:
+            prev = words[i - 1] if i else ""
+            nxt = words[i + 1] if i + 1 < len(words) else ""
+            unit = prev if prev in _UNIT_WORDS else (nxt if nxt in _UNIT_WORDS else "")
+            if not unit:
+                if prev in _QTY_LEAD:     # «عدد ٣»: بلا وحدة، والعلبة هي الوحدة
+                    return n
+                continue
+        family = _UNIT_FAMILY.get(unit, "")
+        if family == "box":               # مكتوبة بالعلبة: كما هي
             return n
+        if family in ("carton", "dozen"):  # أكبر من العلبة، وعدد العلب فيها مش مسجّل في الكارت: لا كمية
+            return None
+        # وحدة غير العلبة: تُقسم على عدد الوحدات في العلبة، وبلا كمية إن لم تخرج صحيحة أو لم تكن وحدة العلبة
+        if size and family and family == box_family and n % size == 0:
+            return n // size
+        return None
     return None
 
 
@@ -217,7 +258,8 @@ def suggest_one(db: Database, ctx: Context, text: str, limit: int = 8, qty_allow
         "name_en": top.get("name_en"),
         "pack_size": top.get("pack_size"),
         "base_unit_name": top.get("base_unit_name"),
-        "qty": quantity(text) if qty_allowed else None,
+        "qty": (quantity(text, top.get("pack_size"), top.get("base_unit_name"))
+                if qty_allowed else None),
         "score": top_score,
         "reason": "exact" if top_score >= 1000 else ("prefix" if top_score >= 850 else "match"),
         "candidates": [{"item_id": i["id"], "name_ar": i.get("name_ar"), "name_en": i.get("name_en"),
