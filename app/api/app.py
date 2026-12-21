@@ -2482,6 +2482,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         resp = J({"current": row})
         cookie_set(req, resp, token, base=registers.COOKIE, secure=cookie_secure(req, s),
                    max_age=registers.COOKIE_AGE)
+        if req.url.scheme == "https":
+            # the drawer belongs to the device, not to the connection: bound over https, it is still this drawer when
+            # https is switched off, and a Secure cookie is not sent there. This token opens nothing by itself, a
+            # person signs in on top of it, so it also stays under the plain name (Codex on 886)
+            resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=False,
+                            max_age=registers.COOKIE_AGE, path="/")
         return resp
 
     @handler
