@@ -44,7 +44,6 @@ const { chromium } = require('playwright');
   out.picked = await p.locator('#qaPicked').innerText({ timeout: 3000 }).catch(() => null);
   await p.locator('#qaQty').fill('1');
   await p.locator('#qaDisc').fill('0');
-  await p.screenshot({ path: '/downloads/purchase-line-balance.png', fullPage: true });
   await p.locator('#qaAdd').click();
   await p.waitForTimeout(1200);
   out.cell = await p.evaluate(() => {
@@ -55,7 +54,6 @@ const { chromium } = require('playwright');
     const d = await (await fetch(u)).json();
     return d.lines.map((l) => ({ stock_qty: l.stock_qty, expired_qty: l.expired_qty, on_hand_qty: l.on_hand_qty }));
   }, '/api/purchases/' + iid);
-  await p.screenshot({ path: '/downloads/purchase-line-balance-after.png', fullPage: true });
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
