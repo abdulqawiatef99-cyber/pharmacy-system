@@ -422,6 +422,7 @@ async function savePrefs(changes) {
   const p = await api("/api/me/prefs", { method: "PUT", body: changes });
   if (ME) ME.prefs = p;
   applyPrefs(p);
+  refreshEstockFrame();
   if ("lang" in changes || changes.reset) await setLanguage(p.lang);
   return p;
 }
@@ -1324,6 +1325,7 @@ async function route() {
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
   }
+  refreshEstockFrame();
   if (!ME) showStockAlert(null);
   else if (ME.stock_alert !== undefined) { showStockAlert(ME.stock_alert); delete ME.stock_alert; }
   else refreshStockAlert();
@@ -1430,6 +1432,44 @@ const SCREENS = {
   reconcile: ["مطابقة الأرصدة", "cash.see_expected"], "opening-fix": ["تصحيح الأرصدة بعد النقل", "balances.correct"], estock: ["تاريخ إي ستوك", "sales.read"],
 };
 const canScreen = (k) => !!SCREENS[k] && (!SCREENS[k][1] || ME.permissions.includes(SCREENS[k][1]));
+
+// Opt-in shell only. These links reuse the existing routes and screen grants. The old app's cash-supply
+// action has no exact equivalent; nothing here redirects it to the central treasury or performs a write.
+const ESTOCK_LINKS = [["shortages", "النواقص", "≡"], ["items", "الأصناف", "▦"],
+  ["purchases", "المشتريات", "＋"], ["sales", "المبيعات", "▤"], ["customers", "العملاء", "◎"]];
+const estockLookOn = () => !!ME && PREFS.estock_preview === "on";
+function refreshEstockFrame() {
+  const enabled = estockLookOn() && !TAB_BLOCKED;
+  const screen = routeHash().split("/")[1] || "home";
+  let nav = $("#estockDock");
+  if (!enabled) {
+    delete document.body.dataset.estock;
+    delete app.dataset.estockScreen;
+    if (nav) nav.hidden = true;
+    return;
+  }
+  const links = ESTOCK_LINKS.filter(([key]) => canScreen(key));
+  document.body.dataset.estock = links.length ? "dock" : "on";
+  app.dataset.estockScreen = screen;
+  if (!nav) {
+    nav = document.createElement("nav");
+    nav.id = "estockDock";
+    nav.setAttribute("aria-label", "اختصارات إي ستوك");
+    app.before(nav);
+    invoiceChromeObserver?.observe(nav);
+  }
+  nav.hidden = !links.length;
+  const key = links.map(([route]) => route).join(",");
+  if (nav.dataset.links !== key) {
+    nav.dataset.links = key;
+    nav.innerHTML = links.map(([route, label, icon]) => `<a href="#/${route}" data-nav="${route}"><span aria-hidden="true">${icon}</span><b>${label}</b></a>`).join("");
+  }
+  for (const link of nav.querySelectorAll("a")) {
+    if (link.dataset.nav === screen) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
 
 // Owner 07/12 (ease report, item 19-1): the eight tasks the counter does most, one tap from the home screen. Links
 // only — the screen behind each tile owns its own rules, and a tile whose screen this person may not open is not
@@ -2573,10 +2613,12 @@ function sizeInvoiceLayout() {
   const header = $("#topbar"), alerts = [$("#staleBar"), $("#stockAlert"), $("#backupAlert")];
   const fit = () => {
     app.style.setProperty("--invoice-header", `${header.offsetHeight}px`);
-    app.style.setProperty("--invoice-alerts", `${alerts.reduce((sum, el) => sum + el.offsetHeight, 0)}px`);
+    const dock = $("#estockDock");
+    const inFlow = dock && !dock.hidden && getComputedStyle(dock).position !== "fixed";
+    app.style.setProperty("--invoice-alerts", `${alerts.reduce((sum, el) => sum + el.offsetHeight, 0) + (inFlow ? dock.offsetHeight : 0)}px`);
   };
   invoiceChromeObserver = new ResizeObserver(fit);
-  [header, ...alerts].forEach((el) => invoiceChromeObserver.observe(el));
+  [header, ...alerts, $("#estockDock")].filter(Boolean).forEach((el) => invoiceChromeObserver.observe(el));
   fit();
 }
 
@@ -8677,6 +8719,11 @@ let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
 function placePosActions() {
   const row = $(".pos-actions");
   if (!row) return;
+  const rail = $("#estockSaleTools");
+  if (rail) {
+    const host = POS_COMPACT.matches ? $("#posTools .pos-tools-content") : $(".pos.invoice-workspace");
+    if (host && rail.parentElement !== host) host.prepend(rail);
+  }
   if (!POS_ACTIONS_HOME) {                    // where the row is drawn: kept once, so it goes back to its own place
     POS_ACTIONS_HOME = row.parentElement;
     POS_ACTIONS_AFTER = row.previousElementSibling;
@@ -8882,6 +8929,7 @@ function drawPos(tabs) {
       </details>
     </section>
     <aside class="pos-side invoice-side panel" id="posSide"></aside>
+    ${estockLookOn() ? estockSaleToolsHtml() : ""}
   </div>`;
   sizeInvoiceLayout();
   renderCart(); renderSide();                    // renderCart draws the quick row too (syncQuick)
@@ -9015,6 +9063,31 @@ function drawPos(tabs) {
   POS_ACTIONS_AFTER = null;
   placePosActions();
   bindPosExtras();
+  $("#estockSaleTools")?.addEventListener("click", (e) => {
+    const action = e.target.closest("[data-estock-click]")?.dataset.estockClick;
+    if (!action || POS.completing) return;
+    if (action === "item") { $("#posQ")?.focus(); return; }
+    if (action === "remove") {
+      if (POS_SEL >= 0) document.querySelectorAll("#posCart tbody tr")[POS_SEL]?.querySelector("[data-rm]")?.click();
+      return;
+    }
+    document.getElementById(action)?.click();
+  });
+}
+
+function estockSaleToolsHtml() {
+  const actions = [["tabNew", "＋", "فاتورة جديدة"], ["posDone", "✓", "إتمام البيع"],
+    ["posDeliv", "▤", "التوصيلات المفتوحة"], ["item", "⌕", "بحث عن صنف"], ["remove", "×", "إزالة الصنف"]];
+  if (lastSale()) actions.push(["posLast", "▧", "اطبع آخر إيصال"]);
+  return `<aside id="estockSaleTools" aria-label="أدوات فاتورة البيع"><h2>فاتورة البيع</h2>${actions.map(([id, icon, label]) =>
+    `<button type="button" class="btn small secondary" data-estock-click="${id}"><span aria-hidden="true">${icon}</span><span>${label}</span></button>`).join("")}</aside>`;
+}
+
+function syncEstockSaleActions() {
+  const rail = $("#estockSaleTools");
+  if (!rail) return;
+  rail.querySelector('[data-estock-click="posDone"]').disabled = $("#posDone")?.disabled !== false;
+  rail.querySelector('[data-estock-click="remove"]').disabled = POS_SEL < 0 || !SALE?.lines.length;
 }
 
 
@@ -9121,6 +9194,7 @@ function posMark() {
   const rows = [...document.querySelectorAll("#posCart tbody tr")].filter((r) => !r.querySelector("td[colspan]"));
   if (POS_SEL >= rows.length) POS_SEL = rows.length - 1;
   rows.forEach((r, i) => r.classList.toggle("sel", i === POS_SEL));
+  syncEstockSaleActions();
   if (POS_SEL >= 0) revealCartRow(rows[POS_SEL]);
 }
 function revealCartRow(row) {
@@ -9472,7 +9546,7 @@ function renderCart(findings = null) {
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
-          ${l.item.stock != null ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
+          ${l.item.stock != null && !estockLookOn() ? `<div class="muted small">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</div>` : ""}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
@@ -9490,6 +9564,7 @@ function renderCart(findings = null) {
         <td><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
         || `<tr><td colspan="7" class="muted">امسح أول صنف</td></tr>`}</tbody>
     </table></div>`;
+  if (estockLookOn()) estockCartColumns(s.lines);
   } finally { POS.redrawing = false; }
   restoreLines();
   restoreTyped();
@@ -9550,6 +9625,29 @@ function renderCart(findings = null) {
     SALE = await api(`/api/sales/${SALE.id}/lines/${b.dataset.rm}`, { method: "DELETE" }); renderCart(); renderSide();
   }));
   if (findings) { app.inert = false; renderFindings(findings); }
+}
+
+// Reuse the cart nodes so the existing controls, handlers and focus restoration all stay in one place.
+function estockCartColumns(lines) {
+  const table = $("#posCart .cart");
+  if (!table) return;
+  const stockVisible = ME.permissions.includes("inventory.read");
+  const cell = (tag, txt) => { const c = document.createElement(tag); c.textContent = txt; return c; };
+  const head = table.tHead.rows[0], h = [...head.cells];
+  h[2].textContent = "سعر البيع";
+  h[5].textContent = "بعد الخصم";
+  head.append(h[0], h[3], cell("th", "الوحدة"), h[1], h[2], ...(stockVisible ? [cell("th", "الرصيد")] : []),
+    cell("th", "قبل الخصم"), h[4], h[5], h[6]);
+  [...table.tBodies[0].rows].forEach((row, i) => {
+    const r = [...row.cells], line = lines[i];
+    if (!line) { r[0].colSpan = head.cells.length; return; }
+    const item = line.item;
+    const unit = item.pack_size > 1 && !item.is_service ? `${packName(item)} / ${unitName(item)}` : unitName(item);
+    const gross = cell("td", line.problem === "no_price" ? "—" : money(line.gross));
+    gross.className = "num";
+    row.append(r[0], r[3], cell("td", unit), r[1], r[2],
+      ...(stockVisible ? [cell("td", item.stock == null ? "—" : fmtStock(item.stock, item))] : []), gross, r[4], r[5], r[6]);
+  });
 }
 
 function chanOptions(kind, sel) {
@@ -9681,7 +9779,7 @@ function renderSide() {
     </div>
     </div>
     <div class="pos-bar">
-      <div class="sum due"><span>المطلوب</span><b>${moneyParts(dueNow(s))}</b></div>
+      <div class="sum due"><span>${estockLookOn() ? "الصافي المطلوب" : "المطلوب"}</span><b>${moneyParts(dueNow(s))}</b></div>
       <div class="paym">${METHODS.map(([m, t]) => `<button class="${!POS.split && POS.method === m ? "on" : ""}" data-m="${m}" ${POS.split ? "disabled" : m === "credit" && !s.customer ? "disabled title=\"اختر العميل أولًا\"" : ""}>${t}</button>`).join("")}</div>
       <div class="pos-tender">
         ${!POS.split && ["card", "transfer"].includes(POS.method) ? `<label class="f mt">${POS.method === "card" ? "فيزا عن طريق" : "أي محفظة"} ${chanOptions(POS.method, POS.channel)}</label>` : ""}
@@ -9694,6 +9792,7 @@ function renderSide() {
       </div>
     </div>`;
   restoreSide();
+  syncEstockSaleActions();
   $("#posDetailsToggle").addEventListener("click", (e) => {
     POS.details = $("#posDetails").classList.toggle("on");
     e.currentTarget.setAttribute("aria-expanded", POS.details);
@@ -13159,7 +13258,7 @@ function viewMe() {
       <label><span class="swatch sw-contrast"><i></i><i></i></span><span><input type="radio" name="theme" value="contrast" ${themeChoice === "contrast" ? "checked" : ""}> تباين عالي</span></label>
       <label><span class="swatch" aria-hidden="true">E-Stock</span><span><input type="radio" name="theme" value="estock" aria-describedby="estockPreviewNote" ${themeChoice === "estock" ? "checked" : ""}> إي ستوك (تجريبي)</span></label>
     </div>
-    <p id="estockPreviewNote" class="muted small">الاختيار بيتحفظ، والمظهر الحالي بيفضل زي ما هو لحد ما شكل إي ستوك يجهز.</p>
+    <p id="estockPreviewNote" class="muted small">الاختيار بيغيّر ترتيب العرض والاختصارات بس. اختار أي مظهر تاني عشان ترجع للشكل المعتاد.</p>
     <h2 class="mt">لون البرنامج</h2>
     <div class="accents">${ACCENTS.map(([c, n]) => `<button type="button" class="acc-${c.slice(1).toLowerCase()} ${cur === c ? "on" : ""}" data-acc="${c}" title="${n}" aria-label="${n}"></button>`).join("")}
       <label class="f">لون آخر <input type="color" id="accPick" value="${cur.toLowerCase()}"></label></div>
