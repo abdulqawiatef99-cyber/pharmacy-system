@@ -213,7 +213,8 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
         return;
       }
     } catch (err) {
-      fail(err); return;
+      if (!stopped) fail(err);        // the reading already ended (time limit, or the screen closed): it was told once
+      return;
     }
     if (!stopped) timer = setTimeout(tick, everyMs);
   };
