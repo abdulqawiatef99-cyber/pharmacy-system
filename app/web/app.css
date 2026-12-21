@@ -375,6 +375,8 @@ input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand)
 .qty .btn { min-width: 36px; justify-content: center; }
 .qty.mix { gap: 4px; margin-top: 4px; font-size: .9em; }
 .qty.mix .qn { width: 3.2em; min-width: 0; padding: 2px 4px; text-align: center; }
+.qty .qtyin { width: 3.6em; min-width: 0; padding: 2px 4px; text-align: center; }   /* owner 20/12: the quantity is typed */
+.qty .qtyu { font-size: .9em; }
 .qtydlg input { width: 6em; }
 .qtydlg .plus { align-self: flex-end; padding-bottom: 8px; font-weight: bold; }
 .qbtn .qs { display: block; }

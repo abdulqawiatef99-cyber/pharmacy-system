@@ -18,6 +18,7 @@ from app.inventory import service as inv
 from app.printing import settings as rs
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
+from tests.pos_browser import QTY
 from tests.test_api import APICase
 
 JS = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
@@ -65,6 +66,7 @@ const { chromium } = require('playwright');
   await p.waitForSelector('#loginForm');
   await p.evaluate(async ([u, w]) => fetch('/api/auth/login', { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ username: u, password: w }) }), [user, pw]);
+""" + QTY + r"""
   await p.goto(base + '/#/pos');
   await p.waitForSelector('#posQ');
   const out = {};
@@ -76,14 +78,14 @@ const { chromium } = require('playwright');
   await p.waitForSelector('table.cart [data-minus]', { timeout: 10000 });
   await p.keyboard.press('F12');                                          // trailing F12 adds nothing more
   await p.waitForTimeout(800);
-  out.qtyAfterScan = await p.locator('table.cart tbody tr .qty b').first().innerText();
+  out.qtyAfterScan = await p.evaluate(() => lineQty(document.querySelector('table.cart tbody tr')));
   out.lines = await p.locator('table.cart [data-minus]').count();
   out.defaultOff = !(await p.locator('#posRcpt').isChecked());            // 10.00 is below the 20.00 rule
   await p.keyboard.press('F4');
   out.afterF4 = await p.locator('#posRcpt').isChecked();
   await p.locator('#posQ').focus();
   await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');   // total now 20.00: rule says yes
-  await p.waitForFunction(() => /^2\b/.test(document.querySelector('table.cart tbody tr .qty b')?.innerText ?? ''));
+  await p.waitForFunction(() => /^2\b/.test(lineQty(document.querySelector('table.cart tbody tr'))));
   await p.keyboard.press('F4');                                           // explicit "no" wins over the rule
   out.overrideKept = !(await p.locator('#posRcpt').isChecked());
   await p.keyboard.press('F9');
@@ -94,7 +96,7 @@ const { chromium } = require('playwright');
   await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');
   await p.locator('#posQ').focus();
   await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');
-  await p.waitForFunction(() => /^2\b/.test((document.querySelector('table.cart tbody tr .qty b') || {}).innerText || ''));
+  await p.waitForFunction(() => /^2\b/.test(lineQty(document.querySelector('table.cart tbody tr'))));
   await p.waitForTimeout(300);
   out.nextSaleRule = await p.locator('#posRcpt').isChecked();
   await p.keyboard.press('F9');

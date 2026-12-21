@@ -8,14 +8,14 @@ from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, code] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   await p.setViewportSize({ width: 1366, height: 768 });
   await p.goto(base + '/#/pos');
@@ -40,7 +40,7 @@ const { chromium } = require('playwright');
   // a scanner sending CR+LF: the second Enter on the now empty search is not a person's Enter
   await p.locator('#posQ').focus();
   await p.keyboard.type(code, { delay: 2 }); await p.keyboard.press('Enter'); await p.keyboard.press('Enter');
-  await p.waitForFunction(() => /^2\b/.test(document.querySelector('table.cart tbody tr .qty b')?.innerText ?? ''));
+  await p.waitForFunction(() => /^2\b/.test(lineQty(document.querySelector('table.cart tbody tr'))));
   out.afterCrLf = await p.evaluate(() => document.activeElement.id);
   // a card sale: Enter held down on the empty search never clicks «إتمام البيع»
   await p.locator('[data-m=card]').click();
