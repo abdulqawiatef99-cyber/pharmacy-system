@@ -45,6 +45,7 @@ window.I18N_EN = {
 "✓ أُرسل الإيصال للطابعة": "✓ Receipt sent to the printer",
 "✓ أُرسل إيصال المرتجع للطابعة": "✓ Return slip sent to the printer",
 "✓ أُرسل تقرير الشيفت للطابعة": "✓ Shift report sent to the printer",
+"✓ أُرسل إيصال التسليم للطابعة": "✓ Hand-over slip sent to the printer",
 "✓ أُرسل إذن المرتجع للطابعة": "✓ Supplier return slip sent to the printer",
 "طابعة الإيصال غير مضبوطة": "The receipt printer is not set",
 "الإيصال لم يُطبع": "The receipt was not printed",
