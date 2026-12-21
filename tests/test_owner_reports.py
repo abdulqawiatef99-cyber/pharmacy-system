@@ -8,10 +8,12 @@ from app.inventory import service as inv
 from app.reports import owner
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
-from app.core.clock import local_today
+from tests.clockpin import pinned_day
+from app.core.clock import local_date_of, local_today
 
 PW = "Staff-Pass-2026"
 D = local_today().isoformat()
+load_tests = pinned_day(D)
 
 
 class TestOwnerReports(Base):
@@ -61,7 +63,11 @@ class TestOwnerReports(Base):
     def test_prices_units_unsold(self):
         cat.update_item(self.db, self.ctx, self.pan, {"public_price": 4400})
         cat.update_item(self.db, self.ctx, self.pan, {"pack_unit_name": "علبة", "base_unit_name": "شريط"})
-        p = owner.price_changes(self.db, self.ctx, D, D)
+        # observed_at is stamped by SQLite's own clock, which no test clock moves: take the day from the
+        # row's own stamp, converted the way the report converts a day (Cairo)
+        real = local_date_of(self.db.one("SELECT observed_at FROM item_price_history WHERE org_id=? AND item_id=?"
+                                         " ORDER BY observed_at DESC LIMIT 1", (self.ctx.org_id, self.pan))["observed_at"]).isoformat()
+        p = owner.price_changes(self.db, self.ctx, real, real)
         self.assertEqual([(r["old"], r["new"], r["change_bp"], r["source_label"]) for r in p["rows"]], [(4000, 4400, 1000, "يدوي")])
         self.assertTrue(p["rows"][0]["by_name"])
         u = owner.unit_changes(self.db, self.ctx, D, D)
