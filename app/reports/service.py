@@ -325,6 +325,9 @@ def home(db: Database, ctx: Context) -> dict:
     out["shift_open"] = bool(sh)
     if not sh:
         out["alerts"].append({"level": "warning", "text": "لا يوجد شيفت مفتوح — البيع النقدي متوقف", "link": "#/shift"})
+    from ..finance import change_count
+    if change_count.due(db, ctx):
+        out["alerts"].append({"level": "warning", "text": "حان موعد عدّ الفكة في هذه الخزينة", "link": "#/change-count"})
     if ctx.can("inventory.read"):
         soon = (today + timedelta(days=30)).isoformat()
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"

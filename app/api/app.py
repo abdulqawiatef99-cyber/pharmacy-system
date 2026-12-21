@@ -4526,6 +4526,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(shift_tools.get_target(db, ctx.org_id))
 
     @handler
+    async def cash_change_count(req):
+        """عدّ الفكة الدوري: قراءة الشاشة وتسجيل عدّ. سجل معلومة، ولا حركة نقدية."""
+        from ..finance import change_count
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(change_count.record, db, ctx, b.get("denominations"), b.get("note")))
+        return J(await off_loop(change_count.state, db, ctx))
+
+    @handler
+    async def cash_change_count_days(req):
+        from ..finance import change_count
+        b = await body(req)
+        return J(await run_in_threadpool(change_count.set_every_days, db, ctx_of(req), b.get("every_days")))
+
+    @handler
     async def sales_change_fill(req):
         """«مفيش فكة» (U2-20): small in-stock items that fit in the customer's change."""
         from ..sales import change_fill
@@ -5556,6 +5572,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/cash/shifts/{id}/hunt", cash_hunt),
         Route("/api/cash/float-target", cash_float_target, methods=["GET", "POST"]),
         Route("/api/cash/float-preview", cash_float_preview, methods=["POST"]),
+        Route("/api/cash/change-count", cash_change_count, methods=["GET", "POST"]),
+        Route("/api/cash/change-count/days", cash_change_count_days, methods=["POST"]),
         Route("/api/money/accounts", money_accounts_view, methods=["GET", "POST"]),
         Route("/api/money/accounts/{id}", money_account_one, methods=["GET", "PATCH"]),
         Route("/api/money/accounts/{id}/statement", money_statement_view),
