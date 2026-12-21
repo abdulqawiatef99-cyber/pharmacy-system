@@ -3,7 +3,6 @@ import unittest
 from decimal import Decimal
 
 from app.purchasing.importers.files import extract_structured
-from tests.helpers import needs_libraries
 from tests.test_imp1_supplier_layouts import _minimal_text_pdf
 
 # Page | word top | x0:text. Identifiers, trade names and address words are made up.
@@ -123,7 +122,6 @@ def geometry_pdf():
     return _minimal_text_pdf(pages, exact_words=True)
 
 
-@needs_libraries("pdfplumber")
 class TestMeasuredSupplierLayout(unittest.TestCase):
     def test_off_center_invoice_copies_and_staggered_item_rows(self):
         invoice = extract_structured("pdf", geometry_pdf())
