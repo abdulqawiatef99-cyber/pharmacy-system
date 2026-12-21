@@ -1,6 +1,7 @@
 """M-040: a hidden item stays hidden from staff without «رؤية وبيع الأصناف المخفية» (items.hidden) everywhere,
-not only on the item card: the order suggestion, stock health, the purchase plan, the smart order, the shortage
-list, the item's movements and branch stock, an offer check, and recording it in a stocktake.
+not only on the item card: the order suggestion, stock health, the purchase plan, the shortage list, the item's
+movements and branch stock, an offer check, and recording it in a stocktake. (The smart order was here too until
+smart_order() was deleted with N1 of the full review 15/12/2026: no route used it.)
 
 The owner (who holds items.hidden) still sees it on every one of them. Synthetic data only."""
 import json
@@ -14,7 +15,7 @@ from app.inventory import service as inv
 from app.inventory.counting import Counting
 from dataclasses import replace
 
-from app.procurement import purchase_plan, smart_order, suppliers
+from app.procurement import purchase_plan, suppliers
 from app.procurement.service import Procurement
 from app.sales.service import local_today
 from tests.helpers import DBTestCase
@@ -65,9 +66,6 @@ class HiddenItemForStaff(_HiddenItemCase):
 
     def test_purchase_plan(self):
         self.both(lambda c: purchase_plan.plan(self.db, c, scope="all"))
-
-    def test_smart_order(self):
-        self.both(lambda c: smart_order.smart_order(self.db, c, scope="all"))
 
     def test_shortages(self):
         self.both(lambda c: suppliers.shortages(self.db, c))

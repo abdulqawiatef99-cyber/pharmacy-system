@@ -39,7 +39,8 @@ def archive(path, org_id):
     return con
 
 
-class TestArchiveQuotes(PlanBase):
+class ArchiveBase(PlanBase):
+    """A synthetic archive with one mapped item and supplier; no tests of its own (reused by other test files)."""
     def setUp(self):
         super().setUp()
         self.it = self.item("Synthetic Order Item", public_price=11000, pack_size=4)
@@ -61,6 +62,8 @@ class TestArchiveQuotes(PlanBase):
             con.execute("INSERT INTO e_Purchase_details VALUES (?, ?, '901', ?, ?, ?, ?)",
                         (inv, inv, qty, bonus, price, net))
 
+
+class TestArchiveQuotes(ArchiveBase):
     def test_ibn_sina_archive_only_has_real_discount(self):
         self.old_buy("1")
         before = self.path.read_bytes()
@@ -163,7 +166,8 @@ class TestArchiveQuotes(PlanBase):
         self.old_buy("1", days_ago=366)
         self.old_buy("2", days_ago=-1)
         self.assertEqual(self.rows()[self.it]["suppliers"], [])
-        self.old_buy("3", days_ago=10, price=None, qty="2.50", bonus="0.50", net="90.0000")
+        # its own list price on the line: a line without one has no discount (N9, test_plan_implausible_discount)
+        self.old_buy("3", days_ago=10, price="100.00", qty="2.50", bonus="0.50", net="90.0000")
         with closing(sqlite3.connect(self.path)) as con, con:
             con.execute("UPDATE e_Purchase_details SET product_id=' 901.0 ' WHERE details_id='3'")
         self.assertEqual(self.rows()[self.it]["best"]["discount_bp"], 2500)
