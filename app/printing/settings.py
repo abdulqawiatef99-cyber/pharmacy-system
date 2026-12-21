@@ -277,7 +277,8 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
     if data.get("preview") is True:
         from .service import receipt_preview
         preview_logo = logo.get_png(db, ctx.org_id) if png is _KEEP else png
-        return {"png": receipt_preview(db, ctx, new, preview_logo)}
+        # M-023: the screen picks which receipt state to preview (cash, delivery, credit, void)
+        return {"png": receipt_preview(db, ctx, new, preview_logo, sample=str(data.get("sample") or "store"))}
     with db.transaction():
         if png is not _KEEP:
             audit.record(db, ctx, "settings.receipt_logo", "organization", ctx.org_id,

@@ -205,14 +205,15 @@ def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes
     return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes))
 
 
-def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | None) -> str:
-    """Preview the draft settings with a synthetic sale and no device or database writes."""
-    from . import settings as rs
-    from ..sales.service import return_window_days
+# M-023: the receipt states the owner can meet, each with a sample of its own in the preview
+PREVIEW_SAMPLES = ("store", "delivery", "credit", "void")
 
-    ctx.require("settings.manage")
-    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
-    sample = {
+
+def preview_sale(kind: str = "store", when: str = "") -> dict:
+    """The synthetic sale behind the settings preview: no real customer, item or money of the pharmacy's.
+    Each line carries its lots, so «صلاحية كل صنف» has something to show (M-022). `kind` picks the state the
+    preview shows (M-023): a cash sale, a delivery, a credit sale with the customer's balances, or a void slip."""
+    sale = {
         "sale_no": 12048, "kind": "store", "subtotal": 6250, "discount_total": 700,
         "total": 5550, "rounding": -50, "paid_cash": 5500,      # UX-26: a rounding, so its toggle shows in the preview
         "customer": {"name": "عميل تجريبي", "estock_code": 35, "phone": "01000000000"},
@@ -220,17 +221,57 @@ def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | Non
             {"item": {"name": "Sample Relief 24 Tablets", "name_ar": "أقراص تجريبية",
                       "name_en": "Sample Relief 24 Tablets", "pack_size": 4, "base_unit": "شريط"},
              "qty_base": 4, "line_total": 4300, "discount_bp": 1000, "discount": 700, "invoice_share": 200,
-             "official_prices": [{"pack": True, "qty": 1, "price": 5000, "gross": 5000}]},
+             "official_prices": [{"pack": True, "qty": 1, "price": 5000, "gross": 5000}],
+             # M-022: the line's expiry comes from its lots (the way a real sale line carries them), so
+             # «صلاحية كل صنف» shows something in the preview; two lots in one month are said once.
+             "allocations": [{"qty_base": 2, "expiry_date": "2027-05-31"},
+                             {"qty_base": 1, "expiry_date": "2027-05-31"},
+                             {"qty_base": 1, "expiry_date": "2027-09-30"}]},
             {"item": {"name": "Sample Vitamin C 500 mg", "name_ar": "فيتامين سي تجريبي",
                       "name_en": "Sample Vitamin C 500 mg", "pack_size": 4, "base_unit": "شريط"},
              "qty_base": 1, "line_total": 1250,
-             "official_prices": [{"pack": False, "qty": 1, "price": 1250, "gross": 1250}]},
+             "official_prices": [{"pack": False, "qty": 1, "price": 1250, "gross": 1250}],
+             "allocations": [{"qty_base": 1, "expiry_date": "2027-11-30"}]},
         ],
     }
+    if kind == "delivery":
+        # a delivery sale: the fee is part of the total, the address is printed, and the money is
+        # «نقدي عند الاستلام» while the courier is still out
+        sale.update({"kind": "delivery", "delivery_fee": 500, "total": sale["total"] + 500, "paid_cash": 0,
+                     "delivery": {"phone": "01000000000", "address": "شارع تجريبي 12 - الدور الثاني",
+                                  "status": "out"}})
+        due = sale["total"] + sale["rounding"]
+        sale["payments"] = [{"method": "cash", "amount": due}]
+    elif kind == "credit":
+        # a credit sale: «آجل» and the customer's balance before and after. No rounding: the program
+        # rounds only when part is paid in cash (cash_due > 0 and paid_cash > 0), so the whole total
+        # goes on the account and a rounding line can never appear on a credit invoice
+        due = sale["total"]
+        sale.update({"rounding": 0, "on_credit": due, "paid_cash": 0,
+                     "customer": {**sale["customer"], "balance_before": 12000, "balance": 12000 + due},
+                     "payments": [{"method": "credit", "amount": due}]})
+    elif kind == "void":
+        # a cancelled invoice prints its void slip: what was cancelled, why, when and by whom
+        sale.update({"status": "voided", "void_reason": "العميل غيّر رأيه",
+                     "voided_by_name": "مدير تجريبي", "voided_when": when})
+    return sale
+
+
+def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | None,
+                    sample: str = "store") -> str:
+    """Preview the draft settings with a synthetic sale and no device or database writes. `sample` is the
+    receipt state to show (PREVIEW_SAMPLES); anything else previews the plain cash sale (M-023)."""
+    from . import settings as rs
+    from ..sales.service import return_window_days
+
+    ctx.require("settings.manage")
+    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
     when = rs.fmt_when(datetime(2026, 11, 23, 14, 5), cfg["time_format"])
+    kind = sample if sample in PREVIEW_SAMPLES else "store"
+    given = 6000 if kind == "store" else 0          # the change line belongs to the cash sale only
     try:
-        image = receipt_image(org, sample, when, cfg, logo_png=logo_png, seller="بائع تجريبي",
-                              cashier="أمين صندوق تجريبي", given=6000, return_days=return_window_days(db, ctx.org_id))
+        image = receipt_image(org, preview_sale(kind, when), when, cfg, logo_png=logo_png, seller="بائع تجريبي",
+                              cashier="أمين صندوق تجريبي", given=given, return_days=return_window_days(db, ctx.org_id))
     except escpos.PrinterError as exc:
         log.warning("receipt sample: %s", exc)
         raise ValidationFailed(msg("print.failed")) from exc
