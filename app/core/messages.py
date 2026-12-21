@@ -1530,6 +1530,10 @@ MESSAGES.update({
         "ar": "هذا الجزء من الفاتورة كان آجلًا على حساب العميل فلا يُرد {how} (الحد الأقصى {can} ج)؛ أعد الباقي على حساب العميل",
         "en": "This part of the invoice was credit on the customer's account, so it cannot be refunded {how} (at most {can} EGP); return the rest to the customer's account",
     },
+    "sale.cash_given_short": {
+        "ar": "المبلغ الذي دفعه العميل {given} ج أقل من الجزء النقدي المستحق {cash} ج من إجمالي الفاتورة {total} ج. صحّح المبلغ أو قسّم الدفع ثم أتمم البيع",
+        "en": "The amount the customer paid, {given} EGP, is less than the cash part still due, {cash} EGP, out of an invoice total of {total} EGP. Correct the amount or split the payment, then complete the sale",
+    },
     "sale.cash_override_needs_approval": {
         "ar": "رد مبلغ البطاقة أو التحويل نقدًا يحتاج الرقم السري للمالك أو المدير وسببًا مكتوبًا: اطلب الموافقة من زر الاعتماد ثم أعد المحاولة",
         "en": "Refunding a card or transfer amount in cash needs the owner's or manager's PIN and a written reason: ask for the approval from the approve button, then try again",

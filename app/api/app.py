@@ -3815,8 +3815,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          and isinstance(p.get("amount"), int) and not isinstance(p.get("amount"), bool))
                      if pays is not None else _int(b.get("paid_cash"), "cash"))
         if 0 < given < cash_part:
-            raise ValidationFailed("المبلغ الذي دفعه العميل أقل من المطلوب نقدًا. صحّح المبلغ أو قسّم الدفع",
-                                   code="cash_given_short", details={"given": given, "cash": cash_part})
+            # the sentence names both numbers the cashier is looking at: the cash part of this order that is still
+            # due, and the invoice total it is part of. The cash part is what the guard must compare against — a
+            # split payment already on the order is money in the drawer — so the invoice total is named, never used
+            # as the baseline (review 21/12: 20.00 of a 40.00 invoice read as if the invoice wanted 20.00)
+            sale = await run_in_threadpool(Sales(db).get, ctx, req.path_params["id"])
+            total = (sale.get("total") if sale else 0) or 0
+            raise ValidationFailed(msg("sale.cash_given_short").format(given=f"{given / 100:,.2f}",
+                                                                      cash=f"{cash_part / 100:,.2f}",
+                                                                      total=f"{total / 100:,.2f}"),
+                                   code="cash_given_short",
+                                   details={"given": given, "cash": cash_part, "total": total})
         done = await run_in_threadpool(Sales(db).complete, ctx, req.path_params["id"],
                                     paid_cash=_int(b.get("paid_cash"), "cash"),
                                     paid_card=_int(b.get("paid_card"), "card"),
