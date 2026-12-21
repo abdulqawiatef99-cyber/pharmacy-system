@@ -37,8 +37,12 @@ body { font-family: "Plex Arabic", "Segoe UI", Tahoma, "Noto Sans Arabic", syste
 body { margin: 0; min-height: 100vh; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+/* the header sticks under the dhikr strip, never over it: the strip stands on the top edge of the screen and the
+   page gives it its height (body padding-top below), so the header's own sticky line is that height, not 0. The
+   bottom and side places put the header out of the flow and set its own top/bottom, so this line is the «فوق»
+   place's alone. */
 .topbar { display: flex; gap: 16px; align-items: center; padding: 10px 16px; background: var(--brand);
-  color: var(--brand-ink); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  color: var(--brand-ink); position: sticky; top: var(--dhikr-h, 0px); z-index: 5; flex-wrap: wrap; }
 .topbar a { color: inherit; text-decoration: none; padding: 6px 10px; border-radius: 8px; }
 .topbar a.active { background: rgba(255,255,255,.18); }
 .brand { font-weight: 700; }
@@ -98,7 +102,7 @@ input.inferred { font-style: italic; }
 input.ai { border-color: var(--ai); }
 [aria-invalid="true"], [aria-invalid="true"]:focus { border: 2px solid var(--err) !important; background: var(--err-bg); }
 .review { display: grid; grid-template-columns: minmax(280px, 38%) 1fr; gap: 16px; align-items: start; }
-.doc { position: sticky; top: 70px; height: calc(100vh - 100px); overflow: auto; }
+.doc { position: sticky; top: calc(70px + var(--dhikr-h, 0px)); height: calc(100vh - 100px); overflow: auto; }
 .doc img { width: 100%; height: auto; display: block; }
 .doc iframe { width: 100%; height: 100%; border: 0; }
 .tablewrap { overflow-x: auto; }
@@ -116,13 +120,14 @@ input.ai { border-color: var(--ai); }
 .stale-bar[hidden] { display: none; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
 .stock-alert[hidden] { display: none; }
-/* the near-expiry strip: one line above the dhikr bar on every screen. Its height is reserved by the layout
+/* the near-expiry strip: one line on the bottom edge of every screen (the dhikr strip stood under it until the
+   owner's note of 20/12 moved that one to the top edge). Its height is reserved by the layout
    (--alertbar-h, set from the rendered bar), so it never sits over a button or the payment panel.
    Owner 14/12/2026: it read as a faint smudge at the bottom of the screen — «تشغيلة تنتهي» was read as two
    words repeated — so the line is a size up, bold, and its ink is the theme's darker --*-ink (>= 4.5:1 on the
    strip's own background in every theme). Still one line, still the same reserved height mechanism. */
 .alertbar {
-  position: fixed; inset-inline: 0; bottom: var(--dhikr-h, 0px); z-index: 3;
+  position: fixed; inset-inline: 0; bottom: 0; z-index: 3;
   display: block; block-size: 2em; line-height: 2em; font-size: .95em; font-weight: 700; padding: 0 16px;
   text-align: center; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   background: var(--warn-bg); color: var(--warn-ink); border-block-start: 2px solid var(--warn);
@@ -152,8 +157,10 @@ input.ai { border-color: var(--ai); }
   cursor: pointer; pointer-events: auto;
 }
 .dhikr-stop:hover, .dhikr-stop:focus-visible { opacity: 1; background: var(--line, rgba(0, 0, 0, .12)); }
-/* the two bottom strips are reserved on the page itself, so the last row of any screen stays above them */
-body { padding-bottom: calc(var(--dhikr-h, 0px) + var(--alertbar-h, 0px)); }
+/* both strips are reserved on the page itself: the dhikr strip's height at the top of the page (it stands on the
+   top edge, owner 20/12) and the near-expiry strip's at the bottom, so the first and the last row of any screen stay
+   clear of both */
+body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px); }
 .login { max-width: 380px; margin: 10vh auto; }
 .login input { width: 100%; }
 .cands { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
@@ -521,7 +528,7 @@ details.cols .menu { position: absolute; inset-inline-end: 0; z-index: 15; backg
 ol.order { padding: 0; margin: 0 0 8px; } ol.order li { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
 fieldset.lblp { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 fieldset.lblp legend { padding: 0 6px; font-weight: 700; } fieldset.lblp p { grid-column: 1 / -1; margin: 0; }
-.lbprev { grid-column: 1 / -1; } .lbprev img { display: block; background: #fff; border: 1px dashed var(--line); image-rendering: pixelated; max-width: 100%; height: auto; }
+.lbprev, .samples { grid-column: 1 / -1; } .samples { display: flex; gap: 8px; flex-wrap: wrap; } .lbprev img { display: block; background: #fff; border: 1px dashed var(--line); image-rendering: pixelated; max-width: 100%; height: auto; }
 /* F36 guided tour (#247): a bubble with an arrow, no backdrop; the ring never takes the mouse */
 .tour-ring { position: fixed; z-index: 9998; pointer-events: none; border: 3px solid var(--focus); border-radius: 10px;
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 25%, transparent); transition: all .15s ease; }
@@ -595,9 +602,14 @@ th[data-sort]::after { content: " " attr(data-dir); }
 
 /* The action footer is outside the scrolling details and the line tables. */
 .invoice-workspace {
-  --invoice-sticky-top: calc(var(--invoice-header, 0px) + 8px);
-  --invoice-bottom: calc(max(12px, var(--dhikr-h, 0px)) + var(--alertbar-h, 0px));
-  --invoice-space: calc(100dvh - var(--invoice-header, 0px) - var(--invoice-alerts, 0px) - 16px - var(--invoice-bottom));
+  /* the top of the screen the invoice may use is the header PLUS the dhikr strip standing above it (owner 20/12):
+     the strip is fixed to the top edge and the page's padding pushes the header down by its height, so a space
+     measured from --invoice-header alone would leave the last row of a compact sale under the bottom of the
+     window by exactly the strip's height */
+  --invoice-top: calc(var(--invoice-header, 0px) + var(--dhikr-h, 0px));
+  --invoice-sticky-top: calc(var(--invoice-top) + 8px);
+  --invoice-bottom: max(12px, var(--alertbar-h, 0px));
+  --invoice-space: calc(100dvh - var(--invoice-top) - var(--invoice-alerts, 0px) - 16px - var(--invoice-bottom));
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 12px; align-items: start;
 }
 .invoice-main { min-width: 0; }
@@ -807,16 +819,15 @@ th[data-sort]::after { content: " " attr(data-dir); }
    بتاخد المساحة اللي هو واخدها بالظبط من --topbar-size، وهو مقيس من الشريط نفسه في app.js مش رقم مكتوب هنا،
    لأن نفس الشريط بيطول لما يلفّ على سطرين على شاشة أضيق. الشمال واليمين بالمعنى الحرفي (right/left) مش
    inset-inline، لأن المالك بيقول «يمين» و«شمال» وهو قاعد على شاشة عربي. */
-body[data-topbar="bottom"] { padding-bottom: calc(var(--dhikr-h, 0px) + var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
+body[data-topbar="bottom"] { padding-bottom: calc(var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
 body[data-topbar="bottom"] .topbar { position: fixed; inset-inline: 0; bottom: 0; top: auto; z-index: 40; box-shadow: 0 -1px 0 rgba(0,0,0,.10); }
 body[data-topbar="bottom"] .topbar .more .menu { top: auto; bottom: calc(100% + 6px); }
 body[data-topbar="bottom"] #toast { bottom: calc(16px + var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
-/* The two strips that live at the bottom of every screen are fixed to it: the near-expiry strip (.alertbar, 119)
-   and the dhikr ticker built in app.js. A bar standing on the bottom edge would cover both (its z-index 40 beats
-   their 3 and 1), and the near-expiry strip is a safety warning, so in this place the two of them move up by the
-   bar's own height and both stay whole (review of v1, 10/12, P1-1). */
-body[data-topbar="bottom"] { --dhikr-bottom: var(--topbar-size, 0px); }
-body[data-topbar="bottom"] .alertbar { bottom: calc(var(--dhikr-h, 0px) + var(--topbar-size, 0px)); }
+/* The near-expiry strip is fixed to the bottom edge of every screen (.alertbar, 119) and a bar standing there would
+   cover it (its z-index 40 beats the strip's 3), and that strip is a safety warning, so in this place it moves up by
+   the bar's own height and stays whole (review of v1, 10/12, P1-1). The dhikr ticker is no longer part of this: since
+   the owner's note of 20/12 it stands on the top edge, where the bar never goes. */
+body[data-topbar="bottom"] .alertbar { bottom: var(--topbar-size, 0px); }
 /* --invoice-bottom is where the bottom of the screen is, for the screens that place something against it. In this
    place the bar is part of it: measured on 45b2034 with the bar at the bottom, the purchase summary docked at the
    bottom of a 700x900 window ended at 851.4 while the bar starts at 697.2 — 154px of it under the bar, with
@@ -832,7 +843,7 @@ body[data-topbar="bottom"] .invoice-workspace,
 body[data-topbar="right"] .invoice-workspace,
 body[data-topbar="left"] .invoice-workspace { --invoice-header: 0px; }
 body[data-topbar="bottom"] .invoice-workspace {
-  --invoice-bottom: calc(max(12px, var(--dhikr-h, 0px)) + var(--alertbar-h, 0px) + var(--topbar-size, 0px));
+  --invoice-bottom: calc(max(12px, var(--alertbar-h, 0px)) + var(--topbar-size, 0px));
 }
 @media (max-width: 700px) { body[data-topbar="bottom"] .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
 
@@ -860,7 +871,8 @@ body[data-topbar="right"] .topbar .more .menu a, body[data-topbar="left"] .topba
    width (P2-1). */
 body[data-topbar="right"] .topbar .gs-box, body[data-topbar="left"] .topbar .gs-box {
   position: static; inset: auto; width: 100%; max-width: none; max-height: none; margin-top: 4px; box-shadow: none; }
-/* The two bottom strips run the whole width of the screen and a side bar covers one end of them, so in these two
+/* The two strips (the dhikr one on the top edge, the near-expiry one on the bottom) run the whole width of the
+   screen and a side bar covers one end of them, so in these two
    places the strips are shortened instead of padded: an absolutely positioned child is placed against the padding
    box and ignores the padding, so a padded strip would leave the ticker's own stop button (the patch after this
    one) under the bar and out of reach. The ticker takes --dhikr-left / --dhikr-right in app.js, .alertbar here.
@@ -911,3 +923,70 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
 .sbk-res { display: grid; gap: 4px; max-block-size: 240px; overflow: auto; margin-block: .4rem; }
 .sbk-res .chip { text-align: start; }
 .sbk-res .chip.on { outline: 2px solid var(--accent); }
+
+/* E-Stock-like layout: per-user opt-in only. Reuse the active theme's palette and alert colors. */
+#estockDock[hidden] { display: none; }
+@media print { #estockDock, #estockSaleTools { display: none !important; } }
+@media screen {
+  #estockDock:not([hidden]) {
+    display: flex; gap: 6px; padding: 6px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  #estockDock a {
+    color: var(--ink); border: 1px solid var(--line); border-radius: 6px; text-decoration: none;
+    display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
+    white-space: nowrap; padding: 4px 7px; font-size: .875rem;
+  }
+  #estockDock a:is(:hover, [aria-current="page"]) { background: var(--zebra); text-decoration: underline; }
+  #estockDock a span, #estockSaleTools button span:first-child { font-size: 1.15em; line-height: 1; }
+  #estockSaleTools {
+    display: flex; gap: 5px; flex-wrap: wrap; align-content: start;
+    padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  #estockSaleTools h2 { flex: 1 0 100%; font-size: 1rem; margin: 0; padding-block-end: 4px; }
+  #estockSaleTools button { display: inline-flex; gap: 5px; align-items: center; }
+  body[data-estock] .pos-bar .sum.due { background: var(--zebra); border: 1px solid var(--line); padding: 4px 6px; }
+  body[data-estock] #posCart .cart { min-inline-size: 720px; }
+  /* Only the ten-column cart shows Balance; separate it from Before discount in both screen directions. */
+  body[data-estock] #posCart .cart:has(thead th:nth-child(10)) :is(th, td):nth-child(7) {
+    border-inline-start: 2px solid var(--muted);
+  }
+  body[data-estock] #app:is([data-estock-screen="items"], [data-estock-screen="purchases"], [data-estock-screen="sales"], [data-estock-screen="reports"], [data-estock-screen="owner-reports"]) :is(th, td) {
+    padding-block: 4px;
+  }
+  body[data-estock] #app:is([data-estock-screen="sales"], [data-estock-screen="reports"], [data-estock-screen="owner-reports"]) .range,
+  body[data-estock] #app[data-estock-screen="items"] .row:has(> label > #q) {
+    padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--zebra);
+  }
+  body[data-estock] #app[data-estock-screen="purchases"] #pTabs { padding: 4px; border-block-end: 2px solid var(--line); }
+}
+@media screen and (min-width: 1001px) and (min-height: 651px) {
+  body[data-estock="dock"] #app { --estock-dock-width: 7.5rem; padding-right: calc(var(--estock-dock-width) + 28px); }
+  #estockDock:not([hidden]) {
+    position: fixed; z-index: 4; top: 50%; right: 12px; transform: translateY(-50%);
+    width: 7.5rem; max-height: 56dvh; flex-direction: column; overflow-y: auto;
+  }
+  body[data-topbar="right"] #estockDock { right: calc(var(--topbar-size) + 12px); }
+  #estockDock a { min-height: 47px; flex-direction: column; gap: 2px; }
+  body[data-estock] .pos.invoice-workspace {
+    direction: ltr; grid-template-columns: minmax(106px, 7.5rem) minmax(218px, 249px) minmax(0, 1fr);
+    grid-template-areas: "estock-tools estock-pay estock-work";
+  }
+  body[data-estock] .pos-main { grid-area: estock-work; }
+  body[data-estock] #posCart .cart :is(th, td) { padding-inline: 5px; }
+  body[data-estock] .pos-side { grid-area: estock-pay; }
+  body[data-estock] .pos-bar .paym { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-estock] .pos-bar .paym button { min-inline-size: 0; padding-inline: 3px; }
+  html[dir="rtl"] body[data-estock] .pos.invoice-workspace > * { direction: rtl; }
+  #estockSaleTools {
+    grid-area: estock-tools; flex-direction: column; position: sticky; top: var(--invoice-sticky-top);
+    max-height: var(--invoice-space); overflow: auto;
+  }
+  #estockSaleTools h2 { flex: none; }
+  #estockSaleTools button { width: 100%; justify-content: flex-start; text-align: start; }
+}
+@media screen and ((max-width: 1000px) or (max-height: 650px)) {
+  #estockDock:not([hidden]) { overflow-x: auto; flex-wrap: nowrap; border-inline: 0; border-radius: 0; }
+  #estockDock a { flex: 0 0 auto; }
+  #estockSaleTools { margin-block: 4px; }
+}

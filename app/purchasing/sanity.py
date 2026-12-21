@@ -2,11 +2,16 @@
 from decimal import Decimal
 from fractions import Fraction
 
-from . import validation
+from . import entry_settings, validation
 
 
 def unusual_issues(db, inv, lines, items, settings):
     org, branch = inv["org_id"], inv["branch_id"]
+    # Plan item 14 (review 15/12/2026, purchasing N3), the owner's switch, off by default. On: the price check reads
+    # the price a box ARRIVES at (paid + free boxes), free boxes above paid x bonus_ratio ask for a reason, and a gap
+    # equal to the limit counts. A first purchase has no last cost to compare with, so 1 box with 99 free passed and
+    # posted 0.30 a box instead of 30.00. Off: exactly the checks before this change.
+    strict = entry_settings.first_purchase_checks(settings)
     by_item = {}
     for line in lines:
         if line["item_id"] in items and line["qty"] and line["qty"] > 0 and (line["bonus_qty"] or 0) >= 0:
@@ -59,18 +64,25 @@ def unusual_issues(db, inv, lines, items, settings):
             " AND m.movement_type='purchase' AND m.unit_cost IS NOT NULL"
             " ORDER BY +m.rowid DESC LIMIT 1", (org, branch, item_id)) if cost_check else None
         for line in group:
+            bonus = line["bonus_qty"] or 0
+            if strict and bonus > line["qty"] * settings["bonus_ratio"]:
+                # whole boxes only: no money in the figures, so an acceptance names the same boxes it accepted
+                found.append(issue("unusual_bonus", line, "bonus_qty", qty=line["qty"], bonus=bonus,
+                                   max_bonus=line["qty"] * settings["bonus_ratio"], item_id=item_id))
             amount = amounts[line["id"]]
             if amount is None or amount < 0:
                 continue
             public, official = line["public_price"], item["public_price"]
-            if (amount > 0 and _far(Fraction(amount, line["qty"]), public or official, settings["public_delta_pct"])) or (
-                    public is not None and _far(public, official, settings["public_delta_pct"])):
+            boxes, figures = (line["qty"] + bonus, {"bonus": bonus}) if strict else (line["qty"], {})
+            pct = settings["public_delta_pct"]
+            if (amount > 0 and _far(Fraction(amount, boxes), public or official, pct, strict)) or (
+                    public is not None and _far(public, official, pct, strict)):
                 found.append(issue("unusual_public_price", line, "public_price", public=public,
-                                   official=official, amount=amount, qty=line["qty"], item_id=item_id))
-            received = (line["qty"] + (line["bonus_qty"] or 0)) * item["pack_size"]
+                                   official=official, amount=amount, qty=line["qty"], item_id=item_id, **figures))
+            received = (line["qty"] + bonus) * item["pack_size"]
             if last and received > 0:
                 cost = validation.allocated_unit_cost(amount, gross, total, received, all_units)
-                if _far(cost, Decimal(last["unit_cost"]), settings["last_cost_delta_pct"]):
+                if _far(cost, Decimal(last["unit_cost"]), settings["last_cost_delta_pct"], strict):
                     # A ledger entry identifies the reference without returning its restricted price.
                     found.append(issue("unusual_last_cost", line, "unit_net_price", movement=last["id"],
                                        cost=str(cost), received=received))
@@ -87,5 +99,10 @@ def _recent_purchases(db, org, branch, item_id):
         " GROUP BY p.id ORDER BY p.approved_at DESC, p.id DESC LIMIT 10", (org, item_id, branch))
 
 
-def _far(value, reference, percentage):
-    return reference is not None and reference > 0 and abs(value - reference) * 100 > reference * percentage
+def _far(value, reference, percentage, inclusive=False):
+    """value is more than `percentage`% away from reference; `inclusive` (the owner's switch on): that much or more.
+    Exact arithmetic on whole piasters (int, Fraction or Decimal): nothing is rounded before the comparison."""
+    if reference is None or reference <= 0:
+        return False
+    gap, limit = abs(value - reference) * 100, reference * percentage
+    return gap >= limit if inclusive else gap > limit

@@ -664,7 +664,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         IS an approval — the owner's or the manager's PIN and a written reason — and the screen can only ask for it
         with a challenge. That refusal keeps its code, its 409 and its sentence: only a challenge is added, and only
         when it names cash.close, so every other refusal hands nothing, exactly as before."""
-        if e.code == "approval_required":
+        if e.code in ("approval_required", "pin_session_limited"):    # the PIN cut still offers the approval
             return True
         # the open over a delivery nobody checked is the same exception as the close (owner 10/12): without a
         # challenge the screen could never ask for the PIN, and a guard with no way out shuts the shop
@@ -1159,6 +1159,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         st = await run_in_threadpool(_update_status)
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
+
+    upd_refresh = {"running": False}
+    upd_refresh_lock = threading.Lock()
+
+    def _cached_update_status() -> dict | None:
+        """What the owner's update check last learned, without a network call (device alert, every user every 5
+        minutes). A stale or empty cache starts ONE refresh in the background; nobody's request waits on it."""
+        v = upd_cache.get("v")
+        stale = upd_cache.get("at", 0) < time.time() - 600
+        with upd_refresh_lock:
+            start = (stale or v is None) and not upd_refresh["running"]
+            if start:
+                upd_refresh["running"] = True
+        if start:
+
+            def refresh():
+                try:
+                    _update_status()
+                except Exception:              # offline or no channel: the next check tries again
+                    pass
+                finally:
+                    upd_refresh["running"] = False
+            threading.Thread(target=refresh, name="device-alert-update-check", daemon=True).start()
+        return v
+
+    @handler
+    async def device_alert(req):
+        """SA-01 phase 1 (full review 15/12): the red line for every signed-in person — this server is not the
+        pharmacy's data PC, or this PC's program has had an update waiting for a week. No permission beyond a
+        session: the cashier is the one who must see it. Only the PC names and «old» leave. Never waits on the
+        network (see _cached_update_status)."""
+        from ..core import data_home
+        ctx = await run_in_threadpool(ctx_of, req)
+        out = await run_in_threadpool(data_home.status, db, ctx)
+        st = _cached_update_status()
+        if st is None:
+            days = 0                           # not known yet: never a false «old»
+        else:
+            smart = st.get("smart") or {}
+            # «up to date» counts only from a check that reached the channel; a failed one teaches nothing
+            known = bool(st.get("available")) or (bool(st.get("latest")) and bool(smart.get("enabled"))
+                                                  and not smart.get("error"))
+            days = await run_in_threadpool(lambda: data_home.outdated_days(
+                s.data_dir, bool(st.get("available")), time.time(), known=known))
+        out["outdated_days"] = days
+        out["outdated"] = days >= data_home.OUTDATED_DAYS
+        return J(out)
+
+    @handler
+    async def data_home_confirm(req):
+        """The owner records THIS PC as the pharmacy's data PC: his password typed again, from this PC's own
+        screen only (the name recorded is the server's own, so from another PC it would name the wrong one)."""
+        from ..core import data_home, security as _sec
+        ctx = ctx_of(req)
+        _own_screen_only(req)
+        if not own_pc(req):
+            raise Forbidden(msg("data_home.local_only"), code="data_home_local_only")
+        if not ctx.is_owner:
+            raise Forbidden(msg("data_home.owner_only"), code="data_home_owner_only")
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        u = db.one("SELECT password_hash FROM users WHERE id=?", (ctx.user_id,))
+        if not u or not _sec.verify_password(str((b or {}).get("password", "")), u["password_hash"]):
+            raise ValidationFailed(msg("data_home.wrong_password"), code="current_password_required")
+        return J(await run_in_threadpool(data_home.confirm, db, ctx))
 
     @handler
     async def system_update_run(req):
@@ -2452,7 +2517,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def backup_status(req):
         ctx = ctx_of(req)
         if req.method == "PUT":
-            autob.update_settings(ctx, await body(req))
+            b = await body(req)
+            # SA-04 (security review 15/12): the flash folder receives every hourly backup (password and PIN hashes
+            # inside). Changing WHERE it is goes from this PC's own screen only, like the local backup folder; the
+            # screen always sends the folder, so the same folder sent back from another PC still saves the rest.
+            if isinstance(b, dict) and "offsite_dir" in b:
+                now = str(autob.settings().get("offsite_dir") or "").strip()
+                if str(b.get("offsite_dir") or "").strip() != now:
+                    ctx.require("settings.manage")
+                    _own_screen_only(req)
+                    if not own_pc(req):
+                        raise Forbidden(msg("backup.flash_dir_local_only"), code="flash_dir_local_only")
+            autob.update_settings(ctx, b)
         out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
@@ -2467,7 +2543,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
         # screen, as the restore (security review 15/12)
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):          # the same this-PC rule as the flash folder (review of SA-04)
             raise Forbidden(msg("backup.local_dir_local_only"))
         b = await body(req)
         done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
@@ -3565,6 +3641,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     dry_run=fields.get("apply") != "1"))
 
     @handler
+    async def deadstock_program(req):
+        """«الرواكد» from the program's own sales and purchases (item 15): items with stock and no sale for N days."""
+        from ..reports import deadstock_program as dsp
+        ctx = await run_in_threadpool(ctx_of, req)
+        raw = req.query_params.get("days") or "90"
+        if not raw.isdigit():
+            raise ValidationFailed(msg("report.deadstock_days_invalid"), code="deadstock_days_invalid")
+        return J(await run_in_threadpool(lambda: dsp.report(db, ctx, days=int(raw))))
+
+    @handler
     async def proc_deadstock(req):
         """Dead/slow stock from 3 E-Stock exports (nothing is stored). ?format=xlsx downloads."""
         ctx = ctx_of(req)
@@ -3613,7 +3699,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if no is not None and not no.isdigit():
             raise ValidationFailed("رقم الفاتورة يجب أن يكون رقمًا")
         return J(Sales(db).list_sales(ctx_of(req), day=qp.get("day") or None, sale_no=int(no) if no else None,
-                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None))
+                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None,
+                                      with_colleagues=True))
 
     @handler
     async def sales_get(req):
@@ -4194,6 +4281,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(hk.settings(db, ctx.org_id))
 
     @handler
+    async def hikma_counter_line_api(req):
+        """The claim's line «مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى» (plan item 9), off by default.
+        Whoever reads the claim sees whether it is on; the owner alone switches it, in a password session (a PIN session
+        never holds settings.manage), and `set_counter_line` writes the audit row."""
+        from ..reports import hikma_claim as hk
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(hk.set_counter_line(db, ctx, b.get(hk.COUNTER_FLAG)))
+        ctx.require("costs.read")
+        ctx.require("sales.totals")
+        return J({hk.COUNTER_FLAG: hk.counter_line_on(db, ctx.org_id),
+                  "can_switch": ctx.is_owner and ctx.can("settings.manage")})
+
+    @handler
     async def day_review_api(req):
         from ..reports.day_review import day_review
         return J(await off_loop(day_review, db, ctx_of(req), req.query_params.get("day") or None))
@@ -4286,24 +4388,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         a cashier who may not see the drawer's figures cannot read them here either."""
         from ..printing import settings as rs
         ctx = ctx_of(req)
-        ctx.require("cash.close")
-        ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
-        row = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
-                     " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
-                     " LEFT JOIN users o ON o.id=s.opened_by"
-                     " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
-                     " WHERE s.id=? AND s.org_id=?", (req.path_params["id"], ctx.org_id))
-        if not row:
-            raise NotFound(msg("shift.not_found"))
-        # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
-        # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+        # the slip's own reader rule and figures live once, in sales.cash.slip_figures: the page and the paper the
+        # receipt printer gets (printing.documents.print_shift_slip) cannot drift apart
         from ..sales import cash as cash_mod
-        cash_mod._report_access(db, ctx, row)
-        # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does
-        # not read another person's count (ChatGPT review of #818) — the same rule as the full report
-        if not (ctx.can("cash.see_expected") or (row["status"] == "closed" and row["closed_by"] == ctx.user_id)):
-            raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
-        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+        row = cash_mod.slip_figures(db, ctx, req.path_params["id"])
+        org = row["org"]
         e = _html.escape
         m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
         tf = rs.get(db, ctx.org_id)["time_format"]
@@ -4445,6 +4534,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         await body(req)
         return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
+
+    @handler
+    async def print_shift_slip(req):
+        """The short hand-over slip on the receipt printer (owner 20/12/2026: the page printed «؟» all over)."""
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_slip, db, ctx, req.path_params["id"]))
 
     @handler
     async def print_supplier_return(req):
@@ -4941,6 +5037,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/setup", setup_status),
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
+        Route("/api/system/device-alert", device_alert),
+        Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
@@ -5101,6 +5199,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
+        Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
         Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
@@ -5160,6 +5259,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
         Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
         Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/shift-slip/{id}", print_shift_slip, methods=["POST"]),
         Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),
@@ -5185,6 +5285,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
         Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),

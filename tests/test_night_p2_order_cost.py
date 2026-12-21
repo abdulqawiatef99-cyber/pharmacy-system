@@ -27,6 +27,10 @@ class CostCase(APICase):
         self.item = cat.create_item(self.db, self.ctx, {"name_en": "Augmentin 1g", "pack_size": 1,
                                                        "public_price": 10000})
         self.other = cat.create_item(self.db, self.ctx, {"name_en": "Panadol Extra", "public_price": 5000})
+        # The money here is checked on synthetic deep discounts (40.00 of a 100.00 box is 60%, 2.00 is 98%): the
+        # owner's plausibility switch (N1, off by default) stays off. It has its own tests in
+        # tests/test_plan_implausible_discount.py.
+        pp.set_discount_ceiling(self.db, self.ctx, enabled=False)
 
     def buy(self, item, supplier, *, net, public=10000, qty=10, bonus=0, days_ago=10, status="approved"):
         pid = new_id()

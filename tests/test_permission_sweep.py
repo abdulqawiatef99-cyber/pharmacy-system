@@ -21,6 +21,7 @@ PERSONAL = {"/api/me", "/api/me/prefs", "/api/me/pin", "/api/me/password", "/api
             # settings, and the home page (which shows only the person's own figures without permissions)
             "/api/approvers", "/api/stock/reasons", "/api/settings/sales", "/api/settings/receipt", "/api/home",
             "/api/settings/staff-ui",   # GET = only the signed-in person's own strip and hours (staff_ui.mine)
+            "/api/system/device-alert",  # SA-01: the «not the data PC / program old» line every user must see
             # switches the input language of the cashier PC's own front window; no data, no session, this PC
             # only (tests/test_keyboard_layout.py covers who may call it)
             "/api/system/keyboard-layout",
