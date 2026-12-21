@@ -1115,6 +1115,10 @@ MESSAGES.update({
         "ar": "تعذّرت قراءة اسم هذا الجهاز من ويندوز، ولم يُسجَّل شيء",
         "en": "This PC's name could not be read from Windows; nothing was recorded",
     },
+    "backup.flash_dir_local_only": {
+        "ar": "مكان نسخة الفلاشة بيتغير من جهاز الصيدلية نفسه فقط",
+        "en": "The flash drive folder is changed on the pharmacy's own PC only",
+    },
     "backup.local_dir_local_only": {
         "ar": "مكان النسخ بيتغير من جهاز الصيدلية نفسه فقط",
         "en": "The backups place is changed on the pharmacy's own PC only",

@@ -13,6 +13,8 @@ window.I18N_EN = {
 "خلّي الجهاز ده هو جهاز البيانات": "Make this PC the data PC",
 "مش قادر أقرا حالة الجهاز دلوقتي.": "Cannot read this PC's state right now.",
 "اتسجل الجهاز ده كجهاز بيانات الصيدلية": "This PC is recorded as the pharmacy's data PC",
+"افتحها بموافقة": "Open it with an approval",
+"موظف تاني": "another member of staff",
 "اكتب بيانات الروشتة": "Type the prescription details",
 "حقن ممنوع صرفها من الصيدلية": "Injections may not be dispensed by the pharmacy",
 "حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس": "Injection: may not be dispensed by the pharmacy, only through a licensed medical facility",

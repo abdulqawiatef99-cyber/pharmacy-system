@@ -10,6 +10,9 @@ from app.inventory import service as inv
 from app.reports import invoices
 from app.sales.service import Sales, equivalent_bp, kept_value, outstanding_value, prorate, spread
 from tests.test_sales import TODAY, SalesCase
+from tests.clockpin import pinned_day
+
+load_tests = pinned_day(TODAY)
 from datetime import timedelta
 import unittest
 

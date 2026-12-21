@@ -15,8 +15,10 @@ from app.db import new_id
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import H, APICase
+from tests.clockpin import pinned_day
 
 TODAY = local_today().isoformat()
+load_tests = pinned_day(TODAY)
 FAR = (date.today() + timedelta(days=400)).isoformat()
 
 
