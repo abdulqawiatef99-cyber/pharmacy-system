@@ -26,8 +26,10 @@ LOW_CONFIDENCE = 0.8
 VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
                   "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
-# review 14/12/2026 F5/F4: a far expiry, and (only with the pharmacy's switch on) a drug with no expiry at all
-UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost", "unusual_expiry", "unusual_no_expiry"}
+# review 14/12/2026 F5/F4: a far expiry, and (only with the pharmacy's switch on) a drug with no expiry at all;
+# plan item 14: more free boxes than the bonus_ratio setting allows (only with the first-purchase switch on)
+UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost", "unusual_expiry", "unusual_no_expiry",
+           "unusual_bonus"}
 ACKNOWLEDGEABLE |= UNUSUAL
 QTY_NO_HISTORY_MAX = 10000        # boxes of an item with no approved purchase: above this a written reason is needed
 QTY_HARD_MAX = 100000             # boxes of one item across the whole invoice, bonus included: above this refused
@@ -92,6 +94,8 @@ MESSAGES = {
     "qty_too_large": "إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة (مع البونص) ومش مقبول."
                      " صحّح الكميات قبل الاعتماد",
     "unusual_public_price": "فيه فرق سعر كبير عن سعر الجمهور. راجع السعر واكتب سبب قبوله",
+    "unusual_bonus": "البونص أكبر من المعتاد مقارنة بالكمية المدفوعة، وهذا يخفض تكلفة العلبة كثيرًا."
+                     " راجع البونص واكتب سبب قبوله",
     "unusual_last_cost": "تكلفة الشراء مختلفة بشكل ملحوظ عن آخر تكلفة في الفرع. راجع السعر واكتب السبب",
 }
 
