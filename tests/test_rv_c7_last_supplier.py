@@ -1,10 +1,10 @@
 """Review c-purchasing 7: «آخر مورد» is the latest approved purchase by the invoice's own date, entry time
-(approved_at) only between invoices of the same day. The smart order and the purchases plan agree on it."""
+(approved_at) only between invoices of the same day, on the purchases plan. (The smart order agreed with it until
+smart_order() was deleted with N1 of the full review 15/12/2026: no route used it.)"""
 from datetime import timedelta
 
 from app.catalog import card
 from app.db import new_id
-from app.procurement import smart_order as so
 from tests.test_u4_purchase_plan import TODAY, PlanBase
 
 
@@ -28,16 +28,14 @@ class TestLastSupplier(PlanBase):
                             (new_id(), pid, self.ctx.org_id, self.it))
 
     def _last(self):
-        smart = {r["item_id"]: r for r in so.smart_order(self.db, self.ctx, today=TODAY)["rows"]}[self.it]["last"]
-        plan = self.rows()[self.it]["last"]
-        return smart["supplier_id"], plan["supplier_id"]
+        return self.rows()[self.it]["last"]["supplier_id"]
 
     def test_an_old_invoice_entered_late_is_not_the_last_purchase(self):
         self._invoice(self.s2, dated=3, entered=2)       # bought from B three days ago
         self._invoice(self.s1, dated=8, entered=1)       # last week's paper from A, typed in yesterday
-        self.assertEqual(self._last(), (self.s2, self.s2))
+        self.assertEqual(self._last(), self.s2)
 
     def test_same_invoice_day_the_later_entry_wins(self):
         self._invoice(self.s1, dated=5, entered=4)
         self._invoice(self.s2, dated=5, entered=1)
-        self.assertEqual(self._last(), (self.s2, self.s2))
+        self.assertEqual(self._last(), self.s2)

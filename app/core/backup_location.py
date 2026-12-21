@@ -15,6 +15,7 @@ they were; the screen says how many there are, how big, and where, so the owner 
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 import secrets
@@ -107,6 +108,87 @@ def same_disk(a: Path, b: Path) -> bool | None:
         return None
 
 
+CLOUD_ENV = ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+# The folder names the sync clients use on Windows. A part of the path that is exactly one of these is a sync
+# folder; the prefixes cover the folders the clients name after themselves («OneDrive - Pharmacy», «MEGAsync»).
+CLOUD_NAMES = ("onedrive", "dropbox", "google drive", "googledrive", "my drive", "shared drives",
+               "icloud drive", "iclouddrive", "mega", "pcloud", "nextcloud", "box", "box sync", "syncthing")
+CLOUD_PREFIXES = ("onedrive", "megasync", "pcloud", "nextcloud", "syncthing")
+
+
+def _name_synced(path) -> bool:
+    """One part of the path is a known sync client's folder (a longer name like «DropboxNotes» is not). Split on
+    both separators, so a Windows path or a UNC target is read the same way on any machine."""
+    for part in re.split(r"[\\/]+", str(path)):
+        low = part.strip().casefold()
+        if low in CLOUD_NAMES or any(low.startswith(x) for x in CLOUD_PREFIXES):
+            return True
+    return False
+
+
+def _drive_target(p: Path) -> str | None:
+    """The network path a mapped drive letter points at (Windows' WNetGetConnection), or None. A letter says
+    nothing about what it leads to: Z: mapped to a share holding a Dropbox folder looks like a plain local disk
+    to resolve(), so the target is looked up (review 848 P2-1). Only network mappings can be looked up this way;
+    a letter mapped to a local path cannot, and stays unchecked."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        drive = os.path.splitdrive(str(p))[0]
+        if not drive:
+            return None
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(len(buf))
+        if ctypes.windll.mpr.WNetGetConnectionW(ctypes.c_wchar_p(drive), buf, ctypes.byref(size)) != 0:
+            return None
+        return buf.value or None
+    except Exception:
+        return None
+
+
+def drive_unchecked(p: Path) -> bool:
+    """True when the folder is on a mapped network drive whose target Windows would not tell us, so the folder was
+    not checked at all (review 848 v2, P2-2). A plain local disk is not this case: there is nothing to resolve, and
+    the path itself was checked."""
+    try:
+        if os.name != "nt":
+            return False
+        if not ntpath.splitdrive(str(p))[0]:
+            return False
+        if _drive_type(p) != 4:              # DRIVE_REMOTE: a letter mapped to a share, the only case worth a lookup
+            return False
+        return _drive_target(p) is None
+    except Exception:
+        return False
+
+
+def cloud_synced(path: Path, env=None) -> bool:
+    """A folder that a known sync program copies to the internet: OneDrive (and the folders Windows 10/11 quietly
+    move into it), Dropbox, Google Drive including its «Shared drives», iCloud Drive, Mega/MEGAsync, pCloud,
+    Nextcloud, Box and Syncthing, plus a mapped drive letter whose network target is one of those. Every backup
+    holds customers' and patients' names and numbers and the password and PIN hashes, and the owner's rule is that
+    real data never leaves the pharmacy's PC (full review 15/12, ops P2-3).
+
+    Known clients only: a client with no entry here is not recognised, and the screen says so (the line under the
+    off-device field, and drive_unchecked() for a mapped letter Windows would not resolve). health() names a folder
+    it does recognise instead of blocking an old one."""
+    env = os.environ if env is None else env
+    p = Path(path)
+    for k in CLOUD_ENV:
+        root = str(env.get(k) or "").strip()
+        if root:
+            try:
+                if _inside(p, Path(root)):
+                    return True
+            except (OSError, ValueError):
+                pass
+    if _name_synced(p):
+        return True
+    target = _drive_target(p)
+    return bool(target) and _name_synced(Path(target))
+
+
 def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -> Path:
     """The folder the owner typed, checked like the flash-drive folder, plus: not the data folder, not the
     flash-drive folder, not inside the program, and actually writable (a test file is written and removed).
@@ -128,6 +210,15 @@ def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -
         raise ValidationFailed("الفولدر ده بيوصل لجهاز تاني على الشبكة؛ اختر فولدر على قرص الجهاز نفسه زي D:")
     if target.parent == target:
         raise ValidationFailed("اختر فولدر جوه القرص مش القرص كله، مثلًا D:\\PharmacyBackups")
+    cur = Path(current).resolve()
+    # the folder already in use, and the default folder next to the data, are never refused for syncing: saving the
+    # same place again must keep working, and if Windows moved «Documents» into OneDrive the default is the only way
+    # back — refusing it traps the owner with no way to save. health() names either one on the screen instead
+    # (review 848 P1-2 and P2).
+    default = default_dir(data_dir).resolve()
+    if target not in (cur, default) and (cloud_synced(p) or cloud_synced(target)):
+        from .messages import msg
+        raise ValidationFailed(msg("backup.cloud_folder"), code="backup_cloud_folder")
     if _inside(target, data) or _inside(data, target):
         raise ValidationFailed("ده فولدر بيانات البرنامج أو فيه؛ اختر فولدر تاني للنسخ زي D:\\PharmacyBackups")
     if offsite:
@@ -136,7 +227,6 @@ def validate(text: str, *, data_dir: Path, current: Path, offsite: str | None) -
             raise ValidationFailed("ده فولدر النسخة اللي بره الجهاز (الفلاشة)؛ مكان النسخ على الجهاز لازم يكون غيره")
     if _inside(target, PROGRAM_ROOT):
         raise ValidationFailed("ده جوه فولدر البرنامج نفسه؛ اختر فولدر تاني للنسخ زي D:\\PharmacyBackups")
-    cur = Path(current).resolve()
     if target != cur and (_inside(target, cur) or _inside(cur, target)):
         raise ValidationFailed("الفولدر الجديد جوه فولدر النسخ الحالي أو العكس؛ اختر فولدر منفصل")
     try:
