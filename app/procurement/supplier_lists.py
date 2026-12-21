@@ -192,14 +192,20 @@ def _remembered(db: Database, ctx: Context, supplier_id: str, header: list) -> d
     return None
 
 
+def _piasters(v) -> int | None:
+    """A price cell in piasters; a number past any price (1e30 in a damaged cell) is held at one step over the limit,
+    so it is refused as a price instead of stopping the whole file."""
+    d = parse_decimal(v)
+    return None if d is None else to_piasters(d) if abs(d) <= MAX_PRICE else MAX_PRICE + 1
+
+
 def _line(cells: dict, disc) -> dict | None:
     """One line of the list, or None when it is no offer (a title, a letter heading, an empty price)."""
     name = _text(cells.get("raw_name"))[:200]
     norm = normalize_text(name)
     if not norm or not any(ch.isalpha() for ch in norm):
         return None
-    public, net = parse_decimal(cells.get("public_price")), parse_decimal(cells.get("unit_net_price"))
-    public, net = to_piasters(public), to_piasters(net)
+    public, net = _piasters(cells.get("public_price")), _piasters(cells.get("unit_net_price"))
     shown = pct_to_bp(disc)
     if shown is None and net is None:
         return None
@@ -228,7 +234,7 @@ def _line(cells: dict, disc) -> dict | None:
             flat = shown
         else:                                           # they disagree: the lower one is believed, and counted
             flat, split = min(from_net, shown), True
-        if net is None or split:                        # the net price that goes with the discount believed
+        if flat is not None and (net is None or split):                        # the net price that goes with the discount believed
             net = public - pp._half_up(Fraction(public * flat, 10000))
     else:
         flat = shown
@@ -366,10 +372,20 @@ def match_next(db: Database, ctx: Context, list_id, *, limit: int = MATCH_STEP) 
     never holds the cashier's searches for its whole length, and closing the page loses nothing."""
     _open(db, ctx, write=True)
     lst = _list(db, ctx, list_id)
-    rows = db.all("SELECT id, raw_name, raw_code, raw_barcode FROM supplier_list_lines WHERE org_id=? AND list_id=?"
-                  " AND match_status='new' ORDER BY line_no LIMIT ?", (ctx.org_id, lst["id"], max(1, min(limit, 500))))
+    rows = db.all("SELECT id, raw_name, name_norm, raw_code, raw_barcode FROM supplier_list_lines WHERE org_id=?"
+                  " AND list_id=? AND match_status='new' ORDER BY line_no LIMIT ?", (ctx.org_id, lst["id"], max(1, min(limit, 500))))
+    # what a person confirmed for this supplier comes before a barcode or a code: a wrong barcode in the supplier's
+    # file, corrected once, must not come back with his next list
+    said = {a["alias_norm"]: a["item_id"] for a in db.all(
+        "SELECT a.alias_norm, a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id WHERE a.org_id=?"
+        " AND a.supplier_key=? AND a.source='manual' AND i.status='active' AND a.alias_norm IN"
+        " (SELECT value FROM json_each(?))",
+        (ctx.org_id, lst["supplier_id"], json.dumps([r["name_norm"] for r in rows])))}
     done = []
     for r in rows:
+        if r["name_norm"] in said:
+            done.append(("auto", "alias", 1.0, said[r["name_norm"]], r["id"], ctx.org_id))
+            continue
         m = matching.match_line(db, ctx.org_id, raw_name=r["raw_name"], raw_code=r["raw_code"],
                                 raw_barcode=r["raw_barcode"], supplier_id=lst["supplier_id"])
         done.append((m.status, m.method, m.score, m.item_id, r["id"], ctx.org_id))
