@@ -4581,6 +4581,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
+        rl = "en" if cfg.get("receipt_lang") == "en" else "ar"     # the customer's copy, its own setting (جزء ج)
+
+        def L(ar: str, en: str) -> str:
+            return en if rl == "en" else ar
 
         def name(it):
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
@@ -4588,31 +4592,37 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if cfg["names"] == "ar":
                 return f"<bdi>{e(_esc.upper_en(it.get('name_ar') or it['name']))}</bdi>"
             return f"<bdi>{e(_esc.upper_en(it.get('name_en') or it['name']))}</bdi>"
-        rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else 'وحدة')}</small></td><td></td></tr>"
+        rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else L('وحدة', 'unit'))}</small></td><td></td></tr>"
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
+        if rl == "en":                          # the same clock, in the page's own language (جزء ج)
+            when = when.replace("ص", "AM").replace("م", "PM").replace(" ", "\u00a0")
         sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%d/%m/%Y")
-        MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
+        MET = ({"cash": "Cash from the drawer", "card": "To the card", "credit": "On the customer's account",
+                "transfer": "To the original wallet"} if rl == "en" else
+               {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"})
         exchange = x["exchange"]
         parts = exchange["refund_due"] if exchange else x["refund_payments"]
         total_back = exchange["settled"]["refund"] if exchange else r["total"]
         tenders = "".join(
             f"<tr><td>{MET.get(p['method'], '')}{' · ' + e(p['channel']) if p['channel'] else ''}</td>"
             f"<td>{m(p['amount'])}</td></tr>" for p in parts)
-        exchange_value = (f"<tr><td>قيمة الأصناف المرتجعة في الاستبدال</td><td>{m(r['total'])}</td></tr>"
+        exchange_value = (f"<tr><td>{L('قيمة الأصناف المرتجعة في الاستبدال', 'Value of the returned items in the exchange')}</td><td>{m(r['total'])}</td></tr>"
                           if exchange else "")
         head = "".join(f"<p>{e(v)}</p>" for v in cfg["lines"] if v)
-        info = [f"إيصال مرتجع — فاتورة رقم {sale['sale_no']}", f"بيعت <bdi dir='ltr'>{sold}</bdi> · أُرجعت <bdi dir='ltr'>{when}</bdi>",
-                f"سجّله: {e(r['by_name'] or '')}"]
+        info = [f"{L('إيصال مرتجع — فاتورة رقم', 'Return receipt — invoice')} {sale['sale_no']}",
+                (f"Sold <bdi dir='ltr'>{sold}</bdi> · returned <bdi dir='ltr'>{when}</bdi>" if rl == "en" else
+                 f"بيعت <bdi dir='ltr'>{sold}</bdi> · أُرجعت <bdi dir='ltr'>{when}</bdi>"),
+                f"{L('سجّله', 'Recorded by')}: {e(r['by_name'] or '')}"]
         if sale.get("customer"):
-            info.append(f"العميل: {e(sale['customer']['name'])}")
-        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>مرتجع {sale['sale_no']}</title>
+            info.append(f"{L('العميل', 'Customer')}: {e(sale['customer']['name'])}")
+        page = f"""<!doctype html><html lang="{rl}" dir="{'ltr' if rl == 'en' else 'rtl'}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{L('مرتجع', 'Return')} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
-<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}<h1>{e(cfg['title'] or org)}</h1>{head}<p class="tag">مرتجع</p><p>{'<br>'.join(info)}</p><hr>
+<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}<h1>{e(cfg['title'] or org)}</h1>{head}<p class="tag">{L('مرتجع', 'RETURN')}</p><p>{'<br>'.join(info)}</p><hr>
 <table>{rows}</table><hr><table>
-{exchange_value}<tr class="t"><td>المبلغ المرتجع</td><td>{m(total_back)}</td></tr>{tenders}</table>
-<p class="s">السبب: {e(r['reason'])}</p><p class="sig">توقيع العميل: ................</p></div><script src="/static/print.js"></script></body></html>"""
+{exchange_value}<tr class="t"><td>{L('المبلغ المرتجع', 'Amount refunded')}</td><td>{m(total_back)}</td></tr>{tenders}</table>
+<p class="s">{L('السبب', 'Reason')}: {e(r['reason'])}</p><p class="sig">{L('توقيع العميل', 'Customer signature')}: ................</p></div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
     @handler
@@ -4632,6 +4642,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
+        # جزء ج (21/12): the receipt's own words. The customer reads the paper, not the cashier's screen, so the
+        # pharmacy sets this once in print settings; the default is Arabic, which is what the counter prints today.
+        rl = "en" if cfg.get("receipt_lang") == "en" else "ar"
+
+        def L(ar: str, en: str) -> str:
+            return en if rl == "en" else ar
+
+        def qty_word(q) -> str:
+            """The unit word the line carries (escpos writes «2 علبة»): the two default units follow the page's
+            language; an owner's own unit word («شريط») is left exactly as it is typed."""
+            text = str(q)
+            return text.replace("علبة", "box").replace("وحدة", "unit") if rl == "en" else text
 
         def name(it):
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
@@ -4652,16 +4674,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             exp = ""
             if cfg["show_expiry"]:
                 exps = sorted({a.get("expiry_date") or "" for a in l["allocations"] if a.get("expiry_date")})
-                exp = f" · صلاحية {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
-            disc = "" if not item_off else f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
-                f" · خصم {m(l['discount_amount'])} ج" if l.get("discount_amount") else ""
+                exp = f" · {L('صلاحية', 'Exp')} {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
+            disc = "" if not item_off else f" · {L('خصم', 'Disc')} {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
+                f" · {L('خصم', 'Disc')} {m(l['discount_amount'])} {L('ج', 'EGP')}" if l.get("discount_amount") else ""
             star = " ✱" if l["item"].get("no_return") else ""
             for i, (qty, price, gross) in enumerate(prices):
                 title = f"{name(l['item'])}{star}<br>" if not i else ""
-                shown = e(qty) + (f" × {m(price)}" if price is not None else "")
+                shown = e(qty_word(qty)) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
-        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
+        MET = ({"cash": "Cash", "card": "Card", "transfer": "Wallet", "credit": "Credit"} if rl == "en" else
+               {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"})
         pays = sale.get("payments") or []
         delivery = sale.get("delivery") or {}
         is_delivery = sale.get("kind") == "delivery"
@@ -4671,14 +4694,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             a wallet is «محفظة», and a delivery's cash stays «نقدي عند الاستلام» until the courier hands it in.
             The page used to say «تحويل», and «نقدي» as if the cash had already been paid."""
             if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
-                return "نقدي عند الاستلام"
+                return L("نقدي عند الاستلام", "Cash on delivery")
             return MET.get(p["method"], "")
 
         pay = "".join(f"<tr><td>{pay_label(p)}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
                       for p in pays)
         if not pays:
             pay = "".join(f"<tr><td>{lbl}</td><td>{m(sale[k])}</td></tr>" for k, lbl in
-                          (("paid_cash", "نقدي"), ("paid_card", "بطاقة"), ("on_credit", "آجل")) if sale.get(k))
+                          (("paid_cash", MET["cash"]), ("paid_card", MET["card"]), ("on_credit", MET["credit"]))
+                          if sale.get(k))
         cashier = db.one("SELECT full_name FROM users WHERE id=?", (sale["created_by"],))
         # F27: change due — only on the receipt opened right after checkout (?given=, never stored)
         try:
@@ -4687,18 +4711,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             given = 0
         cash = sale.get("paid_cash") or 0
         if cfg["show_change"] and cash and cash < given <= 100_000_000:
-            pay += (f"<tr><td>المدفوع من العميل</td><td>{m(given)}</td></tr>"
-                    f"<tr class='chg'><td>الباقي</td><td>{m(given - cash)}</td></tr>")
-        count = (f"<tr><td>عدد الأصناف</td><td>{len(sale['lines'])}</td></tr>"
+            pay += (f"<tr><td>{L('المدفوع من العميل', 'Cash received')}</td><td>{m(given)}</td></tr>"
+                    f"<tr class='chg'><td>{L('الباقي', 'Change')}</td><td>{m(given - cash)}</td></tr>")
+        count = (f"<tr><td>{L('عدد الأصناف', 'Items')}</td><td>{len(sale['lines'])}</td></tr>"
                  if cfg["show_item_count"] and sale["lines"] else "")
         bx = sum(p["qty"] for l in sale["lines"] for p in l["official_prices"] if p["pack"])
         un = sum(p["qty"] for l in sale["lines"] for p in l["official_prices"] if not p["pack"])
         if sale["lines"]:                    # U2-23: the total quantity
-            count += f"<tr><td>إجمالي الكمية</td><td>{' + '.join(x for x in (f'{bx} علبة' if bx else '', f'{un} وحدة' if un else '') if x)}</td></tr>"
+            count += (f"<tr><td>{L('إجمالي الكمية', 'Total quantity')}</td><td>"
+                      + " + ".join(x for x in (f"{bx} {L('علبة', 'box')}" if bx else "",
+                                               f"{un} {L('وحدة', 'unit')}" if un else "") if x)
+                      + "</td></tr>")
         cu = sale.get("customer")
         if cu and sale.get("on_credit") and cu.get("balance_before") is not None:   # U2-23: his balance
-            pay += (f"<tr><td>الرصيد السابق</td><td>{m(cu['balance_before'])}</td></tr>"
-                    f"<tr><td>الرصيد الحالي</td><td>{m(cu['balance'])}</td></tr>")
+            pay += (f"<tr><td>{L('الرصيد السابق', 'Previous balance')}</td><td>{m(cu['balance_before'])}</td></tr>"
+                    f"<tr><td>{L('الرصيد الحالي', 'Current balance')}</td><td>{m(cu['balance'])}</td></tr>")
         hd = []
         if cfg["has_logo"]:
             from ..printing import logo as logo_mod
@@ -4725,43 +4752,61 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         d = sale.get("delivery") or {}
         head = "".join(f"<p>{e(x)}</p>" for x in cfg["lines"] if x)
         head += "".join(f"<p>{lbl}: {e(cfg[k])}</p>" for k, lbl in
-                        (("tax_no", "رقم التسجيل الضريبي"), ("cr_no", "السجل التجاري")) if cfg[k])
+                        (("tax_no", L("رقم التسجيل الضريبي", "Tax reg. no.")),
+                         ("cr_no", L("السجل التجاري", "Comm. reg. no."))) if cfg[k])
         when = rs.fmt_when(accounts.parse_iso(sale['completed_at']).astimezone(), cfg["time_format"])
-        info = [f"فاتورة رقم {sale['sale_no']}", when]
+        if rl == "en":                          # the same clock, in the page's own language
+            when = when.replace("ص", "AM").replace("م", "PM")
+        info = [f"{L('فاتورة رقم', 'Invoice')} {sale['sale_no']}", when]
         if cfg["show_cashier"] and cashier:
-            info.append(f"البائع: {e(cashier['full_name'])}")
+            info.append(f"{L('البائع', 'Cashier')}: {e(cashier['full_name'])}")
         if cfg["show_customer"] and sale.get("customer"):
             cu = sale["customer"]
             # UX-26 (owner 26/11): the customer's name, phone and address bold and larger
-            info.append('<b class="cu">' + f"العميل: {e(cu['name'])}" + (f" (كود {e(str(cu['estock_code']))})" if cu.get("estock_code") is not None else "") + "</b>")
+            info.append('<b class="cu">' + f"{L('العميل', 'Customer')}: {e(cu['name'])}"
+                        + (f" ({L('كود', 'code')} {e(str(cu['estock_code']))})" if cu.get("estock_code") is not None else "")
+                        + "</b>")
             if sale.get("on_credit") and sale.get("kind") != "delivery":   # U2-23 (a delivery prints its own line)
-                info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in (("phone", "موبايل"), ("address1", "العنوان")) if cu.get(k)]
+                info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in
+                         (("phone", L("موبايل", "Mobile")), ("address1", L("العنوان", "Address"))) if cu.get(k)]
         if sale.get("kind") == "delivery":
-            info.append('<b class="cu">توصيل: ' + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
+            info.append('<b class="cu">' + L("توصيل: ", "Delivery: ")
+                        + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
         void_box = ""
         if voided:
             vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
             vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
-            void_box = ("<div class='void'><h2>إيصال إلغاء — الفاتورة دي ملغاة</h2>"
-                        + (f"<p>السبب: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
-                        + (f"<p>اتلغت: {e(vwhen)}</p>" if vwhen else "")
-                        + (f"<p>ألغاها: {e(vby['full_name'])}</p>" if vby else "")
-                        + "<p>الأصناف دي رجعت المخزون</p></div><hr>")
+            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — الفاتورة دي ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
+                        + (f"<p>{L('السبب', 'Reason')}: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
+                        + (f"<p>{L('اتلغت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>{L('ألغاها', 'Voided by')}: {e(vby['full_name'])}</p>" if vby else "")
+                        + f"<p>{L('الأصناف دي رجعت المخزون', 'These items went back to stock')}</p></div><hr>")
+        # the last line: the built-in default is Arabic, so on an English receipt it follows the page. A footer
+        # the owner typed himself is his own words and prints exactly as he wrote it, in whatever language.
+        footer = cfg["footer"]
+        if rl == "en" and not cfg.get("footer_own"):
+            footer = "Thank you for your visit — get well soon"
         policy = ""
         if cfg["show_return_policy"] and not voided:
             # one text for both receipts (B1): Arabic number agreement, 0 days, the ✱ note
-            policy = f"<p class='s'>{e(_esc.policy_text(return_window_days(db, ctx.org_id), restricted))}</p>"
-        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{'إيصال إلغاء' if voided else 'إيصال'} {sale['sale_no']}</title>
+            days = return_window_days(db, ctx.org_id)
+            if rl == "en":                       # the same sentence, in the language the receipt is set to
+                text = ("Returns are not available on this invoice" if days <= 0 else
+                        f"Return within {days} day{'s' if days != 1 else ''} with this invoice")
+                policy = f"<p class='s'>{e(text + (' · Items marked ✱ cannot be returned or exchanged' if restricted else ''))}</p>"
+            else:
+                policy = f"<p class='s'>{e(_esc.policy_text(days, restricted))}</p>"
+        page = f"""<!doctype html><html lang="{rl}" dir="{'ltr' if rl == 'en' else 'rtl'}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{L('إيصال إلغاء' if voided else 'إيصال', 'Void receipt' if voided else 'Receipt')} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
 <div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>{void_box}
 <table>{''.join(rows)}</table><hr><table>{count}
-<tr><td>الإجمالي</td><td>{m(view['subtotal'])}</td></tr>
-{f"<tr><td>الخصم</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
-{f"<tr><td>رسوم التوصيل</td><td>{m(sale['delivery_fee'])}</td></tr>" if sale.get('delivery_fee') else ""}
-{f"<tr><td>التقريب</td><td>{'+' if sale['rounding'] > 0 else '-'}{m(abs(sale['rounding']))}</td></tr>" if sale.get('rounding') and cfg['show_rounding'] else ""}
-<tr class="t"><td>المطلوب</td><td>{m(sale['total'] + (sale.get('rounding') or 0))}</td></tr>{pay}</table>
-<p class="f">{e(cfg['footer'])}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
+<tr><td>{L('الإجمالي', 'Subtotal')}</td><td>{m(view['subtotal'])}</td></tr>
+{f"<tr><td>{L('الخصم', 'Discount')}</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
+{f"<tr><td>{L('رسوم التوصيل', 'Delivery fee')}</td><td>{m(sale['delivery_fee'])}</td></tr>" if sale.get('delivery_fee') else ""}
+{f"<tr><td>{L('التقريب', 'Rounding')}</td><td>{'+' if sale['rounding'] > 0 else '-'}{m(abs(sale['rounding']))}</td></tr>" if sale.get('rounding') and cfg['show_rounding'] else ""}
+<tr class="t"><td>{L('المطلوب', 'Total due')}</td><td>{m(sale['total'] + (sale.get('rounding') or 0))}</td></tr>{pay}</table>
+<p class="f">{e(footer)}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
     def _label_barcode_ok(cfg: dict, it, data: dict) -> None:

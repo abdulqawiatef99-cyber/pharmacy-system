@@ -1761,4 +1761,9 @@ MESSAGES.update({
         "ar": "هذا الرقم السري سهل التخمين، اختر غيره",
         "en": "That PIN is too easy to guess: choose another",
     },
+    # ------------------------------------------- الإيصال بلغة العميل (جزء ج، 21/12)
+    "print.receipt_lang_invalid": {
+        "ar": "لغة الإيصال: عربي أو إنجليزي",
+        "en": "The receipt language is Arabic or English",
+    },
 })

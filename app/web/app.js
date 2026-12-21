@@ -6111,6 +6111,7 @@ async function renderReceiptCfg(c) {
     <label class="f">رقم التسجيل الضريبي (اختياري) <input name="tax_no" dir="ltr" value="${esc(c.tax_no || "")}"></label>
     <label class="f">رقم السجل التجاري (اختياري) <input name="cr_no" dir="ltr" value="${esc(c.cr_no || "")}"></label>
     <label class="f">شكل الوقت (في كل الشاشات والإيصال) <select name="time_format"><option value="12" ${c.time_format !== "24" ? "selected" : ""}>12 ساعة (10:06 م) — الافتراضي</option><option value="24" ${c.time_format === "24" ? "selected" : ""}>24 ساعة (22:06)</option></select></label>
+    <label class="f">لغة الإيصال (الورقة اللي بياخدها العميل) <select name="receipt_lang"><option value="ar" ${(c.receipt_lang || "ar") !== "en" ? "selected" : ""}>عربي — الافتراضي</option><option value="en" ${c.receipt_lang === "en" ? "selected" : ""}>English</option></select></label>
     <fieldset class="lblp"><legend>الإيصال والدرج عند إتمام البيع</legend>
       <p class="muted">الافتراضي: بدون إيصال، والبائع يختار «🧾 إيصال» (F4) بجانب زر الإتمام. فاتورة التوصيل تطبع إيصالًا واحدًا تلقائيًا.</p>
       ${chk("auto_receipt", "اختيار الإيصال تلقائيًا حسب قيمة الفاتورة")}
@@ -6206,7 +6207,7 @@ async function renderReceiptCfg(c) {
   const showCustom = () => { $("#lbCustom").hidden = lf.label_preset.value !== "custom"; };
   let prevT = null, prevUrl = null;
   const previewCurrent = onThisScreen();
-  const appearanceFields = ["title", "header", "footer", "tax_no", "cr_no", "time_format", "names",
+  const appearanceFields = ["title", "header", "footer", "tax_no", "cr_no", "time_format", "receipt_lang", "names",
     "template", "qr_text", "qr_caption", "qr2_text", "qr2_caption"];
   const appearanceChecks = ["show_cashier", "show_customer", "show_expiry", "show_return_policy",
     "show_item_count", "show_change", "show_item_discount", "show_invoice_discount", "show_rounding"];

@@ -27,6 +27,9 @@ DEFAULTS = {"paper": 80, "template": "detailed", "title": "", "lines": ["", ""],
             # independently of the receipt (direct ESC/POS printers only).
             "auto_receipt": False, "auto_receipt_min": 0, "drawer_on_cash": True, "drawer_timing": "after",
             "time_format": "12", "header": "", "tax_no": "", "cr_no": "", "copies": 1,
+            # جزء ج (21/12): the words printed on the customer's copy — "ar" (the default, what the counter prints
+            # today) or "en". Not the cashier's screen language: the customer reads the paper, so it is set here once.
+            "receipt_lang": "ar",
             # F27: QR code text (a link / WhatsApp), item count and the change due on the receipt.
             # The logo itself lives under its own key (logo.py); get() reports has_logo.
             # qr2 = an optional second code at the bottom (e.g. the location); captions blank = from the link
@@ -75,6 +78,9 @@ def get(db: Database, org_id: str) -> dict:
     from .labels import DEFAULT_FIELDS
     out["label_fields"] = {**DEFAULT_FIELDS, **{k: bool(v) for k, v in (out["label_fields"] or {}).items() if k in DEFAULT_FIELDS}}
     out["has_logo"] = bool(db.one("SELECT 1 FROM org_settings WHERE org_id=? AND key=?", (org_id, logo.KEY)))
+    # whether the last line is the owner's own words: set the first time he changes it, and kept from then on, so a
+    # footer he typed prints as typed in whatever language, and only an untouched one follows the receipt's language
+    out["footer_own"] = bool(stored.get("footer_own"))
     return out
 
 
@@ -252,7 +258,10 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
         new["label_rows"] = label_rows_ok(data["label_rows"])
     for k in ("title", "footer", "header"):
         if k in data:
-            new[k] = str(data[k] or "").strip()[:80]
+            value = str(data[k] or "").strip()[:80]
+            if k == "footer" and value != cur["footer"]:
+                new["footer_own"] = True          # his line from now on, even if he types it back to the default
+            new[k] = value
     for k in ("tax_no", "cr_no"):
         if k in data:
             new[k] = str(data[k] or "").strip()[:30]
@@ -269,6 +278,10 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
         if data["time_format"] not in ("12", "24"):
             raise ValidationFailed("نظام الساعة 12 أو 24")
         new["time_format"] = data["time_format"]
+    if "receipt_lang" in data:
+        if data["receipt_lang"] not in ("ar", "en"):
+            raise ValidationFailed(msg("print.receipt_lang_invalid"))
+        new["receipt_lang"] = data["receipt_lang"]
     if "copies" in data:
         if data["copies"] not in (1, 2, 3):
             raise ValidationFailed("عدد النسخ من 1 إلى 3")

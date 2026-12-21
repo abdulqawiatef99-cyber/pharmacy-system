@@ -3475,6 +3475,7 @@ window.I18N_EN = {
 "رقم التسجيل الضريبي (اختياري)": "Tax registration number (optional)",
 "رقم السجل التجاري (اختياري)": "Commercial register number (optional)",
 "شكل الوقت (في كل الشاشات والإيصال)": "Time format (all screens and the receipt)",
+"لغة الإيصال (الورقة اللي بياخدها العميل)": "Receipt language (the paper the customer takes)",
 "12 ساعة (10:06 م) — الافتراضي": "12-hour (10:06 PM) — default",
 "الإيصال والدرج عند إتمام البيع": "Receipt and drawer on completing a sale",
 "الافتراضي: بدون إيصال، والبائع يختار «🧾 إيصال» (F4) بجانب زر الإتمام. فاتورة التوصيل تطبع إيصالًا واحدًا تلقائيًا": "Default: no receipt; the seller ticks «🧾 Receipt» (F4) next to the complete button. A delivery invoice prints one receipt automatically",
