@@ -21,7 +21,7 @@ class TestTheThreeScreensShareOneReader(unittest.TestCase):
 
     def test_the_sale_screen_feeds_the_same_scan_the_scanner_feeds(self):
         self.assertIn('$("#posCam")', self.js)
-        self.assertIn("onCode: (code) => takeCameraCode(code, (v) => POS.scan(v))", self.js)
+        self.assertIn("onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v))", self.js)
 
     def test_the_purchase_screen_raises_the_same_event_the_scanner_raises(self):
         self.assertIn('$("#qaCam")', self.js)
@@ -35,11 +35,11 @@ class TestTheThreeScreensShareOneReader(unittest.TestCase):
 
     def test_a_camera_code_is_checked_before_anything_is_searched_for_it(self):
         self.assertIn("function takeCameraCode(", self.js)
-        self.assertIn("globalThis.PharmBarcode.plausible(v)", self.js)
+        self.assertIn("globalThis.PharmBarcode.plausible(v, format)", self.js)
         # all three screens go through it, so a half-read number never reaches a search
         self.assertIn("close(); takeCameraCode(code", self.js)                       # the stock count
-        self.assertIn("=> takeCameraCode(code, (v) => POS.scan(v))", self.js)        # the sale screen
-        self.assertIn("=> takeCameraCode(code, (v) => picker.dispatchEvent", self.js)  # the purchase invoice
+        self.assertIn("=> takeCameraCode(code, format, (v) => POS.scan(v))", self.js)        # the sale screen
+        self.assertIn("=> takeCameraCode(code, format, (v) => picker.dispatchEvent", self.js)  # the purchase invoice
 
     def test_a_scanned_code_is_looked_up_exactly(self):
         # the sale screen asks for scan=1 for a code that came off a barcode (or a full barcode typed in)

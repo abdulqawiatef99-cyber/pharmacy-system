@@ -534,7 +534,7 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
       await video.play();
       if (closed) { release(); return; }
       reading = await globalThis.PharmBarcode.watch(video, {
-        onCode: (code) => { close(); onCode(code); },
+        onCode: (code, format) => { close(); onCode(code, format); },
         onUnreadable: () => { hint.textContent = "الكود غير مقروء، قرّب الكاميرا أو نظّفها"; actions.hidden = false; },
         onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
       });
@@ -550,9 +550,9 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
 
 // A code the camera read: the length rule first (a half-read number is never searched for), then the screen's own
 // handler - which is the same one the keyboard scanner calls. Nothing here guesses an item.
-function takeCameraCode(code, onCode) {
+function takeCameraCode(code, format, onCode) {
   const v = String(code || "").trim();
-  const check = globalThis.PharmBarcode.plausible(v);
+  const check = globalThis.PharmBarcode.plausible(v, format);
   if (!check.ok) {
     toast(check.reason === "empty" ? "الكود فارغ، امسحه مرة أخرى" : "الكود ناقص — امسحه مرة أخرى أو اكتبه", true);
     return false;
@@ -2976,7 +2976,7 @@ function bindQuickAdd() {
   // purchase-scan event the keyboard scanner raises, so the line, its expiry and its batch arrive the same way
   $("#qaCam")?.addEventListener("click", () => openCameraScan({
     title: "امسح صنف بالكاميرا",
-    onCode: (code) => takeCameraCode(code, (v) => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: v }))),
+    onCode: (code, format) => takeCameraCode(code, format, (v) => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: v }))),
     onManual: () => q.focus(),
   }));
   let item = null, entryItemId;
@@ -5518,7 +5518,7 @@ async function viewCountSession(id, knownPage = null) {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
       video.srcObject = stream; video.hidden = false; await video.play();
       reading = await globalThis.PharmBarcode.watch(video, {
-        onCode: (code) => { close(); takeCameraCode(code, (v) => { if (!current()) return; q.value = v; lookup(); }); },
+        onCode: (code, format) => { close(); takeCameraCode(code, format, (v) => { if (!current()) return; q.value = v; lookup(); }); },
         onUnreadable: () => { close(); if (current()) toast("الكود غير مقروء، قرّب الكاميرا أو نظّفها", true); },
         onError: () => { close(); if (current()) toast("تعذر قراءة الباركود من الكاميرا", true); },
       });
@@ -9133,7 +9133,7 @@ function drawPos(tabs) {
   // the camera feeds the same POS.scan the keyboard scanner feeds: same search, same stock rules, same refusals
   $("#posCam")?.addEventListener("click", () => openCameraScan({
     title: "امسح صنف بالكاميرا",
-    onCode: (code) => takeCameraCode(code, (v) => POS.scan(v)),
+    onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v)),
     onManual: () => q.focus(),
   }));
   $("#posAll").addEventListener("change", (e) => {
