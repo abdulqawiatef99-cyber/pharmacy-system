@@ -109,8 +109,12 @@ def _hide_purchase_cost(inv: dict, lines: list[dict], issues: list[dict]) -> Non
     # An issue's figures are the same price: a total's declared / computed / difference, a line's expected / actual,
     # a cost per unit, a line's amount (full review 15/12, N6). They leave the issues and what was accepted; the
     # code, the message, the reason, who accepted it and when stay.
+    # The two tax messages carry the figures in their words (the tax, the expected tax, one box's share), and the rate
+    # beside them gives the net away: they say the same thing without them (Codex, #903).
     for issue in (*issues, *inv.get("acknowledged_issues", ())):
         issue.pop("details", None)
+        if issue.get("code") in ("line_tax_not_vat_rate", "line_tax_rounding") and issue.get("message"):
+            issue["message"] = validation.MESSAGES[issue["code"]]
 
 
 class Purchasing:
@@ -1123,13 +1127,54 @@ class Purchasing:
     def _vat_record_drop(self, ctx: Context, inv_id: str, gone: str) -> None:
         """A line that no longer exists leaves the VAT record, and vat_total is the tax of the lines that remain:
         an invoice must not carry a total for a line that is gone (review of #775b, 22/12/2026)."""
-        inv = self.db.one("SELECT vat_undo, vat_applied_at FROM purchase_invoices WHERE id=? AND org_id=?",
-                          (inv_id, ctx.org_id))
-        rec = json.loads(inv["vat_undo"] or "null") if inv else None
-        if not inv or not inv["vat_applied_at"] or not rec or not rec.get("lines"):
+        rec = self._vat_record(ctx, inv_id)
+        if rec is None:
             return
         rec["lines"] = [e for e in rec["lines"] if e.get("line_id") != gone]
         self._vat_record_total(ctx, inv_id, rec)
+
+    def _vat_record_split(self, ctx: Context, inv_id: str, line_id: str, new_line: dict, whole: int) -> None:
+        """A line split after the press: what undo puts back is split the same way, so the two parts together get the
+        tax the line had before it (Codex, #903: undo left the new part's written tax and moved the invoice total)."""
+        rec = self._vat_record(ctx, inv_id)
+        old = next((e for e in rec["lines"] if e.get("line_id") == line_id), None) if rec else None
+        if old is None:
+            return
+        qty = new_line["qty"]
+        share = lambda v: None if v is None else (2 * v * qty + whole) // (2 * whole)       # noqa: E731  as split_line
+        moved = {**old, "line_id": new_line["id"], "tax_amount": share(old.get("tax_amount")),
+                 "line_total": share(old.get("line_total")),
+                 "field_sources": json.dumps({**json.loads(old.get("field_sources") or "{}"),
+                                              "expiry_date": "user", "qty": "user"})}
+        for k in ("tax_amount", "line_total"):
+            if old.get(k) is not None:
+                old[k] -= moved[k]
+        rec["lines"].append(moved)
+        self._vat_record_total(ctx, inv_id, rec)
+
+    def _vat_record_merge(self, ctx: Context, inv_id: str, kept: dict, gone: dict) -> None:
+        """Two lines merged after the press: undo puts back the sum of what the two had before it. A line the press did
+        not cover counts with the tax it carried (Codex, #903). Called with both rows as they were before the merge."""
+        rec = self._vat_record(ctx, inv_id)
+        entries = {e.get("line_id"): e for e in rec["lines"]} if rec else {}
+        if kept["id"] not in entries and gone["id"] not in entries:
+            return
+        parts = [entries.get(ln["id"]) or {k: ln[k] for k in ("tax_amount", "unit_tax_milli", "line_total", "field_sources")}
+                 for ln in (kept, gone)]
+        add = lambda k, both: None if (any if both else all)(p.get(k) is None for p in parts) \
+            else sum(p.get(k) or 0 for p in parts)                                          # noqa: E731
+        one = {**parts[0], "line_id": kept["id"], "tax_amount": add("tax_amount", False), "line_total": add("line_total", True),
+               "unit_tax_milli": parts[0].get("unit_tax_milli") if parts[0].get("unit_tax_milli") == parts[1].get("unit_tax_milli")
+               else None}
+        rec["lines"] = [e for e in rec["lines"] if e.get("line_id") not in (kept["id"], gone["id"])] + [one]
+        self._vat_record_total(ctx, inv_id, rec)
+
+    def _vat_record(self, ctx: Context, inv_id: str) -> dict | None:
+        """What the button wrote on this invoice and what undo puts back; None when nothing is applied."""
+        inv = self.db.one("SELECT vat_undo, vat_applied_at FROM purchase_invoices WHERE id=? AND org_id=?",
+                          (inv_id, ctx.org_id))
+        rec = json.loads(inv["vat_undo"] or "null") if inv else None
+        return rec if inv and inv["vat_applied_at"] and rec and rec.get("lines") else None
 
     def _vat_record_total(self, ctx: Context, inv_id: str, rec: dict) -> None:
         """Writes the record and the total its lines carry now, dropping entries whose line has gone."""
@@ -1291,7 +1336,7 @@ class Purchasing:
                             (merged["qty"], (a["bonus_qty"] or 0) + (b["bonus_qty"] or 0), merged["line_total"], tax,
                              json.dumps(sources), line_id, ctx.org_id))
             self.db.execute("DELETE FROM purchase_invoice_lines WHERE id=? AND org_id=?", (other_id, ctx.org_id))
-            self._vat_record_drop(ctx, inv_id, other_id)     # the merged-away line leaves the VAT record too
+            self._vat_record_merge(ctx, inv_id, dict(a), dict(b))     # the merged-away line's own figures join the kept one's
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_merge", "purchase_invoice", inv_id,
@@ -1365,6 +1410,7 @@ class Purchasing:
                             " WHERE id=? AND org_id=?",
                             (rest["qty"], rest["line_total"], rest["tax_amount"], json.dumps(rest_sources),
                              line_id, ctx.org_id))
+            self._vat_record_split(ctx, inv_id, line_id, row, a["qty"])
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_split", "purchase_invoice", inv_id,

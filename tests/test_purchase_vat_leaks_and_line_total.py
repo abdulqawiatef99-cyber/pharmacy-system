@@ -79,6 +79,24 @@ class TestThePreviewAndTheDetailHideTheSameMoney(Case):
             self.assertNotIn(key, d["lines"][0], f"get() handed him the line's {key}")
         self.assertIn("public_total", d["invoice"], "what he saw before the button stays: the sum of the public prices")
 
+    def test_the_accepted_tax_difference_is_told_without_its_figures(self):
+        """Codex, #903: the message said «31.35 مش 14% من صافي السطر (62.69)», and from it the hidden net."""
+        iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+        version = lambda: self.p.get(self.ctx, iid)["invoice"]["version"]                                # noqa: E731
+        d = self.p.add_line(self.ctx, iid, {"item_id": self.item, "qty": 2, "unit_net_price": BOX_NET, "tax_included": 0,
+                                            "tax_amount": 3135, "batch_no": "B1", "expiry_date": "12/2029"}, version())
+        line = d["lines"][0]["id"]
+        self.assertIn("62.69", next(i["message"] for i in d["issues"] if i["code"] == "line_tax_not_vat_rate"),
+                      "whoever may see the cost is told the figures")
+        self.p.acknowledge(self.ctx, iid, "line_tax_not_vat_rate", "ورقة المورد كده", line, version())
+        self.p.approve(self.ctx, iid, version())
+        d = self.p.get(self.assistant(), iid)
+        told = [i for i in (*d["issues"], *d["invoice"].get("acknowledged_issues", ())) if "line_tax" in i["code"]]
+        self.assertTrue(told, "the accepted difference is still told")
+        text = json.dumps(told, ensure_ascii=False)
+        for figure in ("31.35", "62.69", "14%", "6269", "3135"):
+            self.assertNotIn(figure, text)
+
     def test_a_draft_still_shows_him_what_he_is_entering(self):
         """The boundary is the approved invoice, as it is today: the person typing a draft sees its prices."""
         iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
@@ -310,6 +328,52 @@ class TestALineThatLeavesTheInvoice(Case):
         self.p.undo_vat(self.ctx, iid, self.p.get(self.ctx, iid)["invoice"]["version"])   # must not raise
         line = self.db.one("SELECT tax_amount FROM purchase_invoice_lines WHERE id=?", (keep,))
         self.assertEqual(line["tax_amount"] or 0, 0)
+
+    def lines(self, iid):
+        return [dict(r) for r in self.db.all("SELECT id, qty, tax_amount, unit_tax_milli, line_total, expiry_date"
+                                             " FROM purchase_invoice_lines WHERE invoice_id=? ORDER BY line_no", (iid,))]
+
+    def version(self, iid):
+        return self.p.get(self.ctx, iid)["invoice"]["version"]
+
+    def total(self, iid):
+        return self.p.get(self.ctx, iid)["invoice"]["computed_total"]
+
+    def test_press_then_split_a_line_then_undo_gives_the_invoice_its_total_back(self):
+        """Codex, #903: undo put the original part back only, and the new part kept the written tax."""
+        for typed in (None, 1000, 1001):                      # no tax, an even one, and one that does not halve
+            iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+            d = self.p.add_line(self.ctx, iid, {"item_id": self.item, "qty": 2, "unit_net_price": BOX_NET, "tax_included": 0,
+                                                "batch_no": "B1", "expiry_date": "12/2029",
+                                                **({"tax_amount": typed} if typed else {})}, self.version(iid))
+            before = self.total(iid)
+            self.p.apply_vat(self.ctx, iid, self.version(iid))
+            self.p.split_line(self.ctx, iid, d["lines"][0]["id"], 1, "11/2029", None, self.version(iid))
+            inv = self.db.one("SELECT vat_total FROM purchase_invoices WHERE id=?", (iid,))
+            self.assertEqual((inv["vat_total"], sum(x["tax_amount"] for x in self.lines(iid))), (PAPER_TAX, PAPER_TAX))
+            self.p.undo_vat(self.ctx, iid, self.version(iid))
+            after = self.lines(iid)
+            self.assertEqual(sum(x["tax_amount"] or 0 for x in after), typed or 0, after)
+            self.assertEqual(self.total(iid), before, after)
+            self.assertEqual(sorted(x["expiry_date"][:7] for x in after), ["2029-11", "2029-12"], "the split itself stays")
+
+    def test_press_then_merge_lines_that_had_a_tax_then_undo(self):
+        """Codex, #903: two lines of 31.35 came back as one line of 31.35."""
+        for covered in ("both", "kept", "gone"):
+            iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+            for _ in range(2):
+                d = self.p.add_line(self.ctx, iid, {"item_id": self.item, "qty": 2, "unit_net_price": BOX_NET,
+                                                    "tax_included": 0, "tax_amount": 3135, "batch_no": "B1",
+                                                    "expiry_date": "12/2029"}, self.version(iid))
+            keep, gone = [x["id"] for x in d["lines"]][:2]
+            self.p.apply_vat(self.ctx, iid, self.version(iid), line_id={"both": None, "kept": keep, "gone": gone}[covered])
+            self.p.merge_lines(self.ctx, iid, keep, gone, self.version(iid))
+            inv = self.db.one("SELECT vat_total FROM purchase_invoices WHERE id=?", (iid,))
+            self.assertEqual(inv["vat_total"], self.lines(iid)[0]["tax_amount"], covered)
+            self.p.undo_vat(self.ctx, iid, self.version(iid))
+            after = self.lines(iid)
+            self.assertEqual([(x["qty"], x["tax_amount"]) for x in after], [(4, 6270)], covered)
+            self.assertEqual(self.total(iid), 4 * BOX_NET + 6270, covered)
 
     def test_approval_is_refused_while_the_stored_total_disagrees(self):
         iid, first, second = self.two_lines()
