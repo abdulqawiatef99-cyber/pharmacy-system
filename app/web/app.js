@@ -327,6 +327,11 @@ const I18N_FULL_TEXT = [
   [/^تعذر قراءة حالة الجرد:(?: (.+))?$/g, (m, why) => `Could not read the count's state${why ? `: ${trString(why) || why}` : ""}`],
   // the list's own «اعرض أكتر (200 من 379)»: the page's own size inside the sentence, so a full-text pattern too
   [/اعرض أكتر \(([\d.,]+) من ([\d.,]+)\)/g, "Show more ($1 of $2)"],
+  // the sale screen's suspended-item refusal: the item's name is inside the sentence, so a full-text
+  // pattern with a capture group, never a key written with 0s (review 06/12) - that key never matches at
+  // run time and an English cashier would get the Arabic line
+  [/الصنف «(.+)» موقوف ولا يمكن بيعه\. أعد تفعيله من بطاقة الصنف \(تحتاج صلاحية إضافة وتعديل الأصناف\)\./g,
+    "The item «$1» is suspended and cannot be sold. Turn it back on from the item card (needs the Add and edit items permission)."],
 ];
 const I18N_PATTERNS = [
   [new RegExp(`${NUM}\\s*فواتير|${NUM}\\s*فاتورة`, "g"), (m, a, b) => `${a || b} invoices`],
@@ -9207,6 +9212,9 @@ function drawPos(tabs) {
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
+    // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
+    // unknown code still keeps that line, and a row picked from a list of several is refused there too
+    if (!live && res.length === 1 && refuseSuspended(res[0])) return false;
     if (!live && res.length === 1 && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "");
@@ -9618,7 +9626,18 @@ async function addMixed(item) {
   if (r) return addItem(item, r.packs, r.units);
 }
 
+// 22/12: a suspended item is found and then refused with «الصنف غير موجود», which tells the cashier the
+// opposite of what he is looking at. It says it is suspended, names the item, and says where it is turned back on
+// and which permission that takes - the program's own label for items.write. Caught wherever the chosen item is
+// known: a scan or a name that found exactly one item, and a row picked from a list of several.
+function refuseSuspended(item) {
+  if (!item || (item.status || "active") === "active") return false;
+  toast(`الصنف «${item.name_ar || item.name_en}» موقوف ولا يمكن بيعه. أعد تفعيله من بطاقة الصنف (تحتاج صلاحية إضافة وتعديل الأصناف).`, true);
+  return true;
+}
+
 function addItem(item, packs, units, scanned = false, note = "") {
+  if (refuseSuspended(item)) return;
   return trackPosAdd(addPosLine(item, packs, units, scanned, note));
 }
 

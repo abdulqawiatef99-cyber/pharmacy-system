@@ -5222,12 +5222,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if local or signed_in:
             from ..printing import escpos as _paper
             from ..version import __version__
+            from ..core import capabilities as caps
             out.update(version=__version__, schema=db.one("SELECT max(version) v FROM schema_migrations")["v"],
                        boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build(),
                        # whether this copy can join Arabic letters on the receipt, and which library version:
                        # the installer carries it and the in-app update may not, so the program answers for itself
                        receipt_shaping={"available": _paper.shaping_available(),
-                                        "version": _paper.shaping_version()})
+                                        "version": _paper.shaping_version()},
+                       # the fields this server really stores: a screen reads these, never a migration number
+                       capabilities=caps.names())
         return J(out)
 
     async def open_app_window(req):
