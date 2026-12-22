@@ -2756,7 +2756,8 @@ const FIELD_AR = { raw_name: "اسم الصنف", raw_code: "الكود", raw_ba
   unit_net_price: "الصافي", tax_amount: "الضريبة", unit_tax_milli: "ضريبة العلبة",
   line_total: "الإجمالي", batch_no: "التشغيلة",
   expiry_date: "الصلاحية", distributor_margin: "هامش الموزع" };
-const SRC_LABEL = { read: "مقروء", inferred: "محسوب", ai: "قراءة آلية", user: "أدخله المستخدم", db: "من قاعدة البيانات" };
+const SRC_LABEL = { read: "مقروء", inferred: "محسوب", ai: "قراءة آلية", user: "أدخله المستخدم", db: "من قاعدة البيانات",
+  rate: "من نسبة ضريبة الصنف" };
 
 function fieldInput(line, field, value, { type = "number", step = "0.01", describedBy } = {}) {
   const src = line.field_sources[field];
