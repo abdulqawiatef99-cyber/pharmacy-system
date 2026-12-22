@@ -232,6 +232,11 @@ class TestTheButton(PerPackCase):
         self.assertFalse(self.p.vat_preview(self.ctx, iid)["stale"])
         self.edit(iid, d["lines"][0]["id"], {"unit_net_price": 30000})
         self.assertTrue(self.p.vat_preview(self.ctx, iid)["stale"])
+        self.p.apply_vat(self.ctx, iid, self.p.get(self.ctx, iid)["invoice"]["version"])
+        self.assertFalse(self.p.vat_preview(self.ctx, iid)["stale"])
+        self.p.add_line(self.ctx, iid, {"item_id": self.energy, "qty": 1, "unit_net_price": BOX_NET},      # and it has no tax yet
+                        self.p.get(self.ctx, iid)["invoice"]["version"])
+        self.assertTrue(self.p.vat_preview(self.ctx, iid)["stale"])
 
     def test_undo_puts_every_tax_back(self):
         self.open_switch()

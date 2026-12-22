@@ -838,8 +838,11 @@ class Purchasing:
                 raise NotFound(msg("purchase.line_missing"))
             line = dict(line)
             before = {k: line.get(k) for k in changes if k != "confirm_fields"}
-            src, conf = json.loads(line["field_sources"]), json.loads(line["field_confidence"])
             upd: dict = {}
+            if inv.get("vat_undo") and {"tax_amount", "unit_tax_milli"} & set(changes):
+                line = self._vat_record_typed(ctx, inv_id, line)
+                upd = {k: line[k] for k in ("tax_amount", "unit_tax_milli")}
+            src, conf = json.loads(line["field_sources"]), json.loads(line["field_confidence"])
             for k, v in changes.items():
                 if k == "confirm_fields":
                     # user confirms values as shown (e.g. a low-confidence AI read)
@@ -1065,12 +1068,14 @@ class Purchasing:
         inv, lines = self._load(ctx, inv_id)
         plan, skipped = self._vat_plan(ctx, lines)
         total_before, total_after = sum(p["before"] for p in plan), sum(p["after"] for p in plan)
+        written = {e.get("line_id") for e in (json.loads(inv.get("vat_undo") or "null") or {}).get("lines") or []}
+        due = sum(p["after"] for p in plan if p["line_id"] in written or not p["before"])      # not where he typed a tax
         out = {"enabled": entry_settings.vat_button_on(self.db, ctx.org_id),
                "lines": plan, "skipped": skipped,
                "total_before": total_before, "total_after": total_after, "delta": total_after - total_before,
                 # the net changed after the last press: the tax on the lines no longer matches the net it was
                 # written on, and the screen says so instead of leaving a stale figure (design §٦)
-               "stale": bool(inv.get("vat_applied_at")) and inv.get("vat_total") != total_after}
+               "stale": bool(inv.get("vat_applied_at")) and inv.get("vat_total") != due}
         if inv["status"] != "draft" and not ctx.can("costs.read"):
             # the same boundary get() already applies (M-039): an approved invoice is a record, and a preview of it
             # is a purchase price. The button writes drafts only, so a reader without costs.read has nothing to see
@@ -1131,15 +1136,9 @@ class Purchasing:
                     undo.append(entry)
                     continue
                 sources = json.loads(row["field_sources"] or "{}")
-                if entry is None or sources.get("unit_tax_milli") != "rate":
-                    # what was on the line at the moment of THIS press: undo goes back to the state before the last
-                    # press, so a tax the person typed by hand comes back to him, not zero (manager and models, 22/12/2026).
-                    # A tax that is still the button's own (two lines merged after a press, a piaster apart) is nobody's
-                    # figure to go back to: its older entry stays (independent review of #903)
-                    entry = {"line_id": p["line_id"], "qty": row["qty"], "tax_amount": row["tax_amount"],
-                             "unit_tax_milli": row["unit_tax_milli"], "line_total": row["line_total"],
-                             "field_sources": row["field_sources"]}
-                undo.append(entry)
+                # a line already in the record keeps its entry, whatever became of it since; one whose tax a person typed
+                # left the record when he did, so what he typed is what this press writes over and what undo gives back
+                undo.append(entry or self._vat_entry(row))
                 sources["tax_amount"] = "user"
                 sources["unit_tax_milli"] = "rate"
                 sources.pop(TAX_GIVEN, None)
@@ -1203,10 +1202,21 @@ class Purchasing:
         rec["lines"] = [e for e in rec["lines"] if e.get("line_id") != gone]
         self._vat_record_total(ctx, inv_id, rec)
 
-    # The undo record holds, for each line, the line as it would be today if the button had never been pressed: its
-    # tax, where that came from, and its total. An edit, a split or a merge after the press is done to both, by the same
-    # functions, and undo writes the record back. A total typed or worked out again after the press belongs to the line
-    # as it is: the record lets go of its own, and undo takes the tax off the new one.
+    # The undo record holds, for each line that carries the button's tax, the line as it would be today if the button
+    # had never been pressed: its tax, where that came from, and its total. An edit, a split or a merge after the press
+    # is done to both, by the same functions, and undo writes the record back. A total typed or worked out again after
+    # the press belongs to the line as it is: the record lets go of its own, and undo takes the tax off the new one. A
+    # tax typed after the press takes the line out of the record: the button's tax is not on it any more.
+    def _vat_record_typed(self, ctx: Context, inv_id: str, line: dict) -> dict:
+        """The line a tax is about to be typed on, without what the button did to it. A total he typed after the press
+        stays as he typed it."""
+        rec = self._vat_record(ctx, inv_id)
+        e = next((e for e in rec["lines"] if e.get("line_id") == line["id"]), None) if rec else None
+        if e is None:
+            return line
+        self._vat_record_drop(ctx, inv_id, line["id"])
+        return {**self._vat_undone(line, e), "line_total": e.get("line_total", line["line_total"])}
+
     def _vat_record_edit(self, ctx: Context, inv_id: str, line_id: str, changes: dict, qty: int | None, vat_on: bool,
                          new_total: bool) -> None:
         rec = self._vat_record(ctx, inv_id)
@@ -1734,7 +1744,7 @@ class Purchasing:
                 # the button's record must still describe lines the invoice has: a line deleted or merged away after
                 # the press leaves vat_total counting a line that is gone, and approving would write that figure into
                 # the record (review of #775b, 22/12/2026). A line this press never covered is not a disagreement,
-                # and a tax typed by hand on a covered line is the known gap below, not a refusal.
+                # and a tax typed by hand takes its line out of the record (_vat_record_typed).
                 rec = json.loads(inv.get("vat_undo") or "null") or {}
                 recorded = [e.get("line_id") for e in (rec.get("lines") or []) if isinstance(e, dict)]
                 live = {l["id"]: (l["tax_amount"] or 0) for l in lines}
