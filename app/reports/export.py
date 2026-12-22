@@ -17,6 +17,7 @@ except Exception:                     # no time-zone database on this machine
     _CAIRO = None
 
 TYPES = ("text", "money", "int", "num", "date", "moment")
+_STORED = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")     # a moment as the database keeps it, two hours behind Cairo
 MAX_ROWS = 50_000
 MAX_SHEETS = 8
 
@@ -104,7 +105,7 @@ def xlsx(spec: dict) -> bytes:
                         cell.value, cell.number_format = int(v), "#,##0"
                     elif t == "num":
                         cell.value = float(v)
-                    elif t == "moment":
+                    elif t == "moment" or (t == "text" and _STORED.fullmatch(str(v))):      # nor under a column of words
                         _moment(cell, v)
                     elif t == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v)):
                         # a real date cell (sorting and filters keep working) shown day/month/year (owner 05/12), or in

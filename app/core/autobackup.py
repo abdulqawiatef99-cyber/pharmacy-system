@@ -43,7 +43,7 @@ from pathlib import Path
 from ..db import Database
 from . import audit, backup, backup_location, notify, responsive
 from .errors import ValidationFailed
-from .messages import moment_read
+from .messages import day_read, moment_read
 from .numbers import whole_number
 from .permissions import Context
 from ..core.clock import local_today
@@ -609,7 +609,7 @@ class AutoBackup:
             last = st.get("offsite_at")
             if not last or datetime.fromisoformat(last) < datetime.now() - timedelta(days=OFFSITE_STALE_DAYS):
                 self._notify_once(st, "offsite_notified", "warning", "النسخة الموجودة خارج الجهاز قديمة",
-                                  f"آخر نسخة خارج الجهاز: {last[:10] if last else 'لا يوجد'} — وصّل ذاكرة الفلاش أو القرص",
+                                  f"آخر نسخة خارج الجهاز: {day_read(last[:10]) if last else 'لا يوجد'} — وصّل ذاكرة الفلاش أو القرص",
                                   hours=24)
 
     def _offsite_catch_up(self, cfg: dict, st: dict) -> None:
@@ -897,8 +897,7 @@ class AutoBackup:
             last = h["last_good_at"]
             if last and h["age_min"] is not None:
                 hours = h["age_min"] // 60
-                since = f"آخر نسخة سليمة: {last[:16].replace('T', ' ')} (من {hours} ساعة)." if hours else \
-                    f"آخر نسخة سليمة: {last[:16].replace('T', ' ')}."
+                since = f"آخر نسخة سليمة: {moment_read(last)} (من {hours} ساعة)." if hours else f"آخر نسخة سليمة: {moment_read(last)}."
             else:
                 since = "لا توجد نسخة سليمة حتى الآن."
             why = {"scheduler_dead": "جدول النسخ توقف.", "scheduler_stuck": "نسخة بدأت ولم تنتهِ.",

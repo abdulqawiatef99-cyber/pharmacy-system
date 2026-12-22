@@ -12,7 +12,7 @@ const dict = ctx.window.I18N_EN;
 const cut = (a, b) => js.slice(js.indexOf(a), js.indexOf(b));
 const code = cut("const AR = /", "const SKIP = new Set") ;
 const setup = js.slice(js.indexOf("    const dict = window.I18N_EN || {};"), js.indexOf("  I18N.on = true; h.lang"));
-const prog = `const I18N = { on: true, map: null, re: null };\n${code}\nfunction init(window){\n${setup.replace(/^\s*}\s*$/m, "")}\n}\ninit(window);\nglobalThis.trString = trString;`;
+const prog = `const I18N = { on: true, map: null, re: null };\n${code}\nfunction init(window){\n${setup.trimEnd().slice(0, -1)}\n}\ninit(window);\nglobalThis.trString = trString;`;
 const c2 = { window: { I18N_EN: dict } }; vm.createContext(c2);
 try { vm.runInContext(prog, c2); } catch (e) { console.error(prog.slice(-600)); throw e; }
 const tr = c2.trString;
