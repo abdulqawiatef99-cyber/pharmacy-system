@@ -4480,7 +4480,7 @@ window.I18N_EN = {
 "خمي": "Thu",
 "جمع": "Fri",
 "يوم/شهر/سنة": "day/month/year",
-"تاريخ غير صحيح — اكتبه يوم/شهر/سنة، مثال 26/11/2026": "Wrong date — write it day/month/year, e.g. 26/11/2026",
+"تاريخ غير صحيح — اكتبه يوم/شهر/سنة، مثال 26/11/2026": "Wrong date — write it day/month/year, e.g. 26112026 for 26 November 2026",
 "الشهر السابق": "Previous month",
 "الشهر التالي": "Next month",
 "من الساعة": "From time",

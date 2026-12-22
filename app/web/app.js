@@ -260,6 +260,7 @@ applyPrefs(PREFS);
 const I18N = { on: false, map: null, re: null, obs: null };
 const AR = /[\u0600-\u06FF]/;
 // a day on an English screen reads 07 Dec 2026: he takes 07/12/2026 for 12 July. A field keeps day/month/year, and says so
+// (so the dictionary itself holds no day written with slashes: it would be read out of an example of how to type one)
 const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const enDays = (s) => s.replace(/(?<![\d/])(\d{2})\/(0[1-9]|1[0-2])\/(\d{4})(?![\d/])/g, (m, d, mo, y) => `${d}\u00a0${MON3[mo - 1]}\u00a0${y}`);
 function trString(s) {

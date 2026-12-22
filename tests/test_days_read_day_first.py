@@ -90,6 +90,11 @@ class TestTheScreens(unittest.TestCase):
         self.assertEqual(got.pop("من 01/02/2026 إلى 07/12/2026"), "from 01 Feb 2026 to 07 Dec 2026")
         self.assertEqual(got, {k: v for k, v in said.items() if "موعده" not in k})
 
+    def test_the_dictionary_shows_no_day_with_slashes(self):
+        """«e.g. 26/11/2026» in the refusal of a day would turn into 26 Nov 2026, which the field does not take."""
+        english = (APP / "web" / "i18n-en.js").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'": "[^"\n]*\d\d/\d\d/\d{4}[^"\n]*"', english), [])
+
     def test_a_file_gets_the_stored_moment(self):
         """In Excel the column is sorted, so the export writes the moment itself (owner 05/12)."""
         self.assertEqual([l for l in JS.splitlines() if re.search(r"rows: .*\b(stamp|hhmm)\(", l)], [])
