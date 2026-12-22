@@ -106,6 +106,8 @@ class OldSales(Base):
             want = self.plan_months(code)
             self.assertEqual({mo: q for mo, (q, _) in self.card(code).items()}, want, code)
             self.assertEqual(len(want) >= 10, code != "101", code)     # 101 never sold
+            iid = self.item(code)["id"]                                # and only what this item's card needs is read
+            self.assertLessEqual(set(demand.monthly(self.db, self.ctx, today=TODAY, item_id=iid)["items"]), {iid})
         # an item the archive's own map does not know is found by its code, by the card as by the plan
         path = eh.archive_path(self.db)
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
