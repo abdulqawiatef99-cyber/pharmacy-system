@@ -134,15 +134,21 @@ jobs:
           echo "code changed: $CODE, the parts: $PARTS"
           [ "$PARTS" = "success" ] || { [ "$CODE" = "false" ] && [ "$PARTS" = "skipped" ]; }
 
-  windows:
+  # As on Linux, in parts, each on a machine of its own: the suite takes 35 minutes here on one, and release 40 waited for it three
+  # times in one evening (22/12/2026), once for a fault of the check that its first minute could have shown.
+  windows-tests:
     needs: changes
     if: >-
       github.event_name == 'workflow_dispatch' || github.base_ref == 'main' ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '<!-- run-windows-ci -->')) ||
       (github.event_name == 'push' && needs.changes.outputs.windows == 'true')
+    strategy:
+      fail-fast: false          # one part failing never hides what the others would say
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: windows-2025
-    # the validator stops the tests at 45 minutes and the three other steps at 5 each (scripts/validate_local_release.py), plus setup
-    timeout-minutes: 65
+    # the validator stops a part's tests at 25 minutes and the three other steps at 5 each (scripts/validate_local_release.py), plus setup
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -203,7 +209,7 @@ jobs:
           }
           $dlls | Copy-Item -Destination (Split-Path (Get-Command python).Source)
           python -c "from PIL import features; assert features.check('raqm') and features.check('fribidi'), 'raqm/fribidi missing'"
-      - name: Isolated release validation (tests + selftest/init/verify on temporary data)
+      - name: Isolated release validation (selftest/init/verify, then this part of the tests, on temporary data)
         shell: pwsh
         env:
           PYTHONUTF8: "1"
@@ -211,7 +217,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $out = Join-Path $env:RUNNER_TEMP 'pharmacy-validation'
           $stdout = Join-Path $env:RUNNER_TEMP 'validate-stdout.log'
-          python scripts/validate_local_release.py --output $out *>&1 | Tee-Object -FilePath $stdout
+          python scripts/validate_local_release.py --output $out --part ${{ matrix.part }} --of ${{ strategy.job-total }} *>&1 | Tee-Object -FilePath $stdout
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             # Job logs are not reachable from agent sessions, so the failure goes into annotations
@@ -236,3 +242,17 @@ jobs:
             }
             exit 1
           }
+
+  # The one check a release looks for, as «linux» above: green only when every part ran and passed.
+  windows:
+    needs: windows-tests
+    if: ${{ !cancelled() && needs.windows-tests.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the suite passed
+        env:
+          PARTS: ${{ needs.windows-tests.result }}
+        run: |
+          echo "the parts: $PARTS"
+          [ "$PARTS" = "success" ]

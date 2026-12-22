@@ -26,23 +26,33 @@ def isolated_environment(data: Path) -> dict[str, str]:
 # The whole suite on a GitHub Windows runner: over 300 s with 850 tests (12/11), 12 minutes with 1,830 (19/11
 # morning), and with 1,905 it was cut at 900 s after about 1,500 of them (run 1052): about 19 minutes. The limit
 # is there to stop a hung run, not to fail a slow one; the other steps keep 300 s. Release 35 (15/12) passed
-# 30 minutes on the runner, so the suite gets 45.
+# 30 minutes on the runner, so the suite gets 45, and a part of it (scripts/ci/test_part.py) 25.
 TESTS_TIMEOUT = 2700
+PART_TIMEOUT = 1500
 
 
-def validate(root: Path, output: Path, *, timeout: int = 300, tests_timeout: int = TESTS_TIMEOUT) -> dict:
+def validate(root: Path, output: Path, *, timeout: int = 300, tests_timeout: int | None = None,
+             part: tuple[int, int] | None = None) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     report = {'platform': platform.platform(), 'python': platform.python_version(),
               'source': str(root.resolve()), 'scope': 'synthetic automated checks only',
               'windows_hardware_accepted': False, 'ok': False, 'steps': []}
+    if part:
+        report['part'] = f'{part[0]} of {part[1]}'
+    tests_timeout = tests_timeout or (PART_TIMEOUT if part else TESTS_TIMEOUT)
     with tempfile.TemporaryDirectory(prefix='pharmacy-release-check-') as temporary:
-        env = isolated_environment(Path(temporary))
-        steps = [('tests', ['-m', 'unittest', 'discover', '-s', 'tests', '-t', '.']),
-                 ('selftest', ['manage.py', 'selftest', '--quick']),
+        # the three quick ones first: what is wrong there is said in the first minute, not after the suite; and the tests
+        # get a folder of their own, where no database is yet
+        quick, clean = (isolated_environment(Path(temporary) / name) for name in ('program', 'tests'))
+        for name in ('program', 'tests'):
+            (Path(temporary) / name).mkdir()
+        suite = ['scripts/ci/test_part.py', *map(str, part)] if part else ['-m', 'unittest', 'discover', '-s', 'tests', '-t', '.']
+        steps = [('selftest', ['manage.py', 'selftest', '--quick'], quick),
                  ('init', ['manage.py', 'init', '--pharmacy', 'Synthetic release check',
-                           '--username', 'synthetic-owner', '--password', secrets.token_urlsafe(24)]),
-                 ('verify', ['manage.py', 'verify'])]
-        for name, arguments in steps:
+                           '--username', 'synthetic-owner', '--password=' + secrets.token_urlsafe(24)], quick),      # with =: one in 64 begins with a dash
+                 ('verify', ['manage.py', 'verify'], quick),
+                 ('tests', suite, clean)]
+        for name, arguments, env in steps:
             started = time.monotonic()
             log = output / (name + '.log')
             error = None
@@ -69,8 +79,12 @@ def validate(root: Path, output: Path, *, timeout: int = 300, tests_timeout: int
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='Dedicated folder for synthetic check logs')
+    parser.add_argument('--part', type=int, help='One part of the tests only, with --of (scripts/ci/test_part.py)')
+    parser.add_argument('--of', type=int, help='How many parts there are')
     args = parser.parse_args()
-    report = validate(Path(__file__).resolve().parents[1], args.output.resolve())
+    if (args.part is None) != (args.of is None) or args.part is not None and not 1 <= args.part <= args.of:
+        parser.error('--part and --of go together, and the part is one of them')
+    report = validate(Path(__file__).resolve().parents[1], args.output.resolve(), part=(args.part, args.of) if args.part else None)
     print(json.dumps(report, ensure_ascii=True))
     return 0 if report['ok'] else 1
 

@@ -277,7 +277,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
     # Owner 14/12/2026 («نراجع العجز ده كله بالتفصيل»): every row that made up the expected cash, named one by one,
     # so what he reads here adds up to the figure on the close — the same rows `_expected()` sums. And the delivery
     # invoices of an OLDER shift whose cash was recorded into THIS one: once the sale's own shift is closed, the
-    # settlement lands on the open shift of the same register (`cash._movement_shift`, Codex C3), so this shift's
+    # settlement lands on the open shift of whoever takes the money in (`cash.record`), so this shift's
     # expected cash grows by it. That is right when the courier's money really went into this drawer now; when the
     # money had gone in long before (28 old invoices marked on 10/12/2026), the count comes short by exactly it.
     ledger = [dict(r) for r in db.all(

@@ -32,7 +32,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
 from . import ai_usage, entry_settings, sanity, validation
-from .importers import ai_vision, files
+from .importers import files
 from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
@@ -1541,7 +1541,7 @@ class Purchasing:
         if validation.expiry_reach(iso, local_today()) == "too_far":
             raise ValidationFailed(validation.MESSAGES["expiry_too_far"], code="expiry_too_far")
         with self.db.transaction():
-            inv = self._draft_for_update(ctx, inv_id, version)
+            self._draft_for_update(ctx, inv_id, version)
             a = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",
                             (line_id, inv_id, ctx.org_id))
             if not a:

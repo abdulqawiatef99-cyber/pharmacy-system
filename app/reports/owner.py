@@ -6,7 +6,7 @@ own permission; cost-based numbers only for costs.read, expected cash only for c
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.permissions import Context
