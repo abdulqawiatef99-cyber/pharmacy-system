@@ -274,8 +274,43 @@ const { chromium } = require('playwright');
 """
 
 
+ZERO = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, item, sup] = process.argv.slice(1);
+""" + __import__("tests.pos_browser", fromlist=["LOGIN"]).LOGIN + r"""
+  const asked = [], answers = [null, 'المورد لا يعوّض هذه التشغيلة'];       // he presses cancel first, then writes why
+  p.on('dialog', async (d) => { asked.push(d.message()); const a = answers.shift(); await (a == null ? d.dismiss() : d.accept(a)); });
+  await p.goto(base + '/#/supplier-returns?item=' + item);
+  await p.waitForSelector('#srLines [data-sq="0"]');
+  await p.selectOption('#srSup', sup);
+  await p.waitForFunction(() => document.querySelector('#srLines [data-sv="0"]')?.value === '154.33');
+  await p.fill('#srLines [data-sv="0"]', '0'); await p.locator('#srLines [data-sv="0"]').dispatchEvent('change');
+  const answer = () => p.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/supplier-returns'));
+  let [r] = await Promise.all([answer(), p.click('#srGo')]);
+  const refused = r.status();
+  await p.waitForTimeout(400);
+  const stays = p.url().includes('?item=');
+  await p.click('#srGo');
+  r = await p.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/supplier-returns') && r.status() < 300);
+  console.log(JSON.stringify({ asked, refused, stays, sent: JSON.parse(r.request().postData()).lines }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
 @needs_browser
 class TestTheScreen(Base):
+    def test_a_value_typed_as_zero_asks_why_and_sends_the_answer(self):
+        """Independent review of 922: the reason of a zero is asked for itself, not read off the representative's name."""
+        from tests.pos_browser import run_node
+        out = run_node(self, ZERO, "owner", OWNER_PW, self.item, self.sup)
+        self.assertEqual((out["refused"], out["stays"], len(out["asked"])), (422, True, 2), out)
+        self.assertIn("154.33", out["asked"][0])
+        self.assertEqual(out["sent"][0]["zero_reason"], "المورد لا يعوّض هذه التشغيلة")
+        done = self.db.one("SELECT total FROM supplier_returns ORDER BY rowid DESC LIMIT 1")
+        self.assertEqual(done["total"], 0)
+
     def test_the_new_return_screen_counts_boxes(self):
         from tests.pos_browser import run_node
         out = run_node(self, SCREEN, "owner", OWNER_PW, self.item, self.sup)

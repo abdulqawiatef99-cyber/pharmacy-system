@@ -60,10 +60,11 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    line or a return, is refused until the owner reviews it. A row whose invoice number cannot be read holds nobody else
    when it is a sale's head or line (this invoice has its own, and an unknown line would only add to what may come back).
    When it is a return, it holds the invoices it can belong to: the one its other half names (the return's head for a
-   line, its lines for a head); else those that hold its product and were not sold after it came back; all of them when
-   it says nothing readable. And nobody, when the old program writes what came back on the sold line itself: every
-   readable return document, twenty or more, is on its line, so the unreadable one is counted there (rule 3). Before
-   22/12/2026 one such row refused every old invoice (40 of 40 tried on the pharmacy's PC).
+   line, its lines for a head), as long as that invoice holds its product; else those that hold its product and were not
+   sold after it came back; all of them when it says nothing readable. Where the old program marks the sold line at every
+   return (every readable return document, twenty or more, has a mark on its line), an invoice with no mark on its lines
+   is free, and one with a mark stays held: how much of it is this row's, and its money, are not known. Before 22/12/2026
+   one such row refused every old invoice (40 of 40 tried on the pharmacy's PC).
 
 ## Not here
 Supplier returns against an old E-Stock purchase (same pattern over `Purchase_details`), screens, receipts.
