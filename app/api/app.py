@@ -158,10 +158,14 @@ def cookie_set(req: Request, resp, token: str, *, base: str = COOKIE, max_age: i
     resp.delete_cookie(other, path="/")
 
 
-def cookie_clear(req: Request, resp) -> None:
-    """Both names, whichever connection this is: the phone never keeps a session it cannot use."""
-    for n in (COOKIE, COOKIE + SECURE_COOKIE_SUFFIX, registers.COOKIE, registers.COOKIE + SECURE_COOKIE_SUFFIX):
+def cookie_clear(resp) -> None:
+    """Both names of the person's session, whichever connection this is: the phone never keeps a session it cannot
+    use. Never the drawer's cookie: that one says which device this is, not who is signed in, and the owner binds a
+    device and then signs out so that the cashier can sign in (Codex on 886)."""
+    for n in (COOKIE, COOKIE + SECURE_COOKIE_SUFFIX):
         resp.delete_cookie(n, path="/")
+
+
 MAX_JSON = 256 * 1024
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
@@ -1466,7 +1470,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for token in tokens:
             accounts.logout(db, token)
         resp = J({"ok": True})
-        cookie_clear(req, resp)          # both names: whichever connection the phone comes back on
+        cookie_clear(resp)          # both names: whichever connection the phone comes back on
         return resp
 
     @handler
@@ -2271,6 +2275,41 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                                         "Cache-Control": "private, max-age=3600",
                                                         "X-Content-Type-Options": "nosniff"})
 
+    # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
+    @handler
+    async def staff_messages_view(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(sm.post, db, ctx, b.get("to"), b.get("text"), b.get("task", False),
+                                             b.get("due"), b.get("reply_to")))
+        qp = req.query_params
+        return J(await off_loop(sm.conversation, db, ctx, qp.get("with") or "", _qlimit(req, 50, sm.MAX_PAGE),
+                                qp.get("before") or None))
+
+    @handler
+    async def staff_messages_people(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        return J({"people": await off_loop(sm.people, db, ctx), "tasks": await off_loop(sm.tasks, db, ctx)})
+
+    @handler
+    async def staff_messages_summary(req):
+        from ..staff import messages as sm
+        return J(await off_loop(sm.summary, db, ctx_of(req)))
+
+    @handler
+    async def staff_messages_seen(req):
+        from ..staff import messages as sm
+        return J(await run_in_threadpool(sm.seen, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def staff_messages_state(req):
+        from ..staff import messages as sm
+        b = await body(req)
+        return J(await run_in_threadpool(sm.set_state, db, ctx_of(req), req.path_params["id"], b.get("state")))
+
     @handler
     async def customers_all(req):
         from ..sales import customers as cu
@@ -2478,6 +2517,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         resp = J({"current": row})
         cookie_set(req, resp, token, base=registers.COOKIE, secure=cookie_secure(req, s),
                    max_age=registers.COOKIE_AGE)
+        if req.url.scheme == "https":
+            # the drawer belongs to the device, not to the connection: bound over https, it is still this drawer when
+            # https is switched off, and a Secure cookie is not sent there. This token opens nothing by itself, a
+            # person signs in on top of it, so it also stays under the plain name (Codex on 886)
+            resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=False,
+                            max_age=registers.COOKIE_AGE, path="/")
         return resp
 
     @handler
@@ -2516,7 +2561,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     "https": bool(b["https"]) if "https" in b else cur["https"]}
             f.write_text(json.dumps(want), encoding="utf-8")
             with db.transaction():
-                audit.record(db, ctx, "system.network", "system", None, before=cur, after=want)
+                ended = accounts.end_network_sessions(db) if want["https"] != cur["https"] else 0
+                audit.record(db, ctx, "system.network", "system", None, before=cur,
+                             after={**want, **({"sessions_ended": ended} if ended else {})})
             cur = want
             if os.environ.get("PHARM_LAUNCHER") == "1":
                 threading.Timer(1.5, lambda: os._exit(75)).start()
@@ -2529,6 +2576,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({**cur, "addresses": [scheme_port.format(ip) + "/" for ip in _lan_addresses()],
                   "active_now": listening_lan, "launcher": os.environ.get("PHARM_LAUNCHER") == "1",
                   "https_ready": on, "https_port": mobile.port if on else None,
+                  # the plain address's port: a phone that switches https off goes there, its own page is gone
+                  "plain_port": getattr(mobile, "plain_port", None) or (None if on else port),
                   "https_error": getattr(mobile, "error", None) if cur["https"] else None,
                   "https_skipped": list(getattr(mobile, "skipped", ()) or ()),
                   "root_ca_url": ("/api/system/tls/root-ca"
@@ -3237,6 +3286,29 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         return J(purch.acknowledge(ctx, req.path_params["id"], str(b.get("code", "")),
                                    str(b.get("reason", "")), b.get("line_id"), b.get("version")))
+
+    @handler
+    async def purchase_vat(req):
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(purch.vat_preview(ctx, req.path_params["id"])) if b.get("preview") else \
+                J(purch.apply_vat(ctx, req.path_params["id"], b.get("version"), line_id=b.get("line_id")))
+        return J(purch.vat_preview(ctx, req.path_params["id"]))
+
+    @handler
+    async def purchase_vat_undo(req):
+        ctx = ctx_of(req)
+        b = await body(req)
+        return J(purch.undo_vat(ctx, req.path_params["id"], b.get("version")))
+
+    @handler
+    async def purchase_vat_setting(req):
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            return J(entry_settings.save_vat_button(db, ctx, await body(req)))
+        ctx.require("settings.manage")        # the switch is the settings screen's, not the cashier's
+        return J(entry_settings.vat_button_setting(db, ctx.org_id))
 
     @handler
     async def purchase_price_default(req):
@@ -4626,6 +4698,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(shift_tools.get_target(db, ctx.org_id))
 
     @handler
+    async def cash_change_count(req):
+        """عدّ الفكة الدوري: قراءة الشاشة وتسجيل عدّ. سجل معلومة، ولا حركة نقدية."""
+        from ..finance import change_count
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(change_count.record, db, ctx, b.get("denominations"), b.get("note")))
+        return J(await off_loop(change_count.state, db, ctx))
+
+    @handler
+    async def cash_change_count_days(req):
+        from ..finance import change_count
+        b = await body(req)
+        return J(await run_in_threadpool(change_count.set_every_days, db, ctx_of(req), b.get("every_days")))
+
+    @handler
     async def sales_change_fill(req):
         """«مفيش فكة» (U2-20): small in-stock items that fit in the customer's change."""
         from ..sales import change_fill
@@ -4673,8 +4761,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_hunt(req):
+        from ..finance import drawer_clues
         from ..sales import shift_tools
-        return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
+
+        def hunt():
+            ctx, sid = ctx_of(req), req.path_params["id"]
+            found = shift_tools.difference_hunt(db, ctx, sid)          # checks who may read this shift
+            clues = drawer_clues.find(db, ctx, sid)
+            if any(c["kind"] != "no_payout" for c in clues):           # an amount that fits is a visible cause
+                found["hints"] = [h for h in found["hints"] if h != shift_tools.NO_CAUSE]
+            return {**found, "clues": clues}
+        return J(await off_loop(hunt))
 
     @handler
     async def shift_slip_page(req):
@@ -5506,6 +5603,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
         Route("/api/shortage-book/{id}/conversions/{cid}/mark", shortage_book_mark, methods=["POST"]),
         Route("/api/shortage-book/images/{id}", shortage_book_image),
+        Route("/api/staff-messages", staff_messages_view, methods=["GET", "POST"]),
+        Route("/api/staff-messages/people", staff_messages_people),
+        Route("/api/staff-messages/summary", staff_messages_summary),
+        Route("/api/staff-messages/{id}/seen", staff_messages_seen, methods=["POST"]),
+        Route("/api/staff-messages/{id}/state", staff_messages_state, methods=["POST"]),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
@@ -5522,6 +5624,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
+        Route("/api/purchases/{id}/vat", purchase_vat, methods=["GET", "POST"]),
+        Route("/api/purchases/{id}/vat/undo", purchase_vat_undo, methods=["POST"]),
+        Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
@@ -5667,6 +5772,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/cash/shifts/{id}/hunt", cash_hunt),
         Route("/api/cash/float-target", cash_float_target, methods=["GET", "POST"]),
         Route("/api/cash/float-preview", cash_float_preview, methods=["POST"]),
+        Route("/api/cash/change-count", cash_change_count, methods=["GET", "POST"]),
+        Route("/api/cash/change-count/days", cash_change_count_days, methods=["POST"]),
         Route("/api/money/accounts", money_accounts_view, methods=["GET", "POST"]),
         Route("/api/money/accounts/{id}", money_account_one, methods=["GET", "PATCH"]),
         Route("/api/money/accounts/{id}/statement", money_statement_view),

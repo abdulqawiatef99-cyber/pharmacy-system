@@ -16,6 +16,23 @@ import string
 
 MESSAGES: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------------ البيع والدفع
+    # ------------------------------------------------------------------ فاتورة الشراء: ضريبة الأصناف
+    "purchase.vat_button_off": {
+        "ar": "زر ضريبة الأصناف مقفول من الإعدادات",
+        "en": "The VAT on the items button is switched off in the settings",
+    },
+    "purchase.vat_no_rate": {
+        "ar": "لا يوجد سطر عليه نسبة ضريبة: حدّد نسبة الصنف من بطاقة الصنف أولًا",
+        "en": "No line carries a tax rate: set the item's rate on its card first",
+    },
+    "purchase.nothing_to_undo": {
+        "ar": "لم تُكتب ضريبة بالزر على هذه الفاتورة",
+        "en": "The button has written no tax on this invoice",
+    },
+    "purchase.vat_total_mismatch": {
+        "ar": "إجمالي الضريبة المسجَّل على الفاتورة ({stored} ج) لا يساوي ضريبة سطورها ({lines} ج): اضغط «ضريبة الأصناف» من جديد أو «تراجع»، ثم اعتمد الفاتورة",
+        "en": "The invoice's stored VAT total ({stored} EGP) does not match the tax on its lines ({lines} EGP): press VAT on the items again or Undo, then approve the invoice",
+    },
     "sale.amount_positive": {
         "ar": "اكتب مبلغًا أكبر من صفر",
         "en": "Enter an amount greater than zero",
@@ -644,6 +661,22 @@ MESSAGES.update({
     "shift.denom_not_divisible": {
         "ar": "المبلغ لا يقبل القسمة على فئة {denom}: عدّل المبلغ أو اختر فئة أخرى",
         "en": "The amount does not divide by the {denom} note: change the amount or pick another note",
+    },
+    "change_count.big_note": {
+        "ar": "عدّ الفكة لفئة 100 جنيه فأقل: لا تكتب فئة أكبر منها",
+        "en": "The change count is for notes of 100 pounds and less: leave out anything bigger",
+    },
+    "change_count.empty": {
+        "ar": "اكتب عدد كل فئة، واكتب 0 للفئة غير الموجودة",
+        "en": "Write the number of every note, and 0 for a note that is not there",
+    },
+    "change_count.days_invalid": {
+        "ar": "اختر كل كم يوم يُعدّ، من 0 (بدون تذكير) إلى {max}",
+        "en": "Choose how many days between counts, from 0 (no reminder) to {max}",
+    },
+    "change_count.note_invalid": {
+        "ar": "الملاحظة يجب أن تكون نصًا",
+        "en": "The note must be text",
     },
     "shift.not_found": {
         "ar": "الشيفت غير موجود: حدّث الشاشة واختر الشيفت المفتوح",
@@ -2460,5 +2493,73 @@ MESSAGES.update({
     "clearance.no_price": {
         "ar": "«{name}» بدون سعر جمهور: اكتب سعره في بطاقة الصنف أولًا",
         "en": "«{name}» has no public price: enter it in the item card first",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ رسائل ومهام بين الموظفين
+    "staff_msg.missing": {
+        "ar": "الرسالة أو المهمة غير موجودة: حدّث الشاشة",
+        "en": "Message or task not found: refresh the screen",
+    },
+    "staff_msg.empty": {
+        "ar": "اكتب الرسالة أولًا",
+        "en": "Write the message first",
+    },
+    "staff_msg.too_long": {
+        "ar": "الرسالة أطول من {max} حرف: قسّمها على رسالتين",
+        "en": "The message is longer than {max} characters: split it into two",
+    },
+    "staff_msg.kind_invalid": {
+        "ar": "اختر رسالة أو مهمة",
+        "en": "Choose a message or a task",
+    },
+    "staff_msg.due_needs_task": {
+        "ar": "اليوم المطلوب للمهام فقط: اختر «مهمة» أو امسح اليوم",
+        "en": "A day is for tasks only: choose «Task» or clear the day",
+    },
+    "staff_msg.due_invalid": {
+        "ar": "اليوم المطلوب غير صحيح",
+        "en": "The day asked for is not valid",
+    },
+    "staff_msg.due_past": {
+        "ar": "اليوم المطلوب مضى: اختر اليوم أو يومًا بعده",
+        "en": "The day asked for has passed: choose today or a later day",
+    },
+    "staff_msg.due_far": {
+        "ar": "اليوم المطلوب بعيد جدًا: آخره سنة من اليوم",
+        "en": "The day asked for is too far: a year from today at most",
+    },
+    "staff_msg.to_self": {
+        "ar": "اختر شخصًا غيرك",
+        "en": "Choose someone other than yourself",
+    },
+    "staff_msg.person_missing": {
+        "ar": "هذا الشخص غير موجود في الصيدلية أو حسابه موقوف",
+        "en": "This person is not in the pharmacy, or his account is stopped",
+    },
+    "staff_msg.reply_missing": {
+        "ar": "الرسالة التي تردّ عليها ليست في هذه المحادثة",
+        "en": "The message being answered is not in this conversation",
+    },
+    "staff_msg.state_invalid": {
+        "ar": "حالة المهمة غير صحيحة",
+        "en": "The task state is not valid",
+    },
+    "staff_msg.not_a_task": {
+        "ar": "هذه رسالة وليست مهمة",
+        "en": "This is a message, not a task",
+    },
+    "staff_msg.cancel_writer_only": {
+        "ar": "إلغاء المهمة لمن كتبها فقط",
+        "en": "Only the person who wrote the task can call it off",
+    },
+    "staff_msg.done_receiver_only": {
+        "ar": "من وصلته المهمة هو الذي ينهيها بزر «تمّت»",
+        "en": "Only the person the task was given to can mark it done",
+    },
+    "staff_msg.closed_already": {
+        "ar": "المهمة أُغلقت بالفعل: حدّث الشاشة",
+        "en": "The task is already closed: refresh the screen",
     },
 })
