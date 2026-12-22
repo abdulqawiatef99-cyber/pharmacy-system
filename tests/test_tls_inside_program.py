@@ -281,7 +281,32 @@ class TestTheRootCanOnlySignForTheShopNetwork(unittest.TestCase):
         root = x509.load_pem_x509_certificate(m.root_cert.read_bytes())
         permitted = root.extensions.get_extension_for_class(x509.NameConstraints).value.permitted_subtrees
         dns = {g.value for g in permitted if isinstance(g, x509.DNSName)}
-        self.assertEqual(dns, {"localhost", ".local"}, "a caller's name is never added to the permitted set")
+        self.assertEqual(dns, {"localhost", "local"}, "a caller's name is never added to the permitted set")
+
+    def test_a_strict_verifier_accepts_every_name_the_phone_may_use(self):
+        """The dotted `.local` made a strict verifier refuse the whole certificate, by address too. The root stays on a
+        phone for ten years, so its form is settled before any phone has it. A public name is still refused."""
+        import datetime
+        import ipaddress
+        from cryptography import x509
+        from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
+        fresh = self.tmp / "strict"
+        fresh.mkdir()
+        m = tls.prepare(fresh, ["192.168.1.20", "pharmacy-main.local"])
+        root, server = (x509.load_pem_x509_certificate(p.read_bytes()) for p in (m.root_cert, m.cert))
+
+        def verify(name, cert=server, ca=root):
+            subject = x509.IPAddress(ipaddress.ip_address(name)) if name[0].isdigit() else x509.DNSName(name)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            PolicyBuilder().store(Store([ca])).time(now).build_server_verifier(subject).verify(cert, [])
+
+        for name in ("192.168.1.20", "pharmacy-main.local", "localhost"):
+            verify(name)
+            self.assertIsNone(self._handshake(m.cert, m.key, name, root=m.root_cert), name)
+        forged, _ = self._mint(["www.example.com"])
+        with self.assertRaises(VerificationError):
+            verify("www.example.com", x509.load_pem_x509_certificate(forged.read_bytes()),
+                   x509.load_pem_x509_certificate(self.m.root_cert.read_bytes()))
 
 
 class TestTheSecondPort(DBTestCase):
