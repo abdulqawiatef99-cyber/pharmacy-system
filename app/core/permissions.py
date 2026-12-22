@@ -10,7 +10,8 @@ has everything and can never be restricted.
 A person who lacks a permission can still do the action if an approver (the
 owner or a manager) types his PIN on the same screen: the request then carries
 the approver, `require()` accepts the approver's permissions, and the audit row
-records who approved.
+records who approved. The four rights of PASSWORD_SESSION_PERMISSIONS are never
+lent that way: their holder signs in with his password.
 """
 from __future__ import annotations
 
@@ -127,8 +128,19 @@ PIN_SESSION_PERMISSIONS = frozenset({
     "staff.messages",    # a task must reach the assistant however he signs in
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
+# What the approval box asks for when a money action is the owner's own to decide (an amount over the manager's limit,
+# money from outside the accounts, an opening balance). It is no permission of the table above: his PIN lends this one
+# decision, never his rights.
+OWNER_DECISION = "owner"
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
 ROLES_VERSION = "2026-12-22-staff-messages"
+
+
+def password_only(perm: str) -> Forbidden:
+    """The refusal of a right no PIN opens. It carries no challenge, so the screen shows the sentence and no box."""
+    from .messages import msg
+    return Forbidden(msg("auth.password_only", label=PERMISSIONS[perm]), code="password_sign_in_required",
+                     details={"permission": perm, "label": PERMISSIONS[perm]})
 
 
 @dataclass(frozen=True)
@@ -177,5 +189,7 @@ class Context:
                 from .messages import msg
                 raise Forbidden(msg("auth.pin_session_limited"), code="pin_session_limited",
                                 details={"permission": perm, "label": PERMISSIONS[perm], "pin_session": True})
+            if perm in PASSWORD_SESSION_PERMISSIONS:
+                raise password_only(perm)
             raise Forbidden(f"ليس لديك صلاحية: {PERMISSIONS[perm]}", code="approval_required",
                             details={"permission": perm, "label": PERMISSIONS[perm]})

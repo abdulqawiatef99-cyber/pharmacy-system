@@ -20,7 +20,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..catalog.normalize import pack_question
-from ..core import audit, notify
+from ..core import audit, notify, people
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import PERMISSIONS, Context
@@ -106,9 +106,13 @@ def equivalent_bp(discount: int, gross: int) -> int:
     return min(10000, -(-discount * 10000 // gross))
 
 
-def discount_denied(ctx: Context, discount_bp: int, label: str | None = None) -> Forbidden:
-    return Forbidden(msg("sale.discount_limit").format(limit=f"{ctx.discount_limit_bp / 100:g}",
-                                                      asked=f"{discount_bp / 100:g}"), code="approval_required",
+def discount_denied(db: Database, ctx: Context, discount_bp: int, label: str | None = None) -> Forbidden:
+    """Names only who can really approve this rate: a manager is not named when his own limit does not cover it."""
+    manager = any(a["role_code"] != "owner" for a in
+                  people.approvers(db, ctx, permission="discount", discount_bp=discount_bp))
+    return Forbidden(msg("sale.discount_limit" if manager else "sale.discount_limit_owner").format(
+                         limit=f"{ctx.discount_limit_bp / 100:g}", asked=f"{discount_bp / 100:g}"),
+                     code="approval_required",
                      details={"permission": "discount", "label": label or f"خصم {discount_bp / 100:g}%",
                               "requested_bp": discount_bp, "limit_bp": ctx.discount_limit_bp})
 
@@ -688,7 +692,7 @@ class Sales:
             if not 0 < discount_bp <= 10000:
                 raise ValidationFailed(msg("sale.discount_pct_invalid"))
             if discount_bp > ctx.discount_limit_bp:
-                raise discount_denied(ctx, discount_bp)
+                raise discount_denied(self.db, ctx, discount_bp)
         with self.db.transaction():
             # M-001 v2: the repeat check runs inside the write transaction (it holds the write lock), so two
             # requests with the same client_ref arriving together can never both add the line
@@ -1129,7 +1133,7 @@ class Sales:
             # an approval covers the share it was given for: a lower price later makes it a bigger one (Codex #400)
             approved = l.get("discount_approved_bp") if l["discount_approved_by"] else None
             if fixed and bp > ctx.discount_limit_bp and (approved is None or bp > approved):
-                raise discount_denied(ctx, bp, label=f"خصم {egp(fixed)} ج على الصنف")
+                raise discount_denied(self.db, ctx, bp, label=f"خصم {egp(fixed)} ج على الصنف")
             # Codex audit 4 (P1-3): the line's own percentage is rechecked here too. A cashier typed it while his
             # limit allowed it, the owner took the right away, and checkout still posted it; only an approval
             # recorded for that rate lets it through now. A contract's discount is the customer's agreement.
@@ -1139,7 +1143,7 @@ class Sales:
                 approved_rate = l["discount_approved_bp"] if l.get("discount_approved_bp") is not None \
                     else l["discount_bp"]
                 if not l["discount_approved_by"] or l["discount_bp"] > approved_rate:
-                    raise discount_denied(ctx, l["discount_bp"])
+                    raise discount_denied(self.db, ctx, l["discount_bp"])
         if preview["invoice_discount_amount"]:
             # U2-0: a line removed after the invoice discount was typed can leave it bigger than the invoice;
             # completing would swallow the items silently (independent review on U2-0)
@@ -1152,7 +1156,7 @@ class Sales:
             # an approval covers the share it was given for, not a bigger one made later (Codex on #400)
             approved = preview["invoice_discount_approved_bp"] if preview["invoice_discount_approved_by"] else None
             if bp > ctx.discount_limit_bp and (approved is None or bp > approved):
-                raise discount_denied(ctx, bp, label=f"خصم {egp(own)} ج على الفاتورة")
+                raise discount_denied(self.db, ctx, bp, label=f"خصم {egp(own)} ج على الفاتورة")
         bad = [l for l in preview["lines"] if l.get("problem")]
         if bad:
             # 0059: an item with no public price has its own sentence, so the cashier is told what to do about it.
@@ -1633,7 +1637,7 @@ class Sales:
                 if qty_base > l["qty_base"] and discount_bp is None and l["discount_bp"] \
                         and l["discount_source"] != "contract":
                     if l["discount_bp"] > ctx.discount_limit_bp:
-                        raise discount_denied(ctx, l["discount_bp"])
+                        raise discount_denied(self.db, ctx, l["discount_bp"])
                     if l["discount_bp"] > ctx.max_discount_bp:
                         self.db.execute("UPDATE sale_lines SET discount_approved_by=? WHERE id=?",
                                         (ctx.approver_id, line_id))
@@ -1651,7 +1655,7 @@ class Sales:
                 if not isinstance(discount_bp, int) or not 0 <= discount_bp <= 10000:
                     raise ValidationFailed(msg("sale.discount_pct_invalid"))
                 if discount_bp > ctx.discount_limit_bp:
-                    raise discount_denied(ctx, discount_bp)
+                    raise discount_denied(self.db, ctx, discount_bp)
                 self.db.execute("UPDATE sale_lines SET discount_bp=?, discount_amount=0, discount_source=NULL,"
                                 " discount_by=?, discount_approved_by=? WHERE id=?",
                                 (discount_bp, ctx.user_id if discount_bp else None,
@@ -1765,7 +1769,7 @@ class Sales:
             fixed = l["discount"] - l["invoice_share"] - discount_of(l["gross"], l["discount_bp"])
             bp = equivalent_bp(fixed, l["gross"])
             if bp > ctx.discount_limit_bp:
-                raise discount_denied(ctx, bp, label=f"خصم {egp(fixed)} ج على الصنف")
+                raise discount_denied(self.db, ctx, bp, label=f"خصم {egp(fixed)} ج على الصنف")
             if bp > ctx.max_discount_bp:
                 self.db.execute("UPDATE sale_lines SET discount_approved_by=?, discount_approved_bp=? WHERE id=?",
                                 (ctx.approver_id, bp, l["id"]))
@@ -1779,7 +1783,7 @@ class Sales:
             own = own_discount(draft["lines"])
             bp = equivalent_bp(own, draft["subtotal"])
             if bp > ctx.discount_limit_bp:
-                raise discount_denied(ctx, bp, label=f"خصم {egp(own)} ج على الفاتورة")
+                raise discount_denied(self.db, ctx, bp, label=f"خصم {egp(own)} ج على الفاتورة")
             if bp > ctx.max_discount_bp and ctx.approver_id:
                 self.db.execute("UPDATE sales SET invoice_discount_approved_by=?, invoice_discount_approved_bp=? WHERE id=?",
                                 (ctx.approver_id, bp, sid))

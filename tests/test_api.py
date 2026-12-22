@@ -28,7 +28,7 @@ def approval_headers(client, approver_id, pin, permission, path, method="GET", *
         refused = client.request(method, path, json=payload, headers=headers)
         assert refused.status_code == 403, refused.text
         assert refused.json()["error"]["details"]["permission"] == permission, refused.text
-        challenge = refused.json()["error"]["details"]["challenge"]
+        challenge = refused.json()["error"]["details"].get("challenge")      # none: no PIN opens this one
     r = client.post("/api/approvals/check", json={"permission": permission, "path": path.split("?")[0],
                     "method": method, "challenge": challenge, "previous": previous},
                     headers={**H, "X-Approver": approver_id, "X-Approver-Pin": pin})

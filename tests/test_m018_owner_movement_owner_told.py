@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from app.core import people
 from app.core.errors import Conflict, ValidationFailed
+from app.core.permissions import OWNER_DECISION
 from app.finance import money
 from app.sales.cash import CashDrawer
 from tests.helpers import DBTestCase
@@ -58,7 +59,7 @@ class TestOwnerMovementOwnerTold(DBTestCase):
         self.assertIn(money.DRAWER_NAME, n[0]["body"])
 
     def test_the_owners_pin_on_the_managers_screen_raises_no_notice(self):
-        with_pin = replace(self.mgr, approver_id=self.ctx.user_id, approver_permissions=frozenset({"users.manage"}))
+        with_pin = replace(self.mgr, approver_id=self.ctx.user_id, approver_permissions=frozenset({OWNER_DECISION}))
         money.owner_movement(self.db, with_pin, self.t, 700, "owner_withdrawal")
         self.assertEqual(self.told(), [])
 

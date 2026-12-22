@@ -773,10 +773,15 @@ function takeLoginPrefill() {
   } catch { return null; }
 }
 async function askApproval(details, message, method, path, operation) {
-  let list = [];
-  try { list = (await api("/api/approvers")).approvers; } catch { /* offline */ }
+  // only who really holds what is asked (a discount: whose own limit covers it); ownerOnly: no manager holds it
+  let list = [], ownerOnly = false;
+  try {
+    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`);
+    list = r.approvers; ownerOnly = r.owner_only;
+  } catch { /* offline */ }
   if (!list.length) {
-    toast(`${message}. لا يوجد مالك أو مدير لديه رقم سري للموافقة — يضبط المالك رقمه من صفحة "حسابي"`, true);
+    if (ownerOnly) toast(`${message}. المالك فقط يستطيع الموافقة على هذا، وليس له رقم سري بعد — يضبطه من صفحة "حسابي"`, true);
+    else toast(`${message}. لا يوجد مالك أو مدير لديه رقم سري للموافقة — يضبط المالك رقمه من صفحة "حسابي"`, true);
     return false;
   }
   let dlg = $("#approveDlg");
@@ -792,6 +797,7 @@ async function askApproval(details, message, method, path, operation) {
     <p class="badge b-warn">⚠ ${esc(details?.label || message)}</p>
     <p class="muted">${esc(message)}</p>
     ${summary ? `<p class="small"><bdi>${esc(summary.target)}</bdi>${facts.map((fact) => ` · <span>${esc(fact)}</span>`).join("")}</p>` : ""}
+    ${ownerOnly ? `<p class="badge b-info">ℹ المالك فقط يستطيع الموافقة على هذا</p>` : ""}
     <label class="f">من سيوافق <select name="who">${list.map((a) => `<option value="${esc(a.id)}">${esc(a.full_name)} — ${esc(a.role_name)}</option>`).join("")}</select></label>
     <label class="f">رقمه السري <input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label>
     <p class="badge b-err" data-err hidden></p>
