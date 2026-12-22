@@ -118,7 +118,7 @@ def _archive_branch_ok(db: Database, ctx: Context) -> bool:
 
 
 def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None) -> dict:
-    from ..dataimport.estock_units import SoldUnits
+    from ..dataimport.estock_units import COLUMNS, SoldUnits
     lt, extra, xp = a.lines()
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
@@ -148,10 +148,8 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         conds += [f"{raw} >= ?", f"{at} >= ?"]
         params += [lo[:10], lo]
     where = " WHERE " + (" AND ".join(conds) or "1=1")
-    rows = a.rows(f'SELECT {a.col(lt, "product_id", "l")} pid, {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
-                  f' {a.col(lt, "amount", "l")} amt, {a.col(lt, "back_amount", "l")} back,'
-                  f' {a.col(lt, "sale_unit_change", "l")} f, {a.col(lt, "sell_price", "l")} sp,'
-                  f' {a.col(lt, "buy_price", "l")} bp, {a.col(lt, "back_unit_change", "l")} bf'
+    rows = a.rows(f'SELECT {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
+                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}'
                   f' FROM "e_Sales_header" h JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
                   f'{where}{extra}', (*params, *xp))
     # returns: per sale and item, the larger of the lines' own back_amount and the return documents for that sale
@@ -159,10 +157,11 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
     docs: dict[tuple[str, str], list] = {}
     bt = "Back_Sales_details"
     if a.has(bt) and a.col(bt, "sales_id") != "NULL":
-        for r in a.rows(f'SELECT {a.col(bt, "sales_id")} sid, {a.col(bt, "product_id")} pid,'
-                        f' coalesce({a.col(bt, "back_amount")}, {a.col(bt, "amount")}) q,'
-                        f' {a.col(bt, "back_unit_change")} f FROM "e_{bt}"'):
-            docs.setdefault((_id(r["sid"]), _id(r["pid"])), []).append(r)
+        for r in a.rows(f'SELECT {a.col(bt, "sales_id")} sid, {a.col(bt, "product_id")} product_id,'
+                        f' coalesce({a.col(bt, "back_amount")}, {a.col(bt, "amount")}) back_amount,'
+                        f' {a.col(bt, "back_unit_change")} back_unit_change, {a.col(bt, "back_price")} back_price'
+                        f' FROM "e_{bt}"'):
+            docs.setdefault((_id(r["sid"]), _id(r["product_id"])), []).append(r)
     items: dict[str, dict[str, list]] = {}
     first = None
 
@@ -173,30 +172,21 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
             cell[1].add(str(sid))
 
     # every quantity in boxes from here on: a box and a strip of the same item are never added as they are
-    held: dict[tuple[str, str], list] = {}         # the lines of a sale that has a return document: netted together
+    held: dict[tuple[str, str], list] = {}         # lines with something that came back: `invoice` nets them, together
     for r in rows:
-        m, iid = _month(r["at"]), item_of(r["pid"])
+        m, iid = _month(r["at"]), item_of(r["product_id"])
         if not m or not iid:
             continue
         first = min(first, r["at"][:10]) if first else r["at"][:10]
-        n = sold.per_box(r["pid"], r["f"], r["sp"], r["bp"])[0]
-        amt = sold.boxes(r["amt"], n)
-        back = sold.back_boxes(r["back"], r["pid"], r["bf"], n) if r["back"] else 0
-        k = (_id(r["sid"]), _id(r["pid"]))
-        if k in docs:
-            held.setdefault(k, []).append((iid, m, r["sid"], amt, back, n))
+        k = (_id(r["sid"]), _id(r["product_id"]))
+        if r["back_amount"] or k in docs:
+            held.setdefault(k, []).append((iid, m, r))
         else:
-            add(iid, m, r["sid"], amt - min(back, amt) if back else amt)
+            add(iid, m, r["sid"], sold.boxes(r["amount"], sold.per_box(r["product_id"], r["sale_unit_change"], r["sell_price"],
+                                                                       r["buy_price"])[0]))
     for k, lines in held.items():
-        # a document first covers what the lines' own back_amount already says (estock_returns._invoice): only the
-        # rest of it is spread over the item's lines, so the same return is never taken twice
-        said = sum(sold.back_boxes(d["q"], d["pid"], d["f"], lines[0][5]) for d in docs[k])
-        rest = max(said - sum(back for *_, back, _ in lines), 0)
-        for iid, m, sid, amt, back, _ in lines:
-            own = min(back, amt)
-            more = min(rest, amt - own)
-            rest -= more
-            add(iid, m, sid, amt - own - more)
+        for (iid, m, r), line in zip(lines, sold.invoice([r for *_, r in lines], docs.get(k, []))):
+            add(iid, m, r["sid"], line.sold - line.back - line.more)
     return {"items": items, "first": first, "units": sold.said()}
 
 
