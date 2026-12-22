@@ -157,6 +157,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "الخصم المسموح لك {limit}% فقط والمطلوب {asked}%: اطلب من المالك أو المدير الموافقة برقمه السري",
         "en": "Your discount limit is {limit}% and {asked}% was requested: ask the owner or the manager to approve with his PIN",
     },
+    "sale.discount_limit_owner": {
+        "ar": "الخصم المسموح لك {limit}% فقط والمطلوب {asked}%: اطلب من المالك الموافقة برقمه السري",
+        "en": "Your discount limit is {limit}% and {asked}% was requested: ask the owner to approve with his PIN",
+    },
     "sale.discount_below_cost": {
         "ar": "الخصم ينزل بالسعر عن التكلفة، والبيع بخسارة ممنوع لأي حد: قلّل الخصم إلى سعر التكلفة",
         "en": "The discount takes the price below cost, and selling at a loss is refused for everyone: reduce the discount to the cost price",
@@ -1035,6 +1039,18 @@ MESSAGES.update({
         "ar": "صلاحية الموافق تغيّرت: أعد طلب الموافقة من العملية نفسها",
         "en": "The approver's permission changed: request the approval again from the operation itself",
     },
+    "approval.box_closed": {
+        "ar": "الموافقة بالرقم السري متوقفة لهذا الشخص بعد محاولات خاطئة كثيرة: يسجّل الدخول بكلمة المرور على أي جهاز لتعود، أو اختر شخصًا آخر يوافق",
+        "en": "Approval by PIN is stopped for this person after too many wrong tries: he signs in with his password on any device to bring it back, or choose someone else to approve",
+    },
+    "approval.closed_title": {
+        "ar": "توقفت الموافقة بالرقم السري بعد {n} محاولة خاطئة في يوم واحد",
+        "en": "Approval by PIN stopped after {n} wrong tries in one day",
+    },
+    "approval.closed_body": {
+        "ar": "{name}: تعود الموافقة عندما يسجّل الدخول بكلمة المرور من جديد، والأفضل أن يغيّر رقمه السري",
+        "en": "{name}: approval comes back when he signs in with his password again, and it is better that he changes his PIN",
+    },
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1207,6 +1223,10 @@ MESSAGES.update({
     "auth.pin_session_limited": {
         "ar": "هذه الخطوة تحتاج الدخول بكلمة المرور، وليس بالرقم السري",
         "en": "This step needs a sign-in with your password, not the PIN",
+    },
+    "auth.password_only": {
+        "ar": "ليس لديك صلاحية: {label}. لا يفتحها الرقم السري: سجّل الدخول بكلمة المرور من حساب له هذه الصلاحية",
+        "en": "You do not have this permission: {label}. A PIN does not open it: sign in with the password of an account that has it",
     },
     "data_home.local_only": {
         "ar": "تسجيل جهاز بيانات الصيدلية يتم من شاشة الجهاز نفسه فقط",

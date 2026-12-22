@@ -46,6 +46,7 @@ from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthoriz
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
 from ..core.numbers import whole_number
+from ..core.permissions import PASSWORD_SESSION_PERMISSIONS, password_only
 from ..finance import money, reconcile
 from ..db import Database, new_id
 from ..inventory import service as inventory
@@ -2649,9 +2650,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         own_pin = ctx.can(approvals.CASH_REFUND) and approvals.cash_refund_challenge_pending(ctx, req.state.session_token)
         # SA-03: the owner or a manager alone may pass the courier-cash guard of his own shift with his own PIN
-        own_pin = own_pin or (ctx.can(approvals.COURIER_OVERRIDE)
-                              and approvals.courier_override_challenge_pending(ctx, req.state.session_token))
-        return J({"approvers": people.approvers(db, ctx, include_self=own_pin)})
+        courier = approvals.courier_override_challenge_pending(ctx, req.state.session_token)
+        own_pin = own_pin or (ctx.can(approvals.COURIER_OVERRIDE) and courier)
+        # what the box is asking for; the two courier-cash boxes send nothing, their refusal says it
+        asked = req.query_params.get("permission") or (approvals.COURIER_OVERRIDE if courier else None)
+        return J(people.approval_box(db, ctx, include_self=own_pin, permission=asked,
+                                     discount_bp=_int(req.query_params.get("discount_bp"), "discount_bp")))
 
     @handler
     async def approval_check(req):
@@ -2662,6 +2666,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed("اختر من سيوافق")
         b = await body(req)
         perm, path = str(b.get("permission", "")), str(b.get("path", "")).split("?")[0]
+        if perm in PASSWORD_SESSION_PERMISSIONS:
+            raise password_only(perm)                            # before the PIN is looked at: no PIN opens these
         method = str(b.get("method") or "GET").upper()
         # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
         own_pin = (perm == approvals.CASH_REFUND and method == "POST"
@@ -2670,12 +2676,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # passes it with his own PIN and the written reason the close still demands; a cashier's role approves nobody
         own_pin = own_pin or (perm == approvals.COURIER_OVERRIDE
                               and f"{method} {path}" in approvals.COURIER_OVERRIDE_ACTIONS)
+        # the day's ceiling first: «انتظر دقيقة» would be wrong, a closed box does not open by waiting
+        await run_in_threadpool(people.refuse_closed_box, db, ctx, approver)
         approver_limiter.check(("approver", approver.lower()))   # the budget belongs to the PIN being guessed
         approver_limiter.check(("actor", ctx.user_id))          # and to the session asking, against spam
         ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
                                       req.headers.get("x-approver-pin", "")[:6], allow_self=own_pin)
-        ok = approvals.eligible(ctx, perm) and (
-            ctx.allowed(perm) if perm in accounts.PERMISSIONS else perm == approvals.DISCOUNT)
+        ok = approvals.eligible(ctx, perm) and (perm == approvals.DISCOUNT or ctx.allowed(perm))
         out = {"ok": ok, "discount_limit_bp": ctx.discount_limit_bp}
         if ok and path.startswith("/api/") and len(path) <= 200 and path != "/api/approvals/check" \
                 and method in ("GET", "POST", "PUT", "PATCH", "DELETE"):

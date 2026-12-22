@@ -1,8 +1,8 @@
 """Security audit #131: the owner's password and PIN can be changed only by the owner himself, and only
 with his current password. Before the fix, anyone at a signed-in owner session (left open on the shared
 pharmacy PC) could set a new owner PIN or password from the users screen without knowing the password,
-locking the owner out (there is no recovery) or using the new PIN for owner approvals later. A cashier
-holding an owner approval (X-Approver, kept 90 s by the screen) could also set the owner's PIN."""
+locking the owner out (there is no recovery) or using the new PIN for owner approvals later. The owner's PIN on a
+cashier's screen sets nobody's PIN: the people right is never lent (tests/test_approver_pin_limits.py)."""
 import json
 import shutil
 import socket
@@ -14,7 +14,7 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 from app.core import people, security
-from tests.test_api import APICase, H, approval_headers
+from tests.test_api import APICase, H
 from tests.helpers import OWNER_PW, needs_browser
 
 PW = "Staff-Pass-2026"
@@ -58,23 +58,23 @@ class TestOwnerCredentials(APICase):
         self.assertEqual(r.status_code, 200, r.text)
         self.http_login(password=new, client=TestClient(self.app))
 
-    def test_cashier_with_owner_approval_cannot_set_owner_pin(self):
+    def test_a_cashier_with_the_owners_pin_sets_nobodys_pin(self):
         people.add_user(self.db, self.ctx, username="asst", full_name="مساعد", password=PW,
                         role_code="assistant", pin="8642")
         uid = people.add_user(self.db, self.ctx, username="pharm", full_name="صيدلي", password=PW,
-                              role_code="pharmacist")
+                              role_code="pharmacist", pin="5172")
         a = TestClient(self.app)
         self.http_login("asst", PW, client=a)
-        path = f"/api/users/{self.owner}/pin"
-        hdr = approval_headers(a, self.owner, "9753", "users.manage", path, "POST", payload={"pin": "4826"})
-        self.assertIn("X-Approval", hdr)
-        r = a.post(path, json={"pin": "4826"}, headers=hdr)
-        self.assertEqual(r.status_code, 403, r.text)
-        self.assertTrue(security.verify_password("9753", self._pin_hash(self.owner)))
-        # the owner (or his approval) still sets a staff member's PIN as before
-        path = f"/api/users/{uid}/pin"
-        r = a.post(path, json={"pin": "5172"}, headers=approval_headers(a, self.owner, "9753", "users.manage", path, "POST", payload={"pin": "5172"}))
-        self.assertEqual(r.status_code, 200, r.text)
+        for who, pin in ((self.owner, "9753"), (uid, "5172")):
+            path = f"/api/users/{who}/pin"
+            r = a.post(path, json={"pin": "4826"}, headers={**H, "Idempotency-Key": "set-pin"})
+            self.assertEqual(r.status_code, 403, r.text)
+            self.assertNotIn("challenge", r.json()["error"]["details"])                # no approval box for this
+            check = a.post("/api/approvals/check", headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"},
+                           json={"permission": "users.manage", "path": path, "method": "POST"})
+            self.assertEqual(check.status_code, 403, check.text)
+            self.assertTrue(security.verify_password(pin, self._pin_hash(who)))
+        # the owner himself, signed in with his password, still sets a staff member's PIN
         self.http_login(client=self.c)
         r = self.c.post(f"/api/users/{uid}/pin", json={"pin": "5283"}, headers=H)
         self.assertEqual(r.status_code, 200, r.text)
