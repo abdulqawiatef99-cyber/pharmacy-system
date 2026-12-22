@@ -1,13 +1,14 @@
 """Where the two speed tests work, and what the disk did meanwhile.
 
-GitHub's disk now and then holds one small write for up to a third of a second. Measured on 22/12/2026, 692 runs on six of its machines:
-in each of the five that had a step of 100 ms or more, a write to another file, which has nothing to do with the program, was held too,
-for 53 to 325 ms, and the processor kept nobody waiting. The program waits for the disk on purpose, so that a sale is saved before the
-next one; in a bad minute of that disk a step passes its 300 ms with nothing wrong in the program (red three times in two days).
+They went red three times in two days with «1 SLOW» and nothing wrong in the program. The likely cause is GitHub's disk, measured on
+its Linux machines on 22/12/2026 (the red runs themselves had not written down what their disk did):
+- 692 runs: five had a step of 100 ms or more, and in each of the five a small write to another file, which has nothing to do with the
+  program, was held by the disk too, for 53 to 325 ms. The limit of a cashier's step is 300 ms.
+- with the disk kept busy on purpose, on two of three machines every run went over the limits; in memory none of 133 did (48 ms at most).
 
-What is tested is the program's own time. So where there is a folder in memory (Linux) the tests work there, and every step over its
-limit is a failure, at once. Elsewhere (Windows) the disk is measured beside them, and only a run during which the disk itself was seen
-holding a write is taken again.
+What is tested is the program's own time. So where there is a folder in memory (Linux) the tests work there, and one step over its limit
+is a failure, at once. That leaves the price of the disk out: a change that saves far too often shows on Windows only. There the disk is
+measured beside them, and a run is taken once more only when the disk itself was seen holding a write during it.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from pathlib import Path
 
 MEMORY = Path("/dev/shm")
 HELD_MS = 100          # a write of 4 KB is a few ms; from here on it is the disk
-TRIES = 4
+TRIES = 2              # the second must pass, whatever the disk does
 
 
 def folder() -> tempfile.TemporaryDirectory:

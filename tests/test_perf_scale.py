@@ -61,25 +61,28 @@ class TestScale(unittest.TestCase):
 
 class TestTheSpeedGate(unittest.TestCase):
     """The decision of the two speed tests, without running anything: one step over its limit is a failure, unless the disk itself was
-    seen holding a write during that very run."""
+    seen holding a write during that very run, and then the second run must pass."""
 
     def runs(self, *runs):
         """Each run: (its verdicts, the ms the disk held a small write meanwhile). How many of them were taken, and how it ended."""
-        disks, taken = [], []
+        watching, taken = [], []
 
         class Disk:
             def __init__(self, where):
-                disks.append(self)
+                self.longest = 0
 
             def __enter__(self):
+                watching.append(self)
                 return self
 
             def __exit__(self, *_):
-                pass
+                watching.remove(self)
 
         def run(n):
-            verdicts, disks[-1].longest = runs[n - 1]
+            verdicts, held = runs[n - 1]
             taken.append(n)
+            for disk in watching:           # what the disk did is known only to one who was watching while the program worked
+                disk.longest = held
             return {"summary": [f"size {i}: {v}" for i, v in enumerate(verdicts)]}, "text"
 
         with mock.patch.object(speed_folder, "Disk", Disk), mock.patch("sys.stderr", io.StringIO()):
@@ -89,29 +92,47 @@ class TestTheSpeedGate(unittest.TestCase):
                 return len(taken), str(e)
         return len(taken), "passed"
 
-    def test_only_a_run_in_which_the_disk_held_a_write_is_taken_again(self):
+    def test_only_a_run_in_which_the_disk_held_a_write_is_taken_once_more(self):
         good, slow, bad = ["ALL PASS", "ALL PASS"], ["ALL PASS", "1 SLOW: complete sale 340 ms"], ["1 SLOW: add line 310 ms", "INCOMPLETE: backup HTTP 500"]
-        self.assertEqual(self.runs((good, 500)), (1, "passed"))
-        self.assertEqual(self.runs((slow, 250), (good, 3)), (2, "passed"))
-        for name, runs, taken, says in (("a calm disk", [(slow, 99), (good, 3)], 1, "complete sale 340 ms"),
+        for name, runs, taken, says in (("nothing slow", [(good, 500)], 1, "passed"),
+                                        ("the disk held a write", [(slow, 250), (good, 3)], 2, "passed"),
+                                        ("a calm disk", [(slow, 99), (good, 3)], 1, "complete sale 340 ms"),
                                         ("something failed", [(bad, 500), (good, 3)], 1, "backup HTTP 500"),
-                                        ("calm the second time", [(slow, 250), (slow, 4), (good, 3)], 2, "complete sale 340 ms"),
-                                        ("never calm", [(slow, 250)] * 5, 4, "in each of 4 runs")):
+                                        ("slow again, the disk calm", [(slow, 250), (slow, 4), (good, 3)], 2, "complete sale 340 ms"),
+                                        ("slow again, the disk not", [(slow, 250), (slow, 250), (good, 3)], 2, "in each of 2 runs")):
             with self.subTest(name):
                 n, end = self.runs(*runs)
                 self.assertEqual(n, taken)
                 self.assertIn(says, end)
 
-    def test_the_disk_beside_it_is_really_measured(self):
+    def test_the_longest_write_of_the_whole_run_is_kept(self):
+        real, writes = os.fsync, []
+
+        def fsync(f):
+            writes.append(f)
+            time.sleep(0.2 if len(writes) == 2 else 0)       # neither the first nor the last
+            real(f)
+
         with tempfile.TemporaryDirectory() as tmp:
-            with speed_folder.Disk(Path(tmp)) as calm:
-                time.sleep(0.12)
-            real = os.fsync
-            with mock.patch("os.fsync", side_effect=lambda f: (time.sleep(0.2), real(f))), speed_folder.Disk(Path(tmp)) as held:
-                time.sleep(0.05)
-            self.assertGreater(calm.longest, 0)
-            self.assertGreaterEqual(held.longest, 200)
+            with mock.patch("os.fsync", side_effect=fsync), speed_folder.Disk(Path(tmp)) as disk:
+                until = time.monotonic() + 10
+                while len(writes) < 4 and time.monotonic() < until:
+                    time.sleep(0.01)
+            self.assertGreaterEqual(len(writes), 4)
+            self.assertGreaterEqual(disk.longest, 200)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_they_work_in_memory_where_there_is_room(self):
+        with tempfile.TemporaryDirectory() as memory:
+            for free, inside in ((2_000_000_000, True), (500_000_000, False)):
+                with self.subTest(free=free), mock.patch.object(speed_folder, "MEMORY", Path(memory)), \
+                        mock.patch("shutil.disk_usage", return_value=mock.Mock(free=free)), speed_folder.folder() as work:
+                    self.assertEqual(Path(work).parent == Path(memory), inside)
+            with mock.patch.object(speed_folder, "MEMORY", Path(memory) / "none"), speed_folder.folder() as work:
+                self.assertTrue(Path(work).is_dir())
+        if sys.platform == "linux" and os.environ.get("CI"):       # GitHub's machines have it, with 7.7 GB free
+            with speed_folder.folder() as work:
+                self.assertEqual(Path(work).parent, Path("/dev/shm"))
 
 
 TURNS_WORKER = r"""
