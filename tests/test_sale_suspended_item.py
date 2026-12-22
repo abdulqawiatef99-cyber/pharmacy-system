@@ -22,7 +22,7 @@ from pathlib import Path
 from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.service import Sales
-from tests.helpers import OWNER_PW, needs_browser
+from tests.helpers import OWNER_PW, needs_browser, needs_node
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
 
@@ -208,7 +208,7 @@ ENGLISH = ("The item «Suspended 5mg 10 tab» is suspended and cannot be sold. T
            "(needs the Add and edit items permission).")
 
 
-@needs_browser
+@needs_node
 class TestTheSentenceInEnglish(unittest.TestCase):
     """Review 06/12: the item's name is inside the sentence, so it is a full-text pattern with a capture group.
     A key written with 0s never matches at run time and an English cashier gets the Arabic line - this runs the
