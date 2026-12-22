@@ -1287,6 +1287,7 @@ const routes = [
   [/^#\/categories$/, viewCategories],
   [/^#\/groups$/, viewGroups],
   [/^#\/shift$/, viewShift],
+  [/^#\/change-count$/, viewChangeCount],
   [/^#\/money$/, viewMoney],
   [/^#\/money\/([\w-]+)$/, viewMoneyAccount],
   [/^#\/reconcile$/, viewReconcile],
@@ -1604,7 +1605,7 @@ function showStockAlert(a) {
 // ------------------------------------------------------------------ help, top bar, shortcuts, columns (Task 8)
 const SCREENS = {
   pos: ["شاشة البيع", "sales.create"], sales: ["فواتير البيع", "sales.read"], exchange: ["مرتجع واستبدال", "sales.return"], purchases: ["الشراء", "purchases.read"],
-  items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"],
+  items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"], "change-count": ["عدّ الفكة", "cash.close"],
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
   expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
   shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], messages: ["الرسائل والمهام", "staff.messages"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
@@ -1678,6 +1679,7 @@ const HELP = {
   "items/1": ["بطاقة الصنف: الرصيد والتشغيلات والأسعار والحركة والمثيل والبديل.", ["التسوية تحتاج إلى سبب، وتظهر في تقرير خسائر المخزون.", "المثيل يظهر عند كتابة المادة الفعالة والتركيز والشكل في تعديل الصنف."]],
   categories: ["الأقسام تنظّم الأصناف وتحدد ما لا يُقبل إرجاعه.", ["\"اقتراح\" يقترح قسمًا للأصناف التي بدون قسم، وأنت من يعتمد."]],
   groups: ["المجموعات العلاجية: أنت من يحدد ما هو بديل لما.", ["أضف مواد فعالة أو أصنافًا بعينها إلى المجموعة.", "البرنامج لا يخمّن أي بديل من تلقاء نفسه."]],
+  "change-count": ["عدّ الفكة: اكتب عدد كل فئة من 100 جنيه فأقل، فتعرف الناقص والزائد عن المطلوب.", ["المطلوب من كل فئة يُضبط من شاشة الشيفت، وهو نفسه الذي يستخدمه إغلاق الشيفت.", "العدّ للمعلومة فقط: لا يغيّر رصيد الخزينة ولا المتوقع فيها."]],
   shift: ["الشيفت والخزينة: افتح الشيفت برصيد البداية، وأغلقه بعدّ النقدية فئةً فئة.", ["لا يظهر المتوقع للموظف إلا بعد الإغلاق.", "أي فرق يحتاج إلى سبب مكتوب."]],
   suppliers: ["الموردون: الحسابات والدفعات وكشف الحساب.", ["اضغط على المورد لعرض كشف حسابه وتسجيل دفعة."]],
   shortages: ["النواقص: ما سُجّل ناقصًا، أو وصل إلى حد الطلب، أو نفد وكان يُباع.", ["تُزال العلامة تلقائيًا عند اعتماد فاتورة شراء الصنف."]],
@@ -11114,6 +11116,7 @@ async function viewShift(opts = {}) {
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
       ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
     ${courierLine}
+    ${ME.permissions.includes("cash.close") ? `<p class="noprint"><a href="#/change-count">عدّ الفكة</a> <span class="badge b-warn" id="shChangeDue" hidden>حان موعده</span></p>` : ""}
     ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
       <ul>${sh.refund_payments.map((p) => `<li>${p.kind === "estock_return" ? esc(p.note) : `فاتورة ${esc(p.sale_no)}`} — ${esc(refundParts([p]))}${p.kind === "kept_change_back" ? " (باقي كان سايبه رصيد ورجع له)" : ""}</li>`).join("")}</ul></details>` : ""}
     ${keeps && !opts.shift ? `<form id="shPay" class="row mt"><label class="f">مصروف من الخزينة (ج) <input name="a" type="number" step="0.25" min="0"></label>
@@ -11192,6 +11195,7 @@ async function viewShift(opts = {}) {
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
   wireHist();
+  if ($("#shChangeDue")) api("/api/cash/change-count").then((c) => { $("#shChangeDue").hidden = !c.due; }).catch(() => { /* تذكير فقط */ });
   if ($("#shHealth")) dayHealth($("#shHealth")).catch(() => { $("#shHealth").remove(); });
   function wireHist() {
     document.querySelectorAll("[data-count-shift]").forEach((b) => b.addEventListener("click", () => {
@@ -11282,6 +11286,74 @@ async function viewShift(opts = {}) {
       toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
       if (err.code === "difference_note_required") f.note.focus();
     }
+  });
+}
+
+// ------------------------------------------------------------------ عدّ الفكة الدوري (22/12/2026)
+// كم ورقة من كل فئة صغيرة، والفرق عن المطلوب منها: ما الناقص، وما الزائد الذي يُبدَّل به. معلومة فقط، ولا حركة نقدية.
+const CHANGE_DENOMS = DENOMS.filter((d) => d <= 10000);
+const changeKey = (d) => (d <= 100 ? "coins" : String(d));
+const changeLabel = (key) => (key === "coins" ? "عملات (جنيه وأقل)" : denomLabel(+key));
+const changePart = (r) => (r.key === "coins" ? `${changeLabel(r.key)}: ${money(Math.abs(r.diff))} ج`
+  : `${changeLabel(r.key)} × ${Math.ceil(Math.abs(r.diff) / +r.key)} = ${money(Math.abs(r.diff))} ج`);
+function changeAdvice(rows) {
+  const list = (part) => `<ul>${part.map((r) => `<li>${changePart(r)}</li>`).join("")}</ul>`;
+  const short = rows.filter((r) => r.diff < 0), extra = rows.filter((r) => r.diff > 0);
+  if (!short.length) return `<p class="badge b-ok">✓ الفكة كافية</p>`;
+  return `<h3>الناقص</h3>${list(short)}${extra.length ? `<h3>الزائد</h3>${list(extra)}` : ""}
+    <p class="muted">${extra.length ? "بدّل الزائد بالناقص من الخزينة الرئيسية أو البنك." : "أحضر الناقص من الخزينة الرئيسية أو البنك."} تبديل فئة بفئة لا يغيّر مجموع الخزينة، فلا يُسجَّل حركة.</p>`;
+}
+async function viewChangeCount() {
+  const st = await api("/api/cash/change-count");
+  const diffBadge = (v) => (!v ? `<span class="badge b-ok">✓</span>` : `<span class="badge ${v < 0 ? "b-err" : "b-warn"}"><bdi>${v < 0 ? "−" : "+"}${money(Math.abs(v))}</bdi></span>`);
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>عدّ الفكة</h1><span>${esc(st.register_name)}</span></div>
+    ${st.due ? `<p class="badge b-warn">⚠ حان موعد عدّ الفكة</p>` : ""}
+    <form id="ccForm"><table class="denoms"><thead><tr><th>الفئة</th><th>العدد</th><th>المبلغ</th><th>الفرق عن المطلوب</th></tr></thead><tbody>
+      ${CHANGE_DENOMS.map((d) => `<tr><td>${denomLabel(d)}</td><td><input type="number" min="0" step="1" inputmode="numeric" class="narrow" data-cc="${d}" aria-label="${denomLabel(d)}"></td><td class="num" data-cc-sum="${d}">0.00</td>
+        ${d > 100 ? `<td data-cc-diff="${d}"></td>` : d === 100 ? `<td rowspan="3" data-cc-diff="coins"></td>` : ""}</tr>`).join("")}</tbody>
+      <tfoot><tr><th>الإجمالي</th><th></th><th class="num big" id="ccTotal">0.00</th><th></th></tr></tfoot></table>
+      <label class="f mt">ملاحظة (اختياري) <input name="note" maxlength="200"></label>
+      <button class="btn mt">احفظ العدّ</button></form>
+    <div id="ccAdvice" class="mt" role="status"></div></section>
+  ${st.can_set ? `<form class="panel row" id="ccDays"><label class="f">التذكير بعدّ الفكة <select name="d">${[[0, "بدون تذكير"], [1, "كل يوم"], [2, "كل يومين"], [3, "كل 3 أيام"], [7, "كل أسبوع"], [14, "كل أسبوعين"], [30, "كل 30 يومًا"]]
+    .map(([n, t]) => `<option value="${n}"${n === st.every_days ? " selected" : ""}>${t}</option>`).join("")}</select></label><button class="btn secondary">احفظ</button>
+    <span class="muted small">يظهر التذكير في الشاشة الأولى وشاشة الشيفت لمن يغلق الشيفت. المطلوب من كل فئة يُضبط من <a href="#/shift">شاشة الشيفت</a>.</span></form>` : ""}
+  <section class="panel"><h2>آخر مرات العدّ</h2>${st.history.length ? `<div class="tablewrap"><table><thead><tr><th>الوقت</th><th>عدّها</th><th>الإجمالي</th><th>الناقص</th><th>الزائد</th><th>ملاحظة</th></tr></thead><tbody>
+    ${st.history.map((h) => `<tr><td>${esc(stamp(h.created_at))}</td><td>${esc(h.by_name)}</td><td class="num">${money(h.total)}</td><td class="num">${money(h.short)}</td><td class="num">${money(h.extra)}</td><td>${esc(h.note || "")}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="muted">لم تُعدّ الفكة بعد.</p>`}</section>`;
+  const form = $("#ccForm"), read = () => Object.fromEntries([...form.querySelectorAll("[data-cc]")].filter((i) => i.value !== "").map((i) => [i.dataset.cc, Number(i.value)]));
+  const recalc = () => {
+    const have = Object.fromEntries(CHANGE_DENOMS.map((d) => [changeKey(d), 0]));
+    let total = 0;
+    for (const d of CHANGE_DENOMS) {
+      const v = (read()[d] || 0) * d;
+      total += v; have[changeKey(d)] += v;
+      form.querySelector(`[data-cc-sum="${d}"]`).textContent = money(v);
+    }
+    for (const k of Object.keys(have)) form.querySelector(`[data-cc-diff="${k}"]`).innerHTML = diffBadge(have[k] - st.target[k]);
+    $("#ccTotal").textContent = money(total);
+  };
+  recalc();
+  form.addEventListener("input", recalc);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const den = read();
+    // خانة فاضية ليست صفرًا: من نسي فئة لا يُسجَّل عليه أنها غير موجودة
+    const missed = CHANGE_DENOMS.filter((d) => !(d in den));
+    if (missed.length) { toast(`اكتب عدد كل فئة، واكتب 0 لو الفئة غير موجودة: ${missed.map(denomLabel).join("، ")}`, true); form.querySelector(`[data-cc="${missed[0]}"]`).focus(); return; }
+    const btn = form.querySelector("button");
+    btn.disabled = true;
+    try {
+      const saved = await api("/api/cash/change-count", { method: "POST", body: { denominations: den, note: form.note.value || null } });
+      toast("✓ تم حفظ العدّ");
+      await viewChangeCount();
+      $("#ccAdvice").innerHTML = changeAdvice(saved.rows);
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  });
+  $("#ccDays")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try { await api("/api/cash/change-count/days", { method: "POST", body: { every_days: Number(e.target.d.value) } }); toast("✓ تم الحفظ"); viewChangeCount(); }
+    catch (err) { toast(err.message, true); }
   });
 }
 

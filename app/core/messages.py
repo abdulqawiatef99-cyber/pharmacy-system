@@ -662,6 +662,22 @@ MESSAGES.update({
         "ar": "المبلغ لا يقبل القسمة على فئة {denom}: عدّل المبلغ أو اختر فئة أخرى",
         "en": "The amount does not divide by the {denom} note: change the amount or pick another note",
     },
+    "change_count.big_note": {
+        "ar": "عدّ الفكة لفئة 100 جنيه فأقل: لا تكتب فئة أكبر منها",
+        "en": "The change count is for notes of 100 pounds and less: leave out anything bigger",
+    },
+    "change_count.empty": {
+        "ar": "اكتب عدد كل فئة، واكتب 0 للفئة غير الموجودة",
+        "en": "Write the number of every note, and 0 for a note that is not there",
+    },
+    "change_count.days_invalid": {
+        "ar": "اختر كل كم يوم يُعدّ، من 0 (بدون تذكير) إلى {max}",
+        "en": "Choose how many days between counts, from 0 (no reminder) to {max}",
+    },
+    "change_count.note_invalid": {
+        "ar": "الملاحظة يجب أن تكون نصًا",
+        "en": "The note must be text",
+    },
     "shift.not_found": {
         "ar": "الشيفت غير موجود: حدّث الشاشة واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the screen and pick the open shift",
