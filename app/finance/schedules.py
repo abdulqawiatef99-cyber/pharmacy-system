@@ -13,6 +13,7 @@ from datetime import date
 
 from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import day_read, month_read
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -194,7 +195,7 @@ def pay(db: Database, ctx: Context, sid: str, amount: int | None = None, paid_fr
                            details={"amount": now["amount"]})
         e = fin.record(db, ctx, category_id=s["category_id"], amount=amount,
                        paid_from=paid_from or s.get("account_id") or s["paid_from"],
-                       note=(note or s["name"]) + f" ({period})", kind="schedule")
+                       note=(note or s["name"]) + f" ({month_read(period)})", kind="schedule")
         db.execute("UPDATE expenses SET schedule_id=?, schedule_period=? WHERE id=?", (sid, period, e["id"]))
     return {**fin.get(db, ctx, e["id"]), "schedule_period": period}
 
@@ -231,11 +232,11 @@ def remind(db: Database, ctx: Context, today: date, state: dict) -> int:
         with db.transaction():
             if n["state"] == "late":
                 notify.emit(db, ctx, "expense_due", "error", f"موعد {s['name']} فات ولم يُسجَّل{amt}",
-                            f"كان يوم {n['due']}", "expense_schedule", s["id"])
+                            f"كان يوم {day_read(n['due'])}", "expense_schedule", s["id"])
             else:
                 when = "اليوم" if n["days"] == 0 else "غدًا" if n["days"] == 1 else f"بعد {n['days']} يوم"
                 notify.emit(db, ctx, "expense_due", "warning", f"{s['name']} ميعاده {when}{amt}",
-                            f"يوم {n['due']}", "expense_schedule", s["id"])
+                            f"يوم {day_read(n['due'])}", "expense_schedule", s["id"])
         seen[key] = today.isoformat()
         sent += 1
     state["exp_sched"] = {k: v for k, v in seen.items() if (today - date.fromisoformat(v)).days < 400}

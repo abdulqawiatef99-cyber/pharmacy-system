@@ -259,8 +259,12 @@ applyPrefs(PREFS);
 // customer or item name is never "translated". Item names follow the separate names setting.
 const I18N = { on: false, map: null, re: null, obs: null };
 const AR = /[\u0600-\u06FF]/;
+// a day on an English screen reads 07 Dec 2026: he takes 07/12/2026 for 12 July. A field keeps day/month/year, and says so
+const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const enDays = (s) => s.replace(/(?<![\d/])(\d{2})\/(0[1-9]|1[0-2])\/(\d{4})(?![\d/])/g, (m, d, mo, y) => `${d}\u00a0${MON3[mo - 1]}\u00a0${y}`);
 function trString(s) {
-  if (!s || !AR.test(s)) return null;
+  if (!s) return null;
+  if (!AR.test(s)) { const days = enDays(s); return days === s ? null : days; }
   const t = s.replace(/\s+/g, " ").trim();
   let out = I18N.map.get(t);
   if (out === undefined) {
@@ -273,7 +277,7 @@ function trString(s) {
   }
   if (out == null || out === t) return null;
   const lead = s.match(/^\s*/)[0], trail = s.match(/\s*$/)[0];
-  return lead + out + trail;
+  return lead + enDays(out) + trail;
 }
 const I18N_BEFORE = { "ملف": "File", "سطر": "Line", "العبوة": "Pack", "ربح": "profit", "كود": "Code", "حركة": "Movements", "اليوم": "Today",
   "رقم": "No.", "فواتير": "Invoices", "طُبع": "Printed", "صرف": "Pay", "شهر": "Month", "إلى": "to", "العميل": "Customer", "رصيده": "Balance",
@@ -2163,7 +2167,7 @@ function gsRows(g, rows) {
     suppliers: () => ({ href: `#/suppliers/${r.id}`, label: r.name, sub: r.phone }),
     sales: () => ({ href: `#/sales/${r.id}`, label: `فاتورة ${r.sale_no}`, sub: [r.customer, money(r.total), st(r.status)].filter(Boolean).join(" · ") }),
     purchases: () => ({ href: `#/purchases/${r.id}`, label: `فاتورة ${r.invoice_no || r.serial_no || ""}`,
-      sub: [r.supplier_name, r.invoice_date, st(r.status)].filter(Boolean).join(" · ") }),
+      sub: [r.supplier_name, dmy(r.invoice_date), st(r.status)].filter(Boolean).join(" · ") }),
     supplier_returns: () => ({ href: `#/supplier-returns/${r.id}`, label: `مرتجع ${r.return_no}`,
       sub: [r.supplier, dayDmy(r.created_at), r.item, r.lines ? `${r.lines} صنف` : ""].filter(Boolean).join(" · ") }),
   })[g]?.()).filter(Boolean);
@@ -3147,7 +3151,7 @@ function bindQuickAdd() {
     if (request !== lastDiscSeq || !button.isConnected || item?.id !== it.id || !last
       || (CUR?.invoice.supplier_id || null) !== supplier) return;
     button.dataset.bp = last.discount_bp;
-    button.textContent = `آخر خصم من نفس المورد: ${pct(last.discount_bp)}%${last.date ? ` (${last.date})` : ""}`;
+    button.textContent = `آخر خصم من نفس المورد: ${pct(last.discount_bp)}%${last.date ? ` (${dmy(last.date)})` : ""}`;
     button.hidden = false;
   };
   $("#qaLastDisc", picker).addEventListener("click", (e) => {
@@ -6062,7 +6066,7 @@ function countProblemLabel(problem, message) {
 // the lot a differences line is about: «تشغيلة X · 11/2028», and «جديدة» when the books had none of it
 function countLotText(l) {
   if (!l.batch_no && !l.expiry_date) return "";
-  const e = l.expiry_date ? (l.expiry_precision === "month" ? `${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}` : l.expiry_date) : "";
+  const e = l.expiry_date ? `${l.expiry_precision === "month" ? "" : `${l.expiry_date.slice(8, 10)}/`}${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}` : "";
   return `${l.batch_no || ""}${e ? ` · ${e}` : ""}`;
 }
 function countLotNote(l) {
@@ -7164,7 +7168,6 @@ const lastPriceHtml = (lp) => `<div class="last-price">${lp.dates_only ? "" : lp
 const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
 const stamp = (iso) => (iso ? `${dayDmy(iso)} ${hhmm(iso)}` : "");          // the same moment, day-first, with its time (a file gets the stored moment and a Mo column)
 const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
-const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // an English reader reads 07 Dec 2026, not 07/12/2026 (which he takes as 12 July); the Excel file writes the same
 // shape, so the screen and the file never disagree (review P2-4)
 const enDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ""))
@@ -8140,7 +8143,7 @@ async function viewDeadstock() {
         <td>${esc(dmy(x.nearest_expiry || "غير مسجلة"))}</td><td>${esc(dmy(x.last_purchase || "قبل الفترة"))}</td><td>${esc(x.supplier || x.note || "")}</td></tr>`).join("")}
         </tbody></table></div>`;
       $("#dsOut").innerHTML = `
-      <section class="panel"><h2>الملخص — بتاريخ ${esc(r.as_of)} (قيمة المخزون ${r.stock_value.toFixed(2)} ج)</h2>
+      <section class="panel"><h2>الملخص — بتاريخ ${esc(dmy(r.as_of))} (قيمة المخزون ${r.stock_value.toFixed(2)} ج)</h2>
         <div class="totals">${r.summary.map((s) => `<div>${esc(s.label)}<b>${s.value.toFixed(0)} ج</b><span class="muted">${s.items} صنف · ${s.share}%</span></div>`).join("")}
         <div>أخطاء مشتريات<b>${r.purchase_mistakes.value.toFixed(0)} ج</b><span class="muted">${r.purchase_mistakes.items} صنف اشتُري ولم يُبع</span></div>
         <div>منتهي<b>${r.expiry.expired_value.toFixed(0)} ج</b><span class="muted">وخلال 6 أشهر ${r.expiry.within_6_months_value.toFixed(0)} ج</span></div></div>
@@ -8482,8 +8485,8 @@ async function viewHikmaClaim() {
       await load(REGEN);
     } catch (er) { toast(er.message, true); }
   }));
-  $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
-  $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
+  $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, rangeText(R.from, R.to), sheets(false)));
+  $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, `${rangeText(R.from, R.to)} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
   // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
   // already showed — so the link in «المزيد» lands on a figure and not on a form waiting for «اعرض».
   // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
@@ -9441,12 +9444,12 @@ async function viewProcurement() {
       if (!li) return;
       if (it.date) {
         const when = Object.assign(document.createElement("span"), { className: "prCheap muted" });
-        when.textContent = ` · بسعر شراء ${it.date}`;
+        when.textContent = ` · بسعر شراء ${dmy(it.date)}`;
         li.append(when);
       }
       if (!it.cheaper) return;
       const span = Object.assign(document.createElement("span"), { className: "prCheap" });
-      span.textContent = ` · أرخص عند ${it.cheaper.supplier || "مورد تاني"} بـ ${money(it.cheaper.diff)} ج${it.cheaper.date ? ` (سعر ${it.cheaper.date})` : ""}`;
+      span.textContent = ` · أرخص عند ${it.cheaper.supplier || "مورد تاني"} بـ ${money(it.cheaper.diff)} ج${it.cheaper.date ? ` (سعر ${dmy(it.cheaper.date)})` : ""}`;
       li.append(span);
     }));
     if (tot) tot.innerHTML = `<b>${esc(`إجمالي الطلبية التقديري: ${money(r.total)} ج`)}</b>${r.unknown ? ` · ${esc(`${r.unknown} سطر بدون سعر معروف`)} ${esc("(مش داخل في الإجمالي)")}` : ""}
@@ -12695,7 +12698,7 @@ async function estockReportBelow(box, f, t, ours) {
     ${ours != null && sales !== null && !bad ? `<p><b>مبيعات الفترة قبل المرتجع، البرنامج + إي ستوك: ${money(ours + sales)} ج</b></p>` : ""}
     ${bad ? `<p class="badge b-warn">⚠ ${bad} فاتورة إي ستوك إجماليها مش مقروء: محسوبة في العدد ومش في المبلغ، ومفيش جمع مع البرنامج</p>` : ""}
     <div class="tablewrap"><table><thead><tr><th>${by === "day" ? "اليوم" : "الشهر"}</th><th>فواتير</th><th>المبيعات</th><th>المرتجع بتاريخه</th>${buy ? "<th>المشتريات</th>" : ""}</tr></thead><tbody>
-    ${per.rows.map((r) => `<tr><td>${esc(r.period)} ${ES_BADGE}</td><td class="num">${r.sales_count || 0}</td><td class="num">${esMoney(r.sales || "0.00")}${warn(r.sales_unreadable)}</td>
+    ${per.rows.map((r) => `<tr><td>${esc(dmy(r.period))} ${ES_BADGE}</td><td class="num">${r.sales_count || 0}</td><td class="num">${esMoney(r.sales || "0.00")}${warn(r.sales_unreadable)}</td>
       <td class="num">${esMoney(r.returns || "0.00")}${warn(r.returns_unreadable)}</td>${buy ? `<td class="num">${esMoney(r.purchases || "0.00")}${warn(r.purchases_unreadable)}</td>` : ""}</tr>`).join("")}</tbody>
     <tfoot><tr><th>الإجمالي</th><th class="num">${T.sales_count || 0}</th><th class="num">${esMoney(T.sales || "0.00")}</th><th class="num">${esMoney(T.returns || "0.00")}</th>${buy ? `<th class="num">${esMoney(T.purchases || "0.00")}</th>` : ""}</tr></tfoot></table></div>
     <p class="muted"><span>أرقام إي ستوك زي ما هي، للاطلاع: مش داخلة في الخزينة ولا الأرصدة ولا أرقام البرنامج فوق.</span> <span>مرتجع إي ستوك محسوب بتاريخ رجوعه، وربح إي ستوك مش محسوب هنا.</span></p>`;
@@ -13230,7 +13233,7 @@ async function viewShortages() {
     try { await api(`/api/items/${encodeURIComponent(r.id)}/shortage-note`, { method: "POST", body: { note, qty: qty || null } }); viewShortages(); }
     catch (er) { toast(er.message, true); }
   }));
-  wireTools("short", () => ({ title: "النواقص", subtitle: isoDay(new Date()), el: $("#shRep"), sheets: [
+  wireTools("short", () => ({ title: "النواقص", subtitle: dmy(isoDay(new Date())), el: $("#shRep"), sheets: [
     { name: "النواقص", columns: [Tx("الصنف"), Tx("السبب"), Tx("الرصيد"), Tx("حد الطلب"), Tx("المبيع في 60 يومًا"), Tx("المقترح"), N("المقترح بالوحدة"), M("سعر الجمهور"), Tx("آخر مورد"), Tx("تاريخ آخر شراء"), { label: "خصم آخر مرة %", type: "num" }, M("سعر الصيدلي آخر مرة"), Tx("ملاحظة النواقص"), N("الكمية المطلوبة")],
       rows: items.map((r) => [r.name_en || r.name_ar, r.reasons.map((x) => SH_REASON[x][1].replace(/^[⚠✕] /, "")).join("، "), fmtStock(r.stock, it(r)) || "0",
         r.min_stock ? fmtStock(r.min_stock, it(r)) : "", fmtStock(r.sold_60d, it(r)) || "0", r.suggest_base ? fmtStock(r.suggest_base, it(r)) : "", r.suggest_base || "", r.public_price ?? "", r.last_supplier || "", r.last_date || "",
@@ -14001,7 +14004,7 @@ async function viewCustomers(filter = "") {
     cur = { list, f };
     $("#cuBody").innerHTML = list.map((c) => `<tr class="clickable" data-go="${esc(c.id)}"><td class="num">${esc(c.estock_code ?? "")}</td><td><b>${esc(c.name)}</b>${c.name_alt ? `<div class="muted small">${esc(c.name_alt)}</div>` : ""}</td><td dir="ltr">${[c.phone, c.phone2, c.phone3].filter(Boolean).map(esc).join("<br>")}</td>
       <td>${c.balance > 0 ? `<span class="badge b-err">✕ ${money(c.balance)}</span>` : c.balance < 0 ? `<span class="badge b-warn">له <bdi>${money(-c.balance)}</bdi></span>` : `<span class="ok">✓ لا يوجد</span>`}</td>
-      <td>${c.next_refill ? `<span class="badge ${c.next_refill <= today ? "b-err" : "b-warn"}">${c.next_refill <= today ? "✕ فات موعده" : "⚠"} ${esc(c.next_refill)}</span>` : "—"}</td></tr>`).join("")
+      <td>${c.next_refill ? `<span class="badge ${c.next_refill <= today ? "b-err" : "b-warn"}">${c.next_refill <= today ? "✕ فات موعده" : "⚠"} ${esc(dmy(c.next_refill))}</span>` : "—"}</td></tr>`).join("")
       || `<tr><td colspan="5" class="muted">لا يوجد عملاء</td></tr>`;
     document.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/customers/${tr.dataset.go}`; }));
 
@@ -14187,7 +14190,7 @@ async function viewCustomer(id) {
     if (!usualBox?.isConnected) return;
     usualBox.innerHTML = `<h2>أدوية العميل <span class="muted small">(آخر 6 شهور)</span></h2>${items.length ? `<table><thead><tr><th>الصنف</th><th>مرات الشراء</th><th>آخر مرة</th><th>الكمية المعتادة</th><th>ميعاد الطلب الشهري</th><th>متوفر؟</th></tr></thead><tbody>
       ${items.map((x) => `<tr><td>${itemHtml(x)}</td><td class="num">${x.times}</td><td>${esc(dayDmy(x.last_at))}</td><td>${esc(fmtStock(x.last_qty || 1, x))}</td>
-        <td>${x.refill_due ? `${esc(x.refill_due)}${x.refill_days_left <= 0 ? ` <span class="badge b-warn">جه ميعاده</span>` : ""}` : "—"}</td><td>${x.in_stock ? "✓" : `<span class="badge b-err">لا</span>`}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">مفيش مشتريات في آخر 6 شهور</p>`}`;
+        <td>${x.refill_due ? `${esc(dmy(x.refill_due))}${x.refill_days_left <= 0 ? ` <span class="badge b-warn">جه ميعاده</span>` : ""}` : "—"}</td><td>${x.in_stock ? "✓" : `<span class="badge b-err">لا</span>`}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">مفيش مشتريات في آخر 6 شهور</p>`}`;
   }).catch(() => { if (usualBox?.isConnected) usualBox.remove(); });
   $("#cPrep")?.addEventListener("click", async () => {
     try { const r = await api(`/api/customers/${id}/refills`, { method: "POST", body: { prepare: true } }); await toPos(r.sale_id); } catch (err) { toast(err.message, true); }
@@ -14481,7 +14484,7 @@ async function exportXlsx(filename, subtitle, sheets) {
       body: JSON.stringify({ filename, title: `${ME.organization.name} — ${filename}`, subtitle, sheets }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error?.message || "فشل التصدير");
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(await r.blob()); a.download = `${filename.replace(/[\\/:*?"<>|]/g, " ")}.xlsx`;
+    a.href = URL.createObjectURL(await r.blob()); a.download = `${filename.replace(/(\d{2})\/(\d{2})\/(\d{4})/g, "$1-$2-$3").replace(/[\\/:*?"<>|]/g, " ")}.xlsx`;
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
   } catch (err) { toast(err.message, true); }
@@ -14999,12 +15002,12 @@ async function viewReports() {
     // the bottom strip opens this screen: go straight to the expiry list it was counting
     if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "center" }); }
     const today = isoDay(new Date());
-    wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${today}`, el: $("#rExpBox"), sheets: [
+    wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${dmy(today)}`, el: $("#rExpBox"), sheets: [
       { name: "الصلاحية", columns: [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
         rows: s.expiring.map((e) => [e.name_en || e.name_ar, e.batch_no || "", e.expiry_date, e.days_left, e.qty, fmtStock(e.qty, it(e)), e.value]) },
       // the sheet holds the first 500 of a cut list: the file itself says so (M-044)
       ...(cutNotes.length ? [{ name: "ملاحظة", columns: [Tx("ملاحظة")], rows: cutNotes.map((t) => [t]) }] : [])] }));
-    if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: today, el: $("#rValBox"), sheets: [
+    if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: dmy(today), el: $("#rValBox"), sheets: [
       { name: "قيمة المخزون", columns: [Tx("القسم"), N("أصناف"), M("بالتكلفة"), M("بسعر الجمهور")],
         // the two lines the screen says under this table, in the same shape as the rows above it: the costless
         // items keep their count and the public-price value standing on them, and the expected profit is the
@@ -15089,7 +15092,7 @@ async function viewStaff(month) {
       <table class="mt"><tbody>${p.attendance.map((x) => `<tr><td>${esc(dmy(x.day))}</td><td>${tm(x.check_in)} <bdi>←</bdi> ${tm(x.check_out)}</td><td>${x.source === "owner" ? `<span class="badge b-warn">⚠ تعديل: ${esc(x.note || "")}</span>` : x.source === "phone" ? "هاتف" : "الكمبيوتر"}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table></details>
   </section>`; }).join("") || `<section class="panel"><p class="muted">لا يوجد موظفون — أضفهم من «المستخدمون».</p></section>`}`;
   $("#stM").addEventListener("change", (e) => viewStaff(e.target.value));
-  wireTools("pay", () => ({ title: "الحضور والرواتب", subtitle: `شهر ${month}`, el: app, sheets: [
+  wireTools("pay", () => ({ title: "الحضور والرواتب", subtitle: `شهر ${dmy(month)}`, el: app, sheets: [
     { name: "الرواتب", columns: [Tx("الموظف"), Tx("النوع"), M("الأساسي"), N("أيام العمل"), N("حضر (يوم)"), { label: "ساعات", type: "num" }, N("غياب (يوم)"), M("خصم الغياب"), M("السلف"), M("المكافأة"), M("الخصم"), M("الصافي"), Tx("الحالة")],
       rows: r.people.map((p) => [p.full_name, p.role_name, p.monthly_salary, p.work_days, p.days_present, p.hours, p.suggested.missing_days, p.suggested.absence_deduction, p.advances,
         p.payroll?.bonus || 0, p.payroll?.deduction || 0, p.payroll ? p.payroll.net : p.suggested.net, p.payroll ? (p.payroll.status === "paid" ? "صُرف" : "معتمد") : "مقترح"]) },
