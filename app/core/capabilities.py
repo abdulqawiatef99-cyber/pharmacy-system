@@ -10,7 +10,9 @@ A screen shows a control only for a name it finds here.
 """
 
 # name -> (table, column). The column must exist in the migrated schema; tests/test_capabilities.py proves it.
-FIELDS: dict[str, tuple[str, str]] = {}
+FIELDS: dict[str, tuple[str, str]] = {
+    "purchase_unit_tax_milli": ("purchase_invoice_lines", "unit_tax_milli"),       # 0066: the tax of one box, three decimals
+}
 
 
 def names() -> list[str]:
