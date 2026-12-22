@@ -83,7 +83,8 @@ def base_tables():
         {"branch_id": "3", "details_id": "2", "sales_id": "1", "product_id": "3", "amount": "1", "sale_unit_change": "2",
          "sale_unit": "2", "sell_price": "70.0000", "insert_date": SOLD}]
     t["Back_sales_header"] = [{"back_sales_id": "1", "sales_id": "1", "customer_id": "1", "total_bill_net": "30.0000"}]
-    t["Back_Sales_details"] = [{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1"}]
+    t["Back_Sales_details"] = [{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1",
+                                "back_price": "30.0000"}]
     t["Purchase_header"] = [{"purchase_id": "1", "vendor_id": "1", "total_bill": "500.0000", "bill_date": OLD}]
     t["Purchase_details"] = [{"details_id": "1", "purchase_id": "1", "product_id": "1", "amount": "20", "buy_price": "24.0000"}]
     # E-Stock's signs (summary.txt ranges): a charge is + in one column, a payment - in the other
