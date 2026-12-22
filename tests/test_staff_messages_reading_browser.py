@@ -49,6 +49,22 @@ READING = OPEN + r"""
   out.left = await waiting();
 """ + book.TAIL
 
+LONG = OPEN + r"""
+  const top = () => p.evaluate(() => [Math.round(document.querySelector('#stmList').scrollTop), Math.round(scrollY)]);
+  await talk();
+  await upTo(5);
+  // up to the first line of a message longer than the screen: its end is below
+  await p.evaluate(() => { const list = document.querySelector('#stmList'), last = list.lastElementChild;
+    list.scrollTop = Math.max(0, last.offsetTop - list.offsetTop); last.scrollIntoView({ block: 'start' }); });
+  await p.waitForTimeout(400);
+  const at = await top();
+  await behind('one');
+  await upTo(6);
+  await p.waitForTimeout(700);
+  out.moved = JSON.stringify(at) !== JSON.stringify(await top());
+  out.waiting = [await waiting(), await p.locator('#stmNew').isVisible()];
+""" + book.TAIL
+
 WRITING = OPEN + r"""
   await talk();
   await p.route('**/api/staff-messages', async (r) => { if (r.request().method() !== 'POST') return r.continue();
@@ -95,6 +111,19 @@ class TestReadingAMessage(APICase):
 
     def test_on_a_phone(self):
         self.reading(390)
+
+    def test_a_long_last_message_is_not_taken_from_him_by_the_next_one(self):
+        """Codex on 915: its first line in sight is not the end of the conversation."""
+        for width in (390, 1366):
+            with self.subTest(width=width):
+                self.tearDown()
+                self.setUp()
+                for n in range(4):
+                    self.write(n)
+                messages.post(self.db, self.mona, self.ctx.user_id, "\n".join(f"سطر {n}" for n in range(60)))
+                out = self.run_steps(LONG, width, one=lambda: self.write(9))
+                self.assertFalse(out["moved"], "the screen moved while he was reading")
+                self.assertEqual(out["waiting"], [1, True], out)
 
     def test_what_he_writes_while_a_message_is_on_its_way_stays(self):
         out = self.run_steps(WRITING, 1366)
