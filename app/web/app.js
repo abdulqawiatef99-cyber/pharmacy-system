@@ -8620,11 +8620,11 @@ async function viewSupplierLists() {
 
   // ---- a new list: read it, let the person see the columns, then keep it
   const form = $("#slForm");
-  const send = (path, extra = {}) => {
+  const send = (url, extra = {}) => {
     const fd = new FormData();
     fd.set("file", form.file.files[0]); fd.set("supplier_id", form.supplier_id.value); fd.set("list_date", isoDmy(form.list_date));
     Object.entries(extra).forEach(([k, v]) => { if (v) fd.set(k, v); });
-    return api(path, { method: "POST", form: fd });
+    return api(url, { method: "POST", form: fd });
   };
   const chosen = () => {
     const m = {}; $("#slRead").querySelectorAll("[data-col]").forEach((x) => { if (x.value) m[x.dataset.col] = x.value; });
