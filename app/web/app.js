@@ -9986,6 +9986,9 @@ function keepTyping(draw, custBefore) {
 }
 
 function drawPos(tabs) {
+  // an empty invoice asked for on the way in is waited for, and he may have gone on by then: the sale screen is drawn only
+  // while it is the screen he is on. The invoice waits in its tab
+  if (TAB_BLOCKED || !routeHash().startsWith("#/pos")) return;
   app.innerHTML = `
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
