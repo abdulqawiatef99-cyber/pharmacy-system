@@ -6,6 +6,7 @@ the reading below came to what was really bought in the same months; the old one
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from app.core import audit
 from app.core.errors import Conflict, ValidationFailed
 from app.dataimport import estock_history as eh
 from app.dataimport.estock_units import SoldUnits
@@ -35,6 +36,15 @@ def sale(t, sid, pid, amount, unit, price, *, cost="", at="2026-11-10T11:00:00.0
     if factor:
         row["sale_unit_change"] = factor(per, small)
     t["Branches_sales_details"].append(row)
+
+
+def back(t, sid, pid, amount, money, **doc):
+    """One of E-Stock's own return documents: it names the invoice and the product, never the line."""
+    n = str(len(t["Back_sales_header"]) + 1)
+    t["Back_sales_header"].append({"back_sales_id": n, "sales_id": str(sid), "customer_id": "1", "total_bill_net": money,
+                                   "insert_date": "2026-11-11T10:00:00.000"})
+    t["Back_Sales_details"].append({"back_sales_id": n, "sales_id": str(sid), "product_id": str(pid),
+                                    "back_amount": str(amount), **doc})
 
 
 def archive(factor=PER_BOX, votes=25):
@@ -97,9 +107,7 @@ class TestTheOrdersDemand(Case):
         t = archive()
         sale(t, 1, 10, 5, SACHET, "12.0000", back_amount="2", back_unit_change="24")       # on the line itself
         sale(t, 2, 10, 4, SACHET, "12.0000")                                               # and by a return document
-        t["Back_sales_header"].append({"back_sales_id": "7", "sales_id": "2", "customer_id": "1",
-                                       "total_bill_net": "12.0000", "insert_date": "2026-11-11T10:00:00.000"})
-        t["Back_Sales_details"].append({"back_sales_id": "7", "sales_id": "2", "product_id": "10", "back_amount": "1"})
+        back(t, 2, 10, 1, "12.0000")
         self.assertEqual(self.months(t), {"2026-11": (5 - 2) + (4 - 1)})
 
     def test_a_shelf_that_lasts_two_months_is_not_ordered_again(self):
@@ -116,13 +124,70 @@ class TestTheOrdersDemand(Case):
         self.assertIsNone(row, "38 sachets cover a month of 14: nothing to order")
 
 
-class TestAReturnOnAnOldInvoice(Case):
+class Old(Case):
     def setUp(self):
         super().setUp()
         CashDrawer(self.db).open(self.ctx, 100000)
 
     def ready(self, t):
         self.assertTrue(self.run_import(tables=t)["ok"])
+
+    def lines(self, sid):
+        return [(l["sold_units"], l["returned_units"]) for l in er.invoice_lines(self.db, self.ctx, str(sid))]
+
+    def claimed(self):
+        """{invoice: (quantity, money, cost)} of the old lines on the claim of the customer's contract."""
+        cust = self.db.one("SELECT id, contract_id FROM customers WHERE name='أحمد تجربة'")
+        kid = cust["contract_id"] or contracts.save(self.db, self.ctx, {"name": "مستشفى تجربة"})[0]["id"]
+        contracts.link_customer(self.db, self.ctx, cust["id"], kid)
+        return {r["invoice"]: (r["qty"], r["sale"], r["cost"]) for r in
+                contracts.claim(self.db, self.ctx, kid, "2026-11-01", "2026-11-30")["lines"] if r["source"] == "estock"}
+
+
+class TestWhatCameBack(Old):
+    """A return is written in a unit of its own: 24 sachets sold, the box taken back as 1 (independent review of 913)."""
+
+    def test_a_box_back_from_sachets_and_sachets_back_from_a_box(self):
+        t = archive()
+        sale(t, 1, 10, 48, SACHET, "12.0000", back_amount="1", back_unit_change="1", back_price="288.0000")
+        sale(t, 2, 10, 1, BOX, "288.0000", back_amount="3", back_unit_change="24", back_price="12.0000")
+        sale(t, 3, 10, 24, SACHET, "12.0000")
+        back(t, 3, 10, 1, "288.0000", back_unit_change="1")
+        sale(t, 4, 10, 1, BOX, "288.0000")
+        back(t, 4, 10, 6, "72.0000", back_unit_change="24")
+        self.assertEqual(self.months(t), {"2026-11": 24 + 21 + 0 + 18})
+        self.assertEqual([self.lines(n) for n in (1, 2, 3, 4)], [[(48, 24)], [(24, 3)], [(24, 24)], [(24, 6)]])
+        self.assertEqual(self.claimed(), {"1": ("24", "288.00", None), "2": ("0.875", "252.00", None),
+                                          "4": ("0.75", "216.00", None)})
+
+    def test_with_no_unit_written_its_price_or_what_was_sold_says_it(self):
+        t = archive()
+        sale(t, 1, 10, 24, SACHET, "12.0000")
+        back(t, 1, 10, 1, "288.0000", back_price="288.0000")           # the box
+        sale(t, 2, 10, 24, SACHET, "12.0000")
+        back(t, 2, 10, 1, "10.8000", back_price="10.8000")             # a sachet, a tenth taken off
+        sale(t, 3, 10, 3, SACHET, "12.0000")
+        back(t, 3, 10, 1, "12.0000")                                   # no price: three sachets never held a box
+        sale(t, 4, 10, 1, BOX, "288.0000")
+        back(t, 4, 10, 3, "36.0000")                                   # and one box never held three
+        self.ready(t)
+        self.assertEqual([self.lines(n) for n in (1, 2, 3, 4)], [[(24, 24)], [(24, 1)], [(3, 1)], [(24, 3)]])
+
+    def test_a_return_that_could_be_a_box_or_a_sachet_is_not_paid_again(self):
+        t = archive()
+        sale(t, 1, 10, 24, SACHET, "12.0000")
+        sale(t, 1, 11, 4, BOX, "90.0000", small=30, details_id="2")    # the rest of the invoice's cash
+        t["Sales_header"].pop()
+        t["Sales_header"][-1].update(total_bill_net="648.0000", bill_cash="648.0000")
+        back(t, 1, 10, 1, "288.0000")
+        self.ready(t)
+        with self.assertRaises(ValidationFailed) as e:
+            er.return_items(self.db, self.ctx, "1", {"1": 23}, reason="تجربة", key="a")
+        self.assertEqual(e.exception.code, "fractional_line")
+        self.assertEqual(er.return_items(self.db, self.ctx, "1", {"2": 30}, reason="تجربة", key="b")["refund"], 9000)
+
+
+class TestAReturnOnAnOldInvoice(Old):
 
     def test_sachets_come_back_as_sachets_at_their_own_price_and_cost(self):
         t = archive()
@@ -157,13 +222,22 @@ class TestAReturnOnAnOldInvoice(Case):
         t = archive()
         sale(t, 1, 10, 3, SACHET, "12.0000", cost="9.4800")
         self.ready(t)
-        cust = self.db.one("SELECT id FROM customers WHERE name='أحمد تجربة'")["id"]
-        kid = contracts.save(self.db, self.ctx, {"name": "مستشفى تجربة"})[0]["id"]
-        contracts.link_customer(self.db, self.ctx, cust, kid)
         er.return_items(self.db, self.ctx, "1", {"1": 1}, reason="تجربة", key="b")
-        lines = [r for r in contracts.claim(self.db, self.ctx, kid, "2026-11-01", "2026-11-30")["lines"]
-                 if r["source"] == "estock"]
-        self.assertEqual([(r["qty"], r["sale"], r["cost"]) for r in lines], [("2", "24.00", "18.96")])
+        self.assertEqual(self.claimed(), {"1": ("2", "24.00", "18.96")})
+
+    def test_a_return_recorded_before_the_unit_was_read_counts_what_really_came_back(self):
+        """One sachet of three, as the program wrote it until 22/12/2026: 24 units of 72."""
+        t = archive()
+        sale(t, 1, 10, 3, SACHET, "12.0000", cost="9.4800")
+        self.ready(t)
+        with self.db.transaction():
+            audit.record(self.db, self.ctx, er.ACTION, "estock_sale", "1", after={
+                "return_id": "r", "refund": 1200, "parts": {"account": 0, "cash": 1200, "card": 0}, "lines": {"1": 24},
+                "key": "old", "line_refunds": {"1": 1200}})
+        self.assertEqual(self.lines(1), [(3, 1)])
+        self.assertEqual(self.claimed(), {"1": ("2", "24.00", "18.96")})
+        self.assertEqual(er.return_items(self.db, self.ctx, "1", {"1": 2}, reason="تجربة", key="new")["refund"], 2400)
+        self.assertEqual((self.lines(1), self.claimed()), ([(3, 3)], {}))
 
 
 class TestTheReading(Case):
@@ -179,6 +253,23 @@ class TestTheReading(Case):
         self.assertEqual(u.per_box("10", "24", "12.0000", ""), (24, True))              # its price says it
         self.assertEqual(u.per_box("10", "24", "", ""), (1, False))                     # nothing says it
         self.assertEqual(u.per_box("2", "", "1.0000", ""), (1, True))                   # one unit only: a box
+
+    def test_a_column_of_ones_is_not_believed_because_most_sales_are_boxes(self):
+        t = archive(votes=0)
+        for n in range(100):
+            unit, price = (BOX, "90.0000") if n % 20 else (("2", 3), "30.0000")
+            sale(t, 900 + n, 11, 1, unit, price, at="2026-03-05T10:00:00.000", factor=ALWAYS_ONE, small=30)
+        u = self.units(t)
+        self.assertEqual((u.reading, u.clear), (None, 100))
+        self.assertEqual(u.per_box("11", "1", "30.0000", ""), (3, True))
+
+    def test_smallest_units_are_read_on_the_card_only_while_it_still_fits(self):
+        """Two strips in the box when it was sold (2 of the smallest), three of ten on the card today."""
+        u = self.units(archive(SMALLEST))
+        self.assertEqual(u.reading, "smallest")
+        self.assertEqual(u.per_box("11", "2", "90.0000", ""), (1, True))                # 30/2 = 15: not a unit it has
+        self.assertEqual(u.per_box("11", "10", "30.0000", ""), (3, True))
+        self.assertEqual(u.per_box("11", "10", "90.0000", ""), (3, False))              # the price says a box
 
     def test_an_id_with_a_decimal_point_is_the_same_item(self):
         u = self.units(archive())
