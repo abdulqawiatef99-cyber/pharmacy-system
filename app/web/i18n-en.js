@@ -5114,4 +5114,6 @@ window.I18N_EN = {
 "رسالة أو مهمة لموظف": "Message or task to a staff member",
 "تغيير حالة مهمة": "Task state change",
 "رسائل جديدة بالأسفل ↓": "New messages below ↓",
+"باقي الخانات ▾": "Other boxes ▾",
+"باقي الخانات ▴": "Other boxes ▴",
 };

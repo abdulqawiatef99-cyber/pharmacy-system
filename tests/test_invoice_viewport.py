@@ -43,7 +43,7 @@ const { chromium } = require('playwright');
       actionVisible: btn.top >= header && btn.bottom <= innerHeight,
       y: scrollY,
       scroll: pane.scrollTop,
-      minButton: Math.min(...[...rows[1].querySelectorAll('button')].map((b) => b.offsetHeight)),
+      minButton: Math.min(...[...rows[1].querySelectorAll('button')].filter((b) => b.getClientRects().length).map((b) => b.offsetHeight)),
       minText: Math.min(...[...rows[1].querySelectorAll('td, td *'), ...t.tHead.querySelectorAll('th')]
         .filter((el) => el.getClientRects().length && !el.classList.contains('sr'))
         .map((el) => parseFloat(getComputedStyle(el).fontSize))),

@@ -981,6 +981,24 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .cnt-list td:nth-child(3), .cnt-list th:nth-child(3) { inline-size: 26%; }
 }
 
+/* ---------------------------------------------------------------- سطر فاتورة الشراء في الموبايل (390px)
+   «قرار المدير والنماذج، المالك لسه ماجربوش». One line is a card of five boxes and a row of buttons; the other boxes
+   open under it with «باقي الخانات» (app.js PU_REST). Nothing here reaches a screen wider than 700px except the
+   first rule, which keeps that button off it. */
+.pu-rest { display: none; }
+@media screen and (max-width: 700px) {
+  #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
+  #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+  .purchase-workspace .lines tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .purchase-workspace .lines td { min-inline-size: 0; }
+  .purchase-workspace .lines td :is(input, select) { inline-size: 100%; max-inline-size: none; }
+  .purchase-workspace .lines td.pacts { grid-column: 1 / -1; order: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .purchase-workspace .lines td[data-rest] { order: 2; }
+  .purchase-workspace .lines tr:not([data-rest-open]) td[data-rest] { display: none; }
+  .purchase-workspace .lines td.ptax { grid-column: 1 / -1; }
+  .pu-rest { display: inline-flex; align-items: center; }
+}
+
 @media print {
   .invoice-workspace { display: block; padding: 0; }
   .invoice-side, .pos-work, .invoice-side-scroll, .invoice-lines, .purchase-workspace .invoice-lines {
