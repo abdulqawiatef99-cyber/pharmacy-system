@@ -1,7 +1,7 @@
 """The item card's twelve months read the same source as the purchases plan (demand.monthly): an item sold in the old
 E-Stock archive no longer shows nothing for the months before the move, and no sale is counted twice around the move.
 Invented data; the archive is built by the real move, its lines as the old program writes them: the amount is in the
-unit that was sold (a box line: 1 box; a strip line: 1 strip, with the strips of a box beside it)."""
+unit that was sold, at that unit's price (a box line: 1 box; a strip line: 1 strip, with the strips of a box beside it)."""
 import os
 import random
 import sqlite3
@@ -22,7 +22,7 @@ from app.sales.service import Sales
 from tests.test_estock_db_import import Base, base_tables
 
 TODAY = date(2026, 11, 22)
-PER_BOX = {"1": 3, "3": 14}                      # base_tables(): products 1 (code 100) and 3 (code 102)
+SMALL = {"1": ("2", 3), "3": ("3", 14)}         # base_tables(): product 1 (code 100) by the strip, 3 (102) by the tablet
 
 
 class OldSales(Base):
@@ -30,24 +30,23 @@ class OldSales(Base):
         super().setUp()
         demand._cache.clear()
         self.t, self.n = base_tables(), 100
+        self.box = {p["product_id"]: Decimal(p["sell_price"]) for p in self.t["Products"]}
         for name in ("Sales_header", "Branches_sales_details", "Back_Sales_details"):
             self.t[name] = []                          # only the invoices a test writes itself
 
-    def old(self, day, product="1", *, boxes=None, strips=None, back=None):
-        """One old invoice with one line."""
+    def old(self, day, product="1", *, boxes=0, small=0, back="0", box_price=None):
+        """One old invoice with one line: whole boxes, or so many of the small unit. box_price: before a price rise."""
         self.n += 1
         sid, at = str(self.n), f"{day} 12:00:00.000"
-        price = Decimal("42.00")
-        self.t["Sales_header"].append({"sales_id": sid, "store_id": "1", "customer_id": "0", "total_bill_net": "42.0000",
-                                       "insert_date": at, "ticket_name": "", "ticket_id": "", "ticket_num": ""})
-        line = {"branch_id": "3", "details_id": f"d{sid}", "sales_id": sid, "product_id": product, "insert_date": at,
-                "back_amount": back or "0"}
-        if boxes:
-            line |= {"amount": str(boxes), "sale_unit": "1", "sale_unit_change": "1", "sell_price": f"{price:.4f}"}
-        else:
-            line |= {"amount": str(strips), "sale_unit": "2", "sale_unit_change": str(PER_BOX[product]),
-                     "sell_price": f"{price / PER_BOX[product]:.4f}"}
-        self.t["Branches_sales_details"].append(line)
+        unit, per = ("1", 1) if boxes else SMALL[product]
+        amount, price = boxes or small, Decimal(box_price or self.box[product]) / per
+        self.t["Sales_header"].append({"sales_id": sid, "store_id": "1", "customer_id": "0", "insert_date": at,
+                                       "total_bill_net": f"{amount * price:.4f}", "ticket_name": "", "ticket_id": "",
+                                       "ticket_num": ""})
+        self.t["Branches_sales_details"].append({
+            "branch_id": "3", "details_id": f"d{sid}", "sales_id": sid, "product_id": product, "insert_date": at,
+            "amount": str(amount), "sale_unit": unit, "sale_unit_change": str(per), "sell_price": f"{price:.4f}",
+            "back_amount": back})
         return sid
 
     def moved(self):
@@ -92,8 +91,8 @@ class OldSales(Base):
         rnd = random.Random(3)
         for _ in range(120):
             day, product = date(2025, 11, 10) + timedelta(days=rnd.randrange(375)), rnd.choice("13")
-            kind = {"boxes": rnd.randint(1, 3)} if rnd.random() < .5 else {"strips": rnd.randint(1, 4)}
-            sid = self.old(day.isoformat(), product, **kind, back="1" if rnd.random() < .15 else None)
+            kind = {"boxes": rnd.randint(1, 3)} if rnd.random() < .5 else {"small": rnd.randint(1, 4)}
+            sid = self.old(day.isoformat(), product, **kind, back="1" if rnd.random() < .15 else "0")
             if rnd.random() < .2:                                      # an id the export wrote as a decimal number
                 self.t["Branches_sales_details"][-1]["product_id"] = f"{product}.0"
             if rnd.random() < .15:                                     # some came back on a paper of their own
@@ -116,6 +115,16 @@ class OldSales(Base):
         want = self.plan_months("102")
         self.assertGreaterEqual(len(want), 10)
         self.assertEqual({mo: q for mo, (q, _) in self.card("102").items()}, want)
+
+    def test_a_box_sold_before_a_price_rise_is_one_figure_on_both(self):
+        """What the reader learns from the whole archive holds for the card too: this box cost 75.00 when it was sold and
+        140.00 now, half a box by its price alone; the other items' lines say how the old program counts its units."""
+        for n in range(30):
+            self.old("2026-07-05", **({"small": 1} if n % 3 == 0 else {"boxes": 1}))
+        self.old("2026-08-09", "3", boxes=1, box_price="75.00")
+        self.moved()
+        self.assertEqual(self.plan_months("102"), {"2026-08": 14})
+        self.assertEqual(self.card("102"), {"2026-08": (14, "import")})
 
     def test_an_uploaded_month_counts_only_where_the_archive_does_not(self):
         self.old("2026-05-10", boxes=1)

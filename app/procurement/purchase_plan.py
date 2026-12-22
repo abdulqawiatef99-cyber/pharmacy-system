@@ -918,15 +918,15 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     used = sorted({(r["best"] or {}).get("supplier_id") for r in rows} - {None},  # empty without costs.read
                   key=lambda s: sups[s]["name"] if s in sups else "")
     lap("rows")
-    return {"rows": rows, "months": months, "periods": list(PERIODS), "period_default": PERIOD_DEFAULT,
+    return {"rows": rows, **({"sold_out": ran_out} if look else {}),
+            "months": months, "periods": list(PERIODS), "period_default": PERIOD_DEFAULT,
             "counts": counts, "ask_about": ask_about, "check_names": check, "expensive_from": expensive_from,
             "keep_box": {"enabled": rule["enabled"], "can_switch": bool(ctx.is_owner and ctx.can("settings.manage")),
                          "can_pick": ctx.can("purchases.approve"), "own": len(rule["items"])},
             "check_discounts": check_discounts, "discount_ceiling_bp": ceiling,
             "suppliers": [{"id": s, "name": sups[s]["name"], "kind": sups[s]["supplier_type"]} for s in used],
             "all_suppliers": [{"id": k, "name": v["name"]} for k, v in sups.items() if v["is_active"]],
-            "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm,
-            **({"sold_out": ran_out} if look else {})}
+            "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm}
 
 
 # ------------------------------------------------------------------ what the split costs (night 05/12, P2)

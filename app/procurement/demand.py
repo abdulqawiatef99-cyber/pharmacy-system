@@ -211,7 +211,7 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
         pack, _ = _program_items(db, ctx.org_id)
         arch = _archive_months(db, ctx, cut, lo=lo)
     else:
-        one, only, at = " AND {}item_id=?", (item_id,), "+m.created_at"       # +: by the item's index, not by the date's
+        one, only, at = "{}item_id=? AND ", (item_id,), "+m.created_at"       # +: by the item's index, not by the date's
         pack = {r["id"]: max(int(r["pack_size"] or 1), 1) for r in db.all(
             "SELECT id, pack_size FROM items WHERE org_id=? AND id=?", (ctx.org_id, item_id))}
         try:
@@ -233,20 +233,21 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     bounds = [_utc(f"{mo}-01T00:00:00") for mo in ms] + [_utc(_next_month(ms[-1]) + "-01T00:00:00")]
     month_of = "CASE " + " ".join("WHEN m.created_at >= ? THEN ?" for _ in ms) + " END"
     month_args = [a for i in range(len(ms) - 1, -1, -1) for a in (bounds[i], ms[i])]     # newest edge first
+    month_args += only                                                                   # then the one item asked for
     for r in db.all(
             "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.movement_type, m.qty_delta,"
             f" {month_of} mo FROM stock_movements m" + OWN_LOT +
-            f" WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND {at} >= ?"
-            f" AND {at} < ?" + PHARMACY_OWNED + one.format("m.") + ")"
+            f" WHERE {one.format('m.')}m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return')"
+            f" AND {at} >= ? AND {at} < ?" + PHARMACY_OWNED + ")"
             " SELECT item_id, mo, -sum(qty_delta) units,"
             " count(DISTINCT CASE WHEN movement_type='sale' THEN ref_id END) events FROM w GROUP BY item_id, mo",
-            (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1], *only)):
+            (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1])):
         c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Decimal(0), 0])
         c[0] += int(r["units"])
         c[1] += int(r["events"])
     first = arch.get("first")
-    for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
-                    " AND branch_id=?" + one.format(""), (ctx.org_id, ctx.branch_id, *only)):
+    for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE "
+                    + one.format("") + "org_id=? AND branch_id=?", (*only, ctx.org_id, ctx.branch_id)):
         mo = str(r["period_start"])[:7]
         if mo not in keep or str(r["period_end"])[:7] != mo:
             continue                                     # whole calendar months only (the upload is monthly)

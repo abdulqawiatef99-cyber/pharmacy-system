@@ -9322,7 +9322,7 @@ async function viewProcurement() {
     <td class="w"><div class="prMon">${r.units.map((u, k) => `<span class="${u ? "" : "muted"}"><small>${esc(st.months[k].slice(5))}</small>${u}</span>`).join("")}</div></td>
     <td><small class="lbl">آخر بيع</small>${monthOf(r.last_month)}</td>
     <td><small class="lbl">يوم النفاد</small>${r.out_on ? `<bdi dir="ltr">${esc(dmy(r.out_on))}</bdi>` : r.out_before ? `<span>قبل</span> <bdi dir="ltr">${esc(dmy(r.out_before))}</bdi>` : `<span class="muted">غير معروف</span>`}</td>
-    <td class="w">${sideCell(r)}</td><td>${qtyIn(r)}</td><td>${addBtn(r)}</td><td class="w">${supSel(r)}</td></tr>`;
+    <td class="w">${sideCell(r)}</td><td><small class="lbl">الكمية (علبة)</small>${qtyIn(r)}</td><td>${addBtn(r)}</td><td class="w"><small class="lbl">المورد</small>${supSel(r)}</td></tr>`;
   const drawSold = () => {
     $("#prSold").hidden = !st.sold;
     if (!st.sold) return;
