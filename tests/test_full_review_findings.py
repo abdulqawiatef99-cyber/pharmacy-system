@@ -3,13 +3,13 @@ off, a hidden item named through four doors, and requests of a wrong shape that 
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest import mock
 from uuid import uuid4
 
 from app.catalog import service as cat, suggest_sections
-from app.core import people
+from app.core import clock, people
 from app.core.errors import Forbidden, NotFound, ValidationFailed
 from app.finance import expenses, payroll, schedules
 from app.inventory import service as inventory
@@ -330,6 +330,18 @@ class TestAWrongShapeIsRefusedInWords(APICase):
         today = local_today()
         for path in (f"/api/sales?day={today}", f"/api/money/summary?from={today - timedelta(days=3)}&to={today}"):
             self.assertEqual(self.c.get(path, headers=H).status_code, 200, path)
+
+    def test_the_reads_on_windows(self):
+        """The pharmacy's PC: no zone names, so the machine's own clock is asked, and Windows answers a day after the year 3000 with an
+        OSError. Three reads answered 500 there (the first Windows run of release 40)."""
+        class WindowsClock(datetime):
+            def astimezone(self, tz=None):
+                if tz is None and self.year > 3000:
+                    raise OSError(22, "Invalid argument")
+                return super().astimezone(tz)
+        with mock.patch.object(clock, "PHARMACY_TZ", None), mock.patch.object(clock, "datetime", WindowsClock):
+            self.test_the_reads()
+            self.assertEqual(clock.local_day_text("3500-01-01T00:00:00.000000Z"), "3500-01-01")
 
     def test_a_fault_of_the_program_stays_a_fault(self):
         with mock.patch.object(Sales, "day_summary", side_effect=ValueError("a real one")), self.assertLogs("pharm", "ERROR"):

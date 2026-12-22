@@ -301,6 +301,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد {how} (الحد الأقصى {can} ج): أكّد وصول التحويل من صورة التحويل ثم أعد المحاولة",
         "en": "This invoice's transfer is not confirmed in full, so {how} cannot be refunded (at most {can} EGP): confirm the transfer from its photo, then try again",
     },
+    "sale.refund_over_arrived": {
+        "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد أكثر مما وصل فعلًا وما على العميل منها (المتاح الآن {limit} ج): أكّد وصول التحويل من صورته ثم أعد المحاولة",
+        "en": "This invoice's transfer is not confirmed in full, so no more can go back than what really arrived and what the customer owes on it ({limit} EGP left): confirm the transfer from its photo, then try again",
+    },
     "sale.refund_changed_amount": {
         "ar": "تغيّر مبلغ الاسترداد بعد شاشة التأكيد (من {before} ج إلى {after} ج): راجع الأرقام وأعد التأكيد",
         "en": "The refund amount changed after the confirmation screen ({before} EGP became {after} EGP): check the figures and confirm again",
@@ -2169,6 +2173,16 @@ MESSAGES.update({
     "purchase.file_already_invoice": {
         "ar": "هذا الملف سُجّل من قبل كفاتورة",
         "en": "This file was already recorded as an invoice",
+    },
+    "purchase.file_not_invoice": {
+        "ar": "هذا الملف ليس فاتورة يقرؤها البرنامج: لا يوجد فيه صنف ولا اسم مورد ولا رقم فاتورة. اختر ملف الفاتورة، أو"
+              " أدخل الفاتورة يدويًا",
+        "en": "This file is not an invoice the program can read: it has no item, no supplier's name and no invoice number."
+              " Choose the invoice's file, or enter the invoice by hand",
+    },
+    "purchase.file_not_table": {
+        "ar": "لا يمكن قراءة هذا الملف: محتواه ليس جدولًا. اختر ملف Excel (.xlsx) أو CSV",
+        "en": "This file cannot be read: what is in it is not a table. Choose an Excel (.xlsx) or CSV file",
     },
     "purchase.branch_missing": {
         "ar": "لا يوجد فرع محدد للمستخدم",

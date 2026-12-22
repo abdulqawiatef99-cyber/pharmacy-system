@@ -6,6 +6,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
+from ..core.clock import paper_day_sql
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
@@ -582,13 +583,13 @@ def invoices_for(db: Database, ctx: Context, supplier_id: str, item_id: str | No
     item_id = item_id or None
     rows = [dict(r) for r in db.all(
         "SELECT pi.id, pi.invoice_no, pi.serial_no, pi.invoice_date, pi.approved_at,"
-        " coalesce(pi.computed_total, pi.declared_total) total,"
+        f" {paper_day_sql('pi.invoice_date', 'pi.approved_at')} day, coalesce(pi.computed_total, pi.declared_total) total,"
         " EXISTS(SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id AND l.org_id=pi.org_id"
         "        AND l.item_id=?) has_item"
         " FROM purchase_invoices pi WHERE pi.org_id=? AND pi.supplier_id=? AND pi.status='approved'"
-        " ORDER BY has_item DESC, coalesce(pi.invoice_date, substr(pi.approved_at,1,10)) DESC, pi.approved_at DESC"
+        " ORDER BY has_item DESC, day DESC, pi.approved_at DESC"
         " LIMIT ?", (item_id, ctx.org_id, supplier_id, INVOICE_PICK_CAP))]
-    rows.sort(key=lambda r: (r["invoice_date"] or (r["approved_at"] or "")[:10], r["approved_at"] or ""), reverse=True)
+    rows.sort(key=lambda r: (r["day"], r["approved_at"] or ""), reverse=True)
     show = ctx.can("suppliers.pay") or ctx.can("costs.read")
     for r in rows:
         r["has_item"] = bool(r["has_item"]) if item_id else None
