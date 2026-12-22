@@ -107,6 +107,8 @@ def _hide_purchase_cost(inv: dict, lines: list[dict], issues: list[dict]) -> Non
     for line in lines:
         for key in COST_LINE_FIELDS:
             line.pop(key, None)
+        if isinstance(line.get("field_sources"), dict):
+            line["field_sources"].pop(TAX_GIVEN, None)        # a tax and its quantity: the price at the item's rate
     for key in COST_INVOICE_FIELDS:
         inv.pop(key, None)
     # An issue's figures are the same price: a total's declared / computed / difference, a line's expected / actual,
@@ -931,21 +933,22 @@ class Purchasing:
             elif "tax_amount" in changes:
                 upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
                 src["unit_tax_milli"], conf["unit_tax_milli"] = "inferred", 1.0
-            elif "qty" in changes and line.get("unit_tax_milli") is not None and qty_now:
+            elif "qty" in changes and line.get("unit_tax_milli") is not None:
                 # the line's tax follows the quantity, worked out from the figure that was GIVEN: the item's rate the
                 # button used, the box's tax the person typed, or the line's tax he typed and the quantity it was typed
                 # for. From a figure already rounded, a quantity changed and changed back does not get its money back
                 # (Codex on #903: 100 boxes at 172.76, then 101, then 100 again, owed 172.80)
                 given = src.get("unit_tax_milli")
-                if given == "rate":
-                    by_rate = True
-                elif given == "user" or not line.get("qty") or line.get("tax_amount") is None:
-                    upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
-                else:
-                    kept = src.setdefault(TAX_GIVEN, f"{line['tax_amount']}/{line['qty']}")
-                    tax0, qty0 = (int(x) for x in kept.split("/"))
-                    upd["tax_amount"] = validation.half_up_div(tax0 * qty_now, qty0)
-                src["tax_amount"], conf["tax_amount"] = "user", 1.0
+                if given not in ("rate", "user") and line.get("qty") and line.get("tax_amount") is not None:
+                    src.setdefault(TAX_GIVEN, f"{line['tax_amount']}/{line['qty']}")      # an emptied box keeps it too
+                if qty_now:
+                    by_rate = given == "rate"
+                    if given != "user" and TAX_GIVEN in src:
+                        tax0, qty0 = (int(x) for x in src[TAX_GIVEN].split("/"))
+                        upd["tax_amount"] = validation.half_up_div(tax0 * qty_now, qty0)
+                    elif not by_rate:
+                        upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
+                    src["tax_amount"], conf["tax_amount"] = "user", 1.0
             # a user edit of a price/qty invalidates previously *inferred* values
             for dep in ("unit_net_price", "discount_bp", "line_total"):
                 if dep not in changes and src.get(dep) in ("inferred", "allocated") and \
@@ -1039,6 +1042,10 @@ class Purchasing:
                 if after is None:
                     skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "no_net"})
                     continue
+                if included and abs(before - after) <= validation.line_tax_tolerance(l["qty"], after)[0] \
+                        and validation.line_total_mismatch({**l, "tax_amount": after}, vat_button=True) \
+                        and not validation.line_total_mismatch(l, vat_button=True):
+                    after = before          # the paper rounded its tax a piaster the other way, and its line adds up as it is
                 plan.append({"line_id": l["id"], "line_no": l["line_no"], "vat_bp": rate,
                              "net_total": l["unit_net_price"] * l["qty"], "before": before, "after": after,
                              "inclusive": included,
@@ -1264,8 +1271,19 @@ class Purchasing:
             one.update(added=parts[0]["added"] + parts[1]["added"], qty=kept["qty"] + gone["qty"])
         else:
             one.pop("added", None)
+        sources, other = (json.loads(p.get("field_sources") or "{}") for p in parts)
+        self._merged_tax_mark(sources, other, parts[0].get("unit_tax_milli"), parts[1].get("unit_tax_milli"), one["unit_tax_milli"])
+        one["field_sources"] = json.dumps(sources)
         rec["lines"] = [e for e in rec["lines"] if e.get("line_id") not in (kept["id"], gone["id"])] + [one]
         self._vat_record_total(ctx, inv_id, rec)
+
+    @staticmethod
+    def _merged_tax_mark(sources: dict, other: dict, box: int | None, other_box: int | None, merged: int | None) -> None:
+        """Where the tax of a line made of two comes from: the figure both were given, else the sum of their taxes."""
+        sources.pop(TAX_GIVEN, None)
+        mark = sources.get("unit_tax_milli")
+        if merged is not None and (mark != other.get("unit_tax_milli") or (mark == "user" and box != other_box)):
+            sources["unit_tax_milli"] = "inferred"
 
     @staticmethod
     def _merged_box_tax(parts, tax: int | None, qty: int) -> int | None:
@@ -1448,11 +1466,8 @@ class Purchasing:
             sources, other = json.loads(a["field_sources"]), json.loads(b["field_sources"] or "{}")
             if a["tax_included"] is not None and merged["line_total"] is not None:
                 sources["line_total"] = "allocated"
-            sources.pop(TAX_GIVEN, None)
             box_tax = self._merged_box_tax((a, b), tax, merged["qty"])
-            if box_tax is not None and (sources.get("unit_tax_milli") != other.get("unit_tax_milli")
-                                        or (sources.get("unit_tax_milli") == "user" and a["unit_tax_milli"] != b["unit_tax_milli"])):
-                sources["unit_tax_milli"] = "inferred"       # no one figure was given for the two: the sum of their taxes is
+            self._merged_tax_mark(sources, other, a["unit_tax_milli"], b["unit_tax_milli"], box_tax)
             self.db.execute("UPDATE purchase_invoice_lines SET qty=?, bonus_qty=?, line_total=?, tax_amount=?, unit_tax_milli=?,"
                             " field_sources=? WHERE id=? AND org_id=?",
                             (merged["qty"], (a["bonus_qty"] or 0) + (b["bonus_qty"] or 0), merged["line_total"], tax,
