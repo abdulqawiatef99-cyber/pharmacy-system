@@ -940,9 +940,11 @@ class Purchasing:
             merged = {**line, **upd, "field_sources": src, "field_confidence": conf}
             validation.derive_line(merged)
             from ..sales.service import local_today
+            # the tax of one pack is the line's tax in another unit: what refuses the one refuses the other
+            typed = {*changes, *(("tax_amount",) if "unit_tax_milli" in changes else ())}
             for code, _, related in validation.impossible_line(merged, local_today(),
                                                                 tax_only=inv["extra_tax"] > 0, draft=True):
-                if related.intersection(changes):
+                if related.intersection(typed):
                     raise ValidationFailed(validation.MESSAGES[code], code=code)
             amount = validation.effective_amount(merged, draft=True)
             if amount is not None and abs(amount) > MAX_SAFE:

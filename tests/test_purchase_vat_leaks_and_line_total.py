@@ -12,7 +12,7 @@ import json
 
 from app.catalog import service as cat
 from app.core import people
-from app.core.errors import Conflict
+from app.core.errors import Conflict, ValidationFailed
 from app.purchasing import entry_settings
 from app.purchasing.service import Purchasing
 from tests.helpers import DBTestCase
@@ -495,6 +495,35 @@ INCLUSIVE_TOTAL = 44802      # the supplier's own printed line total, 448.02 for
 INSIDE_NET = 39300           # 196.50 a box: the net the inclusive figure implies (44802 - 5502)
 INSIDE_TAX = 5502            # the 55.02 of VAT that figure already holds
 WRONG_TAX = 6269             # the figure the old press wrote; it must never appear again
+
+
+class TestAnImpossibleTaxIsRefusedInBothBoxes(Case):
+    """Codex on 903: the tax of one box is the line's tax in another unit, so what refuses the one refuses the other.
+    A line of 2 boxes whose printed total of 200.00 already holds its tax cannot hold a tax of 300.00."""
+
+    def setUp(self):
+        super().setUp()
+        self.iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+        self.p.add_line(self.ctx, self.iid, {"item_id": self.item, "qty": 2, "line_total": 20000, "tax_included": 1,
+                                             "batch_no": "B1", "expiry_date": "12/2029"}, self.version())
+        self.line = self.p.get(self.ctx, self.iid)["lines"][0]["id"]
+
+    def version(self):
+        return self.p.get(self.ctx, self.iid)["invoice"]["version"]
+
+    def test_the_line_tax_and_the_box_tax_are_refused_alike(self):
+        for change in ({"tax_amount": 30000}, {"unit_tax_milli": 150000}):
+            with self.subTest(change), self.assertRaises(ValidationFailed) as e:
+                self.p.update_line(self.ctx, self.iid, self.line, change, self.version())
+            self.assertEqual(e.exception.code, "tax_above_total")
+        l = self.p.get(self.ctx, self.iid)["lines"][0]
+        self.assertEqual((l["tax_amount"], l["unit_tax_milli"]), (None, None), "a refused tax was saved")
+
+    def test_a_possible_box_tax_is_saved_and_an_emptied_one_too(self):
+        self.p.update_line(self.ctx, self.iid, self.line, {"unit_tax_milli": 12280}, self.version())
+        self.assertEqual(self.p.get(self.ctx, self.iid)["lines"][0]["tax_amount"], 2456)
+        self.p.update_line(self.ctx, self.iid, self.line, {"unit_tax_milli": None}, self.version())
+        self.assertIsNone(self.p.get(self.ctx, self.iid)["lines"][0]["tax_amount"])
 
 
 class TestAnInclusivePriceKeepsItsOwnTax(Case):
