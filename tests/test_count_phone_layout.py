@@ -151,7 +151,8 @@ class TestTheCountScreenOnAPhone(APICase):
         items = []
         for i in range(12):
             item = catalog.create_item(self.db, self.ctx, {
-                "name_en": "X" * 70 if i == 2 else f"Probe Item {i:02}", "pack_size": 2,      # one name with no space to wrap at "public_price": 1000,
+                "name_en": "X" * 70 if i == 2 else f"Probe Item {i:02}",      # one name with no space to wrap at
+                "pack_size": 2, "public_price": 1000,
                 "name_ar": "أموكسيسيلين ٥٠٠ مجم كبسولات — علبة ٢٠ كبسولة" if i == 0 else ""})
             with self.db.transaction():
                 batch = inventory.get_or_create_batch(self.db, self.ctx, item, "B1", expiry)
@@ -198,3 +199,40 @@ class TestTheCountScreenOnAPhone(APICase):
         o = self.out["desk"]
         self.assertNotEqual(o["tableLayout"], "fixed", "the phone's fixed table reached the counter screen")
         self.assertGreater(o["controls"], 0, o)
+
+
+FIRST = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.evaluate(async () => {
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
+  });
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.goto(base + '/#/counts');
+  await p.reload();
+  await p.waitForSelector('.cnt-steps');
+  console.log(JSON.stringify(await p.evaluate(() => ({ form: !!document.querySelector('#cntForm'),
+    seen: [...document.querySelectorAll('#app button, #app .btn')].filter((el) => el.getClientRects().length).length,
+    small: [...document.querySelectorAll('#app button, #app .btn')].filter((el) => el.getClientRects().length)
+      .map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.width < 44 || r.height < 44)
+      .map(({ el, r }) => `${el.tagName}#${el.id} ${Math.round(r.width)}x${Math.round(r.height)}`) }))));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestTheFirstScreenForWhoeverCounts(APICase):
+    def test_the_assistant_has_the_same_buttons_under_the_thumb(self):
+        """Independent review of #905: the rule looked for the form an assistant never sees, and he is the one who counts."""
+        from app.core import people
+        people.add_user(self.db, self.ctx, username="helper", full_name="helper", password="Helper-Pass-2026",
+                        role_code="assistant")
+        Counting(self.db).create(self.ctx, title="جرد تجريبي")
+        out = run_node(self, FIRST, "helper", "Helper-Pass-2026")
+        self.assertFalse(out["form"], "the assistant sees the form now: this test says nothing")
+        self.assertGreater(out["seen"], 0, out)
+        self.assertEqual(out["small"], [])

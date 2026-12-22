@@ -54,7 +54,7 @@ def save_target(db: Database, ctx: Context, target: dict) -> dict:
                                    code="not_a_multiple")
         clean[k] = v
     if sum(clean.values()) > MAX_TOTAL:
-        raise ValidationFailed("الفكة أكبر من 10,000 ج: راجع الأرقام")
+        raise ValidationFailed(msg("shift.float_total_too_large"))
     before = get_target(db, ctx.org_id)
     with db.transaction():
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'float_target', ?)"

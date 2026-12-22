@@ -306,6 +306,7 @@ def _store_label(name) -> str:
 
 def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, d2: date, show_cost: bool) -> list[dict]:
     from ..dataimport.estock_history import _Arch
+    from ..dataimport.estock_units import SoldUnits
     customers = {r["id"]: r["name"] for r in db.all("SELECT id, name FROM customers WHERE org_id=? AND contract_id=?",
                                                     (ctx.org_id, contract_id))}
     con = _archive(db, ctx) if customers else None
@@ -349,7 +350,8 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
         if heads:
             for r in con.execute(f"SELECT {ln('sales_id')} lsid, {ln('product_id')} pid, {ln('amount')} amount,"
                                  f" {ln('sell_price')} sp, {ln('buy_price')} bp, {ln('total_sell')} ts, {ln('disc_money')} dm,"
-                                 f" {ln('back_amount')} back, {ln('back_price')} bpr, {ln('details_id')} did"
+                                 f" {ln('back_amount')} back, {ln('back_price')} bpr, {ln('details_id')} did,"
+                                 f" {ln('sale_unit_change')} suc"
                                  f' FROM "e_{lt}" l WHERE 1=1{lwhere}', lparams):
                 hd = heads.get(idn(r["lsid"]))
                 if hd:
@@ -384,6 +386,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
                     v = prog.setdefault((sid, str(lk)), [0, 0])
                     v[0] += int(units)
                     v[1] += int((hh.get("line_refunds") or {}).get(str(lk), 0))
+        units = SoldUnits(_Arch(con), only={r["pid"] for r in found}) if prog else None
         for r in found:
             amt, back = _dec(r["amount"]) or Decimal(0), _dec(r["back"]) or Decimal(0)
             line_back, take = back, Decimal(0)
@@ -394,7 +397,8 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
                 back += take
             pu, prefund = prog.get((idn(r["sid"]), idn(r["did"])), (0, 0))
             pack = packs.get(item_map.get(idn(r["pid"])), 1)
-            prog_back = Decimal(pu) / pack
+            # the program counts what came back in base units, the old line in the unit it was sold in
+            prog_back = Decimal(pu) * units.per_box(r["pid"], r["suc"], r["sp"], r["bp"])[0] / pack if pu else Decimal(0)
             sp, bp, ts, dm, bpr = (_dec(r[x]) for x in ("sp", "bp", "ts", "dm", "bpr"))
             if amt - back - prog_back <= 0:
                 continue

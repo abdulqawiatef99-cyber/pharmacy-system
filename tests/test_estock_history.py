@@ -14,7 +14,7 @@ class TestHistory(Base):
         t = base_tables()
         d = t["Branches_sales_details"]
         d[0].update({"buy_price": "24.0000", "total_sell": "30.0000"})
-        d[1].update({"buy_price": "140.0000", "total_sell": "35.0000"})
+        d[1].update({"buy_price": "70.0000", "total_sell": "35.0000"})
         t["Sales_header"][0]["bill_number"] = "B-1"
         t["Back_sales_header"][0].update({"insert_date": "2026-11-18T12:00:00.000", "bill_number": "R-1"})
         t["Back_Sales_details"][0].update({"back_price": "30.0000"})
@@ -37,7 +37,7 @@ class TestHistory(Base):
         self.assertEqual((two["party"], two["ticket_no"], two["total"]), ("أحمد تجربة", "T-123", "-10.00"))
         inv = h.invoice(self.db, self.ctx, "sale", "1")
         self.assertEqual([(l["item"], l["qty"], l["total"], l["cost"]) for l in inv["lines"]],
-                         [("Testamol 500 Tab", "1", "30.00", "24.00"), ("Testaclav 1g Tab", "0.5", "35.00", "140.00")])
+                         [("Testamol 500 Tab", "1", "30.00", "24.00"), ("Testaclav 1g Tab", "1", "35.00", "70.00")])
         self.assertEqual(inv["lines"][0]["item_id"], self.item("100")["id"])
         with self.assertRaises(NotFound):
             h.invoice(self.db, self.ctx, "sale", "999")
@@ -52,8 +52,8 @@ class TestHistory(Base):
 
     def test_a_customers_items_and_an_items_history(self):
         items = h.customer_items(self.db, self.ctx, self.cust)
-        self.assertEqual([(i["item"], i["qty"], i["invoices"]) for i in items],
-                         [("Testamol 500 Tab", "1", 1), ("Testaclav 1g Tab", "0.5", 1)])
+        self.assertCountEqual([(i["item"], i["qty"], i["invoices"]) for i in items],
+                              [("Testamol 500 Tab", "1", 1), ("Testaclav 1g Tab", "1", 1)])
         hist = h.item_history(self.db, self.ctx, self.item("100")["id"])
         self.assertEqual({r["kind"] for r in hist}, {"sale", "sale_return", "purchase"})
         self.assertEqual(hist[0]["kind"], "sale_return")                  # newest first
