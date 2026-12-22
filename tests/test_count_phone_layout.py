@@ -117,11 +117,26 @@ const { chromium } = require('playwright');
     return {
       shown: item.innerText.replace(/\s+/g, ' ').slice(0, 60),
       small: ctrls.map((el) => ({ el, r: el.getBoundingClientRect() }))
-        .filter(({ r }) => r.width > 4 && (r.width < 38 || r.height < 38))
+        .filter(({ r }) => r.width > 4 && (r.width < 44 || r.height < 44))
         .map(({ el, r }) => `${el.tagName}#${el.id} ${Math.round(r.width)}x${Math.round(r.height)}`),
       controls: ctrls.length,
     };
   });
+  // the report a count is approved from: it scrolls inside its own box, the page stays as wide as the phone
+  await p.click('#cntVar');
+  await p.waitForSelector('#cntVarBox table', { timeout: 10000 });
+  await p.waitForSelector('#cntPre *', { timeout: 10000 });          // the report's own check is the last thing drawn
+  out.report = await p.evaluate(() => { const box = document.querySelector('#cntVarBox');
+    return { vw: innerWidth, page: document.documentElement.scrollWidth, box: box.scrollWidth, shown: box.clientWidth,
+      wide: [...box.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().width > innerWidth).map((e) => `${e.tagName}.${e.className}`).slice(0, 6) }; });
+  await p.goto(base + '/#/counts');
+  if (!process.env.NO_FONT) await p.evaluate(FONT);
+  await p.reload();
+  await p.waitForSelector('#cntDaily');
+  out.first = await p.evaluate(() => ({ vw: innerWidth, page: document.documentElement.scrollWidth,
+    small: [...document.querySelectorAll('#app button, #app .btn')].filter((el) => el.getClientRects().length)
+      .map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.width < 44 || r.height < 44)
+      .map(({ el, r }) => `${el.tagName}#${el.id} ${Math.round(r.width)}x${Math.round(r.height)}`) }));
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -136,7 +151,7 @@ class TestTheCountScreenOnAPhone(APICase):
         items = []
         for i in range(12):
             item = catalog.create_item(self.db, self.ctx, {
-                "name_en": f"Probe Item {i:02}", "pack_size": 2, "public_price": 1000,
+                "name_en": "X" * 70 if i == 2 else f"Probe Item {i:02}", "pack_size": 2,      # one name with no space to wrap at "public_price": 1000,
                 "name_ar": "أموكسيسيلين ٥٠٠ مجم كبسولات — علبة ٢٠ كبسولة" if i == 0 else ""})
             with self.db.transaction():
                 batch = inventory.get_or_create_batch(self.db, self.ctx, item, "B1", expiry)
@@ -168,6 +183,15 @@ class TestTheCountScreenOnAPhone(APICase):
         self.assertFalse(o.get("missing"), "the item entry panel did not open")
         self.assertGreater(o["controls"], 0, o)
         self.assertEqual(o["small"], [], "a field in the entry panel under 44x44")
+
+    def test_the_report_scrolls_inside_its_own_box(self):
+        """Independent review of #905: 796px of page on a 390px phone, on the step a count is approved from."""
+        r = self.out["report"]
+        self.assertLessEqual(r["page"], r["vw"] + 1, r)
+
+    def test_the_first_screen_of_the_count_is_under_the_thumb_too(self):
+        r = self.out["first"]
+        self.assertEqual((r["small"], r["page"] <= r["vw"] + 1), ([], True), r)
 
     def test_the_counter_screen_keeps_its_own_list_layout(self):
         """The phone's fixed table never reaches the counter PC: at 1280x1024 the list keeps its own layout."""

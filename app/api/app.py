@@ -1694,6 +1694,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(suggest_sections.suggest, db, ctx_of(req)))
 
     @handler
+    async def sections_by_form(req):
+        from ..catalog import suggest_sections
+        return J({"added": await run_in_threadpool(suggest_sections.add_form_sections, db, ctx_of(req))})
+
+    @handler
+    async def shelf_guide_view(req):
+        from ..catalog import suggest_sections
+        return J(await off_loop(suggest_sections.shelf_guide, db, ctx_of(req)))
+
+    @handler
     async def contracts_api(req):
         from ..sales import contracts as k
         ctx = ctx_of(req)
@@ -2274,6 +2284,41 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
                                                         "Cache-Control": "private, max-age=3600",
                                                         "X-Content-Type-Options": "nosniff"})
+
+    # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
+    @handler
+    async def staff_messages_view(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(sm.post, db, ctx, b.get("to"), b.get("text"), b.get("task", False),
+                                             b.get("due"), b.get("reply_to")))
+        qp = req.query_params
+        return J(await off_loop(sm.conversation, db, ctx, qp.get("with") or "", _qlimit(req, 50, sm.MAX_PAGE),
+                                qp.get("before") or None))
+
+    @handler
+    async def staff_messages_people(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        return J({"people": await off_loop(sm.people, db, ctx), "tasks": await off_loop(sm.tasks, db, ctx)})
+
+    @handler
+    async def staff_messages_summary(req):
+        from ..staff import messages as sm
+        return J(await off_loop(sm.summary, db, ctx_of(req)))
+
+    @handler
+    async def staff_messages_seen(req):
+        from ..staff import messages as sm
+        return J(await run_in_threadpool(sm.seen, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def staff_messages_state(req):
+        from ..staff import messages as sm
+        b = await body(req)
+        return J(await run_in_threadpool(sm.set_state, db, ctx_of(req), req.path_params["id"], b.get("state")))
 
     @handler
     async def customers_all(req):
@@ -3841,6 +3886,115 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_supplier_costs(req):
         return J(await off_loop(Procurement(db).supplier_costs, ctx_of(req), req.path_params["id"]))
 
+    # ------------------------------------------------ «الليستة والمقارنة» (supplier lists)
+    @handler
+    async def suplist_all(req):
+        from ..procurement import supplier_lists as sl
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            data, name, sup, day, mapping, sheet = await _suplist_file(req)
+            return J(await run_in_threadpool(sl.save, db, ctx, supplier_id=sup, data=data, file_name=name,
+                                             list_date=day, mapping=mapping, sheet=sheet))
+        return J(await off_loop(sl.overview, db, ctx))
+
+    async def _suplist_file(req):
+        data, name, f = await _upload(req)
+        try:
+            mapping = json.loads(f["mapping"]) if f.get("mapping") else None
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.columns_invalid"))
+        return data, name, f.get("supplier_id"), f.get("list_date"), mapping, f.get("sheet") or None
+
+    @handler
+    async def suplist_read(req):
+        from ..procurement import supplier_lists as sl
+        ctx = ctx_of(req)
+        data, name, sup, _day, mapping, sheet = await _suplist_file(req)
+        return J(await off_loop(sl.read_file, db, ctx, supplier_id=sup, data=data, file_name=name, mapping=mapping,
+                                sheet=sheet))
+
+    @handler
+    async def suplist_switch(req):
+        from ..procurement import supplier_lists as sl
+        b = await body(req)
+        return J(sl.set_enabled(db, ctx_of(req), b.get("enabled")))
+
+    @handler
+    async def suplist_compare(req):
+        from ..procurement import supplier_lists as sl
+        qp = req.query_params
+        try:
+            n = {k: whole_number(qp.get(k) or d) for k, d in (("period", 7), ("max_age", sl.AGE_DEFAULT),
+                                                              ("offset", 0), ("limit", sl.PAGE))}
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.compare_invalid"))
+        return J(await off_loop(sl.compare, db, ctx_of(req), scope=qp.get("scope") or "needed", q=qp.get("q") or "",
+                                **n))
+
+    @handler
+    async def suplist_lines(req):
+        from ..procurement import supplier_lists as sl
+        qp = req.query_params
+        try:
+            offset = whole_number(qp.get("offset") or 0)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.state_invalid"))
+        return J(await off_loop(sl.lines, db, ctx_of(req), req.path_params["id"], state=qp.get("state") or "suggested",
+                                q=qp.get("q") or "", offset=offset))
+
+    @handler
+    async def suplist_match(req):
+        from ..procurement import supplier_lists as sl
+        return J(await run_in_threadpool(sl.match_next, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def suplist_decide(req):
+        from ..procurement import supplier_lists as sl
+        b = await body(req)
+        return J(await run_in_threadpool(sl.decide, db, ctx_of(req), req.path_params["id"], req.path_params["line_id"],
+                                         item_id=b.get("item_id"), none=b.get("none") is True))
+
+    @handler
+    async def suplist_remove(req):
+        from ..procurement import supplier_lists as sl
+        return J(sl.remove(db, ctx_of(req), req.path_params["id"]))
+
+    # ------------------------------------------------ «عرض التصريف» (clearance offer; nothing is stored)
+    @handler
+    async def clearance_offer(req):
+        from ..procurement import clearance as cl
+        qp = req.query_params
+        if qp.get("item_id"):
+            return J(await off_loop(cl.item_lines, db, ctx_of(req), qp["item_id"]))
+        try:
+            days, months = whole_number(qp.get("days") or 90), whole_number(qp.get("months") or 6)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("clearance.choice_invalid"))
+        return J(await off_loop(cl.offer, db, ctx_of(req), days=days, months=months))
+
+    @handler
+    async def clearance_price(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return J(await off_loop(cl.price, db, ctx_of(req), b.get("lines")))
+
+    @handler
+    async def clearance_xlsx(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
+
+    @handler
+    async def proc_keep_box(req):
+        """The whole-box rule: the owner's switch, or one item's own answer when item_id is given."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        if b.get("item_id"):
+            return J(pp.set_keep_box_item(db, ctx_of(req), b["item_id"], b.get("keep")))
+        return J(pp.set_keep_box(db, ctx_of(req), enabled=b.get("enabled")))
+
     @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
@@ -4563,6 +4717,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(shift_tools.get_target(db, ctx.org_id))
 
     @handler
+    async def cash_change_count(req):
+        """عدّ الفكة الدوري: قراءة الشاشة وتسجيل عدّ. سجل معلومة، ولا حركة نقدية."""
+        from ..finance import change_count
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(change_count.record, db, ctx, b.get("denominations"), b.get("note")))
+        return J(await off_loop(change_count.state, db, ctx))
+
+    @handler
+    async def cash_change_count_days(req):
+        from ..finance import change_count
+        b = await body(req)
+        return J(await run_in_threadpool(change_count.set_every_days, db, ctx_of(req), b.get("every_days")))
+
+    @handler
     async def sales_change_fill(req):
         """«مفيش فكة» (U2-20): small in-stock items that fit in the customer's change."""
         from ..sales import change_fill
@@ -4610,8 +4780,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def cash_hunt(req):
+        from ..finance import drawer_clues
         from ..sales import shift_tools
-        return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
+
+        def hunt():
+            ctx, sid = ctx_of(req), req.path_params["id"]
+            found = shift_tools.difference_hunt(db, ctx, sid)          # checks who may read this shift
+            clues = drawer_clues.find(db, ctx, sid)
+            if any(c["kind"] != "no_payout" for c in clues):           # an amount that fits is a visible cause
+                found["hints"] = [h for h in found["hints"] if h != shift_tools.NO_CAUSE]
+            return {**found, "clues": clues}
+        return J(await off_loop(hunt))
 
     @handler
     async def shift_slip_page(req):
@@ -5094,6 +5273,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             cells += [f'<div class="lb">{top}{mark}{content}</div>'] * n
         if not cells:
             raise ValidationFailed("اختر الأصناف")
+        ps.confirm_large_labels(db, ctx, wanted, req.query_params.get("confirm") == "1")
         if req.query_params.get("check") == "1":       # QA-29: the screen asks first; nothing printed, nothing recorded
             return Response(status_code=204)
         with db.transaction():
@@ -5203,7 +5383,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
                     if it and not (it["hidden"] and not ctx.can("items.hidden")):
                         _label_barcode_ok(cfg, it, ps.label_data(db, ctx, it, cfg))
-            return ps.print_labels(db, ctx, wanted, size=b.get("size"))
+            return ps.print_labels(db, ctx, wanted, size=b.get("size"), confirmed=b.get("confirm") is True)
         return J(await run_in_threadpool(run))
 
     @handler
@@ -5417,6 +5597,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/supplier-returns/{id}", supplier_returns_api),
         Route("/supplier-return/{id}", supplier_return_page),
         Route("/api/categories/suggest", sections_suggest),
+        Route("/api/categories/by-form", sections_by_form, methods=["POST"]),
+        Route("/api/categories/shelf-guide", shelf_guide_view),
         Route("/api/contracts", contracts_api, methods=["GET", "POST"]),
         Route("/api/contracts/{id}", contracts_api, methods=["POST"]),
         Route("/api/contracts/{id}/report", contract_report),
@@ -5443,6 +5625,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
         Route("/api/shortage-book/{id}/conversions/{cid}/mark", shortage_book_mark, methods=["POST"]),
         Route("/api/shortage-book/images/{id}", shortage_book_image),
+        Route("/api/staff-messages", staff_messages_view, methods=["GET", "POST"]),
+        Route("/api/staff-messages/people", staff_messages_people),
+        Route("/api/staff-messages/summary", staff_messages_summary),
+        Route("/api/staff-messages/{id}/seen", staff_messages_seen, methods=["POST"]),
+        Route("/api/staff-messages/{id}/state", staff_messages_state, methods=["POST"]),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
@@ -5495,6 +5682,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/message", proc_message, methods=["POST"]),
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
+        Route("/api/procurement/keep-box", proc_keep_box, methods=["POST"]),
+        Route("/api/procurement/clearance", clearance_offer),
+        Route("/api/procurement/clearance/price", clearance_price, methods=["POST"]),
+        Route("/api/procurement/clearance.xlsx", clearance_xlsx, methods=["POST"]),
+        Route("/api/procurement/lists", suplist_all, methods=["GET", "POST"]),
+        Route("/api/procurement/lists/read", suplist_read, methods=["POST"]),
+        Route("/api/procurement/lists/switch", suplist_switch, methods=["POST"]),
+        Route("/api/procurement/lists/compare", suplist_compare),
+        Route("/api/procurement/lists/{id}/lines", suplist_lines),
+        Route("/api/procurement/lists/{id}/lines/{line_id}", suplist_decide, methods=["POST"]),
+        Route("/api/procurement/lists/{id}/match", suplist_match, methods=["POST"]),
+        Route("/api/procurement/lists/{id}/remove", suplist_remove, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
         Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
@@ -5596,6 +5795,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/cash/shifts/{id}/hunt", cash_hunt),
         Route("/api/cash/float-target", cash_float_target, methods=["GET", "POST"]),
         Route("/api/cash/float-preview", cash_float_preview, methods=["POST"]),
+        Route("/api/cash/change-count", cash_change_count, methods=["GET", "POST"]),
+        Route("/api/cash/change-count/days", cash_change_count_days, methods=["POST"]),
         Route("/api/money/accounts", money_accounts_view, methods=["GET", "POST"]),
         Route("/api/money/accounts/{id}", money_account_one, methods=["GET", "PATCH"]),
         Route("/api/money/accounts/{id}/statement", money_statement_view),

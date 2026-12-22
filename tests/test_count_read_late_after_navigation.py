@@ -105,6 +105,8 @@ const { chromium } = require('playwright');
   out.held = !!held;
   await p.evaluate(() => { location.hash = '#/counts'; });
   await p.waitForSelector('#cntForm');
+  // the list's own second read (today's suggested items) writes one line when it lands: it is not the held answer
+  await p.waitForFunction(() => document.querySelector('#cntPick')?.textContent.trim());
   out.before = await p.evaluate(() => location.hash);
   await p.evaluate(() => {
     window.__writes = 0;

@@ -211,6 +211,20 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
    sits below it on the page, as it did before */
 .cnt-list { max-height: 45vh; overflow-y: auto; }
 .cnt-list tr.counted td { color: var(--muted); }
+/* the count's four numbered steps: side by side on the counter PC, two by two on a phone */
+.cnt-steps { list-style: none; counter-reset: cnt; padding: 0; margin: 10px 0; display: grid; gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cnt-steps li { counter-increment: cnt; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.cnt-steps b::before { content: counter(cnt) ". "; }
+.cnt-steps span { display: block; font-size: .8125rem; color: var(--muted); }
+.cnt-steps li.done { background: var(--ok-bg); }
+.cnt-steps li.done b::before { content: "✓ "; color: var(--ok); }
+.cnt-steps li.now { border: 2px solid var(--brand); background: var(--brand-soft); }
+.cnt-now { font-weight: 600; margin: 0 0 10px; }
+@media (max-width: 700px) { .cnt-steps { grid-template-columns: 1fr 1fr; } }
+/* the differences first: a line that matches is shown on request, and always on the printed report */
+@media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
+@media print { .cnt-diff tr.allsame { display: none; } }
 @media (max-width: 700px) { .topbar nav { order: 3; flex-basis: 100%; overflow-x: auto; white-space: nowrap; } .topbar { gap: 6px; } }
 
 /* items list: click a row to see its batches */
@@ -956,6 +970,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #app:has(#cntList) :is(button, .btn) { min-inline-size: 44px; }
   #app:has(#cntList) :is(a, summary) { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 44px; }
   #app:has(#cntList) input[type=checkbox] { inline-size: 44px; block-size: 44px; }
+  /* the first screen of the count, before one is open, and the report the owner approves a count from: it scrolls
+     inside its own box (at 390px it made the page 796px wide) */
+  #app:has(#cntForm, #cntDaily) :is(button, .btn) { min-block-size: 44px; min-inline-size: 44px; }
+  #cntVarBox { overflow-x: auto; }
   /* a counted item's name wraps inside its cell instead of being cut by the column */
   .cnt-list table { inline-size: 100%; table-layout: fixed; }
   .cnt-list td, .cnt-list th { white-space: normal; overflow-wrap: anywhere; }
@@ -1194,4 +1212,27 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 @media (max-width: 768px) {
   .sbk-msg { max-inline-size: 100%; }
   .sbk-chat-list { max-block-size: none; }
+}
+
+/* «الليستة والمقارنة»: the best offer of a row, and a quantity box that fits a phone */
+.slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
+.slQty { width: 5em; min-width: 0; }
+#slReview { scroll-margin-top: 130px; }
+
+/* «عرض التصريف»: number boxes that fit a phone */
+.clQty, .clNum { width: 6em; min-width: 0; }
+
+/* رسائل ومهام بين الموظفين (22/12/2026): الأشخاص بجانب المحادثة، وعلى الهاتف كل منهما وحده */
+.stm-cols { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; margin-block-start: 12px; }
+.stm-people { display: grid; gap: 6px; align-content: start; }
+.stm-person { display: block; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); text-decoration: none; }
+.stm-person.on { background: var(--brand-soft); border-color: var(--brand); }
+#stmList { margin: 8px 0; min-block-size: 120px; max-block-size: 45vh; }
+#stmForm { position: static; }
+/* محادثة مفتوحة: مهامها ظاهرة فيها، فلا تدفعها قائمة المهام إلى أسفل الشاشة */
+.stm-open .stm-tasks, .stm-open .stm-intro { display: none; }
+.stm .sbk-text { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .stm-cols { grid-template-columns: minmax(0, 1fr); }
+  .stm-open .stm-people { display: none; }
 }

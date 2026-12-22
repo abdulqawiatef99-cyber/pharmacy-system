@@ -662,6 +662,22 @@ MESSAGES.update({
         "ar": "المبلغ لا يقبل القسمة على فئة {denom}: عدّل المبلغ أو اختر فئة أخرى",
         "en": "The amount does not divide by the {denom} note: change the amount or pick another note",
     },
+    "change_count.big_note": {
+        "ar": "عدّ الفكة لفئة 100 جنيه فأقل: لا تكتب فئة أكبر منها",
+        "en": "The change count is for notes of 100 pounds and less: leave out anything bigger",
+    },
+    "change_count.empty": {
+        "ar": "اكتب عدد كل فئة، واكتب 0 للفئة غير الموجودة",
+        "en": "Write the number of every note, and 0 for a note that is not there",
+    },
+    "change_count.days_invalid": {
+        "ar": "اختر كل كم يوم يُعدّ، من 0 (بدون تذكير) إلى {max}",
+        "en": "Choose how many days between counts, from 0 (no reminder) to {max}",
+    },
+    "change_count.note_invalid": {
+        "ar": "الملاحظة يجب أن تكون نصًا",
+        "en": "The note must be text",
+    },
     "shift.not_found": {
         "ar": "الشيفت غير موجود: حدّث الشاشة واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the screen and pick the open shift",
@@ -1389,6 +1405,19 @@ MESSAGES.update({
     "print.label_count_too_many": {
         "ar": "الأصناف المختارة تحتاج أكثر من {max} ملصقًا: اختر أصنافًا أقل أو قلّل عدد الملصقات ثم أعد الطباعة",
         "en": "The items you chose need more than {max} labels: choose fewer items or lower the label count, then print again",
+    },
+    # the second question before a large or an unlikely label run (owner's note 18)
+    "print.labels_confirm": {
+        "ar": "عدد كبير من الملصقات: {total} ملصق.{lines}\nراجع العدد قبل الطباعة. تطبعهم؟",
+        "en": "A large number of labels: {total}.{lines}\nCheck the count before printing. Print them?",
+    },
+    "print.labels_confirm_line": {
+        "ar": "«{name}»: {count} ملصق",
+        "en": "«{name}»: {count} labels",
+    },
+    "print.labels_confirm_line_stock": {
+        "ar": "«{name}»: {count} ملصق، والموجود في المخزون {boxes} علبة",
+        "en": "«{name}»: {count} labels, and {boxes} boxes in stock",
     },
     "print.label_count_invalid": {
         "ar": "عدد الملصقات غير صحيح: اكتب عددًا صحيحًا أكبر من صفر في خانة «العدد» ثم أعد الطباعة",
@@ -2365,5 +2394,201 @@ MESSAGES.update({
     "net.tls_ca_missing": {
         "ar": "شهادة الجذر غير موجودة على هذا الجهاز: شغّل HTTPS للهواتف أولًا من شاشة الشبكة",
         "en": "The root certificate is not on this PC: turn on HTTPS for phones on the network screen first",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ الليستة والمقارنة
+    "suplist.switched_off": {
+        "ar": "شاشة «الليستة والمقارنة» مغلقة: يفتحها المالك من الشاشة نفسها",
+        "en": "The «Lists and comparison» screen is off: the owner turns it on from the screen itself",
+    },
+    "suplist.switch_owner_only": {
+        "ar": "تشغيل «الليستة والمقارنة» وإيقافها للمالك فقط",
+        "en": "Only the owner turns «Lists and comparison» on or off",
+    },
+    "suplist.switch_invalid": {
+        "ar": "اختر تشغيل الشاشة أو إيقافها",
+        "en": "Choose to turn the screen on or off",
+    },
+    "suplist.supplier_missing": {
+        "ar": "اختر المورد صاحب الليستة من القائمة",
+        "en": "Choose the supplier this list belongs to",
+    },
+    "suplist.supplier_stopped": {
+        "ar": "المورد موقوف: شغّله من «الموردون وحساباتهم» قبل حفظ ليستته",
+        "en": "This supplier is stopped: turn it on in Suppliers before saving its list",
+    },
+    "suplist.list_missing": {
+        "ar": "الليستة غير موجودة أو حلّت محلها ليستة أحدث: حدّث الشاشة",
+        "en": "The list is not there, or a newer one replaced it: refresh the screen",
+    },
+    "suplist.line_missing": {
+        "ar": "سطر الليستة غير موجود: حدّث الشاشة",
+        "en": "The list line is not there: refresh the screen",
+    },
+    "suplist.file_empty": {
+        "ar": "الملف فارغ: اختر ملف الليستة الذي أرسله المورد",
+        "en": "The file is empty: choose the list file the supplier sent",
+    },
+    "suplist.file_kind": {
+        "ar": "الليستة تُقرأ من ملف Excel (.xlsx) أو CSV فقط: اطلبها من المورد بهذه الصيغة",
+        "en": "A list is read from an Excel (.xlsx) or CSV file only: ask the supplier for one of these",
+    },
+    "suplist.sheet_missing": {
+        "ar": "الورقة المختارة غير موجودة في الملف: اختر ورقة من القائمة",
+        "en": "The chosen sheet is not in the file: choose one from the list",
+    },
+    "suplist.too_many_rows": {
+        "ar": "الليستة أكبر من {limit} سطر: قسّم الملف",
+        "en": "The list has more than {limit} lines: split the file",
+    },
+    "suplist.columns_invalid": {
+        "ar": "اختيار الأعمدة غير صحيح: كل نوع يُختار لعمود واحد فقط",
+        "en": "The column choice is not valid: each kind goes to one column only",
+    },
+    "suplist.columns_needed": {
+        "ar": "حدّد عمود اسم الصنف، وعمود الخصم أو السعر بعد الخصم",
+        "en": "Choose the item name column, and the discount or the price after discount column",
+    },
+    "suplist.no_lines": {
+        "ar": "لا يوجد في الملف سطر فيه صنف وخصم أو سعر: راجع اختيار الأعمدة",
+        "en": "No line in the file has an item with a discount or a price: check the columns",
+    },
+    "suplist.date_invalid": {
+        "ar": "اكتب تاريخ الليستة",
+        "en": "Enter the date of the list",
+    },
+    "suplist.date_future": {
+        "ar": "تاريخ الليستة لا يكون بعد اليوم",
+        "en": "The date of the list cannot be after today",
+    },
+    "suplist.newer_exists": {
+        "ar": "توجد ليستة أحدث لهذا المورد بتاريخ {date}: لا تحل ليستة أقدم محلها",
+        "en": "This supplier has a newer list dated {date}: an older one does not replace it",
+    },
+    "suplist.state_invalid": {
+        "ar": "اختر نوع السطور من القائمة",
+        "en": "Choose which lines to show from the list",
+    },
+    "suplist.pick_item": {
+        "ar": "اختر الصنف، أو اضغط «ليس عندنا»",
+        "en": "Choose the item, or press «Not ours»",
+    },
+    "suplist.compare_invalid": {
+        "ar": "اختيارات المقارنة غير صحيحة: اخترها من القوائم",
+        "en": "The comparison choices are not valid: choose them from the lists",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ عرض التصريف
+    "clearance.choice_invalid": {
+        "ar": "اختر المدة من القائمة",
+        "en": "Choose the period from the list",
+    },
+    "clearance.item_no_stock": {
+        "ar": "لا توجد علبة كاملة صالحة للعرض من هذا الصنف",
+        "en": "There is no whole box of this item that can be offered",
+    },
+    "clearance.lines_invalid": {
+        "ar": "اختر أصناف العرض: من سطر إلى {limit} سطر",
+        "en": "Choose the items of the offer: 1 to {limit} lines",
+    },
+    "clearance.line_invalid": {
+        "ar": "راجع سطور العرض: الكمية علب كاملة، والخصم من صفر إلى أقل من 100%",
+        "en": "Check the offer lines: whole boxes, and a discount from zero to under 100%",
+    },
+    "clearance.not_enough": {
+        "ar": "المتاح للعرض من «{name}» بهذه الصلاحية {packs} علبة: قلّل الكمية أو حدّث الشاشة",
+        "en": "«{name}» with this expiry has {packs} boxes to offer: reduce the quantity or refresh the screen",
+    },
+    "clearance.no_price": {
+        "ar": "«{name}» بدون سعر جمهور: اكتب سعره في بطاقة الصنف أولًا",
+        "en": "«{name}» has no public price: enter it in the item card first",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ قاعدة العلبة الكاملة في الطلبية
+    "keepbox.owner_only": {
+        "ar": "تشغيل قاعدة العلبة الكاملة وإيقافها للمالك فقط",
+        "en": "Only the owner turns the whole-box rule on or off",
+    },
+    "keepbox.choice_invalid": {
+        "ar": "اختر تشغيل قاعدة العلبة الكاملة أو إيقافها",
+        "en": "Choose to turn the whole-box rule on or off",
+    },
+    "keepbox.reason": {
+        "ar": "لا توجد علبة كاملة على الرف (الباقي {qty} وحدة): علبة لمن يطلب علبة",
+        "en": "No whole box on the shelf ({qty} units left): one box for whoever asks for a box",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ رسائل ومهام بين الموظفين
+    "staff_msg.missing": {
+        "ar": "الرسالة أو المهمة غير موجودة: حدّث الشاشة",
+        "en": "Message or task not found: refresh the screen",
+    },
+    "staff_msg.empty": {
+        "ar": "اكتب الرسالة أولًا",
+        "en": "Write the message first",
+    },
+    "staff_msg.too_long": {
+        "ar": "الرسالة أطول من {max} حرف: قسّمها على رسالتين",
+        "en": "The message is longer than {max} characters: split it into two",
+    },
+    "staff_msg.kind_invalid": {
+        "ar": "اختر رسالة أو مهمة",
+        "en": "Choose a message or a task",
+    },
+    "staff_msg.due_needs_task": {
+        "ar": "اليوم المطلوب للمهام فقط: اختر «مهمة» أو امسح اليوم",
+        "en": "A day is for tasks only: choose «Task» or clear the day",
+    },
+    "staff_msg.due_invalid": {
+        "ar": "اليوم المطلوب غير صحيح",
+        "en": "The day asked for is not valid",
+    },
+    "staff_msg.due_past": {
+        "ar": "اليوم المطلوب مضى: اختر اليوم أو يومًا بعده",
+        "en": "The day asked for has passed: choose today or a later day",
+    },
+    "staff_msg.due_far": {
+        "ar": "اليوم المطلوب بعيد جدًا: آخره سنة من اليوم",
+        "en": "The day asked for is too far: a year from today at most",
+    },
+    "staff_msg.to_self": {
+        "ar": "اختر شخصًا غيرك",
+        "en": "Choose someone other than yourself",
+    },
+    "staff_msg.person_missing": {
+        "ar": "هذا الشخص غير موجود في الصيدلية أو حسابه موقوف",
+        "en": "This person is not in the pharmacy, or his account is stopped",
+    },
+    "staff_msg.reply_missing": {
+        "ar": "الرسالة التي تردّ عليها ليست في هذه المحادثة",
+        "en": "The message being answered is not in this conversation",
+    },
+    "staff_msg.state_invalid": {
+        "ar": "حالة المهمة غير صحيحة",
+        "en": "The task state is not valid",
+    },
+    "staff_msg.not_a_task": {
+        "ar": "هذه رسالة وليست مهمة",
+        "en": "This is a message, not a task",
+    },
+    "staff_msg.cancel_writer_only": {
+        "ar": "إلغاء المهمة لمن كتبها فقط",
+        "en": "Only the person who wrote the task can call it off",
+    },
+    "staff_msg.done_receiver_only": {
+        "ar": "من وصلته المهمة هو الذي ينهيها بزر «تمّت»",
+        "en": "Only the person the task was given to can mark it done",
+    },
+    "staff_msg.closed_already": {
+        "ar": "المهمة أُغلقت بالفعل: حدّث الشاشة",
+        "en": "The task is already closed: refresh the screen",
     },
 })

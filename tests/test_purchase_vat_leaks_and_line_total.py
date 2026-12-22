@@ -12,6 +12,7 @@ import json
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.errors import Conflict
 from app.purchasing import entry_settings
 from app.purchasing.service import Purchasing
 from tests.helpers import DBTestCase
@@ -205,6 +206,91 @@ class TestUndoAfterTheNetIsCorrected(Case):
         self.assertEqual([i["code"] for i in d["issues"]
                           if i["level"] == "error" and not i["acknowledged"]], [],
                          "and the line must not be left failing its own total check")
+
+
+class TestThePressMovesATypedTotalByTheTaxOnly(Case):
+    """Independent review and Codex on #903: the button worked the line's total out again, so what the paper said was lost."""
+
+    def line(self, **typed):
+        iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+        d = self.p.add_line(self.ctx, iid, {"item_id": self.item, "batch_no": "B1", "expiry_date": "12/2029", **typed},
+                            self.version(iid))
+        return iid, d["lines"][0]["id"]
+
+    def version(self, iid):
+        return self.p.get(self.ctx, iid)["invoice"]["version"]
+
+    def stored(self, line_id):
+        return dict(self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=?", (line_id,)))
+
+    def blocking(self, iid):
+        return [i["code"] for i in self.p.get(self.ctx, iid)["issues"] if i["level"] == "error" and not i["acknowledged"]]
+
+    def test_a_quantity_typed_wrong_is_still_refused_after_the_press(self):
+        """The paper: 2 boxes, 1,020.94. Typed: 20 boxes. The button made it 10,209.38 and the refusal went away."""
+        iid, line_id = self.line(qty=20, unit_net_price=44778, tax_amount=12538, line_total=102094)
+        self.assertIn("line_total_mismatch", self.blocking(iid))
+        self.p.apply_vat(self.ctx, iid, self.version(iid))
+        self.assertEqual(self.stored(line_id)["tax_amount"], 125378)
+        self.assertIn("line_total_mismatch", self.blocking(iid))
+        with self.assertRaises(Conflict):
+            self.p.approve(self.ctx, iid, self.version(iid))
+        self.p.undo_vat(self.ctx, iid, self.version(iid))
+        after = self.stored(line_id)
+        self.assertEqual((after["tax_amount"], after["line_total"]), (12538, 102094))
+        self.assertIn("line_total_mismatch", self.blocking(iid))
+
+    def test_a_total_printed_before_tax_is_read_the_same_way(self):
+        """The paper prints 895.56 before tax and the person typed one box's tax."""
+        iid, line_id = self.line(qty=2, unit_net_price=44778, tax_amount=6269, line_total=89556)
+        self.assertEqual(self.p.get(self.ctx, iid)["invoice"]["computed_total"], 89556 + 6269)
+        self.p.apply_vat(self.ctx, iid, self.version(iid))
+        self.assertEqual(self.p.get(self.ctx, iid)["invoice"]["computed_total"], 89556 + 12538)
+        self.assertNotIn("line_total_mismatch", self.blocking(iid))
+        self.p.undo_vat(self.ctx, iid, self.version(iid))
+        after = self.stored(line_id)
+        self.assertEqual((after["tax_amount"], after["line_total"]), (6269, 89556), "the paper's own figure comes back")
+        self.assertEqual(self.p.get(self.ctx, iid)["invoice"]["computed_total"], 89556 + 6269)
+
+    def test_a_total_typed_below_its_own_tax_never_goes_negative(self):
+        iid, line_id = self.line(qty=4, unit_net_price=84999, tax_included=0)
+        self.p.apply_vat(self.ctx, iid, self.version(iid))
+        self.p.update_line(self.ctx, iid, line_id, {"line_total": 10000}, self.version(iid))
+        self.p.undo_vat(self.ctx, iid, self.version(iid))
+        self.assertEqual(self.stored(line_id)["line_total"], 10000)
+        self.assertIn("line_total_mismatch", self.blocking(iid))
+
+    def test_undo_leaves_an_empty_tax_empty(self):
+        iid, line_id = self.line(qty=2, unit_net_price=BOX_NET, tax_included=0)
+        self.p.apply_vat(self.ctx, iid, self.version(iid))
+        self.p.undo_vat(self.ctx, iid, self.version(iid))
+        self.assertIsNone(self.stored(line_id)["tax_amount"])
+
+    def test_a_net_typed_after_the_press_stays_typed_through_undo(self):
+        """550 at 50% is 275; the person corrects the net to 250. Undo called it a worked-out value again."""
+        iid, line_id = self.line(qty=2, public_price=55000, discount_bp=5000)
+        self.p.apply_vat(self.ctx, iid, self.version(iid))
+        self.p.update_line(self.ctx, iid, line_id, {"unit_net_price": 25000}, self.version(iid))
+        self.p.undo_vat(self.ctx, iid, self.version(iid))
+        after = self.stored(line_id)
+        self.assertEqual((after["unit_net_price"], after["line_total"], after["tax_amount"]), (25000, 50000, None))
+        self.assertEqual(json.loads(after["field_sources"])["unit_net_price"], "user")
+        self.assertEqual(self.blocking(iid), [])
+
+    def test_two_lines_with_two_taxes_share_the_merged_tax(self):
+        """One box at 31.35 and one with none: three boxes at that rate owe 47.03, not 94.05."""
+        for first, second in ((3135, None), (None, 3135), (3135, 1001)):
+            iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+            for tax in (first, second):
+                d = self.p.add_line(self.ctx, iid, {"item_id": self.item, "qty": 1, "unit_net_price": BOX_NET, "batch_no": "B1",
+                                                    "tax_included": 0, "expiry_date": "12/2029",
+                                                    **({"tax_amount": tax} if tax else {})}, self.version(iid))
+            keep, gone = [x["id"] for x in d["lines"]]
+            self.p.merge_lines(self.ctx, iid, keep, gone, self.version(iid))
+            total = (first or 0) + (second or 0)
+            self.assertEqual((self.stored(keep)["tax_amount"], self.stored(keep)["unit_tax_milli"]), (total, total * 10 // 2))
+            self.p.update_line(self.ctx, iid, keep, {"qty": 3}, self.version(iid))
+            self.assertEqual(self.stored(keep)["tax_amount"], (total * 3 + 1) // 2, (first, second))
 
 
 class TestTheRecordCoversEveryPress(Case):
