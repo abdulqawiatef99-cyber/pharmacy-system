@@ -416,8 +416,7 @@ def _open_order(db: Database, ctx: Context, item_id: str) -> bool:
     """هل الصنف في طلبية لم تُستلم كلها؟ بحساب خطة الشراء نفسها: ما دخلت فاتورته وصل، حتى لو لم يُعلَّم عليه في
     الطلبية (كودكس على 899). قراءة فقط، وبلا صلاحية الشراء: التحويل لا يحتاجها."""
     from . import purchase_plan
-    on_order, _, ask = purchase_plan._tracked(db, ctx, local_today(), {item_id: 1})     # noqa: SLF001 — نفس الحزمة
-    return bool(on_order.get(item_id)) or any(a["why"] == "partial" for a in ask)
+    return purchase_plan.still_coming(db, ctx, item_id, local_today()) > 0
 
 
 def convert_check(db: Database, ctx: Context, message_id: str, item_id: str) -> dict:

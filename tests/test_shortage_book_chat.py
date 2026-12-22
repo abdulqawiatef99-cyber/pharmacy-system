@@ -394,6 +394,10 @@ class TestDuplicatesAtConversion(Base):
         order = purchase_plan.create_order(self.db, self.ctx, supplier_id=supplier, lines=[{"item_id": self.amox, "packs": 5}])
         purchase_plan.set_line(self.db, self.ctx, order["id"], self.amox, status="partial", got=2)
         self.assertTrue(is_open(self.amox))
+        for boxes, still in ((2, True), (3, False)):          # the invoice of the two that came, then of the rest
+            inv = bought.create_manual(self.ctx, supplier_id=supplier)
+            bought.add_line(self.ctx, inv, {"item_id": self.amox, "raw_name": "Amoxicillin", "qty": boxes}, None)
+            self.assertEqual(is_open(self.amox), still, f"{boxes} boxes entered")
 
     def test_a_clean_item_says_nothing(self):
         c = book.convert_check(self.db, self.ctx, self.m["id"], self.pan)
