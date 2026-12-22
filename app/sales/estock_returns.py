@@ -122,6 +122,16 @@ def _number(v) -> str | None:
     return str(int(d)) if d is not None and d == d.to_integral_value() and 0 < d < 2 ** 53 else None
 
 
+def _day(v) -> str:
+    """The day of a row, when it can be one. A damaged day (2026-00-00) reads as text before any other and says nothing
+    of what came before what, so it frees no invoice (Codex on 922)."""
+    text = str(v or "")[:10]
+    try:
+        return text if date.fromisoformat(text).isoformat() == text else ""
+    except ValueError:
+        return ""
+
+
 def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
     """A row of this invoice (its lines or a return of it) was quarantined at the move (impossible values, #380):
     what was sold or already returned is not known, so no refund is made (Codex on #380).
@@ -205,13 +215,13 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
     for t, r in loose:
         other = next(x for x in RETURN_TABLES if x != t)
         doc = _number(r.get("back_sales_id"))
-        pid, at = _number(r.get("product_id")), str(r.get("insert_date") or "")[:10]
+        pid, at = _number(r.get("product_id")), _day(r.get("insert_date"))
         named = {_number(x.get("sales_id")) for x in _rows(con, other, {"back_sales_id": doc})} - {None} if doc else set()
         if named and (pid not in known or any(pid in of(_local_lines(con, n)) for n in named)):
             ours = sales_id in named
         else:
             ours = not (pid in known and pid not in products) and \
-                not (day and len(at) == 10 and first <= at[:4] and at < day) and \
+                not (day and at and first <= at[:4] and at < day) and \
                 not (marks and not (marked & {pid} if pid in known else marked))
         if ours:
             raise Conflict(msg("estock.loose_return"), code="estock_history_quarantined",
@@ -236,7 +246,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         h = heads[0]
         items, customers = _map(con, "items"), _map(con, "customers")
         lines = _local_lines(con, sales_id)
-        _loose_returns(con, loose, sales_id, str(h.get("insert_date") or "")[:10], lines)
+        _loose_returns(con, loose, sales_id, _day(h.get("insert_date")), lines)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
