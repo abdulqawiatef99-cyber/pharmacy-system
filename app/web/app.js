@@ -3040,20 +3040,39 @@ const lblSaid = (id, n) => {
 // data-lbl-item, not data-label: the invoice cells already carry data-label for the narrow-screen layout
 const labelBtn = (id) => `<button type="button" class="btn small secondary" data-lbl-item="${esc(id)}" title="اطبع ملصق باركود">ملصق <b>${lblCount(id)}</b></button>`;
 const printItemLabel = (id) => printLabels([[id, lblCount(id)]]).then(lblPaint).catch((er) => toast(er.message, true));
-function purchaseLabels(cur) {
-  const seen = new Set(), rows = [];
-  for (const l of cur.lines || []) {
-    if (!l.item_id || seen.has(l.item_id)) continue;
-    seen.add(l.item_id);
-    const boxes = (cur.lines || []).filter((x) => x.item_id === l.item_id).reduce((n, x) => n + (x.qty || 0) + (x.bonus_qty || 0), 0);
-    rows.push({ id: l.item_id, name: l.item && typeof l.item === "object" ? itemText(l.item) : (l.item || l.raw_name), boxes });
+// The rows of the label dialog, one for each item: the boxes bought, and its price before and after when it changed (owner's
+// note 58). The changed ones come first. Of two changes the list gives the newest first: its new price, the oldest old one.
+function labelRows(list) {
+  const by = new Map(), counted = new Set();
+  for (const x of list) {
+    const r = by.get(x.id) || { ...x, boxes: 0 }, brought = x.invoice && `${x.invoice} ${x.id}`;
+    if (!counted.has(brought)) r.boxes += x.boxes || 0;         // an invoice that changed one price twice brought its boxes once
+    if (brought) counted.add(brought);
+    r.old = x.old ?? r.old;
+    by.set(x.id, r);
   }
+  const rows = [...by.values()].map((r) => ({ ...r, changed: r.old != null && r.old !== r.new }));
+  return [...rows.filter((r) => r.changed), ...rows.filter((r) => !r.changed)];
+}
+function purchaseLabels(cur) {
+  labelDialog(labelRows((cur.lines || []).filter((l) => l.item_id).map((l) => ({ id: l.item_id,
+    name: l.item && typeof l.item === "object" ? itemText(l.item) : (l.item || l.raw_name), boxes: (l.qty || 0) + (l.bonus_qty || 0),
+    ...cur.price_changes?.[l.item_id], now: l.item?.public_price }))),
+  { title: "ملصقات الفاتورة", note: "متعلّم بس الأصناف اللي اتعملها ملصقات آخر مرة اتشرت.", ticked: lblRemembered(), remember: true });
+}
+// `remember`: what is ticked here is ticked the next time these items are bought (the invoice's dialog alone says that).
+// A label prints the item's price of today: when it is no longer the one this change made, the row says it.
+function labelDialog(rows, { title, note = "", ticked, remember = false }) {
   if (!rows.length) return;
-  const mem = lblRemembered(), d = document.createElement("dialog");
-  d.innerHTML = `<form method="dialog" class="formgrid"><h2>ملصقات الفاتورة</h2>
-    <p class="muted">متعلّم بس الأصناف اللي اتعملها ملصقات آخر مرة اتشرت.</p>
+  const both = rows.some((r) => r.changed) && rows.some((r) => !r.changed), d = document.createElement("dialog");
+  const head = (r, i) => (both && (!i || rows[i - 1].changed !== r.changed)
+    ? `<tr><th colspan="2">${r.changed ? "أصناف تغيّر سعرها" : "باقي الأصناف"}</th></tr>` : "");
+  const price = (r) => (r.changed ? ` <span class="badge b-warn">${money(r.old)} <bdi>${isEn() ? "→" : "←"}</bdi> ${money(r.new)}</span>${
+    r.now != null && r.now !== r.new ? ` <span class="badge b-info"><span>السعر الآن</span> ${money(r.now)}</span>` : ""}` : "");
+  d.innerHTML = `<form method="dialog" class="formgrid"><h2>${title}</h2>
+    ${note ? `<p class="muted">${note}</p>` : ""}
     <div class="row"><button type="button" class="btn small secondary" data-all="1">علّم الكل</button><button type="button" class="btn small secondary" data-all="0">شيل الكل</button></div>
-    <table><tbody>${rows.map((r, i) => `<tr><td><label class="chk"><input type="checkbox" data-i="${i}" ${mem.has(r.id) ? "checked" : ""}> ${esc(r.name || "")}</label></td>
+    <table class="lbl-items"><tbody>${rows.map((r, i) => `${head(r, i)}<tr><td><label class="chk"><input type="checkbox" data-i="${i}" ${ticked.has(r.id) ? "checked" : ""}> <span>${esc(r.name || "")}${price(r)}</span></label></td>
       <td><input type="number" min="1" max="500" step="1" class="narrow" data-n="${i}" value="${r.boxes || 1}"></td></tr>`).join("")}</tbody></table>
     <div class="row"><button type="button" class="btn" data-go="1">اطبع</button><button type="button" class="btn secondary" data-go="0">مش دلوقتي</button></div></form>`;
   document.body.append(d);
@@ -3070,14 +3089,18 @@ function purchaseLabels(cur) {
     const n = pick.reduce((a, x) => a + x.count, 0);
     // the label printer takes 500 labels a job: say so here, the dialog stays open (Codex P2 on #406)
     if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
+    // and 200 items: the server leaves out what is past them, and a month of changed prices can hold more
+    if (pick.length > 200) { toast(`أقصى عدد في المرة 200 صنف؛ المختار ${pick.length}. اطبع على دفعات`, true); return; }
     if (!confirm(`هتطبع ${n} ملصق لـ ${pick.length} صنف؟`)) return;
     // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406). The dialog waits for
     // the second question a large count is asked: «no» leaves it open on his counts and remembers none of them
     b.disabled = true;
     if (await printLabels(pick.map((x) => [x.id, x.count])) === false) { b.disabled = false; return; }
-    const keep = lblRemembered(); rows.forEach((r2) => keep.delete(r2.id)); pick.forEach((x) => keep.add(x.id));
     pick.forEach((x) => lblSaid(x.id, x.count));
-    try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
+    if (remember) {
+      const keep = lblRemembered(); rows.forEach((r2) => keep.delete(r2.id)); pick.forEach((x) => keep.add(x.id));
+      try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
+    }
     d.close();
   });
   d.showModal();
@@ -14584,6 +14607,7 @@ document.addEventListener("pharm:lang", () => refreshSubs());
 const Pc = (label) => ({ label, type: "num" });
 const pctTxt = (bp) => (bp == null ? "—" : `${(bp / 100).toFixed(1)}%`);
 const itq = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
+const canLabel = () => ME.permissions.includes("items.read");      // what the server asks of whoever prints a label
 const SALES_SPLIT_TITLE = "المبيعات حسب نوع البيع";
 function salesSplitSheet(r) {
   const metrics = [
@@ -14681,15 +14705,25 @@ const OWNER_REPORTS = [
       { name: "الفواتير", columns: [N("الفاتورة"), Mo("الوقت"), Tx("العميل"), Tx("باعها"), M("قبل الخصم"), M("الخصم"), Pc("النسبة %"), M("الصافي")],
         rows: r.rows.map((x) => [x.sale_no, x.completed_at, x.customer || "", x.by_name || "", x.gross, x.discount, x.discount_bp / 100, x.total]) }] },
   { key: "prices", title: "تغيير الأسعار", perm: "sales.totals",
-    html: (r) => `<div class="totals"><div>تغييرات<b>${r.totals.n}</b><span>${r.totals.items} صنف</span></div><div>زيادة<b>${r.totals.up}</b></div><div>نقص<b>${r.totals.down}</b></div></div>
-      <div class="tablewrap mt"><table><thead><tr><th>الوقت</th><th>الصنف</th><th>القديم</th><th>الجديد</th><th>التغيير</th><th>المصدر</th><th>بواسطة</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td><td class="num">${money(x.old)}</td><td class="num"><b>${money(x.new)}</b></td>
-        <td><span class="badge ${x.change > 0 ? "b-warn" : "b-ok"}">${x.change > 0 ? "▲" : "▼"} ${pctTxt(Math.abs(x.change_bp))}</span></td>
+    html: (r) => { const pick = canLabel(); return `<div class="totals"><div>تغييرات<b>${r.totals.n}</b><span>${r.totals.items} صنف</span></div><div>زيادة<b>${r.totals.up}</b></div><div>نقص<b>${r.totals.down}</b></div></div>
+      ${pick && r.rows.length ? `<div class="row mt noprint"><button type="button" class="btn small secondary" id="orLabels">اطبع ملصقات الأصناف المختارة</button></div>` : ""}
+      <div class="tablewrap mt"><table><thead><tr>${pick ? `<th class="noprint"><input type="checkbox" id="orAll" aria-label="اختر الكل"></th>` : ""}<th>الوقت</th><th>الصنف</th><th>القديم</th><th>الجديد</th><th>التغيير</th>${r.see_stock ? "<th>الرصيد</th>" : ""}<th>المصدر</th><th>بواسطة</th></tr></thead><tbody>
+      ${r.rows.map((x, i) => `<tr>${pick ? `<td class="noprint"><input type="checkbox" data-pick="${i}" aria-label="اختر"></td>` : ""}<td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td><td class="num">${money(x.old)}</td><td class="num"><b>${money(x.new)}</b></td>
+        <td><span class="badge ${x.change > 0 ? "b-warn" : "b-ok"}">${x.change > 0 ? "▲" : "▼"} ${pctTxt(Math.abs(x.change_bp))}</span></td>${r.see_stock ? `<td>${x.stock == null ? "—" : esc(fmtStock(x.stock, itq(x)))}</td>` : ""}
         <td>${esc(x.source_label)}${x.invoice_no ? ` — فاتورة ${esc(x.invoice_no)} ${esc(x.supplier || "")}` : ""}</td><td>${esc(x.by_name || "—")}</td></tr>`).join("")
-        || `<tr><td colspan="7" class="muted">لا يوجد تغيير أسعار في هذه الفترة</td></tr>`}</tbody></table></div>
-      <p class="muted">سعر الجمهور للعبوة. التغييرات السابقة لهذا التحديث غير مسجل من قام بها.</p>`,
-    sheets: (r) => [{ name: "تغيير الأسعار", columns: [Mo("الوقت"), Tx("الصنف"), M("القديم"), M("الجديد"), Pc("التغيير %"), Tx("المصدر"), Tx("بواسطة")],
-      rows: r.rows.map((x) => [x.at, x.name_en || x.name_ar, x.old, x.new, x.change_bp / 100, `${x.source_label}${x.invoice_no ? ` — فاتورة ${x.invoice_no} ${x.supplier || ""}` : ""}`, x.by_name || ""]) }] },
+        || `<tr><td colspan="${7 + !!pick + !!r.see_stock}" class="muted">لا يوجد تغيير أسعار في هذه الفترة</td></tr>`}</tbody></table></div>
+      <p class="muted">سعر الجمهور للعبوة. التغييرات السابقة لهذا التحديث غير مسجل من قام بها.</p>`; },
+    wire: (r) => {                                   // the labels of the chosen rows: the boxes that invoice brought, else one
+      const picks = [...document.querySelectorAll("#orBox [data-pick]")];
+      $("#orAll")?.addEventListener("change", (e) => picks.forEach((c) => { c.checked = e.target.checked; }));
+      $("#orLabels")?.addEventListener("click", () => {
+        const rows = labelRows(picks.filter((c) => c.checked).map((c) => r.rows[+c.dataset.pick]).map((x) => ({ id: x.item_id, name: itemText(x), invoice: x.ref_id, boxes: x.boxes, old: x.old, new: x.new, now: x.now })));
+        if (!rows.length) { toast("اختر صنفًا واحدًا على الأقل", true); return; }
+        labelDialog(rows, { title: "ملصقات الأصناف المختارة", ticked: new Set(rows.map((x) => x.id)) });
+      });
+    },
+    sheets: (r) => [{ name: "تغيير الأسعار", columns: [Mo("الوقت"), Tx("الصنف"), M("القديم"), M("الجديد"), Pc("التغيير %"), ...(r.see_stock ? [Tx("الرصيد")] : []), Tx("المصدر"), Tx("بواسطة")],
+      rows: r.rows.map((x) => [x.at, x.name_en || x.name_ar, x.old, x.new, x.change_bp / 100, ...(r.see_stock ? [x.stock == null ? "" : fmtStock(x.stock, itq(x))] : []), `${x.source_label}${x.invoice_no ? ` — فاتورة ${x.invoice_no} ${x.supplier || ""}` : ""}`, x.by_name || ""]) }] },
   { key: "units", title: "تغيير وحدات البيع", perm: "sales.totals",
     html: (r) => `<div class="tablewrap"><table><thead><tr><th>الوقت</th><th>الصنف</th><th>ما تغيّر</th><th>بواسطة</th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td>
@@ -14785,6 +14819,7 @@ async function viewOwnerReports() {
       if (rep.key !== cur) return;
       R = r;
       $("#orBox").innerHTML = `<h2><span>${rep.title}</span> — <span>${subSpan(r.from, r.to)}</span></h2>${r.truncated ? `<p class="badge b-warn">⚠ أول 5000 سطر فقط — قلّل الفترة</p>` : ""}${rep.html(r)}`;
+      rep.wire?.(r);
     } catch (err) { $("#orBox").innerHTML = ""; toast(err.message, true); }
   };
   document.querySelectorAll("[data-or]").forEach((b) => b.addEventListener("click", () => {
