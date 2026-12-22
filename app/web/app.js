@@ -496,8 +496,15 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
 // The camera, as one thing on every screen: a preview in a card over the page (never in the screen's own layout,
 // so it neither zooms the phone nor pushes the table around), and the first code read closes it and goes to that
 // screen's own scan handler - the same one the keyboard scanner reaches. The reading itself is barcode-engine.js.
+// one camera card at a time: a second press while a camera is opening or running does nothing and gets the card
+// that is already there (Codex 885: two quick presses opened two attempts, and the first one's end closed the
+// second one's stream). Each attempt owns only its own stream and its own reading, so ending one can never stop
+// another - and the ten-second stop of the reader never leaves a dead preview: the card offers to read again on
+// the camera it already has open (887).
+let CAM = null;
 function openCameraScan({ title = "امسح الباركود", onCode, onManual } = {}) {
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
+  if (CAM) return CAM;                        // opening or running: the press changes nothing
   const d = document.createElement("dialog");
   d.className = "scan-dialog";
   d.innerHTML = `<div class="scan-box">
@@ -505,11 +512,14 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
     <video playsinline muted class="scanvideo"></video>
     <p class="scan-hint" data-hint>قرّب الكود من الكادر وثبّت الهاتف</p>
     <div class="row" data-actions hidden>
+      <button type="button" class="btn secondary small" data-again hidden>امسح مرة أخرى</button>
       <button type="button" class="btn secondary small" data-by-name>ابحث بالاسم</button>
     </div></div>`;
   document.body.appendChild(d);
   const video = d.querySelector("video"), hint = d.querySelector("[data-hint]"), actions = d.querySelector("[data-actions]");
-  let reading = null, stream = null, closed = false;
+  const again = d.querySelector("[data-again]");
+  const idle = "قرّب الكود من الكادر وثبّت الهاتف";
+  let reading = null, stream = null, closed = false, handle = null, starting = false;
   const release = () => {                      // whatever stream exists, now or when the permission finally answers
     reading?.stop();
     reading = null;
@@ -518,39 +528,69 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
     video.srcObject = null;
   };
   const close = () => {
+    if (closed) return;
     closed = true;
     release();
+    if (CAM === handle) CAM = null;            // the next press opens a new card
     if (d.open) d.close();
     d.remove();
   };
-  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
-  d.querySelector("[data-stop]").addEventListener("click", close);
-  d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
-  d.showModal();
-  (async () => {
-    try {
-      const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  const stoppedHint = "انتهى وقت القراءة. امسح الكود مرة أخرى.";
+  const readAgain = () => { actions.hidden = false; again.hidden = false; hint.textContent = stoppedHint; };
+  const run = async () => {
+    // one reader at a time (Codex 887): a second press while one is starting changes nothing, and an earlier
+    // reading is stopped before it is replaced, so no reader is ever left decoding a stream nobody owns
+    if (closed || starting) return;
+    starting = true;
+    again.hidden = true;
+    hint.textContent = idle;
+    reading?.stop();
+    // the camera opened once stays open for the next attempt; only a stream that really ended is asked for again
+    if (!(stream && stream.getVideoTracks().some((t) => t.readyState === "live"))) {
+      let got = null;
+      try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+      catch {
+        starting = false;
+        if (closed) return;                    // nothing to say on a card that is already closed
+        // no HTTPS, or no camera permission: the card stays with the ways to carry on by hand
+        hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
+        actions.hidden = false;
+        return;
+      }
       // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
       // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
       // camera light on with nothing on the screen
-      if (closed) { got.getTracks().forEach((t) => t.stop()); return; }
+      if (closed) { starting = false; got.getTracks().forEach((t) => t.stop()); return; }
       stream = got;
       video.srcObject = stream;
-      await video.play();
-      if (closed) { release(); return; }
-      reading = await globalThis.PharmBarcode.watch(video, {
-        onCode: (code, format) => { close(); onCode(code, format); },
-        onUnreadable: () => { hint.textContent = "الكود غير مقروء، قرّب الكاميرا أو نظّفها"; actions.hidden = false; },
-        onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
-      });
-    } catch {
-      if (closed) return;                      // nothing to say on a card that is already closed
-      // no HTTPS, or no camera permission: the card stays with the two ways to carry on by hand
-      hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
-      actions.hidden = false;
     }
-  })();
-  return { close };
+    try { await video.play(); } catch { /* a preview that will not play is not a refused camera */ }
+    if (closed) { starting = false; release(); return; }
+    const mine = await globalThis.PharmBarcode.watch(video, {
+      onCode: (code, format) => { close(); onCode(code, format); },
+      onUnreadable: () => {
+        // the reader calls this only from its own ten-second deadline, after it has stopped itself: a frame that
+        // holds no code is not reported at all, the reader simply keeps reading (measured: the hint stays on the
+        // idle line until the time is up, tests/test_camera_single_and_restart). So this is always the stop - the
+        // card says the time is up and offers to read again, never a preview that can never read
+        readAgain();
+      },
+      onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
+    });
+    reading = mine;                            // the one reader this card owns, kept so close() can always stop it
+    starting = false;
+    if (closed) { reading.stop(); return; }
+    if (reading.stopped) readAgain();
+  };
+  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
+  d.querySelector("[data-stop]").addEventListener("click", close);
+  again.addEventListener("click", () => { if (!closed) run(); });
+  d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
+  handle = { close, get closed() { return closed; } };
+  CAM = handle;
+  d.showModal();
+  run();
+  return handle;
 }
 
 // A code the camera read: the length rule first (a half-read number is never searched for), then the screen's own
@@ -762,7 +802,7 @@ const CARRY_SKIP_HEAD = "في ملف النقل أرقام ملصقات لجها
 const CARRY_SKIP_TAIL = "— اضبط ملصقاته من هنا لو هتستخدمه.";
 // A file whose numbers found no drawer leaves THIS machine at the program defaults: say he must set the
 // calibration by hand, not only that the file had nowhere to land (review of 0884b, 22/12).
-const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من الشاشة دي، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
+const CARRY_SKIP_ACTION = "— ولازم تضبط معايرة الملصقات على الجهاز اللي انت عليه بإيدك من «البرنامج والنسخ الاحتياطي»، لأن أرقام الملف مالقيتش مكان تنزل فيه.";
 // The first screen after a clean start: a carry file that left a device unplaced did not come back clean, so the
 // ✓ badge must not say it did (review of 0884b v2, 22/12).
 const SETUP_CARRIED_LEFT = "اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة، بس في جهاز من ملف النقل مالقاش مكان على الجهاز ده:";
@@ -1453,8 +1493,12 @@ async function route() {
     $("#bell").hidden = !ME.permissions.includes("notifications.read");
     if (ME.notifications_unread === undefined) { ME.notifications_unread = 0; refreshBell(); } else setBell(ME.notifications_unread);
     if (!route.bellTimer) route.bellTimer = setInterval(refreshBell, 60000);
-    // كشكول النواقص: عدّاد ما لم يُقرأ على رابطه في الشريط العلوي، ويُحدَّث مع الجرس كل دقيقة
-    if (ME.permissions.includes("shortages.book")) { refreshBookBadge(); if (!route.sbkBadgeTimer) route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000); }
+    // كشكول النواقص: عدّاد ما لم يُقرأ على رابطه في الشريط العلوي، ويُحدَّث مع الجرس كل دقيقة. مرة لكل من يدخل، لا مع
+    // كل شاشة: طلب زيادة في كل تنقل كان يبطّئ فتح الشاشات
+    if (ME.permissions.includes("shortages.book") && route.sbkBadgeUser !== ME.user.id) {
+      route.sbkBadgeUser = ME.user.id; clearInterval(route.sbkBadgeTimer);
+      refreshBookBadge(); route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000);
+    }
     if (setStaffBadge.user !== ME.user.id) { setStaffBadge(0); refreshStaffBadge(); }
     if (!route.staffMsgTimer) route.staffMsgTimer = setInterval(refreshStaffBadge, 60000);
   }
@@ -2379,7 +2423,8 @@ async function viewSetupPrinters() {
   app.innerHTML = `<section class="panel login"><h1>الطابعات</h1>
     ${carried && !leftDevices.length ? `<p class="badge b-ok">✓ اترجعت إعدادات الطباعة والأجهزة من البيانات القديمة. اطبع ملصق تجربة واتأكد إنه طالع على ملصق واحد.</p>`
       : carried ? `<p class="badge b-warn">${SETUP_CARRIED_LEFT} ${esc(leftDevices.join("، "))}</p>
-        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>`
+        <p class="badge b-warn">${CARRY_SKIP_ACTION}</p>
+        <p><a class="btn small secondary" href="#/system">افتح شاشة المعايرة</a></p>`
       : `<p class="muted">اختار طابعة الإيصال وطابعة الملصقات، واطبع ملصق تجربة. تقدر تغيّرها بعدين من «البرنامج والنسخ الاحتياطي».</p>`}
     <form id="spForm">
       <datalist id="spList"><option value="browser" label="من المتصفح (بدون طباعة مباشرة)">${opts}</datalist>
@@ -6179,10 +6224,18 @@ function renderLan(n) {
       <button class="btn ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
       ${n.lan ? `<button class="btn secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
     </div>
+    ${n.lan ? `<p class="small muted">بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.</p>` : ""}
     ${!n.launcher ? `<p class="muted">يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى.</p>` : ""}`;
-  const restart = async (b) => {
+  const restart = async (b, plain = "") => {
     b.textContent = "يعيد البرنامج تشغيل نفسه…";
-    const wait = async () => { try { await fetch("/api/health"); location.reload(); } catch { setTimeout(wait, 1500); } };
+    if (plain) {        // this page came from the https address, and that address is closed now: go to the plain one
+      b.insertAdjacentHTML("afterend", `<p class="mt" id="lanPlain">العنوان بقى: <a class="lan-url" dir="ltr" href="${esc(plain)}">${esc(plain)}</a></p>`);
+      setTimeout(() => { location.href = plain; }, 9000);
+      return;
+    }
+    // redirect: "manual": on the plain address the answer after switching https on is a move to the https one. That
+    // answer already says the program is back, and following it from here would fail for ever
+    const wait = async () => { try { await fetch("/api/health", { redirect: "manual" }); location.reload(); } catch { setTimeout(wait, 1500); } };
     setTimeout(wait, 4000);
   };
   $("#lanGo").addEventListener("click", async (e) => {
@@ -6196,7 +6249,8 @@ function renderLan(n) {
     e.target.disabled = true;
     try {
       const r = await api("/api/system/network", { method: "PUT", body: { https: !n.https } });
-      if (r.restarting) restart(e.target); else renderLan(await api("/api/system/network"));
+      const plain = n.https && location.protocol === "https:" && n.plain_port ? `http://${location.hostname}:${n.plain_port}/` : "";
+      if (r.restarting) restart(e.target, plain); else renderLan(await api("/api/system/network"));
     } catch (err) { e.target.disabled = false; toast(err.message, true); }
   });
 }
@@ -8934,6 +8988,29 @@ POS_COMPACT.addEventListener("change", () => {
 // found the invoice pane at 0 on a phone). It is the same element either way — never a second copy, so the ids and
 // their listeners stay one per screen — and the move costs the invoice no height.
 let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
+const POS_PHONE = matchMedia("(max-width: 700px)");
+let POS_BOOK_HOME = null, POS_BOOK_AFTER = null;
+function placePosBook() {
+  const book = $("#posBook"), tabs = $(".pos-work .tabs");      // the sale's own invoice tabs, not the purchase row
+  if (!book || !tabs) return;
+  if (!POS_BOOK_HOME) {                       // where it was written: kept once, so it goes back to its own place
+    POS_BOOK_HOME = book.parentElement;
+    POS_BOOK_AFTER = book.nextSibling;
+  }
+  const phone = POS_PHONE.matches;
+  book.classList.toggle("pos-book-tab", phone);
+  const want = phone ? tabs : POS_BOOK_HOME;
+  if (!want || book.parentElement === want) return;
+  if (want === POS_BOOK_HOME && POS_BOOK_AFTER && POS_BOOK_AFTER.parentElement === want) {
+    want.insertBefore(book, POS_BOOK_AFTER.nextSibling);      // exactly where it was, not at the end of the row
+  } else if (want === POS_BOOK_HOME) {
+    want.append(book);
+  } else {
+    want.prepend(book);                                       // head of the invoice tab row on the phone
+  }
+}
+POS_PHONE.addEventListener("change", placePosBook);   // a window dragged across 700px puts it back
+
 function placePosActions() {
   const row = $(".pos-actions");
   if (!row) return;
@@ -9296,7 +9373,10 @@ function drawPos(tabs) {
   // second render (Codex P1 on 803).
   POS_ACTIONS_HOME = null;
   POS_ACTIONS_AFTER = null;
+  POS_BOOK_HOME = null;                       // the first screen's row is gone with this redraw: learn the new one
+  POS_BOOK_AFTER = null;
   placePosActions();
+  placePosBook();
   bindPosExtras();
   $("#estockSaleTools")?.addEventListener("click", (e) => {
     const action = e.target.closest("[data-estock-click]")?.dataset.estockClick;
@@ -9769,7 +9849,7 @@ function lineDiscount(l) {
 // .cost-hint is display:none until that same rule turns it on.
 function lineBalance(l) {
   const bits = [];
-  if (l.item.stock != null && !estockLookOn()) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look shows it elsewhere
+  if (l.item.stock != null && (!estockLookOn() || POS_PHONE.matches)) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look has a column for it, not on a phone
   if (l.cost !== undefined) {
     const inner = [];
     if (l.cost == null) inner.push(`<span>التكلفة مش معروفة</span>`);
@@ -9832,14 +9912,14 @@ function renderCart(findings = null) {
     <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.map((l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
-        <td><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
+        <td class="c-name"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-pos-card="${esc(l.id)}" data-name-card="1">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
-        <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
+        <td class="c-qty"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
             ? `<b>${qtyText(l.qty_base, l.item)}</b>`
             : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
@@ -9848,13 +9928,13 @@ function renderCart(findings = null) {
             <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
           ${packAsk(l.item) && canFixPack()
             ? `<button type="button" class="btn small secondary" data-cart-pack="${esc(l.id)}">${PACK_QUESTIONS[packAsk(l.item)][0]}</button>` : ""}</td>
-        <td class="num">${linePrice(l)}</td>
-        <td>${l.allocations.map((a) => `<span class="badge ${l.near_expiry ? "b-warn" : "b-ok"}">${l.near_expiry ? "⚠ " : ""}${esc((a.expiry_date || "—").slice(0, 7))}</span>`).join(" ")}</td>
-        <td>${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? discFields(l)
+        <td class="num c-price">${linePrice(l)}</td>
+        <td class="c-exp">${l.allocations.map((a) => `<span class="badge ${l.near_expiry ? "b-warn" : "b-ok"}">${l.near_expiry ? "⚠ " : ""}${esc((a.expiry_date || "—").slice(0, 7))}</span>`).join(" ")}</td>
+        <td class="c-disc">${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? discFields(l)
           : l.discount_amount ? `${money(l.discount_amount)} ج` : l.discount_bp ? `${pct(l.discount_bp)}%` : `<button class="btn small secondary" data-askdisc="${esc(l.id)}">خصم</button>`}${l.invoice_share ? `<div class="muted small" title="نصيبه من الخصم على الفاتورة">+ ${money(l.invoice_share)}</div>` : ""}</td>
-        <td class="num"><b>${money(l.net)}</b></td>
-        <td><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
-        || `<tr><td colspan="7" class="muted">امسح أول صنف</td></tr>`}</tbody>
+        <td class="num c-total"><b>${money(l.net)}</b></td>
+        <td class="c-rm"><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
+        || `<tr><td colspan="7" class="muted c-empty">امسح أول صنف</td></tr>`}</tbody>
     </table></div>`;
   if (estockLookOn()) estockCartColumns(s.lines);
   } finally { POS.redrawing = false; }
@@ -9863,8 +9943,14 @@ function renderCart(findings = null) {
   posMark();
   syncQuick();
   const line = (id) => s.lines.find((l) => l.id === id);
-  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => button.addEventListener("click", () =>
-    posInvoiceCard(line(button.dataset.posCard))));
+  // decided by the manager and the models, the owner has not tried it yet: on the phone the line's own name is the way
+  // into the item card (its button took a whole 44px line there and is hidden); on the counter the button stays the only
+  // way in, so a click on a name never opens a card by surprise. The width is asked at the press, not when the line is
+  // drawn: a window made narrower or wider afterwards keeps the right one.
+  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => button.addEventListener("click", () => {
+    if (button.dataset.nameCard && !POS_PHONE.matches) return;
+    posInvoiceCard(line(button.dataset.posCard));
+  }));
   $("#posCart").querySelectorAll("[data-cart-pack]").forEach((button) => button.addEventListener("click", () =>
     withBusy(button, () => packFix(line(button.dataset.cartPack).item_id, null, packAsk(line(button.dataset.cartPack).item)))));
   const step = (l, q = l.qty_base) => qtyStep(q, l.item.pack_size);
@@ -9976,9 +10062,11 @@ function estockCartColumns(lines) {
     const item = line.item;
     const unit = item.pack_size > 1 && !item.is_service ? `${packName(item)} / ${unitName(item)}` : unitName(item);
     const gross = cell("td", line.problem === "no_price" ? "—" : money(line.gross));
-    gross.className = "num";
-    row.append(r[0], r[3], cell("td", unit), r[1], r[2],
-      ...(stockVisible ? [cell("td", item.stock == null ? "—" : fmtStock(item.stock, item))] : []), gross, r[4], r[5], r[6]);
+    gross.className = "num c-gross";
+    const unitCell = cell("td", unit), stock = cell("td", item.stock == null ? "—" : fmtStock(item.stock, item));
+    unitCell.className = "c-unit";
+    stock.className = "c-stock";
+    row.append(r[0], r[3], unitCell, r[1], r[2], ...(stockVisible ? [stock] : []), gross, r[4], r[5], r[6]);
   });
 }
 
@@ -12504,6 +12592,9 @@ async function bookChatInto(host, st) {
   const attach = () => { const n = files().length; stateLine.textContent = n ? `${n} صورة مختارة` : ""; };
   cam.addEventListener("change", attach);
   fileIn.addEventListener("change", attach);
+  // what is in the composer right now: the words, the reply and the pictures, as one value to compare
+  const draft = () => [text.value, replyTo ? replyTo.id : "",
+    ...files().map((f) => `${f.name}:${f.size}:${f.lastModified}`)].join("|");
   const send = async () => {
     if (busy) return;
     const picked = files();
@@ -12517,15 +12608,15 @@ async function bookChatInto(host, st) {
     // المفتاح مربوط بمحتوى الرسالة: إعادة الضغط بعد انقطاع بنفس النص والصور تُعيد المفتاح نفسه فلا تُكتب
     // الرسالة مرتين، ولو تغيّر النص أو الصور أو الردّ فهي رسالة جديدة بمفتاح جديد، وإلا رُفض التعديل أبدًا
     // بمفتاح قديم لأن السيرفر يرفض المفتاح الواحد بمحتوى مختلف (api.idempotency_mismatch)
-    const sig = [text.value, replyTo ? replyTo.id : "",
-      ...picked.map((f) => `${f.name}:${f.size}:${f.lastModified}`)].join("|");
+    const sig = draft();
     if (sig !== sendKeyFor) sendKey = null;
     sendKey = sendKey || newKey();
     sendKeyFor = sig;
     try {
       const saved = await api("/api/shortage-book", { method: "POST", form: fd, _key: sendKey });
       sendKey = null; sendKeyFor = null;
-      text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null);
+      // a slow answer: what he wrote meanwhile is a new message that was never sent, so it stays in the composer
+      if (draft() === sig) { text.value = ""; cam.value = ""; fileIn.value = ""; stateLine.textContent = ""; setReply(null); }
       // المؤشر (lastId) يتحرك من نتيجة الجلب وحدها، لا من الإرسال: رسالة زميل وصلت بعد آخر جلب وقبل
       // رسالتي تبقى في الطريق، فلا يقفز فوقها الجلب القادم ولا تعدّها markSeen مقروءة
       // الجلب الدوري قد يكون رسم الرسالة قبل وصول ردّ الإرسال: تُستبدل فقاعتها، ولا تُضاف فقاعة تانية
@@ -12578,8 +12669,9 @@ async function bookChatInto(host, st) {
       const res = await api(q);
       (res.states || []).forEach((m) => replace(m));
       const items = res.items || [];
-      const fresh = items.filter((m) => !list.querySelector(`[data-id="${CSS.escape(m.id)}"]`));
-      if (fresh.length) paint(fresh);
+      // in the server's own order: a colleague's message that came before mine goes above mine, not under it
+      const drawn = (m) => list.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+      if (items.some((m) => !drawn(m))) items.forEach((m) => list.append(drawn(m) || node(m)));
       // المؤشر يتحرك بآخر ما ردّ به السيرفر، حتى لو كان كله معروضًا على الشاشة بالفعل: رسالتي أنا التي
       // أضفتها بالضغط لا تُحرّك المؤشر، فبعد ٥٠ رسالة كانت الصفحة تُعاد ولا تتحرك أبدًا ورسالة الزميل تُقفز
       if (items.length) { lastId = items[items.length - 1].id; markSeen(); }
