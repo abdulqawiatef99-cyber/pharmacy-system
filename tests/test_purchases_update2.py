@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 from app.catalog import service as cat
 from app.core.errors import Conflict
+from app.core.messages import day_read
 from app.db import new_id
 from app.inventory import service as inv
 from app.purchasing.model import parse_expiry
@@ -83,7 +84,7 @@ class TestNearExpiryGuard(PurchaseBase):
         self.assertEqual(sent[0]["severity"], "warning")
         self.assertEqual(sent[0]["entity_id"], inv_id)
         self.assertIn("متفق على مرتجع", sent[0]["body"])
-        self.assertIn(i["details"]["expiry"], sent[0]["body"])
+        self.assertIn(day_read(i["details"]["expiry"]), sent[0]["body"])
         self.assertEqual(sent[0]["actor_id"], pharmacist.user_id)
         # no approval permission, no acceptance: the permission decides, not the title
         people.add_user(self.db, self.ctx, username="asst-fixture", full_name="Assistant fixture",

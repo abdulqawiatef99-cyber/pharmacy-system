@@ -50,7 +50,7 @@ from math import floor
 
 from ..core import audit
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from ..core.messages import msg
+from ..core.messages import day_read, msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
@@ -892,7 +892,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
         if on_order:
             reasons.append(f"متطلب ولسه موصلش: {on_order} وحدة")
         for a in stale.get(iid, ()):
-            reasons.append(f"طلبية قديمة من {a['supplier'] or ''} ({a['since']}) لسه «اتبعتت»: {a['missing_packs']} علبة"
+            reasons.append(f"طلبية قديمة من {a['supplier'] or ''} ({day_read(a['since'])}) لسه «اتبعتت»: {a['missing_packs']} علبة"
                            f" مش محسوبة في الطريق بعد {SENT_DAYS} يوم")
         if expired:
             reasons.append(f"منتهي ومش محسوب: {expired} وحدة")

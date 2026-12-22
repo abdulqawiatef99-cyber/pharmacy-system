@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
-from ..core.messages import msg
+from ..core.messages import day_read, msg
 from ..core.numbers import normalize_digits, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -380,7 +380,7 @@ def whatsapp_reminder(db: Database, ctx: Context, cid: str, today: date | None =
     today = today or local_today()
     base = f"موعد طلبك الشهري من {pharmacy}"
     when = (f"اليوم {base}" if due == today.isoformat() else f"{base} مرّ" if due and due < today.isoformat()
-            else f"{base} يوم {due}" if due else f"{base} اقترب")
+            else f"{base} يوم {day_read(due)}" if due else f"{base} اقترب")
     text = REMINDER_TEXT.format(name=p["name"].strip(), when=when)
     with db.transaction():
         db.execute("UPDATE customers SET reminded_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (cid,))
