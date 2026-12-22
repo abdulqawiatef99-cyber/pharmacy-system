@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from app.catalog import service as cat, suggest_sections
 from app.core import people
-from app.core.errors import DomainError, Forbidden, NotFound, ValidationFailed
+from app.core.errors import Forbidden, NotFound, ValidationFailed
 from app.finance import expenses, payroll, schedules
 from app.inventory import service as inventory
 from app.printing import documents, settings as receipt
@@ -69,8 +69,14 @@ class TestASupplierReturnTypedAsZero(BoxReturns):
                  {"item_id": other, "qty_base": 1, "reason": "expired", "unit_value": 0}]
         with self.assertRaises(ValidationFailed) as refused:
             returns.create(self.db, self.ctx, self.sup, lines, explicit_unit_values=True)
-        self.assertEqual((refused.exception.code, refused.exception.details["item_id"]), ("zero_reason_required", other))
+        self.assertEqual((refused.exception.code, refused.exception.details["item_id"], refused.exception.details["line"]),
+                         ("zero_reason_required", other, 1))
         self.assertEqual(self.on_hand(), 200)
+        # one item and lot on two lines: the refusal says which of the two it asks about
+        twice = [dict(lines[0]), {k: v for k, v in lines[0].items() if k != "zero_reason"}]
+        with self.assertRaises(ValidationFailed) as refused:
+            returns.create(self.db, self.ctx, self.sup, twice, explicit_unit_values=True)
+        self.assertEqual(refused.exception.details["line"], 1)
 
     def test_a_value_or_none_asks_nothing(self):
         self.assertEqual(self.back(box_value=1)["total"], 2)
@@ -85,7 +91,7 @@ class TestASupplierReturnTypedAsZero(BoxReturns):
         line = {"item_id": bare, "batch_id": None, "qty_packs": 1}
         with self.assertRaises(ValidationFailed) as refused:
             self.back(**line)
-        self.assertEqual((refused.exception.code, refused.exception.details), ("value_required", {"item_id": bare}))
+        self.assertEqual((refused.exception.code, refused.exception.details), ("value_required", {"item_id": bare, "line": 0}))
         self.assertEqual(self.back(**line, box_value=2000)["total"], 2000)
         self.assertEqual(self.back(**line, box_value=0)["total"], 0)
         self.assertEqual((self.told()[0], self.told()[2]), ("warning", [{"item_id": bare, "worth": None, "why": None}]))
@@ -184,25 +190,22 @@ class TestAHiddenItemIsNotNamed(BoxReturns):
         self.assertTrue(a.can("purchases.read") and a.can("purchases.approve") and a.can("items.write") and not a.can("items.hidden"))
         return a
 
-    def test_the_four_doors_that_were_left(self):
-        """Independent review of 922: the invoice to return from, the refusal of too many boxes, the price review of an
-        approved invoice, and the suggested sections."""
+    def test_the_doors_that_were_left(self):
+        """Independent review of 922: the price review of an approved invoice, and the suggested sections. The supplier's
+        invoice he returns from names it: two hidden items that read the same would send the wrong one back."""
         a = self.pharmacist()
         with self.db.transaction():
             self.db.execute("UPDATE items SET hidden=1, public_price=5000, dosage_form='tablet', category_id=NULL WHERE id=?", (self.item,))
             if not self.db.one("SELECT 1 FROM categories WHERE name=? AND org_id=?", (suggest_sections.MEDICINES, self.ctx.org_id)):
                 self.db.execute("INSERT INTO categories (id, org_id, name, no_return) VALUES ('med',?,?,0)", (self.ctx.org_id, suggest_sections.MEDICINES))
         sections = lambda c: suggest_sections.suggest(self.db, c)      # noqa: E731
-        for read in (lambda c: returns.from_invoice(self.db, c, self.sup, "INV-1")["lines"], lambda c: self.p.price_review(c, self.inv)["changes"]):
-            self.assertIn("صنف مخفي", str(read(a)))
-            self.assertNotIn("Box tab", str(read(a)))
-            self.assertIn("Box tab", str(read(self.ctx)))
+        read = lambda c: str(self.p.price_review(c, self.inv)["changes"])      # noqa: E731
+        self.assertIn("صنف مخفي", read(a))
+        self.assertNotIn("Box tab", read(a))
+        self.assertIn("Box tab", read(self.ctx))
+        self.assertIn("Box tab", str(returns.from_invoice(self.db, a, self.sup, "INV-1")["lines"]))
         self.assertNotIn("Box tab", str(sections(a)))
         self.assertIn("Box tab", str(sections(self.ctx)))
-        with self.assertRaises(DomainError) as refused:
-            returns.create_from_invoice(self.db, a, self.sup, self.inv, [{"purchase_line_id": self.line["id"], "paid_units": 220, "reason": "expired"}])
-        self.assertIn("صنف مخفي", refused.exception.message)
-        self.assertNotIn("Box tab", refused.exception.message)
 
     def test_the_paper_the_supplier_signs_names_the_goods(self):
         a = self.pharmacist()
@@ -304,6 +307,16 @@ class TestAWrongShapeIsRefusedInWords(APICase):
             self.assertEqual(r.status_code, 422, r.text[:200])
         ok = self.c.post("/api/customers", json={"name": "وردة 🌹", "notes": "x"}, headers=self.key())
         self.assertEqual(ok.status_code, 201, ok.text[:200])
+
+    def test_what_the_screens_send_under_the_same_names_is_taken(self):
+        """«phone» is a switch of the label, and «notes» holds the dispensing notes: both screens could not save for an hour
+        of 22/12/2026, on this branch (independent review of 922)."""
+        cfg = self.c.get("/api/settings/receipt", headers=H).json()
+        label = {"label_size": cfg["label_size"], "label_barcode_source": cfg["label_barcode_source"], "label_fields": {**cfg["label_fields"], "phone": False}}
+        self.assertEqual(self.c.put("/api/settings/receipt", json=label, headers=self.key()).status_code, 200)
+        self.assertEqual(self.c.post("/api/print/label-preview", json=label, headers=self.key()).status_code, 200)
+        r = self.c.put("/api/settings/dispensing-notes", json={"notes": {"gabapentin": {"enabled": False, "rules": ["روشتة سارية"]}}}, headers=self.key())
+        self.assertEqual((r.status_code, r.json()["gabapentin"]["enabled"]), (200, False))
 
     def test_the_reads(self):
         for path in ("/api/sales?day=2026-12-22T99:99", "/api/sales?day=x", "/api/sales/summary?day=x", "/api/sales?no=" + "9" * 23,
