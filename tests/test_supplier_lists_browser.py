@@ -84,6 +84,26 @@ const { chromium } = require('playwright');
 })().catch((e) => { console.error(e); process.exit(1); });
 """
 
+LATE = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, file, supA, supB] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/supplier-lists');
+  await p.waitForSelector('#slForm');
+  let release; const held = new Promise((r) => { release = r; });
+  await p.route('**/api/procurement/lists/read', async (route) => { await held; await route.continue(); });
+  await p.selectOption('#slSup', supA, { force: true });
+  await p.setInputFiles('#slForm [name=file]', file);
+  await p.click('#slForm button[type=submit]');
+  await p.selectOption('#slSup', supB, { force: true });                    // changed while the file is being read
+  const answered = p.waitForResponse('**/api/procurement/lists/read');
+  release(); await answered; await p.waitForTimeout(400);
+  console.log(JSON.stringify({ save: await p.locator('#slSave').count() }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
 ENGLISH = r"""
 const { chromium } = require('playwright');
 (async () => {
@@ -141,6 +161,14 @@ class TestSupplierListsScreen(APICase):
         lines = pp.get_draft(self.db, self.ctx)["lines"]
         self.assertEqual({k: (v["packs"], v["supplier_id"]) for k, v in lines.items()},
                          {self.nor: (7, self.b), self.zed: (1, self.b)})
+
+    def test_a_reading_for_another_supplier_is_dropped(self):
+        sl.set_enabled(self.db, self.ctx, True)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.xlsx"
+            f.write_bytes(xlsx([[1, "Zedocal 500 mg 20 tab", 100, 25]]))
+            out = run_node(self, LATE, "owner", OWNER_PW, str(f), self.a, self.b)
+        self.assertEqual(out["save"], 0)
 
     def test_the_english_screen_has_no_arabic_but_the_names(self):
         sl.set_enabled(self.db, self.ctx, True)

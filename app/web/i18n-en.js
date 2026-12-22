@@ -4867,4 +4867,5 @@ window.I18N_EN = {
 "يدفع المشتري": "The buyer pays",
 "خسارة": "Loss",
 "الصنف موجود في القائمة": "The item is already in the list",
+"سعر الجمهور بعيد عن سعرنا: راجع العبوة": "Public price far from ours: check the pack",
 };
