@@ -10782,7 +10782,7 @@ function drawerClue(c) {
   if (c.kind === "while_counting") return `بيع نقدي قبل الإغلاق مباشرة بنفس قيمة العجز: ${sales}. <span>لو تم أثناء العدّ، ففلوسه لم تدخل في العدّ.</span>`;
   if (c.kind === "cash_was_not") return `فاتورة مسجلة نقدي بنفس قيمة العجز: ${sales}. <span>راجع جهاز البطاقات والتحويلات: قد تكون دُفعت من غير نقدية.</span>`;
   if (c.kind === "other_was_cash") return `فاتورة مسجلة بطاقة أو تحويل أو آجل بنفس قيمة الزيادة: ${sales}. <span>قد تكون دُفعت نقدي.</span>`;
-  if (c.kind === "other_till") return `خزينة <b>${esc(c.register_name)}</b> فيها فرق عكسه <b><bdi>${money(c.difference)}</bdi> ج</b>. <span>قد تكون فلوس الخزينتين اتحطت في درج واحد.</span>`;
+  if (c.kind === "other_till") return `خزينة <b>${esc(c.register_name)}</b> فيها فرق عكسه <b><bdi>${money(c.difference)}</bdi> ج</b>. <span>قد تكون فلوس الجهازين موضوعة في خزينة واحدة.</span>`;
   if (c.kind === "opening") return `رصيد البداية مكتوب <b>${money(c.opening_cash)} ج</b> والمتبقي من الشيفت السابق <b>${money(c.float_left)} ج</b>. <span>الفرق بينهما هو نفس فرق الخزينة.</span>`;
   if (c.kind === "one_note") return c.read_as
     ? `الفرق يساوي ورقة <b>${denomLabel(c.note)}</b> اتعدت على إنها <b>${denomLabel(c.read_as)}</b>، أو العكس. <span>أعد عدّ الفئتين.</span>`

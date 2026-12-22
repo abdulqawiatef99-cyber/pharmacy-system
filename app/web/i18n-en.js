@@ -3852,7 +3852,7 @@ window.I18N_EN = {
 "قد تكون دُفعت نقدي.": "It may have been paid in cash.",
 "خزينة":  "Till",
 "فيها فرق عكسه": "has the opposite difference",
-"قد تكون فلوس الخزينتين اتحطت في درج واحد.": "The money of the two tills may have been put in one drawer.",
+"قد تكون فلوس الجهازين موضوعة في خزينة واحدة.": "The money of the two tills may have been put in one drawer.",
 "رصيد البداية مكتوب": "The opening balance was written as",
 "والمتبقي من الشيفت السابق": "and the previous shift left",
 "الفرق بينهما هو نفس فرق الخزينة.": "The gap between them is the drawer's difference.",
