@@ -76,6 +76,18 @@ def normalise_address(value: str) -> str:
     return str(ip.ipv4_mapped or ip) if isinstance(ip, ipaddress.IPv6Address) else str(ip)
 
 
+def url_host(name: str) -> str:
+    """A host written the way a URL needs it: an IPv6 literal in square brackets, an IPv4 address or a name as it
+    is. ``split_host`` takes the brackets off to compare hosts, so a redirect built from its answer has to put
+    them back, or ``https://fe80::1:8443/`` is not a URL a browser can read (review 886)."""
+    try:
+        if isinstance(ipaddress.ip_address(name), ipaddress.IPv6Address):
+            return f"[{name}]"
+    except ValueError:
+        pass
+    return name
+
+
 def address_kind(value: str | None) -> str:
     """What a ``scope["server"]`` address is: ``loopback``, ``lan`` (a private shop-network range) or ``other``
     (a VPN or a public adapter). ``name`` when it is not an IP at all (a unix socket, or the test client's

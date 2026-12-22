@@ -400,3 +400,47 @@ still caught only by the audit anchor at the next backup, as before. Every progr
 **Rejected:** a checkpoint stored in the database or a file beside it (whoever edits a row can edit it too).
 **Rollback:** `logical_problems(..., recent_audit=True)` back to `logical_problems(...)` in `backup.create` and the
 `_audit_chain_broken_today()` call out of `AutoBackup._run`; nothing is stored, so nothing has to be undone.
+
+## ADR-031 The shop network is served over HTTPS by the program itself, on a second port (owner 21/12/2026)
+**Context.** The phone camera needs a secure origin (getUserMedia / BarcodeDetector are refused on plain http),
+and the program is sold to other pharmacies, so a Chrome flag on one phone is not the answer. An outside
+program (Caddy, nginx, mkcert) or a tunnel would be another thing to install, update and trust, and the plan
+forbids both (`docs/SECURITY.md`, *LAN exposure*). The program's own plain port must not move: the cashier
+window, `launcher.running` / `healthy_boot` and the installer's `ServerAnswers` all talk http to 127.0.0.1, and
+a single TLS listener would break the door and every smart update (a failed candidate health check rolls back).
+**Decision.** `app/core/tls.py` makes a certificate authority for this pharmacy on first run
+(`data/tls/root-ca.crt`, `root-ca.key`) and a server certificate signed by it, covering the PC's current shop
+network addresses (SAN, reissued at start when the address changes or 30 days before expiry, root kept: no phone
+ever has to trust anything new). `manage.py serve` opens a second uvicorn listener on `0.0.0.0:8443` with
+`lifespan="off"` (the start-up work — auto backup, daily checks, refusal flusher, search prewarm, stock
+integrity — runs once, not twice on one database). The plain port stays exactly as it is; a phone that opens the
+old plain address is redirected 301 to the same address on the https port. Cookies are `Secure` on https only
+(the cashier's loopback session must survive) under a second cookie name, because a browser refuses to let a plain
+http response replace a Secure cookie of the same name: switching https off then signs the phone in cleanly
+instead of looking accepted and answering 401 (Codex on 886), and logout clears both names. No HSTS: a year on an
+address that may be a name blocks going back to plain, and this program must switch both ways. The network screen prints the
+https address and downloads the authority (`/api/system/tls/root-ca`), and the file is copied to the owner's
+tools folder. `https: false` in `data/network.json` (the screen's second button) is the kill switch back to the
+plain address as before. A fresh install starts with HTTPS on; a `network.json` written before 21/12 (no
+`https` key) starts with it off, because that pharmacy is already selling from its phones over plain http and
+moving them to https before the certificate is on them would stop the phones with a Chrome warning and no word
+about why (review 21/12) — the owner installs the certificate, then presses the button. A damaged or
+half-present certificate raises `TlsError`: the shop network is then not served at all (never in plain), the
+device keeps working, and the screen shows the exact file to fix.
+**Consequences.** No new dependency (`cryptography` is already in `requirements.txt`), no installer change (the
+code ships through the smart update), no cloud service, no account, nothing exposed outside the shop Wi-Fi. The
+manual step left is installing `pharmacy-root-ca.crt` on each phone once. `tls/` is not yet inside a backup: a
+restore onto a new PC makes a new authority and the phones trust it again (follow-up).
+**What the authority may sign for (review 21/12).** The root carries a critical NameConstraints extension: DNS
+`localhost` and `.local`, and the shop's own address ranges (the same ones `hostcheck.LAN_NETS` serves); a name
+a caller passes is never added to that set, so nothing outside it can be signed for. Without
+it, a root with an unencrypted key on a pharmacy PC could vouch for any site in the world if that key ever left
+the machine; with it the client refuses any certificate outside those names, whatever the key is used for. A
+certificate whose subject CN is an address is itself refused under a DNS constraint, so the program names its
+certificate after `localhost` and never after an address. A shop network that is not on a private range cannot be
+covered and the program refuses to issue for it, saying so.
+**Rejected:** a single TLS listener (breaks the launcher, the installer check and every update); a self-signed
+leaf without a root (every address change becomes a new install on every phone); Let's Encrypt (a paid domain,
+the internet at renewal time); mkcert (a new program, which the plan forbids).
+**Rollback:** turn HTTPS off on the network screen (or `{"lan": true, "https": false}` in `network.json`) and the
+program serves the shop network in plain http exactly as before 21/12; the certificate files can stay, unused.
