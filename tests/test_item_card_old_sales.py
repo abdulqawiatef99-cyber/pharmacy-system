@@ -117,22 +117,23 @@ class OldSales(Base):
         self.sold("100", 4, "2026-11-19T09:00:00.000Z", ref="s1")
         self.sold("100", 1, "2026-11-20T09:00:00.000Z", "sale_return", ref="s1")
         self.sold("102", 5, "2026-11-20T10:00:00.000Z")
-        for code in ("100", "101", "102"):
-            want = self.plan_months(code)
+        seen = {code: self.plan_months(code) for code in ("100", "101", "102", "E4")}
+        for code, want in seen.items():
             self.assertEqual({mo: q for mo, (q, _) in self.card(code).items()}, want, code)
-            self.assertEqual(len(want), 11 if code != "101" else 0, code)       # 101 never sold
-            self.assertEqual([want.get(mo) for mo in ("2025-12", "2026-01")], [int(code) if want else None, None])
             iid = self.item(code)["id"]                                # and only what this item's card needs is read
             self.assertLessEqual(set(demand.monthly(self.db, self.ctx, today=TODAY, item_id=iid)["items"]), {iid})
+        self.assertEqual((seen["101"], seen["E4"]), ({}, {"2026-01": 1}))
+        for code in ("100", "102"):                                    # the archive starts on 20 January: December is
+            self.assertEqual((len(seen[code]), seen[code]["2025-12"]), (11, int(code)))      # uploaded, January nobody's
         # items the archive's own map does not know are found by their code, by the card as by the plan
         path = eh.archive_path(self.db)
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
         with closing(sqlite3.connect(path)) as con, con:
             con.execute("DELETE FROM map_items")
         demand._cache.clear()
-        for code in ("100", "102"):
-            want = self.plan_months(code)
-            self.assertEqual((len(want), want["2026-01"]), (12, int(code)))
+        for code in ("100", "102"):                                    # it starts in February now, and nothing else moves
+            want = {**seen[code], "2026-01": int(code)}
+            self.assertEqual(self.plan_months(code), want)
             self.assertEqual({mo: q for mo, (q, _) in self.card(code).items()}, want)
 
     def test_a_box_sold_before_a_price_rise_is_one_figure_on_both(self):
