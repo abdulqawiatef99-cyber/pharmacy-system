@@ -5114,4 +5114,5 @@ window.I18N_EN = {
 "زر «رسائل» في الشريط العلوي يظهر عندما تصلك رسالة لم تقرأها.": "The «Messages» button in the top bar shows when you have a message you have not read.",
 "رسالة أو مهمة لموظف": "Message or task to a staff member",
 "تغيير حالة مهمة": "Task state change",
+"رسائل جديدة بالأسفل ↓": "New messages below ↓",
 };

@@ -13329,6 +13329,7 @@ async function bookChatInto(host, st) {
   host.innerHTML = `<div class="row"><button type="button" class="btn small secondary" data-sbk-older>رسايل أقدم</button></div>
     <div class="sbk-chat-list" data-sbk-list></div>
     <form class="panel sbk-composer" data-sbk-form>
+      <button type="button" class="chip on" data-sbk-new hidden>رسائل جديدة بالأسفل ↓</button>
       <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
       <div class="sbk-unsent" data-sbk-unsent hidden><b>لم تُرسل الرسالة</b> <button type="button" class="btn small" data-sbk-retry>إعادة الإرسال</button></div>
       <label class="f">الرسالة <textarea rows="2" maxlength="500" data-sbk-text placeholder="مثال: أموكسيسيلين 500 خلص من الرف"></textarea></label>
@@ -13349,7 +13350,29 @@ async function bookChatInto(host, st) {
   const node = (m) => { byId.set(m.id, m); const holder = document.createElement("ul"); holder.innerHTML = sbkBubble(m, canConv); return holder.firstElementChild; };
   const paint = (rows) => rows.forEach((m) => list.append(node(m)));
   const replace = (m) => { const old = list.querySelector(`[data-id="${CSS.escape(m.id)}"]`); if (old) old.replaceWith(node(m)); else byId.set(m.id, m); };
-  const shownIds = () => [...list.querySelectorAll("[data-id]")].map((n) => n.dataset.id).slice(-100);
+  // the refresh asks about 100 messages at most: with more on the screen, the ones around what he is reading, so a
+  // mark a colleague puts on an old message reaches whoever has it in front of him (Codex on 878)
+  const shownIds = () => {
+    const all = [...list.querySelectorAll("[data-id]")];
+    if (all.length <= 100) return all.map((n) => n.dataset.id);
+    const top = Math.max(0, list.getBoundingClientRect().top);
+    const reading = all.findIndex((n) => n.getBoundingClientRect().bottom > top);
+    const from = Math.max(0, Math.min((reading < 0 ? all.length : reading) - 20, all.length - 100));
+    return all.slice(from, from + 100).map((n) => n.dataset.id);
+  };
+  // is the last message in front of him: inside the list on the counter, inside the page on a phone (there the list
+  // has no height of its own), and above the composer in both
+  const atEnd = () => {
+    const last = list.lastElementChild;
+    if (!last) return true;
+    const edge = Math.min(innerHeight, list.getBoundingClientRect().bottom, form.getBoundingClientRect().top);
+    return last.getBoundingClientRect().top + 24 <= edge;
+  };
+  const toEnd = () => {
+    list.scrollTop = list.scrollHeight;
+    if (!atEnd()) list.lastElementChild.scrollIntoView({ block: "center" });
+  };
+  const newBelow = form.querySelector("[data-sbk-new]");
   const markSeen = async () => {
     if (!lastId) return;
     try { await api("/api/shortage-book/seen", { method: "POST", body: { id: lastId } }); setBookBadge(0); }
@@ -13358,6 +13381,9 @@ async function bookChatInto(host, st) {
   paint(msgs);
   list.scrollTop = list.scrollHeight;
   markSeen();
+  const reachedEnd = () => { if (!newBelow.hidden && atEnd()) { newBelow.hidden = true; markSeen(); } };
+  document.addEventListener("scroll", reachedEnd, true);      // the list, the window over the sale, or the page
+  newBelow.addEventListener("click", () => { toEnd(); reachedEnd(); });
   const older = host.querySelector("[data-sbk-older]");
   older.hidden = msgs.length < 50;       // the whole book is on the screen: nothing older to ask for
   const loadOlder = async () => {
@@ -13419,7 +13445,7 @@ async function bookChatInto(host, st) {
         const drawn = list.querySelector(`[data-id="${CSS.escape(saved.id)}"]`);
         if (drawn) drawn.replaceWith(node(saved));
         else { byId.set(saved.id, saved); list.append(node(saved)); }
-        list.scrollTop = list.scrollHeight;
+        toEnd();                                   // on a phone the page scrolls, not the list
       }
     } catch (err) {
       // النص والصور يبقون في مكانهم، وسطر واضح يقول إنها لم تُرسل مع زر إعادة
@@ -13457,19 +13483,25 @@ async function bookChatInto(host, st) {
   });
   // تحديث كل عشر ثوانٍ: الجديد يُضاف، وما تغيّرت حالته (علامة أو تحويل أو اقتراح) تُعاد فقاعته وحدها
   const timer = setInterval(async () => {
-    if (!document.contains(host)) { clearInterval(timer); return; }
+    if (!document.contains(host)) { clearInterval(timer); document.removeEventListener("scroll", reachedEnd, true); return; }
     if (document.hidden) return;
     try {
       const q = `/api/shortage-book?limit=50${lastId ? `&after=${encodeURIComponent(lastId)}` : ""}${shownIds().length ? `&ids=${encodeURIComponent(shownIds().join(","))}` : ""}`;
       const res = await api(q);
+      if (!host.isConnected) return;               // he left while the answer was on its way: nothing here is read
       (res.states || []).forEach((m) => replace(m));
-      const items = res.items || [];
+      const items = res.items || [], following = atEnd();
       // in the server's own order: a colleague's message that came before mine goes above mine, not under it
       const drawn = (m) => list.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
       if (items.some((m) => !drawn(m))) items.forEach((m) => list.append(drawn(m) || node(m)));
       // المؤشر يتحرك بآخر ما ردّ به السيرفر، حتى لو كان كله معروضًا على الشاشة بالفعل: رسالتي أنا التي
       // أضفتها بالضغط لا تُحرّك المؤشر، فبعد ٥٠ رسالة كانت الصفحة تُعاد ولا تتحرك أبدًا ورسالة الزميل تُقفز
-      if (items.length) { lastId = items[items.length - 1].id; markSeen(); }
+      // the book was empty when it opened, so this page is the newest 50 and there may be more above it
+      if (!lastId && items.length >= 50) older.hidden = false;
+      if (!items.length) return;
+      lastId = items[items.length - 1].id;
+      // read = in front of him. Up in the older messages it stays unread, and a button says there is something below
+      if (following) { toEnd(); markSeen(); } else { newBelow.hidden = false; refreshBookBadge(); }
     } catch { /* الشبكة قطعت: المحاولة التالية */ }
   }, 10000);
 }
@@ -13499,6 +13531,8 @@ async function openBookDialog() {
   dlg.showModal();
   dlg.addEventListener("close", () => { dlg.remove(); $("#posQ")?.focus(); }, { once: true });
   dlg.querySelector("[data-sbk-close]").addEventListener("click", () => dlg.close());
+  // a link to another screen changes the page behind this window: the window goes with it
+  dlg.addEventListener("click", (e) => { if (e.target.closest('a[href^="#/"]')) dlg.close(); });
   const st = await api("/api/shortage-book/settings");
   const host = dlg.querySelector("[data-sbk-host]");
   if (!st.enabled) {
