@@ -995,6 +995,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 if req.headers.get("x-ui-lang", "")[:2].lower() == "en":     # D6: English screen, English refusal
                     try:
                         message = translate(e.message) or message
+                        if isinstance(details, dict) and details.get("left_out"):      # and the reason of each item of a label job
+                            details = {**details, "left_out": [{**x, "why": translate(x["why"]) or x["why"]} for x in details["left_out"]]}
                     except Exception:              # a translation must never replace the refusal with a 500
                         pass
                 return J({"error": {"code": e.code, "message": message, "details": details}},
@@ -5322,7 +5324,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         why = (msg("print.label_code_not_english").format(code=data["value"]) if data["value"]
                else msg("print.label_no_code"))
         raise ValidationFailed(msg("print.label_barcode").format(name=name, why=why), code="label_barcode",
-                               details={"item_id": it["id"]})
+                               details={"item_id": it["id"], "why": why})
 
     @handler
     async def labels_page(req):
@@ -5339,19 +5341,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if iid:
                 wanted.append((iid, max(1, min(int(n) if n.isdigit() else 1, 500))))
         e = _html.escape
-        cells = []
+        cells, refused = [], []
         for iid, n in wanted:
             it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
             if not it or (it["hidden"] and not ctx.can("items.hidden")):
                 continue
             data = ps.label_data(db, ctx, it, cfg)
-            _label_barcode_ok(cfg, it, data)
             try:
+                _label_barcode_ok(cfg, it, data)
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
+            except ValidationFailed as err:
+                refused.append((it, err))
+                continue
             except lb.PrinterError as err:
                 # this page prints from the browser on the saved size, whatever printer the direct print uses: only the
                 # sheet has words of its own here (independent review of #908: it named Windows' paper, 38 for 60)
-                raise ps.label_refusal(err, w, "a4" if cfg["label_lang"] == "a4" else "") from err
+                refused.append((it, ps.label_refusal(err, w, "a4" if cfg["label_lang"] == "a4" else "")))
+                continue
             phone = e(data["phone"]) if on["phone"] else ""
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
@@ -5365,6 +5371,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                       f'<b>{e(data["price"]) if on["price"] else ""}</b></div>') if (left or on["expiry"] or on["price"]) else ""
             content = bottom + name if data["internal_barcode"] and on["barcode"] else name + bottom
             cells += [f'<div class="lb">{top}{mark}{content}</div>'] * n
+        if refused:                                   # all of them at once: the screen prints the others (review of 925)
+            raise ps.labels_refused(refused)
         if not cells:
             raise ValidationFailed("اختر الأصناف")
         ps.confirm_large_labels(db, ctx, wanted, req.query_params.get("confirm") == "1")
@@ -5472,11 +5480,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             from ..printing import settings as rs
             ctx.require("items.read")                  # before the check names an item (review P2)
             cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))    # this device's own label printer wins
+            refused = []
             if cfg["label_lang"] not in ("browser", "a4"):          # QA-29: refused with a reason, before the printer
                 for iid, _n in wanted:
                     it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
                     if it and not (it["hidden"] and not ctx.can("items.hidden")):
-                        _label_barcode_ok(cfg, it, ps.label_data(db, ctx, it, cfg))
+                        try:
+                            _label_barcode_ok(cfg, it, ps.label_data(db, ctx, it, cfg))
+                        except ValidationFailed as e:
+                            refused.append((it, e))
+            if refused:
+                raise ps.labels_refused(refused)
             return ps.print_labels(db, ctx, wanted, size=b.get("size"), confirmed=b.get("confirm") is True)
         return J(await run_in_threadpool(run))
 

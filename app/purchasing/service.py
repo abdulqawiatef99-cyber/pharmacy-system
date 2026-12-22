@@ -666,9 +666,30 @@ class Purchasing:
             inv["supplier_name"] = s["name"] if s else None
             inv["supplier_type"] = s["supplier_type"] if s else None
         return {"invoice": inv, "lines": lines, "issues": shown,
+                "labels": self._labels(ctx, inv_id) if inv["status"] == "approved" else {},
                 "entry_order": entry_settings.get(self.db, ctx.org_id)["field_order"],
                 "vat_button": entry_settings.vat_button_on(self.db, ctx.org_id),
                 "can_approve": inv["status"] == "draft" and not validation.blocking(issues)}
+
+    def _labels(self, ctx: Context, inv_id: str) -> dict[str, dict]:
+        """{item: {"boxes", "old", "new"}}, for the labels of an approved invoice: the boxes left of it, and the public price
+        that approving it changed, if it did. The first price of an item that had none is no change, as in the price changes
+        report. A hidden item is left out for whoever may not see it: its label is not printed for him either."""
+        from ..procurement.purchase_plan import _hidden_of
+        from ..procurement.returns import boxes_left
+        out: dict[str, dict] = {iid: {"boxes": n} for (_, iid), n in boxes_left(self.db, ctx.org_id, [(inv_id, None)]).items()}
+        for iid in _hidden_of(self.db, ctx, out):
+            del out[iid]
+        was: dict[str, dict] = {}
+        for r in self.db.all(                      # by the items themselves: never through every purchase line of the pharmacy
+                "SELECT item_id, previous_price, public_price FROM item_price_history WHERE org_id=? AND ref_id=?"
+                " AND source='purchase_invoice' AND item_id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
+                (ctx.org_id, inv_id, json.dumps(list(out)))):
+            was.setdefault(r["item_id"], {"old": r["previous_price"]})["new"] = r["public_price"]
+        for iid, c in was.items():
+            if c["old"] not in (None, c["new"]):
+                out[iid].update(c)
+        return out
 
     def _list_where(self, ctx: Context, status, date_from, date_to, supplier_id) -> tuple[str, list, bool]:
         where, params = " WHERE pi.org_id=?", [ctx.org_id]
