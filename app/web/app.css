@@ -1262,6 +1262,12 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .stm-person { display: block; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); text-decoration: none; }
 .stm-person.on { background: var(--brand-soft); border-color: var(--brand); }
 #stmList { margin: 8px 0; min-block-size: 120px; max-block-size: 45vh; }
+/* the button stands on the list's foot, or at the foot of the screen while that is below it; the last message ends above it */
+.stm-list { position: relative; }
+.stm-new { position: sticky; inset-block-end: 12px; z-index: 3; display: flex; inline-size: max-content; min-block-size: 40px; margin: -56px auto 16px;
+  border: 1px solid var(--brand); background: var(--brand); color: var(--brand-ink); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.stm-new[hidden] { display: none; }
+#stmList.has-new { padding-block-end: 64px; }
 #stmForm { position: static; }
 /* محادثة مفتوحة: مهامها ظاهرة فيها، فلا تدفعها قائمة المهام إلى أسفل الشاشة */
 .stm-open .stm-tasks, .stm-open .stm-intro { display: none; }

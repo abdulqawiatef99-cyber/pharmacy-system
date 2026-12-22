@@ -940,7 +940,9 @@ class Purchasing:
                 upd.update(self._tax_at(line, src, qty_now))
                 by_rate = bool(qty_now) and src.get("unit_tax_milli") == "rate"
                 if qty_now:
-                    src["tax_amount"], conf["tax_amount"] = "user", 1.0
+                    # the program's own arithmetic: nobody said anything about the figure the reading was not sure of, and
+                    # after «تراجع» that figure must ask for him again (independent review of 919)
+                    src["tax_amount"] = "user"
             # a user edit of a price/qty invalidates previously *inferred* values
             new_total = "line_total" in changes
             for dep in ("unit_net_price", "discount_bp", "line_total"):

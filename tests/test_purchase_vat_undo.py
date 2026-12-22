@@ -173,6 +173,18 @@ class TestUndoIsAsIfNeverPressed(Twice):
                         self.undo()
                         self.assertEqual(self.same()["lines"][0][1], 5000)
 
+    def test_a_tax_the_reading_was_not_sure_of_still_asks_for_him_after_undo(self):
+        """Independent review of 919: press, another quantity, undo. The imported 40.00 came back as if he had said it."""
+        self.start({"qty": 2})
+        with self.db.transaction():
+            for ids in self.ids:
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=4000, field_sources=json_set(field_sources, '$.tax_amount', 'ai'),"
+                                " field_confidence=json_set(field_confidence, '$.tax_amount', 0.5) WHERE id=?", (ids[0],))
+        self.press()
+        self.edit(0, qty=3)
+        self.undo()
+        self.assertIn("low_confidence", self.same(after=())["refused"])
+
     def test_a_tax_typed_on_the_only_line_leaves_nothing_to_undo(self):
         self.start({"qty": 2})
         self.press()
