@@ -39,7 +39,8 @@ def sale(t, sid, pid, amount, unit, price, *, cost="", at="2026-11-10T11:00:00.0
 
 
 def back(t, sid, pid, amount, money, **doc):
-    """One of E-Stock's own return documents: it names the invoice and the product, never the line."""
+    """One of E-Stock's own return documents: it names the invoice and the product, never the line, and its back_price is
+    the money of all that came back (2 strips at 23.00 are 46.00, on every document of the pharmacy's history)."""
     n = str(len(t["Back_sales_header"]) + 1)
     t["Back_sales_header"].append({"back_sales_id": n, "sales_id": str(sid), "customer_id": "1", "total_bill_net": money,
                                    "insert_date": "2026-11-11T10:00:00.000"})
@@ -150,15 +151,16 @@ class TestWhatCameBack(Old):
     def test_a_box_back_from_sachets_and_sachets_back_from_a_box(self):
         t = archive()
         sale(t, 1, 10, 48, SACHET, "12.0000", back_amount="1", back_unit_change="1", back_price="288.0000")
-        sale(t, 2, 10, 1, BOX, "288.0000", back_amount="3", back_unit_change="24", back_price="12.0000")
+        sale(t, 2, 10, 1, BOX, "288.0000", back_amount="3", back_unit_change="24", back_price="36.0000")
         sale(t, 3, 10, 24, SACHET, "12.0000")
         back(t, 3, 10, 1, "288.0000", back_unit_change="1")
         sale(t, 4, 10, 1, BOX, "288.0000")
         back(t, 4, 10, 6, "72.0000", back_unit_change="24")
-        self.assertEqual(self.months(t), {"2026-11": 24 + 21 + 0 + 18})
-        self.assertEqual([self.lines(n) for n in (1, 2, 3, 4)], [[(48, 24)], [(24, 3)], [(24, 24)], [(24, 6)]])
+        sale(t, 5, 10, 1, BOX, "288.0000", back_amount="3", back_unit_change="24", back_price="12.0000")     # or each
+        self.assertEqual(self.months(t), {"2026-11": 24 + 21 + 0 + 18 + 21})
+        self.assertEqual([self.lines(n) for n in (1, 2, 3, 4, 5)], [[(48, 24)], [(24, 3)], [(24, 24)], [(24, 6)], [(24, 3)]])
         self.assertEqual(self.claimed(), {"1": ("24", "288.00", None), "2": ("0.875", "252.00", None),
-                                          "4": ("0.75", "216.00", None)})
+                                          "4": ("0.75", "216.00", None), "5": ("0.875", "252.00", None)})
 
     def test_with_no_unit_written_its_price_or_what_was_sold_says_it(self):
         t = archive()
@@ -170,8 +172,15 @@ class TestWhatCameBack(Old):
         back(t, 3, 10, 1, "12.0000")                                   # no price: three sachets never held a box
         sale(t, 4, 10, 1, BOX, "288.0000")
         back(t, 4, 10, 3, "36.0000")                                   # and one box never held three
+        sale(t, 5, 11, 1, BOX, "90.0000", small=30)
+        back(t, 5, 11, 2, "60.0000", back_price="60.0000")             # two strips of three, the money of both
+        sale(t, 6, 11, 6, ("2", 3), "30.0000", small=30)
+        back(t, 6, 11, 2, "180.0000", back_price="180.0000")           # six strips sold, and the two boxes came back
+        sale(t, 7, 11, 6, ("2", 3), "30.0000", small=30)
+        back(t, 7, 11, 2, "60.0000", back_price="60.0000")             # or two of the strips
         self.ready(t)
-        self.assertEqual([self.lines(n) for n in (1, 2, 3, 4)], [[(24, 24)], [(24, 1)], [(3, 1)], [(24, 3)]])
+        self.assertEqual([self.lines(n) for n in range(1, 8)],
+                         [[(24, 24)], [(24, 1)], [(3, 1)], [(24, 3)], [(30, 20)], [(60, 60)], [(60, 20)]])
 
     def test_a_return_that_could_be_a_box_or_a_sachet_is_not_paid_again(self):
         t = archive()
@@ -270,6 +279,12 @@ class TestTheReading(Case):
         self.assertEqual(u.per_box("11", "2", "90.0000", ""), (1, True))                # 30/2 = 15: not a unit it has
         self.assertEqual(u.per_box("11", "10", "30.0000", ""), (3, True))
         self.assertEqual(u.per_box("11", "10", "90.0000", ""), (3, False))              # the price says a box
+
+    def test_a_unit_the_card_does_not_have_is_known_only_when_the_price_agrees(self):
+        u = self.units(archive())
+        self.assertEqual(u.reading, "per_box")
+        self.assertEqual(u.per_box("10", "7", "12.0000", ""), (7, False))               # 7 x 12.00 is no box of 288.00
+        self.assertEqual(u.per_box("10", "12", "24.0000", ""), (12, True))              # sold by twos then: 12 x 24.00
 
     def test_an_id_with_a_decimal_point_is_the_same_item(self):
         u = self.units(archive())
