@@ -9,7 +9,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import pack_question, valid_gtin
-from ..core.clock import local_today
+from ..core.clock import local_day_text, local_month_sql, local_today
 
 DEFAULT_CATEGORIES = [            # name, no_return, mark — the owner edits these freely
     ("أدوية", 0, None), ("حقن", 0, "injection"), ("ثلاجة", 1, "fridge"),
@@ -189,10 +189,11 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     until = moved["t"] if moved else "~"
     if db.one("SELECT 1 FROM sales WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at<? LIMIT 1",
               (ctx.org_id, branch, until)):                        # stocked before the first sale: nothing to look for
-        for r in db.all("SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_lines l"
+        month_of, args, since, end = local_month_sql("s.completed_at", m["months"][0], m["months"][-1])
+        for r in db.all(f"SELECT {month_of} ym, sum(a.qty_base - a.returned_qty) q FROM sale_lines l"
                         " CROSS JOIN sales s ON s.id=l.sale_id JOIN sale_allocations a ON a.sale_line_id=l.id"    # by its own lines
                         " WHERE l.item_id=? AND s.org_id=? AND s.branch_id=? AND s.status='completed' AND s.completed_at>=?"
-                        " AND s.completed_at<? GROUP BY 1", (item_id, ctx.org_id, branch, m["months"][0], until)):
+                        " AND s.completed_at<? GROUP BY 1", (*args, item_id, ctx.org_id, branch, since, min(until, end))):
             qty[r["ym"]] = qty.get(r["ym"], 0) + int(r["q"] or 0)
             own.add(r["ym"])
     out["monthly"] = [{"month": mo, "qty": qty.get(mo, 0),
@@ -206,14 +207,17 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             (ctx.org_id, item_id))
         out["suppliers"] = [dict(r) for r in sup]
         if recent_purchases:
-            out["recent_purchases"] = [dict(r) for r in db.all(
-                "SELECT s.name supplier, coalesce(p.invoice_date, substr(p.approved_at,1,10)) invoice_date, l.qty,"
+            bought = [dict(r) for r in db.all(
+                "SELECT s.name supplier, p.invoice_date, p.approved_at, l.qty,"
                 " l.unit_net_price + l.distributor_margin unit_net_price"
                 " FROM purchase_invoice_lines l JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
                 " LEFT JOIN suppliers s ON s.id=p.supplier_id AND s.org_id=l.org_id"
                 " WHERE l.org_id=? AND l.item_id=? AND p.status='approved'"
-                " ORDER BY invoice_date DESC, p.approved_at DESC, p.id DESC, l.line_no LIMIT 10",
-                (ctx.org_id, item_id))]
+                " ORDER BY p.approved_at DESC, p.id DESC, l.line_no", (ctx.org_id, item_id))]
+            for r in bought:                              # the paper's day, else the pharmacy's day of the approval
+                r["invoice_date"] = r["invoice_date"] or local_day_text(r["approved_at"])
+                del r["approved_at"]
+            out["recent_purchases"] = sorted(bought, key=lambda r: r["invoice_date"], reverse=True)[:10]
     if ctx.can("costs.read") and branch:
         c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                    (ctx.org_id, branch, item_id))

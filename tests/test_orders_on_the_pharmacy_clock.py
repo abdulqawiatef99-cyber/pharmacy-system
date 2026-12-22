@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
+from app.catalog import card
 from app.core import clock
 from app.db import new_id
 from app.procurement import purchase_plan as pp
@@ -53,6 +54,24 @@ class ClockCase(PlanBase):
                             (new_id(), self.ctx.org_id, self.ctx.branch_id, item, -qty if kind == "sale" else qty, kind,
                              new_id(), utc(wall)))
 
+    def sold(self, item, qty, wall, customer=None):
+        """A completed sale at that moment, by its lines alone: what a service is sold by, and what a customer bought."""
+        sale, line = new_id(), new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO sales (id, org_id, branch_id, status, customer_id, created_by, completed_at)"
+                            " VALUES (?,?,?,'completed',?,?,?)",
+                            (sale, self.ctx.org_id, self.ctx.branch_id, customer, self.ctx.user_id, utc(wall)))
+            self.db.execute("INSERT INTO sale_lines (id, sale_id, org_id, line_no, item_id, qty_base) VALUES (?,?,?,1,?,?)",
+                            (line, sale, self.ctx.org_id, item, qty))
+            self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, qty_base, unit_price) VALUES (?,?,?,1000)",
+                            (new_id(), line, qty))
+
+    def customer(self):
+        cid = new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO customers (id, org_id, name) VALUES (?,?,'عميل تجربة')", (cid, self.ctx.org_id))
+        return cid
+
     def undated(self, item, supplier, wall, **kw):
         """An invoice whose paper had no date, approved at that moment."""
         inv = self.buy(item, supplier, **kw)
@@ -78,6 +97,28 @@ class TestTheMonthOfASale(ClockCase):
                 self.assertEqual({m: u for m, u in zip(plan["months"], row["units"]) if u}, want)
 
 
+    def test_the_card_counts_a_services_own_sales_in_the_same_months(self):
+        """A service moves no stock: the card reads its months from its sale lines."""
+        it = self.item("Edge Service", is_service=1)
+        for qty, wall in ((32, "2025-12-31T23:30"), (16, "2026-01-01T00:30"),          # the twelve months begin
+                          (1, "2026-06-30T23:30"), (2, "2026-07-01T00:30"),
+                          (4, "2026-10-31T23:30"), (8, "2026-11-01T00:30"),
+                          (64, "2027-01-01T00:30")):                                   # a PC whose clock was ahead: in no month
+            self.sold(it, qty, wall)
+        months = card.card(self.db, self.ctx, it, DAY)["monthly"]
+        self.assertEqual({m["month"]: m["qty"] for m in months if m["qty"]},
+                         {"2026-01": 16, "2026-06": 1, "2026-07": 2, "2026-10": 4, "2026-11": 8})
+
+    def test_what_a_customer_bought_in_three_months_is_three_of_the_pharmacys(self):
+        three, two, cid = self.item("Three Tab"), self.item("Two Tab"), self.customer()
+        for wall in ("2026-09-30T23:30", "2026-10-01T00:30", "2026-11-01T00:30"):      # two months in UTC
+            self.sold(three, 1, wall, cid)
+        for wall in ("2026-09-01T00:30", "2026-09-15T12:00", "2026-10-10T12:00"):      # and here three
+            self.sold(two, 1, wall, cid)
+        got = customers.profile(self.db, self.ctx, cid, today=DAY)["suggest_refills"]
+        self.assertEqual([(r["item_id"], r["months"]) for r in got], [(three, 3)])
+
+
 class TestTheFirstDayOfAPeriod(ClockCase):
     def test_a_sale_after_midnight_is_in_the_periods_first_day(self):
         """90 days back is 23 September, 60 days back 23 October: both days began at 21:00 in UTC, the evening before."""
@@ -93,6 +134,13 @@ class TestTheFirstDayOfAPeriod(ClockCase):
         self.assertEqual(s["data"]["usage"]["sold_in_system"], 2 + 4 + 8)
         short = next(x for x in suppliers.shortages(self.db, self.ctx, today=DAY) if x["id"] == it)
         self.assertEqual(short["sold_60d"], 8)
+
+    def test_what_a_customer_usually_buys_counts_from_the_first_day(self):
+        it, cid = self.item("Usual Tab"), self.customer()
+        self.sold(it, 1, "2026-06-18T23:30", cid)               # six months of 31 days back is 19 June
+        self.sold(it, 2, "2026-06-19T00:30", cid)
+        got = customers.usual_items(self.db, self.ctx, cid, today=DAY)
+        self.assertEqual([(r["item_id"], r["times"], r["last_qty"]) for r in got], [(it, 1, 2)])
 
 
 class TestTheDayOfAnOrderAndAnInvoice(ClockCase):
@@ -116,37 +164,36 @@ class TestTheDayOfAnOrderAndAnInvoice(ClockCase):
         short = next(x for x in suppliers.shortages(self.db, self.ctx, today=DAY) if x["id"] == it)
         self.assertEqual((short["last_supplier"], short["last_date"]), ("مورد ب", "2026-12-05"))
 
-    def test_the_invoices_to_return_from_are_listed_by_that_day(self):
+    def test_the_invoices_to_return_from_and_the_cards_purchases_are_listed_by_that_day(self):
         it = self.item("Return Tab")
-        late, paper = self.undated(it, self.s1, "2026-12-05T00:30"), self.buy(it, self.s1)
+        late, paper = self.undated(it, self.s1, "2026-12-05T00:30", qty=3), self.buy(it, self.s1, qty=7)
         with self.db.transaction():
             self.db.execute("UPDATE purchase_invoices SET invoice_date='2026-12-04', approved_at=? WHERE id=?",
                             (utc("2026-12-06T12:00"), paper))
         rows = returns.invoices_for(self.db, self.ctx, self.s1)
         self.assertEqual([(r["id"], r["day"]) for r in rows], [(late, "2026-12-05"), (paper, "2026-12-04")])
+        bought = card.card(self.db, self.ctx, it, DAY, recent_purchases=True)["recent_purchases"]
+        self.assertEqual([(r["qty"], r["invoice_date"]) for r in bought], [(3, "2026-12-05"), (7, "2026-12-04")])
 
 
 class TestTheDayOfACustomersMonthlyOrder(ClockCase):
-    def test_the_home_screen_and_the_customers_card_say_one_day(self):
+    def test_the_home_screen_the_list_and_the_customers_card_say_one_day(self):
         """Taken half an hour into 28 November, every 30 days: due on 28 December, six days from the 22nd."""
-        it = self.item("Monthly Tab")
-        cid = new_id()
-        with self.db.transaction():
-            self.db.execute("INSERT INTO customers (id, org_id, name) VALUES (?,?,'عميل تجربة')", (cid, self.ctx.org_id))
+        it, cid = self.item("Monthly Tab"), self.customer()
         customers.save_refill(self.db, self.ctx, cid, it, 1, 30)
-        alerts = {}
+        said = {}
         for wall in ("2026-11-28T00:30", "2026-11-27T23:30"):
             with self.db.transaction():
                 self.db.execute("UPDATE customer_refills SET last_at=?", (utc(wall),))
             with mock.patch.object(reports, "local_today", return_value=DAY):
                 near = [a for a in reports.home(self.db, self.ctx)["alerts"] if "موعد طلبهم الشهري" in a["text"]]
-            alerts[customers.profile(self.db, self.ctx, cid, today=DAY)["refills"][0]["days_left"]] = len(near)
-        self.assertEqual(alerts, {6: 0, 5: 1})                 # said five days before, not six
+            said[customers.profile(self.db, self.ctx, cid, today=DAY)["refills"][0]["due"]] = (
+                len(near), len(customers.listing(self.db, self.ctx, only="refill", today=DAY)),
+                customers.listing(self.db, self.ctx, today=DAY)[0]["next_refill"])
+        self.assertEqual(said, {"2026-12-28": (0, 0, "2026-12-28"), "2026-12-27": (1, 1, "2026-12-27")})   # five days before
 
-    def test_a_moment_written_in_another_form_never_breaks_the_home_screen(self):
-        it, cid = self.item("Monthly Tab"), new_id()
-        with self.db.transaction():
-            self.db.execute("INSERT INTO customers (id, org_id, name) VALUES (?,?,'عميل تجربة')", (cid, self.ctx.org_id))
+    def test_a_moment_written_in_another_form_never_breaks_a_screen(self):
+        it, cid = self.item("Monthly Tab"), self.customer()
         customers.save_refill(self.db, self.ctx, cid, it, 1, 30)
         for at in ("2026-11-27", "2026-11-27 12:00:00", "2026-11-27T12:00:00Z"):         # due on the last day that is asked about
             with self.subTest(at), self.db.transaction():
@@ -154,6 +201,20 @@ class TestTheDayOfACustomersMonthlyOrder(ClockCase):
                 with mock.patch.object(reports, "local_today", return_value=DAY):
                     texts = [a["text"] for a in reports.home(self.db, self.ctx)["alerts"]]
                 self.assertTrue([t for t in texts if "موعد طلبهم الشهري" in t])
+                self.assertEqual(customers.listing(self.db, self.ctx, only="refill", today=DAY)[0]["next_refill"], "2026-12-27")
+                self.assertEqual(customers.profile(self.db, self.ctx, cid, today=DAY)["refills"][0]["due"], "2026-12-27")
+
+    def test_the_first_item_due_is_the_one_the_list_says(self):
+        """Two items of one customer, and another customer with none."""
+        cid, none = self.customer(), self.customer()
+        for name, days, wall in (("First Tab", 30, "2026-12-01T00:30"), ("Second Tab", 14, "2026-12-10T12:00")):
+            it = self.item(name)
+            customers.save_refill(self.db, self.ctx, cid, it, 1, days)
+            with self.db.transaction():
+                self.db.execute("UPDATE customer_refills SET last_at=? WHERE item_id=?", (utc(wall), it))
+        self.assertEqual({r["id"]: r["next_refill"] for r in customers.listing(self.db, self.ctx, today=DAY)},
+                         {cid: "2026-12-24", none: None})
+        self.assertEqual([r["id"] for r in customers.listing(self.db, self.ctx, only="refill", today=DAY)], [cid])
 
 
 SCREENS = r"""

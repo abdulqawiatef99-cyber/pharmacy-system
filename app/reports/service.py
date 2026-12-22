@@ -11,7 +11,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
-from ..core.clock import local_day_text, pharmacy_tz
+from ..core.clock import pharmacy_tz
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -360,16 +360,9 @@ def home(db: Database, ctx: Context) -> dict:
                 when = "فات موعده" if n["state"] == "late" else "موعده اليوم" if n["days"] == 0 else f"موعده بعد {n['days']} يوم"
                 out["alerts"].append({"level": "error" if n["state"] == "late" else "warning",
                                       "text": f"{sc['name']} {when} ({n['due']})", "link": "#/expenses"})
-    soon = today + timedelta(days=5)
-    # the day in UTC is the pharmacy's or, after midnight, the one before it: only an order due on the last day can fall out,
-    # and it is asked by the pharmacy's clock, as the customer's own card does
-    r = len({x["customer_id"] for x in db.all(
-        "SELECT customer_id, at, every_days, due FROM (SELECT customer_id, coalesce(last_at, created_at) at, every_days,"
-        " date(coalesce(last_at, created_at), '+' || every_days || ' days') due FROM customer_refills WHERE org_id=?)"
-        " WHERE due<=?", (ctx.org_id, soon.isoformat()))
-        if x["due"] < soon.isoformat() or
-        date.fromisoformat(local_day_text(x["at"])) + timedelta(days=x["every_days"]) <= soon}) \
-        if ctx.can("sales.read") else 0
+    from ..sales.customers import next_refills
+    soon = (today + timedelta(days=5)).isoformat()
+    r = sum(due <= soon for due in next_refills(db, ctx.org_id).values()) if ctx.can("sales.read") else 0
     if r:
         out["alerts"].append({"level": "info", "text": f"{r} عميل اقترب موعد طلبهم الشهري", "link": "#/customers"})
     from ..staff import messages as staff_messages
