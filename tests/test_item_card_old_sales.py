@@ -152,6 +152,9 @@ class OldSales(Base):
         self.upload("100", "2026-02", "2026-06", "2026-05")
         self.assertEqual(self.card(), {"2026-02": (30, "import"), "2026-05": (3, "import")})
         self.assertEqual(self.plan_months("100"), {"2026-02": 30, "2026-05": 3})
+        for iid in (None, self.item("100")["id"]):                     # one place says it, to the plan and to the card
+            m = demand.monthly(self.db, self.ctx, today=TODAY, item_id=iid)
+            self.assertEqual(m["archive_from"], "2026-05-10")
 
     def test_a_service_has_the_old_sales_and_its_own(self):
         """A service is sold without a stock movement: the program's own sales of it are its sale lines."""

@@ -102,6 +102,8 @@ def _archive_months(db: Database, ctx: Context, cut: str | None, lo: str | None 
         con.row_factory = sqlite3.Row
         a = eh._Arch(con)
         out = _read_archive(db, ctx, a, cut, lo)
+        if out:
+            out["first"] = _begins(db, ctx, a, cut, lo)
     with _lock:
         if len(_cache) > 8:
             _cache.clear()                                 # a few windows of one archive: no growth
@@ -120,9 +122,54 @@ def _archive_branch_ok(db: Database, ctx: Context) -> bool:
     return r["n"] == 1 and r["id"] == ctx.branch_id
 
 
+def _old_lines(a, cut: str | None, lo: str | None) -> tuple[str, str, tuple]:
+    """The old program's sale lines from `lo` on and before `cut`: (when the invoice h of a line l was made, the query from
+    its FROM on, its values)."""
+    lt, extra, xp = a.lines()
+    raw = a.col("Sales_header", "insert_date", "h")
+    at = f'replace({raw}, " ", "T")'
+    conds, params = [], []
+    if cut:
+        conds.append(f"{at} < ?")
+        params.append(cut)
+    if lo:
+        # the plain day filter can use the archive's insert_date index (a space or a T after the day both sort
+        # after the bare day); the exact comparison follows it
+        conds += [f"{raw} >= ?", f"{at} >= ?"]
+        params += [lo[:10], lo]
+    return at, (f' FROM "e_Sales_header" h JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
+                f' WHERE {" AND ".join(conds) or "1=1"}{extra}'), (*params, *xp)
+
+
+def _begins(db: Database, ctx: Context, a, cut: str | None, lo: str | None) -> str | None:
+    """Where the archive begins, for the plan and for an item's card: the day of its first line, in the time asked for,
+    whose item the program knows. The monthly upload counts only for the months before that day."""
+    at, lines, params = _old_lines(a, cut, lo)
+    known = _known(db, ctx, a)
+    with closing(a.con.execute(f'SELECT {at} at, {a.col(a.lines()[0], "product_id", "l")} pid{lines}'
+                               f' ORDER BY {a.col("Sales_header", "insert_date", "h")}', params)) as rows:
+        return next((r["at"][:10] for r in rows if _month(r["at"]) and known(r["pid"])), None)
+
+
+def _known(db: Database, ctx: Context, a):
+    """Answers for an item id of the old program: is it one of ours? As _read_archive() finds it, by the move's own map,
+    else by the code; asked once for an id, not for each of its lines."""
+    mapped = "map_items" in a.tables
+    code = (f'SELECT trim({a.col("Products", "product_code")}) c FROM "e_Products" WHERE {a.col("Products", "product_id")}=?'
+            if a.has("Products") else None)
+
+    @cache
+    def known(pid) -> bool:
+        pid = _id(pid)
+        return bool(mapped and a.rows('SELECT 1 FROM "map_items" WHERE estock_id=?', (pid,))
+                    or code and any(r["c"] and db.one("SELECT 1 FROM items WHERE org_id=? AND code=?", (ctx.org_id, r["c"]))
+                                    for r in a.rows(code, (pid,))))
+    return known
+
+
 def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None, sold=None) -> dict:
     from ..dataimport.estock_units import COLUMNS, SoldUnits
-    lt, extra, xp = a.lines()
+    lt = a.lines()[0]
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
     sold = sold or SoldUnits(a)                            # given when only one item is in sight (_one_item_archive)
@@ -139,22 +186,9 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         pid = _id(pid)
         return emap.get(pid) or by_code.get(codes.get(pid, "\0"))
 
-    raw = a.col("Sales_header", "insert_date", "h")
-    at = f'replace({raw}, " ", "T")'
-    conds, params = [], []
-    if cut:
-        conds.append(f"{at} < ?")
-        params.append(cut)
-    if lo:
-        # the plain day filter can use the archive's insert_date index (a space or a T after the day both sort
-        # after the bare day); the exact comparison follows it
-        conds += [f"{raw} >= ?", f"{at} >= ?"]
-        params += [lo[:10], lo]
-    where = " WHERE " + (" AND ".join(conds) or "1=1")
+    at, lines, params = _old_lines(a, cut, lo)
     rows = a.rows(f'SELECT {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
-                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}'
-                  f' FROM "e_Sales_header" h JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
-                  f'{where}{extra}', (*params, *xp))
+                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}{lines}', params)
     # returns: per sale and item, the larger of the lines' own back_amount and the return documents for that sale
     # (estock_returns.py does the same, #346): counted once, in the sale's month, never below zero
     docs: dict[tuple[str, str], list] = {}
@@ -166,7 +200,6 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
                         f' FROM "e_{bt}"'):
             docs.setdefault((_id(r["sid"]), _id(r["product_id"])), []).append(r)
     items: dict[str, dict[str, list]] = {}
-    first = None
 
     def add(iid: str, m: str, sid, net) -> None:
         cell = items.setdefault(iid, {}).setdefault(m, [Fraction(0), set()])
@@ -180,7 +213,6 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         m, iid = _month(r["at"]), item_of(r["product_id"])
         if not m or not iid:
             continue
-        first = min(first, r["at"][:10]) if first else r["at"][:10]
         k = (_id(r["sid"]), _id(r["product_id"]))
         if r["back_amount"] or k in docs:
             held.setdefault(k, []).append((iid, m, r))
@@ -190,7 +222,7 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
     for k, lines in held.items():
         for (iid, m, r), line in zip(lines, sold.invoice([r for *_, r in lines], docs.get(k, []))):
             add(iid, m, r["sid"], line.sold - line.back - line.more)
-    return {"items": items, "first": first, "units": sold.said()}
+    return {"items": items, "units": sold.said()}
 
 
 def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None = None,
@@ -200,7 +232,7 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     Sources: archive before the cut-off, the program's own sales (net of returns) from it, the manual monthly
     upload only for months before the archive starts.
     With `item_id`, that item alone, for its card (items.read, as the card itself): the same rules and the same
-    figures, asked for one item so the card opens at once."""
+    figures, asked for one item so the card opens at once ("archive_from" only if a month was uploaded for it)."""
     ctx.require("purchases.read" if item_id is None else "items.read")
     today = today or local_today()
     ms = []
@@ -283,22 +315,16 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
         con.row_factory = sqlite3.Row
         a = eh._Arch(con)
         lines = a.lines()                                  # which table holds the lines: asked while all are in sight
+        a.lines = lambda: lines
         if not (a.has("Sales_header") and a.has(lines[0])):
             return {}
         key = (str(p), Path(p).stat().st_mtime)
         if key not in _reading:                            # all its lines say how it counts the units, not this item's: once
             _reading[key] = SoldUnits(a, only=set()).reading
-        # the archive's first day, not this item's: the monthly upload counts only for the months before it. It is the day
-        # of the first line whose item the program knows, so the lines are read by their day up to that one
-        raw, sale = a.col("Sales_header", "insert_date", "h"), a.col("Sales_header", "sales_id")
-        at = f'replace({raw}, " ", "T")'
-        early = con.execute(f'SELECT {at} at, {a.col(lines[0], "product_id", "l")} pid FROM "e_Sales_header" h JOIN'
-                            f' "e_{lines[0]}" l ON {a.col(lines[0], "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
-                            f' WHERE {raw} >= ? AND {at} >= ?{f" AND {at} < ?" if cut else ""}{lines[1]} ORDER BY {raw}',
-                            (lo[:10], lo, *([cut] if cut else []), *lines[2]))
-        known = _known(db, ctx, a)
-        first = next((r["at"][:10] for r in early if _month(r["at"]) and known(r["pid"])), None)
-        early.close()
+        # the archive's own beginning, not this item's; only a month uploaded for the item needs it
+        first = _begins(db, ctx, a, cut, lo) if db.one(
+            "SELECT 1 FROM consumption_history WHERE org_id=? AND branch_id=? AND item_id=?",
+            (ctx.org_id, ctx.branch_id, item_id)) else None
 
         def only(table: str, column: str, among: str) -> None:
             con.execute(f'CREATE TEMP TABLE "{table}" AS SELECT * FROM main."{table}" WHERE {column} IN (SELECT {among})'
@@ -316,30 +342,13 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
         for t in ("Products", lines[0], "Back_Sales_details"):
             if a.has(t):
                 only(f"e_{t}", a.col(t, "product_id"), "pid FROM one_item")
-        only("e_Sales_header", sale, f'{a.col(lines[0], "sales_id")} FROM temp."e_{lines[0]}"')
+        only("e_Sales_header", a.col("Sales_header", "sales_id"), f'{a.col(lines[0], "sales_id")} FROM temp."e_{lines[0]}"')
         con.execute("CREATE TEMP TABLE items (" + ", ".join(f'"{k}"' for k in item.keys()) + ")")
         con.execute("INSERT INTO items VALUES (" + ",".join("?" * len(item.keys())) + ")", tuple(item))
-        a.lines = lambda: lines
         sold = SoldUnits(a)                                # this item's own units and prices
         sold.reading = _reading[key]
         out = _read_archive(SimpleNamespace(all=a.rows), ctx, a, cut, lo, sold)
     return {"items": out.get("items", {}), "first": first}
-
-
-def _known(db: Database, ctx: Context, a):
-    """Answers for an item id of the old program: is it one of ours? As _read_archive() finds it, by the move's own map,
-    else by the code; asked once for an id, not for each of its lines."""
-    mapped = "map_items" in a.tables
-    code = (f'SELECT trim({a.col("Products", "product_code")}) c FROM "e_Products" WHERE {a.col("Products", "product_id")}=?'
-            if a.has("Products") else None)
-
-    @cache
-    def known(pid) -> bool:
-        pid = _id(pid)
-        return bool(mapped and a.rows('SELECT 1 FROM "map_items" WHERE estock_id=?', (pid,))
-                    or code and any(r["c"] and db.one("SELECT 1 FROM items WHERE org_id=? AND code=?", (ctx.org_id, r["c"]))
-                                    for r in a.rows(code, (pid,))))
-    return known
 
 
 def _next_month(mo: str) -> str:
