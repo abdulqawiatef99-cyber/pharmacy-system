@@ -27,8 +27,10 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/home'); await p.waitForSelector('#topbar:not([hidden])');
   const left = {};
   await p.goto(base + '/#/home'); await p.waitForSelector('#app h1');
-  // the words are translated after the screen is drawn: on a slow machine the first look is still Arabic
-  await p.waitForFunction(() => !/[\u0600-\u06FF]/.test(document.querySelector('#app h1')?.innerText || 'ا'), null, { timeout: 15000 }).catch(() => {});
+  // the dictionary is a file of its own and arrives after the screen is drawn: read the greeting once the page has
+  // turned to English, or after 15 s as it stands (then the comparison below fails and shows it)
+  await p.waitForFunction(() => document.documentElement.lang === 'en' && !/[\u0600-\u06FF]/.test(document.querySelector('#app h1')?.innerText || 'ا'),
+    null, { timeout: 15000 }).catch(() => {});
   const greetEn = (await p.locator('#app h1').innerText()).trim();
   const screens = ['home', 'pos', 'sales', 'purchases', 'items', 'counts', 'shift', 'reports', 'stock-check', 'customers',
                    'expenses', 'suppliers', 'users', 'system', 'me'];
