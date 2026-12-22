@@ -49,13 +49,17 @@ const { chromium } = require('playwright');
     globalThis.__watch = 0;
     globalThis.PharmBarcode.watch = (...a) => { globalThis.__watch++; return real(...a); };
     globalThis.__hints = [];
-    const rec = (el) => { if (el && el.matches && el.matches('[data-hint]')) globalThis.__hints.push(el.textContent); };
+    const rec = (el) => {
+      if (el && el.matches && el.matches('[data-hint]') && globalThis.__hints.at(-1) !== el.textContent) globalThis.__hints.push(el.textContent);
+    };
     new MutationObserver((muts) => {
       for (const m of muts) {
         if (m.type === 'characterData') {
           const host = m.target.parentElement;
-          if (host && host.matches('[data-hint]')) globalThis.__hints.push(host.textContent);
+          rec(host);
         }
+        // the card writes its hint with textContent, which replaces the text node: the element is the change's target
+        if (m.type === 'childList') rec(m.target);
         m.addedNodes.forEach((n) => {
           rec(n);
           if (n.querySelectorAll) n.querySelectorAll('[data-hint]').forEach(rec);
@@ -163,6 +167,7 @@ class TestTheCameraCardOpensOnceAndCanReadAgain(APICase):
         self.assertTrue(o["againVisible"], o)                # and there is a way to read again
         self.assertIn("امسح مرة أخرى", o["againText"], o)
         self.assertIn("انتهى وقت القراءة", o["hint"], o)
+        self.assertIn("انتهى وقت القراءة", " | ".join(o["hints"]), o)    # the record sees a hint that is rewritten
         self.assertNotIn("الكود غير مقروء", " | ".join(o["hints"]), o)   # the deleted line never appeared
 
     def test_the_control_starts_a_new_reading_on_the_same_open_camera(self):
