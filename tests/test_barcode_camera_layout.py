@@ -45,7 +45,7 @@ const { chromium } = require('playwright');
       ownHitArea: !!hit && btn.contains(hit),
       hit: hit ? (hit.id || hit.className || hit.tagName) : null,
       field: Math.round(document.querySelector('#posQ').getBoundingClientRect().width),
-      book: bookSize(),
+      book: bookSize(), bookInTabs: !!document.querySelector('#posBook').closest('.tabs'),
       onTotal: overlap(document.querySelector('.sum.due')),
       onRow: Math.max(0, ...rows.map(overlap)),
       onDone: overlap(document.querySelector('#posDone')),
@@ -104,10 +104,11 @@ class TestCameraButtonLayout(APICase):
         self.check("phone")
 
     def test_the_phone_field_stays_wide_enough_beside_the_camera(self):
-        """With the shortage book's button in the same row the field was 82px: the book opens from the menu there,
-        and stays beside the field on the counter's screen."""
+        """With the shortage book's button in the same row the field was 82px: on a phone the button stands on the
+        invoice tabs row, and stays beside the field on the counter's screen."""
         self.assertGreaterEqual(self.out["phone"]["field"], 125, self.out["phone"])
-        self.assertEqual(self.out["phone"]["book"], [0, 0])
+        self.assertTrue(self.out["phone"]["bookInTabs"], self.out["phone"])
+        self.assertGreaterEqual(self.out["phone"]["book"][1], 44, self.out["phone"])
         self.assertGreater(self.out["desk"]["book"][0], 0)
 
     def test_the_button_is_not_on_the_counter_screen_at_all(self):

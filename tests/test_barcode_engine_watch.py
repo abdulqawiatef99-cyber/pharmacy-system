@@ -11,6 +11,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from tests.helpers import needs_browser
+
 WEB = Path(__file__).resolve().parent.parent / "app" / "web"
 
 HARNESS = r"""
@@ -64,7 +66,7 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
 """
 
 
-@unittest.skipUnless(shutil.which("node"), "node is not installed")
+@needs_browser
 class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
