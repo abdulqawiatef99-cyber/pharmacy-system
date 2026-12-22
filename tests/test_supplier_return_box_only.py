@@ -318,7 +318,7 @@ class TestTheScreen(Base):
         self.assertIn("قيمة العلبة (ج)", out["head"])
         self.assertNotIn("وحدة", out["head"])
         self.assertEqual(out["units"], 0)                         # no «علبة / وحدة» choice, the owner included
-        self.assertEqual(out["lots"], [f"تشغيلة S1 — صلاحية {FUT[:7]} — متاح 10 علبة"])
+        self.assertEqual(out["lots"], [f"تشغيلة S1 — صلاحية {FUT[5:7]}/{FUT[:4]} — متاح 10 علبة"])
         self.assertEqual(out["short"], 0)                         # 30 strips are 10 whole boxes
         self.assertIn("308.66", out["total"])
         line = out["sent"]["lines"][0]
