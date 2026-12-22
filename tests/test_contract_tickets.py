@@ -119,7 +119,7 @@ class TestOneClaimAcrossTheMove(ImportBase):
         t = base_tables()
         d = t["Branches_sales_details"]
         d[0].update({"buy_price": "24.0000", "total_sell": "30.0000"})
-        d[1].update({"buy_price": "140.0000", "total_sell": "35.0000", "back_amount": "0.5", "back_price": "70.0000"})
+        d[1].update({"buy_price": "70.0000", "total_sell": "35.0000", "back_amount": "1", "back_price": "70.0000"})
         d.append({"branch_id": "3", "details_id": "3", "sales_id": "2", "product_id": "1", "amount": "2",
                   "sell_price": "30.0000", "buy_price": "24.0000", "total_sell": "60.0000", "back_amount": "1",
                   "back_price": "30.0000", "insert_date": "2026-11-18T11:00:00.000"})
