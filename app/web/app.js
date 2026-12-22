@@ -13733,12 +13733,14 @@ async function viewStaffMessages(who) {
 
 // Is a message in front of the reader: inside the list on the counter, inside the page on a phone (there the list has
 // no height of its own), and above the box he writes in, on both.
+const chatEdge = (list, form) => Math.min(innerHeight, list.getBoundingClientRect().bottom, form ? form.getBoundingClientRect().top : innerHeight);
 function chatInSight(list, form, row) {
   if (!row) return true;
-  const box = list.getBoundingClientRect(), r = row.getBoundingClientRect();
-  const edge = Math.min(innerHeight, box.bottom, form ? form.getBoundingClientRect().top : innerHeight);
-  return r.top + 24 <= edge && r.bottom > Math.max(0, box.top);
+  const r = row.getBoundingClientRect();
+  return r.top + 24 <= chatEdge(list, form) && r.bottom > Math.max(0, list.getBoundingClientRect().top);
 }
+// He is at the end when the last message is there to its last line: in a long one he may still be reading its first.
+const chatAtEnd = (list, form) => !list.lastElementChild || list.lastElementChild.getBoundingClientRect().bottom <= chatEdge(list, form) + 40;
 
 async function staffTalk(host, person, setTask, drawSide) {
   const url = `/api/staff-messages?with=${encodeURIComponent(person.id)}`;
@@ -13851,7 +13853,7 @@ async function staffTalk(host, person, setTask, drawSide) {
     } else {
       page.items.forEach((m) => { if (!m.own && m.seen_at && byId.get(m.id)?.seen_at) m.seen_at = byId.get(m.id).seen_at; replace(m); });
       if (fresh.length) {
-        const atEnd = chatInSight(list, form, list.lastElementChild);
+        const atEnd = chatAtEnd(list, form);
         let next = null;                                   // the server's order, whatever is on the screen already
         for (const m of page.items.slice().reverse()) {
           let row = drawnRow(m.id);
