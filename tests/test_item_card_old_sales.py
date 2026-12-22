@@ -2,6 +2,7 @@
 E-Stock archive no longer shows nothing for the months before the move, and no sale is counted twice around the move.
 Invented data; the archive is built by the real move, its lines as the old program writes them: the amount is in the
 unit that was sold, at that unit's price (a box line: 1 box; a strip line: 1 strip, with the strips of a box beside it)."""
+import calendar
 import os
 import random
 import sqlite3
@@ -61,6 +62,16 @@ class OldSales(Base):
                             (new_id(), self.ctx.org_id, self.ctx.branch_id, self.item(code)["id"],
                              qty if kind == "sale_return" else -qty, kind, ref or new_id(), at))
 
+    def upload(self, code, *months, qty=30):
+        """Months of sales uploaded from a file, before the program could read the old archive."""
+        with self.db.transaction():
+            for mo in months:
+                end = calendar.monthrange(int(mo[:4]), int(mo[5:]))[1]
+                self.db.execute("INSERT INTO consumption_history (id, org_id, branch_id, item_id, period_start,"
+                                " period_end, qty_base, source) VALUES (?,?,?,?,?,?,?,'manual')",
+                                (new_id(), self.ctx.org_id, self.ctx.branch_id, self.item(code)["id"], f"{mo}-01",
+                                 f"{mo}-{end}", qty))
+
     def card(self, code="100", ctx=None, today=TODAY):
         months = card.card(self.db, ctx or self.ctx, self.item(code)["id"], today)["monthly"]
         self.assertEqual(len(months), 12)
@@ -89,8 +100,10 @@ class OldSales(Base):
 
     def test_the_card_and_the_plan_never_say_two_figures(self):
         rnd = random.Random(3)
+        self.old("2026-01-03", "77", boxes=1, box_price="10.00")       # an item the program never had, and one that
+        self.old("2026-01-20", "4", boxes=1, box_price="9.00")         # only the move's own map knows: it has no code
         for _ in range(120):
-            day, product = date(2025, 11, 10) + timedelta(days=rnd.randrange(375)), rnd.choice("13")
+            day, product = date(2026, 2, 15) + timedelta(days=rnd.randrange(278)), rnd.choice("13")
             kind = {"boxes": rnd.randint(1, 3)} if rnd.random() < .5 else {"small": rnd.randint(1, 4)}
             sid = self.old(day.isoformat(), product, **kind, back="1" if rnd.random() < .15 else "0")
             if rnd.random() < .2:                                      # an id the export wrote as a decimal number
@@ -99,24 +112,28 @@ class OldSales(Base):
                 self.t["Back_Sales_details"].append({"back_sales_id": "1", "sales_id": sid, "product_id": product,
                                                      "back_amount": "1"})
         self.moved()
+        for code in ("100", "102"):
+            self.upload(code, *demand.monthly(self.db, self.ctx, today=TODAY)["months"], qty=int(code))
         self.sold("100", 4, "2026-11-19T09:00:00.000Z", ref="s1")
         self.sold("100", 1, "2026-11-20T09:00:00.000Z", "sale_return", ref="s1")
         self.sold("102", 5, "2026-11-20T10:00:00.000Z")
         for code in ("100", "101", "102"):
             want = self.plan_months(code)
             self.assertEqual({mo: q for mo, (q, _) in self.card(code).items()}, want, code)
-            self.assertEqual(len(want) >= 10, code != "101", code)     # 101 never sold
+            self.assertEqual(len(want), 11 if code != "101" else 0, code)       # 101 never sold
+            self.assertEqual([want.get(mo) for mo in ("2025-12", "2026-01")], [int(code) if want else None, None])
             iid = self.item(code)["id"]                                # and only what this item's card needs is read
             self.assertLessEqual(set(demand.monthly(self.db, self.ctx, today=TODAY, item_id=iid)["items"]), {iid})
-        # an item the archive's own map does not know is found by its code, by the card as by the plan
+        # items the archive's own map does not know are found by their code, by the card as by the plan
         path = eh.archive_path(self.db)
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
         with closing(sqlite3.connect(path)) as con, con:
-            con.execute("DELETE FROM map_items WHERE program_id=?", (self.item("102")["id"],))
+            con.execute("DELETE FROM map_items")
         demand._cache.clear()
-        want = self.plan_months("102")
-        self.assertGreaterEqual(len(want), 10)
-        self.assertEqual({mo: q for mo, (q, _) in self.card("102").items()}, want)
+        for code in ("100", "102"):
+            want = self.plan_months(code)
+            self.assertEqual((len(want), want["2026-01"]), (12, int(code)))
+            self.assertEqual({mo: q for mo, (q, _) in self.card(code).items()}, want)
 
     def test_a_box_sold_before_a_price_rise_is_one_figure_on_both(self):
         """What the reader learns from the whole archive holds for the card too: this box cost 75.00 when it was sold and
@@ -129,14 +146,10 @@ class OldSales(Base):
         self.assertEqual(self.card("102"), {"2026-08": (14, "import")})
 
     def test_an_uploaded_month_counts_only_where_the_archive_does_not(self):
-        self.old("2026-05-10", boxes=1)
+        self.old("2026-01-10", "77", boxes=1, box_price="10.00")       # an item the program never had: the archive's
+        self.old("2026-05-10", boxes=1)                                # months start with the first one it knows
         self.moved()
-        with self.db.transaction():
-            for mo, end in (("2026-02", "28"), ("2026-06", "30"), ("2026-05", "31")):
-                self.db.execute("INSERT INTO consumption_history (id, org_id, branch_id, item_id, period_start,"
-                                " period_end, qty_base, source) VALUES (?,?,?,?,?,?,30,'manual')",
-                                (new_id(), self.ctx.org_id, self.ctx.branch_id, self.item("100")["id"], f"{mo}-01",
-                                 f"{mo}-{end}"))
+        self.upload("100", "2026-02", "2026-06", "2026-05")
         self.assertEqual(self.card(), {"2026-02": (30, "import"), "2026-05": (3, "import")})
         self.assertEqual(self.plan_months("100"), {"2026-02": 30, "2026-05": 3})
 

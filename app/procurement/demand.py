@@ -280,13 +280,20 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
         lines = a.lines()                                  # which table holds the lines: asked while all are in sight
         if not (a.has("Sales_header") and a.has(lines[0])):
             return {}
-        # the archive's first day, not this item's: the monthly upload counts only for the months before it
-        at, sale = a.col("Sales_header", "insert_date"), a.col("Sales_header", "sales_id")
-        first = a.rows(f'SELECT min({at}) d FROM "e_Sales_header" WHERE {at} >= ? AND replace({at}, " ", "T") < ?',
-                       (lo[:10], cut or "9999"))[0]["d"]
+        # the archive's first day, not this item's: the monthly upload counts only for the months before it. It is the day
+        # of the first line whose item the program knows, so the lines are read by their day up to that one
+        raw, sale = a.col("Sales_header", "insert_date", "h"), a.col("Sales_header", "sales_id")
+        at = f'replace({raw}, " ", "T")'
+        early = con.execute(f'SELECT {at} at, {a.col(lines[0], "product_id", "l")} pid FROM "e_Sales_header" h JOIN'
+                            f' "e_{lines[0]}" l ON {a.col(lines[0], "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
+                            f' WHERE {raw} >= ? AND {at} >= ?{f" AND {at} < ?" if cut else ""}{lines[1]} ORDER BY {raw}',
+                            (lo[:10], lo, *([cut] if cut else []), *lines[2]))
+        first = next((r["at"][:10] for r in early if _month(r["at"]) and _known(db, ctx, a, r["pid"])), None)
+        early.close()
 
         def only(table: str, column: str, among: str) -> None:
-            con.execute(f'CREATE TEMP TABLE "{table}" AS SELECT * FROM main."{table}" WHERE {column} IN (SELECT {among})')
+            con.execute(f'CREATE TEMP TABLE "{table}" AS SELECT * FROM main."{table}" WHERE {column} IN (SELECT {among})'
+                        ' ORDER BY rowid')                 # in the archive's own order
         # this item's ids in the old program, the way _read_archive() knows them: the move's own map, else the code
         con.execute("CREATE TEMP TABLE one_item (pid TEXT PRIMARY KEY)")
         if "map_items" in a.tables:
@@ -305,7 +312,17 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
         con.execute("INSERT INTO items VALUES (" + ",".join("?" * len(item.keys())) + ")", tuple(item))
         a.lines = lambda: lines
         out = _read_archive(SimpleNamespace(all=a.rows), ctx, a, cut, lo)
-    return {"items": out.get("items", {}), "first": first[:10] if first else None}
+    return {"items": out.get("items", {}), "first": first}
+
+
+def _known(db: Database, ctx: Context, a, pid) -> bool:
+    """Is this item of the old program one of ours? As _read_archive() finds it: the move's own map, else the code."""
+    pid = _id(pid)
+    if "map_items" in a.tables and a.rows('SELECT 1 FROM "map_items" WHERE estock_id=?', (pid,)):
+        return True
+    code = a.rows(f'SELECT trim({a.col("Products", "product_code")}) c FROM "e_Products" WHERE'
+                  f' {a.col("Products", "product_id")}=?', (pid,)) if a.has("Products") else []
+    return any(r["c"] and db.one("SELECT 1 FROM items WHERE org_id=? AND code=?", (ctx.org_id, r["c"])) for r in code)
 
 
 def _next_month(mo: str) -> str:
