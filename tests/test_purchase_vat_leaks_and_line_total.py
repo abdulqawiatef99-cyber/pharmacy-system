@@ -561,6 +561,50 @@ class TestAQuantityChangedAndChangedBack(Case):
         self.assertEqual(self.edit(qty=7)[0], 21942)                          # 7 x 31.345 = 219.415
         self.assertEqual(self.edit(qty=2), typed)
 
+    def test_an_emptied_quantity_does_not_lose_the_tax(self):
+        self.invoice(qty=100, unit_net_price=1234)
+        for given in ({"tax_amount": 17276}, {"unit_tax_milli": 1728}, None):
+            with self.subTest(given):
+                self.p.apply_vat(self.ctx, self.iid, self.version()) if given is None else self.edit(**given)
+                was = self.now()
+                self.edit(qty=None)
+                self.assertEqual(self.edit(qty=100), was)
+
+    def test_the_kept_figure_is_hidden_with_the_rest_of_the_cost(self):
+        """It is a tax and a quantity: at 14% it says the price the invoice hides from a reader without costs.read."""
+        self.invoice(qty=3, unit_net_price=BOX_NET)
+        self.edit(tax_amount=9403)
+        self.edit(qty=2)
+        self.edit(tax_amount=PAPER_TAX - 1)
+        self.edit(qty=3)
+        self.edit(qty=2)
+        self.assertIn("tax_given", self.p.get(self.ctx, self.iid)["lines"][0]["field_sources"])
+        self.p.approve(self.ctx, self.iid, self.version())
+        self.assertNotIn("tax_given", json.dumps(self.p.get(self.assistant(), self.iid)))
+
+    def test_two_lines_made_one_after_the_press_go_back_to_their_own_tax(self):
+        self.invoice(qty=2, unit_net_price=BOX_NET)
+        self.edit(tax_amount=PAPER_TAX)
+        self.edit(qty=3)
+        self.edit(qty=2)                                                        # the kept figure is 62.69 for 2
+        d = self.p.add_line(self.ctx, self.iid, {"item_id": self.item, "batch_no": "B1", "expiry_date": "12/2029", "qty": 2,
+                                                 "tax_included": 0, "unit_net_price": BOX_NET, "tax_amount": 1000}, self.version())
+        other = next(x["id"] for x in d["lines"] if x["id"] != self.line)
+        self.p.apply_vat(self.ctx, self.iid, self.version())
+        self.p.merge_lines(self.ctx, self.iid, self.line, other, self.version())
+        self.p.undo_vat(self.ctx, self.iid, self.version())
+        self.assertEqual(self.now()[0], PAPER_TAX + 1000)
+        self.assertEqual(self.edit(qty=5)[0], 9086)                             # (62.69 + 10.00) / 4 x 5, not 62.69 / 2 x 5
+
+    def test_undo_then_the_quantity_put_back(self):
+        self.invoice(qty=2, unit_net_price=BOX_NET)
+        typed = self.edit(tax_amount=PAPER_TAX)
+        self.p.apply_vat(self.ctx, self.iid, self.version())
+        self.edit(qty=4)
+        self.p.undo_vat(self.ctx, self.iid, self.version())
+        self.assertEqual(self.now()[0], 2 * PAPER_TAX)
+        self.assertEqual(self.edit(qty=2), typed)
+
     def test_two_lines_made_one(self):
         self.invoice(qty=60, unit_net_price=1234)
         self.p.add_line(self.ctx, self.iid, {"item_id": self.item, "batch_no": "B1", "expiry_date": "12/2029", "qty": 40,
@@ -643,6 +687,14 @@ class TestTheButtonNeverHidesARefusalOrBreaksARightTotal(Case):
                 self.edit(**change)
                 self.undo()
                 self.assertEqual(self.now()[:2], (NET_TOTAL, None))
+
+    def test_an_inclusive_line_rounded_a_piaster_up_still_adds_up(self):
+        """The supplier wrote 62.70 inside 510.48; the button's 62.69 made a right line wrong."""
+        self.typed(51048, qty=2, net=BOX_NET, tax_included=1, tax_amount=6270)
+        before = self.now()
+        self.assertFalse(before[3])
+        self.press()
+        self.assertEqual(self.now(), before)
 
     def test_a_total_typed_after_the_press_is_his_own(self):
         self.typed(NET_TOTAL, qty=2, net=BOX_NET, tax_included=0)
