@@ -11,7 +11,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
-from ..core.clock import local_date_of, pharmacy_tz
+from ..core.clock import local_day_text, pharmacy_tz
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -367,7 +367,8 @@ def home(db: Database, ctx: Context) -> dict:
         "SELECT customer_id, at, every_days, due FROM (SELECT customer_id, coalesce(last_at, created_at) at, every_days,"
         " date(coalesce(last_at, created_at), '+' || every_days || ' days') due FROM customer_refills WHERE org_id=?)"
         " WHERE due<=?", (ctx.org_id, soon.isoformat()))
-        if x["due"] < soon.isoformat() or local_date_of(x["at"]) + timedelta(days=x["every_days"]) <= soon}) \
+        if x["due"] < soon.isoformat() or
+        date.fromisoformat(local_day_text(x["at"])) + timedelta(days=x["every_days"]) <= soon}) \
         if ctx.can("sales.read") else 0
     if r:
         out["alerts"].append({"level": "info", "text": f"{r} عميل اقترب موعد طلبهم الشهري", "link": "#/customers"})

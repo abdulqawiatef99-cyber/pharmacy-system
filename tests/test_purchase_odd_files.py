@@ -100,7 +100,7 @@ class TestOddFiles(APICase):
     def test_a_table_saved_on_an_old_mac_is_an_invoice(self):
         """Its lines end with a carriage return alone: this answered 500 too, and it is no reason to refuse it."""
         self.http_login()
-        r = self.send("mac.csv", "رقم الفاتورة: M-1\r\rItem;Qty;Public Price;Net Price;Total\rPanadol 500mg 24 tab;2;40;32;64\r".encode())
+        r = self.send("mac.csv", "رقم الفاتورة: M-1\r\rItem;Qty;Public Price;Net Price;Total\rEdge Tab 24;2;40;32;64\r".encode())
         self.assertEqual(r.status_code, 201, r.text)
         self.assertEqual([(x["qty"], x["line_total"]) for x in r.json()["lines"]], [(2, 6400)])
         self.assertEqual(r.json()["invoice"]["invoice_no"], "M-1")

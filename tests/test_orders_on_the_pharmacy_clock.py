@@ -143,6 +143,18 @@ class TestTheDayOfACustomersMonthlyOrder(ClockCase):
             alerts[customers.profile(self.db, self.ctx, cid, today=DAY)["refills"][0]["days_left"]] = len(near)
         self.assertEqual(alerts, {6: 0, 5: 1})                 # said five days before, not six
 
+    def test_a_moment_written_in_another_form_never_breaks_the_home_screen(self):
+        it, cid = self.item("Monthly Tab"), new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO customers (id, org_id, name) VALUES (?,?,'عميل تجربة')", (cid, self.ctx.org_id))
+        customers.save_refill(self.db, self.ctx, cid, it, 1, 30)
+        for at in ("2026-11-27", "2026-11-27 12:00:00", "2026-11-27T12:00:00Z"):         # due on the last day that is asked about
+            with self.subTest(at), self.db.transaction():
+                self.db.execute("UPDATE customer_refills SET last_at=?", (at,))
+                with mock.patch.object(reports, "local_today", return_value=DAY):
+                    texts = [a["text"] for a in reports.home(self.db, self.ctx)["alerts"]]
+                self.assertTrue([t for t in texts if "موعد طلبهم الشهري" in t])
+
 
 SCREENS = r"""
 const { chromium } = require('playwright');
