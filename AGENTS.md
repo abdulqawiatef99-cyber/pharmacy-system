@@ -35,6 +35,8 @@ here seems to conflict with `docs/OWNER_RULES.md`, that file wins.
   final and the full suite passed locally. Windows runs for Windows-relevant files, PRs into `main`, or
   on demand. A PR labelled `ci` before it was opened can show all jobs skipped: remove and re-add the label.
 - CI runs `scripts/check_secrets.py` and `scripts/check_rules.py` (no stale-rule phrases in the repo) on every PR.
+- CI runs the suite in four parts at once, each on its own machine (`scripts/ci/test_part.py`); `linux` is green only when
+  every part passed. The log of a red part names the test.
 - `.github/workflows/branch-guard.yml`: `main` and `develop` change only by merging a PR with green
   `CI / linux`; never a direct or force push.
 

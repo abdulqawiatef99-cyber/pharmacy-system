@@ -400,6 +400,24 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
     return on_order, arrived, ask
 
 
+def still_coming(db: Database, ctx: Context, item_id: str, today: date) -> int:
+    """Packs of one item that the open orders still wait for. What an invoice entered since the order covers has
+    arrived, whether anybody ticked the line or not, and a line ticked as partly arrived waits for the rest of it
+    (Codex on 919). The same orders, the same coverage and the same two weeks as `_tracked`."""
+    keep, recent = _now(today - timedelta(days=KEEP_DAYS)), _now(today - timedelta(days=SENT_DAYS))
+    lines = sorted(((str(o["created_at"]), o, ln) for o in _load(db, ctx.org_id) for ln in o.get("lines", [])
+                    if o.get("branch_id") == ctx.branch_id and str(o.get("created_at", "")) >= keep
+                    and ln["item_id"] == item_id and ln["status"] != "na"), key=lambda x: x[0])
+    if not lines:
+        return 0
+    invoices, covered = _invoiced(db, ctx, lines[0][0])[1].get(item_id, []), [0] * len(lines)
+    for same in (True, False):                       # the supplier's own invoices first, then anybody's
+        for n, (since, o, ln) in enumerate(lines):
+            covered[n] += _covered(invoices, since, int(ln["packs"]) - covered[n], o["supplier_id"] if same else None)
+    return sum(max(0, int(ln["packs"]) - max(int(ln.get("got") or 0), got)) for (since, _, ln), got in zip(lines, covered)
+               if ln["status"] == "partial" or ln["status"] == "sent" and since >= recent)
+
+
 # ------------------------------------------------------------------ the plausibility line (N1, review 15/12/2026)
 def ceiling_setting(db: Database, org_id: str) -> dict:
     """The owner's switch for the plausibility line and its ceiling in basis points: {"enabled": bool, "bp": int}.
@@ -911,7 +929,8 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             "check_discounts": check_discounts, "discount_ceiling_bp": ceiling,
             "suppliers": [{"id": s, "name": sups[s]["name"], "kind": sups[s]["supplier_type"]} for s in used],
             "all_suppliers": [{"id": k, "name": v["name"]} for k, v in sups.items() if v["is_active"]],
-            "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm}
+            "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "estock_units": m.get("estock_units"),
+            "timings_ms": tm}
 
 
 # ------------------------------------------------------------------ what the split costs (night 05/12, P2)

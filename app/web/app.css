@@ -225,7 +225,13 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 /* the differences first: a line that matches is shown on request, and always on the printed report */
 @media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
 @media print { .cnt-diff tr.allsame { display: none; } }
-@media (max-width: 700px) { .topbar nav { order: 3; flex-basis: 100%; overflow-x: auto; white-space: nowrap; } .topbar { gap: 6px; } }
+@media (max-width: 700px) {
+  .topbar nav { order: 3; flex-basis: 100%; overflow-x: auto; white-space: nowrap; }
+  .topbar { gap: 6px; }
+  /* the time of the last backup had a row of its own on every screen of a phone: it is in «البرنامج», and a red strip
+     under the bar says so when the backup is late or has failed (#backupAlert) */
+  #backupWhen { display: none; }
+}
 
 /* items list: click a row to see its batches */
 tr.clickable { cursor: pointer; }
@@ -462,10 +468,12 @@ th.big { font-size: 1.5rem; }
 
 .quick { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .quick .btn.big { width: auto; margin: 0; min-width: 180px; }
-.hbars { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; align-items: end; height: 110px; }
+.hbars { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; align-items: end; height: 110px; }
 .hbars > div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
 .hbars span { width: 100%; background: var(--brand); border-radius: 3px 3px 0 0; min-height: 1px; }
 .hbars small { font-size: .625rem; color: var(--muted); }
+/* 24 hours are wider than a phone when every one is named: each fourth is, and the page stays as wide as the screen */
+@media (max-width: 700px) { .hbars small { white-space: nowrap; } .hbars > div:not(:nth-child(4n+1)) small { visibility: hidden; } }
 .brand { color: inherit; text-decoration: none; }
 
 .fb { font-size: .875rem; }
@@ -981,6 +989,30 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .cnt-list td:nth-child(3), .cnt-list th:nth-child(3) { inline-size: 26%; }
 }
 
+/* ---------------------------------------------------------------- سطر فاتورة الشراء في الموبايل (390px)
+   «قرار المدير والنماذج، المالك لسه ماجربوش». One line is a card of five boxes and a row of buttons; the other boxes
+   open under it with «باقي الخانات» (app.js PU_REST). Nothing here reaches a screen wider than 700px except the
+   first rule, which keeps that button off it. */
+.pu-rest { display: none; }
+@media screen and (max-width: 700px) {
+  #app .purchase-workspace .lines :is(input, select, button, .btn) { min-block-size: 44px; }
+  #app .purchase-workspace .lines :is(button, .btn) { min-inline-size: 44px; }
+  .purchase-workspace .lines tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .purchase-workspace .lines td { min-inline-size: 0; }
+  .purchase-workspace .lines td :is(input, select) { inline-size: 100%; max-inline-size: none; }
+  .purchase-workspace .lines td.pacts { grid-column: 1 / -1; order: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .purchase-workspace .lines td[data-rest] { order: 2; }
+  .purchase-workspace .lines tr:not([data-rest-open]) td[data-rest] { display: none; }
+  .purchase-workspace .lines td.ptax { grid-column: 1 / -1; }
+  .pu-rest { display: inline-flex; align-items: center; }
+}
+/* the boxes above the lines too, on a phone held upright. Not up to 700px: there the taller boxes push the quick-add
+   row under a bar that stands at the bottom (tests/test_u2_topbar_places_layout.py, 700x900). */
+@media screen and (max-width: 600px) {
+  #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
+  #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+}
+
 @media print {
   .invoice-workspace { display: block; padding: 0; }
   .invoice-side, .pos-work, .invoice-side-scroll, .invoice-lines, .purchase-workspace .invoice-lines {
@@ -1132,6 +1164,8 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
   #estockSaleTools h2 { flex: 1 0 100%; font-size: 1rem; margin: 0; padding-block-end: 4px; }
   #estockSaleTools button { display: inline-flex; gap: 5px; align-items: center; }
   body[data-estock] .pos-bar .sum.due { background: var(--zebra); border: 1px solid var(--line); padding: 4px 6px; }
+  /* the dock's row took 55px of the invoice on a phone; its five screens are in the top menu too */
+  @media (max-width: 700px) { body:has(.pos.invoice-workspace) #estockDock:not([hidden]) { display: none; } }
   /* the ten columns side by side are the counter's; on a phone every line is a card (the phone block above) */
   @media (min-width: 701px) {
     body[data-estock] #posCart .cart { min-inline-size: 720px; }

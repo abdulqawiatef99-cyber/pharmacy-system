@@ -190,7 +190,7 @@ class TestTheButton(PerPackCase):
 
     def test_the_box_column_is_drawn_only_while_the_button_is_open(self):
         source = APP_JS.read_text(encoding="utf-8")
-        self.assertIn('${CUR.vat_button ? `<td data-label="ضريبة العلبة">', source,
+        self.assertIn('${CUR.vat_button ? `<td data-label="ضريبة العلبة"', source,
                       "the per-box column must be behind the button, as entry_settings.py promises")
         self.assertIn("${CUR.vat_button ? '<th title=\"ضريبة العلبة", source,
                       "and its header with it")
@@ -231,6 +231,11 @@ class TestTheButton(PerPackCase):
         d = self.p.apply_vat(self.ctx, iid, self.p.get(self.ctx, iid)["invoice"]["version"])
         self.assertFalse(self.p.vat_preview(self.ctx, iid)["stale"])
         self.edit(iid, d["lines"][0]["id"], {"unit_net_price": 30000})
+        self.assertTrue(self.p.vat_preview(self.ctx, iid)["stale"])
+        self.p.apply_vat(self.ctx, iid, self.p.get(self.ctx, iid)["invoice"]["version"])
+        self.assertFalse(self.p.vat_preview(self.ctx, iid)["stale"])
+        self.p.add_line(self.ctx, iid, {"item_id": self.energy, "qty": 1, "unit_net_price": BOX_NET},      # and it has no tax yet
+                        self.p.get(self.ctx, iid)["invoice"]["version"])
         self.assertTrue(self.p.vat_preview(self.ctx, iid)["stale"])
 
     def test_undo_puts_every_tax_back(self):

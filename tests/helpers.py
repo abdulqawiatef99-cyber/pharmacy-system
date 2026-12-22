@@ -38,6 +38,12 @@ def needs_browser(cls):
     return unittest.skipIf(why is not None, f"{why} (runs in CI)")(cls)
 
 
+def needs_node(cls):
+    """For a script that runs in node alone, with no browser: it runs wherever node is, and must run in CI."""
+    missing = os.environ.get("PHARM_REQUIRE_BROWSER") != "1" and shutil.which("node") is None
+    return unittest.skipIf(missing, "Node not available (runs in CI)")(cls)
+
+
 _TEMPLATE: dict = {}
 
 
