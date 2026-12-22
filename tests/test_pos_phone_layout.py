@@ -88,9 +88,11 @@ const { chromium } = require('playwright');
       paneBox: { x: Math.round(pr.left), right: Math.round(pr.right), y: Math.round(pr.top), bottom: Math.round(pr.bottom) },
       rows: rows.length, wholeLines: wholeLine,
       rowH: rows.length ? Math.round(rows[0].getBoundingClientRect().height) : 0,
-      cells: rows.length ? [...rows[0].children].map((td) => ({ box: box(td),
-        text: td.innerText.replace(/\s+/g, " ").trim().slice(0, 40) })) : [],
-      cellsOutside: rows.flatMap((row) => [...row.children]).filter((td) => {
+      cells: rows.length ? [...rows[0].children].map((td) => ({ box: box(td), shown: !!td.getClientRects().length,
+        name: (td.className.match(/\bc-(\w+)/) || [])[1] || '',
+        label: getComputedStyle(td, '::before').content.replace(/^"|"$/g, ''),
+        text: td.innerText.replace(/\s+/g, " ").trim().slice(0, 160) })) : [],
+      cellsOutside: rows.flatMap((row) => [...row.children]).filter((td) => td.getClientRects().length).filter((td) => {
         const r = td.getBoundingClientRect(); return r.left < pr.left - 0.5 || r.right > pr.right + 0.5; }).length,
       due: inside(due) ? box(due) : null, dueText: due.innerText.replace(/\s+/g, " ").trim(),
       done: inside(done) ? box(done) : null, doneText: done.innerText.replace(/\s+/g, " ").trim(),
@@ -148,6 +150,41 @@ const { chromium } = require('playwright');
   out.dragged = await p.evaluate(() => { const k = document.querySelector('#posBook'); const say = (n) => n ? `${n.tagName}#${n.id}` : '';
     return { inTabs: !!k.closest('.tabs'), row: say(k.parentElement) + '.' + k.parentElement.className,
              before: say(k.previousElementSibling), after: say(k.nextElementSibling), chip: k.className }; });
+  // the counter: leave the sale and come back, with no reload. The book is still there, in its own place
+  const book = () => p.evaluate(() => { const k = document.querySelector('#posBook');
+    return { shown: !!k && !!k.getClientRects().length, inTabs: !!k && !!k.closest('.tabs') }; });
+  await p.evaluate(() => { location.hash = '#/items'; });
+  await p.waitForSelector('#posBook', { state: 'detached' });
+  await p.evaluate(() => { location.hash = '#/pos'; });
+  await p.waitForSelector('#posBook', { state: 'attached' });
+  await p.waitForTimeout(400);
+  out.back = await book();
+  // a window made narrower, then wider again, with no redraw of the lines: the name follows the width of the moment
+  const press = async () => {
+    await p.locator('#posCart .name-line').first().click();
+    await p.waitForTimeout(600);
+    const n = await p.evaluate(() => document.querySelectorAll('dialog[open]').length);
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(200);
+    return n;
+  };
+  await p.setViewportSize({ width: 390, height: 650 });
+  await p.waitForTimeout(300);
+  out.narrowed = await press();
+  await p.setViewportSize({ width: 1280, height: 1024 });
+  await p.waitForTimeout(300);
+  out.widened = await press();
+  // the E-Stock look on the phone: more columns, in another order
+  await p.evaluate(async () => { await fetch('/api/me/prefs', { method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' },
+    body: JSON.stringify({ estock_preview: 'on' }) }); });
+  await p.setViewportSize({ width: 390, height: 650 });
+  await p.reload();
+  await p.waitForSelector('#posCart .name-line');
+  await p.waitForTimeout(500);
+  out.estock = await look();
+  out.estock.on = await p.evaluate(() => document.body.dataset.estock !== undefined);
+  if (process.env.SHOT_DIR) await shot(`${process.env.SHOT_DIR}/estock-phone.png`);
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -156,12 +193,15 @@ const { chromium } = require('playwright');
 
 @needs_browser
 class TestTheSaleScreenOnAPhone(APICase):
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
+    measured = None          # one browser run for the whole class: every test reads the same measurements
 
     def setUp(self):
         super().setUp()
+        if type(self).measured is None:
+            type(self).measured = self.measure()
+        self.out = self.measured
+
+    def measure(self):
         Sales(self.db).create(self.ctx)
         purchase = Purchasing(self.db, self.s)
         supplier = catalog.create_supplier(self.db, self.ctx, name="Synthetic Supplier")
@@ -175,7 +215,7 @@ class TestTheSaleScreenOnAPhone(APICase):
                 batch = inventory.get_or_create_batch(self.db, self.ctx, item, "B1", expiry)
                 inventory.post_movement(self.db, self.ctx, item_id=item, qty_delta=20, batch_id=batch,
                                         movement_type="purchase", unit_cost=Decimal("5"))
-        self.out = run_node(self, SCRIPT, "owner", OWNER_PW)
+        return run_node(self, SCRIPT, "owner", OWNER_PW)
 
     def test_every_line_is_readable_without_sideways_scrolling(self):
         o = self.out["phone"]
@@ -225,3 +265,31 @@ class TestTheSaleScreenOnAPhone(APICase):
 
     def test_a_window_dragged_to_the_counter_width_puts_the_book_back(self):
         self.assertEqual(self.out["dragged"], self.out["desk"]["book"])
+
+    def test_the_book_is_still_there_after_the_screen_is_drawn_again(self):
+        """Codex, #893: the place the button returns to was learnt once, from a row that is gone after a redraw."""
+        self.assertEqual(self.out["back"], {"shown": True, "inTabs": False})
+
+    def test_the_name_follows_the_width_at_the_press(self):
+        """Codex, #893: a window narrowed or widened after the lines were drawn."""
+        self.assertEqual((self.out["narrowed"], self.out["widened"]), (1, 0))
+
+    def test_the_estock_look_keeps_every_figure_in_its_own_place(self):
+        """Codex, #893: the E-Stock look adds columns and reorders them; by position the expiry took the quantity's place."""
+        o = self.out["estock"]
+        self.assertTrue(o["on"], "the E-Stock look is on in this part")
+        self.assertEqual(o["paneScrollW"], o["paneW"], o)
+        self.assertEqual(o["cellsOutside"], 0, o["cells"])
+        shown = {c["name"]: c for c in o["cells"] if c["shown"]}
+        self.assertEqual(set(shown), {"name", "qty", "price", "exp", "disc", "total", "rm"}, o["cells"])
+        self.assertIn("PROBE ITEM", shown["name"]["text"], o["cells"])
+        self.assertIn("الرصيد", shown["name"]["text"], "the column that shows the stock is not on the card")
+        self.assertIn("علبة", shown["qty"]["text"], o["cells"])
+        for name, label in (("price", "السعر"), ("total", "الإجمالي")):
+            self.assertRegex(shown[name]["text"], r"^\d+\.\d\d$", o["cells"])
+            self.assertEqual(shown[name]["label"], label)
+        self.assertEqual(shown["exp"]["label"], "الصلاحية")
+        self.assertRegex(shown["exp"]["text"], r"\d{4}-\d\d")
+        self.assertLess(shown["name"]["box"]["y"], shown["qty"]["box"]["y"])
+        self.assertLess(shown["qty"]["box"]["y"], shown["total"]["box"]["y"])
+        self.assertEqual(o["small"], [], "controls under 44x44")

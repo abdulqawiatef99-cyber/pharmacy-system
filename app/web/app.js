@@ -8983,6 +8983,7 @@ POS_COMPACT.addEventListener("change", () => {
 // found the invoice pane at 0 on a phone). It is the same element either way — never a second copy, so the ids and
 // their listeners stay one per screen — and the move costs the invoice no height.
 let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
+const POS_PHONE = matchMedia("(max-width: 700px)");
 let POS_BOOK_HOME = null, POS_BOOK_AFTER = null;
 function placePosBook() {
   const book = $("#posBook"), tabs = $(".pos-work .tabs");      // the sale's own invoice tabs, not the purchase row
@@ -8991,7 +8992,7 @@ function placePosBook() {
     POS_BOOK_HOME = book.parentElement;
     POS_BOOK_AFTER = book.nextSibling;
   }
-  const phone = matchMedia("(max-width: 700px)").matches;
+  const phone = POS_PHONE.matches;
   book.classList.toggle("pos-book-tab", phone);
   const want = phone ? tabs : POS_BOOK_HOME;
   if (!want || book.parentElement === want) return;
@@ -9003,7 +9004,7 @@ function placePosBook() {
     want.prepend(book);                                       // head of the invoice tab row on the phone
   }
 }
-matchMedia("(max-width: 700px)").addEventListener("change", placePosBook);   // a window dragged across 700px puts it back
+POS_PHONE.addEventListener("change", placePosBook);   // a window dragged across 700px puts it back
 
 function placePosActions() {
   const row = $(".pos-actions");
@@ -9367,6 +9368,8 @@ function drawPos(tabs) {
   // second render (Codex P1 on 803).
   POS_ACTIONS_HOME = null;
   POS_ACTIONS_AFTER = null;
+  POS_BOOK_HOME = null;                       // the first screen's row is gone with this redraw: learn the new one
+  POS_BOOK_AFTER = null;
   placePosActions();
   placePosBook();
   bindPosExtras();
@@ -9841,7 +9844,7 @@ function lineDiscount(l) {
 // .cost-hint is display:none until that same rule turns it on.
 function lineBalance(l) {
   const bits = [];
-  if (l.item.stock != null && !estockLookOn()) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look shows it elsewhere
+  if (l.item.stock != null && (!estockLookOn() || POS_PHONE.matches)) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look has a column for it, not on a phone
   if (l.cost !== undefined) {
     const inner = [];
     if (l.cost == null) inner.push(`<span>التكلفة مش معروفة</span>`);
@@ -9904,14 +9907,14 @@ function renderCart(findings = null) {
     <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.map((l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
-        <td><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-pos-card="${esc(l.id)}" data-name-card="1">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
+        <td class="c-name"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-pos-card="${esc(l.id)}" data-name-card="1">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
-        <td><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
+        <td class="c-qty"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
             ? `<b>${qtyText(l.qty_base, l.item)}</b>`
             : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
@@ -9920,13 +9923,13 @@ function renderCart(findings = null) {
             <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
           ${packAsk(l.item) && canFixPack()
             ? `<button type="button" class="btn small secondary" data-cart-pack="${esc(l.id)}">${PACK_QUESTIONS[packAsk(l.item)][0]}</button>` : ""}</td>
-        <td class="num">${linePrice(l)}</td>
-        <td>${l.allocations.map((a) => `<span class="badge ${l.near_expiry ? "b-warn" : "b-ok"}">${l.near_expiry ? "⚠ " : ""}${esc((a.expiry_date || "—").slice(0, 7))}</span>`).join(" ")}</td>
-        <td>${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? discFields(l)
+        <td class="num c-price">${linePrice(l)}</td>
+        <td class="c-exp">${l.allocations.map((a) => `<span class="badge ${l.near_expiry ? "b-warn" : "b-ok"}">${l.near_expiry ? "⚠ " : ""}${esc((a.expiry_date || "—").slice(0, 7))}</span>`).join(" ")}</td>
+        <td class="c-disc">${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? discFields(l)
           : l.discount_amount ? `${money(l.discount_amount)} ج` : l.discount_bp ? `${pct(l.discount_bp)}%` : `<button class="btn small secondary" data-askdisc="${esc(l.id)}">خصم</button>`}${l.invoice_share ? `<div class="muted small" title="نصيبه من الخصم على الفاتورة">+ ${money(l.invoice_share)}</div>` : ""}</td>
-        <td class="num"><b>${money(l.net)}</b></td>
-        <td><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
-        || `<tr><td colspan="7" class="muted">امسح أول صنف</td></tr>`}</tbody>
+        <td class="num c-total"><b>${money(l.net)}</b></td>
+        <td class="c-rm"><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`).join("")
+        || `<tr><td colspan="7" class="muted c-empty">امسح أول صنف</td></tr>`}</tbody>
     </table></div>`;
   if (estockLookOn()) estockCartColumns(s.lines);
   } finally { POS.redrawing = false; }
@@ -9935,16 +9938,14 @@ function renderCart(findings = null) {
   posMark();
   syncQuick();
   const line = (id) => s.lines.find((l) => l.id === id);
-  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => {
-    // «قرار المدير والنماذج، المالك لسه ماجربوش»: on the phone the line's own name is the way into the item card (the separate card button took
-    // a whole 44px line of the card there and is hidden); on the counter screen the button stays the only way in, so
-    // a click on a name never opens a card by surprise with a mouse in a cashier's hand.
-    if (button.dataset.nameCard) {
-      if (!matchMedia("(max-width: 700px)").matches) return;
-      button.title = "اضغط على اسم الصنف يفتح كارت الصنف";
-    }
-    button.addEventListener("click", () => posInvoiceCard(line(button.dataset.posCard)));
-  });
+  // decided by the manager and the models, the owner has not tried it yet: on the phone the line's own name is the way
+  // into the item card (its button took a whole 44px line there and is hidden); on the counter the button stays the only
+  // way in, so a click on a name never opens a card by surprise. The width is asked at the press, not when the line is
+  // drawn: a window made narrower or wider afterwards keeps the right one.
+  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => button.addEventListener("click", () => {
+    if (button.dataset.nameCard && !POS_PHONE.matches) return;
+    posInvoiceCard(line(button.dataset.posCard));
+  }));
   $("#posCart").querySelectorAll("[data-cart-pack]").forEach((button) => button.addEventListener("click", () =>
     withBusy(button, () => packFix(line(button.dataset.cartPack).item_id, null, packAsk(line(button.dataset.cartPack).item)))));
   const step = (l, q = l.qty_base) => qtyStep(q, l.item.pack_size);
@@ -10056,9 +10057,11 @@ function estockCartColumns(lines) {
     const item = line.item;
     const unit = item.pack_size > 1 && !item.is_service ? `${packName(item)} / ${unitName(item)}` : unitName(item);
     const gross = cell("td", line.problem === "no_price" ? "—" : money(line.gross));
-    gross.className = "num";
-    row.append(r[0], r[3], cell("td", unit), r[1], r[2],
-      ...(stockVisible ? [cell("td", item.stock == null ? "—" : fmtStock(item.stock, item))] : []), gross, r[4], r[5], r[6]);
+    gross.className = "num c-gross";
+    const unitCell = cell("td", unit), stock = cell("td", item.stock == null ? "—" : fmtStock(item.stock, item));
+    unitCell.className = "c-unit";
+    stock.className = "c-stock";
+    row.append(r[0], r[3], unitCell, r[1], r[2], ...(stockVisible ? [stock] : []), gross, r[4], r[5], r[6]);
   });
 }
 
