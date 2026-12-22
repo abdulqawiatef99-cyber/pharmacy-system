@@ -2147,11 +2147,13 @@ class Sales:
                                        details={"max_cash": can, "refund": refund, "transfer_not_received": True})
                     raise Conflict(msg("sale.credit_part_not_cash", how=how, can=egp(can)),
                                    code="cash_refund_exceeds_paid", details={"max_cash": can, "refund": refund})
-            if (refund_method == "credit" and rules["refund_cap_mixed_credit"]
-                    and refunds.has_multiple_tenders(self.db, ctx.org_id, s)):
-                limit = dict(refunds.original_capacity(self.db, ctx, s, 0, rules=rules))["credit", None]
-                if refund > limit:
-                    raise Conflict(msg("sale.refund_credit_room").format(limit=egp(limit)),
+            if refund_method == "credit" and refunds.has_multiple_tenders(self.db, ctx.org_id, s):
+                capped = rules["refund_cap_mixed_credit"]
+                limit = (dict(refunds.original_capacity(self.db, ctx, s, 0, rules=rules))["credit", None] if capped
+                         else refunds.account_room(self.db, ctx, s, rules=rules))
+                if limit is not None and refund > limit:
+                    raise Conflict(msg("sale.refund_credit_room").format(limit=egp(limit)) if capped
+                                   else msg("sale.refund_account_unconfirmed").format(limit=egp(limit)),
                                    code="refund_exceeds_method", details={"max_credit": limit, "refund": refund})
 
             if refund_method in ("original", "card"):

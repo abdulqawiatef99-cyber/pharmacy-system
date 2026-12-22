@@ -479,6 +479,37 @@ class TestCodexOn599(PlanCase):
                 self.rule("refund_cap_mixed_credit", "1")
                 self.assertNotIn("credit", [o["value"] for o in self.plan(sid)["options"]])
 
+    def test_a_transfer_that_never_came_puts_nothing_on_the_account(self):
+        """Independent review of 923: 20.00 in cash and 20.00 by a transfer that never arrived. With the account's limit off
+        the screen offered the account, and the whole 40.00 went on it."""
+        def owed(cust):
+            return self.db.one("SELECT coalesce(sum(amount), 0) b FROM customer_ledger WHERE customer_id=?", (cust,))["b"]
+        for n, (unreviewed, came, arrived) in enumerate((("0", None, False), ("0", False, False), ("1", False, False),
+                                                         ("1", None, True), ("0", True, True))):
+            with self.subTest(unreviewed=unreviewed, came=came):
+                self.rule("refund_unreviewed_wallet", unreviewed)
+                self.rule("refund_cap_mixed_credit", "0")
+                cust = self.s.create_customer(self.ctx, name=f"عميل التحويل {n}", credit_limit=100000)
+                sid = self.s.create(self.ctx, cust)
+                line = self.s.add_line(self.ctx, sid, self.pan, units=2)["lines"][0]["id"]
+                f = self.s.safety_check(self.ctx, sid)
+                self.s.complete(self.ctx, sid, safety_decisions={i: "ok" for i in range(len(f))}, payments=[
+                    {"method": "cash", "amount": 2000}, {"method": "transfer", "amount": 2000, "channel_id": self.insta}])
+                if came is not None:
+                    att.attach(self.db, self.tmp / "up", self.ctx, sid, PNG)
+                    att.review(self.db, self.ctx, att.listing(self.db, self.ctx, sid)[0]["id"], came, "" if came else "الفلوس موصلتش")
+                self.assertEqual("credit" in [o["value"] for o in self.plan(sid)["options"]], arrived)
+                self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")     # what came in cash
+                self.assertEqual(owed(cust), -2000)
+                if arrived:
+                    self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")
+                    self.assertEqual(owed(cust), -4000)
+                    continue
+                with self.assertRaises(Conflict) as e:
+                    self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")
+                self.assertEqual((e.exception.code, e.exception.details["max_credit"]), ("refund_exceeds_method", 0))
+                self.assertEqual(owed(cust), -2000)
+
     def test_without_the_setting_an_unconfirmed_wallet_still_blocks(self):
         sid = self.s.create(self.ctx)
         d = self.s.add_line(self.ctx, sid, self.gift, units=1, discount_bp=5000)
