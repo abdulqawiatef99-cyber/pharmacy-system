@@ -13444,7 +13444,7 @@ async function bookChatInto(host, st) {
         const drawn = list.querySelector(`[data-id="${CSS.escape(saved.id)}"]`);
         if (drawn) drawn.replaceWith(node(saved));
         else { byId.set(saved.id, saved); list.append(node(saved)); }
-        list.scrollTop = list.scrollHeight;
+        toEnd();                                   // on a phone the page scrolls, not the list
       }
     } catch (err) {
       // النص والصور يبقون في مكانهم، وسطر واضح يقول إنها لم تُرسل مع زر إعادة
@@ -13487,6 +13487,7 @@ async function bookChatInto(host, st) {
     try {
       const q = `/api/shortage-book?limit=50${lastId ? `&after=${encodeURIComponent(lastId)}` : ""}${shownIds().length ? `&ids=${encodeURIComponent(shownIds().join(","))}` : ""}`;
       const res = await api(q);
+      if (!host.isConnected) return;               // he left while the answer was on its way: nothing here is read
       (res.states || []).forEach((m) => replace(m));
       const items = res.items || [], following = atEnd();
       // in the server's own order: a colleague's message that came before mine goes above mine, not under it

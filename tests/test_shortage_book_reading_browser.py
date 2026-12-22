@@ -76,6 +76,14 @@ READING = HEAD + r"""
   out.unreadAtTheEnd = await unread();
   out.lastInView = await p.evaluate(() => { const r = [...document.querySelectorAll('.sbk-msg')].pop().getBoundingClientRect();
     return r.top >= 0 && r.top < innerHeight; });
+  // his own message from up in the older ones: it is shown to him, and it is never «new» to him
+  await p.evaluate(() => document.querySelector('.sbk-msg').scrollIntoView({ block: 'center' }));
+  await p.locator('[data-sbk-text]').fill('ردي');
+  await p.locator('[data-sbk-send]').click();
+  await until(124);
+  await p.waitForTimeout(1600);
+  out.own = await p.evaluate(() => { const r = [...document.querySelectorAll('.sbk-msg')].pop().getBoundingClientRect();
+    return { inView: r.top >= 0 && r.top < innerHeight, button: !document.querySelector('[data-sbk-new]').hidden }; });
 """ + TAIL
 
 EMPTY = HEAD + r"""
@@ -140,6 +148,7 @@ class TestReadingTheBook(APICase):
         self.assertTrue(out["marked"], "the mark on the first of 122 messages never reached the screen")
         self.assertEqual((out["unreadAfterReading"], out["buttonAfter"]), (0, False), out)
         self.assertEqual((out["unreadAtTheEnd"], out["lastInView"]), (0, True), out)
+        self.assertEqual(out["own"], {"inView": True, "button": False})
 
     def test_a_new_message_waits_for_the_reader_on_the_counter(self):
         self.reading(1366)
