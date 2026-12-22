@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import math
 import os
 import time
 from datetime import datetime
@@ -483,7 +484,9 @@ def label_refusal(err, w_mm: float, lang: str = "") -> ValidationFailed:
     need, a4 = getattr(err, "needed_mm", 0), lang == "a4"
     if not need:
         return ValidationFailed(msg("print.label_too_small"), code="label_too_small")
-    w_mm = round(getattr(err, "have_mm", w_mm), 1 if lang == "driver" else 2)      # Windows counts in dots: 38.04 is 38
+    # Windows counts in dots: 38.04 is 38. Down, never to the nearest: a page of 23.453 beside a need of 23.5 is 23.4
+    w_mm = getattr(err, "have_mm", w_mm)
+    w_mm = math.floor(w_mm * 10 + 1e-6) / 10 if lang == "driver" else round(w_mm, 2)
     widest = lb.a4_cell(1, 1)[0] if a4 else lb.MAX_W_MM      # the widest width the screen can offer
     need_mm, have_mm, widest_mm = f"{need:g}", f"{round(w_mm, 2):g}", f"{widest:g}"
     if need > widest:
