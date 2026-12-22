@@ -12,7 +12,9 @@ from app import config
 from app.api.app import create_app
 from app.core.errors import Conflict
 from app.purchasing.service import Purchasing
+from app.sales import attachments as att
 from tests.helpers import OWNER_PW
+from tests.test_attachments import PNG
 from tests.test_cashier_v2 import V2
 
 H = {"X-Requested-With": "pharm"}
@@ -439,6 +441,43 @@ class TestCodexOn599(PlanCase):
         r = self.s.return_items(self.ctx, sid, {gift["id"]: 1}, refund_method="auto", reason="الهدية رجعت")
         self.assertEqual(r["refund"], 0)
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"], before + 1)
+
+    def rule(self, key, value):
+        with self.db.transaction():
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, ?, ?)"
+                            " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value", (self.ctx.org_id, key, value))
+
+    def test_a_transfer_marked_as_never_come_says_so_where_the_unreviewed_may_go_back(self):
+        """Review of 923: it said the goods go back for nothing, offered the button, and the return was refused."""
+        self.rule("refund_unreviewed_wallet", "1")
+        d = self.draft()
+        self.done(d, [{"method": "transfer", "amount": 4000, "channel_id": self.insta}])
+        self.assertEqual(self.plan(d["id"])["mode"], "single")          # nobody looked at it: it may go back
+        att.attach(self.db, self.tmp / "up", self.ctx, d["id"], PNG)
+        aid = att.listing(self.db, self.ctx, d["id"])[0]["id"]
+        att.review(self.db, self.ctx, aid, False, "الفلوس موصلتش")
+        p = self.plan(d["id"])
+        self.assertEqual(p["mode"], "blocked")
+        self.assertIn("ماتأكدش وصوله", p["note"])
+
+    def test_the_account_is_offered_whenever_its_limit_is_off(self):
+        """Review of 923: the server takes any part on the account then, and the screen offered it only for the credit part."""
+        cust = self.s.create_customer(self.ctx, name="عميل الحساب", credit_limit=100000)
+        for paid in ({"paid_cash": 2000, "on_credit": 2000},
+                     {"payments": [{"method": "cash", "amount": 1000}, {"method": "card", "amount": 3000, "channel_id": self.visa}]}):
+            with self.subTest(paid=paid):
+                self.rule("refund_cap_mixed_credit", "0")
+                sid = self.s.create(self.ctx, cust)
+                d = self.s.add_line(self.ctx, sid, self.pan, units=2)
+                f = self.s.safety_check(self.ctx, sid)
+                self.s.complete(self.ctx, sid, safety_decisions={i: "ok" for i in range(len(f))}, **paid)
+                line = d["lines"][0]["id"]
+                r = self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")
+                self.assertEqual([(x["method"], x["amount"]) for x in r["refund_payments"]], [("credit", 2000)])
+                offered = [o["value"] for o in self.plan(sid)["options"]]
+                self.assertEqual(offered.count("credit"), 1, offered)
+                self.rule("refund_cap_mixed_credit", "1")
+                self.assertNotIn("credit", [o["value"] for o in self.plan(sid)["options"]])
 
     def test_without_the_setting_an_unconfirmed_wallet_still_blocks(self):
         sid = self.s.create(self.ctx)

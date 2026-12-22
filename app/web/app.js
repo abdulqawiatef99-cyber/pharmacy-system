@@ -7724,7 +7724,7 @@ function refundRow(s, wallets) {
   const needsWallet = plan.mode === "mixed" || (plan.method === "transfer" && !plan.channel_id);
   const wallet = needsWallet && wallets.length ? `<label id="rWalletChoice" class="f" ${plan.mode === "mixed" ? "hidden" : ""}>المحفظة الأصلية<select id="rWallet">
         ${wallets.map(([id, name]) => `<option value="${esc(id || "")}">${esc(name || "تحويل من غير قناة مسجلة")}</option>`).join("")}
-      </select><small class="muted">الرد في حدود التحويل المؤكد وصوله</small></label>` : "";
+      </select><small class="muted">الرد في حدود التحويل الذي وصل</small></label>` : "";
   return `${plan.mode === "single" ? how : ""}<div class="row mt" id="rRow">${plan.mode === "mixed" ? how : ""}${wallet}
       <label class="f grow">سبب المرتجع<input id="rReason" lang="ar" placeholder="مثال: العميل غيّر رأيه"></label>
       <button class="btn" id="rGo">تسجيل المرتجع</button></div>`;
@@ -15330,8 +15330,10 @@ async function viewUsers() {
       <fieldset class="mt"><legend>ترتيب رد وسائل الدفع</legend><div class="row">
         ${sales.refund_order.map((method, i) => `<label class="f">الأولوية ${i + 1}<select name="tender">
           ${Object.entries(REFUND_METHOD_LABELS).map(([key, label]) => `<option value="${key}" ${method === key ? "selected" : ""}>${esc(label)}</option>`).join("")}
-        </select></label>`).join("")}</div></fieldset>
+        </select></label>`).join("")}</div>
+        <p class="muted small">الترتيب يحدد من أين يُرد المبلغ عند اختيار «حسب الأولوية». وفي الاستبدال يُسدَّد ثمن الأصناف الجديدة من أول وسيلة في الترتيب، فيخرج الباقي للعميل من آخرها.</p></fieldset>
       <label class="chk mt"><input type="checkbox" name="unreviewed" ${sales.refund_unreviewed_wallet ? "checked" : ""}> السماح برد تحويل المحفظة قبل مراجعته</label>
+      <p class="muted small">يشمل التحويل الذي بلا صورة، وردّه نقدًا من الخزينة بموافقة المالك أو المدير. وإذا ظهر بعد الرد أنه لم يصل، فالمبلغ خسارة على الصيدلية.</p>
       <label class="chk mt"><input type="checkbox" name="capCredit" ${sales.refund_cap_mixed_credit ? "checked" : ""}> حدّ الرد على حساب العميل في الدفع المختلط هو الجزء الآجل</label>
       <button class="btn small secondary mt">احفظ</button>
     </form></section>` : ""}`;
