@@ -108,7 +108,8 @@ class TestReturn(_Base):
 class TestWhatEStockAlreadyReturned(_Base):
     TABLES = staticmethod(lambda: tables(
         Back_sales_header=[{"back_sales_id": "1", "sales_id": "1", "customer_id": "1", "total_bill_net": "30.0000"}],
-        Back_Sales_details=[{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1"}]))
+        Back_Sales_details=[{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1",
+                             "back_price": "30.0000"}]))
 
     def test_estock_returns_count_for_quantity_and_money(self):
         with self.assertRaises(Conflict):
@@ -179,7 +180,8 @@ def _repeated():
     t["Sales_header"][0].update({"total_bill_net": "95.0000", "bill_cash": "50.0000"})
     t["Branches_sales_details"].append(dict(t["Branches_sales_details"][0], details_id="3", counter_id="13"))
     t["Back_sales_header"] = [{"back_sales_id": "1", "sales_id": "1", "customer_id": "1", "total_bill_net": "30.0000"}]
-    t["Back_Sales_details"] = [{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1"}]
+    t["Back_Sales_details"] = [{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1",
+                                "back_price": "30.0000"}]
     return t
 
 

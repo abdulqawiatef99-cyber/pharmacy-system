@@ -29,6 +29,10 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    documents name the product, not the line: the rest is spread over the product's lines in order, once, never
    on each line), in boxes, x pack; plus the program's returns of that line (the units in the audit records of its
    returns, so a service line, which has no stock movement, counts too). A return above what is left is refused.
+   A return has a unit of its own (24 sachets sold, the box back as 1): its `back_unit_change`, else the unit that does
+   not give back more than was sold, at the price it was sold at. If neither says it, the line is refused.
+   A program return recorded before 22/12/2026 counted a sachet as a box's units (its record has no `in_sold_units`):
+   it is divided by the sold units in a box.
 4. **Value** of the returned units: the line's net (`total_sell`, else `amount x sell_price - disc_money`) x
    units / units sold, half up to the piaster; the return that empties the line refunds exactly what is left of
    the line's net, so all returns of a line add up to its net, never a piaster more.
