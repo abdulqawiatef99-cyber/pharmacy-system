@@ -1131,7 +1131,8 @@ class Purchasing:
         ten times the paper (independent review of #903). A line with no total of its own gets the usual derivation."""
         if row.get("line_total") is None:
             return validation.derive_line({**row, "tax_amount": tax}).get("line_total")
-        return validation.line_amount(row, draft=True) - (row.get("tax_amount") or 0) + (tax or 0)
+        moved = validation.line_amount(row, draft=True) - (row.get("tax_amount") or 0) + (tax or 0)
+        return moved if moved >= 0 else row["line_total"]      # a typed total below its own tax: left as typed, still refused
 
     def _vat_record_drop(self, ctx: Context, inv_id: str, gone: str) -> None:
         """A line that no longer exists leaves the VAT record, and vat_total is the tax of the lines that remain:
