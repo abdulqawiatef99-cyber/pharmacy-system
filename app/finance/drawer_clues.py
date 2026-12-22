@@ -1,4 +1,4 @@
-"""«دوّر على الفرق»: what the size of the difference itself says (owner note 21, 22/12/2026: «الدرج مش راضي يظبط»).
+"""«دوّر على الفرق»: what the size of the difference itself says (owner note 21, 22/12/2026: the till never matches).
 
 The hunt lists what is unusual in a shift (piasters, manual openings, edited invoices). On made-up shifts it had
 nothing to say about the everyday causes: a card invoice written as cash, a sale rung up while the drawer was being
