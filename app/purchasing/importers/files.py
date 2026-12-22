@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import zipfile
 
 from ...core.errors import ValidationFailed
@@ -185,20 +186,21 @@ def _read_pdf(data: bytes, supplier: SupplierPdf | None = None) -> tuple[list[li
     has_text = sum(len(t.strip()) for t in texts) > 40
     if has_text and not grid:
         # text PDF without ruled tables: split lines on runs of 2+ spaces
-        import re
         grid = [re.split(r"\s{2,}", t.strip()) for t in texts if t.strip()]
     return grid, texts, has_text
 
 
-def _text_rows(data: bytes) -> list[list]:
-    """The rows of a text file, none when it holds no table. A page or a drawing (HTML, SVG) is never read for one: a scrap
-    of its style sheet came out as the supplier's name."""
-    if data.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] == b"<":
-        return []
+_PAGE = re.compile(rb"[\xef\xbb\xbf\s]*<[A-Za-z!?/]")          # HTML, SVG, XML. «<< فاتورة مبيعات >>» is a heading, no page
+
+
+def _text_invoice(data: bytes) -> ExtractedInvoice:
+    """What a text file says as a table, nothing when it is none. Of a page or a drawing only the lines of an invoice count:
+    a scrap of its style sheet came out as the supplier's name."""
     try:
-        return read_csv(data)
+        inv = grid_to_invoice(read_csv(data), "structured")
     except ValidationFailed:
-        return []
+        inv = grid_to_invoice([], "structured")
+    return inv if inv.lines or not _PAGE.match(data) else grid_to_invoice([], "structured")
 
 
 def extract_structured(kind: str, data: bytes) -> ExtractedInvoice | None:
@@ -206,7 +208,7 @@ def extract_structured(kind: str, data: bytes) -> ExtractedInvoice | None:
     if kind == "excel":
         return grid_to_invoice(read_excel(data), "structured")
     if kind == "csv":
-        return grid_to_invoice(_text_rows(data), "structured")
+        return _text_invoice(data)
     if kind == "pdf":
         supplier = SupplierPdf()
         grid, texts, has_text = _read_pdf(data, supplier)

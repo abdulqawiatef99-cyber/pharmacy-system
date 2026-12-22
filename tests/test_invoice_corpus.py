@@ -12,7 +12,7 @@ from openpyxl import Workbook
 
 from app import config
 from app.catalog import service as cat
-from app.core.errors import Conflict
+from app.core.errors import Conflict, ValidationFailed
 from app.inventory import service as inv
 from app.purchasing.importers import files
 from app.purchasing.service import Purchasing
@@ -161,8 +161,13 @@ class TestPipelineLayers(CorpusCase):
             self.p.approve(self.ctx, d["invoice"]["id"], d["invoice"]["version"])
 
     def test_empty_and_header_only_files(self):
-        d = self.p.get(self.ctx, self.p.import_file(self.ctx, xlsx([["الصنف", "الكمية", "الإجمالي"]]),
-                                                     "f.xlsx", supplier_id=self.ibn))
+        titles = ["الصنف", "الكمية", "الإجمالي"]
+        with self.assertRaises(ValidationFailed) as refused:               # nothing under the titles: no invoice (review of 924)
+            self.p.import_file(self.ctx, xlsx([titles]), "f.xlsx", supplier_id=self.ibn)
+        self.assertEqual(refused.exception.code, "not_an_invoice")
+        # a row that was not understood opens a draft, and a draft without lines is never approved
+        d = self.p.get(self.ctx, self.p.import_file(self.ctx, xlsx([titles, ["Edge Tab 24", None, None]]),
+                                                     "g.xlsx", supplier_id=self.ibn))
         self.assertIn("no_lines", {i["code"] for i in d["issues"]})
         self.assertFalse(d["can_approve"])
 
