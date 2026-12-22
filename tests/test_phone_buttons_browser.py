@@ -34,6 +34,10 @@ const { chromium } = require('playwright');
   await p.locator('[data-rules]').first().fill('سطر من الهاتف');
   await Promise.all([p.waitForResponse((r) => r.url().includes('/api/settings') && r.request().method() !== 'GET'), p.locator('[data-save]').first().click()]);
   await open('dispensing-notes'); out.kept = await p.locator('[data-rules]').first().inputValue();
+  // and on the counter's screen it is as it was: the same width with the phone's class and without it
+  await p.setViewportSize({ width: 1366, height: 768 }); await open('dispensing-notes');
+  out.counter = await p.evaluate(() => { const w = () => document.querySelector('[data-rules]').getBoundingClientRect().width, was = w();
+    document.querySelector('.phone-rows').classList.remove('phone-rows'); return [was, w()]; });
   console.log(JSON.stringify(out)); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -50,3 +54,4 @@ class TestAFingerOnEveryButton(APICase):
         self.assertEqual(out["kept"], "سطر من الهاتف")
         self.assertGreaterEqual(out["wrong"]["text"], 280, "what is wrong in an item is one word to a line")
         self.assertTrue(out["wrong"]["fixIn"], out["wrong"])
+        self.assertEqual(out["counter"][0], out["counter"][1], "the counter's screen changed with the phone's")
