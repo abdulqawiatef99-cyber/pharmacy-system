@@ -10,13 +10,13 @@ What this file enforces, and only this:
 - the screens' own error toasts carry no banned word.
 
 What it does not do: it does not convert, and does not count as converted, the inline Arabic refusals
-still in these modules. Measured on this tree (21/12/2026, with `_arabic_literals_in_raises` on each
-module), 129 of them in 9 of the 23 modules this gate covers, counted per Arabic literal in the
+still in these modules. Measured on this tree (22/12/2026, with `_arabic_literals_in_raises` on each
+module), 124 of them in 7 of the 23 modules this gate covers, counted per Arabic literal in the
 arguments of a raise of a domain error:
 api/app.py 61, procurement/returns.py 23, safety/engine.py 19, finance/money.py 16, core/approvals.py 3,
-sales/cash.py 2, sales/registers.py 2, sales/shift_tools.py 2, core/permissions.py 1; the other fourteen
-carry none.
-app/purchasing/service.py is one of the fourteen: it joined this gate in the purchasing patch and is at
+sales/shift_tools.py 1, core/permissions.py 1; the other sixteen carry none. The treasury patch of 22/12
+took sales/cash.py and sales/registers.py to 0 and sales/shift_tools.py from 2 to 1.
+app/purchasing/service.py is one of the sixteen: it joined this gate in the purchasing patch and is at
 0, its last inline refusal (the line-tax sentence) being a key now.
 sales/refunds.py is out of scope (patch eadce869 owned it; it is at 0 since the refund-limit sentence
 became a key).
@@ -469,11 +469,11 @@ class TestRejectionMessages(unittest.TestCase):
         """A ratchet: the modules this patch converted still carry inline Arabic raises (the second patch's work).
         The count may only go down; a new inline refusal in one of them fails here."""
         expected = {
-            "app/api/app.py": 62, "app/finance/money.py": 16, "app/sales/service.py": 0,
+            "app/api/app.py": 61, "app/finance/money.py": 16, "app/sales/service.py": 0,
             "app/safety/engine.py": 19, "app/printing/service.py": 0, "app/catalog/service.py": 0,
             "app/sales/contracts.py": 0, "app/inventory/service.py": 0, "app/sales/attachments.py": 0,
-            "app/sales/customers.py": 0, "app/core/approvals.py": 3, "app/sales/cash.py": 2,
-            "app/sales/registers.py": 2, "app/sales/shift_tools.py": 2, "app/sales/estock_returns.py": 0,
+            "app/sales/customers.py": 0, "app/core/approvals.py": 3, "app/sales/cash.py": 0,
+            "app/sales/registers.py": 0, "app/sales/shift_tools.py": 1, "app/sales/estock_returns.py": 0,
             "app/core/permissions.py": 1, "app/sales/rounding.py": 0, "app/sales/change_fill.py": 0,
             "app/sales/channels.py": 0,
             "app/purchasing/service.py": 0,
@@ -488,13 +488,6 @@ class TestRejectionMessages(unittest.TestCase):
             if count > allowed:
                 grew[module] = f"{count} (was {allowed})"
         assert not grew, f"new inline Arabic refusals in converted modules: {grew}"
-
-
-    def test_the_printing_modules_carry_no_inline_arabic_refusal(self):
-        """The receipt settings and the logo: converted by the printing patch, at zero, and they may not grow back."""
-        left = {rel: _arabic_literals_in_raises(ROOT / rel)
-                for rel in ("app/printing/settings.py", "app/printing/logo.py")}
-        assert not any(left.values()), f"inline Arabic refusals are back in the printing modules: {left}"
 
 
     def test_the_printing_modules_carry_no_inline_arabic_refusal(self):

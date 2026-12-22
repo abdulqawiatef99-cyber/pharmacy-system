@@ -221,6 +221,22 @@ class TestDriverRules(DriverCase):
         self.assertEqual(info, {"size": "38x25", "source": "windows"})
         self.assertTrue(png.startswith(b"\x89PNG"))
 
+    def test_a_code_too_wide_names_the_windows_paper(self):
+        """Codex on #908: the saved size (60) was named although the 38 mm page in Windows was the one too narrow."""
+        from app.catalog import service as cat
+        from app.core.messages import translate
+        rs.save(self.db, self.ctx, {"label_size": "60x40"})
+        self.use(FakeWindows())
+        iid = cat.create_item(self.db, self.ctx, {"name_en": "Long code", "pack_size": 1, "public_price": 1000, "code": "X" * 12})
+        with self.assertRaises(ValidationFailed) as cm:
+            print_labels(self.db, self.ctx, [(iid, 1)])
+        text = cm.exception.message
+        self.assertEqual((cm.exception.details["have_mm"], cm.exception.details["needed_mm"] > 38), (38.0, True))
+        self.assertIn("والورق 38 مم", text)
+        self.assertIn("«تفضيلات الطباعة»", text)
+        self.assertNotIn("60", text)
+        self.assertIn("38 mm", translate(text) or "")
+
     def test_preview_falls_back_to_the_settings_size(self):
         with mock.patch.object(driver, "_modules", side_effect=escpos.PrinterError("not Windows")):
             _, _, info = label_preview(self.db, self.ctx, {"label_lang": "driver"})

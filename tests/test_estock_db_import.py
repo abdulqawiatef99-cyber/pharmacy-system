@@ -77,9 +77,10 @@ def base_tables():
         {"sales_id": "2", "store_id": "1", "customer_id": "1", "total_bill_net": "-10.0000", "insert_date": SOLD,
          "ticket_name": "مستشفى تجربة", "ticket_id": "7", "ticket_num": "T-123"}]
     t["Branches_sales_details"] = [
-        {"branch_id": "3", "details_id": "1", "sales_id": "1", "product_id": "1", "amount": "1", "sale_unit_change": "3",
+        # as E-Stock keeps them: `amount` counts the unit that was sold, at that unit's price (a box, then a strip)
+        {"branch_id": "3", "details_id": "1", "sales_id": "1", "product_id": "1", "amount": "1", "sale_unit_change": "1",
          "sale_unit": "1", "sell_price": "30.0000", "insert_date": SOLD},
-        {"branch_id": "3", "details_id": "2", "sales_id": "1", "product_id": "3", "amount": "0.5", "sale_unit_change": "2",
+        {"branch_id": "3", "details_id": "2", "sales_id": "1", "product_id": "3", "amount": "1", "sale_unit_change": "2",
          "sale_unit": "2", "sell_price": "70.0000", "insert_date": SOLD}]
     t["Back_sales_header"] = [{"back_sales_id": "1", "sales_id": "1", "customer_id": "1", "total_bill_net": "30.0000"}]
     t["Back_Sales_details"] = [{"back_sales_id": "1", "sales_id": "1", "product_id": "1", "back_amount": "1"}]

@@ -14,6 +14,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from fractions import Fraction
 from pathlib import Path
 
 from ..core import audit
@@ -162,7 +163,10 @@ def _quarantine_guard(con, sales_id: str) -> None:
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
-    """Everything a return needs, read from the archive (no write)."""
+    """Everything a return needs, read from the archive (no write). A line's amount counts the unit it was sold in
+    (estock_units): 3 sachets of a 24-sachet box are 3 base units at a twenty-fourth of the box's cost, not 72."""
+    from ..dataimport.estock_history import _Arch
+    from ..dataimport.estock_units import SoldUnits
     with closing(_archive(db, ctx)) as con:
         _quarantine_guard(con, sales_id)
         heads = _rows(con, "Sales_header", {"sales_id": sales_id})
@@ -178,13 +182,21 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         lines = _local_lines(con, sales_id)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
+        units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
     # E-Stock's return documents name the product, not the line: what they hold beyond the lines' own
     # back_amount is spread over that product's lines in order, once (#346 review), never on each line
-    extra: dict[str, Decimal] = defaultdict(Decimal)
+    # (all of it in boxes: a box and a strip of one product are never added as they are)
+    sold_in = [units.per_box(l.get("product_id"), l.get("sale_unit_change"), l.get("sell_price"), l.get("buy_price"))
+               for l in lines]
+    line_back = [units.back_boxes(l.get("back_amount"), l.get("product_id"), l.get("back_unit_change"), n)
+                 for l, (n, _) in zip(lines, sold_in)]
+    of = {_ident(l.get("product_id")): n for l, (n, _) in reversed(list(zip(lines, sold_in)))}      # its first line's
+    extra: dict[str, Fraction] = defaultdict(Fraction)
     for b in back_lines:
-        extra[_ident(b.get("product_id"))] += _dec(b.get("back_amount")) or 0
-    for l in lines:
-        extra[_ident(l.get("product_id"))] -= _dec(l.get("back_amount")) or 0
+        pid = _ident(b.get("product_id"))
+        extra[pid] += units.back_boxes(b.get("back_amount"), pid, b.get("back_unit_change"), of.get(pid, 1))
+    for l, back in zip(lines, line_back):
+        extra[_ident(l.get("product_id"))] -= back
     out_lines = {}
     keys = [_ident(l.get("details_id")) or str(n) for n, l in enumerate(lines, start=1)]
     if len(set(keys)) != len(keys):
@@ -196,20 +208,21 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         iid = items.get(pid)
         item = db.one("SELECT id, pack_size, is_service, coalesce(name_en, name_ar) name FROM items WHERE id=? AND org_id=?",
                       (iid, ctx.org_id)) if iid else None
-        amt, back = _dec(l.get("amount")) or Decimal(0), _dec(l.get("back_amount")) or Decimal(0)
-        take = max(Decimal(0), min(extra[pid], amt - back))
+        amt, (per_box, known), back = _dec(l.get("amount")) or Decimal(0), sold_in[n - 1], line_back[n - 1]
+        boxes = units.boxes(amt, per_box)
+        take = max(Fraction(0), min(extra[pid], boxes - back))
         extra[pid] -= take
         ts = _dec(l.get("total_sell"))
         net = ts if ts is not None else amt * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
         pack = item["pack_size"] if item else 1
-        sold, ret = amt * pack, (back + take) * pack
+        sold, ret = boxes * pack, (back + take) * pack
+        whole = lambda v: int(v) if known and v.denominator == 1 else None   # noqa: E731 - a guessed unit moves no stock
         out_lines[key] = {
             "line_key": key, "product_id": pid, "item_id": item["id"] if item else None, "item": item["name"] if item else None,
             "is_service": bool(item["is_service"]) if item else False, "pack": pack,
-            "sold_units": int(sold) if sold == sold.to_integral_value() else None,
-            "estock_returned_units": int(ret) if ret == ret.to_integral_value() else None,
+            "sold_units": whole(sold), "estock_returned_units": whole(ret),
             "net": _piasters(net), "expiry": str(l.get("exp_date") or "")[:10] or None,
-            "unit_cost": ((_dec(l.get("buy_price")) or 0) / pack).quantize(COST_Q, ROUND_HALF_UP)
+            "unit_cost": ((_dec(l.get("buy_price")) or 0) * per_box / pack).quantize(COST_Q, ROUND_HALF_UP)
             if _dec(l.get("buy_price")) is not None and _dec(l.get("buy_price")) >= 0 else None,
             "batch_no": f"{_ident(h.get('store_id'))}-{_ident(l.get('counter_id'))}" if _ident(l.get("counter_id")) else None}
     net = _dec(h.get("total_bill_net")) or Decimal(0)

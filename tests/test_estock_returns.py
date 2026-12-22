@@ -15,8 +15,8 @@ def tables(**over):
               "insert_date": "2026-10-01T10:00:00.000"})
     d = t["Branches_sales_details"]
     d[0].update({"counter_id": "11", "total_sell": "30.0000", "buy_price": "24.0000", "exp_date": "2027-05-01T00:00:00"})
-    d[1].update({"counter_id": "12", "total_sell": "35.0000", "buy_price": "140.0000", "exp_date": "2027-01-01T00:00:00",
-                 "sale_unit_change": "14"})
+    # one strip of 7 of a 140.00 box of 14, sold at half its price: its cost is the strip's
+    d[1].update({"counter_id": "12", "total_sell": "35.0000", "buy_price": "70.0000", "exp_date": "2027-01-01T00:00:00"})
     t["Back_sales_header"], t["Back_Sales_details"] = [], []
     t.update(over)
     return t
