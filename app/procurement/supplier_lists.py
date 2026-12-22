@@ -17,7 +17,8 @@ Rules:
   before for this supplier, or an exact name with the same strength, form and pack). Everything else waits for a person,
   and a confirmed name is remembered for the supplier's next list and invoice.
 - never the best: a price of 0, a net price above the public price, an expiry under 3 months, a list older than the
-  limit chosen on the screen, a discount above the owner's plausibility ceiling while that switch is on (N1).
+  limit chosen on the screen, a discount above the owner's plausibility ceiling while that switch is on (N1) and above 90% always, a public
+  price far from ours (_far).
 Off until the owner turns it on (new purchase behaviour ships off, OWNER_RULES §6). Discounts need costs.read (#402).
 """
 from __future__ import annotations
@@ -56,6 +57,7 @@ PAGE, PAGE_MAX = 200, 500
 SCOPES = ("needed", "order", "all")
 AFTER_DISCOUNT = ("بعد الخصم", "after discount")      # normalized headers that are a net price whatever else they say
 OFFICIAL = ("الصيدلي", "pharmac")
+SURE_SLIP_BP = 9000             # over 90% is a slip even while the owner's own ceiling is off
 AGREE_BP = 50                   # a written net price and a written discount this close (0.5%) are one price, rounded
 REVIEW = ("suggested", "unmatched", "auto", "confirmed", "none")
 
@@ -213,18 +215,18 @@ def _line(cells: dict, disc) -> dict | None:
     raw_bonus = _text(cells.get("bonus_qty"))
     if raw_bonus and raw_bonus not in ("0", "-", "—"):
         offer = parse_qty_bonus(raw_bonus)
-        if offer and offer[0] > 0:
+        if offer and offer[1] <= offer[0]:   # more free than paid is no offer anyone makes: shown, not counted
             qty, bonus = offer
         else:
             note = raw_bonus[:40]              # «2» or «هدية»: two free for how many is not written, so not counted
     problem = None
-    if public is not None and not 0 < public <= MAX_PRICE:
-        public = None
+    if public is not None and not 0 < public <= MAX_PRICE:      # written and impossible, unlike not written at all
+        problem, public = "price", None
     if net is not None and not 0 <= net <= MAX_PRICE:
         problem, net = "price", None
     if net == 0 or shown == 10000:
         problem = "zero_price"
-    elif public and net is not None and net > public:
+    elif problem is None and public and net is not None and net > public:
         problem = "above_public"
     if public:
         from_net = real_discount_bp(public, net, 1, 0, None) if net is not None else None
@@ -510,14 +512,22 @@ def _box(ln) -> int | None:
     return pp._half_up(Fraction(ln["net_price"] * q, q + ln["offer_bonus"]))
 
 
+def _far(listed: int | None, ours: int | None) -> bool:
+    """The list's public price is over 1.5 times ours, or under two thirds of it: another pack or another item, not a
+    price that went up. The discounts of two such boxes cannot be compared."""
+    return bool(listed and ours) and (listed * 2 > ours * 3 or listed * 3 < ours * 2)
+
+
 def _why_not(ln, *, old: bool, near: str, ceiling: int | None) -> str | None:
     """Why this price is shown and never recommended; None = it can be the best."""
     if ln["problem"]:
         return ln["problem"]
     if ln["real_bp"] is None:
         return "no_discount"
-    if ceiling is not None and ln["real_bp"] > ceiling:
+    if ln["real_bp"] > (SURE_SLIP_BP if ceiling is None else min(ceiling, SURE_SLIP_BP)):
         return "implausible"
+    if _far(ln["public_price"], ln["item_price"]):
+        return "price_far"
     if ln["expiry_date"] and ln["expiry_date"] < near:
         return "near_expiry"
     return "old_list" if old else None
@@ -568,7 +578,8 @@ def compare(db: Database, ctx: Context, *, scope: str = "needed", period: int = 
 
     ceiling = pp.discount_ceiling(db, ctx.org_id)
     offers: dict[str, dict[str, dict]] = {}
-    for ln in db.all("SELECT x.* FROM supplier_list_lines x JOIN supplier_lists l ON l.id=x.list_id WHERE x.org_id=?"
+    for ln in db.all("SELECT x.*, i.public_price item_price FROM supplier_list_lines x JOIN supplier_lists l"
+                     " ON l.id=x.list_id JOIN items i ON i.id=x.item_id WHERE x.org_id=?"
                      " AND l.org_id=? AND l.status='current' AND x.match_status IN ('auto','confirmed')"
                      " ORDER BY x.line_no", (ctx.org_id, ctx.org_id)):
         lst = by_list.get(ln["list_id"])

@@ -4834,4 +4834,5 @@ window.I18N_EN = {
 "ملف Excel لهذا المورد": "Excel file for this supplier",
 "لا توجد أصناف هنا": "No items here",
 "لا يمكن حفظ الطلبية على السيرفر الآن: افتح الطلبية وراجعها أولًا": "The order cannot be saved on the server now: open the order and check it first",
+"سعر الجمهور بعيد عن سعرنا: راجع العبوة": "Public price far from ours: check the pack",
 };

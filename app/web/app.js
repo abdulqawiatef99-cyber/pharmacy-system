@@ -8532,7 +8532,7 @@ async function orderXlsx(groups, supplier = "") {
 const SL_FIELDS = [["raw_name", "اسم الصنف"], ["discount_pct", "الخصم"], ["public_price", "سعر الجمهور"], ["unit_net_price", "السعر بعد الخصم"],
   ["bonus_qty", "البونص"], ["expiry_date", "الصلاحية"], ["raw_barcode", "الباركود"], ["raw_code", "الكود"]];
 const SL_WHY = { zero_price: "السعر صفر: راجعه", price: "السعر غير صحيح: راجعه", above_public: "أعلى من سعر الجمهور", no_discount: "الخصم غير معروف",
-  implausible: "خصم غير منطقي: راجعه", near_expiry: "صلاحية أقل من 3 شهور", old_list: "ليستة قديمة" };
+  implausible: "خصم غير منطقي: راجعه", near_expiry: "صلاحية أقل من 3 شهور", old_list: "ليستة قديمة", price_far: "سعر الجمهور بعيد عن سعرنا: راجع العبوة" };
 const SL_STATES = [["suggested", "تحتاج تأكيد"], ["unmatched", "بدون صنف مشابه"], ["auto", "مربوطة تلقائيًا"], ["confirmed", "مربوطة بتأكيد"], ["none", "ليست عندنا"]];
 
 async function viewSupplierLists() {
@@ -8621,7 +8621,12 @@ async function viewSupplierLists() {
     return JSON.stringify(m);
   };
   const sheetNow = () => $("#slSheet")?.value || "";
+  // an answer for a supplier or a file that is no longer the chosen one is dropped: drawn, it would let the columns of
+  // the first file be saved with the second one, or under another supplier
+  let pickSeq = 0;
+  const readList = async (extra) => { const mine = ++pickSeq, r = await send("/api/procurement/lists/read", extra); return mine === pickSeq && here() ? r : null; };
   const drawRead = (r) => {
+    if (!r) return;
     const width = Math.max(r.header.length, ...r.sample.map((x) => x.length));
     const cols = [...Array(width).keys()];
     $("#slRead").innerHTML = `<h3>راجع الأعمدة قبل الحفظ</h3>
@@ -8635,7 +8640,7 @@ async function viewSupplierLists() {
       ${r.split ? `<p class="badge b-warn">${r.split} سطر خصمها لا يطابق السعر بعد الخصم: يُحسب الأقل</p>` : ""}
       ${r.problems ? `<p class="badge b-warn">${r.problems} سطر سعرها غير صحيح: تظهر ولا تُرشَّح</p>` : ""}
       <button type="button" class="btn" id="slSave" ${r.ready && r.lines ? "" : "disabled"}>احفظ الليستة</button>`;
-    const again = async (keep) => { try { drawRead(await send("/api/procurement/lists/read", { sheet: sheetNow(), mapping: keep ? chosen() : "" })); } catch (e) { toast(e.message, true); if ($("#slSave")) $("#slSave").disabled = true; } };
+    const again = async (keep) => { try { drawRead(await readList({ sheet: sheetNow(), mapping: keep ? chosen() : "" })); } catch (e) { toast(e.message, true); if ($("#slSave")) $("#slSave").disabled = true; } };
     $("#slRead").querySelectorAll("[data-col]").forEach((x) => x.addEventListener("change", () => {
       // one column for each kind: choosing it here takes it from the other column
       $("#slRead").querySelectorAll("[data-col]").forEach((y) => { if (y !== x && x.value && y.value === x.value) y.value = ""; });
@@ -8656,10 +8661,10 @@ async function viewSupplierLists() {
     e.preventDefault();
     if (!form.supplier_id.value) { toast("اختر المورد صاحب الليستة", true); return; }
     $("#slRead").innerHTML = `<p class="muted">جارٍ قراءة الملف…</p>`;
-    try { drawRead(await send("/api/procurement/lists/read")); } catch (er) { $("#slRead").innerHTML = ""; toast(er.message, true); }
+    try { drawRead(await readList()); } catch (er) { $("#slRead").innerHTML = ""; toast(er.message, true); }
   });
   // another supplier or another file is another reading: what was approved for the first one is not saved under it
-  form?.addEventListener("change", (e) => { if (e.target.name === "supplier_id" || e.target.name === "file") $("#slRead").innerHTML = ""; });
+  form?.addEventListener("change", (e) => { if (e.target.name === "supplier_id" || e.target.name === "file") { pickSeq++; $("#slRead").innerHTML = ""; } });
 
   // ---- tying the lines a person must decide
   async function review(id, state, q = "", offset = 0) {
