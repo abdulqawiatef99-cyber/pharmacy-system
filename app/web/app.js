@@ -8983,6 +8983,28 @@ POS_COMPACT.addEventListener("change", () => {
 // found the invoice pane at 0 on a phone). It is the same element either way — never a second copy, so the ids and
 // their listeners stay one per screen — and the move costs the invoice no height.
 let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
+let POS_BOOK_HOME = null, POS_BOOK_AFTER = null;
+function placePosBook() {
+  const book = $("#posBook"), tabs = $(".pos-work .tabs");      // the sale's own invoice tabs, not the purchase row
+  if (!book || !tabs) return;
+  if (!POS_BOOK_HOME) {                       // where it was written: kept once, so it goes back to its own place
+    POS_BOOK_HOME = book.parentElement;
+    POS_BOOK_AFTER = book.nextSibling;
+  }
+  const phone = matchMedia("(max-width: 700px)").matches;
+  book.classList.toggle("pos-book-tab", phone);
+  const want = phone ? tabs : POS_BOOK_HOME;
+  if (!want || book.parentElement === want) return;
+  if (want === POS_BOOK_HOME && POS_BOOK_AFTER && POS_BOOK_AFTER.parentElement === want) {
+    want.insertBefore(book, POS_BOOK_AFTER.nextSibling);      // exactly where it was, not at the end of the row
+  } else if (want === POS_BOOK_HOME) {
+    want.append(book);
+  } else {
+    want.prepend(book);                                       // head of the invoice tab row on the phone
+  }
+}
+matchMedia("(max-width: 700px)").addEventListener("change", placePosBook);   // a window dragged across 700px puts it back
+
 function placePosActions() {
   const row = $(".pos-actions");
   if (!row) return;
@@ -9346,6 +9368,7 @@ function drawPos(tabs) {
   POS_ACTIONS_HOME = null;
   POS_ACTIONS_AFTER = null;
   placePosActions();
+  placePosBook();
   bindPosExtras();
   $("#estockSaleTools")?.addEventListener("click", (e) => {
     const action = e.target.closest("[data-estock-click]")?.dataset.estockClick;
@@ -9881,7 +9904,7 @@ function renderCart(findings = null) {
     <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.map((l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
-        <td><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
+        <td><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-pos-card="${esc(l.id)}" data-name-card="1">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
@@ -9912,8 +9935,16 @@ function renderCart(findings = null) {
   posMark();
   syncQuick();
   const line = (id) => s.lines.find((l) => l.id === id);
-  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => button.addEventListener("click", () =>
-    posInvoiceCard(line(button.dataset.posCard))));
+  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => {
+    // «قرار المدير والنماذج، المالك لسه ماجربوش»: on the phone the line's own name is the way into the item card (the separate card button took
+    // a whole 44px line of the card there and is hidden); on the counter screen the button stays the only way in, so
+    // a click on a name never opens a card by surprise with a mouse in a cashier's hand.
+    if (button.dataset.nameCard) {
+      if (!matchMedia("(max-width: 700px)").matches) return;
+      button.title = "اضغط على اسم الصنف يفتح كارت الصنف";
+    }
+    button.addEventListener("click", () => posInvoiceCard(line(button.dataset.posCard)));
+  });
   $("#posCart").querySelectorAll("[data-cart-pack]").forEach((button) => button.addEventListener("click", () =>
     withBusy(button, () => packFix(line(button.dataset.cartPack).item_id, null, packAsk(line(button.dataset.cartPack).item)))));
   const step = (l, q = l.qty_base) => qtyStep(q, l.item.pack_size);
