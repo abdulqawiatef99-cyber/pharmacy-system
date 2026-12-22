@@ -4924,7 +4924,7 @@ window.I18N_EN = {
 "ردّ": "Reply",
 "إلغاء الردّ": "Cancel the reply",
 "لم تُرسل الرسالة": "The message was not sent",
-"لم تُرسل الرسالة: «0»": "The message was not sent: “0”",
+"فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.": "Some messages are not sent yet: send them from the conversation before you sign out.",
 "إعادة الإرسال": "Send again",
 "📷 صورة من الكاميرا": "📷 Photo from the camera",
 "📎 صورة من ملف": "📎 Photo from a file",
