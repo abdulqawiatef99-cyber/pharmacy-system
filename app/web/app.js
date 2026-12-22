@@ -4514,7 +4514,7 @@ async function viewItem(id) {
       <h2 class="mt">الباركود والكود الدولي</h2>
       <ul class="plain">${c.barcodes.map((b) => `<li><bdi dir="ltr">${esc(b.code)}</bdi> ${b.gtin ? `<span class="badge b-ok">✓ دولي</span>` : ""}</li>`).join("") || `<li class="muted">لا يوجد باركود</li>`}</ul>
       <h2 class="mt">البيع آخر 12 شهر</h2>
-      <div class="bars" role="img" aria-label="البيع الشهري">${c.monthly.map((m) => `<div title="${esc(m.month)}: ${m.qty}"><span class="${m.source === "import" ? "imp" : ""}" data-h="${Math.round((m.qty / maxM) * 100)}"></span><small>${esc(m.month.slice(5))}</small></div>`).join("")}</div>
+      <div class="bars" role="img" aria-label="البيع الشهري">${c.monthly.map((m) => `<div title="${esc(dmy(m.month))}: ${m.qty}"><span class="${m.source === "import" ? "imp" : ""}" data-h="${Math.round((m.qty / maxM) * 100)}"></span><small>${esc(m.month.slice(5))}</small></div>`).join("")}</div>
       <p class="muted">${c.monthly.some((m) => m.source === "import") ? "الأعمدة الفاتحة من مبيعات البرنامج القديم." : ""} الأرقام بالـ ${esc(unitName(c))}.</p>
     </section>
     <section class="panel"><h2>التشغيلات والصلاحية</h2>
@@ -4574,7 +4574,8 @@ async function viewItem(id) {
   if ($("#mvRep")) {
     let mv = null, mvType = "", mvScope = "", lastFrom = null, lastTo = null;
     const q = (n) => `${n < 0 ? "−" : ""}${fmtStock(Math.abs(n), { pack_size: c.pack_size, base_unit_name: c.base_unit_name }) || 0}`;
-    const expTxt = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);
+    const expRaw = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);     // for the file
+    const expTxt = (r) => dmy(expRaw(r));
     const drawMoves = () => {
       $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
         ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
@@ -4641,9 +4642,9 @@ async function viewItem(id) {
       if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
     });
     wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: `${rangeText(mv.from, mv.to)} · ${mv.scope === "branch" ? "الفرع الحالي" : "كل الفروع"}`, el: $("#mvRep"), sheets: [
-      { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
-        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
-          r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
+      { name: "حركة الصنف", columns: [Mo("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
+        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [r.created_at, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
+          r.doc_no || "—", r.statement || "", r.batch_no || "", expRaw(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
   mountQuickPrice(app, c, () => viewItem(id));
@@ -7981,7 +7982,7 @@ async function viewSale(id) {
       <td class="num">${l.official_prices.map((p) => money(p.gross)).join("<br>")}</td>
       <td class="num">${money(l.discount)}${l.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(l.invoice_share)}</div>` : ""}</td>
       <td class="num">${money(l.line_total ?? l.net)}</td>
-      <td class="muted">${l.allocations.map((a) => `${esc(a.expiry_date ? a.expiry_date.slice(0, 7) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
+      <td class="muted">${l.allocations.map((a) => `${esc(a.expiry_date ? dmy(a.expiry_date.slice(0, 7)) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
       ${s.status === "completed" && can("sales.return") && !courierPending ? `<td>${returnable(l) ? `<input type="number" min="0" max="${returnable(l)}" step="1" value="" placeholder="0" inputmode="numeric" data-ret="${l.id}" class="narrow">
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
@@ -12907,7 +12908,7 @@ const SR_NO_LOT = "من غير رقم تشغيلة ولا صلاحية (اتسج
 function srLotText(b, it) {
   const ps = it.pack_size || 1, boxes = Math.floor(b.qty / ps), rest = b.qty % ps;
   const lot = b.batch_no ? `تشغيلة ${b.batch_no}` : b.expiry_date ? "من غير رقم تشغيلة" : SR_NO_LOT;
-  const exp = b.expiry_date ? ` — صلاحية ${b.expiry_date.slice(0, 7)}` : "";
+  const exp = b.expiry_date ? ` — صلاحية ${dmy(b.expiry_date.slice(0, 7))}` : "";
   return `${lot}${exp} — متاح ${boxes} علبة${rest ? ` + ${rest} ${unitName(it)}` : ""}`;
 }
 // The value field is the box's (owner 15/12/2026): this supplier's box price after his discount when his invoice
@@ -13159,8 +13160,8 @@ async function viewTransfers() {
     } catch (err) { toast(err.message, true); }
   });
   wireTools("tr", () => ({ title: "مراجعة التحويلات", subtitle: rangeText(t.from, t.to), el: $("#trRep"), sheets: [
-    { name: "التحويلات", columns: [N("الفاتورة"), Tx("اليوم والوقت"), Tx("المحفظة"), M("مبلغ التحويل"), Tx("البائع"), Tx("الحالة")],
-      rows: t.rows.map((r) => [r.sale_no, `${dayOf(r.completed_at)} ${hhmm(r.completed_at)}`, r.channel || "", r.paid_transfer, r.cashier || "", TR_ST[r.state][1].replace(/^[⚠ℹ✓✕] /, "")]),
+    { name: "التحويلات", columns: [N("الفاتورة"), Mo("اليوم والوقت"), Tx("المحفظة"), M("مبلغ التحويل"), Tx("البائع"), Tx("الحالة")],
+      rows: t.rows.map((r) => [r.sale_no, r.completed_at, r.channel || "", r.paid_transfer, r.cashier || "", TR_ST[r.state][1].replace(/^[⚠ℹ✓✕] /, "")]),
       total: ["الإجمالي", "", "", t.totals.all, "", ""] }] }));
 }
 
@@ -13196,8 +13197,8 @@ async function viewAudit() {
   $("#auG").addEventListener("change", () => load(...get()).catch((e) => toast(e.message, true)));
   $("#auU").addEventListener("change", draw);
   wireTools("audit", () => { const rows = draw(); return { title: "سجل العمليات", subtitle: rangeText(data.from, data.to), el: $("#auRep"), sheets: [
-    { name: "العمليات", columns: [Tx("الوقت"), Tx("بواسطة"), Tx("العملية"), Tx("التفاصيل")],
-      rows: rows.map((r) => [`${dayOf(r.at)} ${hhmm(r.at)}`, r.user_name || "", r.label, auditDetail(r.after_json)]) }] }; });
+    { name: "العمليات", columns: [Mo("الوقت"), Tx("بواسطة"), Tx("العملية"), Tx("التفاصيل")],
+      rows: rows.map((r) => [r.at, r.user_name || "", r.label, auditDetail(r.after_json)]) }] }; });
 }
 
 // ------------------------------------------------------------------ shortages (النواقص)
@@ -14951,8 +14952,8 @@ async function viewReports() {
       } catch (err) { toast(err.message, true); }
     });
     wireTools("warn", () => ({ title: "تحذيرات الأصناف", subtitle: rangeText(W.from, W.to), el: $("#rWarn"), sheets: [
-      { name: "التحذيرات", columns: [Tx("الوقت"), Tx("النوع"), Tx("التحذير"), Tx("الصيدلي"), Tx("ما كتبه"), N("الفاتورة")],
-        rows: W.rows.map((r) => [`${dayOf(r.at)} ${hhmm(r.at)}`, WL[r.finding_code].slice(2), r.message, r.by_name || "", r.reason || "", r.sale_no]) }] }));
+      { name: "التحذيرات", columns: [Mo("الوقت"), Tx("النوع"), Tx("التحذير"), Tx("الصيدلي"), Tx("ما كتبه"), N("الفاتورة")],
+        rows: W.rows.map((r) => [r.at, WL[r.finding_code].slice(2), r.message, r.by_name || "", r.reason || "", r.sale_no]) }] }));
   }
   if (can("costs.read")) {
     let L = null;
