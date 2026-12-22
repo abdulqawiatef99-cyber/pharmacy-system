@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests import speed_folder
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -45,7 +47,7 @@ class TestRealYears(unittest.TestCase):
         return data, text
 
     def test_copy_only_and_timings_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with speed_folder.folder() as tmp:
             tmp = Path(tmp)
             r = subprocess.run([sys.executable, str(ROOT / "scripts/perf/loadgen.py"), "--out", str(tmp / "fake"),
                                 "--days", "2", "--items", "50", "--customers", "4", "--suppliers", "2",   # with transfer screenshots:
@@ -56,11 +58,8 @@ class TestRealYears(unittest.TestCase):
             live = tmp / "fake" / "final" / "data"
             self.assertTrue(any((live / "uploads").rglob("*.png")))
             before = sha(live / "pharmacy.db")
-            data, text = self.measured(tmp / "first", live)
-            slow = [x for x in data["summary"] if not x.endswith(": ALL PASS")]
-            if slow and all(" SLOW: " in x for x in slow):    # only timings over their limits, nothing failed: measured once more, as test_perf_scale does
-                data, text = self.measured(tmp / "second", live)
-            self.assertEqual([x.split(": ")[1] for x in data["summary"]], ["ALL PASS", "ALL PASS"], f"first {slow}, then {data['summary']}")
+            data, text = speed_folder.within_limits(self, tmp, lambda n: self.measured(tmp / f"run{n}", live))
+            self.assertEqual([x.split(": ")[1] for x in data["summary"]], ["ALL PASS", "ALL PASS"])
             self.assertEqual(sha(live / "pharmacy.db"), before)            # the live database is only read
             c = sqlite3.connect(live / "pharmacy.db")
             try:
