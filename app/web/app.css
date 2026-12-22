@@ -987,8 +987,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
    first rule, which keeps that button off it. */
 .pu-rest { display: none; }
 @media screen and (max-width: 700px) {
-  #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
-  #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+  #app .purchase-workspace .lines :is(input, select, button, .btn) { min-block-size: 44px; }
+  #app .purchase-workspace .lines :is(button, .btn) { min-inline-size: 44px; }
   .purchase-workspace .lines tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
   .purchase-workspace .lines td { min-inline-size: 0; }
   .purchase-workspace .lines td :is(input, select) { inline-size: 100%; max-inline-size: none; }
@@ -997,6 +997,12 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-workspace .lines tr:not([data-rest-open]) td[data-rest] { display: none; }
   .purchase-workspace .lines td.ptax { grid-column: 1 / -1; }
   .pu-rest { display: inline-flex; align-items: center; }
+}
+/* the boxes above the lines too, on a phone held upright. Not up to 700px: there the taller boxes push the quick-add
+   row under a bar that stands at the bottom (tests/test_u2_topbar_places_layout.py, 700x900). */
+@media screen and (max-width: 600px) {
+  #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
+  #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
 }
 
 @media print {
