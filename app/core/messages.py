@@ -2354,8 +2354,8 @@ MESSAGES.update({
 MESSAGES.update({
     # ------------------------------------------------------------------ رسائل ومهام بين الموظفين
     "staff_msg.missing": {
-        "ar": "الرسالة غير موجودة: حدّث الشاشة",
-        "en": "Message not found: refresh the screen",
+        "ar": "الرسالة أو المهمة غير موجودة: حدّث الشاشة",
+        "en": "Message or task not found: refresh the screen",
     },
     "staff_msg.empty": {
         "ar": "اكتب الرسالة أولًا",
@@ -2410,7 +2410,7 @@ MESSAGES.update({
         "en": "Only the person who wrote the task can call it off",
     },
     "staff_msg.done_receiver_only": {
-        "ar": "من وصلته المهمة هو الذي يعلّمها «تمّت»",
+        "ar": "من وصلته المهمة هو الذي ينهيها بزر «تمّت»",
         "en": "Only the person the task was given to can mark it done",
     },
     "staff_msg.closed_already": {

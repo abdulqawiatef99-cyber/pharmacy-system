@@ -4798,7 +4798,7 @@ window.I18N_EN = {
 "وصلتك رسالة جديدة: اضغط «رسائل» في الشريط العلوي": "You have a new message: press «Messages» in the top bar",
 "الرسائل والمهام: تكتب لشخص واحد من الصيدلية رسالة أو مهمة، وتعرف متى قرأها ومتى أنهاها.": "Messages and tasks: you write a message or a task to one person of the pharmacy, and you know when he read it and when he finished it.",
 "لا يقرأ المحادثة غير طرفيها.": "Only its two people read a conversation.",
-"المهمة يعلّمها «تمّت» من وصلته، ويلغيها من كتبها.": "The person who was given a task marks it done, and the person who wrote it calls it off.",
+"المهمة ينهيها من وصلته بزر «تمّت»، ويلغيها من كتبها.": "The person who was given a task marks it done, and the person who wrote it calls it off.",
 "زر «رسائل» في الشريط العلوي يظهر عندما تصلك رسالة لم تقرأها.": "The «Messages» button in the top bar shows when you have a message you have not read.",
 "رسالة أو مهمة لموظف": "Message or task to a staff member",
 "تغيير حالة مهمة": "Task state change",
