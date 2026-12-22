@@ -8,6 +8,7 @@ import json
 from ..db import Database, new_id
 from . import accounts, audit, security
 from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
+from .messages import msg
 from .numbers import whole_number
 from .permissions import (APPROVER_ROLES, DEFAULT_ROLES, GROUPS, PERMISSIONS, PIN_LOGIN_ROLES, ROLE_ORDER, Context)
 
@@ -25,9 +26,9 @@ def _member(db: Database, ctx: Context, user_id: str) -> dict:
 
 def _check_pin_format(pin: str) -> None:
     if not pin.isdigit() or not 4 <= len(pin) <= 6:
-        raise ValidationFailed("الرقم السري من 4 إلى 6 أرقام")
+        raise ValidationFailed(msg("auth.pin_length"))
     if len(set(pin)) == 1 or pin in WEAK_PINS:
-        raise ValidationFailed("هذا الرقم السري سهل التخمين، اختر غيره")
+        raise ValidationFailed(msg("auth.pin_weak"))
 
 
 # -------------------------------------------------------------------------- PIN
@@ -50,7 +51,7 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str) -> dict:
     """Verify the staff PIN without changing its availability to other callers."""
     u = db.one("SELECT u.* FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=?"
                " WHERE u.id=? AND u.is_active=1 AND m.is_active=1", (org_id, user_id))
-    generic = Unauthorized("الرقم السري غير صحيح", code="invalid_pin")
+    generic = Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
     if u is None or not u["pin_hash"]:
         security.dummy_verify(str(pin))
         raise generic
@@ -87,7 +88,7 @@ def pin_login(db: Database, org_id: str, user_id: str, pin: str, *, ip: str | No
             " AND o.status='active' AND u.is_active=1 AND m.is_active=1 AND r.code IN (?,?)",
             (org_id, user_id, user["pin_hash"], *PIN_LOGIN_ROLES))
         if not eligible:
-            raise Unauthorized("الرقم السري غير صحيح", code="invalid_pin")
+            raise Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
         return accounts._new_session(db, user_id, org_id, ip, user_agent, "auth.pin_login", auth_method="pin")
 
 
@@ -344,11 +345,11 @@ def add_user(db: Database, ctx: Context, *, username: str, full_name: str, passw
 
 # -------------------------------------------------------------------------- screen preferences
 PREF_DEFAULTS = {"theme": "light", "accent": None, "font": "m", "lang": "ar", "names": "both", "help": "on",
-                 "logout_confirm": "on", "density": "compact", "emoji": "on"}
+                 "logout_confirm": "on", "density": "compact", "emoji": "on", "estock_preview": "off"}
 _PREF_CHOICES = {"theme": ("light", "dark", "contrast"), "font": ("s", "m", "l", "xl"),
                  "lang": ("ar", "en"), "names": ("both", "en", "ar"), "help": ("on", "off"),
                  "logout_confirm": ("on", "off"), "density": ("compact", "comfortable"),
-                 "emoji": ("off", "on")}
+                 "emoji": ("off", "on"), "estock_preview": ("off", "on")}
 
 
 def _luminance(hex6: str) -> float:

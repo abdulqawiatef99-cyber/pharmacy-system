@@ -83,12 +83,14 @@ class TestM2_03CashReceivedBelowTheCashPart(ApiBase):
                                                      "cash_given": 100}, "g-5")
         self.assertEqual(r.status_code, 422, r.text)
 
-    def test_the_screen_stops_before_sending(self):
+    def test_the_screen_hands_the_typed_amount_to_the_server_that_refuses_it(self):
+        # 21/12 (daily review part A): the refusal moved from the screen to the server, one sentence in both
+        # languages (tests/test_rv_parta_cash_given_short.py). The guard is the server's (the first test above
+        # proves the sale stays a draft); what the screen must still do is send the amount it was given.
         at = JS.index("const gv = toPiasters($(\"#payGiven\")?.value)")
         send = JS.index('await api(`/api/sales/${sid}/complete`', at)
-        short = JS.index("given < cashPart", at)
-        self.assertLess(short, send)
-        self.assertIn("return;", JS[short:send])
+        body = JS[send:send + 400]
+        self.assertIn("cash_given: given", body)
 
 
 class TestM2_06OldCountScreen(ApiBase):

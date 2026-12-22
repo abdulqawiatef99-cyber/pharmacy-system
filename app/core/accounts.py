@@ -1,11 +1,13 @@
 """Organizations, users, memberships, sessions, entitlements."""
 from __future__ import annotations
 
+import ipaddress
 import json
 from datetime import datetime, timedelta, timezone
 
 from ..db import Database, new_id
 from . import audit, notify, security
+from .messages import msg
 from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
 from dataclasses import replace
 
@@ -107,7 +109,7 @@ def add_user(db: Database, ctx: Context, *, username: str, full_name: str, passw
 def login(db: Database, username: str, password: str, *, org_id: str | None = None,
           ip: str | None = None, user_agent: str | None = None) -> dict:
     """Authenticate before applying any failed-attempt policy."""
-    generic = Unauthorized("اسم المستخدم أو كلمة المرور غير صحيحة", code="invalid_credentials")
+    generic = Unauthorized(msg("auth.invalid_credentials"), code="invalid_credentials")
     user = db.one("SELECT * FROM users WHERE username=?", (username.strip(),))
     if user is None:
         security.dummy_verify(password)
@@ -179,7 +181,7 @@ def _new_session(db: Database, user_id: str, org_id: str, ip: str | None, user_a
 
 def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
     if not token:
-        raise Unauthorized("سجّل الدخول أولًا")
+        raise Unauthorized(msg("auth.sign_in_first"))
     row = db.one(
         "SELECT s.*, u.is_active AS user_active, m.role_id, m.branch_id, m.is_active AS m_active,"
         " o.status AS org_status FROM sessions s"
@@ -191,13 +193,18 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
     if (row is None or row["revoked_at"] or parse_iso(row["expires_at"]) <= now
             or parse_iso(row["last_seen_at"]) + SESSION_IDLE <= now
             or not row["user_active"] or not row["m_active"] or row["org_status"] != "active"):
-        raise Unauthorized("انتهت الجلسة، سجّل الدخول مرة أخرى", code="session_expired")
+        raise Unauthorized(msg("auth.session_expired"), code="session_expired")
     access = effective_access(db, row["org_id"], row["user_id"])
     if row["auth_method"] == "pin":
         if access["role_code"] not in PIN_LOGIN_ROLES:
-            raise Unauthorized("سجّل الدخول بكلمة المرور", code="session_expired")
+            raise Unauthorized(msg("auth.password_sign_in"), code="session_expired")
+        # what the PIN cut takes away from this person's own rights: a refusal on one of these is «sign in with
+        # your password», not «ask the owner» (full review 15/12, UI P1-3)
+        pin_cut = frozenset(access["permissions"] - PIN_SESSION_PERMISSIONS)
         access["permissions"] &= PIN_SESSION_PERMISSIONS
         access["max_discount_bp"] = 0
+    else:
+        pin_cut = frozenset()
     branch_id = row["branch_id"]
     if branch_id is None:
         b = db.one("SELECT id FROM branches WHERE org_id=? AND is_active=1 ORDER BY created_at LIMIT 1",
@@ -209,7 +216,7 @@ def resolve_session(db: Database, token: str, ip: str | None = None) -> Context:
             db.execute("UPDATE sessions SET last_seen_at=? WHERE id=?", (iso(now), row["id"]))
     return Context(user_id=row["user_id"], org_id=row["org_id"], branch_id=branch_id,
                    permissions=access["permissions"], ip=ip, role_code=access["role_code"],
-                   max_discount_bp=access["max_discount_bp"], auth_method=row["auth_method"])
+                   max_discount_bp=access["max_discount_bp"], auth_method=row["auth_method"], pin_cut=pin_cut)
 
 
 def logout(db: Database, token: str) -> None:
@@ -223,10 +230,37 @@ def logout(db: Database, token: str) -> None:
                          org_id=row["org_id"], user_id=row["user_id"])
 
 
+def end_network_sessions(db: Database) -> int:
+    """End every session that arrived from a network address; the sessions from loopback stay. Called inside the
+    caller's transaction when the https switch of the shop network changes.
+
+    What stays is decided by the address and nothing else: 127.0.0.1 and its ipv4-mapped form. A window opened on this
+    PC through the shop network's own address is a network session like a phone's, and ends with the phones; a session
+    with no address recorded is not a connection from the network and stays.
+
+    A Secure cookie is neither sent nor replaceable over the plain address, so a phone keeps the session it had on
+    https while someone else signs in on the plain address, and brings it back when https returns: the owner's
+    rights in the cashier's hand, with no sign-in (Codex on 886). No cookie arrives to say which session that is, so
+    the switch itself ends them all and each phone signs in once. The switch belongs to this PC, not to one
+    pharmacy on it, so there is no org filter."""
+    def from_the_network(ip: str | None) -> bool:
+        try:
+            address = ipaddress.ip_address(ip or "")
+        except ValueError:
+            return False                  # not an address: no connection from the network
+        return not (getattr(address, "ipv4_mapped", None) or address).is_loopback
+    ended = [r["id"] for r in db.all("SELECT id, ip FROM sessions WHERE revoked_at IS NULL")
+             if from_the_network(r["ip"])]
+    now = iso(utcnow())
+    for sid in ended:
+        db.execute("UPDATE sessions SET revoked_at=? WHERE id=?", (now, sid))
+    return len(ended)
+
+
 def change_password(db: Database, ctx: Context, old: str, new: str, *, keep_token: str | None = None) -> None:
     user = db.one("SELECT * FROM users WHERE id=?", (ctx.user_id,))
     if not security.verify_password(old, user["password_hash"]):
-        raise ValidationFailed("كلمة المرور الحالية غير صحيحة")
+        raise ValidationFailed(msg("auth.current_password_wrong_full"))
     problems = security.check_password_policy(new)
     if problems:
         raise ValidationFailed("؛ ".join(problems))

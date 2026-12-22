@@ -19,13 +19,18 @@ from dataclasses import dataclass, field as dc_field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
 from ..core.numbers import MAX_SAFE
 
 LOW_CONFIDENCE = 0.8
 VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
-                  "short_expiry", "very_short_expiry", "slow_before_expiry"}      # U2-22: approved only with a written reason
-UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost"}
+                  "short_expiry", "very_short_expiry", "slow_before_expiry",
+                  "line_tax_not_vat_rate"}      # U2-22: approved only with a written reason
+# review 14/12/2026 F5/F4: a far expiry, and (only with the pharmacy's switch on) a drug with no expiry at all;
+# plan item 14: more free boxes than the bonus_ratio setting allows (only with the first-purchase switch on)
+UNUSUAL = {"unusual_qty", "unusual_public_price", "unusual_last_cost", "unusual_expiry", "unusual_no_expiry",
+           "unusual_bonus"}
 ACKNOWLEDGEABLE |= UNUSUAL
 QTY_NO_HISTORY_MAX = 10000        # boxes of an item with no approved purchase: above this a written reason is needed
 QTY_HARD_MAX = 100000             # boxes of one item across the whole invoice, bonus included: above this refused
@@ -40,6 +45,8 @@ NUMERIC_FIELDS = {
     "discount_bp": ("الخصم", 0, 10000),
     "distributor_margin": ("هامش الموزع", 0, MAX_SAFE),
     "tax_amount": ("الضريبة", 0, MAX_SAFE),
+    # the tax of ONE pack, in milli-piastres (three decimals of the pound): what a person reads off the paper
+    "unit_tax_milli": ("ضريبة العلبة", 0, MAX_SAFE),
     "line_total": ("إجمالي السطر", 0, MAX_SAFE),
 }
 
@@ -62,6 +69,8 @@ MESSAGES = {
     "price_missing": "لا يوجد سعر صافي ولا (سعر جمهور + خصم) لحساب التكلفة",
     "net_price_mismatch": "السعر الصافي لا يساوي سعر الجمهور بعد الخصم",
     "line_total_mismatch": "إجمالي السطر لا يساوي الكمية × السعر الصافي",
+    "line_tax_not_vat_rate": "ضريبة السطر مش بنسبة ضريبة الصنف من صافي السطر كله",
+    "line_tax_rounding": "فرق بسيط بين ضريبة السطر ونسبة الصنف: تقريب، مش غلط",
     "net_above_public": "السعر الصافي أعلى من سعر الجمهور",
     "margin_too_large": "هامش الموزع أكبر من نص سعر الجمهور: مستحيل، راجع الهامش",
     "public_price_changed": "سعر الجمهور مختلف عن السعر المسجل للصنف",
@@ -70,6 +79,9 @@ MESSAGES = {
     "very_short_expiry": "تحذير: صلاحية أقل من 3 شهور. لو هتستلمه اكتب السبب، والمالك والمدير هيوصلهم إشعار",
     "slow_before_expiry": "الكمية أكبر من اللي هيتباع قبل ما يقرب ينتهي: اكتب السبب",
     "expiry_missing": "تاريخ الصلاحية غير موجود",
+    "expiry_too_far": TOO_FAR_MESSAGE,
+    "unusual_expiry": UNUSUAL_MESSAGE,
+    "unusual_no_expiry": "دواء من غير تاريخ صلاحية. اكتب التاريخ من على العلبة، أو اكتب سبب استلامه من غيره",
     "low_confidence": "قيمة غير مؤكدة من القراءة — راجعها",
     "unreadable": "قيمة موجودة في المستند لكن لم تُقرأ — أدخلها يدويًا",
     "duplicate_line": "الصنف مكرر في الفاتورة بنفس التشغيلة والصلاحية",
@@ -87,6 +99,8 @@ MESSAGES = {
     "qty_too_large": "إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة (مع البونص) ومش مقبول."
                      " صحّح الكميات قبل الاعتماد",
     "unusual_public_price": "فيه فرق سعر كبير عن سعر الجمهور. راجع السعر واكتب سبب قبوله",
+    "unusual_bonus": "البونص أكبر من المعتاد مقارنة بالكمية المدفوعة، وهذا يخفض تكلفة العلبة كثيرًا."
+                     " راجع البونص واكتب سبب قبوله",
     "unusual_last_cost": "تكلفة الشراء مختلفة بشكل ملحوظ عن آخر تكلفة في الفرع. راجع السعر واكتب السبب",
 }
 
@@ -169,6 +183,104 @@ def effective_amount(line: dict, *, draft: bool = False) -> int | None:
     return None if amount is None else amount + (line.get("qty") or 0) * margin_of(line)
 
 
+# The line's VAT against the item's own rate (items.vat_bp). `tax_amount` is the tax of the WHOLE line while
+# `unit_net_price` is one pack's, so the two only agree on a line of one unit: a per-unit tax typed on a line of
+# several boxes pays `qty - 1` taxes less, and the supplier is under-owed and the item's cost understated by that
+# much (a distributor's invoice of 09/12/2026: 2 boxes, tax of one box, 31.33 EGP short).
+VAT_TOLERANCE_BP = 50          # 0.5% of the expected tax: rounding is one piastre, a per-unit tax is off by 1/qty
+MILLI_PER_PIASTRE = 10         # a piastre is 10 milli: the tax of one pack is typed with three decimals of the pound
+
+
+def line_tax_piasters(unit_tax_milli: int | None, qty: int | None) -> int | None:
+    """The line's tax in piasters from the tax of ONE pack in milli-piastres: rounded once across the line.
+
+    The only conversion between what a person types and what every total reads. 31.345 on two boxes is 62.69,
+    not 62.68: 31345 x 2 / 10 = 6269 exactly, and 31.345 on one box is 31.35 (3134.5 rounded half up).
+    """
+    if unit_tax_milli is None or not qty:
+        return None
+    return half_up_div(unit_tax_milli * qty, MILLI_PER_PIASTRE)
+
+
+def unit_tax_milli_from_line(tax: int | None, qty: int | None) -> int | None:
+    """The reverse: the tax of one pack in milli-piastres from the line's tax in piasters.
+
+    A line of 62.69 over two boxes is 31.345 a box, which is the figure the paper shows and the figure a person
+    would type. Nothing is lost when the two boxes on the line are edited in either order.
+    """
+    if tax is None or not qty:
+        return None
+    return half_up_div(tax * MILLI_PER_PIASTRE, qty)
+
+
+def line_tax_tolerance(qty: int | None, expected: int) -> tuple[int, int]:
+    """(narrow, wide) in piasters for a line's tax: rounding is half a piastre a pack, a per-unit tax is off by 1/qty.
+
+    Inside `narrow` nothing is said; between the two the difference is reported as a warning, not a refusal, because
+    a long line's rounding and a partly taxed line look the same from here; beyond `wide` (0.5% of the expected tax)
+    it is the per-unit mistake one distributor invoice cost 31.33.
+    """
+    narrow = max(2, half_up_div(qty or 0, 2))
+    return narrow, max(narrow, expected * VAT_TOLERANCE_BP // 10000)
+
+
+def line_tax_expected(net: int | None, qty: int | None, vat_bp: int) -> int | None:
+    """The line's VAT in piasters at the item's own rate, rounded once across the line, half up."""
+    if not net or not qty or vat_bp <= 0:
+        return None
+    return half_up_div(net * qty * vat_bp, 10000)
+
+
+def tax_inside(inclusive: int | None, vat_bp: int) -> int | None:
+    """The VAT already inside an inclusive figure: inclusive x rate / (100 + rate), rounded once, half up.
+
+    Manager and models, 22/12/2026: on a line whose price already includes the tax, the tax is the one inside the supplier's own
+    figure, not the rate over the net that figure implies — 448.02 inclusive at 14% holds 55.02, where 14% of the
+    447.78 net would say 62.69. The line itself does not change.
+    """
+    if not inclusive or inclusive <= 0 or vat_bp <= 0:
+        return None
+    return half_up_div(inclusive * vat_bp, 10000 + vat_bp)
+
+
+def line_tax_mismatch(line: dict, item: dict | None) -> dict | None:
+    """None when the line's tax is the item's rate over the whole line's net, or when there is nothing to check.
+
+    Checked only for an item that carries a rate and a line that has a tax of its own: no tax on the lines is a
+    legitimate way to bill the tax once at the invoice (`extra_tax`), and an item with no rate says nothing.
+    A line whose price includes the tax is checked against the tax inside that inclusive figure (manager and models, 22/12/2026).
+    """
+    vat_bp = int((item or {}).get("vat_bp") or 0)
+    tax, net, qty = line.get("tax_amount") or 0, line.get("unit_net_price"), line.get("qty")
+    included = line.get("tax_included") == 1
+    if included:
+        base = line.get("line_total") if line.get("line_total") is not None else (net or 0) * (qty or 0)
+        expected = tax_inside(base, vat_bp)
+        per_unit = half_up_div((base or 0) * vat_bp, (10000 + vat_bp) * (qty or 1))
+    else:
+        expected = line_tax_expected(net, qty, vat_bp)
+        per_unit = half_up_div((net or 0) * vat_bp, 10000)
+    if expected is None or tax <= 0:
+        return None
+    narrow, wide = line_tax_tolerance(qty, expected)
+    diff = abs(tax - expected)
+    if diff <= narrow:
+        return None
+    return {"expected": expected, "actual": tax, "net_total": (net or 0) * (qty or 0), "vat_bp": vat_bp,
+            "per_unit": per_unit, "qty": qty, "difference": tax - expected,
+            "level": "warning" if diff <= wide else "error"}
+
+
+def _egp(piasters: int) -> str:
+    """62.69, for a message a person reads (never part of a calculation)."""
+    return f"{piasters // 100}.{piasters % 100:02d}"
+
+
+def line_tax_message(m: dict) -> str:
+    return (f"ضريبة السطر {_egp(m['actual'])} مش {m['vat_bp'] / 100:g}% من صافي السطر ({_egp(m['expected'])})."
+            f" لو الرقم ده ضريبة العلبة الواحدة ({_egp(m['per_unit'])}) اضربه في الكمية {m['qty']}")
+
+
 def line_amount(line: dict, *, draft: bool = False) -> int | None:
     """Amount with VAT and before margin. Posted lines keep the rules used to charge the supplier."""
     net, qty, tax, total = (line.get("unit_net_price"), line.get("qty"),
@@ -247,6 +359,8 @@ def impossible_line(line: dict, today: date, *, tax_only: bool = False, draft: b
                                              "public_price", "discount_bp", "distributor_margin"}
     if line.get("expiry_date") and date.fromisoformat(line["expiry_date"]) < today:
         yield "expired", "expiry_date", {"expiry_date"}
+    if expiry_reach(line.get("expiry_date"), today) == "too_far":
+        yield "expiry_too_far", "expiry_date", {"expiry_date"}
     sources = _j(line.get("field_sources"))
     paid = effective_amount(line, draft=draft)
     has_line_tax_cost = net == 0 and (line.get("tax_amount") or 0) > 0 and paid == line["tax_amount"]
@@ -259,7 +373,7 @@ def impossible_line(line: dict, today: date, *, tax_only: bool = False, draft: b
             "distributor_margin"}
 
 
-def line_total_mismatch(line: dict) -> dict | None:
+def line_total_mismatch(line: dict, *, vat_button: bool = False) -> dict | None:
     total, net, qty = (line.get(k) for k in ("line_total", "unit_net_price", "qty"))
     if total is None or net is None or not qty:
         return None
@@ -271,16 +385,24 @@ def line_total_mismatch(line: dict) -> dict | None:
         mismatch = abs(total - expected) > tol and abs(total - pre) > tol
     else:
         sources = _j(line.get("field_sources"))
-        expected = _line_net(line, net, qty, sources) + (0 if included else tax)
+        net_total = _line_net(line, net, qty, sources)
+        expected = net_total + (0 if included == 1 else tax)
         # A split or merge preserves a validated total and assigns any rounding difference.
         tol = line_tolerance(expected, qty) if sources.get("line_total") == "allocated" else 0
         mismatch = abs(total - expected) > tol
+        if included == 1 and vat_button:
+            # the decision of the manager and the models, 22/12/2026 (the owner has not tried it yet): the
+            # supplier's inclusive total prints the tax inside it, so net x qty + tax is accepted as well as the
+            # net alone. Behind the VAT-button toggle, so with it off approval behaves exactly as before, and only
+            # for an INCLUSIVE line: a line carrying its tax outside its total must show it in the total.
+            mismatch = mismatch and abs(total - (net_total + tax)) > tol
     return {"expected": expected, "actual": total} if mismatch else None
 
 
 def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today: date,
              short_expiry_days: int, total_tolerance: int,
-             duplicate_no: bool = False, duplicate_content: bool = False) -> list[Issue]:
+             duplicate_no: bool = False, duplicate_content: bool = False,
+             require_expiry: bool = False, vat_button: bool = False) -> list[Issue]:
     issues: list[Issue] = []
     add = lambda level, code, line_id=None, f=None, **d: issues.append(  # noqa: E731
         Issue(level, code, MESSAGES.get(code, code), line_id, f, d))
@@ -345,7 +467,7 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
                 if abs(exp - net) > max(2, round(pub * 0.005)):
                     add("warning", "net_price_mismatch", lid, "unit_net_price",
                         expected=exp, actual=net)
-        mismatch = line_total_mismatch(l)
+        mismatch = line_total_mismatch(l, vat_button=vat_button)
         if mismatch:
             add("error", "line_total_mismatch", lid, "line_total", **mismatch)
         item = items.get(l.get("item_id") or "")
@@ -353,6 +475,14 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
             # Codex audit 10/12/2026 P5: approving the line posted a purchase movement for a service, so the item
             # got a shelf balance and an average cost that can never be sold and never runs out.
             add("error", "service_item", lid, "item_id")
+        # ADR-028's check belongs to the button, not to every invoice: with the button off the screen and the
+        # refusals are exactly the ones that existed before it (review of 775, 22/12/2026)
+        tax_bad = line_tax_mismatch(l, item) if vat_button else None
+        if tax_bad:
+            details = {k: v for k, v in tax_bad.items() if k != "level"}
+            add(tax_bad["level"], "line_tax_not_vat_rate" if tax_bad["level"] == "error" else "line_tax_rounding",
+                lid, "tax_amount", **details)
+            issues[-1].message = line_tax_message(tax_bad)
         if item and pub is not None and item.get("public_price") is not None \
                 and item["public_price"] != pub:
             add("warning", "public_price_changed", lid, "public_price",
@@ -366,8 +496,17 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
                 code = "very_short_expiry" if (d - today).days < VERY_SHORT_EXPIRY_DAYS else "short_expiry"
                 add("error", code, lid, "expiry_date", expiry=exp_date, qty=qty)
                 issues[-1].message += f" ({(d - today).days} يوم)"
+            elif expiry_reach(exp_date, today) == "unusual":
+                # F5: `0562` typed for 05/26 was stored as 05/2062 with no question. Above 10 years is refused by
+                # impossible_line; between 5 and 10 passes only with a written reason, and the owner is told
+                add("error", "unusual_expiry", lid, "expiry_date", expiry=exp_date)
         elif item is None or item.get("is_drug") != 0:
-            add("warning", "expiry_missing", lid, "expiry_date")
+            if require_expiry and item is not None:
+                # F4, behind the pharmacy's switch (off by default; the owner's open decision): a drug with no
+                # expiry is received only with a written reason by whoever may approve, and the owner is told
+                add("error", "unusual_no_expiry", lid, "expiry_date", item_id=l.get("item_id"))
+            else:
+                add("warning", "expiry_missing", lid, "expiry_date")
         # U2-3: the same item twice. Same batch and expiry: a real duplicate (merge it when the prices match too);
         # no batch on either: said so; another expiry: normal (two lots), information only
         if l.get("item_id"):

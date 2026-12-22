@@ -164,8 +164,8 @@ def list_for_entity(db: Database, ctx: Context, entity_type: str, entity_id: str
 
 ACTION_LABELS = {
     "attendance.fix": "تعديل حضور", "batch.price_change": "تعديل سعر تشغيلة/رصيد", "auth.login_failed": "دخول فشل", "auth.pin_failed": "رقم سري خاطئ",
-    "backup.settings": "إعدادات النسخ الاحتياطي", "cash.drawer_auto": "فتح الدرج مع البيع", "cash.drawer_open": "فتح الدرج بدون بيع", "cash.shift_close": "إغلاق شيفت",
-    "cash.shift_open": "فتح شيفت", "category.save": "حفظ قسم", "count.approve": "اعتماد جرد", "count.cancel": "إلغاء جرد",
+    "backup.settings": "إعدادات النسخ الاحتياطي", "backup.local_dir": "مكان النسخ الاحتياطي على الجهاز", "cash.drawer_auto": "فتح الدرج مع البيع", "cash.drawer_open": "فتح الدرج بدون بيع", "cash.shift_close": "إغلاق شيفت",
+    "cash.shift_open": "فتح شيفت", "cash.change_count": "عدّ الفكة", "cash.change_count_days": "ميعاد عدّ الفكة", "category.save": "حفظ قسم", "count.approve": "اعتماد جرد", "count.cancel": "إلغاء جرد",
     "count.create": "بدء جرد", "customer.create": "عميل جديد", "customer.payment": "تحصيل من عميل",
     "customer.refill_remove": "إزالة من الطلب الشهري", "customer.refill_save": "طلب شهري", "customer.update": "تعديل عميل",
     "customer.whatsapp_reminder": "تذكير واتساب", "customer.contract": "ربط عميل بتعاقد",
@@ -174,7 +174,7 @@ ACTION_LABELS = {
     "expense_schedule.update": "تعديل مصروف مجدول", "import.analyze": "تحليل ملف استيراد", "import.apply": "تطبيق استيراد",
     "import.decide": "قرار في الاستيراد", "import.discard": "إلغاء استيراد", "item.alias_remap": "ربط اسم صنف",
     "item.barcode_add": "إضافة باركود", "item.barcode_remove": "إزالة باركود", "item.category": "تغيير قسم صنف",
-    "item.create": "صنف جديد", "item.stock_reprice": "إعادة تسعير الرصيد", "item.stock_reprice_revert": "رجوع عن إعادة تسعير الرصيد", "item.flags": "علامات أصناف", "item.shortage": "علامة ناقص", "item.update": "تعديل صنف", "org.create": "إنشاء الصيدلية",
+    "item.create": "صنف جديد", "shortage_book.post": "كتابة في كشكول النواقص", "staff_msg.post": "رسالة أو مهمة لموظف", "staff_msg.state": "تغيير حالة مهمة", "shortage_book.convert": "تحويل رسالة إلى صنف ناقص", "shortage_book.mark": "علامة مطلوب/وصل على صنف في الكشكول", "shortage_book.suggestion": "قرار في اقتراح مساعد الكشكول", "settings.shortage_chat": "فتح/إغلاق كشكول النواقص بالشكل الجديد", "item.stock_reprice": "إعادة تسعير الرصيد", "item.stock_reprice_revert": "رجوع عن إعادة تسعير الرصيد", "item.flags": "علامات أصناف", "item.shortage": "علامة ناقص", "item.update": "تعديل صنف", "org.create": "إنشاء الصيدلية",
     "payment_channel.save": "جهاز / محفظة", "payroll.advance": "سلفة", "payroll.approve": "اعتماد مرتب", "payroll.pay": "صرف مرتب",
     "payroll.set_pay": "إعداد مرتب", "print.labels": "طباعة ملصقات", "print.receipt": "طباعة إيصال", "print.test": "تجربة طابعة",
     "procurement.consumption_import": "رفع مبيعات للطلبية", "procurement.offer_eval": "تقييم عرض", "purchase.approve": "اعتماد فاتورة شراء",
@@ -197,7 +197,7 @@ ACTION_LABELS = {
 GROUPS = {"sale": "البيع", "purchase": "الشراء", "cash": "الشيفت والخزينة", "user": "المستخدمون", "settings": "الإعدادات",
           "item": "الأصناف", "expense": "المصروفات", "supplier": "الموردون", "customer": "العملاء", "count": "الجرد",
           "payroll": "الرواتب", "auth": "الدخول", "stock": "تسويات المخزون",
-          "batch": "الرصيد والتشغيلات"}
+          "batch": "الرصيد والتشغيلات", "shortage_book": "كشكول النواقص", "staff_msg": "الرسائل والمهام"}
 
 
 def listing(db: Database, ctx: Context, date_from: str, date_to: str, user_id: str | None = None,

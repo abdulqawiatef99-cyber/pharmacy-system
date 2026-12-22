@@ -3,14 +3,18 @@
 The smart order counted only the program's sales (since the move, 21/11 18:04) and the manual monthly upload
 (consumption_history), so right after the move it suggested almost nothing: the years of E-Stock sales sat
 unread in the archive (estock_archive.py, read-only). Rules:
-- archive lines: E-Stock's `amount` is in packs (fractions = part of a pack, as its stock table); base units =
-  packs x the program item's pack size. The program item is found through the archive's map (the move's own
-  result), else by the E-Stock product code = the program item code (the rule the move used);
+- archive lines: E-Stock's `amount` counts the unit that was SOLD (a strip line is 1 at the strip's price, not one
+  box); estock_units turns it into boxes, and base units = boxes x the program item's pack size. The program item
+  is found through the archive's map (the move's own result), else by the E-Stock product code = the program item
+  code (the rule the move used);
 - returns are netted per sale and item: the lines' own back_amount, plus whatever the return documents
   (Back_Sales_details) for that sale hold beyond it, in the sale's month, never below zero (no double count);
 - one event per invoice: an item on one invoice is one sale, whatever the quantity;
 - the cut-off: the archive counts only BEFORE the program's first sale, the program only from it, so a sale is
-  never counted twice; the manual monthly upload counts only for months the archive does not cover.
+  never counted twice; the manual monthly upload counts only for months the archive does not cover;
+- the program's sales and returns of a hospital-owned lot (batches.owner='hospital', 0039) are the hospital
+  store's, not the pharmacy's demand (review 15/12 N5), as that stock is not the pharmacy's cover. The archive is
+  read as it is: whether E-Stock kept the hospital store's sales apart is not known from here.
 Quantities are forecast figures for the order screen (never stock or money): month totals are rounded half up
 to whole base units once, at the end.
 """
@@ -20,24 +24,23 @@ import sqlite3
 import threading
 from contextlib import closing
 from datetime import date, datetime, timezone
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 
 from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import local_today
 from ..core.clock import pharmacy_tz
+from ..inventory.service import PHARMACY_OWNED
+from .service import OWN_LOT
 
 _lock = threading.Lock()
 _cache: dict[tuple, dict] = {}            # (archive path, mtime, org, branch, cut-off) -> archive months
 
 
-def _dec(v) -> Decimal:
-    try:
-        d = Decimal(str(v).strip()) if v not in (None, "") else Decimal(0)
-    except InvalidOperation:
-        return Decimal(0)
-    return d if d.is_finite() else Decimal(0)
+def _whole(v: Fraction) -> int:
+    """Base units, rounded half up once at the end; never below zero."""
+    return max(int(v + Fraction(1, 2)), 0) if v > 0 else 0
 
 
 def _id(v) -> str:
@@ -75,7 +78,8 @@ def _program_items(db: Database, org_id: str) -> tuple[dict[str, int], dict[str,
 
 
 def _archive_months(db: Database, ctx: Context, cut: str | None, lo: str | None = None) -> dict:
-    """{"items": {item_id: {month: [packs Decimal, invoice ids set]}}, "first": first local day} or {} without archive."""
+    """{"items": {item_id: {month: [boxes Fraction, invoice ids set]}}, "first": first local day, "units": how the
+    sold unit was read} or {} without archive."""
     from ..dataimport import estock_history as eh
     p = eh.archive_path(db)
     if not p:
@@ -114,9 +118,11 @@ def _archive_branch_ok(db: Database, ctx: Context) -> bool:
 
 
 def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None) -> dict:
+    from ..dataimport.estock_units import COLUMNS, SoldUnits
     lt, extra, xp = a.lines()
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
+    sold = SoldUnits(a)
     emap = a.map("items")
     _, by_code = _program_items(db, ctx.org_id)
     codes: dict[str, str] = {}
@@ -142,44 +148,46 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         conds += [f"{raw} >= ?", f"{at} >= ?"]
         params += [lo[:10], lo]
     where = " WHERE " + (" AND ".join(conds) or "1=1")
-    rows = a.rows(f'SELECT {a.col(lt, "product_id", "l")} pid, {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
-                  f' {a.col(lt, "amount", "l")} amt, {a.col(lt, "back_amount", "l")} back'
+    rows = a.rows(f'SELECT {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
+                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}'
                   f' FROM "e_Sales_header" h JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
                   f'{where}{extra}', (*params, *xp))
-    # returns: per sale and item, the larger of the line's own back_amount and the return documents for that sale
+    # returns: per sale and item, the larger of the lines' own back_amount and the return documents for that sale
     # (estock_returns.py does the same, #346): counted once, in the sale's month, never below zero
-    docs: dict[tuple[str, str], Decimal] = {}
-    if a.has("Back_Sales_details") and a.col("Back_Sales_details", "sales_id") != "NULL":
-        for r in a.rows(f'SELECT {a.col("Back_Sales_details", "sales_id")} sid, {a.col("Back_Sales_details", "product_id")} pid,'
-                        f' coalesce({a.col("Back_Sales_details", "back_amount")}, {a.col("Back_Sales_details", "amount")}) q'
-                        f' FROM "e_Back_Sales_details"'):
-            k = (_id(r["sid"]), _id(r["pid"]))
-            docs[k] = docs.get(k, Decimal(0)) + _dec(r["q"])
-    # a document return first covers what the lines' own back_amount already says (estock_returns._invoice):
-    # only the rest of it is spread over the item's lines, so the same return is never taken twice
-    line_back: dict[tuple[str, str], Decimal] = {}
-    for r in rows:
-        k = (_id(r["sid"]), _id(r["pid"]))
-        line_back[k] = line_back.get(k, Decimal(0)) + _dec(r["back"])
-    extra_doc = {k: max(q - line_back.get(k, Decimal(0)), Decimal(0)) for k, q in docs.items()}
+    docs: dict[tuple[str, str], list] = {}
+    bt = "Back_Sales_details"
+    if a.has(bt) and a.col(bt, "sales_id") != "NULL":
+        for r in a.rows(f'SELECT {a.col(bt, "sales_id")} sid, {a.col(bt, "product_id")} product_id,'
+                        f' coalesce({a.col(bt, "back_amount")}, {a.col(bt, "amount")}) back_amount,'
+                        f' {a.col(bt, "back_unit_change")} back_unit_change, {a.col(bt, "back_price")} back_price'
+                        f' FROM "e_{bt}"'):
+            docs.setdefault((_id(r["sid"]), _id(r["product_id"])), []).append(r)
     items: dict[str, dict[str, list]] = {}
     first = None
+
+    def add(iid: str, m: str, sid, net) -> None:
+        cell = items.setdefault(iid, {}).setdefault(m, [Fraction(0), set()])
+        if net > 0:
+            cell[0] += net
+            cell[1].add(str(sid))
+
+    # every quantity in boxes from here on: a box and a strip of the same item are never added as they are
+    held: dict[tuple[str, str], list] = {}         # lines with something that came back: `invoice` nets them, together
     for r in rows:
-        m, iid = _month(r["at"]), item_of(r["pid"])
+        m, iid = _month(r["at"]), item_of(r["product_id"])
         if not m or not iid:
             continue
         first = min(first, r["at"][:10]) if first else r["at"][:10]
-        amt, k = _dec(r["amt"]), (_id(r["sid"]), _id(r["pid"]))
-        own = min(_dec(r["back"]), amt)
-        more = min(extra_doc.get(k, Decimal(0)), amt - own)
-        if more:
-            extra_doc[k] -= more
-        net = max(amt - own - more, Decimal(0))
-        cell = items.setdefault(iid, {}).setdefault(m, [Decimal(0), set()])
-        cell[0] += net
-        if net > 0:
-            cell[1].add(str(r["sid"]))
-    return {"items": items, "first": first}
+        k = (_id(r["sid"]), _id(r["product_id"]))
+        if r["back_amount"] or k in docs:
+            held.setdefault(k, []).append((iid, m, r))
+        else:
+            add(iid, m, r["sid"], sold.boxes(r["amount"], sold.per_box(r["product_id"], r["sale_unit_change"], r["sell_price"],
+                                                                       r["buy_price"])[0]))
+    for k, lines in held.items():
+        for (iid, m, r), line in zip(lines, sold.invoice([r for *_, r in lines], docs.get(k, []))):
+            add(iid, m, r["sid"], line.sold - line.back - line.more)
+    return {"items": items, "first": first, "units": sold.said()}
 
 
 def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None = None) -> dict:
@@ -199,29 +207,30 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     pack, _ = _program_items(db, ctx.org_id)
     cut = cutoff(db, ctx)
     arch = _archive_months(db, ctx, cut, lo=f"{ms[0]}-01T00:00:00")
-    acc: dict[str, dict[str, list]] = {}               # item -> month -> [units Decimal, events int]
+    acc: dict[str, dict[str, list]] = {}               # item -> month -> [units Fraction, events int]
     for iid, per in (arch.get("items") or {}).items():
         if iid not in pack:
             continue
-        for mo, (packs, sids) in per.items():
+        for mo, (boxes, sids) in per.items():
             if mo in keep:
-                c = acc.setdefault(iid, {}).setdefault(mo, [Decimal(0), 0])
-                c[0] += packs * pack[iid]
+                c = acc.setdefault(iid, {}).setdefault(mo, [Fraction(0), 0])
+                c[0] += boxes * pack[iid]
                 c[1] += len(sids)
     # review g-speed 3: the program's own sales are summed per item and calendar month inside the database (each
-    # local month turned into its UTC bounds) instead of reading every movement of the year into Python
+    # local month turned into its UTC bounds) instead of reading every movement of the year into Python.
+    # Review 15/12 N5: of the pharmacy's own lots only (and movements with no lot), never a hospital lot's.
     bounds = [_utc(f"{mo}-01T00:00:00") for mo in ms] + [_utc(_next_month(ms[-1]) + "-01T00:00:00")]
-    month_of = "CASE " + " ".join("WHEN created_at >= ? THEN ?" for _ in ms) + " END"
+    month_of = "CASE " + " ".join("WHEN m.created_at >= ? THEN ?" for _ in ms) + " END"
     month_args = [a for i in range(len(ms) - 1, -1, -1) for a in (bounds[i], ms[i])]     # newest edge first
     for r in db.all(
-            "WITH w AS MATERIALIZED (SELECT item_id, ref_id, movement_type, qty_delta,"
-            f" {month_of} mo FROM stock_movements"
-            " WHERE org_id=? AND +branch_id=? AND movement_type IN ('sale','sale_return') AND created_at >= ?"
-            " AND created_at < ?)"
+            "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.movement_type, m.qty_delta,"
+            f" {month_of} mo FROM stock_movements m" + OWN_LOT +
+            " WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
+            " AND m.created_at < ?" + PHARMACY_OWNED + ")"
             " SELECT item_id, mo, -sum(qty_delta) units,"
             " count(DISTINCT CASE WHEN movement_type='sale' THEN ref_id END) events FROM w GROUP BY item_id, mo",
             (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1])):
-        c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Decimal(0), 0])
+        c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Fraction(0), 0])
         c[0] += int(r["units"])
         c[1] += int(r["events"])
     first = arch.get("first")
@@ -234,12 +243,11 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
             continue                                     # the archive covers it: never both
         if cut and _local_day(cut) <= str(r["period_end"]):
             continue                                     # the program's own sales cover it
-        c = acc.setdefault(r["item_id"], {}).setdefault(mo, [Decimal(0), 0])
-        c[0] += Decimal(int(r["qty_base"]))
+        c = acc.setdefault(r["item_id"], {}).setdefault(mo, [Fraction(0), 0])
+        c[0] += int(r["qty_base"])
         c[1] += max(1, -(-int(r["qty_base"]) // pack.get(r["item_id"], 1))) if int(r["qty_base"]) > 0 else 0
-    items = {iid: {mo: {"units": max(int(c[0].quantize(Decimal(1), ROUND_HALF_UP)), 0), "events": int(c[1])}
-                   for mo, c in per.items()} for iid, per in acc.items()}
-    return {"months": ms, "items": items, "cutoff": cut, "archive_from": first}
+    items = {iid: {mo: {"units": _whole(c[0]), "events": int(c[1])} for mo, c in per.items()} for iid, per in acc.items()}
+    return {"months": ms, "items": items, "cutoff": cut, "archive_from": first, "estock_units": arch.get("units")}
 
 
 def _next_month(mo: str) -> str:
@@ -269,7 +277,7 @@ def archive_window(db: Database, ctx: Context, start_local: str) -> tuple[dict[s
     for iid, per in arch["items"].items():
         if iid not in pack:
             continue
-        packs = sum((c[0] for c in per.values()), Decimal(0))
+        boxes = sum((c[0] for c in per.values()), Fraction(0))
         sids = set().union(*(c[1] for c in per.values()))
-        out[iid] = (int((packs * pack[iid]).quantize(Decimal(1), ROUND_HALF_UP)), len(sids))
+        out[iid] = (_whole(boxes * pack[iid]), len(sids))
     return out, arch.get("first")

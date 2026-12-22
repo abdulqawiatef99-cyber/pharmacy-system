@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import math
 import os
 import time
 from datetime import datetime
@@ -91,6 +92,8 @@ def label_config(db: Database, ctx: Context, cfg: dict | None = None) -> dict:
 
     cfg = rs.get(db, ctx.org_id) if cfg is None else dict(cfg)
     register = registers.current(db, ctx)
+    if register:                    # M-024: this device's own calibration, never another device's numbers
+        cfg.update(rs.calibration(register, cfg))
     if not register and cfg["label_lang"] not in ("browser", "a4"):
         cfg["label_lang"] = "browser"
     elif register and register["label_printer"]:
@@ -157,14 +160,26 @@ def print_receipt(db: Database, ctx: Context, sale_id: str, *, open_drawer: bool
                              after={"drawer": open_drawer, "outcome": "not_printed", "error": str(e)[:200]})
         # A paper longer than the printer can be given has its own sentence: «الإيصال لم يطبع» sent the
         # cashier to check power and paper for a receipt that would never fit (review of PR 703, owner 8 Dec).
-        reason = (msg("print.receipt_too_long", length=f"{e.rows / 8000:.1f}", limit=f"{e.limit / 8000:.1f}")
-                  if isinstance(e, escpos.PrinterTooLong) else msg("print.receipt_failed"))
+        reason = failure_text(e)
         raise PrintFailed(reason, details={"drawer_opened": bool(drawer)}) from e
     with db.transaction():
         audit.record(db, ctx, "print.receipt", "sale", sale_id, after={"drawer": open_drawer, "outcome": "sent"})
         if open_drawer:
             audit.record(db, ctx, "cash.drawer_auto", "sale", sale_id, after={"with_receipt": True, "outcome": "sent"})
     return {"ok": True}
+
+
+def failure_text(e: Exception, fallback: str | None = None) -> str:
+    """Why the receipt did not print, in the words that send the cashier to the right place.
+
+    Each cause that is not the printer's own has its own sentence: a paper longer than the printer can take
+    (PrinterTooLong), and a copy of the program that cannot shape Arabic at all (ShapingMissing) — that one used
+    to say «راجع الطابعة (التشغيل، الورق، الاتصال)», which sends him to a cable and a roll for a missing library."""
+    if isinstance(e, escpos.ShapingMissing):
+        return msg("print.receipt_shaping_missing")
+    if isinstance(e, escpos.PrinterTooLong):
+        return msg("print.receipt_too_long", length=f"{e.rows / 8000:.1f}", limit=f"{e.limit / 8000:.1f}")
+    return msg("print.receipt_failed") if fallback is None else fallback
 
 
 def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes | None = None,
@@ -202,17 +217,19 @@ def receipt_image(org: str, sale: dict, when: str, cfg: dict, *, logo_png: bytes
             log.exception("Could not render the receipt social line")
     lines = escpos.receipt_lines(org, sale, when, cfg, seller=seller, cashier=cashier,
                                  given=given, return_days=return_days)
-    return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes))
+    return escpos.render_receipt(lines, width, template=cfg["template"], header=header, footer_codes=tuple(codes),
+                                 lang="en" if cfg.get("receipt_lang") == "en" else "ar")
 
 
-def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | None) -> str:
-    """Preview the draft settings with a synthetic sale and no device or database writes."""
-    from . import settings as rs
-    from ..sales.service import return_window_days
+# M-023: the receipt states the owner can meet, each with a sample of its own in the preview
+PREVIEW_SAMPLES = ("store", "delivery", "credit", "void")
 
-    ctx.require("settings.manage")
-    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
-    sample = {
+
+def preview_sale(kind: str = "store", when: str = "") -> dict:
+    """The synthetic sale behind the settings preview: no real customer, item or money of the pharmacy's.
+    Each line carries its lots, so «صلاحية كل صنف» has something to show (M-022). `kind` picks the state the
+    preview shows (M-023): a cash sale, a delivery, a credit sale with the customer's balances, or a void slip."""
+    sale = {
         "sale_no": 12048, "kind": "store", "subtotal": 6250, "discount_total": 700,
         "total": 5550, "rounding": -50, "paid_cash": 5500,      # UX-26: a rounding, so its toggle shows in the preview
         "customer": {"name": "عميل تجريبي", "estock_code": 35, "phone": "01000000000"},
@@ -220,20 +237,62 @@ def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | Non
             {"item": {"name": "Sample Relief 24 Tablets", "name_ar": "أقراص تجريبية",
                       "name_en": "Sample Relief 24 Tablets", "pack_size": 4, "base_unit": "شريط"},
              "qty_base": 4, "line_total": 4300, "discount_bp": 1000, "discount": 700, "invoice_share": 200,
-             "official_prices": [{"pack": True, "qty": 1, "price": 5000, "gross": 5000}]},
+             "official_prices": [{"pack": True, "qty": 1, "price": 5000, "gross": 5000}],
+             # M-022: the line's expiry comes from its lots (the way a real sale line carries them), so
+             # «صلاحية كل صنف» shows something in the preview; two lots in one month are said once.
+             "allocations": [{"qty_base": 2, "expiry_date": "2027-05-31"},
+                             {"qty_base": 1, "expiry_date": "2027-05-31"},
+                             {"qty_base": 1, "expiry_date": "2027-09-30"}]},
             {"item": {"name": "Sample Vitamin C 500 mg", "name_ar": "فيتامين سي تجريبي",
                       "name_en": "Sample Vitamin C 500 mg", "pack_size": 4, "base_unit": "شريط"},
              "qty_base": 1, "line_total": 1250,
-             "official_prices": [{"pack": False, "qty": 1, "price": 1250, "gross": 1250}]},
+             "official_prices": [{"pack": False, "qty": 1, "price": 1250, "gross": 1250}],
+             "allocations": [{"qty_base": 1, "expiry_date": "2027-11-30"}]},
         ],
     }
+    if kind == "delivery":
+        # a delivery sale: the fee is part of the total, the address is printed, and the money is
+        # «نقدي عند الاستلام» while the courier is still out
+        sale.update({"kind": "delivery", "delivery_fee": 500, "total": sale["total"] + 500, "paid_cash": 0,
+                     "delivery": {"phone": "01000000000", "address": "شارع تجريبي 12 - الدور الثاني",
+                                  "status": "out"}})
+        due = sale["total"] + sale["rounding"]
+        sale["payments"] = [{"method": "cash", "amount": due}]
+    elif kind == "credit":
+        # a credit sale: «آجل» and the customer's balance before and after. No rounding: the program
+        # rounds only when part is paid in cash (cash_due > 0 and paid_cash > 0), so the whole total
+        # goes on the account and a rounding line can never appear on a credit invoice
+        due = sale["total"]
+        sale.update({"rounding": 0, "on_credit": due, "paid_cash": 0,
+                     "customer": {**sale["customer"], "balance_before": 12000, "balance": 12000 + due},
+                     "payments": [{"method": "credit", "amount": due}]})
+    elif kind == "void":
+        # a cancelled invoice prints its void slip: what was cancelled, why, when and by whom
+        sale.update({"status": "voided", "void_reason": "العميل غيّر رأيه",
+                     "voided_by_name": "مدير تجريبي", "voided_when": when})
+    return sale
+
+
+def receipt_preview(db: Database, ctx: Context, cfg: dict, logo_png: bytes | None,
+                    sample: str = "store") -> str:
+    """Preview the draft settings with a synthetic sale and no device or database writes. `sample` is the
+    receipt state to show (PREVIEW_SAMPLES); anything else previews the plain cash sale (M-023)."""
+    from . import settings as rs
+    from ..sales.service import return_window_days
+
+    ctx.require("settings.manage")
+    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
     when = rs.fmt_when(datetime(2026, 11, 23, 14, 5), cfg["time_format"])
+    kind = sample if sample in PREVIEW_SAMPLES else "store"
+    given = 6000 if kind == "store" else 0          # the change line belongs to the cash sale only
     try:
-        image = receipt_image(org, sample, when, cfg, logo_png=logo_png, seller="بائع تجريبي",
-                              cashier="أمين صندوق تجريبي", given=6000, return_days=return_window_days(db, ctx.org_id))
+        image = receipt_image(org, preview_sale(kind, when), when, cfg, logo_png=logo_png, seller="بائع تجريبي",
+                              cashier="أمين صندوق تجريبي", given=given, return_days=return_window_days(db, ctx.org_id))
     except escpos.PrinterError as exc:
         log.warning("receipt sample: %s", exc)
-        raise ValidationFailed(msg("print.failed")) from exc
+        # the same helper as the counter: one cause, one sentence. The preview used to say «راجع الطابعة
+        # (التشغيل، الورق، الاتصال)» on the very screen that reports the library is missing
+        raise ValidationFailed(failure_text(exc, msg("print.failed"))) from exc
     buf = io.BytesIO()
     image.point(lambda p: 255 if p > escpos.THRESHOLD else 0, mode="1").save(buf, "PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -296,7 +355,7 @@ def checkout_devices(db: Database, ctx: Context, sale: dict, receipt: bool, give
     except Exception as e:  # noqa: BLE001 — the sale is saved; report the device problem, never fail the sale
         log.exception("checkout devices failed for sale %s", sale.get("id"))
         # a printing failure must reach the screen as words, never as a raw exception text (M-064)
-        out["message"] = msg("print.receipt_failed") if isinstance(e, escpos.PrinterError) \
+        out["message"] = failure_text(e) if isinstance(e, escpos.PrinterError) \
             else msg("print.checkout_devices_failed")
         out["receipt"] = "failed" if want_receipt else "none"
         out["drawer"] = "failed" if want_drawer and out["drawer"] == "none" else out["drawer"]
@@ -356,7 +415,17 @@ def printers(db: Database, ctx: Context) -> dict:
     """What the settings screen offers: the Windows printers on this PC and whether Arabic can be drawn."""
     ctx.require("settings.manage")
     return {"printers": escpos.windows_printers(), "shaping": escpos.shaping_available(),
+            "shaping_version": escpos.shaping_version(),
             "env": os.environ.get("PHARM_PRINTER", "none").strip() or "none"}
+
+
+def printers_payload(db: Database, ctx: Context) -> dict:
+    """/api/print/printers: the printer list the settings screen draws, plus the devices a carry file brought that
+    have no drawer on this machine (M-024). A separate builder so the printer list itself is untouched."""
+    from ..core import device_settings
+    out = printers(db, ctx)
+    out["calibration_skipped"] = device_settings.skipped_devices(device_settings.data_dir_for(db))
+    return out
 
 
 def print_test(db: Database, ctx: Context, target: str | None = None) -> dict:
@@ -406,13 +475,39 @@ def label_size(cfg: dict, size: str | None = None) -> tuple[float, float]:
         raise ValidationFailed(msg("print.label_size_invalid")) from e
 
 
+def label_refusal(err, w_mm: float, lang: str = "") -> ValidationFailed:
+    """The refusal the screen shows for a label that does not fit. Two causes shared one sentence
+    («الملصق أصغر...»), so a code too wide was answered with «أوقف بعض الحقول», which cannot make a code
+    narrower: the width refusal now names the width it needs and the control that changes it (جزء ج، 22/12).
+    In driver mode both come from Windows: its page is the width, its printer preferences the control (Codex, #908)."""
+    from . import labels as lb
+    need, a4 = getattr(err, "needed_mm", 0), lang == "a4"
+    if not need:
+        return ValidationFailed(msg("print.label_too_small"), code="label_too_small")
+    # Windows counts in dots: 38.04 is 38. Down, never to the nearest: a page of 23.453 beside a need of 23.5 is 23.4
+    w_mm = getattr(err, "have_mm", w_mm)
+    w_mm = math.floor(w_mm * 10 + 1e-6) / 10 if lang == "driver" else round(w_mm, 2)
+    widest = lb.a4_cell(1, 1)[0] if a4 else lb.MAX_W_MM      # the widest width the screen can offer
+    need_mm, have_mm, widest_mm = f"{need:g}", f"{round(w_mm, 2):g}", f"{widest:g}"
+    if need > widest:
+        text = msg("print.label_code_too_wide_max").format(need=need_mm, widest=widest_mm)
+    elif lang == "driver":
+        text = msg("print.label_code_too_wide_driver").format(need=need_mm, have=have_mm)
+    elif a4:
+        text = msg("print.label_code_too_wide_a4").format(need=need_mm, have=have_mm, widest=widest_mm)
+    else:
+        text = msg("print.label_code_too_wide").format(need=need_mm, have=have_mm, widest=widest_mm)
+    return ValidationFailed(text, code="label_too_small",
+                            details={"needed_mm": need, "have_mm": round(w_mm, 2), "widest_mm": widest})
+
+
 def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple[bytes, list[str], dict]:
     """The label as it will print, for the settings screen (sample item, the saved fields and size).
     Also says which size was drawn and where it came from: the settings, or Windows (driver mode, #100)."""
     import io
     from . import labels as lb, settings as rs
     ctx.require("settings.manage")
-    saved = rs.get(db, ctx.org_id)
+    saved = label_config(db, ctx)          # M-024: this device's own calibration, not another device's
     cfg = {**saved, **{k: v for k, v in (data or {}).items() if k in ("label_pharmacy", "label_phone", "label_lang", "label_a4")}}
     cfg["label_dpi"] = (data or {}).get("label_dpi") if (data or {}).get("label_dpi") in lb.DPIS else saved["label_dpi"]
     cfg["label_lang"] = cfg["label_lang"] if cfg["label_lang"] in lb.LANGS else saved["label_lang"]
@@ -453,7 +548,8 @@ def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple
     try:
         img, dropped = lb.render_label(sample, w, h, cfg["label_dpi"], cfg["label_fields"])
     except escpos.PrinterError as e:
-        raise ValidationFailed(msg("print.label_too_small"), code="label_too_small") from e
+        lang = cfg["label_lang"]
+        raise label_refusal(e, w, "" if lang == "driver" and source != "windows" else lang) from e
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue(), dropped, {"size": f"{round(w, 1):g}x{round(h, 1):g}", "source": source}
@@ -539,8 +635,45 @@ def _driver_labels(cfg: dict, wanted: list[tuple[dict, int]], dropped: set | Non
     return driver.print_pages(name, make)
 
 
+# Owner's note 18 («اي كمية كبيرة او غير منطقية الباركود ميطبعهاش غير بتأكيد تاني»): these runs are asked about again.
+LABELS_LARGE = 100        # one item, or the whole run is twice this: a large run, whatever is on the shelf
+LABELS_OVER_STOCK = 20    # one item above this and above the boxes the pharmacy has: not a sensible run
+
+
+def confirm_large_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], confirmed: bool) -> None:
+    """Refuse a large or an unlikely label run (Conflict «labels_confirm») until the person confirms it a second
+    time. The question names the item and the count, and the boxes in stock only to who may read the stock. Nothing
+    is printed and nothing is recorded before it. An item he may not see is skipped here as the print skips it."""
+    if confirmed:
+        return
+    per: dict[str, int] = {}
+    for iid, n in wanted:
+        per[iid] = per.get(iid, 0) + n
+    lines, total = [], 0
+    for iid, n in per.items():
+        it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
+        if not it or (it["hidden"] and not ctx.can("items.hidden")):
+            continue
+        total += n
+        if n <= LABELS_OVER_STOCK:
+            continue
+        units = db.one("SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=? AND item_id=?",
+                       (ctx.org_id, ctx.branch_id, iid))["q"]
+        boxes = -(-max(0, units) // max(1, it["pack_size"] or 1))         # an opened box still wears a label
+        if n < LABELS_LARGE and n <= boxes:
+            continue
+        name = it["name_en"] or it["name_ar"] or it["code"] or ""
+        lines.append(msg("print.labels_confirm_line_stock", name=name, count=n, boxes=boxes) if ctx.can("inventory.read")
+                     else msg("print.labels_confirm_line", name=name, count=n))
+    if not lines and total < 2 * LABELS_LARGE:
+        return
+    shown = "\n".join(lines[:5])
+    raise Conflict(msg("print.labels_confirm", total=total, lines=f"\n{shown}" if shown else ""), code="labels_confirm",
+                   details={"labels": total, "items": len(lines)})
+
+
 def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, size: str | None = None,
-                 target: str | None = None) -> dict:
+                 target: str | None = None, confirmed: bool = False) -> dict:
     """Barcode labels straight to the label printer (TSPL for Xprinter/TSC, ZPL for Zebra)."""
     from . import labels as lb
     ctx.require("items.read")
@@ -556,6 +689,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
     total = sum(n for _, n in wanted)
     if total > lb.MAX_LABELS:
         raise ValidationFailed(msg("print.label_count_too_many", max=lb.MAX_LABELS))
+    confirm_large_labels(db, ctx, wanted, confirmed)
     imgs, dropped = [], set()
     try:
         datas = []
@@ -579,6 +713,10 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
                                _variant(cfg), cfg["label_dpi"]))
     except escpos.PrinterError as e:
         log.exception("the labels did not print on %s", target or cfg["label_target"])
+        if getattr(e, "needed_mm", 0):
+            # A code too wide for the label is the one refusal this path can hand back as advice: the same
+            # sentence the browser page and the preview give, with the width it needs (جزء ج، 22/12).
+            raise label_refusal(e, w, cfg["label_lang"]) from e
         # The label driver's own Arabic sentences explain what a generic one cannot (the paper size in the
         # driver, the missing Windows printer, the Windows-only case), so they keep their words. Anything
         # else is machine text and never reaches the screen.

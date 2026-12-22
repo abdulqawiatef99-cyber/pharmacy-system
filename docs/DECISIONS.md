@@ -87,6 +87,11 @@ regimens (F8) are all *expected need*, not purchase orders. They will share one 
 open→fulfilled/cancelled, due date, optional customer) read by procurement. Purchase orders
 (F9) are a separate entity created only by an explicit approval. Prevents three parallel lists.
 
+**Shortage-book chat without its assistant (2026-12-22).** The chat ships without the helper that reads a message and
+proposes an item and a quantity. `app/procurement/shortage_assist.py`, `_suggestions`, `prune_suggestions` and
+`suggestion_decide` stay in the tree on purpose and are not imported: the helper returns in its own change once every
+number in a message is explained (a readable quantity, or a number that is in the matched item's own name).
+
 ## ADR-014 Contact consent is recorded once per customer and channel (2026-10-24, design only)
 `contact_consents(customer, channel: phone|whatsapp|sms, granted_at, revoked_at, by)`. Every feature
 that contacts customers (F8 reminders, F15 "item arrived") checks it. Only the minimum contact
@@ -366,6 +371,88 @@ the screen — the screen prints the server's list, so the two cannot drift.
 **Rollback:** `Counting.precheck` and the `#cntPre` panel are display and reads only; deleting the panel and the
 route restores the previous screen, and `approve()` is untouched.
 
+## ADR-028 A purchase line's VAT is checked against the item's own rate over the whole line (owner 09/12/2026)
+**Context.** `purchase_invoice_lines.tax_amount` is the tax of the WHOLE line (0003, «piasters for the line») while
+`unit_net_price` is one pack's, so `line_amount` is `net × qty + tax` (`app/purchasing/validation.py:170`). Nothing
+tied the tax to the quantity or to any rate, and the quick-add form shows «هامش الموزع للعلبة» (per pack, multiplied
+by `qty` in `effective_amount`) in the same row as «ضريبة السطر» (per line, not multiplied). On a distributor's invoice (09/12/2026) a pack of two boxes was entered in the program's own unit,
+the box: qty 2 at 223.89, and the tax typed was ONE box's share, 31.35, where the paper has 62.69 for the line. The
+line paid 479.13 instead of 510.46, the supplier's account was short 31.33 and the item's cost was understated by the
+same; no check objected, and `items.vat_bp` (the rate, already on the item) was never read by purchasing.
+**Decision.** A line's tax must be the item's rate over the line's whole net — `half_up_div(net × qty × vat_bp,
+10000)`, rounded once — within 0.5% (rounding is a piastre; a per-unit tax is off by 1/qty). Outside it, the line
+carries `line_tax_not_vat_rate`: an error that blocks approval, acknowledgeable with a written reason like every other
+money difference (`ACKNOWLEDGEABLE`), and the message names the expected tax and says, when the typed figure is one
+unit's share, to multiply by the quantity. **This check runs only while the «ضريبة الأصناف» button is open**
+(`entry_settings.vat_button_on`, the same switch as ADR-029): with the button closed the line is judged exactly as it
+was before this decision, no `line_tax_not_vat_rate` is raised and approval is not blocked by it — so the box-tax
+mistake this ADR exists for goes silent for a pharmacy that has not opened the button (review of 775, 22/12/2026). The check is skipped for an item with no rate and for a line with no tax of
+its own (billing the tax once at the invoice through `extra_tax` stays legitimate). The screen offers the figure in one
+press — «حط ضريبة السطر 62.69» on the issue and a «ضريبة 14%» button in the quick-add form — and the item card now
+carries the rate (`الضريبة على الصنف`: none / 5% / 14%), which `catalog._clean_item` already accepted but no screen
+sent.
+**Consequences.** `tax_amount` keeps its meaning: nothing is migrated, no old invoice changes, no return, credit or
+cost is recomputed, and the rule reads a rate the item already had. A pharmacy that never sets a rate gets exactly the
+behaviour it has today, so the guard is only as good as the card's rates — which is why the field and the button ship
+with it. The recorded invoice stays wrong until it is cancelled and re-entered (the repair is an operational step, not
+a data edit).
+**Rejected:** reading a tax that equals one unit's share as a per-unit figure and multiplying it by `qty` — the program
+would then invent money the person did not type, and a genuine 7% line would be silently doubled. Also rejected:
+changing `tax_amount` to a per-unit column — a migration, a rewrite of every approved invoice's arithmetic, and a
+different figure for every return already credited.
+**Rollback:** delete the `line_tax_not_vat_rate` block in `validate()` (and its two helpers); the issue disappears, no
+data has to be undone, and the item card's rate and the two buttons can stay or go on their own.
+
+## ADR-029 The tax of one pack is a field of its own, and one button writes the invoice's VAT (owner 09/12/2026, «نفّذ التصميم» 10/12/2026)
+**Context.** ADR-028 caught the per-unit mistake after the fact. The paper of that invoice has one line, a pack of two boxes, 447.77 net and 62.69 tax; 62.69 is not a number the program can hold as a price
+(whole piastres) but 31.345 a box is what the paper prints, and the person typed the box's share because that is the
+number in front of him. The design of 09/12/2026 (`projects-hub`, `design-purchase-vat-net-3dp-2026-12-09.md`, §٥ and
+ب.3) asked for the box's tax as a typed field with one conversion, and for a button that fills the invoice's tax at the
+items' own rates.
+**Decision.** `purchase_invoice_lines.unit_tax_milli` holds the tax of ONE pack in milli-piastres (a piastre is 10
+milli, so 31.345 is 31345) and `tax_amount` keeps its meaning: the tax of the whole line in piasters. The only
+conversion between them is in `Purchasing.update_line`: typing the pack's tax writes `tax_amount =
+line_tax_piasters(milli, qty) = half_up_div(milli × qty, 10)`; typing the line's tax writes `unit_tax_milli =
+half_up_div(tax × 10, qty)`; changing the quantity re-derives the line's tax from the figure that was GIVEN: the
+pack's tax the person typed, the item's rate the button used, or the line's tax he typed over the quantity it was typed
+for (`field_sources.unit_tax_milli` says which: `user`, `rate`, `inferred`; `field_sources.tax_given` keeps the last
+pair), never from a figure already rounded, so a quantity changed and changed back leaves the money as it was (review of
+#903, 22/12/2026). The invoice button «ضريبة الأصناف» computes every line as `line_tax_expected(net, qty,
+item.vat_bp)`, shows the whole plan before writing, writes it, and keeps the previous figures in
+`purchase_invoices.vat_undo` for «تراجع». It recomputes from the net and never adds to what is there, so pressing it
+twice writes the same figures; `vat_applied_at`/`vat_total` let the screen say «الصافي اتغير بعد الضريبة» when the
+net moved after a press. The button ships closed (`org_settings.purchase_vat_button`) and needs `purchases.edit`
+(owner 10/12/2026, 1:48: its name is «ضريبة الأصناف», and whoever may edit a purchase invoice presses it — no new
+permission and not everyone; every press is audited under the person's own name).
+The line-tax rule of ADR-028 keeps its 0.5% refusal and adds a warning band inside it: a difference within half a
+piastre per pack is rounding (silent), above that and within 0.5% of the expected tax is a warning, beyond it the
+`line_tax_not_vat_rate` error.
+**Consequences.** Nothing is migrated and no approved invoice, ledger entry, unit cost or return changes: an old line
+has `unit_tax_milli` NULL and behaves exactly as before. Totals, the supplier's statement and the treasury stay in
+whole piasters. A line of two boxes at 223.89 pays 447.78 + 62.69 = 510.47 where the paper says 510.46: that one
+piastre is the 3-decimal net of design §أ, not this rule's business, and it is named in the design.
+**Rejected:** storing the line's tax as a decimal or in milli-piastres (every total, the ledger and the cost read
+`tax_amount` in piasters, and the piastre rule is the owner's); a per-line button that multiplies the typed figure by
+the quantity (the program would invent money nobody typed, as ADR-028 says); a general 14% when the item has no rate
+(drugs are 0%, and an assumed rate is a wrong tax on a legal document).
+**Rollback:** the button is behind its switch, so closing the switch restores today's screen without touching data;
+deleting the per-pack column's input leaves the conversion unused and every figure as it was, because `tax_amount` was
+never derived from it in a stored total.
+
+## ADR-027 Items with a legal dispensing rule: a full-screen warning when added, a typed answer before saving (owner 10/12/2026)
+**Context.** The inspectors run a «محاولة شراء» (test purchase): they ask for a restricted item without the
+conditions the law sets. U2-21 only showed a small toast once per invoice and covered five ingredients.
+**Decision.** `app/safety/dispensing.py` holds the legal list by active ingredient, each with its source
+(`docs/REGULATED_DISPENSING.md`). Warning 1: the item entering the invoice opens a red full-screen dialog the
+cashier closes himself, and a red line stays above the items. Warning 2: on saving, every listed item becomes a
+safety finding: `confirm` (the prescription — doctor and date — or the patient's details, typed, ≥3 letters,
+logged with the cashier's name), `block` for an injectable reserve antibiotic (owner/manager reason, as any
+critical finding), `forbid` for pseudoephedrine over one pack or again to the same customer within 7 days (never
+passes). Settings may switch a rule off or add an ingredient; the legal limits and the source of a built-in rule
+always come from the code. No database change (`safety_events` keeps the answers as `acknowledged` / `blocked`).
+**Rollback:** turning an ingredient off in the dispensing settings removes both warnings for it; reverting the PR
+restores U2-21.
+
 ## ADR-030 The hourly backup reads only the audit rows added since the last clean full walk (review M-061, 10/12/2026)
 **Context.** Every backup verified the audit chain of its snapshot from row 1. The log is never trimmed, so the check grew
 without end on the disk the till sells from (finding M-061 of the 04/12 full review).
@@ -381,3 +468,47 @@ still caught only by the audit anchor at the next backup, as before. Every progr
 **Rejected:** a checkpoint stored in the database or a file beside it (whoever edits a row can edit it too).
 **Rollback:** `logical_problems(..., recent_audit=True)` back to `logical_problems(...)` in `backup.create` and the
 `_audit_chain_broken_today()` call out of `AutoBackup._run`; nothing is stored, so nothing has to be undone.
+
+## ADR-031 The shop network is served over HTTPS by the program itself, on a second port (owner 21/12/2026)
+**Context.** The phone camera needs a secure origin (getUserMedia / BarcodeDetector are refused on plain http),
+and the program is sold to other pharmacies, so a Chrome flag on one phone is not the answer. An outside
+program (Caddy, nginx, mkcert) or a tunnel would be another thing to install, update and trust, and the plan
+forbids both (`docs/SECURITY.md`, *LAN exposure*). The program's own plain port must not move: the cashier
+window, `launcher.running` / `healthy_boot` and the installer's `ServerAnswers` all talk http to 127.0.0.1, and
+a single TLS listener would break the door and every smart update (a failed candidate health check rolls back).
+**Decision.** `app/core/tls.py` makes a certificate authority for this pharmacy on first run
+(`data/tls/root-ca.crt`, `root-ca.key`) and a server certificate signed by it, covering the PC's current shop
+network addresses (SAN, reissued at start when the address changes or 30 days before expiry, root kept: no phone
+ever has to trust anything new). `manage.py serve` opens a second uvicorn listener on `0.0.0.0:8443` with
+`lifespan="off"` (the start-up work — auto backup, daily checks, refusal flusher, search prewarm, stock
+integrity — runs once, not twice on one database). The plain port stays exactly as it is; a phone that opens the
+old plain address is redirected 301 to the same address on the https port. Cookies are `Secure` on https only
+(the cashier's loopback session must survive) under a second cookie name, because a browser refuses to let a plain
+http response replace a Secure cookie of the same name: switching https off then signs the phone in cleanly
+instead of looking accepted and answering 401 (Codex on 886), and logout clears both names. No HSTS: a year on an
+address that may be a name blocks going back to plain, and this program must switch both ways. The network screen prints the
+https address and downloads the authority (`/api/system/tls/root-ca`), and the file is copied to the owner's
+tools folder. `https: false` in `data/network.json` (the screen's second button) is the kill switch back to the
+plain address as before. A fresh install starts with HTTPS on; a `network.json` written before 21/12 (no
+`https` key) starts with it off, because that pharmacy is already selling from its phones over plain http and
+moving them to https before the certificate is on them would stop the phones with a Chrome warning and no word
+about why (review 21/12) — the owner installs the certificate, then presses the button. A damaged or
+half-present certificate raises `TlsError`: the shop network is then not served at all (never in plain), the
+device keeps working, and the screen shows the exact file to fix.
+**Consequences.** No new dependency (`cryptography` is already in `requirements.txt`), no installer change (the
+code ships through the smart update), no cloud service, no account, nothing exposed outside the shop Wi-Fi. The
+manual step left is installing `pharmacy-root-ca.crt` on each phone once. `tls/` is not yet inside a backup: a
+restore onto a new PC makes a new authority and the phones trust it again (follow-up).
+**What the authority may sign for (review 21/12).** The root carries a critical NameConstraints extension: DNS
+`localhost` and `.local`, and the shop's own address ranges (the same ones `hostcheck.LAN_NETS` serves); a name
+a caller passes is never added to that set, so nothing outside it can be signed for. Without
+it, a root with an unencrypted key on a pharmacy PC could vouch for any site in the world if that key ever left
+the machine; with it the client refuses any certificate outside those names, whatever the key is used for. A
+certificate whose subject CN is an address is itself refused under a DNS constraint, so the program names its
+certificate after `localhost` and never after an address. A shop network that is not on a private range cannot be
+covered and the program refuses to issue for it, saying so.
+**Rejected:** a single TLS listener (breaks the launcher, the installer check and every update); a self-signed
+leaf without a root (every address change becomes a new install on every phone); Let's Encrypt (a paid domain,
+the internet at renewal time); mkcert (a new program, which the plan forbids).
+**Rollback:** turn HTTPS off on the network screen (or `{"lan": true, "https": false}` in `network.json`) and the
+program serves the shop network in plain http exactly as before 21/12; the certificate files can stay, unused.

@@ -118,6 +118,26 @@ def _now() -> str:
     return iso(utcnow())
 
 
+def _settles_into_another_drawer(db: Database, d, receiving: str | None) -> bool:
+    """Whether a courier's hand-in lands on a drawer that did not sell the invoice: the shift that receives the cash is
+    not the sale's own shift (the sale's shift is closed, or the cash is handed in at another till), or the sale
+    completed before the receiving drawer opened — a delivery sold yesterday and settled today. Both are the state guard v3 forces the cashier into, so
+    the confirmation names the sale's date and amount instead of letting the money slip into today's drawer
+    silently (review of 15/12/2026, P1-1). Same shift, same drawer, no question."""
+    if not receiving:
+        return False
+    if d["shift_id"] != receiving:
+        return True
+    opened = db.one("SELECT opened_at FROM cash_shifts WHERE id=? AND org_id=?", (receiving, d["org_id"]))
+    if not opened or not opened["opened_at"] or not d["completed_at"]:
+        return False
+    from ..core.accounts import parse_iso
+    try:
+        return parse_iso(d["completed_at"]) < parse_iso(opened["opened_at"])
+    except ValueError:
+        return str(d["completed_at"]) < str(opened["opened_at"])
+
+
 # UX-28: the refund method in the owner's notification title (a cash refund is the one to watch)
 _REFUND_WORD = {"cash": "نقدي ", "card": "على البطاقة ", "transfer": "تحويل ", "credit": "على الحساب "}
 
@@ -508,6 +528,18 @@ class Sales:
             audit.record(self.db, ctx, "customer.create", "customer", cid,
                          after={"name": name, "credit_limit": credit_limit})
         return cid
+
+    def _needs_credit_permission(self, ctx: Context, sale: dict, fresh_credit: int, all_credit: int) -> bool:
+        """New debt needs sales.credit; spending what the customer paid ahead (a negative balance, kept change)
+        does not (Codex P2 on #790). The balance after posting counts every credit the sale posts, an exchange's
+        offset of its own refund too (Codex P1 on #790). Asked again under the posting lock."""
+        if not fresh_credit or sale.get("contract_id") or ctx.can("sales.credit"):
+            return False
+        from . import credit_only
+        if credit_only.is_marked(self.db, ctx.org_id, sale.get("customer_id")):
+            return False        # «آجل فقط» is the owner's standing decision for this customer, like a contract
+        cust = sale.get("customer_id")
+        return not cust or self.balance(ctx, cust) + all_credit > 0
 
     def balance(self, ctx: Context, customer_id: str) -> int:
         return int(self.db.one("SELECT coalesce(sum(amount),0) b FROM customer_ledger WHERE org_id=?"
@@ -912,6 +944,12 @@ class Sales:
                 for l in lines:
                     l["line_discount"] = l["discount"] - l["invoice_share"]
                     l["line_discount_bp"] = equivalent_bp(l["line_discount"], l["gross"])
+            if ctx.is_owner:
+                # owner 20/12/2026: «إظهار للمالك نسبة خصم الأصناف و سعر الشراء او التكلفة». Each line carries what
+                # it costs him and what it leaves, so the margin is in front of him on the invoice he is writing.
+                # OWNER ONLY — not a permission another account can be granted: no other role reads the cost here.
+                # Read-only figures for the screen: no price, stock or money rule moves.
+                self._owner_line_costs(ctx, s, lines)
         from ..printing import settings as ps
         s["line_order"] = line_order(self.db, ctx.org_id)
         s["lines"] = sort_lines(lines, s["line_order"], ps.get(self.db, ctx.org_id).get("names", "en"))
@@ -930,6 +968,9 @@ class Sales:
             s["manual_rounding_limit"] = manual_limit(self.db, ctx.org_id)      # UX-27: the payment's round button
         d = self.db.one("SELECT * FROM sale_deliveries WHERE sale_id=?", (sid,))
         s["delivery"] = dict(d) if d else None
+        if d:        # a delivery saved as cash by mistake and corrected to credit (delivery_credit.py)
+            from . import delivery_credit
+            s["payment_correction"] = delivery_credit.state(self.db, ctx, sid)
         from .attachments import listing as att_listing, transfer_state
         s["attachments"] = att_listing(self.db, ctx, sid)
         # Codex P1 on #597: what came in by transfer, which is all that can go back
@@ -960,7 +1001,7 @@ class Sales:
             s["refund_plan"] = _refunds.plan(self.db, ctx, s, rules=_refunds.rule_settings(self.db, ctx.org_id))
         if s["customer_id"]:
             from .customers import CODE_SQL
-            c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, {CODE_SQL} estock_code"
+            c = self.db.one(f"SELECT c.id, c.name, c.name_alt, c.phone, c.address1, c.credit_limit, c.credit_only, {CODE_SQL} estock_code"
                             " FROM customers c WHERE c.id=?", (s["customer_id"],))
             s["customer"] = {**dict(c), "balance": self.balance(ctx, c["id"])}
             if s["status"] == "completed" and s.get("on_credit"):
@@ -981,13 +1022,17 @@ class Sales:
         # 0055 (owner 04/12/2026): the store this invoice sells from; the hospital's choice is on screen only
         # while the owner has the feature open, and the Hikma branch the customer is
         s["stock_owner"] = store_of(s)
+        # Owner 14/12/2026: the screen has to say this is a Hikma branch's invoice before anything is paid, because
+        # the claim bills the branch's account and money taken at the counter is not in it (a cash invoice was paid
+        # once at the till and charged again on the claim). So the branch is told on every invoice, not only while
+        # the hospital store is open.
+        from ..reports import hikma_claim
+        s["hikma_branch"] = next((k for k, v in hikma_claim.settings(self.db, ctx.org_id).items()
+                                  if v["customer_id"] and v["customer_id"] == s.get("customer_id")),
+                                 None) if s.get("customer_id") else None
         if s["status"] == "draft" or s["stock_owner"] == "hospital":
             from ..inventory import hospital_store
-            from ..reports import hikma_claim
             s["hospital_store_on"] = hospital_store.enabled(self.db, ctx.org_id)
-            s["hikma_branch"] = next((k for k, v in hikma_claim.settings(self.db, ctx.org_id).items()
-                                      if v["customer_id"] and v["customer_id"] == s.get("customer_id")),
-                                     None) if s["hospital_store_on"] and s.get("customer_id") else None
         return s
 
     @staticmethod
@@ -1013,15 +1058,21 @@ class Sales:
         found = self.safety.check(ctx, [{"item_id": l["item_id"], "base_qty": l["qty_base"],
                                          "partial_pack": bool(l["partial_pack"])} for l in s["lines"]],
                                   context_type="sale", context_id=sid)
-        return item_warnings(self.db, [l["item_id"] for l in s["lines"]], org_id=ctx.org_id,
-                             branch_id=s["branch_id"]) + found   # the owner's marks first
+        from ..safety import dispensing
+        # the law's dispensing rules first (owner 10/12/2026: the inspectors' test purchase), then the owner's marks
+        reg = dispensing.findings(self.db, ctx.org_id, [
+            {"item": dict(self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))),
+             "qty_base": l["qty_base"]} for l in s["lines"]], customer_id=s.get("customer_id"))
+        return reg + item_warnings(self.db, [l["item_id"] for l in s["lines"]], org_id=ctx.org_id,
+                                   branch_id=s["branch_id"]) + found
 
     def complete(self, ctx: Context, sid: str, *, paid_cash: int = 0, paid_card: int = 0,
                  on_credit: int = 0, safety_decisions: dict[int, str] | None = None,
                  version: int | None = None, request_id: str | None = None,
                  confirm_below_cost: bool = False, payments: list[dict] | None = None,
                  cost_reason: str | None = None, round_cash: bool = True, change_to_credit: int = 0,
-                 manual_rounding: int | None = None, _offsets: list[dict] | None = None) -> dict:
+                 manual_rounding: int | None = None, _offsets: list[dict] | None = None,
+                 credit_only_reason: str | None = None) -> dict:
         """request_id: generated once per 'complete' click. Retrying with the same
         id after a lost response returns the completed sale instead of failing,
         and can never complete it twice."""
@@ -1055,6 +1106,14 @@ class Sales:
         paid_transfer = sum(p["amount"] for p in payments if p["method"] == "transfer")
         on_credit = sum(p["amount"] for p in payments if p["method"] == "credit")
         preview = self.get(ctx, sid)
+        # a customer marked «آجل فقط»: any other fresh payment is refused, or accepted by the owner / a manager
+        # with a written reason (credit_only.py)
+        from . import credit_only
+        credit_only.check(self.db, ctx, preview["customer_id"], fresh_payments, credit_only_reason)
+        if self._needs_credit_permission(ctx, preview, fresh_credit, on_credit):
+            # owner 29/11: selling on credit is a permission of its own, per user (review a-money 3); a contract
+            # customer's sale is the contract's claim, not the cashier's credit decision
+            ctx.require("sales.credit")
         delivery = preview["kind"] == "delivery"
         if preview["status"] != "draft":
             raise Conflict(msg("sale.invoice_closed"), code="not_draft")
@@ -1163,6 +1222,8 @@ class Sales:
                 raise Conflict(msg("sale.credit_limit"), code="credit_limit",
                                details={"balance": c["balance"], "limit": c["credit_limit"]})
         findings = self.safety_check(ctx, sid)
+        from ..safety import dispensing
+        dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
             raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",
@@ -1171,12 +1232,21 @@ class Sales:
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
                 raise Conflict(msg("sale.invoice_changed"), code="stale_version")
+            # the week rule again under the write lock: two cashiers at once cannot both pass it (Codex P1 #776)
+            dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid,
+                                     customer_id=s["customer_id"])
+            dispensing.record_patients(self.db, ctx, findings, safety_decisions or {}, sid)
             self._hospital_customer_check(ctx, s)
+            # again under the posting lock: the mark may have been set since the check above
+            credit_only_override = credit_only.check(self.db, ctx, s["customer_id"], fresh_payments,
+                                                     credit_only_reason)
             # the contract terms again under the posting lock: a rate changed after the check above would
             # otherwise post at the old price (#324 M2-08)
             if self._reprice_contract(ctx, sid):
                 raise Conflict(msg("sale.contract_discount_changed"),
                                code="price_changed", details={"reason": "contract"})
+            if self._needs_credit_permission(ctx, s, fresh_credit, on_credit):   # the prepaid balance, under the lock
+                ctx.require("sales.credit")
             if fresh_credit:         # #143: again inside the write lock, so two cashiers cannot pass it together
                 c = self.db.one("SELECT credit_limit FROM customers WHERE id=? AND org_id=?",
                                 (s["customer_id"], ctx.org_id))
@@ -1306,6 +1376,14 @@ class Sales:
                                 "change_to_credit": change_to_credit or None,
                                 "transfer": paid_transfer, "credit": on_credit, "kind": s["kind"],
                                 "at_cost": at_cost or None, "cost_reason": cost_reason if at_cost else None})
+            if credit_only_override:
+                audit.record(self.db, ctx, "sale.credit_only_override", "sale", sid,
+                             after={"no": no, "customer_id": s["customer_id"], **credit_only_override})
+                notify.emit(self.db, ctx, "credit_only_override", "warning",
+                            msg("credit_only.notify_title").format(no=no),
+                            msg("credit_only.notify_body").format(amount=egp(credit_only_override["amount"]),
+                                                                  reason=credit_only_override["reason"]),
+                            "sale", sid)
             from . import customers as _cust
             _cust.mark_refilled(self.db, sid)
             disc_lines = [l for l in preview["lines"] if (l["discount_bp"] or l["discount_amount"])
@@ -1622,6 +1700,25 @@ class Sales:
                 out[l["id"]] = (loss, l, disc)
         return out
 
+    def _owner_line_costs(self, ctx: Context, s: dict, lines: list) -> None:
+        """What each line costs and leaves, for the owner's own sale invoice (owner 20/12/2026).
+
+        Integer piasters, the same cost the below-cost guard and the profit report use: the branch's average cost of
+        the units (`item_costs.avg_cost` is EGP per base unit), or the hospital lots' own cost on a hospital-store
+        invoice. None where the cost is not known — the screen says «من غير تكلفة» rather than a made-up figure."""
+        hospital = store_of(s) == "hospital"
+        for l in lines:
+            if hospital:
+                cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                l["cost"], l["cost_unit"] = (cost_piasters(cost) if cost is not None else None), None
+            else:
+                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
+                                (ctx.org_id, s["branch_id"], l["item_id"]))
+                unit = Decimal(c["avg_cost"]) * 100 if c and c["avg_cost"] is not None else None
+                l["cost_unit"] = cost_piasters(unit) if unit is not None else None
+                l["cost"] = cost_piasters(unit * l["qty_base"]) if unit is not None else None
+            l["margin"] = l["net"] - l["cost"] if l["cost"] is not None else None
+
     def _hospital_cost(self, ctx: Context, allocations: list) -> Decimal | None:
         """Exact piasters: the hospital lots' own cost of these allocations; None when any has no cost (unknown)."""
         from ..inventory.hospital_store import lot_cost
@@ -1714,13 +1811,25 @@ class Sales:
         return self.get(ctx, sid)
 
     # ------------------------------------------------------------ home delivery
-    def delivery_status(self, ctx: Context, sid: str, status: str) -> dict:
-        """out -> delivered -> settled. 'settled' = the courier handed the cash: it enters the drawer now."""
+    def delivery_status(self, ctx: Context, sid: str, status: str, *, confirm_old: bool = False,
+                        confirm_shift: str | None = None) -> dict:
+        """out -> delivered -> settled. 'settled' = the courier handed the cash: it enters the drawer now.
+
+        Review of 15/12/2026 (P1-1): an invoice from an older shift or day asks first, with its sale date and
+        amount, before its cash is added to the drawer that is open now — «وصل المبلغ» is the only cheap exit
+        for those invoices and the close waits on them, so it is exactly where a wrong drawer picks up money.
+        confirm_old is the cashier's yes, sent back after the screen showed him the date and the amount.
+        confirm_shift is the drawer that question named. The yes is for THAT drawer and only that one: inside the
+        posting transaction it is compared with the receiving shift resolved now, and any explicit mismatch asks again
+        with the current drawer and writes nothing — including when the money would have landed on the selling till's
+        own drawer, because the till can be rebound to another register between the question and the yes. The client
+        never chooses the drawer; it only says which one it saw."""
         ctx.require("sales.create")
         if status not in ("delivered", "settled"):
             raise ValidationFailed(msg("sale.delivery_state_invalid"))
         with self.db.transaction():
-            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by"
+            d = self.db.one("SELECT d.*, s.status sale_status, s.branch_id, s.sale_no, s.shift_id, s.created_by,"
+                            " s.completed_at"
                             " FROM sale_deliveries d"
                             " JOIN sales s ON s.id=d.sale_id WHERE d.sale_id=? AND d.org_id=?", (sid, ctx.org_id))
             if not d or d["sale_status"] != "completed":
@@ -1733,8 +1842,35 @@ class Sales:
                     # B2 review P1: a sale in no shift yet joins the open one; with none open (a 0-cash delivery
                     # records nothing) its card / wallet / credit amount would belong to no shift ever
                     cash.require_open_shift(self.db, ctx, d["branch_id"])
+                # Only a hand-in that carries cash picks a drawer: a cashless delivery records nothing, so it must not
+                # be refused for want of an open shift it never needed (it settled with no cash row before this patch)
+                if d["cash_due"] > 0:
+                    # review of 15/12/2026 (P1-3): the hand-in counts toward the drawer that RECEIVES the cash, so
+                    # the drawer the question names is the caller's own open shift, never the selling register's
+                    receiving = cash.require_open_shift(self.db, ctx, d["branch_id"])
+                    # a yes counts only for the drawer it names; a yes naming another drawer always asks again, even
+                    # when the receiving drawer is the sale's own (the till may have been rebound to another register
+                    # after the question was shown). A fresh click carries no name and keeps its one-step path; the
+                    # route never sends confirm_old without the name, so a bare yes cannot arrive from a screen.
+                    stale = confirm_old and confirm_shift is not None and confirm_shift != receiving
+                    if stale or (not confirm_old and _settles_into_another_drawer(self.db, d, receiving)):
+                        # registers are keyed (org_id, branch_id, id): the join takes all three, so two branches
+                        # that each have a register 2 can never name each other's drawer
+                        drawer = self.db.one("SELECT r.name FROM cash_shifts s JOIN registers r"
+                                             " ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+                                             " WHERE s.id=? AND s.org_id=?", (receiving, ctx.org_id))
+                        # the second question says the drawer changed: the same lead-in twice reads as a repeat
+                        text = (msg("sale.old_delivery_drawer_changed", sale_no=d["sale_no"], amount=egp(d["cash_due"]))
+                                if stale else
+                                msg("sale.old_delivery_confirm", sale_no=d["sale_no"], amount=egp(d["cash_due"])))
+                        raise Conflict(
+                            text,
+                            code="old_delivery_confirm",
+                            details={"sale_no": d["sale_no"], "sale_date": d["completed_at"],
+                                     "amount": d["cash_due"], "shift_id": receiving,
+                                     "register_name": drawer["name"] if drawer else None})
                 shift = cash.record(self.db, ctx, d["cash_due"], "sale", sid, f"تسليم مبلغ توصيل الفاتورة {d['sale_no']}",
-                                    branch_id=d["branch_id"], shift_id=d["shift_id"]) \
+                                    branch_id=d["branch_id"]) \
                     or cash.open_shift_id(self.db, ctx, d["branch_id"])
                 # completed while no shift was open: it belongs to the shift its cash came into (#324 M9)
                 if shift:
@@ -1895,8 +2031,13 @@ class Sales:
                     if take <= 0:
                         continue
                     if not is_service:
+                        # the units go back at the cost they left with (the sale's own allocation), so the shelf
+                        # cost is reweighed the way a purchase reweighs it (owner 05/12/2026); a line whose cost was
+                        # never known passes None and changes nothing
                         inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=take,
                                                 batch_id=a["batch_id"], movement_type="sale_return",
+                                                unit_cost=(Decimal(a["unit_cost"])
+                                                           if a["unit_cost"] is not None else None),
                                                 ref_type="sale", ref_id=sid, ref_line_id=line_id,
                                                 branch_id=s["branch_id"], note=reason)
                     self.db.execute("UPDATE sale_allocations SET returned_qty=returned_qty+? WHERE id=?",
@@ -2119,9 +2260,11 @@ class Sales:
             return []
         ids: list[str] = []
         args_base = (ctx.org_id,)
+        by_number: set[str] = set()
         if term.isdigit() and len(term) <= 9:
             ids += [r["id"] for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND status='completed' AND sale_no=?"
                                                  " ORDER BY completed_at DESC LIMIT ?", (*args_base, int(term), limit))]
+            by_number = set(ids)
         # M-022: both lookups start from the item or the customer (a handful of rows, by index) and only then
         # read the sales; they used to start from every completed sale of the pharmacy and read every line of each
         # (two sales completed at the same instant keep a fixed order: newest time, then highest id, so a limit never hides one by chance)
@@ -2144,6 +2287,13 @@ class Sales:
             try:
                 sale = self.get(ctx, sid)
             except Forbidden:
+                # UI P1-1 (full review 15/12): a colleague's invoice is not silently missing any more. The person
+                # learns it exists and who sold it — never its items or amounts — and opens it with an approval.
+                # only for the number he was handed: an item code or a customer's phone does not list who sold
+                # to whom (review of item 8)
+                stub = self._colleague_stub(ctx, sid) if sid in by_number else None
+                if stub:
+                    out.append(stub)
                 continue
             age = (self.today - _local_date(sale["completed_at"])).days
             lines = []
@@ -2158,6 +2308,20 @@ class Sales:
                         "paid_cash": sale["paid_cash"], "on_credit": sale["on_credit"], "paid_card": sale["paid_card"],
                         "age_days": age, "in_window": age <= days, "window_days": days, "lines": lines})
         return out
+
+    def _colleague_stub(self, ctx: Context, sid: str) -> dict | None:
+        """One line for an invoice another person sold that this person may not open (UI P1-1): its number,
+        time and seller only. No items, no amounts, no customer. Only for a person who can read his own
+        invoices, so nothing new is shown to anyone who could not search at all."""
+        if not ctx.can("sales.read"):
+            return None
+        r = self.db.one("SELECT s.id, s.sale_no, s.status, s.completed_at, s.created_by, u.full_name seller FROM sales s"
+                        " LEFT JOIN users u ON u.id=s.created_by WHERE s.id=? AND s.org_id=? AND s.branch_id IS ?",
+                        (sid, ctx.org_id, ctx.branch_id))
+        if not r or r["created_by"] == ctx.user_id:
+            return None
+        return {"id": r["id"], "sale_no": r["sale_no"], "status": r["status"], "completed_at": r["completed_at"],
+                "seller": r["seller"], "other_seller": True}
 
     # ------------------------------------------------------------ part 3 item 6a: return + replacement in one go
     def return_quote(self, ctx: Context, sid: str, lines: dict[str, int], *, refund_method: str,
@@ -2212,7 +2376,7 @@ class Sales:
                  request_id: str | None = None, safety_decisions: dict[int, str] | None = None,
                  confirm_below_cost: bool = False, expected_new_total: int | None = None,
                  cost_reason: str | None = None, refund_channel_id: str | None = None,
-                 expected_refund_due: list | None = None) -> dict:
+                 expected_refund_due: list | None = None, credit_only_reason: str | None = None) -> dict:
         """A sale return and its replacement sale as ONE operation (one transaction: both or neither).
 
         The returned value R follows every rule of `return_items` (window, who sold it, no-return sections, the
@@ -2308,7 +2472,8 @@ class Sales:
                 payments = [{"method": pay_method, "amount": extra, "channel_id": channel_id}] if extra else []
                 sale = self.complete(ctx, new_sid, payments=payments, version=version, request_id=request_id,
                                      safety_decisions=safety_decisions, confirm_below_cost=confirm_below_cost,
-                                     cost_reason=cost_reason, round_cash=False, _offsets=offsets)
+                                     cost_reason=cost_reason, round_cash=False, _offsets=offsets,
+                                     credit_only_reason=credit_only_reason)
                 for part in ret["refund_payments"]:
                     if part["method"] == "cash":
                         # The replacement posted its cash offset in this transaction.
@@ -2382,8 +2547,11 @@ class Sales:
             for a in self.db.all("SELECT a.*, l.item_id FROM sale_allocations a JOIN sale_lines l"
                                  " ON l.id=a.sale_line_id JOIN items i ON i.id=l.item_id WHERE l.sale_id=? AND i.is_service=0",
                                  (sid,)):
+                # a void puts the units back exactly as a return does, at the cost they left with
                 inventory.post_movement(self.db, ctx, item_id=a["item_id"], qty_delta=a["qty_base"],
                                         batch_id=a["batch_id"], movement_type="sale_return",
+                                        unit_cost=(Decimal(a["unit_cost"])
+                                                   if a["unit_cost"] is not None else None),
                                         ref_type="sale_void", ref_id=sid, branch_id=s["branch_id"], note=reason)
             # the courier branch only for a delivery sale: a store sale may still carry a delivery draft row
             # (made delivery, then back to store), and its cash IS in the drawer and must leave it on void
@@ -2466,9 +2634,11 @@ class Sales:
 
     # ------------------------------------------------------------ reports
     def list_sales(self, ctx: Context, *, day: str | None = None, sale_no: int | None = None,
-                   limit: int = 200, date_from: str | None = None, date_to: str | None = None) -> list[dict]:
+                   limit: int = 200, date_from: str | None = None, date_to: str | None = None,
+                   with_colleagues: bool = False) -> list[dict]:
         """Completed/voided invoices of one local day (default today), newest first;
-        or one invoice by its number."""
+        or one invoice by its number. `with_colleagues` (the «فواتير البيع» screen only): a number another person
+        sold comes back as a colleague line (UI P1-1); every other caller keeps the old row shape."""
         ctx.require("sales.read")
         q = ("SELECT s.id, s.sale_no, s.status, s.total, s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit,"
              " s.returned_total, s.completed_at, s.voided_at, c.name customer,"
@@ -2504,9 +2674,22 @@ class Sales:
             lo, hi = local_day_bounds(d)
             q += " AND s.completed_at>=? AND s.completed_at<?"
             params += [lo, hi]
+            # the same ceiling the date range has: a day is listed whole. At 200 a busy till's list (and the total
+            # the screen adds up from it, and the printed copy) stopped at the 200th invoice and said nothing
+            # (review part أ, 21/12/2026: 205 invoices read as 200)
+            limit = 5000
         q += " ORDER BY s.completed_at DESC LIMIT ?"
         params.append(min(limit, 5000))
-        return [dict(r) for r in self.db.all(q, tuple(params))]
+        rows = [dict(r) for r in self.db.all(q, tuple(params))]
+        if with_colleagues and sale_no is not None and mine_only and not ctx.allowed("sales.return_others"):
+            # UI P1-1: the number someone else sold is told, not hidden (number, time and seller only)
+            for r in self.db.all("SELECT id FROM sales WHERE org_id=? AND branch_id=? AND status IN ('completed','voided')"
+                                 " AND sale_no=? AND created_by<>? ORDER BY completed_at DESC LIMIT 20",
+                                 (ctx.org_id, ctx.branch_id, sale_no, ctx.user_id)):
+                stub = self._colleague_stub(ctx, r["id"])
+                if stub:
+                    rows.append(stub)
+        return rows
 
     def day_summary(self, ctx: Context, day: str | None = None) -> dict:
         ctx.require("sales.read")

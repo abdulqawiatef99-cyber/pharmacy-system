@@ -13,7 +13,7 @@ from pathlib import Path
 from app.catalog import service as cat
 from app.inventory import service as inv
 from tests.helpers import OWNER_PW, needs_browser
-from tests.pos_browser import LOGIN, run_node
+from tests.pos_browser import LOGIN, QTY, run_node
 from tests.test_api import APICase
 
 WEB = Path(__file__).resolve().parent.parent / "app" / "web"
@@ -44,7 +44,7 @@ SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, code] = process.argv.slice(1);
-""" + LOGIN + r"""
+""" + LOGIN + QTY + r"""
   const out = {};
   const bub = () => p.locator('#tourBub');
   const title = async () => (await bub().count()) ? (await p.locator('#tourT').innerText()) : null;
@@ -84,8 +84,8 @@ const { chromium } = require('playwright');
   out.replay = await title();
   out.replayFocus = await p.evaluate(() => document.activeElement.id);
   await p.keyboard.type(code, { delay: 5 }); await p.keyboard.press('Enter');     // a scan right after the replay
-  await p.waitForFunction(() => /^2\b/.test(document.querySelector('table.cart tbody tr .qty b')?.innerText ?? ''), null, { timeout: 10000 });
-  out.replayScanQty = await p.locator('table.cart tbody tr .qty b').first().innerText();
+  await p.waitForFunction(() => /^2\b/.test(lineQty(document.querySelector('table.cart tbody tr'))), null, { timeout: 10000 });
+  out.replayScanQty = await p.evaluate(() => lineQty(document.querySelector('table.cart tbody tr')));
   // keyboard users: Tab to the replay button and press Enter; the focus still goes back to the search box
   await p.keyboard.press('Escape');
   await p.locator('[data-tour-replay="pos"]').focus(); await p.keyboard.press('Enter');

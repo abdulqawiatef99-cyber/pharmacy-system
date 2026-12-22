@@ -188,16 +188,70 @@ def _own_label(db: Database, org_id: str, q: str) -> dict | None:
     return None
 
 
-def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | None = None) -> dict:
+def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | None = None,
+           scan: bool = False) -> dict:
     """{'items': [...], 'hint': None | {'kind': 'layout', 'query': 'aspocid'}}.
-    Hidden items are left out for people without items.hidden."""
-    r = _search(db, ctx, q, limit, category)
+    Hidden items are left out for people without items.hidden.
+    scan=True: the query is a code off a scanner or the camera, and only what that code IS answers (see _scan)."""
+    r = _search(db, ctx, q, limit, category, scan)
     if not ctx.can("items.hidden"):
         r["items"] = [i for i in r["items"] if not i.get("hidden")]
     return r
 
 
-def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | None = None) -> dict:
+def _scan(db: Database, ctx: Context, q: str, limit: int) -> dict:
+    """A code that came off a barcode answers with the item it is, never with a name that looks like it.
+
+    The ordinary search is right for typing: it falls back to names, to spelling guesses and to the other keyboard
+    layout. A scanner (or the camera) does not type - it reads a whole code - so those guesses are exactly wrong
+    here: a code nobody registered would come back as an item whose name happens to hold those digits, and the
+    sale screen would put that item on a customer's bill. Only a barcode (matched by GTIN through item_barcodes), a
+    GS1 2D code, a label this program printed, or an item code typed in full answers; anything else is
+    "not_registered" and the screen offers the name search instead.
+
+    A stopped item's barcode still answers, as it does in the plain search: the item is returned with its
+    status, and the sale screen refuses it with a message that names the item and says it is suspended. What this
+    function must not do is answer "not on any item", which names a different problem than the one the cashier has.
+    """
+    found: dict[str, dict] = {}
+    hint = None
+    code = gs1.parse(q)
+    if code:                                     # 2D code on the pack: GTIN + expiry + batch
+        keys = gs1.gtin_keys(code["gtin"])
+        for row in db.all(f"SELECT DISTINCT i.* FROM item_barcodes b JOIN items i ON i.id=b.item_id"
+                          f" WHERE b.org_id=? AND b.barcode IN ({','.join('?' * len(keys))})",
+                          (ctx.org_id, *keys)):
+            found.setdefault(row["id"], dict(row))
+        hint = {"kind": "gs1", **code}
+    else:
+        bc = normalize_barcode(q)
+        if bc and len(bc) >= 6 and bc == q:
+            keys = gs1.gtin_keys(bc)
+            for row in db.all(f"SELECT DISTINCT i.* FROM item_barcodes b JOIN items i ON i.id=b.item_id"
+                              f" WHERE b.org_id=? AND b.barcode IN ({','.join('?' * len(keys))})",
+                              (ctx.org_id, *keys)):
+                found.setdefault(row["id"], dict(row))
+        # one kind of answer, in the plain search's own order: a barcode, then this program's label, then the item
+        # code. Never a mix: digits that are one item's barcode and another item's code are the barcode's item
+        if not found:
+            own = _own_label(db, ctx.org_id, q)  # a label this program printed for an item with no barcode (#292)
+            if own:
+                found[own["id"]] = own
+        if not found:
+            codes = _exact_code(db, ctx.org_id, q)
+            # the code read in full answers alone, never together with its E-prefixed twin (_exact_code also
+            # matches E<code>, the E-Stock item moved without a code of its own): two answers for a label the shop
+            # printed would leave the cashier picking
+            for row in [r for r in codes if (r.get("code") or "").lower() == q.lower()] or codes:
+                found.setdefault(row["id"], row)
+    items = list(found.values())[:limit]
+    if not items and hint is None:
+        hint = {"kind": "not_registered", "code": q}
+    return {"items": items, "hint": hint}
+
+
+def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | None = None,
+            scan: bool = False) -> dict:
     ctx.require("items.read")
     q = (q or "").strip()[:100]
     if q.startswith("#"):
@@ -207,10 +261,12 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         # a code or barcode after the tag is looked up without the section: keep the tag's promise. A code
         # typed in full matches two items at most (the code, and E + the code), so two rows more are asked
         # for and an item outside the section never takes the place of one inside it
-        r = _search(db, ctx, rest, limit + 2, section["id"])
+        r = _search(db, ctx, rest, limit + 2, section["id"], scan)
         r["items"] = [i for i in r["items"] if i.get("category_id") == section["id"]][:limit]
         r["hint"] = r["hint"] or {"kind": "section", "section": section["name"]}
         return r
+    if scan:
+        return _scan(db, ctx, q, limit)
     if not q:
         csql, cparams = _cat_sql(category)
         rows = db.all(f"SELECT * FROM items WHERE org_id=? AND status='active'{csql}"

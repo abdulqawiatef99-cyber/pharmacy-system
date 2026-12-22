@@ -1,6 +1,7 @@
 """M-040: a hidden item stays hidden from staff without «رؤية وبيع الأصناف المخفية» (items.hidden) everywhere,
-not only on the item card: the order suggestion, stock health, the purchase plan, the smart order, the shortage
-list, the item's movements and branch stock, an offer check, and recording it in a stocktake.
+not only on the item card: the order suggestion, stock health, the purchase plan, the shortage list, the item's
+movements and branch stock, an offer check, and recording it in a stocktake. (The smart order was here too until
+smart_order() was deleted with N1 of the full review 15/12/2026: no route used it.)
 
 The owner (who holds items.hidden) still sees it on every one of them. Synthetic data only."""
 import json
@@ -14,7 +15,7 @@ from app.inventory import service as inv
 from app.inventory.counting import Counting
 from dataclasses import replace
 
-from app.procurement import purchase_plan, smart_order, suppliers
+from app.procurement import purchase_plan, suppliers
 from app.procurement.service import Procurement
 from app.sales.service import local_today
 from tests.helpers import DBTestCase
@@ -65,9 +66,6 @@ class HiddenItemForStaff(_HiddenItemCase):
 
     def test_purchase_plan(self):
         self.both(lambda c: purchase_plan.plan(self.db, c, scope="all"))
-
-    def test_smart_order(self):
-        self.both(lambda c: smart_order.smart_order(self.db, c, scope="all"))
 
     def test_shortages(self):
         self.both(lambda c: suppliers.shortages(self.db, c))
@@ -167,3 +165,38 @@ class HiddenItemOnTheOrderScreen(_HiddenItemCase):
         self.assertNotIn(NAME, staff_view)
         self.assertIn(purchase_plan.HIDDEN_LABEL, staff_view)
         self.assertIn(NAME, str(cnt.variances(self.ctx, sid)))
+
+
+class HiddenItemInTheSupplierMessageAndExcel(_HiddenItemCase):
+    """Re-review of #779 (P2): the supplier message and the order's Excel file are built on the server from the item
+    ids, so the masking on the order screen did not reach them: staff pressing either got the real name back."""
+    def setUp(self):
+        super().setUp()
+        self.sup = cat.create_supplier(self.db, self.ctx, name="مورد تجربة")
+        self.order = [{"item_id": self.i, "packs": 2}, {"item_id": self.shown, "packs": 1}]
+
+    def cells(self, ctx) -> list[str]:
+        from io import BytesIO
+        from openpyxl import load_workbook
+        wb = load_workbook(BytesIO(purchase_plan.order_xlsx(self.db, ctx, [{"supplier_id": self.sup, "lines": self.order}])))
+        return [str(c.value) for ws in wb.worksheets for row in ws.iter_rows() for c in row if c.value is not None]
+
+    def test_the_message(self):
+        staff = purchase_plan.message_draft(self.db, self.a, self.sup, self.order)
+        self.assertNotIn("HIDDENDRUG", staff)
+        self.assertIn(f"{purchase_plan.HIDDEN_LABEL} × 2 علبة", staff)       # the line stays, so nothing is lost
+        self.assertIn("SHOWNDRUG 5mg 10 tab × 1 علبة", staff)
+        self.assertIn(f"{NAME} × 2 علبة", purchase_plan.message_draft(self.db, self.ctx, self.sup, self.order))
+
+    def test_the_excel_file(self):
+        staff = self.cells(self.a)
+        self.assertFalse([v for v in staff if "HIDDENDRUG" in v])
+        self.assertIn(purchase_plan.HIDDEN_LABEL, staff)
+        self.assertIn("SHOWNDRUG 5mg 10 tab", staff)
+        self.assertIn(NAME, self.cells(self.ctx))
+
+    def test_the_name_at_the_supplier_too(self):
+        purchase_plan.remember_name(self.db, self.ctx, self.sup, self.i, "HIDDEN DRUG TAB")
+        self.assertNotIn("HIDDEN DRUG TAB", purchase_plan.message_draft(self.db, self.a, self.sup, self.order))
+        self.assertNotIn("HIDDEN DRUG TAB", self.cells(self.a))
+        self.assertIn("HIDDEN DRUG TAB", purchase_plan.message_draft(self.db, self.ctx, self.sup, self.order))

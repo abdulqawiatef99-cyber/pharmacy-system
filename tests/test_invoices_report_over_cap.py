@@ -4,12 +4,15 @@ from datetime import date
 from unittest import mock
 
 from app.core import people
+from app.core.clock import local_today
 from app.db import new_id
 from app.reports import invoices
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
+from tests.clockpin import pinned_day
 
-D = date.today().isoformat()
+D = local_today().isoformat()      # Cairo's day: the report's period is the pharmacy's, not the PC's
+load_tests = pinned_day(D)
 PW = "Staff-Pass-2026"
 
 

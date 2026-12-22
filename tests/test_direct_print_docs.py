@@ -193,7 +193,8 @@ class TestEveryPrintablePageCanBeFramed(DocCase):
     def test_every_printable_route_allows_the_program_to_frame_it(self):
         from app.api.app import PRINT_PAGES
         sale, rid = self.made_sale_and_return()
-        ids = {"/receipt/": sale["id"], "/return-receipt/": rid, "/shift-report/": self.closed_shift(),
+        shift = self.closed_shift()
+        ids = {"/receipt/": sale["id"], "/return-receipt/": rid, "/shift-report/": shift, "/shift-slip/": shift,
                "/supplier-return/": self.made_supplier_return(), "/labels": ""}
         self.assertEqual(set(ids), set(PRINT_PAGES), "a printable page was added without a test id here")
         for prefix, ident in ids.items():

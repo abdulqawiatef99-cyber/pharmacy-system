@@ -62,7 +62,8 @@ def run(body):
 
 
 KINDS = [("receipt", "/api/print/receipt/", "/receipt/"), ("return", "/api/print/return-receipt/", "/return-receipt/"),
-         ("shift", "/api/print/shift-report/", "/shift-report/"), ("supplier-return", "/api/print/supplier-return/", "/supplier-return/")]
+         ("shift", "/api/print/shift-report/", "/shift-report/"), ("supplier-return", "/api/print/supplier-return/", "/supplier-return/"),
+         ("shift-slip", "/api/print/shift-slip/", "/shift-slip/")]
 
 
 class TestPrintDocPaths(unittest.TestCase):
@@ -189,10 +190,13 @@ class TestEveryEntryPointIsWired(unittest.TestCase):
         for page in ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/"):
             self.assertNotRegex(JS, r'href="' + re.escape(page), page)           # no <a> to a printable page
         self.assertEqual(JS.count("window.open("), 1)                             # only the WhatsApp refill link (not a print)
-        self.assertEqual(len(re.findall(r"printInFrame\(", JS)), 5)               # definition, labels, and 3 deliberate page uses
+        self.assertEqual(len(re.findall(r"printInFrame\(", JS)), 5)               # definition, labels, 3 deliberate page uses
         uses = [m.group(0) for m in re.finditer(r"[^\n]*printInFrame\([^\n]*", JS)]
         self.assertEqual(sum("labels?items" in u for u in uses), 1)               # labels are outside this change
         self.assertEqual(sum("printInFrame(pageUrl)" in u for u in uses), 3)      # on purpose (printDoc, offer) / by the dialog button
+        # owner 20/12/2026: the short hand-over slip is no longer a page at all — it prints on the receipt printer
+        # like the other papers (the page drew «؟» through the printer's own driver), so nothing opens it directly
+        self.assertEqual(sum("shift-slip" in u for u in uses), 0)
 
     def test_each_entry_point(self):
         pins = {
@@ -208,15 +212,17 @@ class TestEveryEntryPointIsWired(unittest.TestCase):
             "A10 after a supplier return": 'printDoc("supplier-return", r.id);',
             "A11 supplier return list": '<button type="button" class="btn small secondary" data-print="supplier-return"',
             "A12 supplier return detail": '<button type="button" class="btn secondary" data-print="supplier-return"',
+            "A13 hand-over slip (shift screen)": 'withBusy(slip, () => printDoc("shift-slip", slip.dataset.slip, { modal: true }))',
+            "A14 hand-over slip (after closing)": 'else printDoc("shift-slip", r.id);',
         }
         for name, pin in pins.items():
             self.assertIn(pin, JS, name)
-        self.assertEqual(len(pins), 12)
+        self.assertEqual(len(pins), 14)
 
     def test_the_new_endpoints_are_routed(self):
         app = (Path(__file__).resolve().parent.parent / "app" / "api" / "app.py").read_text(encoding="utf-8")
         for r in ("/api/print/receipt/{id}", "/api/print/return-receipt/{id}", "/api/print/shift-report/{id}",
-                  "/api/print/supplier-return/{id}"):
+                  "/api/print/supplier-return/{id}", "/api/print/shift-slip/{id}"):
             self.assertIn(f'Route("{r}"', app)
 
 

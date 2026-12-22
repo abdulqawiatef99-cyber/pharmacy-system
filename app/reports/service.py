@@ -325,6 +325,9 @@ def home(db: Database, ctx: Context) -> dict:
     out["shift_open"] = bool(sh)
     if not sh:
         out["alerts"].append({"level": "warning", "text": "لا يوجد شيفت مفتوح — البيع النقدي متوقف", "link": "#/shift"})
+    from ..finance import change_count
+    if change_count.due(db, ctx):
+        out["alerts"].append({"level": "warning", "text": "حان موعد عدّ الفكة في هذه الخزينة", "link": "#/change-count"})
     if ctx.can("inventory.read"):
         soon = (today + timedelta(days=30)).isoformat()
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
@@ -338,8 +341,12 @@ def home(db: Database, ctx: Context) -> dict:
         short = db.one("SELECT count(*) c FROM items WHERE org_id=? AND shortage_at IS NOT NULL", (ctx.org_id,))["c"]
         if short:
             out["alerts"].append({"level": "warning", "text": f"{short} صنف مسجل ناقصًا", "link": "#/shortages"})
-    d = db.one("SELECT count(*) n, coalesce(sum(cash_due),0) c FROM sale_deliveries WHERE org_id=? AND status IN ('out','delivered')",
-               (ctx.org_id,)) if ctx.can("sales.create") else {"n": 0}
+    # this branch's couriers only: the money in a courier's hand belongs to the till that sold the invoice, and a
+    # second branch's delivery showed here as if it were this one's (review part أ, 21/12/2026)
+    d = db.one("SELECT count(*) n, coalesce(sum(d.cash_due),0) c FROM sale_deliveries d JOIN sales s"
+               " ON s.id=d.sale_id AND s.org_id=d.org_id WHERE d.org_id=? AND s.branch_id=?"
+               " AND d.status IN ('out','delivered')", (ctx.org_id, ctx.branch_id)) \
+        if ctx.can("sales.create") else {"n": 0}
     if d["n"]:
         out["alerts"].append({"level": "info", "text": f"{d['n']} توصيلة مفتوحة — {d['c'] / 100:,.2f} ج مع مندوب التوصيل", "link": "#/pos"})
     if ctx.can("expenses.approve"):
@@ -359,6 +366,13 @@ def home(db: Database, ctx: Context) -> dict:
         if ctx.can("sales.read") else 0
     if r:
         out["alerts"].append({"level": "info", "text": f"{r} عميل اقترب موعد طلبهم الشهري", "link": "#/customers"})
+    from ..staff import messages as staff_messages
+    if ctx.can(staff_messages.PERM):          # a task that was read leaves the top bar, never this list, until it is done
+        t = staff_messages.summary(db, ctx)
+        if t["overdue"]:
+            out["alerts"].append({"level": "error", "text": f"{t['overdue']} مهمة متأخرة مطلوبة منك", "link": "#/messages"})
+        if t["open_tasks"] > t["overdue"]:
+            out["alerts"].append({"level": "info", "text": f"{t['open_tasks'] - t['overdue']} مهمة مفتوحة مطلوبة منك", "link": "#/messages"})
     if ctx.can("notifications.read"):
         out["notifications_unread"] = notify.unread_count(db, ctx)
     return out

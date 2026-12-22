@@ -314,7 +314,8 @@ def _counts(db: Database) -> dict:
 # their non-secret values (never a key or a token) only so a restore can tell the owner which ones did NOT come
 # back with it and must be set again on this PC. They are never applied from a backup.
 DEVICE_FILES = {"backup_settings.json": ("interval_min", "keep_last", "keep_daily", "keep_weekly", "on_shift_close",
-                                         "offsite_dir"),
+                                         "offsite_dir", "offsite_keep_last", "offsite_keep_daily",
+                                         "offsite_keep_weekly"),
                 "network.json": ("lan",)}
 XZ_PRESET = 1          # measured on a real pharmacy: 102 MB -> ~14 MB in ~4 s
 ESTOCK_ARCHIVE = "estock-archive.sqlite"     # owner data next to the database: it goes into every backup
@@ -442,6 +443,12 @@ def _extract_db(z: zipfile.ZipFile, tmp: str) -> Path:
     return target
 
 
+# The folders a registered original can live in under its pharmacy's own folder: a transfer screenshot, and a
+# picture sent to the shortage book (14/12/2026). A folder that is not named here is not a known layout, and a
+# backup carrying it is refused rather than guessed at.
+ORG_FOLDERS = ("transfers", "shortage-book")
+
+
 def _member_of(row: dict) -> str | None:
     """The archive member of a registered original (the layout _attachment_checks accepts), or None."""
     org = str(row["org_id"])
@@ -450,8 +457,8 @@ def _member_of(row: dict) -> str | None:
         return None
     if stored.parent.name == org:
         return f"uploads/{org}/{stored.name}"
-    if stored.parent.name == "transfers" and stored.parent.parent.name == org:
-        return f"uploads/{org}/transfers/{stored.name}"
+    if stored.parent.name in ORG_FOLDERS and stored.parent.parent.name == org:
+        return f"uploads/{org}/{stored.parent.name}/{stored.name}"
     return None
 
 
@@ -459,7 +466,7 @@ def _attachment_checks(db: Database, z: zipfile.ZipFile) -> list[tuple[dict, str
     """(source row, problem or None) for every registered original, legacy ZIPs included.
 
     Stored paths are metadata only: never open an old machine's absolute path.
-    Both writers use org/name or org/transfers/name beneath the upload root.
+    Every writer uses org/name or org/<folder>/name beneath the upload root (ORG_FOLDERS).
     """
     out = []
     for row in db.all("SELECT id, org_id, filename, storage_path, size_bytes, sha256 FROM source_files"):
@@ -473,8 +480,8 @@ def _attachment_checks(db: Database, z: zipfile.ZipFile) -> list[tuple[dict, str
             continue
         if parent.name == org:
             member = f"uploads/{org}/{stored.name}"
-        elif parent.name == "transfers" and parent.parent.name == org:
-            member = f"uploads/{org}/transfers/{stored.name}"
+        elif parent.name in ORG_FOLDERS and parent.parent.name == org:
+            member = f"uploads/{org}/{parent.name}/{stored.name}"
         else:
             out.append((row, f"unknown attachment layout for source {row['id']}"))
             continue
@@ -630,6 +637,9 @@ _SETTING_LINES = {
     "keep_last": ("عدد آخر النسخ المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
     "keep_daily": ("نسخ الأيام المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
     "keep_weekly": ("نسخ الأسابيع المحفوظة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "offsite_keep_last": ("عدد آخر النسخ على الفلاشة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "offsite_keep_daily": ("نسخ الأيام على الفلاشة", str, "من الإعدادات ← النسخ الاحتياطي"),
+    "offsite_keep_weekly": ("نسخ الأسابيع على الفلاشة", str, "من الإعدادات ← النسخ الاحتياطي"),
     "on_shift_close": ("نسخة مع قفل الشيفت", _yes_no, "من الإعدادات ← النسخ الاحتياطي"),
     "lan": ("موبايلات على واي فاي الصيدلية", _yes_no, "من صفحة البرنامج لو محتاجها"),
 }
@@ -756,6 +766,10 @@ def create(db: Database, upload_dir: Path, dest_dir: Path, *, tag: str = "",
         manifest = {"created_at": datetime.now().isoformat(timespec="seconds"), "counts": counts,
                     "db_sha256": _sha256(snap), "db_bytes": snap.stat().st_size, "format": 2,
                     "audit_head": head}
+        # SA-05 (full review 15/12): which PC wrote it, so the restore screen can say «made on another PC»
+        from . import data_home
+        if data_home.this_pc():
+            manifest["device"] = data_home.this_pc()
         if warnings:
             manifest["warnings"] = warnings
         if audit_anchor_missing:
@@ -855,7 +869,7 @@ def inspect_file(archive: Path) -> dict:
     file costs nothing. `ok` means the restore would accept it (with the warnings shown, if any)."""
     archive = Path(archive)
     out = {"bytes": 0, "created_at": None, "pharmacy": None, "items": None, "last_sale_at": None,
-           "counts": None, "problems": [], "warnings": [], "ok": False}
+           "counts": None, "problems": [], "warnings": [], "ok": False, "device": None, "other_device": None}
     try:
         out["bytes"] = archive.stat().st_size
     except OSError:
@@ -869,6 +883,13 @@ def inspect_file(archive: Path) -> dict:
     for key in ("pharmacy", "items", "last_sale_at"):
         out[key] = shown.get(key)
     out["ok"] = not blocking(info)
+    # SA-05: a backup written on another PC is told, never refused (a new PC after a disk failure is the normal
+    # case). An old backup without the name says nothing.
+    from . import data_home
+    made_on = str(info.get("device") or "").strip()
+    out["device"] = made_on or None
+    here = data_home.this_pc()
+    out["other_device"] = made_on if made_on and here and not data_home.same_pc(made_on, here) else None
     return out
 
 

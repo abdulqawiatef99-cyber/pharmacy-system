@@ -335,8 +335,8 @@ class TestTopbarPlacesLayout(APICase):
                 # --invoice-header already subtracts the bar's height from the top. The guard for the
                 # --invoice-bottom fix is the 700px purchase dock further down.
                 self.assertGreaterEqual(m["bodyPad"]["bottom"],
-                                        m["topbar"]["height"] + m["alert"]["height"] + m["dhikr"]["height"] - 2,
-                                        f"{pre}bottom: the page does not reserve the three strips {m['bodyPad']}")
+                                        m["topbar"]["height"] + m["alert"]["height"] - 2,
+                                        f"{pre}bottom: the page does not reserve the bar and the strip {m['bodyPad']}")
             # neither strip ever runs under the bar, whichever side it stands on and whichever way the screen reads
             for name in ("alert", "dhikr"):
                 if m[name]:
@@ -351,11 +351,16 @@ class TestTopbarPlacesLayout(APICase):
                 self.assertGreaterEqual(m2["done"]["top"], 0, f"{pre}{pos} {where}: the button starts above the screen")
                 self.assertLessEqual(m2["done"]["bottom"], m2["page"]["vh"] + 1,
                                      f"{pre}{pos} {where}: the button runs past the bottom of the screen {m2['done']}")
-                for strip in ("alert", "dhikr"):
-                    if m2[strip]:
-                        self.assertLessEqual(m2["done"]["bottom"], m2[strip]["top"] + 1,
-                                             f"{pre}{pos} {where}: إتمام البيع is under the {strip} strip "
-                                             f"({m2['done']} vs {m2[strip]})")
+                # the near-expiry strip is on the bottom edge, so the button has to end above it; the dhikr strip
+                # stands on the top edge (owner, note of 20/12), so the button has to start below that one
+                if m2["alert"]:
+                    self.assertLessEqual(m2["done"]["bottom"], m2["alert"]["top"] + 1,
+                                         f"{pre}{pos} {where}: إتمام البيع is under the expiry strip "
+                                         f"({m2['done']} vs {m2['alert']})")
+                if m2["dhikr"]:
+                    self.assertGreaterEqual(m2["done"]["top"], m2["dhikr"]["bottom"] - 1,
+                                            f"{pre}{pos} {where}: إتمام البيع reaches into the dhikr strip "
+                                            f"({m2['done']} vs {m2['dhikr']})")
                 self.assertAlmostEqual(m2["done"]["height"], places["top"]["done"]["height"], delta=1,
                                        msg=f"{pre}{pos} {where}: the button lost part of its press area "
                                            f"({m2['done']} vs {places['top']['done']})")

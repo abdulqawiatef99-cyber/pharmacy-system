@@ -54,7 +54,7 @@ def save_target(db: Database, ctx: Context, target: dict) -> dict:
                                    code="not_a_multiple")
         clean[k] = v
     if sum(clean.values()) > MAX_TOTAL:
-        raise ValidationFailed("الفكة أكبر من 10,000 ج: راجع الأرقام")
+        raise ValidationFailed(msg("shift.float_total_too_large"))
     before = get_target(db, ctx.org_id)
     with db.transaction():
         db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'float_target', ?)"
@@ -131,7 +131,11 @@ def report_extras(db: Database, ctx: Context, s: dict) -> dict:
                " AND action='cash.float_split' ORDER BY at DESC LIMIT 1", (ctx.org_id, s["id"]))
     if a:
         kept = json.loads(a["after_json"] or "{}")
+    from . import delivery_credit
     return {"credit_sales": credit, "discount_by_user": disc, "float_split": kept,
+            # delivery cash recorded in this shift by mistake and corrected after its close: that much of the
+            # recorded difference is no real shortage
+            "delivery_corrections": delivery_credit.of_shift(db, ctx.org_id, s["id"]),
             "float_short": float_short(db, ctx.org_id, s["id"]),
             "float_target": float_target(db, ctx.org_id, s["id"]),
             "float_reason": float_reason(db, ctx.org_id, s["id"])}
@@ -220,6 +224,9 @@ def _target_for(counted: dict, amount: int, *, largest_first: bool = True) -> di
 
 # ------------------------------------------------------------------------------ difference hunt (U2-29)
 EDIT_ACTIONS = ("sale.details", "sale.invoice_discount", "sale.contract_repriced", "sale.transfer_review")
+NO_CAUSE = "مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الخزينة من غير ما تتسجل"
+
+
 def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
     """Where a drawer difference usually comes from, listed for the owner: cash sales in piaster fractions no
     coin can pay, sales paid without cash that opened the drawer, sales whose payments do not add up to the
@@ -267,6 +274,37 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         "SELECT m.kind, m.amount, m.note, m.created_at, u.full_name by_name FROM cash_movements m LEFT JOIN users u"
         " ON u.id=m.created_by WHERE m.shift_id=? AND m.org_id=? AND m.kind IN ('refund','void','payout','deposit')"
         " ORDER BY m.created_at", (shift_id, ctx.org_id))]
+    # Owner 14/12/2026 («نراجع العجز ده كله بالتفصيل»): every row that made up the expected cash, named one by one,
+    # so what he reads here adds up to the figure on the close — the same rows `_expected()` sums. And the delivery
+    # invoices of an OLDER shift whose cash was recorded into THIS one: once the sale's own shift is closed, the
+    # settlement lands on the open shift of the same register (`cash._movement_shift`, Codex C3), so this shift's
+    # expected cash grows by it. That is right when the courier's money really went into this drawer now; when the
+    # money had gone in long before (28 old invoices marked on 10/12/2026), the count comes short by exactly it.
+    ledger = [dict(r) for r in db.all(
+        "SELECT m.kind, m.amount, m.ref_id, m.note, m.created_at, u.full_name by_name FROM cash_movements m"
+        " LEFT JOIN users u ON u.id=m.created_by WHERE m.shift_id=? AND m.org_id=? ORDER BY m.created_at, m.rowid",
+        (shift_id, ctx.org_id))]
+    refs = sorted({r["ref_id"] for r in ledger if r["ref_id"]})
+    sales_of: dict[str, dict] = {}
+    for k in range(0, len(refs), 500):
+        part = refs[k:k + 500]
+        for x in db.all(f"SELECT s.id, s.sale_no, s.kind, s.completed_at, s.shift_id, d.status delivery, d.settled_at"
+                        f" FROM sales s LEFT JOIN sale_deliveries d ON d.sale_id=s.id AND d.org_id=s.org_id"
+                        f" WHERE s.org_id=? AND s.id IN ({','.join('?' * len(part))})", (ctx.org_id, *part)):
+            sales_of[x["id"]] = dict(x)
+    kinds = {"sale": "فاتورة بيع نقدي", "refund": "مرتجعة (خرج)", "void": "إلغاء فاتورة (خرج)",
+             "customer_payment": "تحصيل من عميل", "payout": "مصروف من الخزينة", "deposit": "إيداع في الخزينة"}
+    for r in ledger:
+        r["label"] = kinds.get(r["kind"], r["kind"])
+        x = sales_of.get(r["ref_id"] or "") or {}
+        r["sale_no"] = x.get("sale_no")
+        r["sale_id"] = x.get("id")
+        r["delivery"] = x.get("delivery")
+        r["settled_at"] = x.get("settled_at")
+        r["sold_at"] = x.get("completed_at")
+        r["old_shift"] = bool(r["delivery"] and x.get("shift_id") and x["shift_id"] != shift_id)
+    settled_here = [r for r in ledger if r["delivery"] and r["kind"] == "sale"]
+    old_shift_settlements = [r for r in settled_here if r["old_shift"]]
     frac_total = sum(x["paid_cash"] % 25 for x in sales)          # the part no coin can pay
     hints = []
     if fractions:
@@ -281,8 +319,23 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         hints.append(f"الدرج اتفتح باليد {len(manual)} مرة: راجع الأسباب")
     if moves:
         hints.append(f"{len(moves)} حركة مرتجع أو إلغاء أو صرف أو إيداع في الشيفت")
+    if old_shift_settlements:
+        hints.append(f"{len(old_shift_settlements)} فاتورة توصيل اتسجل «وصل المبلغ» وهي من شيفت قديم: "
+                     f"مبلغها اتضاف على المتوقع في الشيفت ده. لو الفلوس ماتحطتش في الخزينة في الشيفت ده، هتبان عجز بقيمتها")
+    from . import delivery_credit
+    fixed = delivery_credit.of_shift(db, ctx.org_id, shift_id)
+    if fixed:
+        hints.insert(0, msg("delivery_credit.hunt_hint").format(
+            amount=delivery_credit._egp(sum(x["cash_amount"] for x in fixed)), n=len(fixed)))
     if not hints:
-        hints.append("مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الخزينة من غير ما تتسجل")
+        hints.append(NO_CAUSE)
+    # the expected cash rebuilt from the rows below, so the owner can see it add up (opening + every movement)
+    movements_total = sum(r["amount"] for r in ledger)
     return {"shift_id": shift_id, "difference": s["difference"], "fractions": fractions,
             "fractions_piasters": frac_total, "noncash_drawer_open": noncash_open, "mismatch": mismatch, "edited_after_payment": edits,
-            "manual_openings": manual, "movements": moves, "hints": hints}
+            "manual_openings": manual, "movements": moves, "hints": hints,
+            "ledger": ledger, "ledger_total": movements_total,
+            "expected_from_ledger": s["opening_cash"] + movements_total,
+            "expected_saved": s["expected_cash"], "opening_cash": s["opening_cash"],
+            "delivery_settlements": settled_here, "old_shift_settlements": old_shift_settlements,
+            "delivery_corrections": fixed}

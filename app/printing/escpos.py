@@ -60,6 +60,14 @@ class PrinterError(RuntimeError):
     pass
 
 
+class ShapingMissing(PrinterError):
+    """This machine cannot join Arabic letters, so no Arabic receipt can be drawn here at all.
+
+    Its own class for the same reason as PrinterTooLong below: without it the sale receipt answered «راجع الطابعة
+    (التشغيل، الورق، الاتصال)» — a cable and a roll of paper — when the answer was a library missing from the
+    program on this PC. The printer is fine; the copy of the program is not complete."""
+
+
 class PrinterTooLong(PrinterError):
     """The paper asked for is longer than the printer can be given (check_length).
 
@@ -85,6 +93,18 @@ def shaping_available() -> bool:
     return bool(features.check("raqm"))
 
 
+def shaping_version() -> str | None:
+    """The version of the Arabic shaping library on this machine (raqm), or None when it is not there.
+
+    Without it no Arabic receipt can be drawn here: the renderer refuses rather than print letters that are not
+    joined (ShapingMissing), so the cashier is told the real cause and prints the invoice from the screen. Whoever
+    asks whether this copy can shape Arabic reads it here, without a terminal."""
+    try:
+        return features.version("raqm") or None
+    except (ValueError, AttributeError):        # an older Pillow without features.version
+        return None
+
+
 def upper_en(value: str | None) -> str:
     """UX-26 (owner 26/11): English letters in capitals on paper; Arabic and signs such as µ are left alone."""
     return re.sub(r"[a-z]+", lambda m: m.group(0).upper(), value or "")
@@ -105,9 +125,22 @@ ReceiptRow = tuple[str, str, str | tuple[str, ...]]
 RECEIPT_TEMPLATES = ("detailed", "compact", "large")
 
 
+def _cell_dir(i: int, value: str, heading: bool, lang: str) -> str:
+    """Which way one cell is drawn. A heading row follows the receipt's language — English column titles read
+    left to right, as the receipt they belong to does. An item name follows its own letters; the figures are
+    always left to right, and the quantity («2 box») follows the paper."""
+    if heading:
+        return "ltr" if lang == "en" else "rtl"
+    if i == 1:
+        return text_direction(value)
+    if i == 2:
+        return "ltr" if lang == "en" else "rtl"
+    return "ltr"
+
+
 def render_receipt(lines: list[ReceiptRow], width: int = DOTS_80MM, font_path: str | None = None,
                    *, template: str = "detailed", header: Image.Image | None = None,
-                   footer_codes: tuple[Image.Image, ...] = ()) -> Image.Image:
+                   footer_codes: tuple[Image.Image, ...] = (), lang: str = "ar") -> Image.Image:
     """Lay out receipt rows in printer dots. Pillow/raqm shapes and reorders each cell."""
     from functools import cache
 
@@ -115,7 +148,7 @@ def render_receipt(lines: list[ReceiptRow], width: int = DOTS_80MM, font_path: s
     from .labels import bold_font
 
     if not shaping_available():
-        raise PrinterError("مكتبة تشكيل الحروف العربية (raqm) غير متاحة؛ الإيصال العربي سيظهر مقطعًا")
+        raise ShapingMissing("the Arabic shaping library (raqm) is not on this machine")
     fp = font_path or find_font()
     bold_path = bold_font(fp)
     size = 24 if width >= DOTS_80MM else 20
@@ -191,8 +224,7 @@ def render_receipt(lines: list[ReceiptRow], width: int = DOTS_80MM, font_path: s
             heading = kind == "columns"
             n = size - 2
             h = max(cell(value, edges[i + 1] + 3, edges[i] - 3, n,
-                         bold=heading, direction="ltr" if not heading and i in (0, 3, 4)
-                         else text_direction(value) if not heading and i == 1 else "rtl",
+                         bold=heading, direction=_cell_dir(i, value, heading, lang),
                          single=heading or i in (0, 3, 4))
                     for i, value in enumerate(values))
             y += h + gap
@@ -568,17 +600,21 @@ def _unit(name: str | None, default: str) -> str:
     return name if name not in (None, "", "unit", "pack") else default
 
 
-def qty_parts(l: dict) -> tuple[int, int, str, str]:
+def qty_parts(l: dict, lang: str = "ar") -> tuple[int, int, str, str]:
     """(boxes, loose units, box name, unit name) of a sold line: the unit it was sold in (U2-24), never only
-    the base units («6 شريط» for one box)."""
+    the base units («6 شريط» for one box).
+
+    The language changes only the *default* unit words («علبة»/«وحدة»): a name the pharmacy stored on the item
+    («علبة كبيرة», «شريط») is its own words and comes back exactly as stored, in either language."""
     it, q = l["item"], l["qty_base"]
     ps = max(1, it.get("pack_size") or 1)
-    pack, unit = _unit(it.get("pack_unit"), "علبة"), _unit(it.get("base_unit"), "وحدة")
+    pack_default, unit_default = ("box", "unit") if lang == "en" else ("علبة", "وحدة")
+    pack, unit = _unit(it.get("pack_unit"), pack_default), _unit(it.get("base_unit"), unit_default)
     return (q // ps, q % ps, pack, unit) if ps > 1 else (0, q, pack, unit)
 
 
-def qty_text(l: dict) -> str:
-    b, u, pack, unit = qty_parts(l)
+def qty_text(l: dict, lang: str = "ar") -> str:
+    b, u, pack, unit = qty_parts(l, lang)
     return " + ".join(x for x in (f"{b} {pack}" if b else "", f"{u} {unit}" if u else "") if x) or "0"
 
 
@@ -598,12 +634,12 @@ def unit_price(l: dict) -> int | None:
     return (2 * gross + n) // (2 * n) if n else None
 
 
-def public_price_rows(line: dict) -> list[tuple[str, int | None, int]]:
+def public_price_rows(line: dict, lang: str = "ar") -> list[tuple[str, int | None, int]]:
     """Receipt rows share saved allocation prices across browser and thermal rendering."""
-    _, _, pack, unit = qty_parts(line)
+    _, _, pack, unit = qty_parts(line, lang)
     return [(f"{row['qty']} {pack if row['pack'] else unit}", row["price"], row["gross"])
             for row in line.get("official_prices", [])] or [
-                (qty_text(line), unit_price(line), line.get("gross", line["line_total"]))]
+                (qty_text(line, lang), unit_price(line), line.get("gross", line["line_total"]))]
 
 
 def _spread(line: dict, rows: list[tuple[str, int | None, int]], off: int) -> list[tuple[str, int | None, int]]:
@@ -624,7 +660,7 @@ def _spread(line: dict, rows: list[tuple[str, int | None, int]], off: int) -> li
     return out
 
 
-def discount_view(sale: dict, cfg: dict) -> dict:
+def discount_view(sale: dict, cfg: dict, lang: str = "ar") -> dict:
     """UX-26 (owner 26/11): what the receipt shows of the discounts. A hidden kind is folded into the lines, so the
     customer sees net amounts that add up to the same final total. item/invoice = None when hidden."""
     show_item, show_inv = cfg.get("show_item_discount", True), cfg.get("show_invoice_discount", True)
@@ -633,7 +669,7 @@ def discount_view(sale: dict, cfg: dict) -> dict:
         inv = line.get("invoice_share") or 0
         item = (line["discount"] - inv if line.get("discount") is not None else line.get("discount_amount") or 0)
         off = (0 if show_item else item) + (0 if show_inv else inv)
-        rows = public_price_rows(line)
+        rows = public_price_rows(line, lang)
         if off and line.get("gross") is None and not line.get("official_prices"):
             off = 0                       # an old line known only by its net total: nothing more to take off
         lines.append((line, _spread(line, rows, off) if off else rows, item if show_item else 0))
@@ -645,8 +681,12 @@ def discount_view(sale: dict, cfg: dict) -> dict:
             "item": item_total if show_item else None, "invoice": inv_total if show_inv else None, "shown": shown}
 
 
-def policy_text(n: int, restricted: bool) -> str:
-    """The return-policy line, the same on the thermal and the browser receipt (B1)."""
+def policy_text(n: int, restricted: bool, lang: str = "ar") -> str:
+    """The return-policy line, the same on the thermal and the browser receipt (B1), in the receipt's language."""
+    if lang == "en":
+        text = ("Returns are not available on this invoice" if n <= 0 else
+                f"Return within {n} day{'s' if n != 1 else ''} with this invoice")
+        return text + (" · Items marked ✱ cannot be returned or exchanged" if restricted else "")
     if n <= 0:
         text = "المرتجع غير متاح بهذه الفاتورة"
     else:
@@ -666,28 +706,38 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
                   cashier: str = "", given: int = 0, return_days: int | None = None) -> list[ReceiptRow]:
     """Build the thermal receipt from the saved sale and its public-price allocations."""
     cfg = cfg or {}
+    # جزء ج: the words the program writes on the customer's copy follow the print setting, the same one the
+    # browser receipt and the return slip already use. What the pharmacy typed (its name, its lines, its header,
+    # its footer, its own unit words) is never translated: it prints as typed, on either language.
+    rl = "en" if cfg.get("receipt_lang") == "en" else "ar"
+
+    def L(ar: str, en: str) -> str:
+        return en if rl == "en" else ar
+
     amount = _receipt_amount
     out = [("title", cfg.get("title") or org_name, "")]
     out.extend(("center", ln, "") for ln in cfg.get("lines") or () if ln)
     if cfg.get("header"):
         out.append(("center", cfg["header"], ""))
-    for key, label in (("tax_no", "رقم التسجيل الضريبي"), ("cr_no", "السجل التجاري")):
+    for key, label in (("tax_no", L("رقم التسجيل الضريبي", "Tax registration no.")),
+                       ("cr_no", L("السجل التجاري", "Commercial register"))):
         if cfg.get(key):
             out.append(("small", f"{label}: {cfg[key]}", ""))
-    out.extend([("rule", "", ""), ("small", f"فاتورة رقم {sale['sale_no']}", when)])
+    out.extend([("rule", "", ""), ("small", L(f"فاتورة رقم {sale['sale_no']}", f"Invoice {sale['sale_no']}"), when)])
     if cfg.get("show_cashier", True) and (seller or cashier):
         # UX-26 (owner 26/11): one name, the person who made the sale (the one who completed it if unknown)
-        out.append(("small", f"البائع: {seller or cashier}", ""))
+        out.append(("small", L(f"البائع: {seller or cashier}", f"Seller: {seller or cashier}"), ""))
     voided = sale.get("status") == "voided"
     if voided:                                   # the void slip (owner 04/12): what was cancelled, why, when, by whom
-        out.extend([("rule", "", ""), ("total", "إيصال إلغاء", ""), ("center", "الفاتورة دي ملغاة", "")])
+        out.extend([("rule", "", ""), ("total", L("إيصال إلغاء", "VOID RECEIPT"), ""),
+                    ("center", L("الفاتورة دي ملغاة", "This invoice is cancelled"), "")])
         if sale.get("void_reason"):
-            out.append(("small", f"السبب: {sale['void_reason']}", ""))
+            out.append(("small", L(f"السبب: {sale['void_reason']}", f"Reason: {sale['void_reason']}"), ""))
         if sale.get("voided_when"):
-            out.append(("small", f"اتلغت: {sale['voided_when']}", ""))
+            out.append(("small", L(f"اتلغت: {sale['voided_when']}", f"Voided: {sale['voided_when']}"), ""))
         if sale.get("voided_by_name"):
-            out.append(("small", f"ألغاها: {sale['voided_by_name']}", ""))
-        out.append(("center", "الأصناف دي رجعت المخزون", ""))
+            out.append(("small", L(f"ألغاها: {sale['voided_by_name']}", f"Voided by: {sale['voided_by_name']}"), ""))
+        out.append(("center", L("الأصناف دي رجعت المخزون", "These items went back to stock"), ""))
 
     customer, delivery = sale.get("customer") or {}, sale.get("delivery") or {}
     is_delivery = sale.get("kind") == "delivery"
@@ -695,17 +745,19 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
     if (customer and cfg.get("show_customer", True)) or is_delivery or is_credit:
         if customer.get("name"):
             code = customer.get("estock_code")
-            suffix = f" (كود {code})" if code is not None else ""
-            out.append(("customer", f"العميل: {customer['name']}{suffix}", ""))
+            suffix = L(f" (كود {code})", f" (code {code})") if code is not None else ""
+            out.append(("customer", L(f"العميل: {customer['name']}{suffix}",
+                                      f"Customer: {customer['name']}{suffix}"), ""))
         phone = delivery.get("phone") or customer.get("phone")
         address = delivery.get("address") or customer.get("address1")
         if phone:
-            out.append(("customer", f"موبايل: {phone}", ""))
+            out.append(("customer", L(f"موبايل: {phone}", f"Mobile: {phone}"), ""))
         if address and (is_delivery or is_credit):
-            out.append(("customer", f"العنوان: {address}", ""))
+            out.append(("customer", L(f"العنوان: {address}", f"Address: {address}"), ""))
 
     # owner 21/11 (review h-ux 2): «نقدي» not «كاش», «بطاقة» not «فيزا» (GLOSSARY), delivery is not a payment
-    method_names = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
+    method_names = ({"cash": "Cash", "card": "Card", "transfer": "Wallet", "credit": "Credit"} if rl == "en" else
+                    {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"})
     pays = sale.get("payments") or [
         {"method": method, "amount": sale[key]}
         for key, method in (("paid_cash", "cash"), ("paid_card", "card"),
@@ -715,11 +767,12 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
     methods = list(dict.fromkeys(method_names.get(p["method"], p["method"]) for p in pays))
     payment_type = " / ".join(methods)
     if payment_type:
-        out.append(("small", f"الدفع: {payment_type}", ""))
-    out.extend([("rule", "", ""), ("columns", "الصنف", ("م", "الكمية", "السعر", "الإجمالي"))])
+        out.append(("small", L(f"الدفع: {payment_type}", f"Payment: {payment_type}"), ""))
+    out.extend([("rule", "", ""), ("columns", L("الصنف", "Item"),
+                                   (L("م", "#"), L("الكمية", "Qty"), L("السعر", "Price"), L("الإجمالي", "Total")))])
 
     lines = sale["lines"]
-    view = discount_view(sale, cfg)
+    view = discount_view(sale, cfg, rl)
     number = pieces = 0
     for line, prices, line_discount in view["lines"]:
         item = line["item"]
@@ -743,57 +796,71 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
             dates = sorted({a["expiry_date"] for a in line.get("allocations") or () if a.get("expiry_date")})
             if dates:      # the month the way a person reads it (owner 05/12); two lots in one month are said once
                 months = dict.fromkeys(fmt_month(d) for d in dates)
-                out.append(("detail", f"الصلاحية: {' / '.join(months)}", ""))
+                out.append(("detail", L(f"الصلاحية: {' / '.join(months)}", f"Expiry: {' / '.join(months)}"), ""))
         bp = line.get("discount_bp") or 0
         if line_discount > 0 and cfg.get("template") != "compact":
             percent = f" {amount(bp).rstrip('0').rstrip('.')}%" if bp else ""
-            out.append(("detail", f"خصم{percent} −{amount(line_discount)}", ""))
+            out.append(("detail", L(f"خصم{percent} −{amount(line_discount)}",
+                                     f"Discount{percent} −{amount(line_discount)}"), ""))
 
     out.append(("rule", "", ""))
     if lines and cfg.get("show_item_count", True):
         kinds = {line.get("item_id") or i for i, line in enumerate(lines)}
-        out.append(("small", f"عدد الأصناف: {len(kinds)}", ""))
+        out.append(("small", L(f"عدد الأصناف: {len(kinds)}", f"Items: {len(kinds)}"), ""))
     if lines:
-        out.append(("small", f"عدد القطع: {pieces}", ""))
+        out.append(("small", L(f"عدد القطع: {pieces}", f"Pieces: {pieces}"), ""))
     if sale.get("subtotal") is not None:
-        out.append(("row", "الإجمالي قبل الخصم", amount(view["subtotal"])))
+        out.append(("row", L("الإجمالي قبل الخصم", "Subtotal"), amount(view["subtotal"])))
     if view["item"] is not None:
-        out.append(("row", "خصم الأصناف", amount(view["item"])))
+        out.append(("row", L("خصم الأصناف", "Item discount"), amount(view["item"])))
     if view["invoice"] is not None:
-        out.append(("row", "خصم الفاتورة", amount(view["invoice"])))
+        out.append(("row", L("خصم الفاتورة", "Invoice discount"), amount(view["invoice"])))
     total_discount = view["shown"]
     if sale.get("delivery_fee"):
-        out.append(("row", "رسوم التوصيل", amount(sale["delivery_fee"])))
+        out.append(("row", L("رسوم التوصيل", "Delivery fee"), amount(sale["delivery_fee"])))
     rounding = sale.get("rounding") or 0
     if rounding and cfg.get("show_rounding", False):      # UX-26: hidden by default; the total is the final amount
-        out.append(("row", "التقريب", ("+" if rounding > 0 else "") + amount(rounding)))
-    out.extend([("rule", "", ""), ("total", "المطلوب", amount(sale["total"] + rounding)), ("rule", "", "")])
+        out.append(("row", L("التقريب", "Rounding"), ("+" if rounding > 0 else "") + amount(rounding)))
+    out.extend([("rule", "", ""), ("total", L("المطلوب", "Total due"), amount(sale["total"] + rounding)),
+                ("rule", "", "")])
     for p in pays:
         label = method_names.get(p["method"], p["method"])
         channel = f" · {p['channel']}" if p.get("channel") else ""
         if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
-            label = "نقدي عند الاستلام"
+            label = L("نقدي عند الاستلام", "Cash on delivery")
         elif p["method"] != "credit":
-            label = "مدفوع " + label
+            label = L("مدفوع ", "Paid ") + label
         out.append(("row", label + channel, amount(p["amount"])))
     cash = sale.get("paid_cash") or 0
     if cfg.get("show_change", True) and cash and given > cash:
-        out.extend([("row", "المدفوع من العميل", amount(given)), ("total", "الباقي", amount(given - cash))])
+        out.extend([("row", L("المدفوع من العميل", "Customer paid"), amount(given)),
+                    ("total", L("الباقي", "Change"), amount(given - cash))])
     if total_discount > 0:
-        out.append(("center", f"وفّرت: {amount(total_discount)} ج", ""))
+        out.append(("center", L(f"وفّرت: {amount(total_discount)} ج", f"You saved: {amount(total_discount)} EGP"), ""))
     if is_credit:
         # Sales.get provides the invoice balances only while the account is unchanged.
         if customer.get("balance_before") is not None and customer.get("balance") is not None:
-            out.extend([("row", "الرصيد السابق", amount(customer["balance_before"])),
-                        ("row", "الرصيد الحالي", amount(customer["balance"]))])
+            out.extend([("row", L("الرصيد السابق", "Previous balance"), amount(customer["balance_before"])),
+                        ("row", L("الرصيد الحالي", "Current balance"), amount(customer["balance"]))])
 
     out.append(("rule", "", ""))
     if return_days is not None and cfg.get("show_return_policy", True) and not voided:
         restricted = any(line["item"].get("no_return") for line in lines)
-        out.extend(("small", part, "") for part in policy_text(return_days, restricted).split(" · "))
-    footer = (cfg.get("footer") or "").removeprefix("شكرًا لزيارتكم — ")
-    if footer and footer != "شكرًا لزيارتكم":
-        out.append(("center", footer, ""))
+        out.extend(("small", part, "") for part in policy_text(return_days, restricted, rl).split(" · "))
+    # the last line: the shipped sentence follows the receipt's language, the owner's own line prints as typed.
+    # A record without the flag is an old one, and its footer is his (settings.footer_for holds that rule).
+    from .settings import DEFAULT_FOOTER
+    footer_text = cfg.get("footer") or ""
+    own = cfg.get("footer_own")
+    if own is None:
+        own = bool(footer_text.strip()) and footer_text.strip() != DEFAULT_FOOTER
+    if rl == "en":
+        if own and footer_text.strip():
+            out.append(("center", footer_text, ""))
+    else:
+        footer = footer_text.removeprefix("شكرًا لزيارتكم — ")
+        if footer and footer != "شكرًا لزيارتكم":
+            out.append(("center", footer, ""))
     out.extend([("barcode", str(sale["sale_no"]), ""), ("footer_codes", "", ""),
-                ("center", "شكرًا لزيارتكم", "")])
+                ("center", L("شكرًا لزيارتكم", "Thank you for your visit"), "")])
     return out

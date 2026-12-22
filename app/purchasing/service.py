@@ -23,7 +23,9 @@ from .. import config as config_mod
 from ..catalog import gs1, matching, service as catalog
 from ..catalog.normalize import normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
+from ..core.backup import ORG_FOLDERS
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -33,8 +35,8 @@ from .importers import ai_vision, files
 from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
-                        "unit_net_price", "tax_amount", "tax_included", "line_total", "batch_no", "expiry_date",
-                        "raw_name", "distributor_margin"}
+                        "unit_net_price", "tax_amount", "unit_tax_milli", "tax_included", "line_total",
+                        "batch_no", "expiry_date", "raw_name", "distributor_margin"}
 EDITABLE_HEADER_FIELDS = {"supplier_id", "invoice_no", "invoice_date", "declared_total",
                           "extra_discount", "extra_tax", "notes", "pay_source", "pay_amount", "pay_ref"}
 PAY_CREDIT = "credit"          # on the supplier's account (آجل)
@@ -77,17 +79,47 @@ LIST_ORDERS = {
 
 # What a purchase price is made of (owner decision F1, 17/11: the price belongs to the owner). Removed from a
 # read answer for a person without costs.read, on an invoice that is no longer a draft (review M-039).
-COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "line_total")
+# pay_amount is the raw column of pay["amount"]: hiding "pay" alone left the paid-now figure in the answer.
+# What the balance beside a purchase line means: the pharmacy's own units that can be sold (not the Hikma
+# hospital store's lots, 0039, and not the expired ones, review M-009), and the expired units apart, exactly as the
+# item card reads them (app/catalog/card.py). Expects the item aliased `i`; two parameters each: today, branch.
+SELLABLE_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0)"
+                      " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                      " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
+                      " AND coalesce(b.owner,'pharmacy')='pharmacy')")
+EXPIRED_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END),0)"
+                     " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+                     " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
+                     " AND coalesce(b.owner,'pharmacy')='pharmacy')")
+
+# in a line's field_sources beside its fields' marks: the line tax as it was typed and the quantity it was typed for
+# ("6269/2"), kept from the first change of quantity until another tax is typed
+TAX_GIVEN = "tax_given"
+COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "unit_tax_milli", "line_total")
+# vat_total is the tax the button wrote and vat_undo is the same figures kept for «تراجع»: both are the invoice's
+# purchase price in another shape, so they leave with the rest of it (review of #775, 22/12/2026). What this reader saw
+# before the button existed stays as it was: the public total is only the sum of the public prices on his screen.
 COST_INVOICE_FIELDS = ("declared_total", "computed_total", "extra_discount", "extra_tax", "avg_discount_bp",
-                       "pay")
+                       "pay", "pay_amount", "vat_total", "vat_undo")
 
 
-def _hide_purchase_cost(inv: dict, lines: list[dict]) -> None:
+def _hide_purchase_cost(inv: dict, lines: list[dict], issues: list[dict]) -> None:
     for line in lines:
         for key in COST_LINE_FIELDS:
             line.pop(key, None)
+        if isinstance(line.get("field_sources"), dict):
+            line["field_sources"].pop(TAX_GIVEN, None)        # a tax and its quantity: the price at the item's rate
     for key in COST_INVOICE_FIELDS:
         inv.pop(key, None)
+    # An issue's figures are the same price: a total's declared / computed / difference, a line's expected / actual,
+    # a cost per unit, a line's amount (full review 15/12, N6). They leave the issues and what was accepted; the
+    # code, the message, the reason, who accepted it and when stay.
+    # The two tax messages carry the figures in their words (the tax, the expected tax, one box's share), and the rate
+    # beside them gives the net away: they say the same thing without them (Codex, #903).
+    for issue in (*issues, *inv.get("acknowledged_issues", ())):
+        issue.pop("details", None)
+        if issue.get("code") in ("line_tax_not_vat_rate", "line_tax_rounding") and issue.get("message"):
+            issue["message"] = validation.MESSAGES[issue["code"]]
 
 
 class Purchasing:
@@ -134,15 +166,19 @@ class Purchasing:
                         " purchase_invoices pi WHERE pi.org_id=f.org_id AND pi.source_file_id=f.id)",
                         (file_id, ctx.org_id))
         if not r:
-            raise NotFound("الملف غير موجود")
+            raise NotFound(msg("purchase.file_missing"))
         # the registered path is a record of where the file was written, not where to read it: after a restore
         # into another folder (or on another PC) the old absolute path may still exist, and reading it made a
         # restore look complete with the restored copy missing (#324 X26). Same layout as the backup uses.
         stored = PurePosixPath(str(r["storage_path"]).replace("\\", "/"))
-        sub = ("transfers",) if stored.parent.name == "transfers" else ()
+        # one record is shared by every screen that uploaded the same bytes, so its folder can be any of the
+        # known ones: a picture sent to the shortage book first and then used as an invoice is still that
+        # invoice's original (Codex on #800)
+        parent = stored.parent.name
+        sub = (parent,) if parent in ORG_FOLDERS and parent != r["org_id"] else ()
         path = self.s.upload_dir.joinpath(r["org_id"], *sub, stored.name)
         if stored.name in ("", ".", "..") or not path.is_file():
-            raise NotFound("ملف الفاتورة الأصلي غير موجود على هذا الجهاز")
+            raise NotFound(msg("purchase.file_original_missing"))
         return path.read_bytes(), r["mime_type"], r["filename"]
 
     # ------------------------------------------------------------ import
@@ -151,9 +187,9 @@ class Purchasing:
         ctx.require("purchases.create")
         accounts.require_feature(self.db, ctx, "purchasing")
         if not data:
-            raise ValidationFailed("الملف فارغ")
+            raise ValidationFailed(msg("purchase.file_empty"))
         if len(data) > self.s.max_upload_bytes:
-            raise ValidationFailed("حجم الملف أكبر من المسموح")
+            raise ValidationFailed(msg("purchase.file_too_large"))
         kind, mime = files.sniff(data, filename)
         if supplier_id:
             catalog.get_supplier(self.db, ctx, supplier_id)
@@ -163,7 +199,7 @@ class Purchasing:
             "SELECT pi.id FROM purchase_invoices pi JOIN source_files f ON f.id=pi.source_file_id"
             " WHERE pi.org_id=? AND f.sha256=? AND pi.status<>'cancelled'", (ctx.org_id, sha))
         if dup:
-            raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+            raise Conflict(msg("purchase.file_already_invoice"), code="duplicate_file",
                            details={"invoice_id": dup["id"]})
 
         extracted = files.extract_structured(kind, data)
@@ -217,7 +253,7 @@ class Purchasing:
     def _create_from_extraction(self, ctx: Context, ex: ExtractedInvoice, kind: str,
                                 file_id: str | None, supplier_id: str | None) -> str:
         if not ctx.branch_id:
-            raise ValidationFailed("لا يوجد فرع محدد للمستخدم")
+            raise ValidationFailed(msg("purchase.branch_missing"))
         if supplier_id:      # a supplier id typed by the caller: this pharmacy's own, or nothing is created (#324 S5/X11)
             self._own_supplier(ctx, supplier_id)
         # a supplier name read with low confidence is never linked by itself: the invoice's liability would go
@@ -234,7 +270,7 @@ class Purchasing:
         if supplier_id and ex.invoice_no:
             dup = self.duplicate_of(ctx, supplier_id, ex.invoice_no)
             if dup:
-                raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                raise Conflict(msg("purchase.invoice_number_duplicate"),
                                code="duplicate_invoice", details={"invoice_id": dup})
         inv_id = new_id()
         rows = []
@@ -244,7 +280,7 @@ class Purchasing:
         # inside a write transaction and are out of this patch's scope: _rematch (from update_header) and add_line.
         dup = self._duplicate_file_id(ctx, file_id)   # the same file twice: refuse before the matching work
         if dup:
-            raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+            raise Conflict(msg("purchase.file_already_invoice"), code="duplicate_file",
                            details={"invoice_id": dup})
         for n, l in enumerate(ex.lines, start=1):
             row = {
@@ -266,7 +302,7 @@ class Purchasing:
             # import_file before either draft existed, and both could be approved (#324 S18)
             dup = self._duplicate_file_id(ctx, file_id)
             if dup:
-                raise Conflict("هذا الملف سُجّل من قبل كفاتورة", code="duplicate_file",
+                raise Conflict(msg("purchase.file_already_invoice"), code="duplicate_file",
                                details={"invoice_id": dup})
             # the program's own serial (0041, owner: shown next to the supplier's invoice number), per branch
             self.db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'purchase',1)"
@@ -307,7 +343,7 @@ class Purchasing:
 
     def _own_supplier(self, ctx: Context, supplier_id: str) -> None:
         if not self.db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id)):
-            raise NotFound("المورد غير موجود")
+            raise NotFound(msg("purchase.supplier_missing"))
 
     def _apply_match(self, ctx: Context, row: dict, supplier_id: str | None) -> None:
         r = matching.match_line(self.db, ctx.org_id, raw_name=row["raw_name"],
@@ -332,7 +368,7 @@ class Purchasing:
             (inv_id, ctx.org_id))]
         comp = validation.computed_total(inv, lines)
         if comp is not None and abs(comp) > MAX_SAFE:
-            raise ValidationFailed("إجمالي الفاتورة أكبر من الحد المسموح")
+            raise ValidationFailed(msg("purchase.invoice_total_over_ceiling"))
         # lines being typed may still lack qty/total: sort without comparing None to int
         h = hashlib.sha256(json.dumps(sorted(
             # the distributor's margin only when there is one: invoices without it keep the hash they had (B3)
@@ -350,7 +386,7 @@ class Purchasing:
         ctx.require("purchases.read")
         r = self.db.one("SELECT branch_id FROM purchase_invoices WHERE id=? AND org_id=?", (inv_id, ctx.org_id))
         if not r:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("purchase.invoice_missing"))
         return replace(ctx, branch_id=r["branch_id"])
 
     def scan_item(self, ctx: Context, inv_id: str, raw: str) -> dict:
@@ -370,10 +406,15 @@ class Purchasing:
             (ctx.org_id, *keys, ctx.can("items.hidden")))
         items = [dict(row) for row in rows]
         if ctx.can("inventory.read"):
+            from ..sales.service import local_today
+            today = local_today().isoformat()
             for item in items:
-                item["stock_qty"] = self.db.one(
-                    "SELECT coalesce(sum(qty),0) q FROM stock_balances WHERE org_id=? AND branch_id=? AND item_id=?",
-                    (ctx.org_id, receiving.branch_id, item["id"]))["q"]
+                # the same balance the line shows: the pharmacy's sellable units, expired ones named apart
+                row = self.db.one("SELECT " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
+                                  " FROM items i WHERE i.id=? AND i.org_id=?",
+                                  (today, receiving.branch_id, today, receiving.branch_id, item["id"], ctx.org_id))
+                item["stock_qty"], item["expired_qty"] = row["stock_qty"], row["expired_qty"]
+                item["on_hand_qty"] = row["stock_qty"] + row["expired_qty"]
         return {"items": items, "hint": {"kind": "gs1", **code} if code else None}
 
     def last_supplier_discount(self, ctx: Context, inv_id: str, item_id: str) -> dict | None:
@@ -399,7 +440,7 @@ class Purchasing:
         r = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                         (inv_id, ctx.org_id))
         if not r:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("purchase.invoice_missing"))
         lines = [dict(x) for x in self.db.all(
             "SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=? ORDER BY line_no",
             (inv_id, ctx.org_id))]
@@ -410,8 +451,8 @@ class Purchasing:
         item_ids = {l["item_id"] for l in lines if l["item_id"]}
         items = {}
         for iid in item_ids:
-            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service"
-                             " FROM items WHERE id=? AND org_id=?",
+            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service,"
+                             " vat_bp FROM items WHERE id=? AND org_id=?",
                              (iid, ctx.org_id))
             if it:
                 items[iid] = dict(it)
@@ -424,7 +465,11 @@ class Purchasing:
         out = validation.validate(inv, lines, items=items, today=local_today(),
                                   short_expiry_days=self.s.short_expiry_days,
                                   total_tolerance=self.s.total_tolerance_piasters,
-                                  duplicate_no=dup_no, duplicate_content=dup_content)
+                                  duplicate_no=dup_no, duplicate_content=dup_content,
+                                  require_expiry=entry_settings.require_expiry(self.db, ctx.org_id),
+                                  # an inclusive line's total may carry its tax only while the VAT button is on:
+                                  # with the toggle off approval behaves exactly as it did before the decision
+                                  vat_button=entry_settings.vat_button_on(self.db, ctx.org_id))
         out += self._slow_before_expiry(ctx, inv, lines)
         if inv["supplier_id"] and any((l["bonus_qty"] or 0) > 0 for l in lines):
             # The screen hides bonus for a warehouse supplier (DEV-PUR); a bonus already on a line (supplier switched
@@ -512,17 +557,15 @@ class Purchasing:
             return None
         amount = net_total if plan["amount"] is None else plan["amount"]
         if amount > net_total:
-            raise ValidationFailed(f"المدفوع ({amount / 100:,.2f} ج) أكبر من إجمالي الفاتورة ({net_total / 100:,.2f} ج):"
-                                   " مستحيل، والدفعة المقدمة من شاشة دفع الموردين", code="pay_above_total")
+            raise ValidationFailed(msg("purchase.paid_over_total", paid=f"{amount / 100:,.2f}", total=f"{net_total / 100:,.2f}"), code="pay_above_total")
         if amount <= 0:
             return None
         if not inv["supplier_id"]:
-            raise ValidationFailed("حدد المورد قبل الدفع")
+            raise ValidationFailed(msg("purchase.pay_supplier_first"))
         from ..procurement import suppliers
         due = suppliers.balance(self.db, ctx.org_id, inv["supplier_id"]) + net_total
         if amount > max(due, 0):     # the supplier already holds money of ours: that credit is used first (review P2)
-            raise ValidationFailed(f"المورد عنده رصيد لينا؛ المستحق بعد الفاتورة دي {max(due, 0) / 100:,.2f} ج بس."
-                                   " اكتب المدفوع دلوقتي بحد أقصى ده أو اختار آجل", code="pay_above_due",
+            raise ValidationFailed(msg("purchase.paid_over_due", due=f"{max(due, 0) / 100:,.2f}"), code="pay_above_due",
                                    details={"due": max(due, 0), "amount": amount})
         ctx.require("suppliers.pay")
         from ..finance import money
@@ -531,7 +574,7 @@ class Purchasing:
             money.drawer_check(self.db, ctx, amount)       # an open shift, and never below zero
         elif src != money.OUTSIDE and not plan["ref"] and \
                 money._account(self.db, ctx, src)["kind"] in ("bank", "wallet"):    # the kind only, no balance (Codex P2)
-            raise ValidationFailed("اكتب رقم التحويل أو العملية في «مرجع الدفع»", code="pay_ref_required")
+            raise ValidationFailed(msg("purchase.pay_reference_required"), code="pay_ref_required")
         return {**plan, "amount": amount}
 
     def pay_plan(self, ctx: Context, inv: dict) -> dict:
@@ -562,16 +605,27 @@ class Purchasing:
             if l["item_id"]:
                 iid = l["item_id"]
                 if iid not in items:
+                    from ..sales.service import local_today
+                    today = local_today().isoformat()
                     it = self.db.one(
                         "SELECT name_en, name_ar, strength, dosage_form, pack_size, code,"
-                        " pack_unit_name, base_unit_name, public_price,"
-                        " (SELECT coalesce(sum(qty),0) FROM stock_balances"
-                        " WHERE org_id=i.org_id AND branch_id=? AND item_id=i.id) stock_qty"
-                        " FROM items i WHERE id=? AND org_id=?", (inv["branch_id"], iid, ctx.org_id))
+                        " pack_unit_name, base_unit_name, public_price, vat_bp,"
+                        " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
+                        " FROM items i WHERE id=? AND org_id=?",
+                        (today, inv["branch_id"], today, inv["branch_id"], iid, ctx.org_id))
                     items[iid] = dict(it) if it else None
                 item = items[iid]
-                l["item"] = {k: v for k, v in item.items() if k != "stock_qty"} if item else None
-                l["stock_qty"] = item["stock_qty"] if item and ctx.can("inventory.read") else None
+                l["item"] = {k: v for k, v in item.items() if k not in ("stock_qty", "expired_qty")} if item else None
+                if item and ctx.can("inventory.read"):
+                    # the balance beside the line is what the pharmacy can sell (review M-009: the pharmacy's own
+                    # lots, not expired ones) and never the Hikma hospital store's (0039) - the same figure the item
+                    # card and the purchases plan use. The expired units are named apart, so the shelf's total is
+                    # still there: a line that said 456 where 240 can be sold sent the pharmacist to buy for a
+                    # shelf he does not have.
+                    l["stock_qty"], l["expired_qty"] = item["stock_qty"], item["expired_qty"]
+                    l["on_hand_qty"] = item["stock_qty"] + item["expired_qty"]
+                else:
+                    l["stock_qty"] = l["expired_qty"] = l["on_hand_qty"] = None
             if with_candidates and l["match_status"] in ("suggested", "unmatched"):
                 cands = matching.fuzzy_candidates(self.db, ctx.org_id, l["raw_name"], 5)
                 l["candidates"] = [c.__dict__ for c in cands]
@@ -582,18 +636,20 @@ class Purchasing:
         inv["public_total"], whole = validation.public_total(lines)
         inv["avg_discount_bp"] = validation.average_discount_bp(inv["public_total"], inv["computed_total"]) \
             if whole else None
+        shown = [i.as_dict() for i in issues]
         if inv["status"] != "draft" and not ctx.can("costs.read"):
             # owner decision F1 (17/11): the purchase price is the owner's; an approved invoice is a record, so
             # whoever enters invoices (purchases.edit) still sees a draft's prices, and nobody else sees an
-            # approved one (review full-2026-12-04 M-039)
-            _hide_purchase_cost(inv, lines)
+            # approved one (review full-2026-12-04 M-039), its issues included (full review 15/12, N6)
+            _hide_purchase_cost(inv, lines, shown)
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))
             inv["supplier_name"] = s["name"] if s else None
             inv["supplier_type"] = s["supplier_type"] if s else None
-        return {"invoice": inv, "lines": lines, "issues": [i.as_dict() for i in issues],
+        return {"invoice": inv, "lines": lines, "issues": shown,
                 "entry_order": entry_settings.get(self.db, ctx.org_id)["field_order"],
+                "vat_button": entry_settings.vat_button_on(self.db, ctx.org_id),
                 "can_approve": inv["status"] == "draft" and not validation.blocking(issues)}
 
     def _list_where(self, ctx: Context, status, date_from, date_to, supplier_id) -> tuple[str, list, bool]:
@@ -609,7 +665,7 @@ class Purchasing:
             try:
                 d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
             except ValueError:
-                raise ValidationFailed("التاريخ غير صحيح")
+                raise ValidationFailed(msg("purchase.date_invalid"))
             where += " AND coalesce(pi.invoice_date, substr(pi.created_at,1,10)) BETWEEN ? AND ?"
             params += [d1.isoformat(), d2.isoformat()]
             dated = True
@@ -619,7 +675,7 @@ class Purchasing:
              date_to: str | None = None, supplier_id: str | None = None, order: str | None = None) -> list[dict]:
         ctx.require("purchases.read")
         if (order or "newest") not in LIST_ORDERS:
-            raise ValidationFailed("ترتيب غير صحيح")
+            raise ValidationFailed(msg("purchase.order_invalid"))
         where, params, dated = self._list_where(ctx, status, date_from, date_to, supplier_id)
         # owner decision F1 (17/11) / review full-2026-12-04 M-039: the invoice's own money columns are the
         # owner's too, not only the invoice screen's - the list and its totals used to hand them to every
@@ -657,11 +713,11 @@ class Purchasing:
         inv = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                           (inv_id, ctx.org_id))
         if not inv:
-            raise NotFound("الفاتورة غير موجودة")
+            raise NotFound(msg("purchase.invoice_missing"))
         if inv["status"] != "draft":
-            raise Conflict("الفاتورة معتمدة أو ملغاة ولا يمكن تعديلها", code="not_draft")
+            raise Conflict(msg("purchase.invoice_not_draft"), code="not_draft")
         if version is not None and inv["version"] != version:
-            raise Conflict("عُدّلت الفاتورة من مستخدم آخر، حدّث الصفحة", code="stale_version",
+            raise Conflict(msg("purchase.stale_version_other_user"), code="stale_version",
                            details={"current_version": inv["version"]})
         return dict(inv)
 
@@ -672,7 +728,7 @@ class Purchasing:
         ctx.require("purchases.edit")
         bad = set(changes) - EDITABLE_HEADER_FIELDS
         if bad:
-            raise ValidationFailed(f"حقول غير قابلة للتعديل: {', '.join(sorted(bad))}")
+            raise ValidationFailed(msg("purchase.fields_not_editable", fields=", ".join(sorted(bad))))
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             clean = {}
@@ -683,18 +739,18 @@ class Purchasing:
                     try:
                         v = whole_number(v)          # piasters: 100.5 or true is refused, never cut
                     except (TypeError, ValueError):
-                        raise ValidationFailed(f"قيمة غير صحيحة: {k}")
+                        raise ValidationFailed(msg("purchase.value_invalid", field=k))
                     if v < 0:
-                        raise ValidationFailed("القيمة لا تكون بالسالب")
+                        raise ValidationFailed(msg("purchase.value_negative"))
                 if k in ("extra_discount", "extra_tax") and v is None:
                     v = 0
                 if k == "pay_amount" and v is not None:
                     try:
                         v = whole_number(v)
                     except (TypeError, ValueError):
-                        raise ValidationFailed("المبلغ المدفوع غير صحيح")
+                        raise ValidationFailed(msg("purchase.paid_amount_invalid"))
                     if v < 0:
-                        raise ValidationFailed("المبلغ المدفوع لا يكون بالسالب")
+                        raise ValidationFailed(msg("purchase.paid_amount_negative"))
                 if k == "pay_source":
                     v = (str(v).strip() or None) if v is not None else None
                     if v not in (None, PAY_CREDIT, "drawer", "treasury", "outside"):
@@ -703,7 +759,7 @@ class Purchasing:
                             v = money.resolve(self.db, ctx, v)
                             money._account(self.db, ctx, v)
                         except NotFound:
-                            raise ValidationFailed("اختر طريقة الدفع من القائمة", code="unknown_source")
+                            raise ValidationFailed(msg("purchase.payment_method_missing"), code="unknown_source")
                 if k == "pay_ref":
                     v = (str(v or "").strip()[:60]) or None
                 if k == "invoice_date" and v:
@@ -715,11 +771,11 @@ class Purchasing:
                         try:
                             iso = date.fromisoformat(str(v)).isoformat()
                         except (TypeError, ValueError):
-                            raise ValidationFailed("تاريخ فاتورة المورد غير صحيح")
+                            raise ValidationFailed(msg("purchase.invoice_date_invalid"))
                     d = date.fromisoformat(iso)
                     from ..sales.service import local_today
                     if d > local_today():          # U2-0: a supplier invoice is never dated after today
-                        raise ValidationFailed("تاريخ فاتورة المورد بعد النهارده: مستحيل، راجع التاريخ",
+                        raise ValidationFailed(msg("purchase.invoice_date_future"),
                                                code="invoice_date_future")
                     v = d.isoformat()
                 clean[k] = v
@@ -728,7 +784,7 @@ class Purchasing:
                 dup = self.duplicate_of(ctx, clean.get("supplier_id", inv["supplier_id"]), clean["invoice_no"],
                                         exclude_id=inv_id)
                 if dup:
-                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                    raise Conflict(msg("purchase.invoice_number_duplicate"),
                                    code="duplicate_invoice", details={"invoice_id": dup})
             if clean:
                 sets = ", ".join(f"{k}=?" for k in clean)
@@ -736,7 +792,7 @@ class Purchasing:
                     self.db.execute(f"UPDATE purchase_invoices SET {sets} WHERE id=?",
                                     (*clean.values(), inv_id))
                 except sqlite3.IntegrityError as e:
-                    raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل",
+                    raise Conflict(msg("purchase.invoice_number_duplicate"),
                                    code="duplicate_invoice") from e
                 after = dict(clean)
                 if "supplier_id" in clean and (clean["supplier_id"] or None) != (inv["supplier_id"] or None):
@@ -773,13 +829,13 @@ class Purchasing:
         ctx.require("purchases.edit")
         bad = set(changes) - EDITABLE_LINE_FIELDS - {"confirm_fields"}
         if bad:
-            raise ValidationFailed(f"حقول غير قابلة للتعديل: {', '.join(sorted(bad))}")
+            raise ValidationFailed(msg("purchase.fields_not_editable", fields=", ".join(sorted(bad))))
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             line = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=?"
                                " AND org_id=?", (line_id, inv_id, ctx.org_id))
             if not line:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             line = dict(line)
             before = {k: line.get(k) for k in changes if k != "confirm_fields"}
             src, conf = json.loads(line["field_sources"]), json.loads(line["field_confidence"])
@@ -795,7 +851,7 @@ class Purchasing:
                     if v:
                         if not self.db.one("SELECT 1 FROM items WHERE id=? AND org_id=?"
                                            " AND status='active'", (v, ctx.org_id)):
-                            raise NotFound("الصنف غير موجود")
+                            raise NotFound(msg("purchase.item_missing"))
                         upd.update(item_id=v, match_status="confirmed", match_method=(
                             line["match_method"] if v == line["item_id"] and line["match_method"]
                             else "manual"))
@@ -825,13 +881,13 @@ class Purchasing:
                     upd[k] = v
                 elif k == "tax_included":
                     if v is not None and (type(v) is not int or v not in (0, 1)):
-                        raise ValidationFailed("اختار إذا كانت ضريبة السطر مضافة أو مشمولة")
+                        raise ValidationFailed(msg("purchase.tax_included_invalid"), code="tax_included_invalid")
                     upd[k] = v
                 elif k == "expiry_date":
                     if v:
                         iso, prec = parse_expiry(v, compact=True)
                         if not iso:
-                            raise ValidationFailed("تاريخ صلاحية غير مفهوم (مثال: 05/2027)")
+                            raise ValidationFailed(msg("purchase.expiry_unreadable"))
                         upd.update(expiry_date=iso, expiry_precision=prec)
                     else:
                         upd.update(expiry_date=None, expiry_precision=None)
@@ -839,34 +895,91 @@ class Purchasing:
                     upd[k] = (str(v).strip().upper() or None) if v else None
                 elif k == "raw_name":
                     if not str(v or "").strip():
-                        raise ValidationFailed("اسم الصنف مطلوب")
+                        raise ValidationFailed(msg("purchase.item_name_required"))
                     upd[k] = str(v).strip()
                 if k != "item_id":
                     src[k], conf[k] = "user", 1.0
                     if k == "expiry_date":
                         src["expiry_date"] = "user"
+            # The tax of one pack («ضريبة العلبة», three decimals) and the tax of the whole line are one figure in
+            # two units: 31.345 a box on two boxes is 62.69 on the line. Whichever box the person typed in, the other
+            # is derived here and nowhere else, so the two never differ by more than a piaster. `tax_amount` stays
+            # the line's tax in piasters: every total, ledger entry and unit cost keeps reading it (design §٥).
+            qty_now, by_rate = upd.get("qty", line.get("qty")), False
+            if {"tax_amount", "unit_tax_milli"} & set(changes):
+                src.pop(TAX_GIVEN, None)
+            vat_on = entry_settings.vat_button_on(self.db, ctx.org_id)
+            if "unit_tax_milli" in changes:
+                if not vat_on:
+                    # closed = exactly the screen that exists today: no per-box column, and nothing to accept
+                    raise ValidationFailed(msg("purchase.vat_button_off"), code="vat_button_off")
+                milli = upd.get("unit_tax_milli")
+                if milli is not None and qty_now:
+                    upd["tax_amount"] = validation.line_tax_piasters(milli, qty_now)
+                    src["tax_amount"], conf["tax_amount"] = "user", 1.0
+                elif milli is None and "tax_amount" in changes:
+                    upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
+                    src["unit_tax_milli"] = "inferred"
+                elif milli is None:
+                    # emptied: the line's tax goes with it, or the invoice keeps paying a tax the screen shows as empty
+                    upd["tax_amount"] = None
+                    src["tax_amount"], conf["tax_amount"] = "user", 1.0
+            elif not vat_on:
+                # closed also means the money: the line's tax stays the figure that was typed whatever happens to the
+                # quantity, as before the button existed. A per-box figure left from a day the button was open would
+                # disagree with it, so it goes (manager's review, 22/12/2026: 62.69 became 94.04 on a closed button)
+                if line.get("unit_tax_milli") is not None and ("tax_amount" in changes or "qty" in changes):
+                    upd["unit_tax_milli"] = None
+            elif "tax_amount" in changes:
+                upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
+                src["unit_tax_milli"], conf["unit_tax_milli"] = "inferred", 1.0
+            elif "qty" in changes and line.get("unit_tax_milli") is not None:
+                # the line's tax follows the quantity, worked out from the figure that was GIVEN: the item's rate the
+                # button used, the box's tax the person typed, or the line's tax he typed and the quantity it was typed
+                # for. From a figure already rounded, a quantity changed and changed back does not get its money back
+                # (Codex on #903: 100 boxes at 172.76, then 101, then 100 again, owed 172.80)
+                given = src.get("unit_tax_milli")
+                if given not in ("rate", "user") and line.get("qty") and line.get("tax_amount") is not None:
+                    src.setdefault(TAX_GIVEN, f"{line['tax_amount']}/{line['qty']}")      # an emptied box keeps it too
+                if qty_now:
+                    by_rate = given == "rate"
+                    if given != "user" and TAX_GIVEN in src:
+                        tax0, qty0 = (int(x) for x in src[TAX_GIVEN].split("/"))
+                        upd["tax_amount"] = validation.half_up_div(tax0 * qty_now, qty0)
+                    elif not by_rate:
+                        upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
+                    src["tax_amount"], conf["tax_amount"] = "user", 1.0
             # a user edit of a price/qty invalidates previously *inferred* values
             for dep in ("unit_net_price", "discount_bp", "line_total"):
                 if dep not in changes and src.get(dep) in ("inferred", "allocated") and \
                         any(k in changes for k in ("public_price", "discount_bp", "unit_net_price",
-                                                   "qty", "tax_amount", "tax_included", "distributor_margin")):
+                                                   "qty", "tax_amount", "unit_tax_milli", "tax_included",
+                                                   "distributor_margin")):
                     upd[dep] = None
                     src.pop(dep, None)
                     conf.pop(dep, None)
+            if by_rate:
+                # the net of this quantity first (a net worked out from the public price has just been cleared above)
+                now = validation.derive_line({**line, **upd, "field_sources": {**src}, "field_confidence": {**conf}})
+                again = self._vat_plan(ctx, [now])[0]
+                upd["tax_amount"], upd["unit_tax_milli"] = (again[0]["after"], again[0]["per_pack_milli"]) if again else (
+                    validation.line_tax_piasters(line["unit_tax_milli"], qty_now), line["unit_tax_milli"])
             merged = {**line, **upd, "field_sources": src, "field_confidence": conf}
             validation.derive_line(merged)
             from ..sales.service import local_today
+            # the tax of one pack is the line's tax in another unit: what refuses the one refuses the other
+            typed = {*changes, *(("tax_amount",) if "unit_tax_milli" in changes else ())}
             for code, _, related in validation.impossible_line(merged, local_today(),
                                                                 tax_only=inv["extra_tax"] > 0, draft=True):
-                if related.intersection(changes):
+                if related.intersection(typed):
                     raise ValidationFailed(validation.MESSAGES[code], code=code)
             amount = validation.effective_amount(merged, draft=True)
             if amount is not None and abs(amount) > MAX_SAFE:
-                raise ValidationFailed("إجمالي السطر أكبر من الحد المسموح")
+                raise ValidationFailed(msg("purchase.line_total_over_ceiling"))
             if merged["item_id"] and merged["qty"]:
                 item = catalog.item_row(self.db, ctx, merged["item_id"])
                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
-                    raise ValidationFailed("الكمية مع البونص أكبر من الحد المسموح للصنف")
+                    raise ValidationFailed(msg("purchase.qty_with_bonus_over_ceiling"))
             if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
                 # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
                 # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
@@ -885,11 +998,376 @@ class Purchasing:
             sets = ", ".join(f"{k}=?" for k in upd)
             self.db.execute(f"UPDATE purchase_invoice_lines SET {sets} WHERE id=?",
                             (*upd.values(), line_id))
+            if "line_total" in changes and inv.get("vat_undo"):
+                self._vat_total_typed(ctx, inv_id, line_id)
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_edit", "purchase_invoice", inv_id,
                          before={"line_id": line_id, **before},
                          after={"line_id": line_id, **{k: changes[k] for k in changes}})
+        return self.get(ctx, inv_id)
+
+    # ------------------------------------------------------------ the «ضريبة الأصناف» button (design ب.3)
+    def _vat_plan(self, ctx: Context, lines: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Each line's tax at ITS item's rate over the whole line's net, and the lines it leaves alone.
+
+        Recomputed from the net every time, never added to what is there: pressing the button twice writes the same
+        figures, so a line cannot be taxed twice. An item with no rate (the drug exemption is a rate of 0) is
+        skipped, not guessed: the program has no general 14% (design §٨).
+        """
+        rates = {}
+        for iid in {l["item_id"] for l in lines if l.get("item_id")}:
+            it = self.db.one("SELECT id, vat_bp FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
+            if it:
+                rates[iid] = int(dict(it).get("vat_bp") or 0)
+        plan, skipped = [], []
+        for l in lines:
+            rate = rates.get(l.get("item_id") or "", 0)
+            before = l.get("tax_amount") or 0
+            if not l.get("item_id"):
+                skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "unmatched"})
+            elif rate <= 0:
+                skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "no_rate"})
+            elif not l.get("qty") or l.get("unit_net_price") is None:
+                skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "no_net"})
+            else:
+                # a line whose price already includes the tax keeps the supplier's own total and gets the tax
+                # that is inside it, not the rate over the net: manager and models, 22/12/2026 (448.02 at 14% holds 55.02,
+                # where 14% of the 447.78 net says 62.69)
+                included = l.get("tax_included") == 1
+                base = ((l.get("line_total") if l.get("line_total") is not None else l["unit_net_price"] * l["qty"])
+                        if included else l["unit_net_price"] * l["qty"])
+                after = (validation.tax_inside(base, rate) if included
+                         else validation.line_tax_expected(l["unit_net_price"], l["qty"], rate))
+                if after is None:
+                    skipped.append({"line_id": l["id"], "line_no": l["line_no"], "why": "no_net"})
+                    continue
+                if included and abs(before - after) <= validation.line_tax_tolerance(l["qty"], after)[0] \
+                        and validation.line_total_mismatch({**l, "tax_amount": after}, vat_button=True) \
+                        and not validation.line_total_mismatch(l, vat_button=True):
+                    after = before          # the paper rounded its tax a piaster the other way, and its line adds up as it is
+                plan.append({"line_id": l["id"], "line_no": l["line_no"], "vat_bp": rate,
+                             "net_total": l["unit_net_price"] * l["qty"], "before": before, "after": after,
+                             "inclusive": included,
+                             "per_pack_milli": validation.unit_tax_milli_from_line(after, l["qty"])})
+        return plan, skipped
+
+    def vat_preview(self, ctx: Context, inv_id: str) -> dict:
+        """What the button would write, before it writes anything: the numbers on the screen before «موافق»."""
+        ctx.require("purchases.read")
+        inv, lines = self._load(ctx, inv_id)
+        plan, skipped = self._vat_plan(ctx, lines)
+        total_before, total_after = sum(p["before"] for p in plan), sum(p["after"] for p in plan)
+        out = {"enabled": entry_settings.vat_button_on(self.db, ctx.org_id),
+               "lines": plan, "skipped": skipped,
+               "total_before": total_before, "total_after": total_after, "delta": total_after - total_before,
+                # the net changed after the last press: the tax on the lines no longer matches the net it was
+                # written on, and the screen says so instead of leaving a stale figure (design §٦)
+               "stale": bool(inv.get("vat_applied_at")) and inv.get("vat_total") != total_after}
+        if inv["status"] != "draft" and not ctx.can("costs.read"):
+            # the same boundary get() already applies (M-039): an approved invoice is a record, and a preview of it
+            # is a purchase price. The button writes drafts only, so a reader without costs.read has nothing to see
+            # here — and a preview that answered him with the figures the detail screen hides was the leak.
+            for p in plan:
+                for key in ("net_total", "before", "after", "per_pack_milli"):
+                    p.pop(key, None)
+            for key in ("total_before", "total_after", "delta"):
+                out.pop(key, None)
+        return out
+
+    def apply_vat(self, ctx: Context, inv_id: str, version: int | None, *, line_id: str | None = None) -> dict:
+        """Write the tax of the lines from their items' rates. Drafts only, and only when the switch is open."""
+        ctx.require("purchases.edit")
+        if not entry_settings.vat_button_on(self.db, ctx.org_id):
+            raise ValidationFailed(msg("purchase.vat_button_off"), code="vat_button_off")
+        with self.db.transaction():
+            inv = self._draft_for_update(ctx, inv_id, version)
+            _, lines = self._load(ctx, inv_id)
+            plan, _ = self._vat_plan(ctx, lines)
+            if line_id:
+                plan = [p for p in plan if p["line_id"] == line_id]
+            if not plan:
+                raise ValidationFailed(msg("purchase.vat_no_rate"),
+                                       code="vat_no_rate")
+            # a second press writes the same figures, so it must not rewrite the record undo depends on: the first
+            # press kept what the lines held BEFORE any VAT, and a second record would keep the pressed figures,
+            # leaving undo that says it restored while the tax is still there (review of #775b, 22/12/2026)
+            already = {p["line_id"]: p for p in plan}
+            held = {r["id"]: dict(r) for r in self.db.all(
+                "SELECT id, tax_amount, unit_tax_milli FROM purchase_invoice_lines"
+                " WHERE invoice_id=? AND org_id=?", (inv_id, ctx.org_id))}
+            if inv.get("vat_undo") and all(
+                    (held.get(i) or {}).get("tax_amount") == p["after"]
+                    and (held.get(i) or {}).get("unit_tax_milli") == p["per_pack_milli"]
+                    for i, p in already.items()):
+                # already applied: nothing to write, nothing to record — but the total must still match the
+                # lines it covers (a line deleted or merged since the last press leaves it high)
+                rec = json.loads(inv.get("vat_undo") or "null")
+                if rec:
+                    self._vat_record_total(ctx, inv_id, rec)
+                return self.get(ctx, inv_id)
+            # the record is MERGED, not rewritten: a press that covers only part of the invoice must not destroy
+            # what an earlier press recorded for the lines it does not touch (review of #775b, 22/12/2026). A line
+            # already in the record keeps its pre-VAT entry: that is the state undo has to go back to.
+            prior = json.loads(inv.get("vat_undo") or "null") or {}
+            older = {e["line_id"]: dict(e) for e in (prior.get("lines") or [])
+                     if isinstance(e, dict) and e.get("line_id")}
+            undo = []
+            written = 0
+            for p in plan:
+                row = dict(self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND org_id=?",
+                                       (p["line_id"], ctx.org_id)))
+                entry = older.pop(p["line_id"], None)
+                if entry and p["before"] == p["after"]:
+                    # this line already carries exactly what the press would write: the older entry is the truth,
+                    # and the press changes nothing on it
+                    undo.append(entry)
+                    continue
+                sources = json.loads(row["field_sources"] or "{}")
+                if entry is None or sources.get("unit_tax_milli") != "rate":
+                    # what was on the line at the moment of THIS press: undo goes back to the state before the last
+                    # press, so a tax the person typed by hand comes back to him, not zero (manager and models, 22/12/2026).
+                    # A tax that is still the button's own (two lines merged after a press, a piaster apart) is nobody's
+                    # figure to go back to: its older entry stays (independent review of #903)
+                    entry = {"line_id": p["line_id"], "qty": row["qty"], "tax_amount": row["tax_amount"],
+                             "unit_tax_milli": row["unit_tax_milli"], "line_total": row["line_total"],
+                             "field_sources": row["field_sources"], "added": 0}
+                undo.append(entry)
+                sources["tax_amount"] = "user"
+                sources["unit_tax_milli"] = "rate"
+                sources.pop(TAX_GIVEN, None)
+                # the line's stored total follows the tax the button wrote: it is the column a supplier return and
+                # the content hash read, and leaving it at the pre-press figure made the invoice total right and
+                # the line's own record wrong (review of #775, 22/12/2026). An inclusive line does not change: its
+                # total already carries the tax (manager and models, 22/12/2026).
+                line_total = row["line_total"] if p.get("inclusive") else self._pressed_total(row, p)
+                if "added" in entry and row["line_total"] is not None:       # what the press adds to what the line pays:
+                    entry["added"] += validation.line_amount(                # undo takes exactly that off again
+                        {**row, "tax_amount": p["after"], "line_total": line_total, "field_sources": sources}, draft=True) \
+                        - validation.line_amount(row, draft=True)
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?, line_total=?,"
+                                " field_sources=? WHERE id=? AND org_id=?",
+                                (p["after"], p["per_pack_milli"], line_total, json.dumps(sources),
+                                 p["line_id"], ctx.org_id))
+                written += p["after"]
+            # the record's total is the tax it now covers, read after the merge and after the lines are written:
+            # a partial press leaves the other lines' figures in it
+            undo.extend(older.values())          # lines this press does not cover keep their entry untouched
+            self.db.execute("UPDATE purchase_invoices SET vat_applied_at=datetime('now') WHERE id=? AND org_id=?",
+                            (inv_id, ctx.org_id))
+            # the record's total is the tax of the lines it covers as they are now, and an entry whose line has
+            # left the invoice leaves with it: a press after a delete repairs the state instead of carrying it
+            self._vat_record_total(ctx, inv_id, {"lines": undo, "by": ctx.user_id})
+            self._refresh_totals(ctx, inv_id)
+            self._bump(inv_id)
+            audit.record(self.db, ctx, "purchase.vat_applied", "purchase_invoice", inv_id,
+                         before={"tax": [{"line_id": u["line_id"], "tax_amount": u["tax_amount"]} for u in undo]},
+                         after={"tax": [{"line_id": p["line_id"], "tax_amount": p["after"]} for p in plan],
+                                "total": written})
+        return self.get(ctx, inv_id)
+
+    def _pressed_total(self, row: dict, p: dict) -> int | None:
+        """The line's total once the button has written its tax: moved by the tax, with two totals left as typed (both
+        from the independent review of #903). The paper's own, refused only because the tax inside it was not written
+        yet (510.47 = 447.78 + 62.69). And one that, once moved, would be read as printed before tax (7 boxes typed for
+        a paper of 6 at 14%: 600 + 98 beside 700): its refusal would go with no reason written, and the tax be paid twice."""
+        typed, moved = row["line_total"], self._total_with_tax(row, p["after"])
+        if typed is None or not validation.line_total_mismatch(row):
+            return moved
+        now = {**row, "tax_amount": p["after"]}
+        holds_it = 2 * (typed - p["net_total"]) > p["after"] and not validation.line_total_mismatch(now)
+        misread = validation.line_amount({**now, "line_total": moved}, draft=True) != moved
+        return typed if holds_it or misread else moved
+
+    @staticmethod
+    def _total_with_tax(row: dict, tax: int | None) -> int | None:
+        """The line's total when its tax becomes `tax`: what the line pays now, less the tax it carries, plus this one.
+
+        Moved, not worked out again from quantity x net. A printed total that disagrees with them (20 boxes typed for 2)
+        must still disagree after the button, or the refusal goes away with no reason written and the supplier is owed
+        ten times the paper (independent review of #903). A line with no total of its own gets the usual derivation."""
+        if row.get("line_total") is None:
+            return validation.derive_line({**row, "tax_amount": tax}).get("line_total")
+        moved = validation.line_amount(row, draft=True) - (row.get("tax_amount") or 0) + (tax or 0)
+        return moved if moved >= 0 else row["line_total"]      # a typed total below its own tax: left as typed, still refused
+
+    @staticmethod
+    def _total_that_pays(line: dict, due: int, printed: int | None) -> int | None:
+        """The total to keep on a line so that it pays `due`: the paper's own figure when it says that, else the total
+        with its tax, else the one before it (a line with no word on its tax is read by the nearer of the two)."""
+        for total in (printed, due, due - (line["tax_amount"] or 0)):
+            if total is not None and total >= 0 and validation.line_amount({**line, "line_total": total}, draft=True) == due:
+                return total
+        return line["line_total"]
+
+    def _vat_record_drop(self, ctx: Context, inv_id: str, gone: str) -> None:
+        """A line that no longer exists leaves the VAT record, and vat_total is the tax of the lines that remain:
+        an invoice must not carry a total for a line that is gone (review of #775b, 22/12/2026)."""
+        rec = self._vat_record(ctx, inv_id)
+        if rec is None:
+            return
+        rec["lines"] = [e for e in rec["lines"] if e.get("line_id") != gone]
+        self._vat_record_total(ctx, inv_id, rec)
+
+    def _vat_total_typed(self, ctx: Context, inv_id: str, line_id: str) -> None:
+        """A total typed after the press is the person's own: undo takes off the tax it carries then, not what the press
+        had added to the total it replaced."""
+        rec = self._vat_record(ctx, inv_id)
+        entry = next((e for e in rec["lines"] if e.get("line_id") == line_id and "added" in e), None) if rec else None
+        if entry:
+            del entry["added"]
+            self._vat_record_total(ctx, inv_id, rec)
+
+    def _entry_at(self, ctx: Context, e: dict, qty: int) -> dict:
+        """An undo entry for the quantity its line has now: the tax given before the press follows a quantity changed
+        after it, exactly as the line's own tax does (update_line). With the button closed that tax stays as it was
+        typed, and the box figure that would disagree with it goes."""
+        then, tax = e.get("qty"), e.get("tax_amount")
+        if not then or not qty or then == qty:
+            return e
+        if not entry_settings.vat_button_on(self.db, ctx.org_id):
+            return {**e, "qty": qty, "unit_tax_milli": None}
+        if tax is not None:
+            by_box = json.loads(e.get("field_sources") or "{}").get("unit_tax_milli") == "user"
+            tax = (validation.line_tax_piasters(e["unit_tax_milli"], qty) if by_box and e.get("unit_tax_milli") is not None
+                   else validation.half_up_div(tax * qty, then))
+        return {**e, "qty": qty, "tax_amount": tax}
+
+    def _vat_record_split(self, ctx: Context, inv_id: str, line_id: str, new_line: dict, whole: int) -> None:
+        """A line split after the press: what undo puts back is split the same way, so the two parts together get the
+        tax the line had before it (Codex, #903: undo left the new part's written tax and moved the invoice total)."""
+        rec = self._vat_record(ctx, inv_id)
+        at = next((n for n, e in enumerate(rec["lines"]) if e.get("line_id") == line_id), None) if rec else None
+        if at is None:
+            return
+        old = rec["lines"][at] = dict(self._entry_at(ctx, rec["lines"][at], whole))
+        qty = new_line["qty"]
+        share = lambda v: None if v is None else (2 * v * qty + whole) // (2 * whole)       # noqa: E731  as split_line
+        moved = {**old, "line_id": new_line["id"], "tax_amount": share(old.get("tax_amount")),
+                 "line_total": share(old.get("line_total"))}
+        if "added" in old:
+            moved.update(added=share(old["added"]), qty=qty)
+        for k in ("tax_amount", "line_total", "added", "qty"):
+            if moved.get(k) is not None and old.get(k) is not None:
+                old[k] -= moved[k]
+        rec["lines"].append(moved)
+        self._vat_record_total(ctx, inv_id, rec)
+
+    def _vat_record_merge(self, ctx: Context, inv_id: str, kept: dict, gone: dict) -> None:
+        """Two lines merged after the press: undo puts back the sum of what the two had before it. A line the press did
+        not cover counts with the tax it carried (Codex, #903). Called with both rows as they were before the merge."""
+        rec = self._vat_record(ctx, inv_id)
+        entries = {e.get("line_id"): e for e in rec["lines"]} if rec else {}
+        if kept["id"] not in entries and gone["id"] not in entries:
+            return
+        parts = [self._entry_at(ctx, entries[ln["id"]], ln["qty"]) if ln["id"] in entries else
+                 {**{k: ln[k] for k in ("qty", "tax_amount", "unit_tax_milli", "line_total", "field_sources")}, "added": 0}
+                 for ln in (kept, gone)]
+        add = lambda k, both: None if (any if both else all)(p.get(k) is None for p in parts) \
+            else sum(p.get(k) or 0 for p in parts)                                          # noqa: E731
+        one = {**parts[0], "line_id": kept["id"], "tax_amount": add("tax_amount", False), "line_total": add("line_total", True),
+               "unit_tax_milli": self._merged_box_tax(parts, add("tax_amount", False), kept["qty"] + gone["qty"])}
+        if all("added" in p for p in parts):
+            one.update(added=parts[0]["added"] + parts[1]["added"], qty=kept["qty"] + gone["qty"])
+        else:
+            one.pop("added", None)
+        sources, other = (json.loads(p.get("field_sources") or "{}") for p in parts)
+        self._merged_tax_mark(sources, other, parts[0].get("unit_tax_milli"), parts[1].get("unit_tax_milli"), one["unit_tax_milli"])
+        one["field_sources"] = json.dumps(sources)
+        rec["lines"] = [e for e in rec["lines"] if e.get("line_id") not in (kept["id"], gone["id"])] + [one]
+        self._vat_record_total(ctx, inv_id, rec)
+
+    @staticmethod
+    def _merged_tax_mark(sources: dict, other: dict, box: int | None, other_box: int | None, merged: int | None) -> None:
+        """Where the tax of a line made of two comes from: the figure both were given, else the sum of their taxes."""
+        sources.pop(TAX_GIVEN, None)
+        mark = sources.get("unit_tax_milli")
+        if merged is not None and (mark != other.get("unit_tax_milli") or (mark == "user" and box != other_box)):
+            sources["unit_tax_milli"] = "inferred"
+
+    @staticmethod
+    def _merged_box_tax(parts, tax: int | None, qty: int) -> int | None:
+        """The box's tax on a line made of two: the one they share, or the merged tax over the merged boxes. The kept
+        line's own figure would be multiplied by the new quantity at the next edit (Codex, #903: 94.05 for 47.03)."""
+        a, b = (p["unit_tax_milli"] if "unit_tax_milli" in p.keys() else None for p in parts)
+        return a if a == b else validation.unit_tax_milli_from_line(tax, qty)
+
+    def _vat_record(self, ctx: Context, inv_id: str) -> dict | None:
+        """What the button wrote on this invoice and what undo puts back; None when nothing is applied."""
+        inv = self.db.one("SELECT vat_undo, vat_applied_at FROM purchase_invoices WHERE id=? AND org_id=?",
+                          (inv_id, ctx.org_id))
+        rec = json.loads(inv["vat_undo"] or "null") if inv else None
+        return rec if inv and inv["vat_applied_at"] and rec and rec.get("lines") else None
+
+    def _vat_record_total(self, ctx: Context, inv_id: str, rec: dict) -> None:
+        """Writes the record and the total its lines carry now, dropping entries whose line has gone."""
+        covered, amounts = [], []
+        for e in rec["lines"]:
+            row = self.db.one("SELECT tax_amount FROM purchase_invoice_lines WHERE id=? AND org_id=?",
+                              (e["line_id"], ctx.org_id))
+            if row is None:
+                continue
+            covered.append(e)
+            amounts.append(row["tax_amount"] or 0)
+        rec["lines"] = covered
+        if not covered:      # nothing left that the button wrote: the invoice has no VAT applied
+            self.db.execute("UPDATE purchase_invoices SET vat_undo=NULL, vat_applied_at=NULL, vat_total=NULL"
+                            " WHERE id=? AND org_id=?", (inv_id, ctx.org_id))
+            return
+        total = sum(amounts)
+        rec["total"] = total
+        self.db.execute("UPDATE purchase_invoices SET vat_undo=?, vat_total=? WHERE id=? AND org_id=?",
+                        (json.dumps(rec, ensure_ascii=False), total, inv_id, ctx.org_id))
+
+    def undo_vat(self, ctx: Context, inv_id: str, version: int | None) -> dict:
+        """«تراجع»: put every tax the button wrote back as it was, sources included."""
+        ctx.require("purchases.edit")
+        with self.db.transaction():
+            inv = self._draft_for_update(ctx, inv_id, version)
+            undo = json.loads(inv.get("vat_undo") or "null")
+            if not undo or not undo.get("lines"):
+                raise Conflict(msg("purchase.nothing_to_undo"), code="nothing_to_undo")
+            for u in undo["lines"]:
+                got = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND org_id=?",
+                                  (u["line_id"], ctx.org_id))
+                if got is None:      # the line was deleted or merged away after the press: nothing to put back
+                    continue
+                row, u = dict(got), self._entry_at(ctx, u, got["qty"])
+                # only the tax's own sources go back: a net corrected by hand after the press stays the person's own
+                # (Codex, #903: it came back as a worked-out value and the invoice could not be approved)
+                sources, was = json.loads(row["field_sources"] or "{}"), json.loads(u.get("field_sources") or "{}")
+                for k in ("tax_amount", "unit_tax_milli", TAX_GIVEN):
+                    sources.pop(k, None)
+                    if k in was:
+                        sources[k] = was[k]
+                if "added" in u and row["line_total"] is not None and sources.get("line_total") != "inferred":
+                    # a typed total gives back exactly what the press added to it, whatever happened to the tax or the
+                    # quantity since (independent review of #903: 447.78 came back as 447.77, 510.47 and 385.09)
+                    line_total = self._total_that_pays({**row, "tax_amount": u["tax_amount"], "field_sources": sources},
+                                                       validation.line_amount(row, draft=True) - u["added"], u.get("line_total"))
+                elif row.get("tax_included") == 1:
+                    # an inclusive line keeps the supplier's own total through undo as well (manager and models, 22/12/2026)
+                    line_total = row["line_total"]
+                else:
+                    # from the line AS IT IS NOW: a net corrected after the press must keep its new net, and the record's
+                    # old total would drag it back (review of #775b, 22/12/2026). The record's own figure comes back
+                    # when it says the same money: it is the one the paper prints
+                    line_total = self._total_with_tax(row, u["tax_amount"])
+                    printed = u.get("line_total")
+                    if printed is not None and (line_total is None or line_total == validation.line_amount(
+                            {**row, "tax_amount": u["tax_amount"], "line_total": printed, "field_sources": sources}, draft=True)):
+                        line_total = printed
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?,"
+                                " line_total=COALESCE(?, line_total), field_sources=?"
+                                " WHERE id=? AND org_id=?",
+                                (u["tax_amount"], u.get("unit_tax_milli"), line_total, json.dumps(sources),
+                                 u["line_id"], ctx.org_id))
+            self.db.execute("UPDATE purchase_invoices SET vat_undo=NULL, vat_applied_at=NULL, vat_total=NULL"
+                            " WHERE id=? AND org_id=?", (inv_id, ctx.org_id))
+            self._refresh_totals(ctx, inv_id)
+            self._bump(inv_id)
+            audit.record(self.db, ctx, "purchase.vat_undone", "purchase_invoice", inv_id,
+                         before={"total": undo.get("total")}, after=None)
         return self.get(ctx, inv_id)
 
     def add_line(self, ctx: Context, inv_id: str, data: dict, version: int | None, *, picked: bool = False) -> dict:
@@ -902,11 +1380,11 @@ class Purchasing:
                             " WHERE invoice_id=?", (inv_id,))["n"]
             name = str(data.get("raw_name") or "").strip()
             if not name and not data.get("item_id"):
-                raise ValidationFailed("اسم الصنف مطلوب")
+                raise ValidationFailed(msg("purchase.item_name_required"))
             if not name:
                 it = catalog.item_row(self.db, ctx, data["item_id"])
                 if not it:
-                    raise NotFound("الصنف غير موجود")
+                    raise NotFound(msg("purchase.item_missing"))
                 name = it["name_en"] or it["name_ar"]
             row = {"id": new_id(), "invoice_id": inv_id, "org_id": ctx.org_id, "line_no": n,
                    "raw_name": name, "raw_code": None, "raw_barcode": data.get("raw_barcode"),
@@ -936,8 +1414,9 @@ class Purchasing:
             line = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=?"
                                " AND org_id=?", (line_id, inv_id, ctx.org_id))
             if not line:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             self.db.execute("DELETE FROM purchase_invoice_lines WHERE id=?", (line_id,))
+            self._vat_record_drop(ctx, inv_id, line_id)     # a gone line leaves the VAT record and its total
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_delete", "purchase_invoice", inv_id,
@@ -953,24 +1432,25 @@ class Purchasing:
             a, b = (self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",
                                 (x, inv_id, ctx.org_id)) for x in (line_id, other_id))
             if not a or not b or line_id == other_id:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             keys = ("item_id", "public_price", "discount_bp", "unit_net_price", "expiry_date", "expiry_precision",
                     "distributor_margin")
             # a value still waiting for a person (low-confidence reading, unconfirmed match) is never merged away
             # (Codex P1 on #406): it is confirmed first
             if a["qty"] is None or b["qty"] is None:
-                raise ValidationFailed("اكتب كمية السطرين الأول وبعدين ادمج", code="not_mergeable")
+                raise ValidationFailed(msg("purchase.merge_qty_first"), code="not_mergeable")
             for ln in (a, b):
-                if ln["tax_included"] is not None and validation.line_total_mismatch(dict(ln)):
-                    raise ValidationFailed("صحّح ضريبة السطر وإجماليه قبل الدمج", code="line_total_mismatch")
+                if ln["tax_included"] is not None and validation.line_total_mismatch(
+                        dict(ln), vat_button=entry_settings.vat_button_on(self.db, ctx.org_id)):
+                    raise ValidationFailed(msg("purchase.merge_fix_tax"), code="line_total_mismatch")
                 src, conf = json.loads(ln["field_sources"] or "{}"), json.loads(ln["field_confidence"] or "{}")
                 if ln["match_status"] == "suggested" or any(c < validation.LOW_CONFIDENCE and src.get(f) != "user"
                                                             for f, c in conf.items()):
-                    raise ValidationFailed("في السطرين قيمة لسه محتاجة مراجعة؛ أكّدها الأول وبعدين ادمج",
+                    raise ValidationFailed(msg("purchase.merge_needs_review"),
                                            code="not_mergeable")
             if not a["item_id"] or a["tax_included"] != b["tax_included"] or any(a[k] != b[k] for k in keys) or \
                     (a["batch_no"] or "").strip().upper() != (b["batch_no"] or "").strip().upper():
-                raise ValidationFailed("السطرين مش متطابقين (الصنف والتشغيلة والصلاحية والسعر وهامش الموزع): مينفعش يتدمجوا",
+                raise ValidationFailed(msg("purchase.merge_not_identical"),
                                        code="not_mergeable")
             # in payable amounts (validation.effective_amount): a total printed without tax on one line and with
             # tax on the other must not change what the invoice pays (Codex P1 on #406)
@@ -982,15 +1462,18 @@ class Purchasing:
                       else (pay_a + pay_b if pay_a is not None and pay_b is not None else None)}
             if (pay_a is None) != (pay_b is None) or (merged["line_total"] is None and (a["line_total"], b["line_total"]) != (None, None)) \
                     or (pay_a is not None and validation.line_amount(merged, draft=True) != pay_a + pay_b):
-                raise ValidationFailed("السطرين مش هيتدمجوا من غير ما إجمالي الفاتورة يتغير؛ عدّل الكمية يدويًا", code="not_mergeable")
-            sources = json.loads(a["field_sources"])
+                raise ValidationFailed(msg("purchase.merge_changes_total"), code="not_mergeable")
+            sources, other = json.loads(a["field_sources"]), json.loads(b["field_sources"] or "{}")
             if a["tax_included"] is not None and merged["line_total"] is not None:
                 sources["line_total"] = "allocated"
-            self.db.execute("UPDATE purchase_invoice_lines SET qty=?, bonus_qty=?, line_total=?, tax_amount=?, field_sources=?"
-                            " WHERE id=? AND org_id=?",
+            box_tax = self._merged_box_tax((a, b), tax, merged["qty"])
+            self._merged_tax_mark(sources, other, a["unit_tax_milli"], b["unit_tax_milli"], box_tax)
+            self.db.execute("UPDATE purchase_invoice_lines SET qty=?, bonus_qty=?, line_total=?, tax_amount=?, unit_tax_milli=?,"
+                            " field_sources=? WHERE id=? AND org_id=?",
                             (merged["qty"], (a["bonus_qty"] or 0) + (b["bonus_qty"] or 0), merged["line_total"], tax,
-                             json.dumps(sources), line_id, ctx.org_id))
+                             box_tax, json.dumps(sources), line_id, ctx.org_id))
             self.db.execute("DELETE FROM purchase_invoice_lines WHERE id=? AND org_id=?", (other_id, ctx.org_id))
+            self._vat_record_merge(ctx, inv_id, dict(a), dict(b))     # the merged-away line's own figures join the kept one's
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_merge", "purchase_invoice", inv_id,
@@ -1003,25 +1486,28 @@ class Purchasing:
         with the same item and prices; the original keeps the rest. The bonus stays on the original line."""
         ctx.require("purchases.edit")
         if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
-            raise ValidationFailed("الكمية لازم رقم صحيح أكبر من صفر")
+            raise ValidationFailed(msg("purchase.qty_positive"))
         iso, prec = parse_expiry(expiry, compact=True)
         if not iso:
-            raise ValidationFailed("الصلاحية مش مفهومة (مثال: 1128 أو 11/2028)")
+            raise ValidationFailed(msg("purchase.split_expiry_unreadable"))
         from ..sales.service import local_today
         if date.fromisoformat(iso) < local_today():
             raise ValidationFailed(validation.MESSAGES["expired"], code="expired")
+        if validation.expiry_reach(iso, local_today()) == "too_far":
+            raise ValidationFailed(validation.MESSAGES["expiry_too_far"], code="expiry_too_far")
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             a = self.db.one("SELECT * FROM purchase_invoice_lines WHERE id=? AND invoice_id=? AND org_id=?",
                             (line_id, inv_id, ctx.org_id))
             if not a:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             if not a["qty"] or qty >= a["qty"]:
-                raise ValidationFailed(f"الكمية لازم أقل من كمية السطر ({a['qty'] or 0})", code="split_too_big")
+                raise ValidationFailed(msg("purchase.split_too_big", qty=a['qty'] or 0), code="split_too_big")
             if iso == a["expiry_date"]:
-                raise ValidationFailed("دي نفس صلاحية السطر")
-            if a["tax_included"] is not None and validation.line_total_mismatch(dict(a)):
-                raise ValidationFailed("صحّح ضريبة السطر وإجماليه قبل التقسيم", code="line_total_mismatch")
+                raise ValidationFailed(msg("purchase.split_same_expiry"))
+            if a["tax_included"] is not None and validation.line_total_mismatch(
+                    dict(a), vat_button=entry_settings.vat_button_on(self.db, ctx.org_id)):
+                raise ValidationFailed(msg("purchase.split_fix_tax"), code="line_total_mismatch")
             # whole piasters: the new line takes its share rounded down, the original keeps the rest, so the two always
             # add up to what the line had (independent review: a None share dropped the tax from the invoice)
             half_up = lambda v: None if v is None else (2 * v * qty + a["qty"]) // (2 * a["qty"])   # noqa: E731
@@ -1056,11 +1542,12 @@ class Purchasing:
                 self.db.execute("UPDATE purchase_invoice_lines SET line_total=? WHERE id=? AND org_id=?",
                                 (row["line_total"], row["id"], ctx.org_id))
             if pay is not None and validation.line_amount(row, draft=True) + validation.line_amount(rest, draft=True) != pay:
-                raise ValidationFailed("التقسيم كان هيغيّر إجمالي السطر؛ قسّمه يدويًا", code="split_changes_total")
+                raise ValidationFailed(msg("purchase.split_changes_total"), code="split_changes_total")
             self.db.execute("UPDATE purchase_invoice_lines SET qty=?, line_total=?, tax_amount=?, field_sources=?"
                             " WHERE id=? AND org_id=?",
                             (rest["qty"], rest["line_total"], rest["tax_amount"], json.dumps(rest_sources),
                              line_id, ctx.org_id))
+            self._vat_record_split(ctx, inv_id, line_id, row, a["qty"])
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_split", "purchase_invoice", inv_id,
@@ -1079,7 +1566,7 @@ class Purchasing:
             inv, lines = self._load(ctx, inv_id)
             line = next((l for l in lines if l["id"] == line_id), None)
             if not line:
-                raise NotFound("السطر غير موجود")
+                raise NotFound(msg("purchase.line_missing"))
             data = {"name_en": line["raw_name"], **item}
             if ctx.allowed("items.price"):
                 data.setdefault("public_price", line["public_price"])
@@ -1093,9 +1580,9 @@ class Purchasing:
         """Accept a known discrepancy (e.g. supplier rounding) with a written reason."""
         ctx.require("purchases.approve")
         if code not in validation.ACKNOWLEDGEABLE:
-            raise ValidationFailed("هذا التنبيه لا يمكن تجاوزه")
+            raise ValidationFailed(msg("purchase.issue_not_overridable"))
         if len((reason or "").strip()) < 5:
-            raise ValidationFailed("اكتب سبب واضح لقبول الفرق")
+            raise ValidationFailed(msg("purchase.issue_reason_required"))
         with self.db.transaction():
             inv = self._draft_for_update(ctx, inv_id, version)
             lines = [dict(r) for r in self.db.all(
@@ -1104,7 +1591,7 @@ class Purchasing:
             now = next((i for i in self.issues(ctx, dict(inv), lines)
                         if i.code == code and (i.line_id or None) == (line_id or None)), None)
             if now is None:
-                raise ValidationFailed("هذا الفرق غير موجود الآن في الفاتورة", code="issue_not_found")
+                raise ValidationFailed(msg("purchase.issue_gone"), code="issue_not_found")
             acks = json.loads(inv["acknowledged_issues"])
             # the figures accepted are kept with the reason: the acceptance covers this difference only (#324 S25)
             acks.append({"code": code, "line_id": line_id, "reason": reason.strip(), "details": now.details,
@@ -1184,7 +1671,7 @@ class Purchasing:
     def set_price_review_default(self, ctx: Context, value: str) -> str:
         ctx.require("settings.manage")
         if value not in ("keep", "all", "per_batch"):
-            raise ValidationFailed("اختار طريقة تسعير الرصيد")
+            raise ValidationFailed(msg("purchase.stock_price_mode_missing"))
         with self.db.transaction():
             previous = self.price_review_default(ctx)
             self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, 'purchase_price_default', ?)"
@@ -1204,19 +1691,19 @@ class Purchasing:
         changes = review["changes"]
         if require_review and changes and (not isinstance(decisions, dict) or token != review["token"]
                                            or decisions.keys() != {c["item_id"] for c in changes}):
-            raise Conflict("راجع سعر الرصيد الحالي قبل الاعتماد", code="purchase_price_review")
+            raise Conflict(msg("purchase.stock_price_review"), code="purchase_price_review")
         recorded = []
         for change in changes:
             choice = (decisions or {}).get(change["item_id"], {"mode": "keep"})
             if not isinstance(choice, dict) or choice.get("mode") not in ("keep", "all", "per_batch"):
-                raise ValidationFailed("اختار طريقة تسعير الرصيد")
+                raise ValidationFailed(msg("purchase.stock_price_mode_missing"))
             mode = choice["mode"]
             if mode != "keep":
                 ctx.require("items.price")      # #448: repricing stock needs price authority; "keep" does not
             selected = choice.get("batches", []) if mode == "per_batch" else []
             ids = {b["id"] for b in change["batches"]}
             if not isinstance(selected, list) or any(not isinstance(b, str) or b not in ids for b in selected):
-                raise ValidationFailed("اختار من التشغيلات المعروضة")
+                raise ValidationFailed(msg("catalog.stock_price_batches"))
             applied = []
             for batch in change["batches"]:
                 old = batch["public_price"] if batch["public_price"] is not None else change["old"]
@@ -1270,6 +1757,21 @@ class Purchasing:
             priced = [l for l in lines if l["public_price"] is not None]
             for l in priced:      # approval writes items.public_price below: the item card's rule holds here too
                 catalog.check_public_price(l["public_price"])
+            if inv.get("vat_applied_at"):
+                # the button's record must still describe lines the invoice has: a line deleted or merged away after
+                # the press leaves vat_total counting a line that is gone, and approving would write that figure into
+                # the record (review of #775b, 22/12/2026). A line this press never covered is not a disagreement,
+                # and a tax typed by hand on a covered line is the known gap below, not a refusal.
+                rec = json.loads(inv.get("vat_undo") or "null") or {}
+                recorded = [e.get("line_id") for e in (rec.get("lines") or []) if isinstance(e, dict)]
+                live = {l["id"]: (l["tax_amount"] or 0) for l in lines}
+                gone = [i for i in recorded if i not in live]
+                if gone:
+                    on_lines = sum(v for k, v in live.items() if k in recorded)
+                    stored = inv.get("vat_total") or 0
+                    raise Conflict(msg("purchase.vat_total_mismatch", stored=f"{stored / 100:.2f}",
+                                       lines=f"{on_lines / 100:.2f}"), code="vat_total_mismatch",
+                                   details={"stored": stored, "on_lines": on_lines, "missing_lines": gone})
             blocking = validation.blocking(self.issues(ctx, inv, lines))
             if blocking:
                 raise Conflict(blocking[0].message, code="has_blocking_issues",
@@ -1277,7 +1779,7 @@ class Purchasing:
             if inv["invoice_date"]:
                 from ..sales.service import local_today
                 if date.fromisoformat(inv["invoice_date"]) > local_today():     # U2-0: an import may carry it
-                    raise Conflict("تاريخ فاتورة المورد بعد النهارده: مستحيل، صحّح التاريخ قبل الاعتماد",
+                    raise Conflict(msg("purchase.invoice_date_future_approve"),
                                    code="invoice_date_future")
             amounts = [validation.effective_amount(l, draft=True) for l in lines]
             cost_ups: list[str] = []
@@ -1285,17 +1787,17 @@ class Purchasing:
             prices_not_applied: dict[str, str] = {}
             if any(a < 0 for a in amounts) or inv["extra_discount"] < 0 or inv["extra_tax"] < 0:
                 # second line of defence, as for the total below: never a negative unit cost
-                raise Conflict("في الفاتورة قيمة بالسالب؛ لا يمكن اعتمادها", code="negative_amount")
+                raise Conflict(msg("purchase.negative_amount"), code="negative_amount")
             gross = sum(amounts)
             net_total = gross - inv["extra_discount"] + inv["extra_tax"]
             if net_total < 0:     # never a negative supplier balance or unit cost, whatever validation said
-                raise Conflict("إجمالي الفاتورة بالسالب (الخصم الإضافي أكبر من إجمالي الأصناف)؛ لا يمكن اعتمادها",
+                raise Conflict(msg("purchase.negative_total"),
                                code="negative_total", details={"lines_amount": gross, "total": net_total})
             pay = self._pay_now(ctx, inv, net_total)      # checked before anything is written
             price_review = self._price_review(ctx, lines)
             if require_price_review and (price_token is not None or price_review["changes"]) and (
                     version is None or price_token != price_review["token"]):
-                raise Conflict("الرصيد أو السعر اتغير. راجع الأسعار تاني قبل الاعتماد", code="purchase_price_review")
+                raise Conflict(msg("purchase.price_changed"), code="purchase_price_review")
             reviewed = self._apply_price_review(ctx, price_review, price_decisions, price_token,
                                                 require_review=require_price_review)
             moved = 0
@@ -1465,16 +1967,16 @@ class Purchasing:
 
     def cancel(self, ctx: Context, inv_id: str, reason: str, version: int | None) -> dict:
         if len((reason or "").strip()) < 5:
-            raise ValidationFailed("اكتب سبب الإلغاء")
+            raise ValidationFailed(msg("purchase.cancel_reason_required"))
         with self.db.transaction():
             inv = self.db.one("SELECT * FROM purchase_invoices WHERE id=? AND org_id=?",
                               (inv_id, ctx.org_id))
             if not inv:
-                raise NotFound("الفاتورة غير موجودة")
+                raise NotFound(msg("purchase.invoice_missing"))
             if version is not None and inv["version"] != version:
-                raise Conflict("عُدّلت الفاتورة، حدّث الصفحة", code="stale_version")
+                raise Conflict(msg("purchase.stale_version"), code="stale_version")
             if inv["status"] == "cancelled":
-                raise Conflict("الفاتورة ملغاة بالفعل")
+                raise Conflict(msg("purchase.invoice_already_cancelled"))
             reversed_units = returned_units = credited = 0
             if inv["status"] == "approved":
                 ctx.require("purchases.cancel")
@@ -1493,7 +1995,7 @@ class Purchasing:
                     theirs = sum(p["left"] for p in receipts if p["seq"] > me["seq"] and p["ref_id"] != inv_id)
                     have = inventory.batch_qty(self.db, ctx.org_id, m["branch_id"], m["item_id"], m["batch_id"])
                     if have - theirs < me["left"]:
-                        raise Conflict("الكمية غير متاحة في المخزون (ربما بيعت)", code="insufficient_stock",
+                        raise Conflict(msg("purchase.stock_not_available"), code="insufficient_stock",
                                        details={"item_id": m["item_id"], "available": max(have - theirs, 0),
                                                 "requested": me["left"]})
                     inventory.post_movement(self.db, ctx, item_id=m["item_id"],

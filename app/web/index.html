@@ -19,6 +19,8 @@
       <a href="#/purchases" data-nav="purchases">الشراء</a>
       <a href="#/items" data-nav="items">الأصناف</a>
       <a href="#/counts" data-nav="counts">الجرد</a>
+      <!-- The links in this menu are not rendered while it is closed: a browser test or a screenshot script opens a
+           screen by its own address (for example #/system) instead of clicking here. See docs/UI-NAV.md. -->
       <details class="more" id="navMore"><summary>المزيد <span id="updBadge" class="badge b-warn" hidden>تحديث</span><span id="bkBadge" class="badge b-err" hidden>النسخة</span></summary>
         <div class="menu">
           <a href="#/shift" data-nav="shift">الشيفت والخزينة</a>
@@ -29,10 +31,14 @@
           <a href="#/transfers" data-nav="transfers" id="navTransfers" hidden>مراجعة التحويلات</a>
           <a href="#/profit" data-nav="profit" id="navProfit">الربح</a>
           <a href="#/shortages" data-nav="shortages">النواقص</a>
+          <a href="#/shortage-book" data-nav="shortage-book" id="navShortageBook">كشكول النواقص <span id="sbkBadge" class="badge b-err" hidden></span></a>
+          <a href="#/messages" data-nav="messages" id="navMessages">الرسائل والمهام <span id="msgBadge" class="badge b-err" hidden></span></a>
           <a href="#/suppliers" data-nav="suppliers">الموردون وحساباتهم</a>
           <a href="#/supplier-returns" data-nav="supplier-returns" id="navSupRet" hidden>مرتجعات للموردين</a>
           <a href="#/procurement" data-nav="procurement">الطلبية</a>
+          <a href="#/supplier-lists" data-nav="supplier-lists">الليستة والمقارنة</a>
           <a href="#/deadstock" data-nav="deadstock">الرواكد</a>
+          <a href="#/clearance" data-nav="clearance">عرض التصريف</a>
           <a href="#/recalls" data-nav="recalls">تنبيهات السحب</a>
           <a href="#/import" data-nav="import">نقل البيانات</a>
           <a href="#/users" data-nav="users" id="navUsers" hidden>المستخدمون</a>
@@ -46,6 +52,7 @@
     </nav>
     <div class="gs-wrap" id="gsWrap" role="search"><input type="search" id="gsQ" class="gs-q" autocomplete="off" placeholder="ابحث: شاشة، صنف، عميل، فاتورة" aria-label="بحث في البرنامج" aria-controls="gsBox"><div id="gsBox" class="gs-box" role="listbox" hidden></div></div>
     <a href="#/system" id="backupWhen" class="muted small" hidden></a>
+    <a href="#/messages" id="msgBell" hidden title="رسائل لم تقرأها">رسائل <span id="msgBellN" class="badge b-err"></span></a>
     <a href="#/notifications" data-nav="notifications" id="bell" class="bell" hidden aria-label="الإشعارات">🔔 <span id="bellN" class="badge b-err" hidden></span></a>
     <button type="button" id="helpBtn" class="helpbtn" title="مساعدة هذه الشاشة (Alt+0)" aria-label="مساعدة">؟</button>
     <a href="#" id="fbBtn" class="fb" title="اقتراح أو شكوى عن البرنامج">💬 ملاحظة</a>
@@ -54,10 +61,12 @@
   <button type="button" id="staleBar" class="stale-bar" role="alert" hidden>فيه نسخة جديدة من البرنامج — اضغط هنا لتحديث الشاشة</button>
   <a href="#/stock-check" id="stockAlert" class="stock-alert" role="alert" hidden></a>
   <a href="#/system" id="backupAlert" class="stock-alert" role="alert" hidden></a>
+  <div id="deviceAlert" class="stock-alert" role="alert" hidden></div>
   <main id="app" aria-live="polite"></main>
   <a href="#/reports" id="alertBar" class="alertbar noprint" role="status" aria-live="polite" hidden></a>
   <div id="toast" role="status" hidden></div>
   <script src="/static/scan.js" defer></script>
+  <script src="/static/barcode-engine.js" defer></script>
   <script src="/static/app.js" type="module"></script>
 </body>
 </html>

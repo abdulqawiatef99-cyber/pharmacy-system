@@ -39,6 +39,7 @@ from starlette.staticfiles import StaticFiles
 from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
+from ..catalog.last_price import add_last_prices
 from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
@@ -63,7 +64,7 @@ from ..sales.service import Sales
 from ..sales.cash import CashDrawer, redact_summary
 from ..printing import documents as print_docs
 from ..printing import service as printing
-from .hostcheck import address_kind
+from .hostcheck import address_kind, split_host, url_host
 import html as _html
 
 log = logging.getLogger("pharm.api")
@@ -84,7 +85,7 @@ def _static_v(name: str) -> str:
 
 
 # Shell assets referenced by index.html; each gets its content hash in the URL (#85).
-SHELL_ASSETS = ("app.css", "app.js", "scan.js", "i18n-en.js", "manifest.json", "icon.svg")
+SHELL_ASSETS = ("app.css", "app.js", "scan.js", "barcode-engine.js", "i18n-en.js", "manifest.json", "icon.svg")
 
 
 def _web_build() -> str:
@@ -122,6 +123,49 @@ def _index_html() -> str:
         page = page.replace(f'"/static/{name}"', f'"{_static_v(name)}"')
     return page.replace("</head>", f'  <meta name="pharm-build" content="{_web_build()}">\n</head>', 1)
 COOKIE = "pharm_sid"
+# A phone that signed in over https keeps a Secure cookie, and a browser refuses to let a plain http response
+# replace a Secure cookie of the same name (cookie integrity protection). So the two connections use two names:
+# switching https off (or on) gives a clean sign-in instead of one that looks accepted and answers 401 after
+# (Codex on 886). Logout clears both.
+SECURE_COOKIE_SUFFIX = "_s"
+
+
+def cookie_name(req: Request, base: str = COOKIE) -> str:
+    """The name this connection writes."""
+    return base + SECURE_COOKIE_SUFFIX if req.url.scheme == "https" else base
+
+
+def cookie_read(req: Request, base: str = COOKIE) -> str | None:
+    """The token this connection sent: its own name first, then the plain one (a phone that came from http)."""
+    names = (base + SECURE_COOKIE_SUFFIX, base) if req.url.scheme == "https" else (base,)
+    for n in names:
+        v = req.cookies.get(n)
+        if v:
+            return v
+    return None
+
+
+def cookie_set(req: Request, resp, token: str, *, base: str = COOKIE, max_age: int, secure: bool) -> None:
+    """Write this connection's name, and clear the other one in the same response.
+
+    Without the clear a phone carries the session it had on the other connection: sign in over http, switch https
+    on, sign in as someone else, switch it off, and the plain cookie from the first sign-in comes back — the old
+    session, with no sign-in (review 886). A secure response can always delete a plain cookie; the other way round
+    the browser may ignore it, and it does no harm there because a Secure cookie is never sent over http."""
+    resp.set_cookie(cookie_name(req, base), token, httponly=True, samesite="strict", secure=secure,
+                    max_age=max_age, path="/")
+    other = base if req.url.scheme == "https" else base + SECURE_COOKIE_SUFFIX
+    resp.delete_cookie(other, path="/")
+
+
+def cookie_clear(resp) -> None:
+    """Both names of the person's session, whichever connection this is: the phone never keeps a session it cannot
+    use. Never the drawer's cookie: that one says which device this is, not who is signed in, and the owner binds a
+    device and then signs out so that the cashier can sign in (Codex on 886)."""
+    for n in (COOKIE, COOKIE + SECURE_COOKIE_SUFFIX):
+        resp.delete_cookie(n, path="/")
+
+
 MAX_JSON = 256 * 1024
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
@@ -140,7 +184,8 @@ FEATURE_PREFIXES = (("/api/sales", "sales"), ("/api/customers", "sales"), ("/rec
 IDEMPOTENCY_TTL_DAYS = 7
 # Money writes protected from a double submit even when the client sends no Idempotency-Key (review a-money
 # item 9). The cash movements route (payouts) does the same inside its own handler.
-AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner")
+AUTO_ONCE_PATHS = ("/api/supplier-returns", "/api/money/transfer", "/api/money/owner",
+                   "/api/stock/expired-bulk-zero")      # one adjustment for many expired lots: never posted twice
 # the account count under /api/money/accounts/{id}/count; a supplier payment (Codex P2, 10/12: its route carries the
 # supplier's id, so it is matched by its two ends; without it a payment sent twice took the money twice); and a hand
 # stock adjustment (Codex audit 10/12/2026 S2)
@@ -153,13 +198,30 @@ def auto_once(path: str) -> bool:
     return path in AUTO_ONCE_PATHS or any(path.startswith(a) and path.endswith(b)
                                           for a, b in AUTO_ONCE_SUFFIXES)
 
-CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self';"
+# 'wasm-unsafe-eval' lets the browser compile the WebAssembly the bundled barcode reader is made of
+# (app/web/vendor/zxing-wasm). It is narrower than 'unsafe-eval': it allows WebAssembly compilation and nothing
+# else, so no string is ever run as JavaScript. Everything the reader loads is this program's own /static files.
+CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval';"
        " object-src 'none'; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none';"
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+
+
+def shift_slip_rows(counted: int | None, left: int | None) -> str:
+    """The figures of the cashier's hand-over slip, in integer piasters. A shift closed before the float was
+    recorded (float_left NULL) shows no float and no hand-over line, never a made-up 0.00 — the same condition the
+    full report uses; an open shift says so instead of printing figures."""
+    from ..sales.cash import _pounds
+    if counted is None:
+        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+    if left is not None:
+        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+    return rows
 
 
 def _json_default(o):
@@ -206,6 +268,43 @@ class SecurityHeaders(BaseHTTPMiddleware):
             # Revalidate with the ETag on every load: no heuristic caching of an old app.js after an update (#85).
             resp.headers.setdefault("Cache-Control", "no-cache")
         return resp
+
+
+class MobileHttpsRedirect:
+    """A phone that opens the old plain address is sent to the same address on the https port (owner 21/12).
+
+    Runs after the Host check, so the name it redirects to is one the program already answers, and before every
+    route, so no screen, cookie or password is ever served in plain to the shop network. The device itself
+    (loopback) is never touched: its port stays exactly as it is."""
+
+    def __init__(self, app, mobile):
+        self.app, self.mobile = app, mobile
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and getattr(self.mobile, "active", False) and scope.get("scheme") != "https":
+            server = scope.get("server") or (None, None)
+            if address_kind(server[0] if server else None) == "lan":
+                name = ""
+                for k, v in scope.get("headers") or ():
+                    if k == b"host":
+                        name = v.decode("latin-1")
+                        break
+                parsed = split_host(name)
+                if parsed:
+                    target = f"https://{url_host(parsed[0])}:{self.mobile.port}{scope.get('path') or '/'}"
+                    query = scope.get("query_string") or b""
+                    if query:
+                        target += "?" + query.decode("latin-1")
+                    code = 301 if scope.get("method") in ("GET", "HEAD") else 308
+                    body = f'<a href="{target}">{target}</a>'.encode("utf-8")
+                    await send({"type": "http.response.start", "status": code,
+                                "headers": [(b"location", target.encode("latin-1")),
+                                            (b"content-type", b"text/html; charset=utf-8"),
+                                            (b"content-length", str(len(body)).encode()),
+                                            (b"cache-control", b"no-store")]})
+                    await send({"type": "http.response.body", "body": body})
+                    return
+        await self.app(scope, receive, send)
 
 
 class RateLimiter:
@@ -424,7 +523,11 @@ class RateLimiter:
 
 
 def create_app(db: Database | None = None, settings: config_mod.Settings | None = None,
-               purchasing: Purchasing | None = None, *, auto_backup: bool = False) -> Starlette:
+               purchasing: Purchasing | None = None, *, auto_backup: bool = False,
+               mobile_https=None) -> Starlette:
+    """`mobile_https` is the shop-network TLS listener (app.core.tls.MobileHttps): when it is there the phones are
+    redirected to it, the cookie is Secure on it under its own name, and the network screen prints its address.
+    Without it the program behaves exactly as before (the device, and a plain LAN when the owner turned that on)."""
     s = settings or config_mod.load()
     from ..core import backup as _backup
     # a file the backup screen read and the owner did not restore is a whole copy of the pharmacy database: it
@@ -449,7 +552,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..finance import expenses as fin
     fin.ensure_defaults(db)
     from ..core.autobackup import AutoBackup
-    autob = AutoBackup(db, s.upload_dir, s.backup_path, s.data_dir)
+    # the backups folder is read on every use: a folder chosen on the backup screen applies with no restart
+    autob = AutoBackup(db, s.upload_dir, lambda: s.backup_path, s.data_dir, env_dir=s.backup_dir)
     purch = purchasing or Purchasing(db, s)
     dimp = DataImport(db)
     estock_move = EstockMove(db, s.data_dir)
@@ -495,6 +599,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     def client_ip(req: Request) -> str:
         return req.client.host if req.client else "?"
 
+    def cookie_secure(req: Request, s) -> bool:
+        """The Secure flag follows the connection: only an https one gets it.
+
+        PHARM_COOKIE_SECURE is kept for an emergency but no longer forces the flag on a plain connection: a Secure
+        cookie written over http is one no browser sends back, so the sign-in would look accepted and answer 401 —
+        the same defect through another door (review 886). manage.py says at start-up when the override is set and
+        cannot apply."""
+        return req.url.scheme == "https"
+
     def direct_peer(req: Request) -> bool:
         """Nothing in front of us rewrote the address, so the peer is the real client and not a local proxy."""
         return not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-")
@@ -526,17 +639,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if auth.lower().startswith("bearer "):
             token = auth[7:].strip()
         else:
-            token = req.cookies.get(COOKIE)
+            token = cookie_read(req)
             if token and req.method not in ("GET", "HEAD") and \
                     req.headers.get("x-requested-with") != "pharm":
                 raise Unauthorized("طلب غير موثّق", code="csrf")
         if not token:
-            raise Unauthorized("سجّل الدخول أولًا")
+            raise Unauthorized(msg("auth.sign_in_first"))
         ctx = accounts.resolve_session(db, token, ip=client_ip(req))
         peer = client_ip(req)
         # A local reverse proxy can present a remote browser over a loopback connection.
         local = peer in ("127.0.0.1", "::1") and direct_peer(req)
-        ctx = registers.for_request(db, ctx, req.cookies.get(registers.COOKIE), local=local)
+        ctx = registers.for_request(db, ctx, cookie_read(req, registers.COOKIE), local=local)
         req.state.session_token = token
         req.scope.setdefault("state", {})["org_id"] = ctx.org_id    # the slow-request log keeps each pharmacy apart
         for prefix, feature in FEATURE_PREFIXES:
@@ -640,6 +753,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if isinstance(lines, dict) and lines and all(type(qty) is int for qty in lines.values()):
                 summary["qty"] = sum(lines.values())
         return summary
+
+    def _may_approve(e, permission) -> bool:
+        """The refusals that may hand an approval challenge to the screen. A permission refusal is the program's own
+        shape. The close refused over the courier's cash (owner 10/12) is the other one, because the exception for it
+        IS an approval — the owner's or the manager's PIN and a written reason — and the screen can only ask for it
+        with a challenge. That refusal keeps its code, its 409 and its sentence: only a challenge is added, and only
+        when it names cash.close, so every other refusal hands nothing, exactly as before."""
+        if e.code in ("approval_required", "pin_session_limited"):    # the PIN cut still offers the approval
+            return True
+        # the open over a delivery nobody checked is the same exception as the close (owner 10/12): without a
+        # challenge the screen could never ask for the PIN, and a guard with no way out shuts the shop
+        return e.code in ("deliveries_unsettled", "deliveries_unchecked_open") and permission == "cash.close"
 
     async def _idempotent(req: Request, fn):
         """Replay the stored response for a repeated POST with the same
@@ -785,14 +910,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 ctx = getattr(req.state, "authorization_context", None)
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
-                if (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
+                if (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method == "GET" and approvals.eligible(ctx, permission)):
                     # a read is bound too: the grant is for this method, path and permission only
                     challenge = await run_in_threadpool(
                         approvals.challenge, ctx, req.state.session_token, action, permission, None)
                     details = {**details, "summary": {"method": req.method, "target": req.url.path},
                                "challenge": challenge}
-                elif (ctx is not None and e.code == "approval_required" and isinstance(permission, str)
+                elif (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
                     intent = await _approval_intent(req)
@@ -813,7 +938,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          status_code=status)
             except Exception:   # never leak internals
                 log.exception("unhandled error on %s %s", req.method, req.url.path)
-                return J({"error": {"code": "internal", "message": "حدث خطأ غير متوقع"}},
+                internal = msg("api.internal")          # daily review 21/12 part C: the English screen's own words
+                if req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+                    internal = translate(internal) or internal
+                return J({"error": {"code": "internal", "message": internal}},
                          status_code=500, background=getattr(req.state, "checkout_task", None))
         return wrapped
 
@@ -932,9 +1060,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if b.get("token_in_body"):        # mobile/integration clients
             out["token"] = res["token"]
         resp = J(out)
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict",
-                        secure=s.cookie_secure, max_age=int(accounts.SESSION_TTL.total_seconds()),
-                        path="/")
+        end_other_session(req)
+        cookie_set(req, resp, res["token"], secure=cookie_secure(req, s),
+                   max_age=int(accounts.SESSION_TTL.total_seconds()))
         return resp
 
     # ------------------------------------------------------------- first run
@@ -1036,8 +1164,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             _rnd.set_step(db, accounts.resolve_session(db, res["token"]), b.get("rounding"))
         ctx = accounts.resolve_session(db, res["token"])
         resp = J({"me": accounts.me(db, ctx), "carried": carried}, status_code=201)
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=s.cookie_secure,
-                        max_age=int(accounts.SESSION_TTL.total_seconds()), path="/")
+        end_other_session(req)
+        cookie_set(req, resp, res["token"], secure=cookie_secure(req, s),
+                   max_age=int(accounts.SESSION_TTL.total_seconds()))
         return resp
 
     # ------------------------------------------------------------- program update (owner)
@@ -1130,6 +1259,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         st = await run_in_threadpool(_update_status)
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
         return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
+
+    upd_refresh = {"running": False}
+    upd_refresh_lock = threading.Lock()
+
+    def _cached_update_status() -> dict | None:
+        """What the owner's update check last learned, without a network call (device alert, every user every 5
+        minutes). A stale or empty cache starts ONE refresh in the background; nobody's request waits on it."""
+        v = upd_cache.get("v")
+        stale = upd_cache.get("at", 0) < time.time() - 600
+        with upd_refresh_lock:
+            start = (stale or v is None) and not upd_refresh["running"]
+            if start:
+                upd_refresh["running"] = True
+        if start:
+
+            def refresh():
+                try:
+                    _update_status()
+                except Exception:              # offline or no channel: the next check tries again
+                    pass
+                finally:
+                    upd_refresh["running"] = False
+            threading.Thread(target=refresh, name="device-alert-update-check", daemon=True).start()
+        return v
+
+    @handler
+    async def device_alert(req):
+        """SA-01 phase 1 (full review 15/12): the red line for every signed-in person — this server is not the
+        pharmacy's data PC, or this PC's program has had an update waiting for a week. No permission beyond a
+        session: the cashier is the one who must see it. Only the PC names and «old» leave. Never waits on the
+        network (see _cached_update_status)."""
+        from ..core import data_home
+        ctx = await run_in_threadpool(ctx_of, req)
+        out = await run_in_threadpool(data_home.status, db, ctx)
+        st = _cached_update_status()
+        if st is None:
+            days = 0                           # not known yet: never a false «old»
+        else:
+            smart = st.get("smart") or {}
+            # «up to date» counts only from a check that reached the channel; a failed one teaches nothing
+            known = bool(st.get("available")) or (bool(st.get("latest")) and bool(smart.get("enabled"))
+                                                  and not smart.get("error"))
+            days = await run_in_threadpool(lambda: data_home.outdated_days(
+                s.data_dir, bool(st.get("available")), time.time(), known=known))
+        out["outdated_days"] = days
+        out["outdated"] = days >= data_home.OUTDATED_DAYS
+        return J(out)
+
+    @handler
+    async def data_home_confirm(req):
+        """The owner records THIS PC as the pharmacy's data PC: his password typed again, from this PC's own
+        screen only (the name recorded is the server's own, so from another PC it would name the wrong one)."""
+        from ..core import data_home, security as _sec
+        ctx = ctx_of(req)
+        _own_screen_only(req)
+        if not own_pc(req):
+            raise Forbidden(msg("data_home.local_only"), code="data_home_local_only")
+        if not ctx.is_owner:
+            raise Forbidden(msg("data_home.owner_only"), code="data_home_owner_only")
+        b = await body(req)
+        reauth_limiter.check(ctx.user_id)
+        u = db.one("SELECT password_hash FROM users WHERE id=?", (ctx.user_id,))
+        if not u or not _sec.verify_password(str((b or {}).get("password", "")), u["password_hash"]):
+            raise ValidationFailed(msg("data_home.wrong_password"), code="current_password_required")
+        return J(await run_in_threadpool(data_home.confirm, db, ctx))
 
     @handler
     async def system_update_run(req):
@@ -1249,15 +1443,34 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         threading.Timer(1.0, lambda: os._exit(75)).start()
         return J({"ok": True, "restarting": True, "warnings": backup_mod.warnings_ar(warned)})
 
-    @handler
-    async def logout(req):
-        if req.cookies.get(COOKIE) and req.headers.get("x-requested-with") != "pharm":
-            raise Unauthorized("طلب غير موثّق", code="csrf")
-        token = req.cookies.get(COOKIE) or req.headers.get("authorization", "")[7:]
+    def end_other_session(req) -> None:
+        """A sign-in ends the session this phone still carries under the other connection's name.
+
+        The new cookie replaces it, so nothing would ever read that token again — and a token nobody reads is a
+        token nobody ends: it stays live until it expires and answers 200 if it is presented (review 886)."""
+        other = COOKIE + SECURE_COOKIE_SUFFIX if req.url.scheme != "https" else COOKIE
+        token = req.cookies.get(other)
         if token:
             accounts.logout(db, token)
+
+    @handler
+    async def logout(req):
+        # both names, not only the one this connection read: a token from an older sign-in on the other connection
+        # is still live, and signing out has to end it too (review 886)
+        carried = {req.cookies.get(COOKIE), req.cookies.get(COOKIE + SECURE_COOKIE_SUFFIX)} - {None, ""}
+        tokens = set(carried)
+        auth = req.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            tokens.add(auth[7:].strip())
+        # the CSRF header guards the cookie path only: a browser attaches the cookie by itself, so the header is what
+        # proves the request came from our page. A bearer token is put there on purpose by whoever calls, which a
+        # browser cannot forge, and the old logout asked for no header on that path either (review 886).
+        if carried and req.headers.get("x-requested-with") != "pharm":
+            raise Unauthorized("طلب غير موثّق", code="csrf")
+        for token in tokens:
+            accounts.logout(db, token)
         resp = J({"ok": True})
-        resp.delete_cookie(COOKIE, path="/")
+        cookie_clear(resp)          # both names: whichever connection the phone comes back on
         return resp
 
     @handler
@@ -1361,14 +1574,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         users = {u["id"]: u for u in people.quick_users(db)}
         u = users.get(str(b.get("user_id", "")))
         if not u:
-            raise Unauthorized("الرقم السري غير صحيح", code="invalid_pin")
+            raise Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
         pin_limiter.check((client_ip(req), u["id"]))
         res = people.pin_login(db, u["org_id"], u["id"], str(b.get("pin", "")), ip=client_ip(req),
                                user_agent=req.headers.get("user-agent"))
         ctx = accounts.resolve_session(db, res["token"])
         resp = J({"me": accounts.me(db, ctx), "expires_at": res["expires_at"]})
-        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=s.cookie_secure,
-                        max_age=int(accounts.SESSION_TTL.total_seconds()), path="/")
+        end_other_session(req)
+        cookie_set(req, resp, res["token"], secure=cookie_secure(req, s),
+                   max_age=int(accounts.SESSION_TTL.total_seconds()))
         return resp
 
     @handler
@@ -1379,7 +1593,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import security as _sec
         reauth_limiter.check(ctx.user_id)
         if not _sec.verify_password(str(b.get("password", "")), u["password_hash"]):
-            raise ValidationFailed("كلمة المرور غير صحيحة")
+            raise ValidationFailed(msg("auth.current_password_wrong"))
         people.set_pin(db, ctx, ctx.user_id, str(b.get("pin", "")))
         return J({"ok": True})
 
@@ -1480,6 +1694,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(suggest_sections.suggest, db, ctx_of(req)))
 
     @handler
+    async def sections_by_form(req):
+        from ..catalog import suggest_sections
+        return J({"added": await run_in_threadpool(suggest_sections.add_form_sections, db, ctx_of(req))})
+
+    @handler
+    async def shelf_guide_view(req):
+        from ..catalog import suggest_sections
+        return J(await off_loop(suggest_sections.shelf_guide, db, ctx_of(req)))
+
+    @handler
     async def contracts_api(req):
         from ..sales import contracts as k
         ctx = ctx_of(req)
@@ -1558,7 +1782,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qp = req.query_params
         offset = qp.get("offset") or "0"
         if not (offset.isascii() and offset.isdigit()) or len(offset) > 9:
-            raise ValidationFailed("رقم الصفحة غير صحيح")
+            raise ValidationFailed(msg("reports.page_invalid"))
         return J(await off_loop(invoices.report, db, ctx_of(req), date_from=qp.get("from", ""), date_to=qp.get("to", ""),
                                  types=[t for t in qp.get("types", "").split(",") if t], q=qp.get("q"),
                                  item_id=qp.get("item") or None, user_id=qp.get("user") or None, with_lines=qp.get("lines") == "1",
@@ -1594,7 +1818,54 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qd, st = b.get("qty_delta"), b.get("set_to")
         return J(adjust.adjust(db, ctx_of(req), req.path_params["id"], qty_delta=_int(qd, "qty") if qd not in (None, "") else None,
                                set_to=_int(st, "qty") if st not in (None, "") else None, batch_id=b.get("batch_id") or None,
-                               reason=str(b.get("reason") or ""), note=b.get("note")))
+                               reason=str(b.get("reason") or ""), note=b.get("note"),
+                               new_batch=b.get("new_batch") if isinstance(b.get("new_batch"), dict) else None))
+
+    @handler
+    async def expired_bulk_api(req):
+        """Owner 15/12/2026: every expired lot with a balance on one screen (GET), zeroed as ONE adjustment (POST)."""
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "GET":
+            return J(await off_loop(eb.candidates, db, ctx))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(eb.execute, db, ctx, b.get("lines"), b.get("reason"), b.get("value_cost")))
+
+    @handler
+    async def expired_bulk_preview_api(req):
+        """What the zeroing would post (lots, items, units, value at cost); writes nothing."""
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(eb.preview, db, ctx, b.get("lines"), b.get("reason")))
+
+    @handler
+    async def expired_bulk_settings_api(req):
+        from ..inventory import expired_bulk as eb
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            if not isinstance(b, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            return J(await run_in_threadpool(eb.set_enabled, db, ctx, b.get("enabled")))
+        ctx.require(eb.PERMISSION)
+        return J({"enabled": eb.enabled(db, ctx.org_id)})
+
+    @handler
+    async def batch_expiry_correct(req):
+        """Review 14/12/2026 F7: correct a wrong expiry date on an existing lot (reason, audit row, notice)."""
+        from ..inventory import adjust
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed("البيانات غير صحيحة")
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(lambda: adjust.correct_expiry(
+            db, ctx, req.path_params["id"], req.path_params["batch_id"],
+            expiry=b.get("expiry"), reason=str(b.get("reason") or ""))))
 
     @handler
     async def losses_report(req):
@@ -1642,19 +1913,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         taxed = show and bool(r.get("tax_total"))       # part 3 item 6b: the tax credited back, on its own column
         from ..printing import settings as rs
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), rs.get(db, ctx.org_id)["time_format"])  # #206
+        # owner 15/12/2026: the slip counts the supplier's boxes, one row a line (its piaster pieces put back together)
         rows = "".join(
-            f"<tr><td>{i}</td><td>{e(l['name_en'] or l['name_ar'] or '')}</td><td>{e(l['batch_no'] or '')}</td>"
-            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{l['qty_base']}{' (بونص)' if l.get('is_bonus') else ''}</td><td>{e(l['reason_label'])}</td>"
-            + (f"<td>{m(l['unit_value'])}</td>" + (f"<td>{m(l.get('tax_value'))}</td>" if taxed else "")
-               + f"<td>{m(l['unit_value'] * l['qty_base'] + (l.get('tax_value') or 0))}</td>" if show else "") + "</tr>"
-            for i, l in enumerate(r["lines"], 1))
+            f"<tr><td>{i}</td><td>{e(l['name'])}</td><td>{e(l['batch_no'] or '')}</td>"
+            f"<td class='n'><bdi dir='ltr'>{e(rs.fmt_month(l['expiry_date']))}</bdi></td><td>{e(l['qty_text'])}{' (بونص)' if l['is_bonus'] else ''}</td><td>{e(l['reason_label'])}</td>"
+            + (f"<td>{m(l['box_price'])}{'' if l['price_per'] == 'علبة' else ' للوحدة'}</td>" + (f"<td>{m(l['tax'])}</td>" if taxed else "")
+               + f"<td>{m(l['value'])}</td>" if show else "") + "</tr>"
+            for i, l in enumerate(returns.slip_lines(r["lines"]), 1))
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>مرتجع للمورد {r['return_no']}</title>
 <link rel="stylesheet" href="/static/doc.css"></head><body><main class="doc">
 <header><h1>{e(org)}</h1><h2>إذن مرتجع للمورد رقم {r['return_no']}</h2>
 <p>المورد: <b>{e(r['supplier'])}</b> · التاريخ: <bdi dir="ltr">{when}</bdi> · سجّله: {e(r['by_name'] or '')}{f" · إشعار المورد: {e(r['credit_note_no'])}" if r.get('credit_note_no') else ''}</p></header>
-<table><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية (وحدة)</th><th>السبب</th>
-{'<th>سعر الوحدة</th>' + ('<th>الضريبة</th>' if taxed else '') + '<th>القيمة</th>' if show else ''}</tr></thead><tbody>{rows}</tbody>
+<table><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية (علبة)</th><th>السبب</th>
+{'<th>سعر العلبة</th>' + ('<th>الضريبة</th>' if taxed else '') + '<th>القيمة</th>' if show else ''}</tr></thead><tbody>{rows}</tbody>
 {f'<tfoot><tr><th colspan="{8 if taxed else 7}">الإجمالي</th><th>{m(r["total"])}</th></tr></tfoot>' if show else ''}</table>
 {f'<p>ملاحظة: {e(r["note"])}</p>' if r.get('note') else ''}
 <div class="sign"><p>توقيع الصيدلية: ................</p><p>توقيع مندوب المورد: ................</p></div>
@@ -1918,6 +2190,136 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import suppliers as sup
         return J({"items": sup.shortages(db, ctx_of(req))})
 
+    # ------------------------------------------------------------- كشكول النواقص (the shortage book)
+    # The staff write from their own accounts; each message keeps its author and its time. Nothing leaves
+    # the device: the pictures are files under this pharmacy's own upload folder.
+    async def _book_upload(req) -> tuple[dict, list[tuple[bytes, str]]]:
+        from ..procurement import shortage_book as book
+        ctype = req.headers.get("content-type", "").lower()
+        if "json" in ctype:                    # a client with no picture: the text alone as JSON
+            b = await body(req)
+            if b.get("images"):
+                raise ValidationFailed("الصور تُرفع كـ multipart/form-data")
+            return {"text": str(b.get("text") or ""), "reply_to": b.get("reply_to") or None}, []
+        if "multipart/form-data" not in ctype and "application/x-www-form-urlencoded" not in ctype:
+            raise ValidationFailed("ارفع الصور كـ multipart/form-data")
+        # the book's own ceiling, not the generic upload one: a bigger request is refused from its Content-Length
+        # before a single byte is read (review 14/12, P2)
+        _length_guard(req, book.MAX_IMAGES * book.MAX_IMAGE_BYTES + 64 * 1024, required=True)
+        # one more than the book takes, so the fifth picture is refused by the service with its Arabic message
+        form = await req.form(max_files=book.MAX_IMAGES + 1, max_fields=4)
+        ups = form.getlist("image") if hasattr(form, "getlist") else []
+        images = []
+        for up in ups:
+            if not hasattr(up, "read"):
+                continue
+            try:
+                data = await up.read(s.max_upload_bytes + 1)
+            finally:
+                await up.close()
+            if len(data) > s.max_upload_bytes:
+                raise ValidationFailed(msg("api.file_too_big"))
+            images.append((data, up.filename or ""))
+        return {"text": str(form.get("text") or ""), "reply_to": form.get("reply_to") or None}, images
+
+    @handler
+    async def shortage_book_view(req):
+        from ..procurement import shortage_book as book
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            sent, images = await _book_upload(req)
+            return J(await run_in_threadpool(book.post, db, s.upload_dir, ctx, sent["text"], images,
+                                             sent["reply_to"]))
+        qp = req.query_params
+        # الشكل الجديد مغلق: نفس الرد الذي تعرفه الشاشة القديمة، بلا أي حقل من المحادثة
+        chat = book.chat_enabled(db, ctx.org_id)
+        ids = [i for i in (qp.get("ids") or "").split(",") if i][:100]
+        return J({"items": await off_loop(book.listing, db, ctx, _qlimit(req, 200, 500),
+                                          qp.get("after") or None, chat, qp.get("before") or None),
+                  "chat": chat,
+                  "states": await off_loop(book.states, db, ctx, ids) if chat and ids else []})
+
+    @handler
+    async def shortage_book_settings(req):
+        from ..procurement import shortage_book as book
+        return J(await off_loop(book.chat_state, db, ctx_of(req)))
+
+    @handler
+    async def shortage_book_switch(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.set_chat_enabled, db, ctx_of(req), b.get("on")))
+
+    @handler
+    async def shortage_book_seen(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.seen, db, ctx_of(req), str(b.get("id") or "")))
+
+    @handler
+    async def shortage_book_check(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await off_loop(book.convert_check, db, ctx_of(req), req.path_params["id"],
+                                str(b.get("item_id") or "")))
+
+    @handler
+    async def shortage_book_convert(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.convert, db, ctx_of(req), req.path_params["id"],
+                                         str(b.get("item_id") or ""), b.get("qty")))
+
+    @handler
+    async def shortage_book_mark(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.mark, db, ctx_of(req), req.path_params["id"],
+                                         req.path_params["cid"], b.get("status")))
+
+    @handler
+    async def shortage_book_image(req):
+        from ..procurement import shortage_book as book
+        data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
+        return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
+                                                        "Cache-Control": "private, max-age=3600",
+                                                        "X-Content-Type-Options": "nosniff"})
+
+    # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
+    @handler
+    async def staff_messages_view(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(sm.post, db, ctx, b.get("to"), b.get("text"), b.get("task", False),
+                                             b.get("due"), b.get("reply_to")))
+        qp = req.query_params
+        return J(await off_loop(sm.conversation, db, ctx, qp.get("with") or "", _qlimit(req, 50, sm.MAX_PAGE),
+                                qp.get("before") or None))
+
+    @handler
+    async def staff_messages_people(req):
+        from ..staff import messages as sm
+        ctx = ctx_of(req)
+        return J({"people": await off_loop(sm.people, db, ctx), "tasks": await off_loop(sm.tasks, db, ctx)})
+
+    @handler
+    async def staff_messages_summary(req):
+        from ..staff import messages as sm
+        return J(await off_loop(sm.summary, db, ctx_of(req)))
+
+    @handler
+    async def staff_messages_seen(req):
+        from ..staff import messages as sm
+        return J(await run_in_threadpool(sm.seen, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def staff_messages_state(req):
+        from ..staff import messages as sm
+        b = await body(req)
+        return J(await run_in_threadpool(sm.set_state, db, ctx_of(req), req.path_params["id"], b.get("state")))
+
     @handler
     async def customers_all(req):
         from ..sales import customers as cu
@@ -2015,7 +2417,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def run():
             return {"day": dayhealth.day_checks(db, ctx, backup=backup_health()),
-                    "pc": dayhealth.pc_checks(db, s.data_dir, org_id=ctx.org_id)}
+                    "pc": dayhealth.pc_checks(db, s.data_dir, org_id=ctx.org_id, backup_dir=s.backup_path)}
         return J(await off_loop(run))
 
     @handler
@@ -2046,6 +2448,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def reports_stock(req):
         from ..reports import service as rep_svc
         return J(await off_loop(rep_svc.stock_report, db, ctx_of(req)))
+
+    @handler
+    async def reports_expiry(req):
+        """The whole shelf by expiry (review 14/12 F2/F3): expired, month by month, and stock with no date."""
+        from ..reports import expiry as exp_svc
+        return J(await off_loop(exp_svc.expiry_overview, db, ctx_of(req)))
+
+    @handler
+    async def reports_expiry_list(req):
+        from ..reports import expiry as exp_svc
+        qp = req.query_params
+
+        def whole(name, default):
+            raw = qp.get(name)
+            if raw is None or raw == "":
+                return default
+            if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+                raise ValidationFailed(msg("api.limit_invalid"), code="expiry_page_invalid")
+            return int(raw)
+        return J(await off_loop(exp_svc.expiry_list, db, ctx_of(req), qp.get("group", ""), month=qp.get("month") or None,
+                                offset=whole("offset", 0), limit=whole("limit", exp_svc.PAGE_DEFAULT)))
 
     @handler
     async def expiry_alert(req):
@@ -2084,7 +2507,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if req.url.hostname and req.url.hostname not in LOOPBACK:
                 hosts.add(req.url.hostname)
             authorities = [f"[{h.strip('[]')}]" if ":" in h else h for h in sorted(hosts)]
-            out.update(lan_urls=[f"http://{h}:{port}" for h in authorities],
+            mobile = getattr(app.state, "mobile_https", None)
+            base = f"https://{{}}:{mobile.port}" if mobile is not None and mobile.active else f"http://{{}}:{port}"
+            out.update(lan_urls=[base.format(h) for h in authorities],
                        allowed_hosts=list(s.allowed_hosts))
         return J(out)
 
@@ -2100,8 +2525,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         data = await body(req)
         row, token = registers.bind(db, ctx, _int(data.get("register_id"), "الخزينة"))
         resp = J({"current": row})
-        resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=s.cookie_secure,
-                        max_age=registers.COOKIE_AGE, path="/")
+        cookie_set(req, resp, token, base=registers.COOKIE, secure=cookie_secure(req, s),
+                   max_age=registers.COOKIE_AGE)
+        if req.url.scheme == "https":
+            # the drawer belongs to the device, not to the connection: bound over https, it is still this drawer when
+            # https is switched off, and a Secure cookie is not sent there. This token opens nothing by itself, a
+            # person signs in on top of it, so it also stays under the plain name (Codex on 886)
+            resp.set_cookie(registers.COOKIE, token, httponly=True, samesite="strict", secure=False,
+                            max_age=registers.COOKIE_AGE, path="/")
         return resp
 
     @handler
@@ -2119,7 +2550,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def system_network(req):
-        """Mobiles on the pharmacy Wi-Fi: on/off (owner). Takes effect after the program restarts itself."""
+        """Mobiles on the pharmacy Wi-Fi: on/off (owner). Takes effect after the program restarts itself.
+
+        The shop network is served over https, from the certificate authority this PC made for itself (tls);
+        `https: false` is the kill switch that goes back to the plain address exactly as it was before 21/12."""
         ctx = ctx_of(req)
         ctx.require("settings.manage")
         f = s.data_dir / "network.json"
@@ -2127,19 +2561,50 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             cur = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cur = {"lan": False}
+        # a fresh install starts with https on; a config written before 21/12 (no key) starts with it off, so a
+        # pharmacy already selling from its phones keeps working until the owner turns it on here
+        default_https = not f.exists()
+        cur = {"lan": bool(cur.get("lan")), "https": bool(cur["https"]) if "https" in cur else default_https}
         if req.method == "PUT":
-            want = bool((await body(req)).get("lan"))
-            f.write_text(json.dumps({"lan": want}), encoding="utf-8")
+            b = await body(req)
+            want = {"lan": bool(b["lan"]) if "lan" in b else cur["lan"],
+                    "https": bool(b["https"]) if "https" in b else cur["https"]}
+            f.write_text(json.dumps(want), encoding="utf-8")
             with db.transaction():
-                audit.record(db, ctx, "system.network", "system", None, before=cur, after={"lan": want})
-            cur = {"lan": want}
+                ended = accounts.end_network_sessions(db) if want["https"] != cur["https"] else 0
+                audit.record(db, ctx, "system.network", "system", None, before=cur,
+                             after={**want, **({"sessions_ended": ended} if ended else {})})
+            cur = want
             if os.environ.get("PHARM_LAUNCHER") == "1":
                 threading.Timer(1.5, lambda: os._exit(75)).start()
                 cur["restarting"] = True
         listening_lan = req.url.hostname not in ("127.0.0.1", "localhost") or os.environ.get("PHARM_HOST") == "0.0.0.0"
         port = req.url.port or 80
-        return J({**cur, "addresses": [f"http://{ip}:{port}/" for ip in _lan_addresses()], "active_now": listening_lan,
-                  "launcher": os.environ.get("PHARM_LAUNCHER") == "1"})
+        mobile = getattr(app.state, "mobile_https", None)
+        on = bool(mobile is not None and mobile.active)
+        scheme_port = f"https://{{}}:{mobile.port}" if on else f"http://{{}}:{port}"
+        return J({**cur, "addresses": [scheme_port.format(ip) + "/" for ip in _lan_addresses()],
+                  "active_now": listening_lan, "launcher": os.environ.get("PHARM_LAUNCHER") == "1",
+                  "https_ready": on, "https_port": mobile.port if on else None,
+                  # the plain address's port: a phone that switches https off goes there, its own page is gone
+                  "plain_port": getattr(mobile, "plain_port", None) or (None if on else port),
+                  "https_error": getattr(mobile, "error", None) if cur["https"] else None,
+                  "https_skipped": list(getattr(mobile, "skipped", ()) or ()),
+                  "root_ca_url": ("/api/system/tls/root-ca"
+                                  if mobile is not None and mobile.material is not None else None)})
+
+    @handler
+    async def tls_root_ca(req):
+        """The pharmacy's own certificate authority, as the file the owner sends to his phone once (tls)."""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        mobile = getattr(app.state, "mobile_https", None)
+        path = mobile.material.root_cert if mobile is not None and mobile.material is not None else None
+        if path is None or not Path(path).is_file():
+            raise NotFound(msg("net.tls_ca_missing"))
+        return FileResponse(Path(path), media_type="application/x-x509-ca-cert",
+                            filename="pharmacy-root-ca.crt",
+                            headers={"Cache-Control": "no-store"})
 
     @handler
     async def attendance_me(req):
@@ -2183,6 +2648,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def approvers_list(req):
         ctx = ctx_of(req)
         own_pin = ctx.can(approvals.CASH_REFUND) and approvals.cash_refund_challenge_pending(ctx, req.state.session_token)
+        # SA-03: the owner or a manager alone may pass the courier-cash guard of his own shift with his own PIN
+        own_pin = own_pin or (ctx.can(approvals.COURIER_OVERRIDE)
+                              and approvals.courier_override_challenge_pending(ctx, req.state.session_token))
         return J({"approvers": people.approvers(db, ctx, include_self=own_pin)})
 
     @handler
@@ -2198,6 +2666,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # A written cash-refund exception requires fresh PIN verification even for an acting owner/manager.
         own_pin = (perm == approvals.CASH_REFUND and method == "POST"
                    and re.fullmatch(r"/api/sales/[^/]+/(?:return|exchange)", path) is not None)
+        # SA-03: so does the courier-cash guard of the shift (close / open): the owner or a manager alone at night
+        # passes it with his own PIN and the written reason the close still demands; a cashier's role approves nobody
+        own_pin = own_pin or (perm == approvals.COURIER_OVERRIDE
+                              and f"{method} {path}" in approvals.COURIER_OVERRIDE_ACTIONS)
         approver_limiter.check(("approver", approver.lower()))   # the budget belongs to the PIN being guessed
         approver_limiter.check(("actor", ctx.user_id))          # and to the session asking, against spam
         ctx = await run_in_threadpool(accounts.with_approval, db, ctx, approver,
@@ -2291,10 +2763,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def backup_status(req):
         ctx = ctx_of(req)
         if req.method == "PUT":
-            autob.update_settings(ctx, await body(req))
-        out = autob.status(ctx)
+            b = await body(req)
+            # SA-04 (security review 15/12): the flash folder receives every hourly backup (password and PIN hashes
+            # inside). Changing WHERE it is goes from this PC's own screen only, like the local backup folder; the
+            # screen always sends the folder, so the same folder sent back from another PC still saves the rest.
+            if isinstance(b, dict) and "offsite_dir" in b:
+                now = str(autob.settings().get("offsite_dir") or "").strip()
+                if str(b.get("offsite_dir") or "").strip() != now:
+                    ctx.require("settings.manage")
+                    _own_screen_only(req)
+                    if not own_pc(req):
+                        raise Forbidden(msg("backup.flash_dir_local_only"), code="flash_dir_local_only")
+            autob.update_settings(ctx, b)
+        out = await run_in_threadpool(autob.status, ctx)      # reads the backups folders on the disk
         out["last_restore"] = restore_report()        # what the last restore reopened and counted
         out["restore_failure"] = restore_failure()    # why a restore was refused, in the owner's words
+        return J(out)
+
+    @handler
+    async def backup_local_dir(req):
+        """Owner 15/12/2026: the backups on D, nothing of the program on C. Same permission as the flash-drive
+        folder. The copy (every backup, checked by sha256) can take minutes: off the event loop."""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        # it writes every backup (password and PIN hashes inside) to a folder typed here: only from this PC's own
+        # screen, as the restore (security review 15/12)
+        _own_screen_only(req)
+        if not own_pc(req):          # the same this-PC rule as the flash folder (review of SA-04)
+            raise Forbidden(msg("backup.local_dir_local_only"))
+        b = await body(req)
+        done = await run_in_threadpool(lambda: autob.change_local_dir(ctx, b.get("folder") if isinstance(b, dict) else None))
+        out = await run_in_threadpool(autob.status, ctx)
+        out["moved"] = done
+        out["last_restore"] = restore_report()
+        out["restore_failure"] = restore_failure()
         return J(out)
 
     @handler
@@ -2530,8 +3032,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         stock_first = query.get("stock") in ("first", "only")
         only_stock = query.get("stock") == "only"
         # the stock filter looks at up to 500 name matches, not the first 10x (Codex on #400)
+        # scan=1: the text came off a barcode (the scanner or the camera), so only what that code IS answers - a
+        # name that merely holds those digits is never a match (see catalog.search._scan)
         res = item_search(db, ctx, query.get("q", ""), 500 if stock_first else limit,
-                          category=query.get("category") or None)
+                          category=query.get("category") or None, scan=query.get("scan") == "1")
         cats = {c["id"]: c for c in db.all("SELECT id, name, mark, no_return FROM categories WHERE org_id=?", (ctx.org_id,))}
         for r in res["items"]:
             c = cats.get(r.get("category_id"))
@@ -2583,6 +3087,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rows = rows[:limit]
         if query.get("sale"):
             Sales(db).quote_items(ctx, query["sale"], rows)
+        # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
+        if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
+            add_last_prices(db, ctx.org_id, rows, store)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
@@ -2649,6 +3156,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
             saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
                      + (f" — و{n} من الرصيد الحالي اتسعّر صفر كمان" if n else "")}
+        elif saved.get("stock_price_left") and req.headers.get("x-ui-lang", "")[:2].lower() == "en":
+            # review of #792: the notice rides a 200 body, so the refusal hook never translates it
+            saved = {**saved, "warning": translate(saved.get("warning")) or saved.get("warning")}
         return J(saved)
 
     @handler
@@ -2702,7 +3212,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # QA-29: a refused number never leaves a cancelled empty draft behind (checked before creating)
         dup = purch.duplicate_of(ctx, sid, head.get("invoice_no"))
         if dup:
-            raise Conflict("توجد فاتورة بالرقم نفسه من المورد نفسه مسجلة من قبل", code="duplicate_invoice",
+            raise Conflict(msg("purchase.invoice_number_duplicate"), code="duplicate_invoice",
                            details={"invoice_id": dup})
         inv_id = purch.create_manual(ctx, supplier_id=sid)
         if head:
@@ -2786,6 +3296,29 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         return J(purch.acknowledge(ctx, req.path_params["id"], str(b.get("code", "")),
                                    str(b.get("reason", "")), b.get("line_id"), b.get("version")))
+
+    @handler
+    async def purchase_vat(req):
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(purch.vat_preview(ctx, req.path_params["id"])) if b.get("preview") else \
+                J(purch.apply_vat(ctx, req.path_params["id"], b.get("version"), line_id=b.get("line_id")))
+        return J(purch.vat_preview(ctx, req.path_params["id"]))
+
+    @handler
+    async def purchase_vat_undo(req):
+        ctx = ctx_of(req)
+        b = await body(req)
+        return J(purch.undo_vat(ctx, req.path_params["id"], b.get("version")))
+
+    @handler
+    async def purchase_vat_setting(req):
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            return J(entry_settings.save_vat_button(db, ctx, await body(req)))
+        ctx.require("settings.manage")        # the switch is the settings screen's, not the cashier's
+        return J(entry_settings.vat_button_setting(db, ctx.org_id))
 
     @handler
     async def purchase_price_default(req):
@@ -3014,7 +3547,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             offset = int(req.query_params.get("offset") or 0)
             limit = int(req.query_params.get("limit") or counting.PAGE)
         except (TypeError, ValueError):
-            raise ValidationFailed("رقم الصفحة غير صحيح")
+            raise ValidationFailed(msg("count.page_invalid"))
         return J(await off_loop(counting.progress, ctx, req.path_params["id"], offset=offset, limit=limit))
 
     @handler
@@ -3135,13 +3668,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if str(b.get("expiry") or "").strip() and not iso:
                 raise ValidationFailed(msg("count.expiry_invalid"))
             new_batch = (str(b.get("batch_no") or "").strip() or None, iso, prec)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.record, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id", "")),
                                          qty=qty, batch_id=b.get("batch_id"), new_batch=new_batch,
                                          location=str(b.get("location") or ""), mode=b.get("mode", "set"),
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
-                                         reason=str(b.get("reason") or "")[:300] or None,
+                                         reason=reason[:300] if isinstance(reason, str) else reason,
                                          confirm_big_difference=b.get("confirm_big_difference") is True))
 
     @handler
@@ -3149,9 +3683,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Request (أ): the lot an item-level increase is booked on, picked on the count screen."""
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        reason = b.get("reason")
         return J(await run_in_threadpool(counting.assign_surplus_batch, ctx, req.path_params["id"],
                                          item_id=str(b.get("item_id") or ""),
-                                         batch_id=str(b.get("batch_id") or "")))
+                                         batch_id=str(b.get("batch_id") or ""),
+                                         reason=reason[:300] if isinstance(reason, str) else reason))
 
     @handler
     async def counts_variances(req):
@@ -3350,6 +3886,115 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_supplier_costs(req):
         return J(await off_loop(Procurement(db).supplier_costs, ctx_of(req), req.path_params["id"]))
 
+    # ------------------------------------------------ «الليستة والمقارنة» (supplier lists)
+    @handler
+    async def suplist_all(req):
+        from ..procurement import supplier_lists as sl
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            data, name, sup, day, mapping, sheet = await _suplist_file(req)
+            return J(await run_in_threadpool(sl.save, db, ctx, supplier_id=sup, data=data, file_name=name,
+                                             list_date=day, mapping=mapping, sheet=sheet))
+        return J(await off_loop(sl.overview, db, ctx))
+
+    async def _suplist_file(req):
+        data, name, f = await _upload(req)
+        try:
+            mapping = json.loads(f["mapping"]) if f.get("mapping") else None
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.columns_invalid"))
+        return data, name, f.get("supplier_id"), f.get("list_date"), mapping, f.get("sheet") or None
+
+    @handler
+    async def suplist_read(req):
+        from ..procurement import supplier_lists as sl
+        ctx = ctx_of(req)
+        data, name, sup, _day, mapping, sheet = await _suplist_file(req)
+        return J(await off_loop(sl.read_file, db, ctx, supplier_id=sup, data=data, file_name=name, mapping=mapping,
+                                sheet=sheet))
+
+    @handler
+    async def suplist_switch(req):
+        from ..procurement import supplier_lists as sl
+        b = await body(req)
+        return J(sl.set_enabled(db, ctx_of(req), b.get("enabled")))
+
+    @handler
+    async def suplist_compare(req):
+        from ..procurement import supplier_lists as sl
+        qp = req.query_params
+        try:
+            n = {k: whole_number(qp.get(k) or d) for k, d in (("period", 7), ("max_age", sl.AGE_DEFAULT),
+                                                              ("offset", 0), ("limit", sl.PAGE))}
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.compare_invalid"))
+        return J(await off_loop(sl.compare, db, ctx_of(req), scope=qp.get("scope") or "needed", q=qp.get("q") or "",
+                                **n))
+
+    @handler
+    async def suplist_lines(req):
+        from ..procurement import supplier_lists as sl
+        qp = req.query_params
+        try:
+            offset = whole_number(qp.get("offset") or 0)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("suplist.state_invalid"))
+        return J(await off_loop(sl.lines, db, ctx_of(req), req.path_params["id"], state=qp.get("state") or "suggested",
+                                q=qp.get("q") or "", offset=offset))
+
+    @handler
+    async def suplist_match(req):
+        from ..procurement import supplier_lists as sl
+        return J(await run_in_threadpool(sl.match_next, db, ctx_of(req), req.path_params["id"]))
+
+    @handler
+    async def suplist_decide(req):
+        from ..procurement import supplier_lists as sl
+        b = await body(req)
+        return J(await run_in_threadpool(sl.decide, db, ctx_of(req), req.path_params["id"], req.path_params["line_id"],
+                                         item_id=b.get("item_id"), none=b.get("none") is True))
+
+    @handler
+    async def suplist_remove(req):
+        from ..procurement import supplier_lists as sl
+        return J(sl.remove(db, ctx_of(req), req.path_params["id"]))
+
+    # ------------------------------------------------ «عرض التصريف» (clearance offer; nothing is stored)
+    @handler
+    async def clearance_offer(req):
+        from ..procurement import clearance as cl
+        qp = req.query_params
+        if qp.get("item_id"):
+            return J(await off_loop(cl.item_lines, db, ctx_of(req), qp["item_id"]))
+        try:
+            days, months = whole_number(qp.get("days") or 90), whole_number(qp.get("months") or 6)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("clearance.choice_invalid"))
+        return J(await off_loop(cl.offer, db, ctx_of(req), days=days, months=months))
+
+    @handler
+    async def clearance_price(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return J(await off_loop(cl.price, db, ctx_of(req), b.get("lines")))
+
+    @handler
+    async def clearance_xlsx(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
+
+    @handler
+    async def proc_keep_box(req):
+        """The whole-box rule: the owner's switch, or one item's own answer when item_id is given."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        if b.get("item_id"):
+            return J(pp.set_keep_box_item(db, ctx_of(req), b["item_id"], b.get("keep")))
+        return J(pp.set_keep_box(db, ctx_of(req), enabled=b.get("enabled")))
+
     @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
@@ -3374,6 +4019,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                                                   required_message="تاريخ نهاية الفترة مطلوب"),
                                     qty_unit=fields.get("qty_unit") or "pack",
                                     dry_run=fields.get("apply") != "1"))
+
+    @handler
+    async def deadstock_program(req):
+        """«الرواكد» from the program's own sales and purchases (item 15): items with stock and no sale for N days."""
+        from ..reports import deadstock_program as dsp
+        ctx = await run_in_threadpool(ctx_of, req)
+        raw = req.query_params.get("days") or "90"
+        if not raw.isdigit():
+            raise ValidationFailed(msg("report.deadstock_days_invalid"), code="deadstock_days_invalid")
+        return J(await run_in_threadpool(lambda: dsp.report(db, ctx, days=int(raw))))
 
     @handler
     async def proc_deadstock(req):
@@ -3424,7 +4079,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if no is not None and not no.isdigit():
             raise ValidationFailed("رقم الفاتورة يجب أن يكون رقمًا")
         return J(Sales(db).list_sales(ctx_of(req), day=qp.get("day") or None, sale_no=int(no) if no else None,
-                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None))
+                                      date_from=qp.get("from") or None, date_to=qp.get("to") or None,
+                                      with_colleagues=True))
 
     @handler
     async def sales_get(req):
@@ -3476,8 +4132,29 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def sales_delivery(req):
         ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        # review of 15/12/2026 (P1-1): the cashier's yes after the screen showed him the sale's date and the
+        # amount. A missing flag is False, so nothing changes for the same-shift hand-in and an old invoice is
+        # refused until the screen asks; the flag opens no permission — the same sales.create and the same device
+        # check run before it either way.
+        # The yes carries the drawer the question named (confirm_shift). A yes without it is not accepted over HTTP,
+        # and the service compares it with the receiving shift resolved inside the posting transaction: the client
+        # says which drawer it saw, never which one gets the money.
+        shift = b.get("confirm_shift")
+        shift = shift if isinstance(shift, str) and shift else None
         return J(await run_in_threadpool(Sales(db).delivery_status, ctx, req.path_params["id"],
-                                         str((await body(req)).get("status", ""))))
+                                         str(b.get("status", "")), confirm_old=b.get("confirm_old") is True and shift is not None,
+                                         confirm_shift=shift))
+
+    @handler
+    async def sales_delivery_to_credit(req):
+        """A delivery saved as cash by mistake, corrected to credit on the customer's account (owner 14/12/2026)."""
+        from ..sales import delivery_credit
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(lambda: delivery_credit.to_credit(
+            db, ctx, req.path_params["id"], b.get("reason"),
+            confirm_over_limit=b.get("confirm_over_limit", False))))
 
     @handler
     async def deliveries_open(req):
@@ -3515,8 +4192,18 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          and isinstance(p.get("amount"), int) and not isinstance(p.get("amount"), bool))
                      if pays is not None else _int(b.get("paid_cash"), "cash"))
         if 0 < given < cash_part:
-            raise ValidationFailed("المبلغ الذي دفعه العميل أقل من المطلوب نقدًا. صحّح المبلغ أو قسّم الدفع",
-                                   code="cash_given_short", details={"given": given, "cash": cash_part})
+            # the sentence names both numbers the cashier is looking at: the cash part of this order that is still
+            # due, and the invoice total it is part of. The cash part is what the guard must compare against — a
+            # split payment already on the order is money in the drawer — so the invoice total is named, never used
+            # as the baseline (review 21/12: 20.00 of a 40.00 invoice read as if the invoice wanted 20.00)
+            sale = await run_in_threadpool(Sales(db).get, ctx, req.path_params["id"])
+            total = (sale.get("total") if sale else 0) or 0
+            def pounds(p: int) -> str:          # integer piastres to «1,234.50» without a float on the way
+                return f"{p // 100:,}.{p % 100:02d}"
+            raise ValidationFailed(msg("sale.cash_given_short").format(given=pounds(given), cash=pounds(cash_part),
+                                                                      total=pounds(total)),
+                                   code="cash_given_short",
+                                   details={"given": given, "cash": cash_part, "total": total})
         done = await run_in_threadpool(Sales(db).complete, ctx, req.path_params["id"],
                                     paid_cash=_int(b.get("paid_cash"), "cash"),
                                     paid_card=_int(b.get("paid_card"), "card"),
@@ -3527,7 +4214,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                     payments=b.get("payments") if isinstance(b.get("payments"), list) else None,
                                     # «خليها رصيد للعميل»: the change he leaves, kept as his credit in the same posting
                                     change_to_credit=(given - cash_part) if b.get("keep_change") is True and given > cash_part else 0,
-                                    manual_rounding=b.get("manual_rounding"))
+                                    manual_rounding=b.get("manual_rounding"),
+                                    credit_only_reason=b.get("credit_only_reason"))
         receipt = b.get("receipt") is True
         kept = given - cash_part if b.get("keep_change") is True and given > cash_part else 0
         if b.get("defer_devices") is True:
@@ -3619,6 +4307,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                        request_id=(str(b["request_id"])[:64] if b.get("request_id") else None),
                                        safety_decisions=decisions, confirm_below_cost=bool(b.get("confirm_below_cost")), cost_reason=b.get("cost_reason"),
                                        expected_refund_due=b.get("expected_refund_due"),
+                                       credit_only_reason=b.get("credit_only_reason"),
                                        expected_new_total=(_int(b["expected_new_total"], "expected_new_total")
                                                            if b.get("expected_new_total") is not None else None))
         if not done.get("replayed"):        # the receipt, and the drawer only when cash really moves
@@ -3653,7 +4342,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales import customers as cu
         where, wp, rank, rp = cu.search_clause(req.query_params.get("q", ""))   # update 1: code, titles, spelling
         # every customer, none hidden for E-Stock's flags (owner 21/11); a deleted one is tagged
-        rows = db.all("SELECT c.id, c.name, c.name_alt, c.phone, c.phone2, c.phone3, c.address1, c.credit_limit,"
+        rows = db.all("SELECT c.id, c.name, c.name_alt, c.phone, c.phone2, c.phone3, c.address1, c.credit_limit, c.credit_only,"
                       f" {cu.CODE_SQL} estock_code FROM customers c"
                       f" WHERE c.org_id=? AND ({where}) ORDER BY {rank}, c.name LIMIT 30",
                       (ctx.org_id, *wp, *rp))
@@ -3703,7 +4392,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review a-money 1 (soft): a balance that differs from the float the drawer was left with is recorded and
         # warned about, never refused; the screen shows it and the owner is notified
         warn = await run_in_threadpool(CashDrawer(db).opening_warning, ctx, opening)
-        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening)
+        note = b.get("note") if isinstance(b.get("note"), str) else None
+        sid = await run_in_threadpool(CashDrawer(db).open, ctx, opening, note=note)
         extra = {"opening_warning": warn} if warn else {}
         if not ctx.can("sales.read"):       # the shift is open: never a 403 after it committed (#324 M2-26)
             s = await off_loop(db.one, "SELECT id, status, opening_cash, opened_at FROM cash_shifts WHERE id=? AND org_id=?",
@@ -3923,6 +4613,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          str(b.get("expected") or "")))
 
     @handler
+    async def hikma_claim_issued_api(req):
+        """The claims this branch issued, and — for a period — the one that covers it beside a fresh read of its own
+        days (review of 15/12/2026: a claim recorded under the old rule is named with its difference). Read only:
+        nothing is issued or corrected here."""
+        from ..reports import hikma_claim as hk
+        ctx, q = ctx_of(req), req.query_params
+        return J(await off_loop(hk.issued_claims, db, ctx, q.get("branch") or "", q.get("from") or None,
+                                q.get("to") or None))
+
+    @handler
     async def hospital_store_settings_api(req):
         from ..inventory import hospital_store as hs
         ctx = await run_in_threadpool(ctx_of, req)
@@ -3971,6 +4671,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(hk.settings(db, ctx.org_id))
 
     @handler
+    async def hikma_counter_line_api(req):
+        """The claim's line «مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى» (plan item 9), off by default.
+        Whoever reads the claim sees whether it is on; the owner alone switches it, in a password session (a PIN session
+        never holds settings.manage), and `set_counter_line` writes the audit row."""
+        from ..reports import hikma_claim as hk
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(hk.set_counter_line(db, ctx, b.get(hk.COUNTER_FLAG)))
+        ctx.require("costs.read")
+        ctx.require("sales.totals")
+        return J({hk.COUNTER_FLAG: hk.counter_line_on(db, ctx.org_id),
+                  "can_switch": ctx.is_owner and ctx.can("settings.manage")})
+
+    @handler
     async def day_review_api(req):
         from ..reports.day_review import day_review
         return J(await off_loop(day_review, db, ctx_of(req), req.query_params.get("day") or None))
@@ -4002,6 +4717,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(shift_tools.get_target(db, ctx.org_id))
 
     @handler
+    async def cash_change_count(req):
+        """عدّ الفكة الدوري: قراءة الشاشة وتسجيل عدّ. سجل معلومة، ولا حركة نقدية."""
+        from ..finance import change_count
+        ctx = ctx_of(req)
+        if req.method == "POST":
+            b = await body(req)
+            return J(await run_in_threadpool(change_count.record, db, ctx, b.get("denominations"), b.get("note")))
+        return J(await off_loop(change_count.state, db, ctx))
+
+    @handler
+    async def cash_change_count_days(req):
+        from ..finance import change_count
+        b = await body(req)
+        return J(await run_in_threadpool(change_count.set_every_days, db, ctx_of(req), b.get("every_days")))
+
+    @handler
     async def sales_change_fill(req):
         """«مفيش فكة» (U2-20): small in-stock items that fit in the customer's change."""
         from ..sales import change_fill
@@ -4016,13 +4747,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def cash_float_preview(req):
         """Which notes stay in the drawer and which go to the treasury, for the count on the close screen."""
         from ..sales import shift_tools
-        from ..sales.cash import count_total
+        from ..sales.cash import DRAWER_MAX, _too_large, count_total
         ctx = ctx_of(req)
         ctx.require("cash.close")
         registers.require_current(db, ctx)
         b = await body(req)
         total, clean = count_total(b.get("denominations") or {})
-        target = shift_tools.get_target(db, ctx.org_id)          # the owner's float target: what the dialog names
+        if total > DRAWER_MAX:          # the close refuses this count; the preview refuses it before any work (P1-1)
+            raise _too_large()
         fl = b.get("float_left")
         if fl is not None:              # the closer typed his own float: show the notes for that amount (Codex P2)
             try:
@@ -4031,21 +4763,70 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise ValidationFailed(msg("cash.float_invalid"))
             if not 0 <= fl <= total:
                 raise ValidationFailed(msg("cash.float_too_large"), code="float_too_large")
-        elif b.get("empty_float"):      # the closer emptied the box: preview the close's own default (QA-31)
-            from ..sales.cash import open_shift_id
-            sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
-            sid = sid or open_shift_id(db, ctx)
-            row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=? AND status='open'",
-                         (sid, ctx.org_id, ctx.branch_id)) if sid else None
-            wanted = min(row["opening_cash"] if row else 0, total)
-            fl = shift_tools.default_float(clean, wanted, total)
-            return J({**shift_tools.split_for(clean, target, fl), "wanted": wanted, "target": sum(target.values())})
-        return J({**shift_tools.split_for(clean, target, fl), "target": sum(target.values())})
+
+        def preview():                  # the note search runs off the server loop: one count never stops every till
+            target = shift_tools.get_target(db, ctx.org_id)      # the owner's float target: what the dialog names
+            if fl is None and b.get("empty_float"):    # the closer emptied the box: the close's own default (QA-31)
+                from ..sales.cash import open_shift_id
+                sid = b.get("shift_id") if isinstance(b.get("shift_id"), str) else None
+                sid = sid or open_shift_id(db, ctx)
+                row = db.one("SELECT opening_cash FROM cash_shifts WHERE id=? AND org_id=? AND branch_id=?"
+                             " AND status='open'", (sid, ctx.org_id, ctx.branch_id)) if sid else None
+                wanted = min(row["opening_cash"] if row else 0, total)
+                return {**shift_tools.split_for(clean, target, shift_tools.default_float(clean, wanted, total)),
+                        "wanted": wanted, "target": sum(target.values())}
+            return {**shift_tools.split_for(clean, target, fl), "target": sum(target.values())}
+        return J(await off_loop(preview))
 
     @handler
     async def cash_hunt(req):
+        from ..finance import drawer_clues
         from ..sales import shift_tools
-        return J(await off_loop(shift_tools.difference_hunt, db, ctx_of(req), req.path_params["id"]))
+
+        def hunt():
+            ctx, sid = ctx_of(req), req.path_params["id"]
+            found = shift_tools.difference_hunt(db, ctx, sid)          # checks who may read this shift
+            clues = drawer_clues.find(db, ctx, sid)
+            if any(c["kind"] != "no_payout" for c in clues):           # an amount that fits is a visible cause
+                found["hints"] = [h for h in found["hints"] if h != shift_tools.NO_CAUSE]
+            return {**found, "clues": clues}
+        return J(await off_loop(hunt))
+
+    @handler
+    async def shift_slip_page(req):
+        """«إيصال تسليم الخزينة» — the short paper the cashier who closes the shift keeps (owner 14/12/2026).
+
+        The full closing report is for the owner and the manager (`cash.see_expected`) and, by the existing rule,
+        for the cashier who closed that shift; it is long: expected cash, difference, refunds, channels, drawer
+        openings, credit sales, discounts per seller. The person who hands the drawer over needs one line of it:
+        what he counted, the float he left, and what he is handing in. No expected, no difference, no breakdown —
+        a cashier who may not see the drawer's figures cannot read them here either."""
+        from ..printing import settings as rs
+        ctx = ctx_of(req)
+        # the slip's own reader rule and figures live once, in sales.cash.slip_figures: the page and the paper the
+        # receipt printer gets (printing.documents.print_shift_slip) cannot drift apart
+        from ..sales import cash as cash_mod
+        row = cash_mod.slip_figures(db, ctx, req.path_params["id"])
+        org = row["org"]
+        e = _html.escape
+        m = lambda p: cash_mod._pounds(p or 0)  # noqa: E731  (integer piasters, no float)
+        tf = rs.get(db, ctx.org_id)["time_format"]
+        t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
+        counted_rows = shift_slip_rows(row["counted_cash"], row["float_left"])
+
+        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>تسليم الخزينة</title>
+<link rel="stylesheet" href="{_static_v('receipt.css')}"></head><body>
+<div class="r"><h1>{e(org)}</h1><p>إيصال تسليم خزينة — {e(row['register_name'] or '')}<br>
+من {t(row['opened_at'])} ({e(row['opened_by_name'] or '')})<br>إلى {t(row['closed_at'])} ({e(row['closed_by_name'] or '')})</p>
+<table>
+<tr><td>رصيد البداية (الفكة)</td><td>{m(row['opening_cash'])}</td></tr>
+{counted_rows}
+</table>
+<p>الاسم والتوقيع: ............................</p>
+<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+</div><script src="/static/print.js"></script></body></html>"""
+        return Response(page, media_type="text/html; charset=utf-8")
 
     @handler
     async def shift_report_page(req):
@@ -4060,11 +4841,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         tf = rs.get(db, ctx.org_id)["time_format"]                                                        # #206
         t = lambda iso: rs.fmt_when(accounts.parse_iso(iso).astimezone(), tf) if iso else "—"  # noqa: E731
         k = r["cash_by_kind"]
-        rows = [("رصيد البداية", r["opening_cash"]), ("مبيعات نقدي", k.get("sale", 0)),
+        sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
+                     if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
+        rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
                 ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
-        cash_rows = "".join(f"<tr><td>{a}</td><td>{m(v)}</td></tr>" for a, v in rows if v or a == "رصيد البداية")
+        cash_rows = "".join(
+            f"<tr><td>{a}</td><td>{m(v)}</td></tr>"
+            + (f"<tr><td><small>منها من شيفتات قديمة ({r['delivery_in_old_count']})</small></td><td>{m(r['delivery_in_old'])}</td></tr>"
+               if a == "فلوس توصيل استلمتها" and r.get("delivery_in_old_count") else "")
+            for a, v in rows if v or a == "رصيد البداية")
         ch_rows = "".join(
             f"<tr><td>{'بطاقة' if c['method'] == 'card' else 'تحويل'} — {e(c['channel'])}</td>"
             f"<td>{m(c['amount'] - c.get('refunded', 0))}</td></tr>"
@@ -4077,6 +4864,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
                f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+        # delivery cash recorded in this shift by mistake and corrected to credit after its close: the figures
+        # above are final, this line says how much of the difference is no real shortage
+        res += "".join(f"<tr><td><small>من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل</small></td>"
+                       f"<td>{m(c['cash_amount'])}</td></tr>" for c in r.get("delivery_corrections") or [])
         # #81: drawer-open commands (the printer cannot confirm the drawer physically opened)
         drawer = "".join(f"<tr><td><small>{t(d['at'])} {e(d.get('by') or '')} — {e(d.get('reason') or '')}"
                          f"{(' : ' + e(d['note'])) if d.get('note') else ''}{' (فشل)' if d.get('outcome') == 'failed' else ''}</small></td><td></td></tr>"
@@ -4160,6 +4951,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(print_docs.print_shift_report, db, ctx, req.path_params["id"]))
 
     @handler
+    async def print_shift_slip(req):
+        """The short hand-over slip on the receipt printer (owner 20/12/2026: the page printed «؟» all over)."""
+        ctx = ctx_of(req)
+        await body(req)
+        return J(await run_in_threadpool(print_docs.print_shift_slip, db, ctx, req.path_params["id"]))
+
+    @handler
     async def print_supplier_return(req):
         ctx = ctx_of(req)
         await body(req)
@@ -4174,7 +4972,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def print_printers(req):
-        return J(await run_in_threadpool(printing.printers, db, ctx_of(req)))
+        return J(await run_in_threadpool(printing.printers_payload, db, ctx_of(req)))
 
     @handler
     async def print_test(req):
@@ -4195,6 +4993,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
+        rl = "en" if cfg.get("receipt_lang") == "en" else "ar"     # the customer's copy, its own setting (جزء ج)
+
+        def L(ar: str, en: str) -> str:
+            return en if rl == "en" else ar
 
         def name(it):
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
@@ -4202,31 +5004,37 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if cfg["names"] == "ar":
                 return f"<bdi>{e(_esc.upper_en(it.get('name_ar') or it['name']))}</bdi>"
             return f"<bdi>{e(_esc.upper_en(it.get('name_en') or it['name']))}</bdi>"
-        rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else 'وحدة')}</small></td><td></td></tr>"
+        rows = "".join(f"<tr><td>{name(l['item'])}<br><small>{l['returned_now']} {e(l['item']['base_unit'] if l['item']['base_unit'] not in (None, 'unit') else L('وحدة', 'unit'))}</small></td><td></td></tr>"
                        for l in x["lines"])
         when = rs.fmt_when(accounts.parse_iso(r["created_at"]).astimezone(), cfg["time_format"])
+        if rl == "en":                          # the same clock, in the page's own language (جزء ج)
+            when = when.replace("ص", "AM").replace("م", "PM").replace(" ", "\u00a0")
         sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%d/%m/%Y")
-        MET = {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"}
+        MET = ({"cash": "Cash from the drawer", "card": "To the card", "credit": "On the customer's account",
+                "transfer": "To the original wallet"} if rl == "en" else
+               {"cash": "نقدًا من الخزينة", "card": "بالبطاقة", "credit": "على حساب العميل", "transfer": "إلى المحفظة الأصلية"})
         exchange = x["exchange"]
         parts = exchange["refund_due"] if exchange else x["refund_payments"]
         total_back = exchange["settled"]["refund"] if exchange else r["total"]
         tenders = "".join(
             f"<tr><td>{MET.get(p['method'], '')}{' · ' + e(p['channel']) if p['channel'] else ''}</td>"
             f"<td>{m(p['amount'])}</td></tr>" for p in parts)
-        exchange_value = (f"<tr><td>قيمة الأصناف المرتجعة في الاستبدال</td><td>{m(r['total'])}</td></tr>"
+        exchange_value = (f"<tr><td>{L('قيمة الأصناف المرتجعة في الاستبدال', 'Value of the returned items in the exchange')}</td><td>{m(r['total'])}</td></tr>"
                           if exchange else "")
         head = "".join(f"<p>{e(v)}</p>" for v in cfg["lines"] if v)
-        info = [f"إيصال مرتجع — فاتورة رقم {sale['sale_no']}", f"بيعت <bdi dir='ltr'>{sold}</bdi> · أُرجعت <bdi dir='ltr'>{when}</bdi>",
-                f"سجّله: {e(r['by_name'] or '')}"]
+        info = [f"{L('إيصال مرتجع — فاتورة رقم', 'Return receipt — invoice')} {sale['sale_no']}",
+                (f"Sold <bdi dir='ltr'>{sold}</bdi> · returned <bdi dir='ltr'>{when}</bdi>" if rl == "en" else
+                 f"بيعت <bdi dir='ltr'>{sold}</bdi> · أُرجعت <bdi dir='ltr'>{when}</bdi>"),
+                f"{L('سجّله', 'Recorded by')}: {e(r['by_name'] or '')}"]
         if sale.get("customer"):
-            info.append(f"العميل: {e(sale['customer']['name'])}")
-        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>مرتجع {sale['sale_no']}</title>
+            info.append(f"{L('العميل', 'Customer')}: {e(sale['customer']['name'])}")
+        page = f"""<!doctype html><html lang="{rl}" dir="{'ltr' if rl == 'en' else 'rtl'}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{L('مرتجع', 'Return')} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
-<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}<h1>{e(cfg['title'] or org)}</h1>{head}<p class="tag">مرتجع</p><p>{'<br>'.join(info)}</p><hr>
+<div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}<h1>{e(cfg['title'] or org)}</h1>{head}<p class="tag">{L('مرتجع', 'RETURN')}</p><p>{'<br>'.join(info)}</p><hr>
 <table>{rows}</table><hr><table>
-{exchange_value}<tr class="t"><td>المبلغ المرتجع</td><td>{m(total_back)}</td></tr>{tenders}</table>
-<p class="s">السبب: {e(r['reason'])}</p><p class="sig">توقيع العميل: ................</p></div><script src="/static/print.js"></script></body></html>"""
+{exchange_value}<tr class="t"><td>{L('المبلغ المرتجع', 'Amount refunded')}</td><td>{m(total_back)}</td></tr>{tenders}</table>
+<p class="s">{L('السبب', 'Reason')}: {e(r['reason'])}</p><p class="sig">{L('توقيع العميل', 'Customer signature')}: ................</p></div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
     @handler
@@ -4246,6 +5054,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
+        # جزء ج (21/12): the receipt's own words. The customer reads the paper, not the cashier's screen, so the
+        # pharmacy sets this once in print settings; the default is Arabic, which is what the counter prints today.
+        rl = "en" if cfg.get("receipt_lang") == "en" else "ar"
+
+        def L(ar: str, en: str) -> str:
+            return en if rl == "en" else ar
 
         def name(it):
             if it.get("hide_on_receipt"):       # the owner chose to keep this name off the paper
@@ -4260,22 +5074,24 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         rows = []
         restricted = False
-        view = _esc.discount_view(sale, cfg)            # UX-26: hidden discount kinds folded into the lines
+        # UX-26: hidden discount kinds folded into the lines; the quantity's own words follow the page's language
+        view = _esc.discount_view(sale, cfg, rl)
         for l, prices, item_off in view["lines"]:
             restricted |= bool(l["item"].get("no_return"))
             exp = ""
             if cfg["show_expiry"]:
                 exps = sorted({a.get("expiry_date") or "" for a in l["allocations"] if a.get("expiry_date")})
-                exp = f" · صلاحية {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
-            disc = "" if not item_off else f" · خصم {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
-                f" · خصم {m(l['discount_amount'])} ج" if l.get("discount_amount") else ""
+                exp = f" · {L('صلاحية', 'Exp')} {' / '.join(rs.fmt_month(x) for x in exps)}" if exps else ""
+            disc = "" if not item_off else f" · {L('خصم', 'Disc')} {l['discount_bp'] / 100:g}%" if l["discount_bp"] else \
+                f" · {L('خصم', 'Disc')} {m(l['discount_amount'])} {L('ج', 'EGP')}" if l.get("discount_amount") else ""
             star = " ✱" if l["item"].get("no_return") else ""
             for i, (qty, price, gross) in enumerate(prices):
                 title = f"{name(l['item'])}{star}<br>" if not i else ""
                 shown = e(qty) + (f" × {m(price)}" if price is not None else "")
                 details = exp + disc if not i else ""
                 rows.append(f"<tr><td>{title}<small>{shown}{details}</small></td><td>{m(gross)}</td></tr>")
-        MET = {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"}
+        MET = ({"cash": "Cash", "card": "Card", "transfer": "Wallet", "credit": "Credit"} if rl == "en" else
+               {"cash": "نقدي", "card": "بطاقة", "transfer": "محفظة", "credit": "آجل"})
         pays = sale.get("payments") or []
         delivery = sale.get("delivery") or {}
         is_delivery = sale.get("kind") == "delivery"
@@ -4285,14 +5101,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             a wallet is «محفظة», and a delivery's cash stays «نقدي عند الاستلام» until the courier hands it in.
             The page used to say «تحويل», and «نقدي» as if the cash had already been paid."""
             if p["method"] == "cash" and is_delivery and delivery.get("status") not in ("delivered", "settled"):
-                return "نقدي عند الاستلام"
+                return L("نقدي عند الاستلام", "Cash on delivery")
             return MET.get(p["method"], "")
 
         pay = "".join(f"<tr><td>{pay_label(p)}{' — ' + e(p['channel']) if p.get('channel') else ''}</td><td>{m(p['amount'])}</td></tr>"
                       for p in pays)
         if not pays:
             pay = "".join(f"<tr><td>{lbl}</td><td>{m(sale[k])}</td></tr>" for k, lbl in
-                          (("paid_cash", "نقدي"), ("paid_card", "بطاقة"), ("on_credit", "آجل")) if sale.get(k))
+                          (("paid_cash", MET["cash"]), ("paid_card", MET["card"]), ("on_credit", MET["credit"]))
+                          if sale.get(k))
         cashier = db.one("SELECT full_name FROM users WHERE id=?", (sale["created_by"],))
         # F27: change due — only on the receipt opened right after checkout (?given=, never stored)
         try:
@@ -4301,18 +5118,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             given = 0
         cash = sale.get("paid_cash") or 0
         if cfg["show_change"] and cash and cash < given <= 100_000_000:
-            pay += (f"<tr><td>المدفوع من العميل</td><td>{m(given)}</td></tr>"
-                    f"<tr class='chg'><td>الباقي</td><td>{m(given - cash)}</td></tr>")
-        count = (f"<tr><td>عدد الأصناف</td><td>{len(sale['lines'])}</td></tr>"
+            pay += (f"<tr><td>{L('المدفوع من العميل', 'Cash received')}</td><td>{m(given)}</td></tr>"
+                    f"<tr class='chg'><td>{L('الباقي', 'Change')}</td><td>{m(given - cash)}</td></tr>")
+        count = (f"<tr><td>{L('عدد الأصناف', 'Items')}</td><td>{len(sale['lines'])}</td></tr>"
                  if cfg["show_item_count"] and sale["lines"] else "")
         bx = sum(p["qty"] for l in sale["lines"] for p in l["official_prices"] if p["pack"])
         un = sum(p["qty"] for l in sale["lines"] for p in l["official_prices"] if not p["pack"])
         if sale["lines"]:                    # U2-23: the total quantity
-            count += f"<tr><td>إجمالي الكمية</td><td>{' + '.join(x for x in (f'{bx} علبة' if bx else '', f'{un} وحدة' if un else '') if x)}</td></tr>"
+            count += (f"<tr><td>{L('إجمالي الكمية', 'Total quantity')}</td><td>"
+                      + " + ".join(x for x in (f"{bx} {L('علبة', 'box')}" if bx else "",
+                                               f"{un} {L('وحدة', 'unit')}" if un else "") if x)
+                      + "</td></tr>")
         cu = sale.get("customer")
         if cu and sale.get("on_credit") and cu.get("balance_before") is not None:   # U2-23: his balance
-            pay += (f"<tr><td>الرصيد السابق</td><td>{m(cu['balance_before'])}</td></tr>"
-                    f"<tr><td>الرصيد الحالي</td><td>{m(cu['balance'])}</td></tr>")
+            pay += (f"<tr><td>{L('الرصيد السابق', 'Previous balance')}</td><td>{m(cu['balance_before'])}</td></tr>"
+                    f"<tr><td>{L('الرصيد الحالي', 'Current balance')}</td><td>{m(cu['balance'])}</td></tr>")
         hd = []
         if cfg["has_logo"]:
             from ..printing import logo as logo_mod
@@ -4339,44 +5159,60 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         d = sale.get("delivery") or {}
         head = "".join(f"<p>{e(x)}</p>" for x in cfg["lines"] if x)
         head += "".join(f"<p>{lbl}: {e(cfg[k])}</p>" for k, lbl in
-                        (("tax_no", "رقم التسجيل الضريبي"), ("cr_no", "السجل التجاري")) if cfg[k])
+                        (("tax_no", L("رقم التسجيل الضريبي", "Tax reg. no.")),
+                         ("cr_no", L("السجل التجاري", "Comm. reg. no."))) if cfg[k])
         when = rs.fmt_when(accounts.parse_iso(sale['completed_at']).astimezone(), cfg["time_format"])
-        info = [f"فاتورة رقم {sale['sale_no']}", when]
+        if rl == "en":                          # the same clock, in the page's own language
+            when = when.replace("ص", "AM").replace("م", "PM")
+        info = [f"{L('فاتورة رقم', 'Invoice')} {sale['sale_no']}", when]
         if cfg["show_cashier"] and cashier:
-            info.append(f"البائع: {e(cashier['full_name'])}")
+            info.append(f"{L('البائع', 'Cashier')}: {e(cashier['full_name'])}")
         if cfg["show_customer"] and sale.get("customer"):
             cu = sale["customer"]
             # UX-26 (owner 26/11): the customer's name, phone and address bold and larger
-            info.append('<b class="cu">' + f"العميل: {e(cu['name'])}" + (f" (كود {e(str(cu['estock_code']))})" if cu.get("estock_code") is not None else "") + "</b>")
+            info.append('<b class="cu">' + f"{L('العميل', 'Customer')}: {e(cu['name'])}"
+                        + (f" ({L('كود', 'code')} {e(str(cu['estock_code']))})" if cu.get("estock_code") is not None else "")
+                        + "</b>")
             if sale.get("on_credit") and sale.get("kind") != "delivery":   # U2-23 (a delivery prints its own line)
-                info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in (("phone", "موبايل"), ("address1", "العنوان")) if cu.get(k)]
+                info += [f'<b class="cu">{lbl}: {e(cu[k])}</b>' for k, lbl in
+                         (("phone", L("موبايل", "Mobile")), ("address1", L("العنوان", "Address"))) if cu.get(k)]
         if sale.get("kind") == "delivery":
-            info.append('<b class="cu">توصيل: ' + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
+            info.append('<b class="cu">' + L("توصيل: ", "Delivery: ")
+                        + e(" ".join(x for x in (d.get("address"), d.get("phone")) if x)) + "</b>")
         void_box = ""
         if voided:
             vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
             vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
-            void_box = ("<div class='void'><h2>إيصال إلغاء — الفاتورة دي ملغاة</h2>"
-                        + (f"<p>السبب: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
-                        + (f"<p>اتلغت: {e(vwhen)}</p>" if vwhen else "")
-                        + (f"<p>ألغاها: {e(vby['full_name'])}</p>" if vby else "")
-                        + "<p>الأصناف دي رجعت المخزون</p></div><hr>")
+            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — الفاتورة دي ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
+                        + (f"<p>{L('السبب', 'Reason')}: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
+                        + (f"<p>{L('اتلغت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>{L('ألغاها', 'Voided by')}: {e(vby['full_name'])}</p>" if vby else "")
+                        + f"<p>{L('الأصناف دي رجعت المخزون', 'These items went back to stock')}</p></div><hr>")
+        # the last line: the built-in default follows the page's language; a footer the owner typed is his own
+        # words and prints exactly as he wrote it (and an old record without the flag is his, see settings.footer_for)
+        footer = rs.footer_for(cfg, rl)
         policy = ""
         if cfg["show_return_policy"] and not voided:
             # one text for both receipts (B1): Arabic number agreement, 0 days, the ✱ note
-            policy = f"<p class='s'>{e(_esc.policy_text(return_window_days(db, ctx.org_id), restricted))}</p>"
-        page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{'إيصال إلغاء' if voided else 'إيصال'} {sale['sale_no']}</title>
+            days = return_window_days(db, ctx.org_id)
+            policy = f"<p class='s'>{e(_esc.policy_text(days, restricted, rl))}</p>"
+        page = f"""<!doctype html><html lang="{rl}" dir="{'ltr' if rl == 'en' else 'rtl'}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{L('إيصال إلغاء' if voided else 'إيصال', 'Void receipt' if voided else 'Receipt')} {sale['sale_no']}</title>
 <link rel="stylesheet" href="{_static_v('receipt.css')}">{f'<link rel="stylesheet" href="{_static_v("receipt-58.css")}">' if cfg['paper'] == 58 else ''}</head><body class="w{cfg['paper']}">
 <div class="r">{f"<p>{e(cfg['header'])}</p>" if cfg['header'] else ""}{header}<h1>{e(cfg['title'] or org)}</h1>{head}<p>{'<br>'.join(info)}</p><hr>{void_box}
 <table>{''.join(rows)}</table><hr><table>{count}
-<tr><td>الإجمالي</td><td>{m(view['subtotal'])}</td></tr>
-{f"<tr><td>الخصم</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
-{f"<tr><td>رسوم التوصيل</td><td>{m(sale['delivery_fee'])}</td></tr>" if sale.get('delivery_fee') else ""}
-{f"<tr><td>التقريب</td><td>{'+' if sale['rounding'] > 0 else '-'}{m(abs(sale['rounding']))}</td></tr>" if sale.get('rounding') and cfg['show_rounding'] else ""}
-<tr class="t"><td>المطلوب</td><td>{m(sale['total'] + (sale.get('rounding') or 0))}</td></tr>{pay}</table>
-<p class="f">{e(cfg['footer'])}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
+<tr><td>{L('الإجمالي', 'Subtotal')}</td><td>{m(view['subtotal'])}</td></tr>
+{f"<tr><td>{L('الخصم', 'Discount')}</td><td>{m(view['shown'])}</td></tr>" if view['item'] is not None or view['invoice'] is not None else ""}
+{f"<tr><td>{L('رسوم التوصيل', 'Delivery fee')}</td><td>{m(sale['delivery_fee'])}</td></tr>" if sale.get('delivery_fee') else ""}
+{f"<tr><td>{L('التقريب', 'Rounding')}</td><td>{'+' if sale['rounding'] > 0 else '-'}{m(abs(sale['rounding']))}</td></tr>" if sale.get('rounding') and cfg['show_rounding'] else ""}
+<tr class="t"><td>{L('المطلوب', 'Total due')}</td><td>{m(sale['total'] + (sale.get('rounding') or 0))}</td></tr>{pay}</table>
+<p class="f">{e(footer)}</p>{policy}{bottom_qr}</div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
+
+    def _text_dir(text: str) -> str:
+        """Which way a line runs, for a cell that has to say it: Arabic and Hebrew run right to left."""
+        from ..printing.escpos import text_direction
+        return text_direction(text)
 
     def _label_barcode_ok(cfg: dict, it, data: dict) -> None:
         """QA-29: a barcode that cannot be drawn (Code 128 is English letters and digits only; an Arabic item code
@@ -4403,7 +5239,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..printing import barcode as bc, labels as lb, service as ps, settings as rs
         ctx = ctx_of(req)
         ctx.require("items.read")
-        cfg = rs.get(db, ctx.org_id)
+        cfg = ps.label_config(db, ctx, rs.get(db, ctx.org_id))
         w, h = ps.label_size(cfg, req.query_params.get("size"))
         wanted = []
         for part in (req.query_params.get("items") or "").split(",")[:200]:
@@ -4421,12 +5257,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
             except lb.PrinterError as err:
-                raise ValidationFailed(msg("print.label_too_small")) from err
+                # this page prints from the browser on the saved size, whatever printer the direct print uses: only the
+                # sheet has words of its own here (independent review of #908: it named Windows' paper, 38 for 60)
+                raise ps.label_refusal(err, w, "a4" if cfg["label_lang"] == "a4" else "") from err
             phone = e(data["phone"]) if on["phone"] else ""
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
             mark = f'<div class="b">{bc.svg(data["value"])[0]}</div>' if on["barcode"] else ""   # text-only: no 4 mm box
-            name = f'<div class="n">{e(data["name"][:40])}</div>' if on["name"] else ""
+            # the name follows its own direction: forced ltr, a long Arabic name lost its beginning to the
+            # ellipsis and the label read «٢٠ قرص فوار سريع الذوبان» with no drug name on it (جزء ج، 21/12)
+            name = (f'<div class="n" dir="{_text_dir(data["name"])}">{e(data["name"][:40])}</div>'
+                    if on["name"] else "")
             left = data["code"] if on["code"] else data["value"] if on["digits"] else ""
             bottom = (f'<div class="c"><span>{e(left)}</span><span>{e(data["expiry"]) if on["expiry"] else ""}</span>'
                       f'<b>{e(data["price"]) if on["price"] else ""}</b></div>') if (left or on["expiry"] or on["price"]) else ""
@@ -4434,6 +5275,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             cells += [f'<div class="lb">{top}{mark}{content}</div>'] * n
         if not cells:
             raise ValidationFailed("اختر الأصناف")
+        ps.confirm_large_labels(db, ctx, wanted, req.query_params.get("confirm") == "1")
         if req.query_params.get("check") == "1":       # QA-29: the screen asks first; nothing printed, nothing recorded
             return Response(status_code=204)
         with db.transaction():
@@ -4543,7 +5385,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
                     if it and not (it["hidden"] and not ctx.can("items.hidden")):
                         _label_barcode_ok(cfg, it, ps.label_data(db, ctx, it, cfg))
-            return ps.print_labels(db, ctx, wanted, size=b.get("size"))
+            return ps.print_labels(db, ctx, wanted, size=b.get("size"), confirmed=b.get("confirm") is True)
         return J(await run_in_threadpool(run))
 
     @handler
@@ -4563,7 +5405,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(rs.save(db, ctx, await body(req)))
         cfg = rs.get(db, ctx.org_id)
-        return J({**cfg, "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"]})
+        device = registers.current(db, ctx)
+        # M-024: the screen shows (and saves) the calibration of the device it is open on
+        return J({**cfg, **rs.calibration(device, cfg),
+                  "device_label_lang": printing.label_config(db, ctx, cfg)["label_lang"],
+                  "device_register": {"id": device["id"], "name": device["name"]} if device else None})
 
     @handler
     async def health(req):
@@ -4579,9 +5425,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             signed_in = False
         out = {"ok": True, "app_window_only": app_window.only(s.data_dir)}
         if local or signed_in:
+            from ..printing import escpos as _paper
             from ..version import __version__
+            from ..core import capabilities as caps
             out.update(version=__version__, schema=db.one("SELECT max(version) v FROM schema_migrations")["v"],
-                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build())
+                       boot_id=os.environ.get("PHARM_BOOT_ID"), web=_web_build(),
+                       # whether this copy can join Arabic letters on the receipt, and which library version:
+                       # the installer carries it and the in-app update may not, so the program answers for itself
+                       receipt_shaping={"available": _paper.shaping_available(),
+                                        "version": _paper.shaping_version()},
+                       # the fields this server really stores: a screen reads these, never a migration number
+                       capabilities=caps.names())
         return J(out)
 
     async def open_app_window(req):
@@ -4654,6 +5508,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/setup", setup_status),
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
+        Route("/api/system/device-alert", device_alert),
+        Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
@@ -4697,6 +5553,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/profit", profit_report),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
+        Route("/api/reports/expiry", reports_expiry),
+        Route("/api/reports/expiry/list", reports_expiry_list),
         Route("/api/alerts/expiry", expiry_alert),
         Route("/api/home", home_view),
         Route("/api/feedback", feedback_view, methods=["GET", "POST"]),
@@ -4704,6 +5562,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/staff", staff_sheet, methods=["GET", "POST"]),
         Route("/api/backup", backup_status, methods=["GET", "PUT"]),
         Route("/api/backup/run", backup_run, methods=["POST"]),
+        Route("/api/backup/local-dir", backup_local_dir, methods=["POST"]),
         Route("/api/backup/inspect", backup_inspect, methods=["POST"]),
         Route("/api/backup/restore", backup_restore, methods=["POST"]),
         Route("/api/backup/restore-result", backup_restore_result, methods=["GET", "POST"]),
@@ -4734,11 +5593,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/owner/{kind}", owner_report),
         Route("/api/reports/invoices", invoices_report),
         Route("/api/items/{id}/adjust", item_adjust, methods=["POST"]),
+        Route("/api/items/{id}/batches/{batch_id}/expiry", batch_expiry_correct, methods=["POST"]),
         Route("/api/reports/losses", losses_report),
         Route("/api/supplier-returns", supplier_returns_api, methods=["GET", "POST"]),
         Route("/api/supplier-returns/{id}", supplier_returns_api),
         Route("/supplier-return/{id}", supplier_return_page),
         Route("/api/categories/suggest", sections_suggest),
+        Route("/api/categories/by-form", sections_by_form, methods=["POST"]),
+        Route("/api/categories/shelf-guide", shelf_guide_view),
         Route("/api/contracts", contracts_api, methods=["GET", "POST"]),
         Route("/api/contracts/{id}", contracts_api, methods=["POST"]),
         Route("/api/contracts/{id}/report", contract_report),
@@ -4757,6 +5619,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/suppliers/{id}/statement", supplier_statement),
         Route("/api/export/xlsx", export_xlsx, methods=["POST"]),
         Route("/api/shortages", shortages_list),
+        Route("/api/shortage-book", shortage_book_view, methods=["GET", "POST"]),
+        Route("/api/shortage-book/settings", shortage_book_settings),
+        Route("/api/shortage-book/switch", shortage_book_switch, methods=["POST"]),
+        Route("/api/shortage-book/seen", shortage_book_seen, methods=["POST"]),
+        Route("/api/shortage-book/{id}/check", shortage_book_check, methods=["POST"]),
+        Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
+        Route("/api/shortage-book/{id}/conversions/{cid}/mark", shortage_book_mark, methods=["POST"]),
+        Route("/api/shortage-book/images/{id}", shortage_book_image),
+        Route("/api/staff-messages", staff_messages_view, methods=["GET", "POST"]),
+        Route("/api/staff-messages/people", staff_messages_people),
+        Route("/api/staff-messages/summary", staff_messages_summary),
+        Route("/api/staff-messages/{id}/seen", staff_messages_seen, methods=["POST"]),
+        Route("/api/staff-messages/{id}/state", staff_messages_state, methods=["POST"]),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),
         Route("/api/purchases/import", purchases_import, methods=["POST"]),
@@ -4773,6 +5648,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
+        Route("/api/purchases/{id}/vat", purchase_vat, methods=["GET", "POST"]),
+        Route("/api/purchases/{id}/vat/undo", purchase_vat_undo, methods=["POST"]),
+        Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
@@ -4806,7 +5684,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/message", proc_message, methods=["POST"]),
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
+        Route("/api/procurement/keep-box", proc_keep_box, methods=["POST"]),
+        Route("/api/procurement/clearance", clearance_offer),
+        Route("/api/procurement/clearance/price", clearance_price, methods=["POST"]),
+        Route("/api/procurement/clearance.xlsx", clearance_xlsx, methods=["POST"]),
+        Route("/api/procurement/lists", suplist_all, methods=["GET", "POST"]),
+        Route("/api/procurement/lists/read", suplist_read, methods=["POST"]),
+        Route("/api/procurement/lists/switch", suplist_switch, methods=["POST"]),
+        Route("/api/procurement/lists/compare", suplist_compare),
+        Route("/api/procurement/lists/{id}/lines", suplist_lines),
+        Route("/api/procurement/lists/{id}/lines/{line_id}", suplist_decide, methods=["POST"]),
+        Route("/api/procurement/lists/{id}/match", suplist_match, methods=["POST"]),
+        Route("/api/procurement/lists/{id}/remove", suplist_remove, methods=["POST"]),
         Route("/api/procurement/consumption", proc_consumption, methods=["POST"]),
+        Route("/api/reports/deadstock", deadstock_program),
         Route("/api/procurement/deadstock", proc_deadstock, methods=["POST"]),
         Route("/api/procurement/order-cost", proc_order_cost, methods=["POST"]),
         Route("/api/sales/change-fill", sales_change_fill),
@@ -4821,6 +5712,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/sales/{id}", sales_details, methods=["PATCH"]),
         Route("/api/sales/{id}/discard", sales_discard, methods=["POST"]),
         Route("/api/sales/{id}/delivery", sales_delivery, methods=["POST"]),
+        Route("/api/sales/{id}/delivery/to-credit", sales_delivery_to_credit, methods=["POST"]),
         Route("/api/sales/{id}/lines/{line_id}", sales_update_line, methods=["PATCH"]),
         Route("/api/sales/{id}/invoice-discount", sales_invoice_discount, methods=["PUT"]),
         Route("/api/sales/{id}", sales_get),
@@ -4865,6 +5757,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/print/receipt/{id}", print_receipt, methods=["POST"]),
         Route("/api/print/return-receipt/{id}", print_return_receipt, methods=["POST"]),
         Route("/api/print/shift-report/{id}", print_shift_report, methods=["POST"]),
+        Route("/api/print/shift-slip/{id}", print_shift_slip, methods=["POST"]),
         Route("/api/print/supplier-return/{id}", print_supplier_return, methods=["POST"]),
         Route("/api/print/drawer", print_drawer, methods=["POST"]),
         Route("/api/print/printers", print_printers),
@@ -4885,11 +5778,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/cash/close", cash_close, methods=["POST"]),
         Route("/api/cash/shifts", cash_shifts),
         Route("/api/system/slow-requests", slow_requests),
+        Route("/api/system/tls/root-ca", tls_root_ca),
         Route("/api/reports/day-review", day_review_api),
         Route("/api/reports/hikma-claim", hikma_claim_api),
         Route("/api/reports/hikma-claim/issue", hikma_claim_issue_api, methods=["POST"]),
+        Route("/api/reports/hikma-claim/issued", hikma_claim_issued_api),
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
+        Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
+        Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),
         Route("/api/hospital-store/stock", hospital_store_stock_api),
         Route("/api/hospital-store/opening", hospital_store_opening_api, methods=["POST"]),
         Route("/api/hospital-store/import", hospital_store_import_api, methods=["POST"]),
@@ -4898,6 +5797,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/cash/shifts/{id}/hunt", cash_hunt),
         Route("/api/cash/float-target", cash_float_target, methods=["GET", "POST"]),
         Route("/api/cash/float-preview", cash_float_preview, methods=["POST"]),
+        Route("/api/cash/change-count", cash_change_count, methods=["GET", "POST"]),
+        Route("/api/cash/change-count/days", cash_change_count_days, methods=["POST"]),
         Route("/api/money/accounts", money_accounts_view, methods=["GET", "POST"]),
         Route("/api/money/accounts/{id}", money_account_one, methods=["GET", "PATCH"]),
         Route("/api/money/accounts/{id}/statement", money_statement_view),
@@ -4914,6 +5815,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/opening-balances/{kind}", opening_corrections_view),
         Route("/api/opening-balances/{kind}/{id}", opening_correct_view, methods=["GET", "POST"]),
         Route("/shift-report/{id}", shift_report_page),
+        Route("/shift-slip/{id}", shift_slip_page),
         Route("/api/counts", counts_list),
         Route("/api/counts/daily-pick", counts_daily_pick),
         Route("/api/counts", counts_create, methods=["POST"]),
@@ -4960,8 +5862,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     from .hostcheck import HostAllowlist
     from ..core.smart_update import InFlight
-    app = Starlette(routes=routes, middleware=[Middleware(HostAllowlist, extra_hosts=s.allowed_hosts),
-                                               Middleware(SecurityHeaders), Middleware(InFlight)], lifespan=lifespan)
+    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts)]
+    if mobile_https is not None:
+        stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https))
+    stack += [Middleware(SecurityHeaders), Middleware(InFlight)]
+    app = Starlette(routes=routes, middleware=stack, lifespan=lifespan)
+    app.state.mobile_https = mobile_https
     app.state.db = db
     app.state.autobackup = autob
     return app

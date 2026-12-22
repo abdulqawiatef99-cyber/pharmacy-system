@@ -14,7 +14,8 @@ from ..db import Database
 COOKIE = "pharm_register"
 COOKIE_AGE = 365 * 24 * 60 * 60
 UNBOUND = msg("register.device_unbound")          # the words live in core/messages.py
-PUBLIC_COLUMNS = "id, name, receipt_printer, label_printer, drawer_kick, active"
+PUBLIC_COLUMNS = ("id, name, receipt_printer, label_printer, drawer_kick, active,"
+                  " label_gap, label_shift, label_rows, label_dpi, label_flip, label_variant")
 
 
 def can_manage(ctx: Context) -> bool:
@@ -23,7 +24,7 @@ def can_manage(ctx: Context) -> bool:
 
 def _require_manager(ctx: Context) -> None:
     if not can_manage(ctx):
-        raise Forbidden("ربط الأجهزة وتعديل الأدراج للمالك أو المدير")
+        raise Forbidden(msg("register.owner_only"))
 
 
 def for_request(db: Database, ctx: Context, token: str | None, *, local: bool) -> Context:
@@ -108,7 +109,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
                                  "label_printer": None, "drawer_kick": False})
         if "name" in data:
             if not isinstance(data["name"], str):
-                raise ValidationFailed("اكتب اسم الخزينة")
+                raise ValidationFailed(msg("register.name_required"))
             fields["name"] = data["name"].strip()
         if not 1 <= len(fields["name"]) <= 80:
             raise ValidationFailed(msg("register.name_invalid"))

@@ -16,6 +16,7 @@ import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from app.core.clock import local_today
 from unittest import mock
 
 from tests.helpers import OWNER_PW, needs_browser
@@ -301,7 +302,7 @@ class TestRunnerInBrowser(APICase):
         from app.catalog import service as cat
         it = cat.create_item(self.db, self.ctx, {"name_en": "Real Item", "pack_size": 3, "public_price": 3000})
         with self.db.transaction():
-            b = inv.get_or_create_batch(self.db, self.ctx, it, "R1", (date.today() + timedelta(days=400)).isoformat())
+            b = inv.get_or_create_batch(self.db, self.ctx, it, "R1", (local_today() + timedelta(days=400)).isoformat())
             inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=30, batch_id=b, movement_type="purchase",
                               unit_cost=Decimal("5"))
         s = Sales(self.db)
@@ -356,9 +357,10 @@ class TestRunnerInBrowser(APICase):
         self.assertEqual(post["B14 settings"], "FAIL")
         self.assertIn("0 → -2", out["post"]["md"])
         self.assertEqual(post["B5 page"], "PASS", out["post"]["md"])
-        same = self.run_plan([{"fn": "post", "args": [snap, {"sameBoot": True, "audit": 3}]}])
+        # settings save + its device's calibration row (M-024: label_shift is the device's own) + 2 logins
+        same = self.run_plan([{"fn": "post", "args": [snap, {"sameBoot": True, "audit": 4}]}])
         self.assertEqual(self.results(same["post"])["B5 boot_id"], "FAIL")
-        self.assertEqual(self.results(same["post"])["B13 audit"], "PASS", same["post"]["md"])   # settings save + 2 logins
+        self.assertEqual(self.results(same["post"])["B13 audit"], "PASS", same["post"]["md"])
 
     def req(self, method, url, expected=200, **kw):
         r = self.c.request(method, url, headers=H, **kw)
@@ -386,7 +388,7 @@ class TestRunnerInBrowser(APICase):
         sup = cat.create_supplier(self.db, self.ctx, name="مورد تجربة")
         self.http_login()
         req = self.req
-        expiry = (date.today() + timedelta(days=700)).isoformat()
+        expiry = (local_today() + timedelta(days=700)).isoformat()
         iid = req("POST", "/api/purchases", expected=201, json={"supplier_id": sup, "invoice_no": "TEST-19"})["invoice"]["id"]
         for item, qty, bonus, net, public, batch in ((a, 10, 2, 2000, 3100, "T19A"), (b, 5, 0, 4000, 5000, "T19B")):
             v = req("GET", f"/api/purchases/{iid}")["invoice"]["version"]

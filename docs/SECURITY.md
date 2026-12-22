@@ -22,7 +22,7 @@
 | Spreadsheet bombs | an uploaded xlsx is refused if it unpacks past 256 MB or holds more than 5 million cells (a tiny file can declare a huge sheet) (#140) | `test_sec_misc_hardening.TestSpreadsheetBomb` |
 | No personal data in the server log | the access log keeps the path, never the query string (customer search by phone or name) (#140) | `test_sec_misc_hardening.TestAccessLog` |
 | Spreadsheet formula injection | every exported workbook (screen reports, items export, order suggestions, dead stock, import templates) passes through `core/xlsx_safe.as_text`: a string starting with `=` `+` `-` `@`, tab or CR is stored as text, never as a formula (#139) | `test_sec_xlsx_formulas.py` |
-| Host allowlist (DNS rebinding + the shop's own network) | every request whose `Host` is not `127.0.0.1`/`localhost`/`[::1]` from a loopback connection, the address the connection arrived on when that address is private (10/8, 172.16/12, 192.168/16, 100.64/10, IPv6 ULA, IPv6 link-local), or a name in `PHARM_ALLOWED_HOSTS`, gets 403 `bad_host`; a connection that arrived on a VPN or public adapter is refused, and so is a loopback `Host` name sent from the network; a Host port must be the listening port (#136, #140 item 4) | `test_sec_host_header.py` |
+| Host allowlist (DNS rebinding + the shop's own network) | every request whose `Host` is not `127.0.0.1`/`localhost`/`[::1]` from a loopback connection, the address the connection arrived on when that address is private (10/8, 172.16/12, 192.168/16, 100.64/10, IPv6 ULA, IPv6 link-local), or a name in `PHARM_ALLOWED_HOSTS` arriving on loopback or a private address, gets 403 `bad_host`; a connection that arrived on a VPN or public adapter is refused, and so is a loopback `Host` name sent from the network; a Host port must be the listening port (#136, #140 item 4) | `test_sec_host_header.py` |
 | Headers | strict CSP (no inline script/style), nosniff, frame-ancestors none, no-store on API | API test |
 | Errors | internal exceptions logged, generic message to client; malformed import fields and item ids answer 422, not 500 (#140) | handler, `TestBadFields` |
 | Self-granting features | entitlements settable only by platform operator | `test_tenant_cannot_grant_itself` |
@@ -103,10 +103,10 @@ them delete rows and drop the audit triggers, so the anchor never covered them.
    with a certificate) before use, also required for camera access. A reverse proxy on the same PC
    forwards to the program from `127.0.0.1` while carrying the phone's `Host` name, which the Host
    check refuses (#140 item 4). Either way out works alone: a `Host` rewrite to the PC's own address, or
-   that name in `PHARM_ALLOWED_HOSTS`, which is checked before the loopback and adapter rules, so a proxy
-   arriving on `127.0.0.1` with `Host: pharmacy.lan` is served once `pharmacy.lan` is allowlisted, with no
-   rewrite. A trusted-proxy branch in `app/api/hostcheck.py` (read `X-Forwarded-Host` only from the proxy's
-   own address) is the third way.
+   that name in `PHARM_ALLOWED_HOSTS`: a listed name is served on loopback and private addresses; a proxy on
+   the PC arrives on loopback, so it still works (`Host: pharmacy.lan` from `127.0.0.1` is served once
+   `pharmacy.lan` is allowlisted, with no rewrite). A trusted-proxy branch in `app/api/hostcheck.py` (read
+   `X-Forwarded-Host` only from the proxy's own address) is the third way.
 2. **Database file is not encrypted at rest.** Protect the PC (Windows account password, BitLocker).
    Customer/patient data (future sales phase) will raise this: evaluate SQLCipher or OS encryption.
 3. **Backups are local files.** Need an off-machine copy (encrypted) + a scheduled restore test.
@@ -138,23 +138,73 @@ choice can be made later without repeating the analysis.
   Meanwhile `BACKUP.md` should say plainly that a backup equals full access.
 
 ### LAN exposure (phones on the pharmacy Wi-Fi, #140 item 4)
-- **Now:** LAN mode binds `0.0.0.0` (every adapter, including Radmin VPN) over plain HTTP. The Host check
+- **Now (21/12/2026, ADR-031):** the shop network is served over HTTPS by the program itself, on a second port
+  (`0.0.0.0:8443`), from a certificate authority this PC makes on first run and keeps in `data/tls/`; the phone
+  trusts `pharmacy-root-ca.crt` once (the network screen downloads it, and it is copied to the owner's tools
+  folder). The plain port stays for this device only (the cashier window, the launcher's health check, the
+  installer's check), and a phone that opens the old plain address is redirected to https. The authority is
+  never replaced quietly: a damaged or half-present certificate leaves the shop network closed (never plain
+  http) with the exact file to fix on screen, and the device keeps working. `https: false` on the network
+  screen is the kill switch back to the plain address as before. The camera needs no Chrome flag. A fresh
+  install starts with HTTPS on; a config written before 21/12 (`{"lan": true}` with no `https` key) starts with
+  it off, because that pharmacy is already selling from its phones over plain http and switching them by
+  itself would stop them with a Chrome warning and no word about why — the owner presses «شغّل HTTPS للموبايل»
+  after installing the certificate. The certificate is made and downloadable from the network screen either
+  way, so the phone can be ready before the switch. The session cookie and the device cookie each have a second
+  name on https (`pharm_sid_s`, `pharm_register_s`): a browser refuses to let a plain http response replace a
+  Secure cookie of the same name, so without it a phone that signed in over https and then met https switched off
+  looked signed in and got 401. Logout clears both names, and switching https on or off ends every session signed in
+  from the shop network (a phone cannot delete the Secure cookie of the other connection, so an old one would
+  come back with the old person's rights); this PC's own sessions stay. No HSTS is sent: a year on an address that may be a name
+  would block going back to plain, and this program has to switch both ways.
+- **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
+  extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,
+  172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, fe80::/10 and ::1/128, the same ranges
+  the Host check calls the shop's network. No caller can widen that: a host name is never added to the permitted
+  set, only `localhost` and `.local` are names this authority may sign for. An address outside those ranges is
+  refused before any file is written; a *name* the owner set (PHARM_ALLOWED_HOSTS) that is not under `.local` is
+  left out of the certificate, the certificate is issued for the rest, and the network screen names it. A certificate this root
+  signs for anything else is refused at
+  verification, whatever the key is used for, so the root cannot vouch for a public site if its key ever leaves
+  the PC. `tests/test_tls_inside_program.py` proves it the hard way: a certificate minted from this very root for
+  `www.example.com` and for `8.8.8.8` is refused by a client that trusts only this root ("permitted subtree
+  violation"), while the program's own certificate and one for the shop's address verify. Two limits worth
+  knowing: the constraint is enforced by the verifying client (proved here with OpenSSL, which is what the
+  program and its tests use; Chrome/BoringSSL also enforces name constraints, and the phone is not testable from
+  here), and a shop Wi-Fi that is **not** on a private range cannot be covered — a certificate for that address
+  would be refused, so the program refuses to issue one and says so, and that pharmacy stays on plain http with
+  the kill switch.
+- **The private key on disk:** the four files live in `data/tls`. On Linux/macOS the program sets the two keys
+  to `0600` itself (a test asserts it). On **Windows** `chmod` is a no-op: the keys are protected by the ACL they
+  inherit from the data folder, which sits under the owner's own profile (`%LOCALAPPDATA%\PharmacyPlatform`), so
+  another Windows user of the same PC cannot read them by default — but the program does not set or verify that
+  ACL, and an administrator of the machine can read the file. That is a known limit, not a guarantee this code
+  makes; the name constraints above are what keeps the key from being useful for anything but this shop's network.
+- **Installing the authority on an Android phone (once per phone):** on the PC, network screen →
+  «نزّل شهادة الصيدلية» (the same file is in the owner's tools folder as `pharmacy-root-ca.crt`). Put it in the
+  phone's Downloads folder; WhatsApp cannot install it. On the phone: Settings → Security → Encryption and
+  credentials → Install a certificate → **CA certificate** → choose the file. Android warns that a CA
+  certificate allows network monitoring and asks for the screen lock: continue. Menu names differ by brand
+  (Samsung, Xiaomi and stock Android each word the path differently). A phone without the certificate opens the
+  page with `NET::ERR_CERT_AUTHORITY_INVALID` («الاتصال مش خاص») and the camera does not work.
+- **Before that (still true of the plain port):** LAN mode binds `0.0.0.0` (every adapter, including Radmin VPN). The Host check
   (#136, PR #154) serves only the address the request arrived on, and only when that address is a private
   shop-network range (#140 item 4): a connection that arrived on the Radmin VPN adapter (26.x) or on a
   public address is refused, and a loopback `Host` name sent from the network is refused. The register and
   LAN screens list only the addresses the check serves, so the phone URL they print is one that answers.
-- **Design:** bind only to the shop LAN address the owner picks on the LAN screen (re-checked at every start,
-  fallback to 127.0.0.1 if it is gone), plus a Windows Firewall rule for the Private profile only, added by
-  the installer. Phones then need HTTPS: a local certificate authority created on the PC and installed on each
-  phone once (also needed for the camera).
+- **Still open (design):** bind only to the shop LAN address the owner picks on the LAN screen (re-checked at
+  every start, fallback to 127.0.0.1 if it is gone), plus a Windows Firewall rule for the Private profile only,
+  added by the installer. The certificate half of this is done (above); the picked-address bind is not.
 - **Trade-offs:** a DHCP address change hides the program from phones until the owner picks again (a fixed
   address on the router avoids it); the firewall rule needs admin once at install; certificate setup on each
   phone is a manual step. Until then: keep LAN mode off, or on only on a Wi-Fi with a password customers do
   not have.
 - **Known limit:** a shop Wi-Fi that is not on a private range, or one whose DHCP handed out `169.254.x`
   link-local addresses, is refused for phones. The way out is `PHARM_ALLOWED_HOSTS` with that address
-  (comma separated, then a restart): it is checked before the adapter test, so an address the owner names
-  is served from any adapter. The refusal message on screen names `PHARM_ALLOWED_HOSTS` for that reason.
+  (comma separated, then a restart): an IP address the owner names there is served on any adapter, but only
+  when it is the address the request arrived on. A *name* listed there is served only on loopback or a
+  private address, never on the Radmin adapter or a public address (security review 15/12, SA-02). The
+  refusal message on screen names `PHARM_ALLOWED_HOSTS` for that reason.
   The hardening covers the Radmin adapter (26.x) and public addresses only: an overlay VPN that hands out
   private-range addresses (Tailscale's `100.64/10`, ZeroTier's `10.x`) still classifies as the shop's LAN,
   so it is served and printed. Keep such a VPN off the pharmacy PC.

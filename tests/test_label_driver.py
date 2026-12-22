@@ -8,7 +8,8 @@ from unittest import mock
 
 from app.core.errors import ValidationFailed
 from app.printing import driver, escpos, service as ps, settings as rs
-from app.printing.service import PrintFailed, calibrate_labels, label_preview, print_label_test, print_labels
+from app.printing.service import (PrintFailed, calibrate_labels, label_config, label_preview, print_label_test,
+                                  print_labels)
 from tests.test_cashier_acceptance import Base
 from tests.test_spooler import Clock
 
@@ -155,7 +156,7 @@ class TestDriverLabels(DriverCase):
         for bad in ("yes", 1, None):
             with self.assertRaises(ValidationFailed, msg=repr(bad)):
                 rs.save(self.db, self.ctx, {"label_flip": bad})
-        self.assertTrue(rs.get(self.db, self.ctx.org_id)["label_flip"])
+        self.assertTrue(label_config(self.db, self.ctx)["label_flip"])   # M-024: the calibration is the device's
 
     def test_printer_switched_off_leaves_nothing_in_the_queue(self):
         f = self.use(FakeWindows(queue="keeps"))
@@ -219,6 +220,22 @@ class TestDriverRules(DriverCase):
         png, dropped, info = label_preview(self.db, self.ctx, {"label_lang": "driver"})
         self.assertEqual(info, {"size": "38x25", "source": "windows"})
         self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_a_code_too_wide_names_the_windows_paper(self):
+        """Codex on #908: the saved size (60) was named although the 38 mm page in Windows was the one too narrow."""
+        from app.catalog import service as cat
+        from app.core.messages import translate
+        rs.save(self.db, self.ctx, {"label_size": "60x40"})
+        self.use(FakeWindows())
+        iid = cat.create_item(self.db, self.ctx, {"name_en": "Long code", "pack_size": 1, "public_price": 1000, "code": "X" * 12})
+        with self.assertRaises(ValidationFailed) as cm:
+            print_labels(self.db, self.ctx, [(iid, 1)])
+        text = cm.exception.message
+        self.assertEqual((cm.exception.details["have_mm"], cm.exception.details["needed_mm"] > 38), (38.0, True))
+        self.assertIn("والورق 38 مم", text)
+        self.assertIn("«تفضيلات الطباعة»", text)
+        self.assertNotIn("60", text)
+        self.assertIn("38 mm", translate(text) or "")
 
     def test_preview_falls_back_to_the_settings_size(self):
         with mock.patch.object(driver, "_modules", side_effect=escpos.PrinterError("not Windows")):

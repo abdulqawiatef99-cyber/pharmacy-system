@@ -171,7 +171,13 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
     if _ever_used_column(db):
         db.execute("UPDATE items SET ever_used=1 WHERE id=? AND org_id=? AND ever_used=0", (item_id, ctx.org_id))
 
-    if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal") \
+    # Every addition of a known cost reweighs the shelf cost, and a customer return or a void is one of them
+    # (owner 05/12/2026, 18:32: «المرتجع والإلغاء يعيدوا حساب تكلفة الرف بنفس طريقة المتوسط اللي بتتحسب بيها في
+    # الشراء»). A unit that left the shelf at 10.00 comes back at 10.00, not at the average it never cost: four
+    # back at 10.00 onto sixteen at 22.50 make 20.00, where leaving the average alone said 22.50 forever. The
+    # caller passes unit_cost=None where the cost was never known (an E-Stock line, untracked stock), and then
+    # there is nothing to reweigh with and the shelf cost stays as it was.
+    if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal", "sale_return") \
             and not _hospital_lot(db, ctx.org_id, batch_id):     # the hospital's cost is its lot's own (0039)
         _update_avg_cost(db, ctx.org_id, branch_id, item_id, item_qty_before, qty_delta, unit_cost)
     return mid

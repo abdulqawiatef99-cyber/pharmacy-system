@@ -35,6 +35,62 @@ def open_shift_id(db: Database, ctx: Context, branch_id: str | None = None) -> s
     return _register_shift(db, ctx, register["id"]) if register else None
 
 
+def shift_cash_lines(db: Database, s) -> tuple[dict, dict]:
+    """The shift's cash by kind and the display split of its `sale` cash, from ONE statement, so both come from the
+    same snapshot: a courier's hand-in recorded between two reads (the screen is read while sales keep writing)
+    cannot land in one figure and not the other (review blocker on P1-2).
+
+    Review of 15/12/2026 (P1-2): `sale` cash is what the store sold over the counter plus what couriers handed in
+    for delivery invoices; of the latter, the part from invoices that are not of this shift (its own shift is another
+    one, or it was completed before this shift opened: the same test as P1-1 and the hunt screen). Read from the
+    `cash_movements` rows `_expected` sums, so store_cash_sales + delivery_in == by_kind['sale'] by construction and
+    the expected cash is not touched."""
+    rows = db.all(
+        "SELECT m.kind, CASE WHEN m.kind='sale' AND x.kind='delivery' THEN m.ref_id END dref,"
+        " x.shift_id sold_shift, x.completed_at, sum(m.amount) amount FROM cash_movements m"
+        " LEFT JOIN sales x ON x.id=m.ref_id AND x.org_id=m.org_id AND m.kind='sale'"
+        " WHERE m.shift_id=? AND m.org_id=?"
+        " GROUP BY m.kind, dref, CASE WHEN m.kind='sale' AND x.kind='delivery' THEN x.shift_id END,"
+        " CASE WHEN m.kind='sale' AND x.kind='delivery' THEN x.completed_at END",
+        (s["id"], s["org_id"]))
+    by_kind: dict = {}
+    for r in rows:
+        by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + r["amount"]
+    held = [r for r in rows if r["dref"] and r["amount"]]
+    old = [r for r in held if r["sold_shift"] != s["id"] or (r["completed_at"] or "") < (s["opened_at"] or "")]
+    delivery_in = sum(r["amount"] for r in rows if r["dref"])
+    return by_kind, {"store_cash_sales": by_kind.get("sale", 0) - delivery_in, "delivery_in": delivery_in,
+                     "delivery_in_count": len(held), "delivery_in_old": sum(r["amount"] for r in old),
+                     "delivery_in_old_count": len(old)}
+
+
+def courier_cash(db: Database, org_id: str, branch_id: str) -> tuple[int, int]:
+    """The delivery invoices whose cash is still with the courier: how many, and how much (piasters).
+
+    The one place this is counted. The shift screen shows it and the close refuses on it, so the number the
+    cashier reads is the number that blocks him (owner 10/12: no close before the courier's invoices are checked
+    and taken). Cash only: a card / wallet delivery (cash_due 0) carries nothing for the drawer, and its own
+    button closes it. By branch, like the figure on the screen: an invoice of another branch is not this till's.
+    """
+    row = db.one("SELECT count(*) n, coalesce(sum(d.cash_due),0) t FROM sale_deliveries d JOIN sales s"
+                 " ON s.id=d.sale_id AND s.org_id=d.org_id"
+                 " WHERE d.org_id=? AND s.branch_id=? AND d.status IN ('out','delivered') AND d.cash_due>0",
+                 (org_id, branch_id))
+    return row["n"], row["t"]
+
+
+def deliveries_not_checked(db: Database, org_id: str, branch_id: str) -> int:
+    """Delivery invoices that went out and nobody recorded «تم التسليم» on yet, cash or not.
+
+    The open guard's count. An order still on the road has not been checked, and it is cleared with no shift at
+    all («تم التسليم» or «العميل لغى الأوردر»), so the shift opens as soon as it is. A delivered invoice whose
+    cash has not come in is NOT counted here on purpose: taking that money needs an open shift, so blocking the
+    open on it would leave the drawer shut for good.
+    """
+    return db.one("SELECT count(*) n FROM sale_deliveries d JOIN sales s ON s.id=d.sale_id AND s.org_id=d.org_id"
+                  " WHERE d.org_id=? AND s.branch_id=? AND d.status='out'", (org_id, branch_id))["n"]
+
+
 def require_open_shift(db: Database, ctx: Context, branch_id: str | None = None) -> str:
     register = registers.require_current(db, ctx, branch_id)
     sid = _register_shift(db, ctx, register["id"])
@@ -57,9 +113,55 @@ def _report_access(db: Database, ctx: Context, s) -> None:
         raise Forbidden(msg("cash.other_register_shift"), code="other_register_shift")
 
 
+def slip_figures(db: Database, ctx: Context, shift_id: str) -> dict:
+    """«إيصال تسليم الخزينة» — what the cashier who hands the drawer over keeps (owner 14/12/2026).
+
+    One reader rule for both papers that show it: the /shift-slip page and the same slip printed on the receipt
+    printer (printing/documents.slip_rows). What it may say is fixed here once — what he counted, the float he
+    left and what he is handing in. No expected cash, no difference, no breakdown, so a cashier who may not see
+    the drawer's figures cannot read them on the short paper either."""
+    ctx.require("cash.close")
+    ctx.require("sales.read")        # as CashDrawer.report: a revoked read is not bypassed by the shorter paper
+    s = db.one("SELECT s.*, u.full_name closed_by_name, o.full_name opened_by_name, r.name register_name"
+               " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by"
+               " LEFT JOIN users o ON o.id=s.opened_by"
+               " LEFT JOIN registers r ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+               " WHERE s.id=? AND s.org_id=?", (shift_id, ctx.org_id))
+    if not s:
+        raise NotFound(msg("cash.shift_not_found"))
+    # the same door as the full report: a manager, the one who closed this shift, or this shift's own register
+    # (review of 15/12/2026: the slip must not open another branch's or another till's shift by id)
+    _report_access(db, ctx, s)
+    # the slip is the closer's paper: a colleague at the same till who may not see the drawer's figures does not
+    # read another person's count (ChatGPT review of #818) — the same rule as the full report
+    if not (ctx.can("cash.see_expected") or (s["status"] == "closed" and s["closed_by"] == ctx.user_id)):
+        raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
+    org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
+    return {**dict(s), "org": org}
+
+
 def _pounds(piasters: int) -> str:
     """Integer piasters as pounds for a sentence, with no float on the way: 500001 -> 5,000.01"""
     return f"{piasters // 100:,}.{piasters % 100:02d}"
+
+
+def _deliveries_held_msg(ctx: Context, count: int, amount: int) -> str:
+    """The close refusal in the words of whoever reads it: a cashier who may not see the drawer's figures is told
+    how many invoices and never how much, the rule redact_summary already follows on the same screen."""
+    if ctx.can("cash.see_expected"):
+        return msg("cash.deliveries_unsettled", count=count, amount=_pounds(amount))
+    return msg("cash.deliveries_unsettled_blind", count=count)
+
+
+def _delivery_override(ctx: Context) -> str | None:
+    """Who authorized a close over the courier's cash (owner 10/12): the owner or a manager who typed his PIN on
+    this request, the program's own shape for a rare real exception (docs/OWNER_RULES.md §7: a PIN from the owner
+    or the manager, a written reason, and the row in the audit log). Never the note on its own: the note is also
+    the float's and the counting difference's reason, so a note written for one of those must not open this guard
+    by accident. None for everyone else, so a cashier cannot pass with a reason alone."""
+    if ctx.approver_id and "cash.close" in ctx.approver_permissions:
+        return ctx.approver_id
+    return None
 
 
 def _movement_shift(db: Database, ctx: Context, shift_id: str | None, branch_id: str | None) -> str:
@@ -271,7 +373,7 @@ def redact_summary(ctx: Context, summary: dict) -> dict:
                 "by_channel", "card_refunds", "credit_refunds", "transfer_refunds", "rounding_total", "refund_payments",
                 # the cash in the courier's hand is drawer money too (review of the shift line, 10/12): a blind
                 # shift keeps the count of invoices, never the amount
-                "with_courier"):
+                "with_courier", "store_cash_sales", "delivery_in", "delivery_in_old"):
         out.pop(key, None)
     out["blind"] = True
     return out
@@ -297,7 +399,7 @@ class CashDrawer:
             return None
         return {"float_left": left, "opening_cash": opening_cash, "difference": opening_cash - left}
 
-    def open(self, ctx: Context, opening_cash: int) -> str:
+    def open(self, ctx: Context, opening_cash: int, note: str | None = None) -> str:
         ctx.require("sales.create")
         if isinstance(opening_cash, bool) or not isinstance(opening_cash, int) or opening_cash < 0:
             raise ValidationFailed(msg("cash.opening_invalid"))      # true is not 1 piaster
@@ -307,6 +409,25 @@ class CashDrawer:
             register = registers.require_current(self.db, ctx)
             if _register_shift(self.db, ctx, register["id"]):
                 raise Conflict(msg("cash.shift_already_open"), code="shift_already_open")
+            # Owner 10/12: no shift opens before every delivery that went out has been checked («تم التسليم») or
+            # cancelled, cash or not. An invoice that is delivered and still waiting for its cash is not here on
+            # purpose: taking that money needs an open shift, and blocking the open on it would lock the drawer.
+            #
+            # The same escape the close has, because a guard with no way out shuts the shop: one delivery the
+            # courier never marked (a card one, or yesterday evening's) refuses every open, and the only way left
+            # is to record a hand-over that never happened. The owner or a manager passes it with his PIN on this
+            # request and a written reason; the row is audited and the owner is told.
+            unchecked = deliveries_not_checked(self.db, ctx.org_id, ctx.branch_id)
+            override = None
+            if unchecked:
+                override = _delivery_override(ctx)
+                if override is None:
+                    raise Conflict(msg("cash.deliveries_unchecked_open", count=unchecked),
+                                   code="deliveries_unchecked_open",
+                                   details={"count": unchecked, "permission": "cash.close"})
+                if len((note or "").strip()) < 3:
+                    raise Conflict(msg("cash.deliveries_unchecked_open_reason"),
+                                   code="deliveries_unchecked_open_reason", details={"count": unchecked})
             warn = self.opening_warning(ctx, opening_cash)
             sid = new_id()
             self.db.execute("INSERT INTO cash_shifts (id, org_id, branch_id, register_id, opening_cash, opened_by, opened_at)"
@@ -316,6 +437,13 @@ class CashDrawer:
             if warn:
                 after.update({"float_left": warn["float_left"], "difference": warn["difference"]})
             audit.record(self.db, ctx, "cash.shift_open", "cash_shift", sid, after=after)
+            if override:      # the open went through over deliveries nobody checked: named, reasoned, and told
+                audit.record(self.db, ctx, "cash.delivery_override_open", "cash_shift", sid,
+                             after={"count": unchecked, "reason": (note or "").strip(),
+                                    "authorized_by": override, "self_approved": override == ctx.user_id})
+                notify.emit(self.db, ctx, "cash_delivery_override", "warning",
+                            f"فتح شيفت وفيه {unchecked} فاتورة توصيل تسليمها لم يُسجَّل",
+                            f"السبب: {(note or '').strip()}", "cash_shift", sid)
             if warn:      # the gap used to vanish into the new shift's "expected"; now the owner hears about it
                 notify.emit(self.db, ctx, "cash.opening_difference", "warning",
                             f"شيفت فتح {'بأكثر من' if warn['difference'] > 0 else 'بأقل من'} الفكة المتبقية"
@@ -336,20 +464,16 @@ class CashDrawer:
         if not s:
             raise NotFound(msg("cash.shift_not_found"))
         _report_access(self.db, ctx, s)
-        by_kind = {r["kind"]: r["t"] for r in self.db.all(
-            "SELECT kind, sum(amount) t FROM cash_movements WHERE shift_id=? GROUP BY kind", (shift_id,))}
+        by_kind, split = shift_cash_lines(self.db, s)
         where, args = _sales_of(s)
         card = self.db.one("SELECT coalesce(sum(paid_card),0) c, coalesce(sum(paid_transfer),0) t, coalesce(sum(rounding),0) rd,"
                            f" coalesce(sum(on_credit),0) cr, count(*) n FROM sales x WHERE {where}", args)
         refund_payments = _refund_rows(self.db, s)
         by_channel = _channels_of(self.db, where, args, refund_payments)
         rets = _returns_of(refund_payments)
-        # from the deliveries still with a courier (few), not from every sale of the branch (#113)
-        courier = self.db.one("SELECT coalesce(sum(d.cash_due),0) c, coalesce(sum(CASE WHEN d.cash_due > 0 THEN 1"
-                              " ELSE 0 END),0) n FROM sale_deliveries d CROSS JOIN sales s"
-                              " ON s.id=d.sale_id WHERE d.org_id=? AND d.status IN ('out','delivered')"
-                              " AND s.org_id=? AND s.branch_id=?", (ctx.org_id, ctx.org_id, s["branch_id"]))
-        with_courier, courier_count = courier["c"], courier["n"]      # how many invoices, not only how much
+        # from the deliveries still with a courier (few), not from every sale of the branch (#113). The same
+        # function the close refuses on: the number shown is the number that blocks (owner 10/12).
+        courier_count, with_courier = courier_cash(self.db, ctx.org_id, s["branch_id"])
         expected = s["opening_cash"] + sum(by_kind.values())
         out = {**dict(s), "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
                else s["expected_cash"], "card_total": card["c"], "transfer_total": card["t"], "credit_total": card["cr"],
@@ -358,6 +482,7 @@ class CashDrawer:
                "sales_count": card["n"], "by_channel": by_channel, "with_courier": with_courier,
                # the shift screen says «كاش مع المندوب — N فاتورة» and links to the open deliveries (owner 10/12)
                "with_courier_count": courier_count,
+               **split,
                "card_refunds": rets["card"]["total"], "credit_refunds": rets["credit"]["total"],
                "transfer_refunds": rets["transfer"]["total"], "refund_payments": refund_payments}
         return redact_summary(ctx, out)
@@ -375,7 +500,7 @@ class CashDrawer:
         if amount > DRAWER_MAX:
             raise _too_large()
         if len((note or "").strip()) < 3:
-            raise ValidationFailed("اكتب سبب الحركة")
+            raise ValidationFailed(msg("cash.movement_reason_required"))
         with self.db.transaction():
             shift = record(self.db, ctx, -amount if kind == "payout" else amount, kind, note=note.strip())
             audit.record(self.db, ctx, f"cash.{kind}", "cash_shift", shift, after={"amount": amount, "note": note})
@@ -424,6 +549,27 @@ class CashDrawer:
         with self.db.transaction():
             shift = self._for_close(ctx, shift_id)
             sid = shift["id"]
+            # Owner 10/12: no close before the courier's cash is taken. The same count the shift screen shows, so
+            # the number read on it is the number that blocks. Refused here, before any write (no status, no
+            # movement, no audit, no transfer), and the retry key is released like any refusal, so the same close
+            # goes through once the money is in. The owner or a manager may still close with his PIN and a written
+            # reason (the invoice of yesterday that is delivered and will never be settled otherwise); the reason
+            # is the note the close already carries, and the row is audited and the owner is told.
+            held, held_amount = courier_cash(self.db, ctx.org_id, shift["branch_id"])
+            override = None
+            if held:
+                override = _delivery_override(ctx)
+                if override is None:
+                    raise Conflict(_deliveries_held_msg(ctx, held, held_amount), code="deliveries_unsettled",
+                                   # the amount is the drawer's figure: a cashier who may not see it gets the count
+                                   # and no number, the same rule redact_summary keeps on the same screen
+                                   details={"count": held,
+                                            "amount": held_amount if ctx.can("cash.see_expected") else None,
+                                            "permission": "cash.close"})
+                if len((note or "").strip()) < 3:
+                    raise Conflict(msg("cash.deliveries_override_reason"), code="deliveries_override_reason",
+                                   details={"count": held,
+                                            "amount": held_amount if ctx.can("cash.see_expected") else None})
             if float_left is None and handover is None and not ctx.can("cash.manage"):
                 left = counted_cash          # nobody received it: everything stays in the drawer for the next shift
             else:
@@ -456,7 +602,7 @@ class CashDrawer:
             expected = self._expected(sid)
             diff = counted_cash - expected
             if diff and ctx.can("cash.see_expected") and len((note or "").strip()) < 3:
-                raise ValidationFailed("يوجد فرق في الخزينة؛ اكتب سببه قبل الإغلاق", code="difference_note_required",
+                raise ValidationFailed(msg("cash.difference_note_required"), code="difference_note_required",
                                        details={"expected": expected, "difference": diff})
             # A close that leaves the next shift short does not pass on its own either: the owner's rule is a
             # confirmation AND a written reason, so the reason is what lets the close through — three characters at
@@ -480,6 +626,14 @@ class CashDrawer:
                              json.dumps(detail) if detail else None, sid))
             audit.record(self.db, ctx, "cash.shift_close", "cash_shift", sid,
                          after={"expected": expected, "counted": counted_cash, "difference": diff})
+            if override:
+                audit.record(self.db, ctx, "cash.delivery_override", "cash_shift", sid,
+                             after={"count": held, "amount": held_amount, "reason": (note or "").strip(),
+                                    "authorized_by": override, "self_approved": override == ctx.user_id})
+                notify.emit(self.db, ctx, "cash_delivery_override", "warning",
+                            f"تقفيل شيفت وفيه {held} فاتورة توصيل نقديتها لم تُستلم",
+                            f"المبلغ {_pounds(held_amount)} ج · السبب: {(note or '').strip()}",
+                            "cash_shift", sid)
             money.shift_close_transfer(self.db, ctx, sid, left, to_account=to_account, received_by=receiver)
             if split is not None:
                 audit.record(self.db, ctx, "cash.float_split", "cash_shift", sid,
@@ -553,8 +707,7 @@ class CashDrawer:
         if not (ctx.can("cash.see_expected") or own_closed):
             raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
         full = {**dict(s)}
-        k = {r["kind"]: r["t"] for r in self.db.all(
-            "SELECT kind, sum(amount) t FROM cash_movements WHERE shift_id=? GROUP BY kind", (shift_id,))}
+        k, split = shift_cash_lines(self.db, s)
         where, args = _sales_of(s)
         sales = self.db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(paid_card),0) card,"
                             " coalesce(sum(paid_transfer),0) transfer, coalesce(sum(on_credit),0) credit,"
@@ -577,7 +730,7 @@ class CashDrawer:
                            " AND a.entity_type='sale' AND a.entity_id=x.id"
                            " WHERE +x.org_id=? AND x.shift_id=? AND a.action='cash.drawer_auto'"   # +: shift index
                            " AND json_extract(a.after_json, '$.outcome')='sent'", (ctx.org_id, shift_id))["n"]
-        expected = s["expected_cash"] if s["status"] == "closed" else self._expected(shift_id)
+        expected = s["expected_cash"] if s["status"] == "closed" else s["opening_cash"] + sum(k.values())   # the same rows as `k`
         full.update(cash_by_kind=k, sales_count=sales["n"], sales_total=sales["total"], card_total=sales["card"],
                     transfer_total=sales["transfer"], credit_total=sales["credit"], discount_total=sales["discount"],
                     rounding_total=sales["rounding"] - sum(r.pop("rounding") for r in rets.values())
@@ -589,7 +742,8 @@ class CashDrawer:
                     expected_cash=expected, opened_by_name=names.get(s["opened_by"]),
                     closed_by_name=names.get(s["closed_by"]),
                     counted_detail=json.loads(s["counted_detail"]) if s["counted_detail"] else None,
-                    drawer_manual=manual, drawer_manual_count=len(manual), drawer_auto_count=auto)
+                    drawer_manual=manual, drawer_manual_count=len(manual), drawer_auto_count=auto,
+                    **split)
         from . import shift_tools
         full.update(shift_tools.report_extras(self.db, ctx, dict(s)))
         return full
