@@ -971,6 +971,14 @@ MESSAGES.update({
         "ar": "حجم الطلب غير معروف: أعد إرسال الطلب من الشاشة",
         "en": "The request size is unknown: send the request again from the screen",
     },
+    "api.number_too_big": {
+        "ar": "رقم أكبر من المسموح في الطلب: راجع الأرقام وأعد المحاولة",
+        "en": "A number in the request is too big: check the figures and try again",
+    },
+    "api.address_unreadable": {
+        "ar": "التاريخ أو الرقم في عنوان الصفحة غير مقبول: اختر الفترة من الشاشة وأعد المحاولة",
+        "en": "The date or the number in the address is not accepted: choose the period on the screen and try again",
+    },
     "api.body_invalid": {
         "ar": "صيغة الطلب غير صحيحة: حدّث الشاشة وأعد المحاولة",
         "en": "The request format is not valid: refresh the screen and try again",
@@ -2418,6 +2426,18 @@ MESSAGES.update({
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
+    },
+    "returns.zero_value_reason": {
+        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، والكمية دي مشتراة بـ {amount} ج: اكتب القيمة، أو اكتب السبب في الملاحظة",
+        "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP: type the value, or write the reason in the note",
+    },
+    "payroll.advance_far_month": {
+        "ar": "شهر السلفة بعيد: اختر شهرًا من آخر ثلاثة شهور إلى سنة قادمة",
+        "en": "The month of the advance is far off: choose one between three months ago and a year from now",
+    },
+    "expenses.schedule_far_month": {
+        "ar": "الشهر بعيد: يمكن دفع المصروف المجدول لسنة قادمة على الأكثر",
+        "en": "The month is far off: a scheduled expense can be paid at most a year ahead",
     },
     "returns.reason_required": {
         "ar": "{what} ولا توجد فاتورة شراء له: اكتب السبب في الملاحظة",

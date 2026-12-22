@@ -13,6 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit
 from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
+from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..sales.service import _local_date, local_today
@@ -135,7 +136,10 @@ def add_advance(db: Database, ctx: Context, uid: str, amount: int, month: str, n
     """A salary advance (سلفة): paid now, deducted from the chosen month."""
     ctx.require("payroll.manage")
     _member(db, ctx, uid)
-    _month(month)
+    (y, m), today = _month(month), local_today()
+    if not -3 <= (y - today.year) * 12 + m - today.month <= 12:
+        # money leaves the drawer now, and a month that is never paid never takes it back (full review, area 1)
+        raise ValidationFailed(msg("payroll.advance_far_month"), code="far_month")
     if not isinstance(amount, int) or amount <= 0:
         raise ValidationFailed("المبلغ غير صحيح")
     if not paid_from or not isinstance(paid_from, str):

@@ -591,6 +591,18 @@ class Purchasing:
         return {"source": src, "amount": None if src == PAY_CREDIT else inv.get("pay_amount"),
                 "ref": inv.get("pay_ref"), "default": default}
 
+    def _hide_names(self, ctx: Context, lines: list[dict]) -> None:
+        """An approved invoice names a hidden item «صنف مخفي» to a person who may not see it, as an order does; the line
+        stays. His own draft he typed himself (security review 22/12/2026, A1)."""
+        from ..procurement.purchase_plan import HIDDEN_LABEL, _hidden_of
+        hidden = _hidden_of(self.db, ctx, [l["item_id"] for l in lines])
+        for l in lines:
+            if l["item_id"] in hidden:
+                l.update(raw_name=HIDDEN_LABEL, raw_code=None, raw_barcode=None)
+                if l.get("item"):
+                    l["item"] = {**l["item"], "name_en": HIDDEN_LABEL, "name_ar": HIDDEN_LABEL, "code": None, "strength": None,
+                                 "dosage_form": None}
+
     def get(self, ctx: Context, inv_id: str, *, with_candidates: bool = True) -> dict:
         ctx.require("purchases.read")
         inv, lines = self._load(ctx, inv_id)
@@ -642,6 +654,8 @@ class Purchasing:
             # whoever enters invoices (purchases.edit) still sees a draft's prices, and nobody else sees an
             # approved one (review full-2026-12-04 M-039), its issues included (full review 15/12, N6)
             _hide_purchase_cost(inv, lines, shown)
+        if inv["status"] != "draft":
+            self._hide_names(ctx, lines)
         if inv["supplier_id"]:
             s = self.db.one("SELECT name, supplier_type FROM suppliers WHERE id=? AND org_id=?",
                             (inv["supplier_id"], ctx.org_id))

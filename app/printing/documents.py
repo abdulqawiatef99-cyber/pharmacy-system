@@ -128,7 +128,8 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     if dens:
         out.append(("rule", "", ""))
         out.extend(("row", f"{d / 100:g} × {n}", m(d * n)) for d, n in dens)
-    out.append(("total", "المعدود", m(r["counted_cash"])))
+    if r["counted_cash"] is not None:             # a shift still open has not been counted (the print answered 500)
+        out.append(("total", "المعدود", m(r["counted_cash"])))
     if r["status"] == "closed":
         out.append(("total", "مطابق" if not diff else ("عجز" if diff < 0 else "زيادة"), m(abs(diff or 0))))
     if r["by_channel"]:
