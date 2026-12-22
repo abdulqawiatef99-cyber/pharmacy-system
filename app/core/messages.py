@@ -896,6 +896,10 @@ MESSAGES.update({
         "ar": "فاتورة إي ستوك هذه (أو مرتجعها) بها سطر عُزل في النقل بقيم مستحيلة: المرتجع عليها موقوف إلى أن يراجعها المالك",
         "en": "This eStock invoice (or its return) has a line isolated in the transfer with impossible values: returns on it are on hold until the owner reviews it",
     },
+    "estock.loose_return": {
+        "ar": "في تاريخ إي ستوك مرتجع رقم فاتورته غير مقروء، وقد يكون من هذه الفاتورة: المرتجع عليها موقوف إلى أن يراجعها المالك حتى لا تُرد القيمة مرتين",
+        "en": "The eStock history has a return whose invoice number cannot be read, and it may be of this invoice: returns on it are on hold until the owner reviews it, so that nothing is refunded twice",
+    },
     "estock.not_in_history": {
         "ar": "هذه الفاتورة ليست في تاريخ إي ستوك: راجع رقم الفاتورة أو حدّث ملف إي ستوك",
         "en": "This invoice is not in the eStock history: check the invoice number or refresh the eStock file",
