@@ -41,12 +41,15 @@ def months_ahead(month: str) -> int:
 def local_day_bounds(day: date) -> tuple[str, str]:
     """UTC ISO bounds of a calendar day in the pharmacy's timezone, whatever the PC is set to."""
     tz = pharmacy_tz()
-    if tz is None:
-        start = datetime.combine(day, time.min).astimezone().astimezone(timezone.utc)
-        end = datetime.combine(day + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
-    else:
-        start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
-        end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
+    try:
+        if tz is None:
+            start = datetime.combine(day, time.min).astimezone().astimezone(timezone.utc)
+            end = datetime.combine(day + timedelta(days=1), time.min).astimezone().astimezone(timezone.utc)
+        else:
+            start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+            end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
+    except OSError as far:           # Windows knows no hour after the year 3000 and says so in its own way: a day out of range, as anywhere else
+        raise OverflowError(f"day out of range: {day}") from far
     return start.strftime(STAMP), end.strftime(STAMP)
 
 
@@ -71,7 +74,7 @@ def local_day_text(utc_iso: str | None) -> str:
     one before. A text that is no stored moment keeps its own first ten characters. The database knows it as pharmacy_day()."""
     try:
         return local_date_of(utc_iso).isoformat()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):
         return str(utc_iso or "")[:10]
 
 
