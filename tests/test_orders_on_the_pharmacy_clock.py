@@ -9,11 +9,13 @@ from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from app.catalog import card
+from app.catalog.last_price import last_price
 from app.core import clock
 from app.db import new_id
 from app.procurement import purchase_plan as pp
 from app.procurement import returns, suppliers
 from app.procurement.service import Procurement
+from app.purchasing.service import Purchasing
 from app.reports import service as reports
 from app.sales import customers
 from tests.helpers import OWNER_PW, needs_browser
@@ -163,6 +165,36 @@ class TestTheDayOfAnOrderAndAnInvoice(ClockCase):
         self.assertEqual((last[it]["inv"], last[it]["date"]), (late, "2026-12-05"))
         short = next(x for x in suppliers.shortages(self.db, self.ctx, today=DAY) if x["id"] == it)
         self.assertEqual((short["last_supplier"], short["last_date"]), ("مورد ب", "2026-12-05"))
+
+    def test_every_screen_gives_an_undated_invoice_that_one_day(self):
+        """The same two invoices: the last known price and the last discount take the later one, and the purchases list of a
+        day holds what was entered on it."""
+        it = self.item("One Day Tab", public_price=None)
+        late = self.undated(it, self.s1, "2026-12-05T00:30", public=6000)
+        paper, draft = self.buy(it, self.s1, public=5000), self.buy(it, self.s1, status="draft")
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoices SET invoice_date='2026-12-04', approved_at=?, created_at=? WHERE id=?",
+                            (utc("2026-12-06T12:00"), utc("2026-12-06T12:00"), paper))
+            self.db.execute("UPDATE purchase_invoice_lines SET discount_bp=CASE invoice_id WHEN ? THEN 2000 ELSE 1000 END", (late,))
+        known = last_price(self.db, self.ctx.org_id, it, None)
+        self.assertEqual((known["price"], known["last_bought"]), (6000, "2026-12-05"))
+        p = Purchasing(self.db, None)
+        offered = p.last_supplier_discount(self.ctx, draft, it)
+        self.assertEqual((offered["invoice_id"], offered["discount_bp"], offered["date"]), (late, 2000, "2026-12-05"))
+        for day, want in (("2026-12-04", [paper]), ("2026-12-05", [late])):
+            got = p.list(self.ctx, "approved", date_from=day, date_to=day)
+            self.assertEqual([r["id"] for r in got], want, day)
+        self.assertEqual([r["id"] for r in p.list(self.ctx, "approved")], [late, paper])                    # the newest first
+
+    def test_the_fifty_newest_invoices_to_return_from_are_chosen_by_that_day(self):
+        it = self.item("Fifty Tab")
+        late = self.undated(it, self.s1, "2026-12-05T00:30")                       # in UTC the same day as the fifty, and earlier
+        papers = [self.buy(it, self.s1) for _ in range(returns.INVOICE_PICK_CAP)]
+        with self.db.transaction():
+            for inv in papers:
+                self.db.execute("UPDATE purchase_invoices SET invoice_date='2026-12-04', approved_at=? WHERE id=?",
+                                (utc("2026-12-06T12:00"), inv))
+        self.assertEqual(returns.invoices_for(self.db, self.ctx, self.s1)[0]["id"], late)
 
     def test_the_invoices_to_return_from_and_the_cards_purchases_are_listed_by_that_day(self):
         it = self.item("Return Tab")

@@ -9,7 +9,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import pack_question, valid_gtin
-from ..core.clock import local_day_text, local_month_sql, local_today
+from ..core.clock import local_month_sql, local_today, paper_day_sql
 
 DEFAULT_CATEGORIES = [            # name, no_return, mark — the owner edits these freely
     ("أدوية", 0, None), ("حقن", 0, "injection"), ("ثلاجة", 1, "fridge"),
@@ -207,17 +207,14 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             (ctx.org_id, item_id))
         out["suppliers"] = [dict(r) for r in sup]
         if recent_purchases:
-            bought = [dict(r) for r in db.all(
-                "SELECT s.name supplier, p.invoice_date, p.approved_at, l.qty,"
+            out["recent_purchases"] = [dict(r) for r in db.all(
+                f"SELECT s.name supplier, {paper_day_sql('p.invoice_date', 'p.approved_at')} invoice_date, l.qty,"
                 " l.unit_net_price + l.distributor_margin unit_net_price"
                 " FROM purchase_invoice_lines l JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
                 " LEFT JOIN suppliers s ON s.id=p.supplier_id AND s.org_id=l.org_id"
                 " WHERE l.org_id=? AND l.item_id=? AND p.status='approved'"
-                " ORDER BY p.approved_at DESC, p.id DESC, l.line_no", (ctx.org_id, item_id))]
-            for r in bought:                              # the paper's day, else the pharmacy's day of the approval
-                r["invoice_date"] = r["invoice_date"] or local_day_text(r["approved_at"])
-                del r["approved_at"]
-            out["recent_purchases"] = sorted(bought, key=lambda r: r["invoice_date"], reverse=True)[:10]
+                " ORDER BY invoice_date DESC, p.approved_at DESC, p.id DESC, l.line_no LIMIT 10",
+                (ctx.org_id, item_id))]
     if ctx.can("costs.read") and branch:
         c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                    (ctx.org_id, branch, item_id))

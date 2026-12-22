@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ..core.clock import pharmacy_tz
+from ..core.clock import paper_day_sql, pharmacy_tz
 from ..db import Database
 
 _BOUGHT = ("SELECT p.invoice_date day, p.approved_at at, l.public_price"
            " FROM purchase_invoice_lines l JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
            " WHERE l.org_id=? AND l.item_id=? AND p.status='approved'{price}"
-           " ORDER BY coalesce(p.invoice_date, substr(p.approved_at,1,10)) DESC, p.approved_at DESC, p.id DESC,"
+           " ORDER BY " + paper_day_sql("p.invoice_date", "p.approved_at") + " DESC, p.approved_at DESC, p.id DESC,"
            " l.line_no DESC LIMIT 1")
 _SOLD = ("SELECT s.completed_at at, a.pack_price FROM sale_allocations a"
          " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id AND s.org_id=l.org_id"

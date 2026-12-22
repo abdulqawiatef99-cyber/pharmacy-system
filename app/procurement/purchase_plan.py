@@ -593,18 +593,13 @@ def _odd_text(rec: dict, ceiling: int, price_today=None) -> str:
 
 # ------------------------------------------------------------------ the plan
 def _live_purchases(db: Database, ctx: Context, since: str, until: str, sups: dict, item_ids):
-    undated = {r["id"]: local_day_text(r["approved_at"]) for r in db.all(
-        "SELECT id, approved_at FROM purchase_invoices WHERE org_id=? AND branch_id=? AND status='approved'"
-        " AND coalesce(invoice_date,'')=''", (ctx.org_id, ctx.branch_id))}
-    params = {"org": ctx.org_id, "branch": ctx.branch_id, "since": since, "until": until, "undated": json.dumps(undated),
+    params = {"org": ctx.org_id, "branch": ctx.branch_id, "since": since, "until": until,
               "items": None if item_ids is None else json.dumps(list(item_ids))}
     # Drive the join by invoice and use the line's invoice index, even when there are many lines in the org.
     for r in db.all(f"""
-            WITH undated AS MATERIALIZED (SELECT key id, value day FROM json_each(:undated)),
-            invoices AS MATERIALIZED (
+            WITH invoices AS MATERIALIZED (
                 SELECT p.id, p.supplier_id, p.approved_at, p.invoice_no, {PURCHASE_DAY_SQL} day
-                FROM purchase_invoices p LEFT JOIN undated u ON u.id=p.id
-                WHERE p.org_id=:org AND p.branch_id=:branch AND p.status='approved'
+                FROM purchase_invoices p WHERE p.org_id=:org AND p.branch_id=:branch AND p.status='approved'
             )
             SELECT l.item_id, p.supplier_id, p.id inv, p.invoice_no invoice_no, p.day day, p.approved_at approved_at,
                    l.qty, l.bonus_qty, l.public_price, l.discount_bp,
