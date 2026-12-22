@@ -13,12 +13,12 @@ from datetime import date
 
 from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
-from ..core.messages import day_read, month_read
+from ..core.messages import day_read, month_read, msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import expenses as fin
-from ..core.clock import local_today
+from ..core.clock import local_today, months_ahead
 
 EVERY = (1, 2, 3, 6, 12)
 
@@ -126,6 +126,9 @@ def save(db: Database, ctx: Context, data: dict, sid: str | None = None) -> dict
         date.fromisoformat(str(v["start_month"]) + "-01")
     except ValueError:
         raise ValidationFailed("أول شهر غير صحيح")
+    if (not cur or v["start_month"] != cur["start_month"]) and abs(months_ahead(v["start_month"])) > 12:
+        # 1999 offered every month since as late, one by one, and 2099 never came up; an old item keeps its own first month
+        raise ValidationFailed(msg("expenses.schedule_far_start"), code="far_month")
     v["note"] = (str(v.get("note") or "").strip()[:200]) or None
     v["is_active"] = int(bool(v["is_active"]))
     cols = ("name", "category_id", "amount", "day_of_month", "every_months", "start_month", "remind_days", "paid_from",
@@ -158,6 +161,8 @@ def _own_period(s: dict, period) -> str:
     months = (y - y0) * 12 + (m - m0)
     if months < 0 or months % s["every_months"]:
         raise ValidationFailed("هذا الشهر ليس من مواعيد هذا البند")
+    if months_ahead(period) > 12:                               # as far as next_open looks
+        raise ValidationFailed(msg("expenses.schedule_far_month"), code="far_month")
     return period
 
 

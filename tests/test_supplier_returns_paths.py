@@ -95,7 +95,11 @@ class SupplierReturnPaths(Base):
             inv.post_movement(self.db, self.ctx, item_id=free, qty_delta=3, batch_id=b, movement_type="purchase",
                               unit_cost=None)
         self.assertEqual(returns.suggest_value(self.db, self.ctx, free, b), 0)
-        r = returns.create(self.db, self.ctx, self.sup, [{"item_id": free, "batch_id": b, "qty_base": 3, "reason": "wrong_item"}])
+        line = {"item_id": free, "batch_id": b, "qty_base": 3, "reason": "wrong_item"}
+        with self.assertRaises(ValidationFailed) as asked:             # nothing typed and nothing known: he writes a value, zero too
+            returns.create(self.db, self.ctx, self.sup, [line])
+        self.assertEqual(asked.exception.code, "value_required")
+        r = returns.create(self.db, self.ctx, self.sup, [{**line, "unit_value": 0}])
         self.assertEqual(r["total"], 0)
         self.assertEqual(sup.balance(self.db, self.ctx.org_id, self.sup), 0)
         self.assertEqual(self.db.one("SELECT count(*) n FROM supplier_ledger WHERE supplier_id=?", (self.sup,))["n"], 0)

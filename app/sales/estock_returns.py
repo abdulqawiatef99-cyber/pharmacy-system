@@ -111,14 +111,36 @@ def _map(con, kind: str) -> dict[str, str]:
     return {r[0]: r[1] for r in con.execute(f'SELECT estock_id, program_id FROM "map_{kind}"')}
 
 
-QUARANTINE_TABLES = ("Sales_header", "Sales_details", "Branches_sales_details", "Back_sales_header", "Back_Sales_details")
+RETURN_TABLES = ("Back_sales_header", "Back_Sales_details")
+QUARANTINE_TABLES = ("Sales_header", "Sales_details", "Branches_sales_details", *RETURN_TABLES)
+SAID = 20          # readable return documents, every one of them on its sold line too, before the lines are believed
 
 
-def _quarantine_guard(con, sales_id: str) -> None:
+def _number(v) -> str | None:
+    """An id that can be one: whole, above zero, and one the old program could have counted to."""
+    d = _dec(v)
+    return str(int(d)) if d is not None and d == d.to_integral_value() and 0 < d < 2 ** 53 else None
+
+
+def _day(v) -> str:
+    """The day of a row, when it can be one. A damaged day (2026-00-00) reads as text before any other and says nothing
+    of what came before what, so it frees no invoice (Codex on 922)."""
+    text = str(v or "")[:10]
+    try:
+        return text if date.fromisoformat(text).isoformat() == text else ""
+    except ValueError:
+        return ""
+
+
+def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
     """A row of this invoice (its lines or a return of it) was quarantined at the move (impossible values, #380):
-    what was sold or already returned is not known, so no refund is made (Codex on #380). A quarantined row
-    whose invoice id itself is unreadable could be any invoice: then no old invoice is refunded."""
-    unknown, ids, clash = False, set(), set()
+    what was sold or already returned is not known, so no refund is made (Codex on #380).
+
+    Answers the quarantined RETURNS whose invoice number cannot be read: `_loose_returns` says whether one of them can
+    be this invoice's. A sale's head or line with no readable number holds nobody else: this invoice has its own, and an
+    unknown line of it would only add to what may come back. One such row had refused every old invoice in the pharmacy
+    (40 of 40 tried on 22/12/2026)."""
+    loose, ids, clash = [], set(), set()
     # only this pharmacy's lines count (Codex on #381), as _local_lines reads them: Sales_details when it was read,
     # else this branch's rows of the Branches_ mirror; another branch's quarantined row says nothing about ours
     local_details = _local_read(con)
@@ -132,33 +154,78 @@ def _quarantine_guard(con, sales_id: str) -> None:
             continue
         if t == "Branches_sales_details" and local_details:
             continue                                   # the local lines are Sales_details: the mirror is not used
-        cols = {r[1].lower(): r[1] for r in con.execute(f'PRAGMA table_info("q_{t}")')}
-        if "sales_id" not in cols:
-            unknown = True
-            continue
-        mirror = t == "Branches_sales_details" and branch is not None and "branch_id" in cols
-        sel = f'"{cols["sales_id"]}"' + (f', "{cols["branch_id"]}"' if mirror else ", NULL")
         # an exact second copy of a row (Codex on #385) is set apart and read once: it hides nothing
-        for v, b, why in con.execute(f'SELECT {sel}, _reason FROM "q_{t}" WHERE coalesce(_reason, \'\') <> ?',
-                                     (COPY_REASON,)):
-            if mirror and _ident(b) != branch:
-                bd = _dec(b)
+        for row in con.execute(f'SELECT * FROM "q_{t}" WHERE coalesce(_reason, \'\') <> ?', (COPY_REASON,)):
+            r = {k.lower(): row[k] for k in row.keys()}
+            if t == "Branches_sales_details" and branch is not None and "branch_id" in r and _ident(r["branch_id"]) != branch:
+                bd = _dec(r["branch_id"])
                 # a readable other branch is not ours; an impossible id (the importer's rule, #383 review) keeps the hold
                 if bd is not None and bd == bd.to_integral_value() and -1 <= bd <= 2 ** 53:
                     continue
-            d = _dec(v)
-            if d is None or d != d.to_integral_value() or not (0 < d < 2 ** 53):
-                unknown = True
+            of = _number(r.get("sales_id"))
+            if of is None:
+                if t in RETURN_TABLES:
+                    loose.append((t, r))
             else:
-                ids.add(str(int(d)))
-                if why == CONFLICT_REASON:
-                    clash.add(str(int(d)))
-    if sales_id in clash and not unknown:
+                ids.add(of)
+                if r["_reason"] == CONFLICT_REASON:
+                    clash.add(of)
+    if sales_id in clash:
         raise Conflict(msg("estock.dup_invoice"),
                        code="estock_history_duplicate")
-    if unknown or sales_id in ids:
+    if sales_id in ids:
         raise Conflict(msg("estock.impossible_line"), code="estock_history_quarantined",
-                       details={"invoice": sales_id, "all_invoices": unknown})
+                       details={"invoice": sales_id, "all_invoices": False})
+    return loose
+
+
+def _lines_say_it(con) -> bool:
+    """Does the old program mark the sold line at every return? Its own readable return documents answer: every one of
+    them, twenty or more, has a mark on its line. Then the one with no readable number marked its line as well, and an
+    invoice with no mark on its lines had no return. (A mark says that something came back, not how much.)"""
+    from ..dataimport.estock_history import _Arch
+    a, t = _Arch(con), "Back_Sales_details"
+    lines, extra, params = a.lines()
+    if not (a.has(t) and a.has(lines)):
+        return False
+    of = {n: (a.col(t, n, "b"), a.col(lines, n, "l")) for n in ("sales_id", "product_id")}
+    back = a.col(lines, "back_amount", "l")
+    if "NULL" in (back, *of["sales_id"], *of["product_id"]):
+        return False
+    n, said = con.execute(
+        f'SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM "e_{lines}" l WHERE {of["sales_id"][1]}={of["sales_id"][0]}'
+        f' AND {of["product_id"][1]}={of["product_id"][0]} AND CAST({back} AS REAL)>0{extra})), 0) FROM "e_{t}" b', params).fetchone()
+    return n >= SAID and said == n
+
+
+def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, lines: list[dict]) -> None:
+    """Refuses while a return with no readable invoice number can be this invoice's: a refund here might be its second.
+
+    What such a row still says is used, as long as it does not contradict itself: its other half (the head of the lines,
+    or the lines of the head) names the invoice; it came back of a product this invoice does not hold; or it came back
+    before this invoice was sold. And where the old program marks the sold line at every return, a line of that product
+    with no mark had none; one that has a mark is held, for how much of it is this row's, and its money, are not known."""
+    if not loose:
+        return
+    of = lambda ls: {_ident(l.get("product_id")) for l in ls}   # noqa: E731
+    products, marked = of(lines), of(l for l in lines if (_dec(l.get("back_amount")) or 0) != 0)
+    marks = _lines_say_it(con)
+    known = ({_number(r["product_id"]) for r in _rows(con, "Products", {})} if _has(con, "Products") else set()) - {None}
+    first = max("2000", min((str(h["insert_date"])[:4] for h in _rows(con, "Sales_header", {}) if h.get("insert_date")), default=""))
+    for t, r in loose:
+        other = next(x for x in RETURN_TABLES if x != t)
+        doc = _number(r.get("back_sales_id"))
+        pid, at = _number(r.get("product_id")), _day(r.get("insert_date"))
+        named = {_number(x.get("sales_id")) for x in _rows(con, other, {"back_sales_id": doc})} - {None} if doc else set()
+        if named and (pid not in known or any(pid in of(_local_lines(con, n)) for n in named)):
+            ours = sales_id in named
+        else:
+            ours = not (pid in known and pid not in products) and \
+                not (day and at and first <= at[:4] and at < day) and \
+                not (marks and not (marked & {pid} if pid in known else marked))
+        if ours:
+            raise Conflict(msg("estock.loose_return"), code="estock_history_quarantined",
+                           details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
@@ -167,7 +234,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     from ..dataimport.estock_history import _Arch
     from ..dataimport.estock_units import COLUMNS, SoldUnits
     with closing(_archive(db, ctx)) as con:
-        _quarantine_guard(con, sales_id)
+        loose = _quarantine_guard(con, sales_id)
         heads = _rows(con, "Sales_header", {"sales_id": sales_id})
         if not heads:
             raise NotFound(msg("estock.not_in_history"))
@@ -179,6 +246,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         h = heads[0]
         items, customers = _map(con, "items"), _map(con, "customers")
         lines = _local_lines(con, sales_id)
+        _loose_returns(con, loose, sales_id, _day(h.get("insert_date")), lines)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})

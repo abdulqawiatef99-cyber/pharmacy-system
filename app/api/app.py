@@ -22,6 +22,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Hashable
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,7 +46,7 @@ from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
-from ..core.numbers import whole_number
+from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import PASSWORD_SESSION_PERMISSIONS, password_only
 from ..finance import money, reconcile
 from ..db import Database, new_id
@@ -168,6 +169,10 @@ def cookie_clear(resp) -> None:
 
 
 MAX_JSON = 256 * 1024
+# text or nothing, wherever they stand in a request. Not «phone» nor «notes»: the label's switches and the dispensing notes
+# send other things under those names (independent review of 922)
+TEXT_FIELDS = frozenset(("note", "reason", "batch_id", "item_id", "customer_id", "supplier_id", "category_id", "channel_id",
+                         "invoice_no", "ref", "month", "shortage_reason", "zero_reason"))
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
 # invoice list alone can hold 5,000 invoices, about 0.6 MB, so the general JSON limit is too small here.
@@ -706,11 +711,61 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return {}
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError:
-            raise ValidationFailed(msg("api.body_invalid"))
-        if not isinstance(data, dict):
+            if not isinstance(data, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            if req.url.path not in JSON_LIMITS:          # a table on its way to a file is cells, thousands of them
+                _check_shape(data)
+        except (ValueError, RecursionError):       # not JSON, not UTF-8, or a number of thousands of digits
             raise ValidationFailed(msg("api.body_invalid"))
         return data
+
+    def _check_shape(v) -> None:
+        """What every screen sends as text is text, and every number fits: a list where a note belongs, or a number the
+        database cannot hold, answered 500 in thirteen places (full review, area 1, finding 4). No screen sends them."""
+        if isinstance(v, dict):
+            for name, x in v.items():
+                if name in TEXT_FIELDS and not (x is None or isinstance(x, str)):
+                    raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+                _check_shape(x)
+        elif isinstance(v, list):
+            for x in v:
+                _check_shape(x)
+        elif isinstance(v, int) and abs(v) > MAX_SAFE:
+            raise ValidationFailed(msg("api.number_too_big"), code="wrong_shape")
+        elif isinstance(v, str) and not v.isascii() and any("\ud800" <= c <= "\udfff" for c in v):
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape")          # half of a character: nothing can store it
+
+    def _plain(b: dict, *names: str) -> None:
+        """No list and no object under a name that other screens use for one, so it cannot stand in TEXT_FIELDS."""
+        for name in names:
+            if isinstance(b.get(name), (list, dict)):
+                raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+
+    def _part(b: dict, name: str) -> dict:
+        """The part of a request that is an object of its own; anything else there is refused in words."""
+        part = b.get(name) or {}
+        if not isinstance(part, dict):
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+        return part
+
+    def _decisions(b: dict) -> dict[int, str]:
+        try:
+            return {int(k): str(v) for k, v in _part(b, "safety_decisions").items()}
+        except ValueError:
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "safety_decisions"})
+
+    def _unreadable(qp) -> bool:
+        """Does the address of a read hold a day that is no day (or one far off the calendar), or a number too long?"""
+        for name, v in qp.multi_items():
+            if name in ("from", "to", "day", "date"):
+                try:
+                    if not 1900 <= (datetime.fromisoformat(v) if len(v) > 10 else date.fromisoformat(v)).year <= 2200:
+                        return True
+                except ValueError:
+                    return True
+            elif len(v) > 15 and v.lstrip("-").isdigit():
+                return True
+        return False
 
     def _query_part(req: Request) -> bytes:
         """The query string is part of the request (?month= names the month an advance goes to, M2-22). Added only
@@ -905,7 +960,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     req.state.approval_replay_only = replay_only
                     if replay_only:
                         before = None
-                return await _idempotent(req, fn)
+                try:
+                    return await _idempotent(req, fn)
+                except (ValueError, OverflowError) as bad:
+                    # seven reads answered 500 to such an address (security review 22/12/2026, A3); any other failure
+                    # of a read is a fault of the program, and stays one
+                    if req.method != "GET" or not _unreadable(req.query_params):
+                        raise
+                    raise ValidationFailed(msg("api.address_unreadable"), code="address_unreadable") from bad
             except DomainError as e:
                 details = e.details
                 ctx = getattr(req.state, "authorization_context", None)
@@ -1906,7 +1968,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Printable return slip (A4) for the supplier's representative to sign."""
         from ..procurement import returns
         ctx = ctx_of(req)
-        r = returns.get(db, ctx, req.path_params["id"])
+        r = returns.get(db, ctx, req.path_params["id"], on_paper=True)
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
@@ -2001,6 +2063,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         sid = req.path_params["id"]
         method = str(b.get("method", ""))
         source = b.get("source")
+        if source is not None and not isinstance(source, str):
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "source"})
         disc = b.get("discount")
         disc_bp = b.get("discount_bp")
         if source in (None, "") and disc in (None, "", 0) and disc_bp in (None, ""):
@@ -2338,7 +2402,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales import customers as cu
         ctx = ctx_of(req)
         if req.method == "PATCH":
-            return J(cu.update(db, ctx, req.path_params["id"], await body(req)))
+            b = await body(req)
+            _plain(b, "phone", "phone2", "phone3", "notes")
+            return J(cu.update(db, ctx, req.path_params["id"], b))
         return J(cu.profile(db, ctx, req.path_params["id"]))
 
     @handler
@@ -3178,6 +3244,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         allowed = {"name", "supplier_type", "base_discount_local_bp", "base_discount_imported_bp",
                    "payment_terms", "phone"}
+        _plain(b, "name", "phone", "payment_terms")
         sid = catalog.create_supplier(db, ctx, **{k: v for k, v in b.items() if k in allowed})
         return J(catalog.get_supplier(db, ctx, sid), status_code=201)
 
@@ -3247,14 +3314,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def purchase_header(req):
         ctx = ctx_of(req)
         b = await body(req)
-        return J(purch.update_header(ctx, req.path_params["id"], b.get("changes") or {},
+        return J(purch.update_header(ctx, req.path_params["id"], _part(b, "changes"),
                                      b.get("version")))
 
     @handler
     async def line_add(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(await run_in_threadpool(purch.add_line, ctx, req.path_params["id"], b.get("line") or {}, b.get("version"),
+        return J(await run_in_threadpool(purch.add_line, ctx, req.path_params["id"], _part(b, "line"), b.get("version"),
                                          picked=b.get("picked") is True))
 
     @handler
@@ -3262,7 +3329,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         return J(await run_in_threadpool(purch.update_line, ctx, req.path_params["id"], req.path_params["line_id"],
-                                         b.get("changes") or {}, b.get("version")))
+                                         _part(b, "changes"), b.get("version")))
 
     @handler
     async def line_delete(req):
@@ -4186,7 +4253,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def sales_complete(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        decisions = {int(k): str(v) for k, v in (b.get("safety_decisions") or {}).items()}
+        decisions = _decisions(b)
         # cash_given: what the customer handed over, only to print the change due (F27); never stored.
         # Checked before the sale is saved so a bad value can never fail an already-saved sale.
         given = _int(b.get("cash_given"), "المبلغ المدفوع من العميل")
@@ -4305,7 +4372,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                              new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
                                              refund_method=str(b.get("refund_method", "")),
                                              channel_id=b.get("refund_channel_id"), quote=True))
-        decisions = {int(k): str(v) for k, v in (b.get("safety_decisions") or {}).items()}
+        decisions = _decisions(b)
         done = await run_in_threadpool(Sales(db).exchange, ctx, req.path_params["id"], lines, str(b.get("new_sale_id", "")),
                                        refund_method=str(b.get("refund_method", "")), pay_method=str(b.get("pay_method", "cash")),
                                        reason=b.get("reason", ""), channel_id=b.get("channel_id") or None,
@@ -4360,6 +4427,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def customers_create(req):
         ctx = ctx_of(req)
         b = await body(req)
+        _plain(b, "phone", "phone2", "phone3", "notes")
         cid = Sales(db).create_customer(ctx, name=str(b.get("name", "")), phone=b.get("phone") or None,
                                         credit_limit=_int(b.get("credit_limit"), "limit"), notes=b.get("notes"),
                                         **{k: b.get(k) for k in ("name_alt", "address1", "address2", "phone2", "phone3")})
@@ -4924,7 +4992,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 {f"<tr><td>فواتير ملغاة</td><td>{r['voided_count']}</td></tr>" if r['voided_count'] else ""}</table><hr>
 <table>{cash_rows}<tr class="t"><td>المتوقع في الخزينة</td><td>{m(r['expected_cash'])}</td></tr></table>
 {f"<hr><table>{den_rows}</table>" if den_rows else ""}
-<table><tr class="t"><td>المعدود</td><td>{m(r['counted_cash'])}</td></tr>{res}</table>
+{f"<table><tr class='t'><td>المعدود</td><td>{m(r['counted_cash'])}</td></tr>{res}</table>" if r['counted_cash'] is not None else ""}
 {f"<hr><table>{ch_rows}</table>" if ch_rows else ""}
 {f"<table><tr><td>آجل</td><td>{m(r['credit_total'])}</td></tr>{credit_rows}</table>" if r['credit_total'] else ""}
 {f"<hr><table>{disc_rows}</table>" if disc_rows else ""}

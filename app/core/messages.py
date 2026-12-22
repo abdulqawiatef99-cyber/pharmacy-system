@@ -896,6 +896,10 @@ MESSAGES.update({
         "ar": "فاتورة إي ستوك هذه (أو مرتجعها) بها سطر عُزل في النقل بقيم مستحيلة: المرتجع عليها موقوف إلى أن يراجعها المالك",
         "en": "This eStock invoice (or its return) has a line isolated in the transfer with impossible values: returns on it are on hold until the owner reviews it",
     },
+    "estock.loose_return": {
+        "ar": "في تاريخ إي ستوك مرتجع رقم فاتورته غير مقروء، وقد يكون من هذه الفاتورة: المرتجع عليها موقوف إلى أن يراجعها المالك حتى لا تُرد القيمة مرتين",
+        "en": "The eStock history has a return whose invoice number cannot be read, and it may be of this invoice: returns on it are on hold until the owner reviews it, so that nothing is refunded twice",
+    },
     "estock.not_in_history": {
         "ar": "هذه الفاتورة ليست في تاريخ إي ستوك: راجع رقم الفاتورة أو حدّث ملف إي ستوك",
         "en": "This invoice is not in the eStock history: check the invoice number or refresh the eStock file",
@@ -970,6 +974,14 @@ MESSAGES.update({
     "api.length_unknown": {
         "ar": "حجم الطلب غير معروف: أعد إرسال الطلب من الشاشة",
         "en": "The request size is unknown: send the request again from the screen",
+    },
+    "api.number_too_big": {
+        "ar": "رقم أكبر من المسموح في الطلب: راجع الأرقام وأعد المحاولة",
+        "en": "A number in the request is too big: check the figures and try again",
+    },
+    "api.address_unreadable": {
+        "ar": "التاريخ أو الرقم في عنوان الصفحة غير مقبول: اختر الفترة من الشاشة وأعد المحاولة",
+        "en": "The date or the number in the address is not accepted: choose the period on the screen and try again",
     },
     "api.body_invalid": {
         "ar": "صيغة الطلب غير صحيحة: حدّث الشاشة وأعد المحاولة",
@@ -2423,6 +2435,30 @@ MESSAGES.update({
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
+    },
+    "returns.zero_value_reason": {
+        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، وهذه الكمية مشتراة بـ {amount} ج. اكتب سبب إرجاعها بلا قيمة، أو ارجع واكتب القيمة",
+        "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP. Write why it goes back for nothing, or go back and type the value",
+    },
+    "returns.value_needed": {
+        "ar": "«{name}»: ليس له تكلفة مسجلة. اكتب قيمة العلبة الواحدة في هذا المرتجع بالجنيه (0 إذا كان يرجع بلا قيمة)",
+        "en": "“{name}”: it has no recorded cost. Type the value of one box in this return, in EGP (0 if it goes back for nothing)",
+    },
+    "payroll.advance_far_month": {
+        "ar": "شهر السلفة بعيد: اختر شهرًا من آخر ثلاثة شهور إلى سنة قادمة",
+        "en": "The month of the advance is far off: choose one between three months ago and a year from now",
+    },
+    "payroll.far_month": {
+        "ar": "شهر الراتب بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The month of the salary is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_start": {
+        "ar": "أول شهر بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The first month is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_month": {
+        "ar": "الشهر بعيد: يمكن دفع المصروف المجدول لسنة قادمة على الأكثر",
+        "en": "The month is far off: a scheduled expense can be paid at most a year ahead",
     },
     "returns.reason_required": {
         "ar": "{what} ولا توجد فاتورة شراء له: اكتب السبب في الملاحظة",

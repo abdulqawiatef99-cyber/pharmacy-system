@@ -1628,7 +1628,7 @@ class Sales:
             losses = self._discount_losses(ctx, sid)
             cut = None
             if qty_base is not None:
-                if not isinstance(qty_base, int) or qty_base <= 0:
+                if not isinstance(qty_base, int) or isinstance(qty_base, bool) or qty_base <= 0:      # true is not 1 unit
                     raise ValidationFailed(msg("sale.qty_invalid"))
                 if qty_base < l["qty_base"]:          # SEC8 review: a lowered quantity is audited like a removed line
                     cut = self._tab_value(ctx, sid, line_id)
@@ -1652,7 +1652,7 @@ class Sales:
                 self.db.execute("UPDATE sale_lines SET qty_base=?, partial_pack=? WHERE id=?",
                                 (qty_base, 1 if qty_base % item["pack_size"] else 0, line_id))
             if discount_bp is not None:
-                if not isinstance(discount_bp, int) or not 0 <= discount_bp <= 10000:
+                if not isinstance(discount_bp, int) or isinstance(discount_bp, bool) or not 0 <= discount_bp <= 10000:
                     raise ValidationFailed(msg("sale.discount_pct_invalid"))
                 if discount_bp > ctx.discount_limit_bp:
                     raise discount_denied(self.db, ctx, discount_bp)
