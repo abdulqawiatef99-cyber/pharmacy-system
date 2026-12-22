@@ -666,9 +666,21 @@ class Purchasing:
             inv["supplier_name"] = s["name"] if s else None
             inv["supplier_type"] = s["supplier_type"] if s else None
         return {"invoice": inv, "lines": lines, "issues": shown,
+                "price_changes": self._prices_changed(ctx, inv_id) if inv["status"] == "approved" else {},
                 "entry_order": entry_settings.get(self.db, ctx.org_id)["field_order"],
                 "vat_button": entry_settings.vat_button_on(self.db, ctx.org_id),
                 "can_approve": inv["status"] == "draft" and not validation.blocking(issues)}
+
+    def _prices_changed(self, ctx: Context, inv_id: str) -> dict[str, dict]:
+        """{item: {"old", "new"}}: the public prices that approving this invoice changed, for the labels of its boxes. The
+        first price of an item that had none is no change, as in the price changes report."""
+        out: dict[str, dict] = {}
+        for r in self.db.all(
+                "SELECT item_id, previous_price, public_price FROM item_price_history WHERE org_id=? AND ref_id=?"
+                " AND source='purchase_invoice' AND item_id IN (SELECT item_id FROM purchase_invoice_lines WHERE org_id=?"
+                " AND invoice_id=?) ORDER BY rowid", (ctx.org_id, inv_id, ctx.org_id, inv_id)):
+            out.setdefault(r["item_id"], {"old": r["previous_price"]})["new"] = r["public_price"]
+        return {iid: c for iid, c in out.items() if c["old"] not in (None, c["new"])}
 
     def _list_where(self, ctx: Context, status, date_from, date_to, supplier_id) -> tuple[str, list, bool]:
         where, params = " WHERE pi.org_id=?", [ctx.org_id]
