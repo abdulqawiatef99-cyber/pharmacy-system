@@ -92,6 +92,9 @@ EXPIRED_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL A
                      " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
                      " AND coalesce(b.owner,'pharmacy')='pharmacy')")
 
+# in a line's field_sources beside its fields' marks: the line tax as it was typed and the quantity it was typed for
+# ("6269/2"), kept from the first change of quantity until another tax is typed
+TAX_GIVEN = "tax_given"
 COST_LINE_FIELDS = ("discount_bp", "unit_net_price", "tax_amount", "unit_tax_milli", "line_total")
 # vat_total is the tax the button wrote and vat_undo is the same figures kept for «تراجع»: both are the invoice's
 # purchase price in another shape, so they leave with the rest of it (review of #775, 22/12/2026). What this reader saw
@@ -900,7 +903,9 @@ class Purchasing:
             # two units: 31.345 a box on two boxes is 62.69 on the line. Whichever box the person typed in, the other
             # is derived here and nowhere else, so the two never differ by more than a piaster. `tax_amount` stays
             # the line's tax in piasters: every total, ledger entry and unit cost keeps reading it (design §٥).
-            qty_now = upd.get("qty", line.get("qty"))
+            qty_now, by_rate = upd.get("qty", line.get("qty")), False
+            if {"tax_amount", "unit_tax_milli"} & set(changes):
+                src.pop(TAX_GIVEN, None)
             vat_on = entry_settings.vat_button_on(self.db, ctx.org_id)
             if "unit_tax_milli" in changes:
                 if not vat_on:
@@ -912,6 +917,7 @@ class Purchasing:
                     src["tax_amount"], conf["tax_amount"] = "user", 1.0
                 elif milli is None and "tax_amount" in changes:
                     upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
+                    src["unit_tax_milli"] = "inferred"
                 elif milli is None:
                     # emptied: the line's tax goes with it, or the invoice keeps paying a tax the screen shows as empty
                     upd["tax_amount"] = None
@@ -924,9 +930,21 @@ class Purchasing:
                     upd["unit_tax_milli"] = None
             elif "tax_amount" in changes:
                 upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
+                src["unit_tax_milli"], conf["unit_tax_milli"] = "inferred", 1.0
             elif "qty" in changes and line.get("unit_tax_milli") is not None and qty_now:
-                # the per-pack figure is the one the person typed: a changed quantity re-derives the line's tax
-                upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
+                # the line's tax follows the quantity, worked out from the figure that was GIVEN: the item's rate the
+                # button used, the box's tax the person typed, or the line's tax he typed and the quantity it was typed
+                # for. From a figure already rounded, a quantity changed and changed back does not get its money back
+                # (Codex on #903: 100 boxes at 172.76, then 101, then 100 again, owed 172.80)
+                given = src.get("unit_tax_milli")
+                if given == "rate":
+                    by_rate = True
+                elif given == "user" or not line.get("qty") or line.get("tax_amount") is None:
+                    upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
+                else:
+                    kept = src.setdefault(TAX_GIVEN, f"{line['tax_amount']}/{line['qty']}")
+                    tax0, qty0 = (int(x) for x in kept.split("/"))
+                    upd["tax_amount"] = validation.half_up_div(tax0 * qty_now, qty0)
                 src["tax_amount"], conf["tax_amount"] = "user", 1.0
             # a user edit of a price/qty invalidates previously *inferred* values
             for dep in ("unit_net_price", "discount_bp", "line_total"):
@@ -937,6 +955,12 @@ class Purchasing:
                     upd[dep] = None
                     src.pop(dep, None)
                     conf.pop(dep, None)
+            if by_rate:
+                # the net of this quantity first (a net worked out from the public price has just been cleared above)
+                now = validation.derive_line({**line, **upd, "field_sources": {**src}, "field_confidence": {**conf}})
+                again = self._vat_plan(ctx, [now])[0]
+                upd["tax_amount"], upd["unit_tax_milli"] = (again[0]["after"], again[0]["per_pack_milli"]) if again else (
+                    validation.line_tax_piasters(line["unit_tax_milli"], qty_now), line["unit_tax_milli"])
             merged = {**line, **upd, "field_sources": src, "field_confidence": conf}
             validation.derive_line(merged)
             from ..sales.service import local_today
@@ -1097,7 +1121,8 @@ class Purchasing:
                              "field_sources": row["field_sources"]})
                 sources = json.loads(row["field_sources"] or "{}")
                 sources["tax_amount"] = "user"
-                sources["unit_tax_milli"] = "user"
+                sources["unit_tax_milli"] = "rate"
+                sources.pop(TAX_GIVEN, None)
                 # the line's stored total follows the tax the button wrote: it is the column a supplier return and
                 # the content hash read, and leaving it at the pre-press figure made the invoice total right and
                 # the line's own record wrong (review of #775, 22/12/2026). An inclusive line does not change: its
@@ -1229,7 +1254,7 @@ class Purchasing:
                 # only the tax's own sources go back: a net corrected by hand after the press stays the person's own
                 # (Codex, #903: it came back as a worked-out value and the invoice could not be approved)
                 sources, was = json.loads(row["field_sources"] or "{}"), json.loads(u.get("field_sources") or "{}")
-                for k in ("tax_amount", "unit_tax_milli"):
+                for k in ("tax_amount", "unit_tax_milli", TAX_GIVEN):
                     sources.pop(k, None)
                     if k in was:
                         sources[k] = was[k]
@@ -1351,13 +1376,18 @@ class Purchasing:
             if (pay_a is None) != (pay_b is None) or (merged["line_total"] is None and (a["line_total"], b["line_total"]) != (None, None)) \
                     or (pay_a is not None and validation.line_amount(merged, draft=True) != pay_a + pay_b):
                 raise ValidationFailed(msg("purchase.merge_changes_total"), code="not_mergeable")
-            sources = json.loads(a["field_sources"])
+            sources, other = json.loads(a["field_sources"]), json.loads(b["field_sources"] or "{}")
             if a["tax_included"] is not None and merged["line_total"] is not None:
                 sources["line_total"] = "allocated"
+            sources.pop(TAX_GIVEN, None)
+            box_tax = self._merged_box_tax((a, b), tax, merged["qty"])
+            if box_tax is not None and (sources.get("unit_tax_milli") != other.get("unit_tax_milli")
+                                        or (sources.get("unit_tax_milli") == "user" and a["unit_tax_milli"] != b["unit_tax_milli"])):
+                sources["unit_tax_milli"] = "inferred"       # no one figure was given for the two: the sum of their taxes is
             self.db.execute("UPDATE purchase_invoice_lines SET qty=?, bonus_qty=?, line_total=?, tax_amount=?, unit_tax_milli=?,"
                             " field_sources=? WHERE id=? AND org_id=?",
                             (merged["qty"], (a["bonus_qty"] or 0) + (b["bonus_qty"] or 0), merged["line_total"], tax,
-                             self._merged_box_tax((a, b), tax, merged["qty"]), json.dumps(sources), line_id, ctx.org_id))
+                             box_tax, json.dumps(sources), line_id, ctx.org_id))
             self.db.execute("DELETE FROM purchase_invoice_lines WHERE id=? AND org_id=?", (other_id, ctx.org_id))
             self._vat_record_merge(ctx, inv_id, dict(a), dict(b))     # the merged-away line's own figures join the kept one's
             self._refresh_totals(ctx, inv_id)

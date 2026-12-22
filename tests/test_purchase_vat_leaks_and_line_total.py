@@ -497,6 +497,82 @@ INSIDE_TAX = 5502            # the 55.02 of VAT that figure already holds
 WRONG_TAX = 6269             # the figure the old press wrote; it must never appear again
 
 
+class TestAQuantityChangedAndChangedBack(Case):
+    """Codex on 903: 100 boxes at 12.34 hold 172.76 of tax, 1.728 a box once rounded. 101 boxes and 100 again must owe
+    172.76, not 172.80: the tax is worked out from the figure that was given, never from its rounded share."""
+
+    def invoice(self, **line):
+        self.iid = self.p.create_manual(self.ctx, supplier_id=self.sup)
+        d = self.p.add_line(self.ctx, self.iid, {"item_id": self.item, "batch_no": "B1", "expiry_date": "12/2029",
+                                                 "tax_included": 0, **line}, self.version())
+        self.line = d["lines"][0]["id"]
+
+    def version(self):
+        return self.p.get(self.ctx, self.iid)["invoice"]["version"]
+
+    def edit(self, **changes):
+        self.p.update_line(self.ctx, self.iid, self.line, changes, self.version())
+        return self.now()
+
+    def now(self):
+        d = self.p.get(self.ctx, self.iid)
+        l = next(x for x in d["lines"] if x["id"] == self.line)
+        return l["tax_amount"], l["unit_tax_milli"], d["invoice"]["computed_total"]
+
+    def test_after_the_button(self):
+        self.invoice(qty=100, unit_net_price=1234)
+        self.p.apply_vat(self.ctx, self.iid, self.version())
+        pressed = self.now()
+        self.assertEqual(pressed, (17276, 1728, 123400 + 17276))
+        self.assertEqual(self.edit(qty=101)[0], 17449)              # 14% of 1246.34, not 101 x 1.728 = 174.53
+        self.assertEqual(self.edit(qty=1)[0], 173)
+        self.assertEqual(self.edit(qty=100), pressed)
+        self.p.undo_vat(self.ctx, self.iid, self.version())
+        self.assertEqual(self.now(), (None, None, 123400))
+
+    def test_after_the_button_on_a_net_worked_out_from_the_discount(self):
+        self.invoice(qty=100, public_price=1543, discount_bp=2000)          # 12.344 a box, 12.34 net
+        self.p.apply_vat(self.ctx, self.iid, self.version())
+        pressed = self.now()
+        self.assertEqual(self.edit(qty=7)[0], 1209)                          # 14% of 86.38
+        self.assertEqual(self.edit(qty=100), pressed)
+
+    def test_an_item_whose_rate_was_taken_away_keeps_the_box_figure(self):
+        self.invoice(qty=100, unit_net_price=1234)
+        self.p.apply_vat(self.ctx, self.iid, self.version())
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET vat_bp=0 WHERE id=?", (self.item,))
+        self.assertEqual(self.edit(qty=10)[:2], (1728, 1728))
+
+    def test_after_the_lines_tax_was_typed(self):
+        self.invoice(qty=100, unit_net_price=1234, tax_amount=17276)
+        self.edit(tax_amount=17276)
+        typed = self.now()
+        self.assertEqual(self.edit(qty=1)[0], 173)
+        self.assertEqual(self.edit(qty=3)[0], 518)                           # three hundredths of 172.76
+        self.assertEqual(self.edit(qty=100), typed)
+        self.assertEqual(self.edit(tax_amount=10000)[0], 10000)              # another tax typed starts again
+        self.assertEqual(self.edit(qty=50)[0], 5000)
+
+    def test_after_the_boxs_tax_was_typed(self):
+        self.invoice(qty=2, unit_net_price=BOX_NET)
+        typed = self.edit(unit_tax_milli=31345)
+        self.assertEqual(typed[0], PAPER_TAX)
+        self.assertEqual(self.edit(qty=7)[0], 21942)                          # 7 x 31.345 = 219.415
+        self.assertEqual(self.edit(qty=2), typed)
+
+    def test_two_lines_made_one(self):
+        self.invoice(qty=60, unit_net_price=1234)
+        self.p.add_line(self.ctx, self.iid, {"item_id": self.item, "batch_no": "B1", "expiry_date": "12/2029", "qty": 40,
+                                             "tax_included": 0, "unit_net_price": 1234}, self.version())
+        self.p.apply_vat(self.ctx, self.iid, self.version())
+        other = next(x["id"] for x in self.p.get(self.ctx, self.iid)["lines"] if x["id"] != self.line)
+        self.p.merge_lines(self.ctx, self.iid, self.line, other, self.version())
+        self.assertEqual(self.now()[0], 10366 + 6910)
+        self.assertEqual(self.edit(qty=101)[0], 17449)                        # still the rate's, on the new quantity
+        self.assertEqual(self.edit(qty=100)[0], 17276)
+
+
 class TestAnImpossibleTaxIsRefusedInBothBoxes(Case):
     """Codex on 903: the tax of one box is the line's tax in another unit, so what refuses the one refuses the other.
     A line of 2 boxes whose printed total of 200.00 already holds its tax cannot hold a tax of 300.00."""
