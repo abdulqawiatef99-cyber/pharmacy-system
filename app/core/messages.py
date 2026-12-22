@@ -301,6 +301,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد {how} (الحد الأقصى {can} ج): أكّد وصول التحويل من صورة التحويل ثم أعد المحاولة",
         "en": "This invoice's transfer is not confirmed in full, so {how} cannot be refunded (at most {can} EGP): confirm the transfer from its photo, then try again",
     },
+    "sale.refund_account_unconfirmed": {
+        "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد على حساب العميل إلا ما وصل فعلًا (الحد الأقصى {limit} ج): أكّد وصول التحويل من صورته ثم أعد المحاولة",
+        "en": "This invoice's transfer is not confirmed in full, so only what really arrived can go back to the customer's account (at most {limit} EGP): confirm the transfer from its photo, then try again",
+    },
     "sale.refund_changed_amount": {
         "ar": "تغيّر مبلغ الاسترداد بعد شاشة التأكيد (من {before} ج إلى {after} ج): راجع الأرقام وأعد التأكيد",
         "en": "The refund amount changed after the confirmation screen ({before} EGP became {after} EGP): check the figures and confirm again",
