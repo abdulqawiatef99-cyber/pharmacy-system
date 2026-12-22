@@ -2717,3 +2717,35 @@ MESSAGES.update({
         "en": "The task is already closed: refresh the screen",
     },
 })
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ أصناف خلصت ووقف بيعها (الطلبية)
+    "soldout.owner_only": {
+        "ar": "تشغيل قائمة «أصناف خلصت ووقف بيعها» وإيقافها للمالك فقط",
+        "en": "Only the owner turns the «Ran out and stopped selling» list on or off",
+    },
+    "soldout.choice_invalid": {
+        "ar": "اختر تشغيل قائمة «أصناف خلصت ووقف بيعها» أو إيقافها",
+        "en": "Choose to turn the «Ran out and stopped selling» list on or off",
+    },
+    "soldout.this_month": {
+        "ar": "بيع منه هذا الشهر {qty} وحدة",
+        "en": "Sold {qty} units this month",
+    },
+    "soldout.months": {
+        "ar": "بيع في {months} من آخر 12 شهرًا",
+        "en": "Sold in {months} of the last 12 months",
+    },
+    "soldout.average": {
+        "ar": "متوسط الشهر {avg} علبة، من الشهور التي كان فيها على الرف ({months})",
+        "en": "Monthly average {avg} boxes, from the months it was on the shelf ({months})",
+    },
+    "soldout.plan_average": {
+        "ar": "متوسط الشهر {avg} علبة، من آخر الشهور كما في الطلبية",
+        "en": "Monthly average {avg} boxes, from the last months as in the order",
+    },
+    "soldout.no_average": {
+        "ar": "لا يوجد متوسط من الشهور السابقة: الاقتراح علبة واحدة",
+        "en": "No average from the months before: one box is suggested",
+    },
+})
