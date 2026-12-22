@@ -9849,7 +9849,8 @@ function lineDiscount(l) {
 // .cost-hint is display:none until that same rule turns it on.
 function lineBalance(l) {
   const bits = [];
-  if (l.item.stock != null && (!estockLookOn() || POS_PHONE.matches)) bits.push(`الرصيد: ${esc(fmtStock(l.item.stock, l.item))}`);   // the E-Stock look has a column for it, not on a phone
+  // the E-Stock look has a column for the stock on a wide screen, so app.css hides this one there; on a phone it stays
+  if (l.item.stock != null) bits.push(`<span class="line-stock">الرصيد: ${esc(fmtStock(l.item.stock, l.item))}</span>`);
   if (l.cost !== undefined) {
     const inner = [];
     if (l.cost == null) inner.push(`<span>التكلفة مش معروفة</span>`);
@@ -9912,7 +9913,7 @@ function renderCart(findings = null) {
     <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.map((l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
-        <td class="c-name"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-pos-card="${esc(l.id)}" data-name-card="1">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
+        <td class="c-name"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-name-card="${esc(l.id)}">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
@@ -9947,9 +9948,10 @@ function renderCart(findings = null) {
   // into the item card (its button took a whole 44px line there and is hidden); on the counter the button stays the only
   // way in, so a click on a name never opens a card by surprise. The width is asked at the press, not when the line is
   // drawn: a window made narrower or wider afterwards keeps the right one.
-  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => button.addEventListener("click", () => {
-    if (button.dataset.nameCard && !POS_PHONE.matches) return;
-    posInvoiceCard(line(button.dataset.posCard));
+  $("#posCart").querySelectorAll("[data-pos-card]").forEach((button) => button.addEventListener("click", () =>
+    posInvoiceCard(line(button.dataset.posCard))));
+  $("#posCart").querySelectorAll("[data-name-card]").forEach((name) => name.addEventListener("click", () => {
+    if (POS_PHONE.matches) posInvoiceCard(line(name.dataset.nameCard));
   }));
   $("#posCart").querySelectorAll("[data-cart-pack]").forEach((button) => button.addEventListener("click", () =>
     withBusy(button, () => packFix(line(button.dataset.cartPack).item_id, null, packAsk(line(button.dataset.cartPack).item)))));
