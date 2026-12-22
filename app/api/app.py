@@ -735,6 +735,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         elif isinstance(v, str) and not v.isascii() and any("\ud800" <= c <= "\udfff" for c in v):
             raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape")          # half of a character: nothing can store it
 
+    def _plain(b: dict, *names: str) -> None:
+        """No list and no object under a name that other screens use for one, so it cannot stand in TEXT_FIELDS."""
+        for name in names:
+            if isinstance(b.get(name), (list, dict)):
+                raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+
     def _part(b: dict, name: str) -> dict:
         """The part of a request that is an object of its own; anything else there is refused in words."""
         part = b.get(name) or {}
@@ -2396,7 +2402,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..sales import customers as cu
         ctx = ctx_of(req)
         if req.method == "PATCH":
-            return J(cu.update(db, ctx, req.path_params["id"], await body(req)))
+            b = await body(req)
+            _plain(b, "phone", "phone2", "phone3", "notes")
+            return J(cu.update(db, ctx, req.path_params["id"], b))
         return J(cu.profile(db, ctx, req.path_params["id"]))
 
     @handler
@@ -3236,6 +3244,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         allowed = {"name", "supplier_type", "base_discount_local_bp", "base_discount_imported_bp",
                    "payment_terms", "phone"}
+        _plain(b, "name", "phone", "payment_terms")
         sid = catalog.create_supplier(db, ctx, **{k: v for k, v in b.items() if k in allowed})
         return J(catalog.get_supplier(db, ctx, sid), status_code=201)
 
@@ -4418,9 +4427,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def customers_create(req):
         ctx = ctx_of(req)
         b = await body(req)
-        for name in ("phone", "phone2", "phone3", "notes"):
-            if isinstance(b.get(name), (list, dict)):
-                raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+        _plain(b, "phone", "phone2", "phone3", "notes")
         cid = Sales(db).create_customer(ctx, name=str(b.get("name", "")), phone=b.get("phone") or None,
                                         credit_limit=_int(b.get("credit_limit"), "limit"), notes=b.get("notes"),
                                         **{k: b.get(k) for k in ("name_alt", "address1", "address2", "phone2", "phone3")})
