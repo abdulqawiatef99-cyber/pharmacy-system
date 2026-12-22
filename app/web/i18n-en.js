@@ -3682,6 +3682,7 @@ window.I18N_EN = {
 "رصيد تشغيلة لا يساوي مجموع حركاتها": "Batch stock not equal to the sum of its movements",
 "رصيد صنف لا يساوي مجموع حركاته": "Item stock not equal to the sum of its movements",
 "رصيد بالسالب": "Negative stock",
+"الوحدة الصغرى غير مكتوبة": "Small unit not written",
 "حركة على تشغيلة صنف آخر": "Movement on another item's batch",
 "فاتورة بيع حركتها لا تساوي الفاتورة": "Sales invoice whose movement does not equal the invoice",
 "تشغيل البرنامج": "Program start",
