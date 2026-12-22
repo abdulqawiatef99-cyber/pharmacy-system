@@ -934,28 +934,19 @@ class Purchasing:
                 upd["unit_tax_milli"] = validation.unit_tax_milli_from_line(upd.get("tax_amount"), qty_now)
                 src["unit_tax_milli"], conf["unit_tax_milli"] = "inferred", 1.0
             elif "qty" in changes and line.get("unit_tax_milli") is not None:
-                # the line's tax follows the quantity, worked out from the figure that was GIVEN: the item's rate the
-                # button used, the box's tax the person typed, or the line's tax he typed and the quantity it was typed
-                # for. From a figure already rounded, a quantity changed and changed back does not get its money back
-                # (Codex on #903: 100 boxes at 172.76, then 101, then 100 again, owed 172.80)
-                given = src.get("unit_tax_milli")
-                if given not in ("rate", "user") and line.get("qty") and line.get("tax_amount") is not None:
-                    src.setdefault(TAX_GIVEN, f"{line['tax_amount']}/{line['qty']}")      # an emptied box keeps it too
+                upd.update(self._tax_at(line, src, qty_now))
+                by_rate = bool(qty_now) and src.get("unit_tax_milli") == "rate"
                 if qty_now:
-                    by_rate = given == "rate"
-                    if given != "user" and TAX_GIVEN in src:
-                        tax0, qty0 = (int(x) for x in src[TAX_GIVEN].split("/"))
-                        upd["tax_amount"] = validation.half_up_div(tax0 * qty_now, qty0)
-                    elif not by_rate:
-                        upd["tax_amount"] = validation.line_tax_piasters(line["unit_tax_milli"], qty_now)
                     src["tax_amount"], conf["tax_amount"] = "user", 1.0
             # a user edit of a price/qty invalidates previously *inferred* values
+            new_total = "line_total" in changes
             for dep in ("unit_net_price", "discount_bp", "line_total"):
                 if dep not in changes and src.get(dep) in ("inferred", "allocated") and \
                         any(k in changes for k in ("public_price", "discount_bp", "unit_net_price",
                                                    "qty", "tax_amount", "unit_tax_milli", "tax_included",
                                                    "distributor_margin")):
                     upd[dep] = None
+                    new_total = new_total or dep == "line_total"
                     src.pop(dep, None)
                     conf.pop(dep, None)
             if by_rate:
@@ -998,14 +989,30 @@ class Purchasing:
             sets = ", ".join(f"{k}=?" for k in upd)
             self.db.execute(f"UPDATE purchase_invoice_lines SET {sets} WHERE id=?",
                             (*upd.values(), line_id))
-            if "line_total" in changes and inv.get("vat_undo"):
-                self._vat_total_typed(ctx, inv_id, line_id)
+            if inv.get("vat_undo") and (new_total or "qty" in changes):
+                self._vat_record_edit(ctx, inv_id, line_id, changes, merged["qty"], vat_on, new_total)
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_edit", "purchase_invoice", inv_id,
                          before={"line_id": line_id, **before},
                          after={"line_id": line_id, **{k: changes[k] for k in changes}})
         return self.get(ctx, inv_id)
+
+    @staticmethod
+    def _tax_at(line: dict, src: dict, qty: int | None) -> dict:
+        """What a changed quantity makes of the line's tax: worked out from the figure that was GIVEN, the box's tax the
+        person typed, or the line's tax he typed and the quantity it was typed for (kept in `src`). From a figure already
+        rounded, a quantity changed and changed back does not get its money back (Codex on #903: 100 boxes at 172.76,
+        then 101, then 100 again, owed 172.80). The button's own tax is worked out by the item's rate, not here."""
+        given = src.get("unit_tax_milli")
+        if given not in ("rate", "user") and line.get("qty") and line.get("tax_amount") is not None:
+            src.setdefault(TAX_GIVEN, f"{line['tax_amount']}/{line['qty']}")              # an emptied box keeps it too
+        if not qty or given == "rate" and TAX_GIVEN not in src:
+            return {}
+        if given != "user" and TAX_GIVEN in src:
+            tax, of = (int(x) for x in src[TAX_GIVEN].split("/"))
+            return {"tax_amount": validation.half_up_div(tax * qty, of)}
+        return {"tax_amount": validation.line_tax_piasters(line["unit_tax_milli"], qty)}
 
     # ------------------------------------------------------------ the «ضريبة الأصناف» button (design ب.3)
     def _vat_plan(self, ctx: Context, lines: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1131,7 +1138,7 @@ class Purchasing:
                     # figure to go back to: its older entry stays (independent review of #903)
                     entry = {"line_id": p["line_id"], "qty": row["qty"], "tax_amount": row["tax_amount"],
                              "unit_tax_milli": row["unit_tax_milli"], "line_total": row["line_total"],
-                             "field_sources": row["field_sources"], "added": 0}
+                             "field_sources": row["field_sources"]}
                 undo.append(entry)
                 sources["tax_amount"] = "user"
                 sources["unit_tax_milli"] = "rate"
@@ -1141,10 +1148,6 @@ class Purchasing:
                 # the line's own record wrong (review of #775, 22/12/2026). An inclusive line does not change: its
                 # total already carries the tax (manager and models, 22/12/2026).
                 line_total = row["line_total"] if p.get("inclusive") else self._pressed_total(row, p)
-                if "added" in entry and row["line_total"] is not None:       # what the press adds to what the line pays:
-                    entry["added"] += validation.line_amount(                # undo takes exactly that off again
-                        {**row, "tax_amount": p["after"], "line_total": line_total, "field_sources": sources}, draft=True) \
-                        - validation.line_amount(row, draft=True)
                 self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?, line_total=?,"
                                 " field_sources=? WHERE id=? AND org_id=?",
                                 (p["after"], p["per_pack_milli"], line_total, json.dumps(sources),
@@ -1191,15 +1194,6 @@ class Purchasing:
         moved = validation.line_amount(row, draft=True) - (row.get("tax_amount") or 0) + (tax or 0)
         return moved if moved >= 0 else row["line_total"]      # a typed total below its own tax: left as typed, still refused
 
-    @staticmethod
-    def _total_that_pays(line: dict, due: int, printed: int | None) -> int | None:
-        """The total to keep on a line so that it pays `due`: the paper's own figure when it says that, else the total
-        with its tax, else the one before it (a line with no word on its tax is read by the nearer of the two)."""
-        for total in (printed, due, due - (line["tax_amount"] or 0)):
-            if total is not None and total >= 0 and validation.line_amount({**line, "line_total": total}, draft=True) == due:
-                return total
-        return line["line_total"]
-
     def _vat_record_drop(self, ctx: Context, inv_id: str, gone: str) -> None:
         """A line that no longer exists leaves the VAT record, and vat_total is the tax of the lines that remain:
         an invoice must not carry a total for a line that is gone (review of #775b, 22/12/2026)."""
@@ -1209,73 +1203,103 @@ class Purchasing:
         rec["lines"] = [e for e in rec["lines"] if e.get("line_id") != gone]
         self._vat_record_total(ctx, inv_id, rec)
 
-    def _vat_total_typed(self, ctx: Context, inv_id: str, line_id: str) -> None:
-        """A total typed after the press is the person's own: undo takes off the tax it carries then, not what the press
-        had added to the total it replaced."""
+    # The undo record holds, for each line, the line as it would be today if the button had never been pressed: its
+    # tax, where that came from, and its total. An edit, a split or a merge after the press is done to both, by the same
+    # functions, and undo writes the record back. A total typed or worked out again after the press belongs to the line
+    # as it is: the record lets go of its own, and undo takes the tax off the new one.
+    def _vat_record_edit(self, ctx: Context, inv_id: str, line_id: str, changes: dict, qty: int | None, vat_on: bool,
+                         new_total: bool) -> None:
         rec = self._vat_record(ctx, inv_id)
-        entry = next((e for e in rec["lines"] if e.get("line_id") == line_id and "added" in e), None) if rec else None
-        if entry:
-            del entry["added"]
-            self._vat_record_total(ctx, inv_id, rec)
+        e = next((e for e in rec["lines"] if e.get("line_id") == line_id), None) if rec else None
+        if e is None:
+            return
+        if new_total:
+            e.pop("line_total", None)
+        if "qty" in changes:
+            if e.get("unit_tax_milli") is not None:
+                src = json.loads(e.get("field_sources") or "{}")
+                e.update(self._tax_at(e, src, qty) if vat_on else {"unit_tax_milli": None})     # closed: as it was typed
+                if vat_on and qty:
+                    src["tax_amount"] = "user"
+                e["field_sources"] = json.dumps(src)
+            e["qty"] = qty
+        self._vat_record_total(ctx, inv_id, rec)
 
-    def _entry_at(self, ctx: Context, e: dict, qty: int) -> dict:
-        """An undo entry for the quantity its line has now: the tax given before the press follows a quantity changed
-        after it, exactly as the line's own tax does (update_line). With the button closed that tax stays as it was
-        typed, and the box figure that would disagree with it goes."""
-        then, tax = e.get("qty"), e.get("tax_amount")
-        if not then or not qty or then == qty:
-            return e
-        if not entry_settings.vat_button_on(self.db, ctx.org_id):
-            return {**e, "qty": qty, "unit_tax_milli": None}
-        if tax is not None:
-            by_box = json.loads(e.get("field_sources") or "{}").get("unit_tax_milli") == "user"
-            tax = (validation.line_tax_piasters(e["unit_tax_milli"], qty) if by_box and e.get("unit_tax_milli") is not None
-                   else validation.half_up_div(tax * qty, then))
-        return {**e, "qty": qty, "tax_amount": tax}
-
-    def _vat_record_split(self, ctx: Context, inv_id: str, line_id: str, new_line: dict, whole: int) -> None:
-        """A line split after the press: what undo puts back is split the same way, so the two parts together get the
-        tax the line had before it (Codex, #903: undo left the new part's written tax and moved the invoice total)."""
+    def _vat_record_split(self, ctx: Context, inv_id: str, whole: dict, new_line: dict) -> None:
+        """Called with the row as it was before the split (Codex, #903: undo left the new part's written tax)."""
         rec = self._vat_record(ctx, inv_id)
-        at = next((n for n, e in enumerate(rec["lines"]) if e.get("line_id") == line_id), None) if rec else None
+        at = next((n for n, e in enumerate(rec["lines"]) if e.get("line_id") == whole["id"]), None) if rec else None
         if at is None:
             return
-        old = rec["lines"][at] = dict(self._entry_at(ctx, rec["lines"][at], whole))
-        qty = new_line["qty"]
-        share = lambda v: None if v is None else (2 * v * qty + whole) // (2 * whole)       # noqa: E731  as split_line
-        moved = {**old, "line_id": new_line["id"], "tax_amount": share(old.get("tax_amount")),
-                 "line_total": share(old.get("line_total"))}
-        if "added" in old:
-            moved.update(added=share(old["added"]), qty=qty)
-        for k in ("tax_amount", "line_total", "added", "qty"):
-            if moved.get(k) is not None and old.get(k) is not None:
-                old[k] -= moved[k]
-        rec["lines"].append(moved)
+        new, rest = self._split_figures(self._vat_undone(whole, rec["lines"][at]), new_line["qty"])
+        rec["lines"][at] = self._vat_entry(rest)
+        rec["lines"].append(self._vat_entry({**new, "id": new_line["id"]}))
         self._vat_record_total(ctx, inv_id, rec)
 
     def _vat_record_merge(self, ctx: Context, inv_id: str, kept: dict, gone: dict) -> None:
-        """Two lines merged after the press: undo puts back the sum of what the two had before it. A line the press did
-        not cover counts with the tax it carried (Codex, #903). Called with both rows as they were before the merge."""
+        """Called with both rows as they were before the merge. A line the press did not cover counts as it is."""
         rec = self._vat_record(ctx, inv_id)
         entries = {e.get("line_id"): e for e in rec["lines"]} if rec else {}
         if kept["id"] not in entries and gone["id"] not in entries:
             return
-        parts = [self._entry_at(ctx, entries[ln["id"]], ln["qty"]) if ln["id"] in entries else
-                 {**{k: ln[k] for k in ("qty", "tax_amount", "unit_tax_milli", "line_total", "field_sources")}, "added": 0}
-                 for ln in (kept, gone)]
-        add = lambda k, both: None if (any if both else all)(p.get(k) is None for p in parts) \
-            else sum(p.get(k) or 0 for p in parts)                                          # noqa: E731
-        one = {**parts[0], "line_id": kept["id"], "tax_amount": add("tax_amount", False), "line_total": add("line_total", True),
-               "unit_tax_milli": self._merged_box_tax(parts, add("tax_amount", False), kept["qty"] + gone["qty"])}
-        if all("added" in p for p in parts):
-            one.update(added=parts[0]["added"] + parts[1]["added"], qty=kept["qty"] + gone["qty"])
-        else:
-            one.pop("added", None)
-        sources, other = (json.loads(p.get("field_sources") or "{}") for p in parts)
-        self._merged_tax_mark(sources, other, parts[0].get("unit_tax_milli"), parts[1].get("unit_tax_milli"), one["unit_tax_milli"])
-        one["field_sources"] = json.dumps(sources)
-        rec["lines"] = [e for e in rec["lines"] if e.get("line_id") not in (kept["id"], gone["id"])] + [one]
+        a, b = (self._vat_undone(ln, entries[ln["id"]]) if ln["id"] in entries else ln for ln in (kept, gone))
+        one = self._merged_figures(a, b)
+        one["unit_tax_milli"] = self._merged_box_tax((a, b), one["tax_amount"], one["qty"])
+        sources, other = (json.loads(p["field_sources"] or "{}") for p in (a, b))
+        self._merged_tax_mark(sources, other, a["unit_tax_milli"], b["unit_tax_milli"], one["unit_tax_milli"])
+        rec["lines"] = [e for e in rec["lines"] if e.get("line_id") not in (kept["id"], gone["id"])] \
+            + [self._vat_entry({**one, "field_sources": json.dumps(sources)})]
         self._vat_record_total(ctx, inv_id, rec)
+
+    @staticmethod
+    def _vat_entry(line: dict) -> dict:
+        return {"line_id": line["id"], **{k: line[k] for k in ("qty", "tax_amount", "unit_tax_milli", "line_total", "field_sources")}}
+
+    def _vat_undone(self, row: dict, e: dict) -> dict:
+        """The line as undo leaves it. Only the tax's own sources go back: a net corrected by hand after the press stays
+        the person's own (Codex, #903: it came back as a worked-out value and the invoice could not be approved)."""
+        sources, was = json.loads(row["field_sources"] or "{}"), json.loads(e.get("field_sources") or "{}")
+        for k in ("tax_amount", "unit_tax_milli", TAX_GIVEN):
+            sources.pop(k, None)
+            if k in was:
+                sources[k] = was[k]
+        if "line_total" in e:
+            total = e["line_total"]
+        else:         # an inclusive line keeps the total he typed (manager and models, 22/12/2026); another loses the tax in it
+            total = row["line_total"] if row.get("tax_included") == 1 else self._total_with_tax(row, e["tax_amount"])
+        return {**row, "tax_amount": e["tax_amount"], "unit_tax_milli": e.get("unit_tax_milli"), "line_total": total,
+                "field_sources": json.dumps(sources)}
+
+    @staticmethod
+    def _split_figures(a: dict, qty: int) -> tuple[dict, dict]:
+        """(the part that leaves, what stays): whole piasters, the new part's share half up and the rest to the original,
+        so the two always add up to what the line had and what it PAYS, tax included (independent review: a None share
+        dropped the tax from the invoice; Codex P1 on #406: raw total and tax split apart re-read the tax). The
+        distributor's margin is per pack and follows each part's quantity (B3)."""
+        half_up = lambda v: None if v is None else (2 * v * qty + a["qty"]) // (2 * a["qty"])   # noqa: E731
+        pay = validation.line_amount(a, draft=True)
+        tax, total = half_up(a["tax_amount"]), None if a["line_total"] is None else half_up(pay)
+        new = {**a, "qty": qty, "tax_amount": tax, "line_total": total}
+        rest = {**a, "qty": a["qty"] - qty, "tax_amount": None if a["tax_amount"] is None else a["tax_amount"] - tax,
+                "line_total": None if a["line_total"] is None else pay - total}
+        if a["line_total"] is not None:
+            # each part stores the total that makes it pay exactly its share: as printed with tax, or, when the
+            # validator would read that one as "before tax", the same share minus its tax
+            for part in (new, rest):
+                share = part["line_total"]
+                part["line_total"] = next((c for c in (share, share - (part["tax_amount"] or 0))
+                                           if validation.line_amount({**part, "line_total": c}, draft=True) == share), share)
+        return new, rest
+
+    @staticmethod
+    def _merged_figures(a: dict, b: dict) -> dict:
+        """The quantity, tax and total of the two together. In payable amounts (validation.effective_amount): a total
+        printed without tax on one line and with tax on the other must not change what the invoice pays (Codex P1 on
+        #406); without the distributor's margin, which is per pack and follows the quantity (B3)."""
+        pay_a, pay_b = validation.line_amount(a, draft=True), validation.line_amount(b, draft=True)
+        return {**a, "qty": a["qty"] + b["qty"],
+                "tax_amount": None if a["tax_amount"] is None and b["tax_amount"] is None else (a["tax_amount"] or 0) + (b["tax_amount"] or 0),
+                "line_total": None if a["line_total"] is None and b["line_total"] is None or None in (pay_a, pay_b) else pay_a + pay_b}
 
     @staticmethod
     def _merged_tax_mark(sources: dict, other: dict, box: int | None, other_box: int | None, merged: int | None) -> None:
@@ -1332,35 +1356,10 @@ class Purchasing:
                                   (u["line_id"], ctx.org_id))
                 if got is None:      # the line was deleted or merged away after the press: nothing to put back
                     continue
-                row, u = dict(got), self._entry_at(ctx, u, got["qty"])
-                # only the tax's own sources go back: a net corrected by hand after the press stays the person's own
-                # (Codex, #903: it came back as a worked-out value and the invoice could not be approved)
-                sources, was = json.loads(row["field_sources"] or "{}"), json.loads(u.get("field_sources") or "{}")
-                for k in ("tax_amount", "unit_tax_milli", TAX_GIVEN):
-                    sources.pop(k, None)
-                    if k in was:
-                        sources[k] = was[k]
-                if "added" in u and row["line_total"] is not None and sources.get("line_total") != "inferred":
-                    # a typed total gives back exactly what the press added to it, whatever happened to the tax or the
-                    # quantity since (independent review of #903: 447.78 came back as 447.77, 510.47 and 385.09)
-                    line_total = self._total_that_pays({**row, "tax_amount": u["tax_amount"], "field_sources": sources},
-                                                       validation.line_amount(row, draft=True) - u["added"], u.get("line_total"))
-                elif row.get("tax_included") == 1:
-                    # an inclusive line keeps the supplier's own total through undo as well (manager and models, 22/12/2026)
-                    line_total = row["line_total"]
-                else:
-                    # from the line AS IT IS NOW: a net corrected after the press must keep its new net, and the record's
-                    # old total would drag it back (review of #775b, 22/12/2026). The record's own figure comes back
-                    # when it says the same money: it is the one the paper prints
-                    line_total = self._total_with_tax(row, u["tax_amount"])
-                    printed = u.get("line_total")
-                    if printed is not None and (line_total is None or line_total == validation.line_amount(
-                            {**row, "tax_amount": u["tax_amount"], "line_total": printed, "field_sources": sources}, draft=True)):
-                        line_total = printed
-                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?,"
-                                " line_total=COALESCE(?, line_total), field_sources=?"
+                back = self._vat_undone(dict(got), u)
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=?, unit_tax_milli=?, line_total=?, field_sources=?"
                                 " WHERE id=? AND org_id=?",
-                                (u["tax_amount"], u.get("unit_tax_milli"), line_total, json.dumps(sources),
+                                (*(back[k] for k in ("tax_amount", "unit_tax_milli", "line_total", "field_sources")),
                                  u["line_id"], ctx.org_id))
             self.db.execute("UPDATE purchase_invoices SET vat_undo=NULL, vat_applied_at=NULL, vat_total=NULL"
                             " WHERE id=? AND org_id=?", (inv_id, ctx.org_id))
@@ -1452,14 +1451,9 @@ class Purchasing:
                     (a["batch_no"] or "").strip().upper() != (b["batch_no"] or "").strip().upper():
                 raise ValidationFailed(msg("purchase.merge_not_identical"),
                                        code="not_mergeable")
-            # in payable amounts (validation.effective_amount): a total printed without tax on one line and with
-            # tax on the other must not change what the invoice pays (Codex P1 on #406)
-            # without the distributor's margin, which is per pack and follows the quantity (B3)
             pay_a, pay_b = validation.line_amount(dict(a), draft=True), validation.line_amount(dict(b), draft=True)
-            tax = None if a["tax_amount"] is None and b["tax_amount"] is None else (a["tax_amount"] or 0) + (b["tax_amount"] or 0)
-            merged = {**dict(a), "qty": a["qty"] + b["qty"], "tax_amount": tax,
-                      "line_total": None if a["line_total"] is None and b["line_total"] is None
-                      else (pay_a + pay_b if pay_a is not None and pay_b is not None else None)}
+            merged = self._merged_figures(dict(a), dict(b))
+            tax = merged["tax_amount"]
             if (pay_a is None) != (pay_b is None) or (merged["line_total"] is None and (a["line_total"], b["line_total"]) != (None, None)) \
                     or (pay_a is not None and validation.line_amount(merged, draft=True) != pay_a + pay_b):
                 raise ValidationFailed(msg("purchase.merge_changes_total"), code="not_mergeable")
@@ -1508,46 +1502,25 @@ class Purchasing:
             if a["tax_included"] is not None and validation.line_total_mismatch(
                     dict(a), vat_button=entry_settings.vat_button_on(self.db, ctx.org_id)):
                 raise ValidationFailed(msg("purchase.split_fix_tax"), code="line_total_mismatch")
-            # whole piasters: the new line takes its share rounded down, the original keeps the rest, so the two always
-            # add up to what the line had (independent review: a None share dropped the tax from the invoice)
-            half_up = lambda v: None if v is None else (2 * v * qty + a["qty"]) // (2 * a["qty"])   # noqa: E731
-            # the line's own amount; the distributor's margin is per pack and follows each part's quantity (B3)
             pay = validation.line_amount(dict(a), draft=True)
-            moved_tax = half_up(a["tax_amount"])
-            # the new line takes its share of what the line PAYS (tax included, half up); the original keeps the rest,
-            # so the invoice total cannot move (Codex P1 on #406: raw total and tax split apart re-read the tax)
-            moved_total = None if a["line_total"] is None else half_up(pay)
+            new, rest = self._split_figures(dict(a), qty)
             n = self.db.one("SELECT coalesce(max(line_no),0)+1 n FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=?",
                             (inv_id, ctx.org_id))["n"]
-            row = {**dict(a), "id": new_id(), "line_no": n, "qty": qty, "bonus_qty": 0, "line_total": moved_total,
-                   "tax_amount": moved_tax, "expiry_date": iso, "expiry_precision": prec,
+            row = {**new, "id": new_id(), "line_no": n, "bonus_qty": 0, "expiry_date": iso, "expiry_precision": prec,
                    "batch_no": (str(batch_no).strip() or None) if batch_no else None,
                    "field_sources": json.loads(a["field_sources"] or "{}"), "field_confidence": json.loads(a["field_confidence"] or "{}")}
             row["field_sources"].update(expiry_date="user", qty="user")
             rest_sources = json.loads(a["field_sources"])
-            if a["tax_included"] is not None and moved_total is not None:
+            if a["tax_included"] is not None and a["line_total"] is not None:
                 row["field_sources"]["line_total"] = rest_sources["line_total"] = "allocated"
             self._insert_line(row)
-            rest = {**dict(a), "qty": a["qty"] - qty,
-                    "line_total": None if a["line_total"] is None else pay - moved_total,
-                    "tax_amount": None if a["tax_amount"] is None else a["tax_amount"] - moved_tax}
-            if a["line_total"] is not None and pay is not None:
-                # each part stores the total that makes it pay exactly its share: as printed with tax, or, when the
-                # validator would read that one as "before tax", the same share minus its tax
-                for part, share in ((row, moved_total), (rest, pay - moved_total)):
-                    for cand in (share, share - (part["tax_amount"] or 0)):
-                        if validation.line_amount({**part, "line_total": cand}, draft=True) == share:
-                            part["line_total"] = cand
-                            break
-                self.db.execute("UPDATE purchase_invoice_lines SET line_total=? WHERE id=? AND org_id=?",
-                                (row["line_total"], row["id"], ctx.org_id))
             if pay is not None and validation.line_amount(row, draft=True) + validation.line_amount(rest, draft=True) != pay:
                 raise ValidationFailed(msg("purchase.split_changes_total"), code="split_changes_total")
             self.db.execute("UPDATE purchase_invoice_lines SET qty=?, line_total=?, tax_amount=?, field_sources=?"
                             " WHERE id=? AND org_id=?",
                             (rest["qty"], rest["line_total"], rest["tax_amount"], json.dumps(rest_sources),
                              line_id, ctx.org_id))
-            self._vat_record_split(ctx, inv_id, line_id, row, a["qty"])
+            self._vat_record_split(ctx, inv_id, dict(a), row)
             self._refresh_totals(ctx, inv_id)
             self._bump(inv_id)
             audit.record(self.db, ctx, "purchase.line_split", "purchase_invoice", inv_id,
