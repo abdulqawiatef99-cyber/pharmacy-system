@@ -56,5 +56,15 @@ must not refund more than was paid, put stock back twice, or lose track of what 
 8. **One audit record** `estock.sale_return` (entity `estock_sale`, id = the invoice) with the return id, key,
    lines, line refunds, the parts refunded and the total, inside the same transaction as every write.
 
+9. **Rows set apart at the move** (values no pharmacy can have, `q_<table>`): an invoice with such a row of its own, a
+   line or a return, is refused until the owner reviews it. A row whose invoice number cannot be read holds nobody else
+   when it is a sale's head or line (this invoice has its own, and an unknown line would only add to what may come back).
+   When it is a return, it holds the invoices it can belong to: the one its other half names (the return's head for a
+   line, its lines for a head), as long as that invoice holds its product; else those that hold its product and were not
+   sold after it came back; all of them when it says nothing readable. Where the old program marks the sold line at every
+   return (every readable return document, twenty or more, has a mark on its line), an invoice with no mark on its lines
+   is free, and one with a mark stays held: how much of it is this row's, and its money, are not known. Before 22/12/2026
+   one such row refused every old invoice (40 of 40 tried on the pharmacy's PC).
+
 ## Not here
 Supplier returns against an old E-Stock purchase (same pattern over `Purchase_details`), screens, receipts.

@@ -157,6 +157,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "الخصم المسموح لك {limit}% فقط والمطلوب {asked}%: اطلب من المالك أو المدير الموافقة برقمه السري",
         "en": "Your discount limit is {limit}% and {asked}% was requested: ask the owner or the manager to approve with his PIN",
     },
+    "sale.discount_limit_owner": {
+        "ar": "الخصم المسموح لك {limit}% فقط والمطلوب {asked}%: اطلب من المالك الموافقة برقمه السري",
+        "en": "Your discount limit is {limit}% and {asked}% was requested: ask the owner to approve with his PIN",
+    },
     "sale.discount_below_cost": {
         "ar": "الخصم ينزل بالسعر عن التكلفة، والبيع بخسارة ممنوع لأي حد: قلّل الخصم إلى سعر التكلفة",
         "en": "The discount takes the price below cost, and selling at a loss is refused for everyone: reduce the discount to the cost price",
@@ -296,6 +300,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "sale.refund_transfer_unconfirmed": {
         "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد {how} (الحد الأقصى {can} ج): أكّد وصول التحويل من صورة التحويل ثم أعد المحاولة",
         "en": "This invoice's transfer is not confirmed in full, so {how} cannot be refunded (at most {can} EGP): confirm the transfer from its photo, then try again",
+    },
+    "sale.refund_over_arrived": {
+        "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد أكثر مما وصل فعلًا وما على العميل منها (المتاح الآن {limit} ج): أكّد وصول التحويل من صورته ثم أعد المحاولة",
+        "en": "This invoice's transfer is not confirmed in full, so no more can go back than what really arrived and what the customer owes on it ({limit} EGP left): confirm the transfer from its photo, then try again",
     },
     "sale.refund_changed_amount": {
         "ar": "تغيّر مبلغ الاسترداد بعد شاشة التأكيد (من {before} ج إلى {after} ج): راجع الأرقام وأعد التأكيد",
@@ -892,6 +900,10 @@ MESSAGES.update({
         "ar": "فاتورة إي ستوك هذه (أو مرتجعها) بها سطر عُزل في النقل بقيم مستحيلة: المرتجع عليها موقوف إلى أن يراجعها المالك",
         "en": "This eStock invoice (or its return) has a line isolated in the transfer with impossible values: returns on it are on hold until the owner reviews it",
     },
+    "estock.loose_return": {
+        "ar": "في تاريخ إي ستوك مرتجع رقم فاتورته غير مقروء، وقد يكون من هذه الفاتورة: المرتجع عليها موقوف إلى أن يراجعها المالك حتى لا تُرد القيمة مرتين",
+        "en": "The eStock history has a return whose invoice number cannot be read, and it may be of this invoice: returns on it are on hold until the owner reviews it, so that nothing is refunded twice",
+    },
     "estock.not_in_history": {
         "ar": "هذه الفاتورة ليست في تاريخ إي ستوك: راجع رقم الفاتورة أو حدّث ملف إي ستوك",
         "en": "This invoice is not in the eStock history: check the invoice number or refresh the eStock file",
@@ -967,6 +979,14 @@ MESSAGES.update({
         "ar": "حجم الطلب غير معروف: أعد إرسال الطلب من الشاشة",
         "en": "The request size is unknown: send the request again from the screen",
     },
+    "api.number_too_big": {
+        "ar": "رقم أكبر من المسموح في الطلب: راجع الأرقام وأعد المحاولة",
+        "en": "A number in the request is too big: check the figures and try again",
+    },
+    "api.address_unreadable": {
+        "ar": "التاريخ أو الرقم في عنوان الصفحة غير مقبول: اختر الفترة من الشاشة وأعد المحاولة",
+        "en": "The date or the number in the address is not accepted: choose the period on the screen and try again",
+    },
     "api.body_invalid": {
         "ar": "صيغة الطلب غير صحيحة: حدّث الشاشة وأعد المحاولة",
         "en": "The request format is not valid: refresh the screen and try again",
@@ -1035,6 +1055,18 @@ MESSAGES.update({
         "ar": "صلاحية الموافق تغيّرت: أعد طلب الموافقة من العملية نفسها",
         "en": "The approver's permission changed: request the approval again from the operation itself",
     },
+    "approval.box_closed": {
+        "ar": "الموافقة بالرقم السري متوقفة لهذا الشخص بعد محاولات خاطئة كثيرة: يسجّل الدخول بكلمة المرور على أي جهاز لتعود، أو اختر شخصًا آخر يوافق",
+        "en": "Approval by PIN is stopped for this person after too many wrong tries: he signs in with his password on any device to bring it back, or choose someone else to approve",
+    },
+    "approval.closed_title": {
+        "ar": "توقفت الموافقة بالرقم السري بعد {n} محاولة خاطئة في يوم واحد",
+        "en": "Approval by PIN stopped after {n} wrong tries in one day",
+    },
+    "approval.closed_body": {
+        "ar": "{name}: تعود الموافقة عندما يسجّل الدخول بكلمة المرور من جديد، والأفضل أن يغيّر رقمه السري",
+        "en": "{name}: approval comes back when he signs in with his password again, and it is better that he changes his PIN",
+    },
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1070,8 +1102,34 @@ MESSAGES.update({
 })
 
 
+_DAY, _DAY_READ = re.compile(r"(\d{4})-(\d{2})-(\d{2})\Z"), re.compile(r"(\d{2})/(\d{2})/(\d{4})\Z")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def day_read(value):
+    """A stored day the way he reads it, the day first (owner 05/12): 2026-02-01 -> 01/02/2026. Anything else as it is."""
+    m = _DAY.match(value) if isinstance(value, str) else None
+    return f"{m[3]}/{m[2]}/{m[1]}" if m else value
+
+
+def month_read(iso: str) -> str:
+    """The same for a stored month: 2026-12 -> 12/2026."""
+    return f"{iso[5:7]}/{iso[:4]}"
+
+
+def moment_read(iso: str) -> str:
+    """The same for a stored local moment, with its time: 2026-02-01T13:20:05 -> 01/02/2026 13:20."""
+    return f"{day_read(iso[:10])} {iso[11:16]}"
+
+
+def _day_english(value):
+    """01 Feb 2026 for an English reader, as on the screens: he takes 01/02 for the second of January."""
+    m = _DAY_READ.match(day_read(value)) if isinstance(value, str) else None
+    return f"{m[1]} {_MONTHS[int(m[2]) - 1]} {m[3]}" if m and 1 <= int(m[2]) <= 12 else value
+
+
 def msg(key: str, **values) -> str:
-    """The Arabic text of `key`, with `{name}` placeholders filled from `values`.
+    """The Arabic text of `key`, with `{name}` placeholders filled from `values`; a stored day is written day first.
 
     An unknown key returns the key itself: a typo shows up as `sale.some_key` on the screen instead of
     turning a refusal into a crash, so no refusal ever changes behaviour because of this module.
@@ -1080,7 +1138,7 @@ def msg(key: str, **values) -> str:
     if entry is None:
         return key
     text = entry["ar"]
-    return text.format(**values) if values else text
+    return text.format(**{name: day_read(value) for name, value in values.items()}) if values else text
 
 
 _LIST_LABELS = ("sale.method_card", "sale.method_transfer", "sale.method_cash", "sale.method_credit",
@@ -1115,7 +1173,7 @@ def translate(text) -> str | None:
         for pattern, english in _templates():
             match = pattern.match(text)
             if match:
-                values = {name: (translate(value) or value) for name, value in match.groupdict().items()}
+                values = {name: (translate(value) or _day_english(value)) for name, value in match.groupdict().items()}
                 return english.format(**values)
     except Exception:            # a translation must never take down a refusal
         return None
@@ -1146,7 +1204,7 @@ def msg_en(key: str, **values) -> str:
     if entry is None:
         return key
     text = entry["en"]
-    return text.format(**values) if values else text
+    return text.format(**{name: _day_english(value) for name, value in values.items()}) if values else text
 
 MESSAGES.update({
     "sale.stock_available": {
@@ -1207,6 +1265,10 @@ MESSAGES.update({
     "auth.pin_session_limited": {
         "ar": "هذه الخطوة تحتاج الدخول بكلمة المرور، وليس بالرقم السري",
         "en": "This step needs a sign-in with your password, not the PIN",
+    },
+    "auth.password_only": {
+        "ar": "ليس لديك صلاحية: {label}. لا يفتحها الرقم السري: سجّل الدخول بكلمة المرور من حساب له هذه الصلاحية",
+        "en": "You do not have this permission: {label}. A PIN does not open it: sign in with the password of an account that has it",
     },
     "data_home.local_only": {
         "ar": "تسجيل جهاز بيانات الصيدلية يتم من شاشة الجهاز نفسه فقط",
@@ -2112,6 +2174,16 @@ MESSAGES.update({
         "ar": "هذا الملف سُجّل من قبل كفاتورة",
         "en": "This file was already recorded as an invoice",
     },
+    "purchase.file_not_invoice": {
+        "ar": "هذا الملف ليس فاتورة يقرؤها البرنامج: لا يوجد فيه صنف ولا اسم مورد ولا رقم فاتورة. اختر ملف الفاتورة، أو"
+              " أدخل الفاتورة يدويًا",
+        "en": "This file is not an invoice the program can read: it has no item, no supplier's name and no invoice number."
+              " Choose the invoice's file, or enter the invoice by hand",
+    },
+    "purchase.file_not_table": {
+        "ar": "لا يمكن قراءة هذا الملف: محتواه ليس جدولًا. اختر ملف Excel (.xlsx) أو CSV",
+        "en": "This file cannot be read: what is in it is not a table. Choose an Excel (.xlsx) or CSV file",
+    },
     "purchase.branch_missing": {
         "ar": "لا يوجد فرع محدد للمستخدم",
         "en": "The user has no branch selected",
@@ -2378,6 +2450,30 @@ MESSAGES.update({
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
     },
+    "returns.zero_value_reason": {
+        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، وهذه الكمية مشتراة بـ {amount} ج. اكتب سبب إرجاعها بلا قيمة، أو ارجع واكتب القيمة",
+        "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP. Write why it goes back for nothing, or go back and type the value",
+    },
+    "returns.value_needed": {
+        "ar": "«{name}»: ليس له تكلفة مسجلة. اكتب قيمة العلبة الواحدة في هذا المرتجع بالجنيه (0 إذا كان يرجع بلا قيمة)",
+        "en": "“{name}”: it has no recorded cost. Type the value of one box in this return, in EGP (0 if it goes back for nothing)",
+    },
+    "payroll.advance_far_month": {
+        "ar": "شهر السلفة بعيد: اختر شهرًا من آخر ثلاثة شهور إلى سنة قادمة",
+        "en": "The month of the advance is far off: choose one between three months ago and a year from now",
+    },
+    "payroll.far_month": {
+        "ar": "شهر الراتب بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The month of the salary is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_start": {
+        "ar": "أول شهر بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The first month is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_month": {
+        "ar": "الشهر بعيد: يمكن دفع المصروف المجدول لسنة قادمة على الأكثر",
+        "en": "The month is far off: a scheduled expense can be paid at most a year ahead",
+    },
     "returns.reason_required": {
         "ar": "{what} ولا توجد فاتورة شراء له: اكتب السبب في الملاحظة",
         "en": "{what} and it has no purchase invoice: write the reason in the note",
@@ -2629,5 +2725,37 @@ MESSAGES.update({
     "staff_msg.closed_already": {
         "ar": "المهمة أُغلقت بالفعل: حدّث الشاشة",
         "en": "The task is already closed: refresh the screen",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ أصناف خلصت ووقف بيعها (الطلبية)
+    "soldout.owner_only": {
+        "ar": "تشغيل قائمة «أصناف خلصت ووقف بيعها» وإيقافها للمالك فقط",
+        "en": "Only the owner turns the «Ran out and stopped selling» list on or off",
+    },
+    "soldout.choice_invalid": {
+        "ar": "اختر تشغيل قائمة «أصناف خلصت ووقف بيعها» أو إيقافها",
+        "en": "Choose to turn the «Ran out and stopped selling» list on or off",
+    },
+    "soldout.this_month": {
+        "ar": "بيع منه هذا الشهر {qty} وحدة",
+        "en": "Sold {qty} units this month",
+    },
+    "soldout.months": {
+        "ar": "بيع في {months} من آخر 12 شهرًا",
+        "en": "Sold in {months} of the last 12 months",
+    },
+    "soldout.average": {
+        "ar": "متوسط الشهر {avg} علبة، من الشهور التي كان فيها على الرف ({months})",
+        "en": "Monthly average {avg} boxes, from the months it was on the shelf ({months})",
+    },
+    "soldout.plan_average": {
+        "ar": "متوسط الشهر {avg} علبة، من آخر الشهور كما في الطلبية",
+        "en": "Monthly average {avg} boxes, from the last months as in the order",
+    },
+    "soldout.no_average": {
+        "ar": "لا يوجد متوسط من الشهور السابقة: الاقتراح علبة واحدة",
+        "en": "No average from the months before: one box is suggested",
     },
 })

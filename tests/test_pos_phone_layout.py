@@ -308,7 +308,7 @@ class TestTheSaleScreenOnAPhone(APICase):
             self.assertRegex(shown[name]["text"], r"^\d+\.\d\d$", o["cells"])
             self.assertEqual(shown[name]["label"], label)
         self.assertEqual(shown["exp"]["label"], "الصلاحية")
-        self.assertRegex(shown["exp"]["text"], r"\d{4}-\d\d")
+        self.assertRegex(shown["exp"]["text"], r"^\d\d/\d{4}")      # month and year, as on the box
         self.assertLess(shown["name"]["box"]["y"], shown["qty"]["box"]["y"])
         self.assertLess(shown["qty"]["box"]["y"], shown["total"]["box"]["y"])
         self.assertEqual(o["small"], [], "controls under 44x44")

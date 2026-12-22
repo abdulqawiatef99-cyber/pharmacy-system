@@ -679,7 +679,7 @@ class TestTheButtonNeverHidesARefusalOrBreaksARightTotal(Case):
                 self.assertEqual(owed, LINE_TOTAL)
 
     def test_undo_gives_back_a_typed_total_whatever_was_edited_since(self):
-        for change in ({"tax_amount": 6270}, {"tax_amount": None}, {"unit_tax_milli": None}, {"qty": 4}, {"tax_included": 1}):
+        for change in ({"qty": 4}, {"tax_included": 1}):
             with self.subTest(change):
                 self.typed(NET_TOTAL, qty=2, net=BOX_NET, tax_included=0)
                 self.press()
@@ -687,6 +687,14 @@ class TestTheButtonNeverHidesARefusalOrBreaksARightTotal(Case):
                 self.edit(**change)
                 self.undo()
                 self.assertEqual(self.now()[:2], (NET_TOTAL, None))
+        # a tax typed since is his, not the button's: the total he typed is back at once, and there is nothing to undo
+        for change, tax in (({"tax_amount": 6270}, 6270), ({"tax_amount": None}, None), ({"unit_tax_milli": None}, None)):
+            with self.subTest(change):
+                self.typed(NET_TOTAL, qty=2, net=BOX_NET, tax_included=0)
+                self.press()
+                self.edit(**change)
+                self.assertEqual(self.now()[:2], (NET_TOTAL, tax))
+                self.assertIsNone(self.p.get(self.ctx, self.iid)["invoice"]["vat_applied_at"])
 
     def test_an_inclusive_line_rounded_a_piaster_up_still_adds_up(self):
         """The supplier wrote 62.70 inside 510.48; the button's 62.69 made a right line wrong."""

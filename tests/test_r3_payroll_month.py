@@ -32,9 +32,10 @@ class TestPayrollMonth(APICase):
                 r = self.post(action="advance", user_id=self.uid, amount=100000, month=bad, paid_from="outside")
                 self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(self.advances(), [])
-        r = self.post(action="advance", user_id=self.uid, amount=100000, month="2026-10", paid_from="outside")
+        now = local_today().isoformat()[:7]                     # a far month is refused (test_full_review_findings)
+        r = self.post(action="advance", user_id=self.uid, amount=100000, month=now, paid_from="outside")
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(self.advances(), [("2026-10", 100000)])
+        self.assertEqual(self.advances(), [(now, 100000)])
 
     def test_the_sheet_and_the_approval_need_it_too(self):
         for bad in ("2026-1", " 2026-10", "2026-10 "):

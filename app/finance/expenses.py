@@ -12,9 +12,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.days import read_day
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from ..core.permissions import Context
+from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
-from ..sales import cash
 from ..core.clock import local_today
 
 DEFAULT_CATEGORIES = ["إيجار", "كهرباء ومياه", "رواتب وأجور", "مستهلكات (أكياس، إيصالات، حبر)", "نظافة",
@@ -40,7 +39,8 @@ def manager_limit(db: Database, org_id: str) -> int:
 
 
 def _can_approve(db: Database, ctx: Context, amount: int) -> bool:
-    if ctx.role_code == "owner" or (ctx.approver_id and "users.manage" in ctx.approver_permissions):
+    from . import money
+    if money.is_owner(ctx):
         return True
     return ctx.allowed("expenses.approve") and amount <= manager_limit(db, ctx.org_id)
 
@@ -181,11 +181,11 @@ def decide(db: Database, ctx: Context, eid: str, approve: bool, reason: str | No
     from . import money
     if approve and e["paid_from"] == "outside" and not e["account_id"] and not money.is_owner(ctx):
         raise Forbidden("مصروف من خارج حسابات البرنامج يعتمده المالك", code="approval_required",
-                        details={"permission": "users.manage", "label": "اعتماد مصروف من خارج الحسابات"})
+                        details={"permission": OWNER_DECISION, "label": "اعتماد مصروف من خارج الحسابات"})
     if not _can_approve(db, ctx, e["amount"]):
         if ctx.allowed("expenses.approve"):
             raise Forbidden(f"المبلغ أكبر من حد المدير ({manager_limit(db, ctx.org_id) / 100:,.0f} ج) — يحتاج إلى المالك",
-                            code="approval_required", details={"permission": "users.manage", "label": "اعتماد مصروف كبير"})
+                            code="approval_required", details={"permission": OWNER_DECISION, "label": "اعتماد مصروف كبير"})
         ctx.require("expenses.approve")
     if not approve and len((reason or "").strip()) < 3:
         raise ValidationFailed("اكتب سبب الرفض")

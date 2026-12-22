@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 
 from .errors import Forbidden, ValidationFailed
 from .messages import msg
-from .permissions import APPROVER_ROLES, PASSWORD_SESSION_PERMISSIONS, PERMISSIONS, Context
+from .permissions import APPROVER_ROLES, OWNER_DECISION, PASSWORD_SESSION_PERMISSIONS, Context
 
 TTL_SECONDS = 90
 CHALLENGE_TTL = 300
@@ -91,7 +91,21 @@ def challenge(ctx: Context, session: str, action: str, permission: str, intent: 
 
 
 def eligible(ctx: Context, perm: str) -> bool:
-    return ctx.auth_method != "pin" or perm not in PASSWORD_SESSION_PERMISSIONS
+    """May the box lend this at all? Never one of the four rights only a password session holds, whoever types his
+    PIN. The owner's own money decision is asked for on a password session only."""
+    if perm == OWNER_DECISION:
+        return ctx.auth_method != "pin"
+    return perm not in PASSWORD_SESSION_PERMISSIONS
+
+
+def holds(access: dict, perm: str, discount_bp: int = 0) -> bool:
+    """Does this approver (his `effective_access`) really have what the box asks for? For a discount: a limit of his
+    own that covers the rate."""
+    if perm == DISCOUNT:
+        return access["max_discount_bp"] >= discount_bp
+    if perm == OWNER_DECISION:
+        return access["role_code"] == "owner"
+    return perm in access["permissions"]
 
 
 def cash_refund_challenge_pending(ctx: Context, session: str) -> bool:
@@ -159,7 +173,7 @@ def apply(ctx: Context, session: str, token: str, action: str, access_of,
         access = access_of(grant.approver_id)
         if access["role_code"] not in APPROVER_ROLES:
             raise Forbidden("الموافقة من المالك أو المدير فقط", code="approver_invalid")
-        perms = frozenset(p for p in grant.perms if p in PERMISSIONS and p in access["permissions"] and eligible(ctx, p))
+        perms = frozenset(p for p in grant.perms if p != DISCOUNT and eligible(ctx, p) and holds(access, p))
         if len(perms) + (DISCOUNT in grant.perms) != len(grant.perms):
             raise Forbidden(msg("approval.approver_invalid"), code="approver_invalid")
         if intent is not None and not grant.used:

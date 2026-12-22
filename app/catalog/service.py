@@ -178,6 +178,8 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
     exceptions stay the two named ones: a service, and a source whose price arrives with its document."""
     ctx.require("items.write")
     d = _clean_item(data)
+    if d.get("hidden"):
+        ctx.require("items.hidden")          # as on an item that is there: it was saved, and answered «غير موجود» to him
     name = d.get("name_en") or d.get("name_ar")
     if not name:
         raise ValidationFailed(msg("catalog.item_name_required"))
@@ -258,7 +260,7 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
 def get_item(db: Database, ctx: Context, item_id: str) -> dict:
     ctx.require("items.read")
     r = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
-    if not r:
+    if not r or (r["hidden"] and not ctx.can("items.hidden")):          # as the item's card
         raise NotFound(msg("catalog.item_not_found"))
     item = dict(r)
     item["pack_question"] = pack_question(item["dosage_form"], item["name_en"], item["name_ar"])

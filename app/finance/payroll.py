@@ -13,10 +13,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit
 from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
-from ..core.permissions import Context
+from ..core.messages import month_read, msg
+from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
-from ..sales.service import _local_date, local_today
-from ..core.clock import pharmacy_tz
+from ..sales.service import local_today
+from ..core.clock import months_ahead, pharmacy_tz
 
 
 def _now() -> str:
@@ -136,6 +137,9 @@ def add_advance(db: Database, ctx: Context, uid: str, amount: int, month: str, n
     ctx.require("payroll.manage")
     _member(db, ctx, uid)
     _month(month)
+    if not -3 <= months_ahead(month) <= 12:
+        # money leaves the drawer now, and a month that is never paid never takes it back (full review, area 1)
+        raise ValidationFailed(msg("payroll.advance_far_month"), code="far_month")
     if not isinstance(amount, int) or amount <= 0:
         raise ValidationFailed("المبلغ غير صحيح")
     if not paid_from or not isinstance(paid_from, str):
@@ -186,6 +190,8 @@ def fix_attendance(db: Database, ctx: Context, uid: str, day: str, check_in: str
 def approve(db: Database, ctx: Context, uid: str, month: str, bonus: int = 0, deduction: int = 0, note: str | None = None) -> dict:
     ctx.require("payroll.manage")
     _month(month)
+    if abs(months_ahead(month)) > 12:           # the salary of 2099 was approved and paid from the drawer (review of 922)
+        raise ValidationFailed(msg("payroll.far_month"), code="far_month")
     sheet = {p["id"]: p for p in month_sheet(db, ctx, month)["people"]}
     p = sheet.get(uid)
     if not p:
@@ -250,13 +256,13 @@ def pay(db: Database, ctx: Context, uid: str, month: str, paid_from: str, expect
         for amount in (pr["net"], pr["advances"]):
             if amount > 0 and not fin._can_approve(db, ctx, amount):
                 raise Forbidden(f"الراتب أكبر من حد المدير ({fin.manager_limit(db, ctx.org_id) / 100:,.0f} ج) — يحتاج إلى المالك",
-                                code="approval_required", details={"permission": "users.manage", "label": "صرف راتب كبير"})
+                                code="approval_required", details={"permission": OWNER_DECISION, "label": "صرف راتب كبير"})
         # money that never passed through the pharmacy's accounts is the owner's decision (as for expenses): a
         # manager's salary "from outside" would be marked paid with its expense still pending (#348 Codex)
         from . import money
         if paid_from == money.OUTSIDE and pr["net"] > 0 and not money.is_owner(ctx):
             raise Forbidden("راتب من خارج حسابات البرنامج يصرفه المالك", code="approval_required",
-                            details={"permission": "users.manage", "label": "صرف راتب من خارج الحسابات"})
+                            details={"permission": OWNER_DECISION, "label": "صرف راتب من خارج الحسابات"})
         _pay_tx(db, ctx, pr, name, cat["id"], month, uid, paid_from)
     return month_sheet(db, ctx, month)
 
@@ -269,11 +275,11 @@ def _pay_tx(db: Database, ctx: Context, pr, name: str, cat_id: str, month: str, 
     spent = min(last, local_today()).isoformat()
     if pr["net"] > 0:
         eid = fin.record(db, ctx, category_id=cat_id, amount=pr["net"], paid_from=paid_from,
-                         note=f"مرتب {name} — {month}", spent_on=spent, kind="payroll")["id"]
+                         note=f"مرتب {name} — {month_read(month)}", spent_on=spent, kind="payroll")["id"]
     # advances were already paid out when given: book them as salary expense of that month too, also when
     # they took the whole salary and nothing is left to pay now
     if pr["advances"]:
         fin.record(db, ctx, category_id=cat_id, amount=pr["advances"], paid_from="outside",
-                   note=f"سلف {name} — {month} (صُرفت من قبل)", spent_on=spent, move_money=False)
+                   note=f"سلف {name} — {month_read(month)} (صُرفت من قبل)", spent_on=spent, move_money=False)
     db.execute("UPDATE payroll SET status='paid', paid_at=?, expense_id=? WHERE id=?", (_now(), eid, pr["id"]))
     audit.record(db, ctx, "payroll.pay", "user", uid, after={"month": month, "net": pr["net"], "from": paid_from})

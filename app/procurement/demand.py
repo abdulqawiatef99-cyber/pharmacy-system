@@ -25,17 +25,19 @@ import threading
 from contextlib import closing
 from datetime import date, datetime, timezone
 from fractions import Fraction
+from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 from ..core.permissions import Context
 from ..db import Database
-from ..core.clock import local_today
-from ..core.clock import pharmacy_tz
+from ..core.clock import local_month_sql, local_today, pharmacy_tz
 from ..inventory.service import PHARMACY_OWNED
 from .service import OWN_LOT
 
 _lock = threading.Lock()
 _cache: dict[tuple, dict] = {}            # (archive path, mtime, org, branch, cut-off) -> archive months
+_reading: dict[tuple, str | None] = {}    # (archive path, mtime) -> how its column counts the units (SoldUnits.reading)
 
 
 def _whole(v: Fraction) -> int:
@@ -99,6 +101,8 @@ def _archive_months(db: Database, ctx: Context, cut: str | None, lo: str | None 
         con.row_factory = sqlite3.Row
         a = eh._Arch(con)
         out = _read_archive(db, ctx, a, cut, lo)
+        if out:
+            out["first"] = _begins(db, ctx, a, cut, lo)
     with _lock:
         if len(_cache) > 8:
             _cache.clear()                                 # a few windows of one archive: no growth
@@ -117,12 +121,57 @@ def _archive_branch_ok(db: Database, ctx: Context) -> bool:
     return r["n"] == 1 and r["id"] == ctx.branch_id
 
 
-def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None) -> dict:
-    from ..dataimport.estock_units import COLUMNS, SoldUnits
+def _old_lines(a, cut: str | None, lo: str | None) -> tuple[str, str, tuple]:
+    """The old program's sale lines from `lo` on and before `cut`: (when the invoice h of a line l was made, the query from
+    its FROM on, its values)."""
     lt, extra, xp = a.lines()
+    raw = a.col("Sales_header", "insert_date", "h")
+    at = f'replace({raw}, " ", "T")'
+    conds, params = [], []
+    if cut:
+        conds.append(f"{at} < ?")
+        params.append(cut)
+    if lo:
+        # the plain day filter can use the archive's insert_date index (a space or a T after the day both sort
+        # after the bare day); the exact comparison follows it
+        conds += [f"{raw} >= ?", f"{at} >= ?"]
+        params += [lo[:10], lo]
+    return at, (f' FROM "e_Sales_header" h JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
+                f' WHERE {" AND ".join(conds) or "1=1"}{extra}'), (*params, *xp)
+
+
+def _begins(db: Database, ctx: Context, a, cut: str | None, lo: str | None) -> str | None:
+    """Where the archive begins, for the plan and for an item's card: the day of its first line, in the time asked for,
+    whose item the program knows. The monthly upload counts only for the months before that day."""
+    at, of_lines, params = _old_lines(a, cut, lo)
+    known = _known(db, ctx, a)
+    with closing(a.con.execute(f'SELECT {at} at, {a.col(a.lines()[0], "product_id", "l")} pid{of_lines}'
+                               f' ORDER BY {a.col("Sales_header", "insert_date", "h")}', params)) as rows:
+        return next((r["at"][:10] for r in rows if _month(r["at"]) and known(r["pid"])), None)
+
+
+def _known(db: Database, ctx: Context, a):
+    """Answers for an item id of the old program: is it one of ours? As _read_archive() finds it, by the move's own map,
+    else by the code; asked once for an id, not for each of its lines."""
+    mapped = "map_items" in a.tables
+    code = (f'SELECT trim({a.col("Products", "product_code")}) c FROM "e_Products" WHERE {a.col("Products", "product_id")}=?'
+            if a.has("Products") else None)
+
+    @cache
+    def known(pid) -> bool:
+        pid = _id(pid)
+        return bool(mapped and a.rows('SELECT 1 FROM "map_items" WHERE estock_id=?', (pid,))
+                    or code and any(r["c"] and db.one("SELECT 1 FROM items WHERE org_id=? AND code=?", (ctx.org_id, r["c"]))
+                                    for r in a.rows(code, (pid,))))
+    return known
+
+
+def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None, sold=None) -> dict:
+    from ..dataimport.estock_units import COLUMNS, SoldUnits, number
+    lt = a.lines()[0]
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
-    sold = SoldUnits(a)
+    sold = sold or SoldUnits(a)                            # given when only one item is in sight (_one_item_archive)
     emap = a.map("items")
     _, by_code = _program_items(db, ctx.org_id)
     codes: dict[str, str] = {}
@@ -136,22 +185,9 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         pid = _id(pid)
         return emap.get(pid) or by_code.get(codes.get(pid, "\0"))
 
-    raw = a.col("Sales_header", "insert_date", "h")
-    at = f'replace({raw}, " ", "T")'
-    conds, params = [], []
-    if cut:
-        conds.append(f"{at} < ?")
-        params.append(cut)
-    if lo:
-        # the plain day filter can use the archive's insert_date index (a space or a T after the day both sort
-        # after the bare day); the exact comparison follows it
-        conds += [f"{raw} >= ?", f"{at} >= ?"]
-        params += [lo[:10], lo]
-    where = " WHERE " + (" AND ".join(conds) or "1=1")
-    rows = a.rows(f'SELECT {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
-                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}'
-                  f' FROM "e_Sales_header" h JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
-                  f'{where}{extra}', (*params, *xp))
+    at, of_lines, params = _old_lines(a, cut, lo)
+    rows = a.rows(f'SELECT l.rowid line, {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
+                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}{of_lines}', params)
     # returns: per sale and item, the larger of the lines' own back_amount and the return documents for that sale
     # (estock_returns.py does the same, #346): counted once, in the sale's month, never below zero
     docs: dict[tuple[str, str], list] = {}
@@ -163,7 +199,6 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
                         f' FROM "e_{bt}"'):
             docs.setdefault((_id(r["sid"]), _id(r["product_id"])), []).append(r)
     items: dict[str, dict[str, list]] = {}
-    first = None
 
     def add(iid: str, m: str, sid, net) -> None:
         cell = items.setdefault(iid, {}).setdefault(m, [Fraction(0), set()])
@@ -173,29 +208,33 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
 
     # every quantity in boxes from here on: a box and a strip of the same item are never added as they are
     held: dict[tuple[str, str], list] = {}         # lines with something that came back: `invoice` nets them, together
+    came_back = cache(lambda v: number(v) > 0)     # the archive keeps a value as text, and the text "0" is not empty
     for r in rows:
         m, iid = _month(r["at"]), item_of(r["product_id"])
         if not m or not iid:
             continue
-        first = min(first, r["at"][:10]) if first else r["at"][:10]
         k = (_id(r["sid"]), _id(r["product_id"]))
-        if r["back_amount"] or k in docs:
+        if k in docs or came_back(r["back_amount"]):
             held.setdefault(k, []).append((iid, m, r))
         else:
             add(iid, m, r["sid"], sold.boxes(r["amount"], sold.per_box(r["product_id"], r["sale_unit_change"], r["sell_price"],
                                                                        r["buy_price"])[0]))
     for k, lines in held.items():
+        lines.sort(key=lambda x: x[2]["line"])     # as they were typed: the first line says what a paper with no unit gives back
         for (iid, m, r), line in zip(lines, sold.invoice([r for *_, r in lines], docs.get(k, []))):
             add(iid, m, r["sid"], line.sold - line.back - line.more)
-    return {"items": items, "first": first, "units": sold.said()}
+    return {"items": items, "units": sold.said()}
 
 
-def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None = None) -> dict:
+def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None = None,
+            item_id: str | None = None) -> dict:
     """Per item, the last `months` calendar months (this month included, oldest first):
     {"months": ["2025-12", ...], "items": {item_id: {month: {"units": int, "events": int}}}, "cutoff", "archive_from"}.
     Sources: archive before the cut-off, the program's own sales (net of returns) from it, the manual monthly
-    upload only for months before the archive starts."""
-    ctx.require("purchases.read")
+    upload only for months before the archive starts.
+    With `item_id`, that item alone, for its card (items.read, as the card itself): the same rules and the same
+    figures, asked for one item so the card opens at once ("archive_from" only if a month was uploaded for it)."""
+    ctx.require("purchases.read" if item_id is None else "items.read")
     today = today or local_today()
     ms = []
     y, m = today.year, today.month
@@ -204,9 +243,19 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
         y, m = (y, m - 1) if m > 1 else (y - 1, 12)
     ms.reverse()
     keep = set(ms)
-    pack, _ = _program_items(db, ctx.org_id)
+    one, only, at, lo = "", (), "m.created_at", f"{ms[0]}-01T00:00:00"
     cut = cutoff(db, ctx)
-    arch = _archive_months(db, ctx, cut, lo=f"{ms[0]}-01T00:00:00")
+    if item_id is None:
+        pack, _ = _program_items(db, ctx.org_id)
+        arch = _archive_months(db, ctx, cut, lo=lo)
+    else:
+        one, only, at = "{}item_id=? AND ", (item_id,), "+m.created_at"       # +: by the item's index, not by the date's
+        pack = {r["id"]: max(int(r["pack_size"] or 1), 1) for r in db.all(
+            "SELECT id, pack_size FROM items WHERE org_id=? AND id=?", (ctx.org_id, item_id))}
+        try:
+            arch = _one_item_archive(db, ctx, item_id, cut, lo)
+        except (sqlite3.Error, OSError):                 # a damaged archive never stops a card from opening
+            arch = {}
     acc: dict[str, dict[str, list]] = {}               # item -> month -> [units Fraction, events int]
     for iid, per in (arch.get("items") or {}).items():
         if iid not in pack:
@@ -219,23 +268,21 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     # review g-speed 3: the program's own sales are summed per item and calendar month inside the database (each
     # local month turned into its UTC bounds) instead of reading every movement of the year into Python.
     # Review 15/12 N5: of the pharmacy's own lots only (and movements with no lot), never a hospital lot's.
-    bounds = [_utc(f"{mo}-01T00:00:00") for mo in ms] + [_utc(_next_month(ms[-1]) + "-01T00:00:00")]
-    month_of = "CASE " + " ".join("WHEN m.created_at >= ? THEN ?" for _ in ms) + " END"
-    month_args = [a for i in range(len(ms) - 1, -1, -1) for a in (bounds[i], ms[i])]     # newest edge first
+    month_of, month_args, since, until = local_month_sql("m.created_at", ms[0], ms[-1])
     for r in db.all(
             "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.movement_type, m.qty_delta,"
             f" {month_of} mo FROM stock_movements m" + OWN_LOT +
-            " WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
-            " AND m.created_at < ?" + PHARMACY_OWNED + ")"
+            f" WHERE {one.format('m.')}m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return')"
+            f" AND {at} >= ? AND {at} < ?" + PHARMACY_OWNED + ")"
             " SELECT item_id, mo, -sum(qty_delta) units,"
             " count(DISTINCT CASE WHEN movement_type='sale' THEN ref_id END) events FROM w GROUP BY item_id, mo",
-            (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1])):
+            (*month_args, *only, ctx.org_id, ctx.branch_id, since, until)):
         c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Fraction(0), 0])
         c[0] += int(r["units"])
         c[1] += int(r["events"])
     first = arch.get("first")
-    for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
-                    " AND branch_id=?", (ctx.org_id, ctx.branch_id)):
+    for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE "
+                    + one.format("") + "org_id=? AND branch_id=?", (*only, ctx.org_id, ctx.branch_id)):
         mo = str(r["period_start"])[:7]
         if mo not in keep or str(r["period_end"])[:7] != mo:
             continue                                     # whole calendar months only (the upload is monthly)
@@ -250,19 +297,60 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     return {"months": ms, "items": items, "cutoff": cut, "archive_from": first, "estock_units": arch.get("units")}
 
 
-def _next_month(mo: str) -> str:
-    y, m = int(mo[:4]), int(mo[5:7])
-    return f"{y + (m == 12):04d}-{m % 12 + 1:02d}"
+def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None, lo: str) -> dict:
+    """_archive_months() for one item, without reading the whole archive: a card is opened at the counter. The reader is
+    _read_archive() itself, so an old sale line never counts one way on the card and another way in the plan. It is given
+    the archive as if this item were alone in it: temporary copies of its rows, seen by this read-only connection only,
+    under the names of the archive's own tables (a temporary name comes first)."""
+    from ..dataimport import estock_archive
+    from ..dataimport import estock_history as eh
+    from ..dataimport.estock_units import SoldUnits
+    item = db.one("SELECT * FROM items WHERE org_id=? AND id=?", (ctx.org_id, item_id))
+    p = eh.archive_path(db)
+    if not item or not p or estock_archive.owner_org(p) != ctx.org_id or not _archive_branch_ok(db, ctx):
+        return {}
+    with closing(estock_archive.open_for(p, ctx.org_id)) as con:
+        con.row_factory = sqlite3.Row
+        a = eh._Arch(con)
+        lines = a.lines()                                  # which table holds the lines: asked while all are in sight
+        a.lines = lambda: lines
+        if not (a.has("Sales_header") and a.has(lines[0])):
+            return {}
+        key = (str(p), Path(p).stat().st_mtime)
+        if key not in _reading:                            # all its lines say how it counts the units, not this item's: once
+            _reading[key] = SoldUnits(a, only=set()).reading
+        # the archive's own beginning, not this item's; only a month uploaded for the item needs it
+        first = _begins(db, ctx, a, cut, lo) if db.one(
+            "SELECT 1 FROM consumption_history WHERE org_id=? AND branch_id=? AND item_id=?",
+            (ctx.org_id, ctx.branch_id, item_id)) else None
+
+        def only(table: str, column: str, among: str) -> None:
+            con.execute(f'CREATE TEMP TABLE "{table}" AS SELECT * FROM main."{table}" WHERE {column} IN (SELECT {among})'
+                        ' ORDER BY rowid')                 # in the archive's own order
+        # this item's ids in the old program, the way _read_archive() knows them: the move's own map, else the code
+        con.execute("CREATE TEMP TABLE one_item (pid TEXT PRIMARY KEY)")
+        if "map_items" in a.tables:
+            con.execute('INSERT INTO one_item SELECT estock_id FROM "map_items" WHERE program_id=?', (item_id,))
+        if item["code"] and a.has("Products"):
+            con.execute(f'INSERT OR IGNORE INTO one_item SELECT trim({a.col("Products", "product_id")}) FROM "e_Products"'
+                        f' WHERE trim({a.col("Products", "product_code")})=?', (str(item["code"]).strip(),))
+        con.execute("INSERT OR IGNORE INTO one_item SELECT pid || '.0' FROM one_item")    # an id exported as a number
+        if "map_items" in a.tables:
+            only("map_items", "estock_id", "pid FROM one_item")
+        for t in ("Products", lines[0], "Back_Sales_details"):
+            if a.has(t):
+                only(f"e_{t}", a.col(t, "product_id"), "pid FROM one_item")
+        only("e_Sales_header", a.col("Sales_header", "sales_id"), f'{a.col(lines[0], "sales_id")} FROM temp."e_{lines[0]}"')
+        con.execute("CREATE TEMP TABLE items (" + ", ".join(f'"{k}"' for k in item.keys()) + ")")
+        con.execute("INSERT INTO items VALUES (" + ",".join("?" * len(item.keys())) + ")", tuple(item))
+        sold = SoldUnits(a)                                # this item's own units and prices
+        sold.reading = _reading[key]
+        out = _read_archive(SimpleNamespace(all=a.rows), ctx, a, cut, lo, sold)
+    return {"items": out.get("items", {}), "first": first}
 
 
 def _local_day(local_iso: str) -> str:
     return local_iso[:10]
-
-
-def _utc(local_iso: str) -> str:
-    """Local wall time -> the program's UTC text, for comparing with created_at."""
-    dt = datetime.fromisoformat(local_iso).astimezone(pharmacy_tz()).astimezone(timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def archive_window(db: Database, ctx: Context, start_local: str) -> tuple[dict[str, tuple[int, int]], str | None]:

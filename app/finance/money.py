@@ -24,7 +24,7 @@ from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.numbers import whole_number
-from ..core.permissions import Context
+from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..core.clock import pharmacy_tz
 
@@ -78,8 +78,8 @@ def _note(v, required: bool = False, what: str = "اكتب السبب") -> str |
 
 
 def is_owner(ctx: Context) -> bool:
-    """The owner himself, or the owner's PIN typed on this screen (the same test expenses use)."""
-    return ctx.is_owner or bool(ctx.approver_id and "users.manage" in ctx.approver_permissions)
+    """The owner himself, or the owner's PIN typed on this screen for this decision (the same test expenses use)."""
+    return ctx.is_owner or OWNER_DECISION in ctx.approver_permissions
 
 
 def _account(db: Database, ctx: Context, account_id: str, *, active: bool = True):
@@ -242,7 +242,7 @@ def check_source(db: Database, ctx: Context, source: str | None) -> str:
         if not is_owner(ctx):
             raise Forbidden(msg("money.account_required"),
                             code="approval_required",
-                            details={"permission": "users.manage", "label": "الدفع من خارج حسابات البرنامج"})
+                            details={"permission": OWNER_DECISION, "label": "الدفع من خارج حسابات البرنامج"})
         return OUTSIDE
     ctx.require("cash.manage")
     with db.transaction():
@@ -470,7 +470,7 @@ def post_opening(db: Database, ctx: Context, account: str, amount: int, *, sourc
     transaction. The same source, source_ref and amount again returns the first result (replayed)."""
     if not is_owner(ctx):
         raise Forbidden(msg("money.opening_owner_only"), code="approval_required",
-                        details={"permission": "users.manage", "label": "الرصيد الافتتاحي للحسابات"})
+                        details={"permission": OWNER_DECISION, "label": "الرصيد الافتتاحي للحسابات"})
     if source not in OPENING_SOURCES:
         raise ValidationFailed(msg("money.opening_source_invalid"))
     amount = _amount(amount, allow_zero=True, signed=True)
@@ -507,7 +507,7 @@ def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: in
     Owner only; audited. Kept out of the month's money in / out."""
     if not is_owner(ctx):
         raise Forbidden(msg("money.opening_adjust_owner_only"), code="approval_required",
-                        details={"permission": "users.manage", "label": "تسوية الرصيد الافتتاحي"})
+                        details={"permission": OWNER_DECISION, "label": "تسوية الرصيد الافتتاحي"})
     target = _amount(correct_balance, allow_zero=True, signed=True)
     why = _note(reason, required=True, what="اكتب سبب التسوية")
     with db.transaction():

@@ -4,15 +4,21 @@ PC and for approving an action on someone else's screen."""
 from __future__ import annotations
 
 import json
+import threading
 
-from ..db import Database, new_id
-from . import accounts, audit, security
-from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
+from ..db import Database
+from . import accounts, approvals, audit, security
+from .clock import local_date_of, local_day_bounds
+from .errors import DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from .messages import msg
 from .numbers import whole_number
 from .permissions import (APPROVER_ROLES, DEFAULT_ROLES, GROUPS, PERMISSIONS, PIN_LOGIN_ROLES, ROLE_ORDER, Context)
 
 WEAK_PINS = {"1234", "12345", "123456", "4321", "54321", "654321", "1212", "2580", "0852"}
+# Wrong PINs typed for one approver in one day of the pharmacy before the approval box closes for him. Only his own
+# password sign-in opens it again; his account, his password and his quick PIN sign-in are never locked (owner 02/12).
+APPROVAL_PINS_A_DAY = 20
+_approval_pin_lock = threading.Lock()
 
 
 def _member(db: Database, ctx: Context, user_id: str) -> dict:
@@ -47,8 +53,9 @@ def set_pin(db: Database, ctx: Context, user_id: str, pin: str) -> None:
         audit.record(db, ctx, "user.pin_set", "user", user_id)
 
 
-def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str) -> dict:
-    """Verify the staff PIN without changing its availability to other callers."""
+def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str, asked_by: Context | None = None) -> dict:
+    """Verify the staff PIN without changing its availability to other callers. `asked_by`: the person signed in on
+    the screen where an approver typed it; None for a quick sign-in, where nobody is signed in yet."""
     u = db.one("SELECT u.* FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=?"
                " WHERE u.id=? AND u.is_active=1 AND m.is_active=1", (org_id, user_id))
     generic = Unauthorized(msg("auth.invalid_pin"), code="invalid_pin")
@@ -56,17 +63,18 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str) -> dict:
         security.dummy_verify(str(pin))
         raise generic
     if not security.verify_password(str(pin), u["pin_hash"]):
-        _failed_pin(db, u, org_id)
+        _failed_pin(db, u, org_id, asked_by)
         raise generic
     return dict(u)
 
 
-def _failed_pin(db: Database, user, org_id: str) -> None:
+def _failed_pin(db: Database, user, org_id: str, asked_by: Context | None = None) -> None:
     """Record a wrong PIN and warn the owner and managers after repeated failures on this PIN, from any
     screen or source (review d-security 1). Owner decision 02/12: the account is never locked."""
     cutoff = accounts.iso(accounts.utcnow() - accounts.FAILED_SIGN_IN_WARN_WINDOW)
+    whose = {"username": user["username"]} if asked_by else None     # the row names who was signed in: say whose PIN
     with db.transaction():
-        audit.record(db, None, "auth.pin_failed", "user", user["id"], org_id=org_id)
+        audit.record(db, asked_by, "auth.pin_failed", "user", user["id"], after=whose, org_id=org_id)
         recent = db.all("SELECT 1 FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
                         " AND action='auth.pin_failed' AND at>=? LIMIT ?",
                         (org_id, user["id"], cutoff, accounts.FAILED_SIGN_IN_WARN_AT))
@@ -76,6 +84,45 @@ def _failed_pin(db: Database, user, org_id: str) -> None:
             ctx = Context(user_id=None, org_id=org_id, branch_id=None)
             accounts.notify.emit(db, ctx, "failed_pin", "warning", "محاولات خاطئة متكررة للرقم السري",
                                  user["username"], "user", user["id"])
+        if asked_by and _wrong_approvals_today(db, org_id, user["id"]) >= APPROVAL_PINS_A_DAY:
+            audit.record(db, asked_by, "auth.approval_closed", "user", user["id"], after=whose)
+            accounts.notify.emit(db, asked_by, "approval_closed", "warning",
+                                 msg("approval.closed_title", n=APPROVAL_PINS_A_DAY),
+                                 msg("approval.closed_body", name=user["full_name"]), "user", user["id"])
+
+
+def _wrong_approvals_today(db: Database, org_id: str, user_id: str) -> int:
+    """Wrong PINs typed for him in the approval box since the pharmacy's midnight, or since the box last closed. Such a
+    row names who was signed in; a wrong quick sign-in names nobody, and is not counted."""
+    midnight = local_day_bounds(local_date_of(accounts.iso(accounts.utcnow())))[0]
+    return db.one(
+        "SELECT count(*) n FROM audit_log WHERE org_id=? AND action='auth.pin_failed' AND at>=? AND entity_id=?"
+        " AND user_id IS NOT NULL AND seq > coalesce((SELECT max(seq) FROM audit_log WHERE org_id=?"
+        " AND action='auth.approval_closed' AND entity_id=?), 0)",
+        (org_id, midnight, user_id, org_id, user_id))["n"]
+
+
+def approval_box_closed(db: Database, org_id: str, user_id: str) -> bool:
+    """The last word between the closing and a password sign-in of his own. Both are rows of the audit log, so a
+    restart, a clean-up of old notices or a new day changes nothing, and the sign-in itself opens the box."""
+    last = db.one("SELECT action FROM audit_log WHERE org_id=? AND entity_type='user' AND entity_id=?"
+                  " AND action IN ('auth.approval_closed', 'auth.login') ORDER BY rowid DESC LIMIT 1", (org_id, user_id))
+    return last is not None and last["action"] == "auth.approval_closed"
+
+
+def refuse_closed_box(db: Database, ctx: Context, approver_id: str) -> None:
+    """Before the PIN is looked at, so a right one gets the same answer as a wrong one. It writes nothing, like a
+    refused sign-in: a stream of tries never touches the till's write lock."""
+    if approval_box_closed(db, ctx.org_id, approver_id):
+        raise DomainError(msg("approval.box_closed"), code="rate_limited")
+
+
+def verify_approval_pin(db: Database, ctx: Context, approver_id: str, pin: str) -> None:
+    """The approver's PIN typed on this person's screen, inside the day's ceiling. One at a time: the count is read
+    before a slow hash and written after it, so parallel tries would all pass on the same count."""
+    with _approval_pin_lock:
+        refuse_closed_box(db, ctx, approver_id)
+        verify_pin(db, approver_id, pin, org_id=ctx.org_id, asked_by=ctx)
 
 
 def pin_login(db: Database, org_id: str, user_id: str, pin: str, *, ip: str | None = None,
@@ -104,21 +151,34 @@ def quick_users(db: Database) -> list[dict]:
         " AND r.code IN (?,?) ORDER BY u.full_name", (orgs[0]["id"], *PIN_LOGIN_ROLES))]
 
 
-def approvers(db: Database, ctx: Context, *, include_self: bool = False) -> list[dict]:
-    """Active owner and managers with a PIN. A cash refund exception can require the actor's own PIN."""
+def approval_box(db: Database, ctx: Context, *, include_self: bool = False, permission: str | None = None,
+                 discount_bp: int = 0) -> dict:
+    """Who the approval box offers: the active owner and managers with a PIN, and once the screen says what is asked,
+    only those who really hold it (for a discount, whose own limit covers it). `owner_only`: no manager holds it, with
+    a PIN or without one. A cash refund exception can require the actor's own PIN."""
     marks = ",".join("?" * len(APPROVER_ROLES))
-    return [dict(r) for r in db.all(
-        "SELECT u.id, u.full_name, r.name role_name FROM memberships m JOIN users u ON u.id=m.user_id"
+    can = [dict(r) for r in db.all(
+        "SELECT u.id, u.full_name, r.code role_code, r.name role_name, u.pin_hash IS NOT NULL has_pin"
+        " FROM memberships m JOIN users u ON u.id=m.user_id"
         f" JOIN roles r ON r.id=m.role_id WHERE m.org_id=? AND r.code IN ({marks}) AND m.is_active=1"
-        " AND u.is_active=1 AND u.pin_hash IS NOT NULL AND (? OR u.id<>?) ORDER BY r.code='owner' DESC, u.full_name",
-        (ctx.org_id, *APPROVER_ROLES, include_self, ctx.user_id))]
+        " AND u.is_active=1 ORDER BY r.code='owner' DESC, u.full_name", (ctx.org_id, *APPROVER_ROLES))]
+    if permission is not None:
+        can = [p for p in can if approvals.eligible(ctx, permission) and approvals.holds(
+            accounts.effective_access(db, ctx.org_id, p["id"]), permission, discount_bp)]
+    return {"approvers": [{k: p[k] for k in ("id", "full_name", "role_code", "role_name")} for p in can
+                          if p["has_pin"] and (include_self or p["id"] != ctx.user_id)],
+            "owner_only": bool(can) and all(p["role_code"] == "owner" for p in can)}
+
+
+def approvers(db: Database, ctx: Context, **asked) -> list[dict]:
+    return approval_box(db, ctx, **asked)["approvers"]
 
 
 # -------------------------------------------------------------------------- owner: users screen
 def _see_people(ctx: Context) -> None:
     """The users screen: the owner (users.manage), or someone who switches staff permissions (part 3, A)."""
     if not (ctx.allowed("users.manage") or ctx.allowed("users.permissions")):
-        ctx.require("users.manage")           # the approval box asks for the owner's right, as before
+        ctx.require("users.manage")           # the refusal names the owner's right, as before
 
 
 def role_guide(db: Database, ctx: Context) -> dict:

@@ -59,6 +59,13 @@ class ExtractedInvoice:
     header_texts: list[str] = field(default_factory=list)   # text above the table (letterhead)
     header_sources: dict = field(default_factory=dict)
     header_confidence: dict = field(default_factory=dict)
+    titles_only: bool = False                     # the titles of a table, and not one filled cell under them
+
+    def nothing_read(self) -> bool:
+        """No line, no table (its titles were not found, or nothing is written under them), and nothing of the head: number,
+        day, supplier, total. Rows that were not understood are something: a person reads them."""
+        return not self.lines and ("header_not_found" in self.warnings or self.titles_only) and all(
+            v is None for v in (self.supplier_name, self.invoice_no, self.invoice_date, self.declared_total))
 
     def to_json(self) -> dict:
         def conv(v):

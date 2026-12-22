@@ -2,7 +2,7 @@
 from datetime import timedelta
 from decimal import Decimal
 
-from app.core.errors import Conflict
+from app.core.errors import Conflict, ValidationFailed
 from app.inventory import service as inv
 from app.inventory.counting import Counting
 from app.procurement import returns
@@ -103,10 +103,10 @@ class TestSupplierLotReturn(_Base):
         self.second, _ = self.buy(self.vendor, self.product, 1, 2500)
         self.batch = self.lot(self.product)
 
-    def lot_return(self, qty, value=None):
+    def lot_return(self, qty, value=None, **more):
         return returns.create(self.db, self.ctx, self.vendor, [{
             "item_id": self.product, "batch_id": self.batch, "qty_base": qty,
-            "reason": "overstock", "unit_value": value,
+            "reason": "overstock", "unit_value": value, **more,
         }])
 
     def test_suggested_lot_return_matches_the_charge_for_each_receipt(self):
@@ -224,7 +224,11 @@ class TestSupplierLotReturn(_Base):
                                    draft["invoice"]["version"])
         self.p.approve(self.ctx, invoice, draft["invoice"]["version"])
         self.assertEqual(returns.suggest_value(self.db, self.ctx, self.product, self.batch, self.vendor), 0)
-        self.assertEqual(self.lot_return(1, 0)["total"], 0)
+        # the oldest box goes first and it was paid 20.00: a zero gives that away, so it says why (independent review of 922)
+        with self.assertRaises(ValidationFailed) as refused:
+            self.lot_return(1, 0)
+        self.assertEqual((refused.exception.code, refused.exception.details["worth"]), ("zero_reason_required", 2000))
+        self.assertEqual(self.lot_return(1, 0, zero_reason="علبة مجانية من المورد")["total"], 0)
         self.assertEqual(self.owed(self.vendor), 4500)
 
     def test_legacy_credit_for_extra_units_still_counts_against_the_lot_limit(self):
@@ -250,7 +254,10 @@ class TestSupplierLotReturn(_Base):
             inv.post_movement(self.db, self.ctx, item_id=self.product, qty_delta=2, batch_id=self.batch,
                               movement_type="opening", unit_cost=Decimal("22"))
         self.assertEqual(self.lot_return(2)["total"], 4500)
-        self.assertEqual(self.lot_return(2, 0)["total"], 0)
+        with self.assertRaises(ValidationFailed) as refused:          # none of his boxes is left: it asks here too
+            self.lot_return(2, 0)
+        self.assertEqual(refused.exception.code, "zero_reason_required")
+        self.assertEqual(self.lot_return(2, 0, zero_reason="رصيد أول المدة")["total"], 0)
         self.assertEqual(self.qty(self.product), 0)
         self.assertEqual(self.owed(self.vendor), 0)
 

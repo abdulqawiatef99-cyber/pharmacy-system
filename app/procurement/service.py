@@ -12,7 +12,6 @@ until then rather than guessed.
 """
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -22,7 +21,7 @@ from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
-from ..core.clock import local_date_of, local_today
+from ..core.clock import local_date_of, local_day_bounds, local_today
 from ..inventory.service import PHARMACY_OWNED
 from ..reports.hikma_claim import _dmy
 
@@ -79,7 +78,7 @@ class Procurement:
         sold = -int(self.db.one(
             "SELECT coalesce(sum(m.qty_delta),0) q FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=?"
             " AND m.branch_id=? AND m.item_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
-            + PHARMACY_OWNED, (ctx.org_id, ctx.branch_id, item_id, start.isoformat()))["q"])
+            + PHARMACY_OWNED, (ctx.org_id, ctx.branch_id, item_id, local_day_bounds(start)[0]))["q"])
         periods = [dict(r) for r in self.db.all(
             "SELECT period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
             " branch_id=? AND item_id=? AND period_end >= ? ORDER BY period_start",
@@ -117,17 +116,18 @@ class Procurement:
         """What suggest() and stock_health() need for every item, in four questions instead of four per item
         (#253 / #304 B6: 16,000 to 180,000 small queries took 12-25 s and held every other screen meanwhile).
         Same figures as _usage / _sellable / _on_order give for one item."""
-        o, b, start = ctx.org_id, ctx.branch_id, (self.today - timedelta(days=window_days)).isoformat()
+        o, b, start = ctx.org_id, ctx.branch_id, self.today - timedelta(days=window_days)
         sold = {r["item_id"]: -int(r["q"]) for r in self.db.all(
             # the window's sales are read through (org, type, time) and only then grouped. Asked in one plain
             # GROUP BY, SQLite walks an index that starts with the item to save the sort: every movement the
             # pharmacy ever made, instead of the last 90 days. Each movement's lot is then one key lookup.
             "WITH w AS MATERIALIZED (SELECT m.item_id, m.qty_delta FROM stock_movements m" + OWN_LOT +
             " WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
-            + PHARMACY_OWNED + ") SELECT item_id, sum(qty_delta) q FROM w GROUP BY item_id", (o, b, start))}
+            + PHARMACY_OWNED + ") SELECT item_id, sum(qty_delta) q FROM w GROUP BY item_id",
+            (o, b, local_day_bounds(start)[0]))}
         periods: dict[str, list] = {}
         for r in self.db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
-                             " AND branch_id=? AND period_end >= ? ORDER BY item_id, period_start", (o, b, start)):
+                             " AND branch_id=? AND period_end >= ? ORDER BY item_id, period_start", (o, b, start.isoformat())):
             periods.setdefault(r["item_id"], []).append(dict(r))
         stock = {r["item_id"]: (int(r["q"]), int(r["x"])) for r in self.db.all(
             "SELECT sb.item_id, coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
@@ -199,7 +199,7 @@ class Procurement:
 
     def _usage_many(self, ctx: Context, item_ids: list[str], window_days: int) -> dict[str, dict]:
         """_usage for many items in two questions instead of two per item (M-036): the same figures."""
-        start = (self.today - timedelta(days=window_days)).isoformat()
+        start = self.today - timedelta(days=window_days)
         sold: dict[str, int] = {}
         periods: dict[str, list] = {}
         for i in range(0, len(item_ids), self.BATCH):
@@ -209,12 +209,12 @@ class Procurement:
                     "SELECT m.item_id, coalesce(sum(m.qty_delta),0) q FROM stock_movements m" + OWN_LOT +
                     f" WHERE m.org_id=? AND m.branch_id=? AND m.item_id IN ({ph}) AND m.movement_type IN"
                     " ('sale','sale_return') AND m.created_at >= ?" + PHARMACY_OWNED + " GROUP BY m.item_id",
-                    (ctx.org_id, ctx.branch_id, *ids, start)):
+                    (ctx.org_id, ctx.branch_id, *ids, local_day_bounds(start)[0])):
                 sold[r["item_id"]] = -int(r["q"])
             for r in self.db.all(
                     "SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
                     f" branch_id=? AND item_id IN ({ph}) AND period_end >= ? ORDER BY item_id, period_start",
-                    (ctx.org_id, ctx.branch_id, *ids, start)):
+                    (ctx.org_id, ctx.branch_id, *ids, start.isoformat())):
                 periods.setdefault(r["item_id"], []).append({k: r[k] for k in ("period_start", "period_end", "qty_base")})
         return {i: self._usage_of(sold.get(i, 0), periods.get(i, []), window_days) for i in item_ids}
 

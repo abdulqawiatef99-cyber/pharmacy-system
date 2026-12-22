@@ -11,7 +11,7 @@ from app.core import approvals, people
 from tests.test_api import APICase, H
 
 PW = "Staff-Pass-2026"
-AUDIT, BACKUP = "/api/audit", "/api/backup"          # audit.read / settings.manage
+AUDIT, MONEY = "/api/audit", "/api/money/accounts"          # audit.read / cash.see_expected
 
 
 class ReadApprovalBound(APICase):
@@ -39,13 +39,13 @@ class ReadApprovalBound(APICase):
         self.assertEqual(r.json()["error"]["code"], "approval_intent_required")
 
     def test_the_challenge_of_one_read_gives_no_grant_for_another(self):
-        shown = self.refusal(BACKUP)                     # the approver is shown the backup screen's read
-        self.assertEqual(shown["permission"], "settings.manage")
-        self.assertEqual(shown["summary"], {"method": "GET", "target": BACKUP})
-        for perm, path in (("audit.read", AUDIT), ("settings.manage", AUDIT), ("audit.read", BACKUP)):
+        shown = self.refusal(MONEY)                     # the approver is shown the money screen's read
+        self.assertEqual(shown["permission"], "cash.see_expected")
+        self.assertEqual(shown["summary"], {"method": "GET", "target": MONEY})
+        for perm, path in (("audit.read", AUDIT), ("cash.see_expected", AUDIT), ("audit.read", MONEY)):
             r = self.check(permission=perm, path=path, challenge=shown["challenge"])
             self.assertNotIn("token", r.json(), (perm, path))
-        r = self.check(permission="settings.manage", path=BACKUP, method="POST", challenge=shown["challenge"])
+        r = self.check(permission="cash.see_expected", path=MONEY, method="POST", challenge=shown["challenge"])
         self.assertNotIn("token", r.json())
 
     def test_the_read_the_server_refused_is_approved_on_its_path_only(self):
@@ -54,7 +54,7 @@ class ReadApprovalBound(APICase):
         self.assertIn("token", r.json(), r.text)
         hdr = {**H, "X-Approval": r.json()["token"]}
         self.assertEqual(self.a.get(AUDIT + "?from=2026-01-01&to=2026-01-02", headers=hdr).status_code, 200)
-        self.assertEqual(self.a.get(BACKUP, headers=hdr).json()["error"]["code"], "approval_mismatch")
+        self.assertEqual(self.a.get(MONEY, headers=hdr).json()["error"]["code"], "approval_mismatch")
 
     def test_a_challenge_belongs_to_the_session_that_was_refused(self):
         shown = self.refusal(AUDIT)

@@ -13,7 +13,7 @@ from app.catalog import service as cat
 from app.core import people
 from app.finance import expenses as fin, schedules
 from app.sales.cash import CashDrawer
-from app.sales.service import Sales
+from app.sales.service import Sales, local_today
 from tests.r3_debt import owe
 from tests.test_api import APICase, H
 
@@ -110,7 +110,7 @@ class TestARepeatedKeyPostsOnce(APICase):
     def test_salary_advance(self):
         uid = people.add_user(self.db, self.ctx, username="asst", full_name="A", password="Staff-Pass-2026",
                               role_code="assistant")
-        self.twice("/api/staff", {"action": "advance", "user_id": uid, "amount": 10000, "month": "2026-10",
+        self.twice("/api/staff", {"action": "advance", "user_id": uid, "amount": 10000, "month": local_today().isoformat()[:7],
                                   "paid_from": "outside"}, "a-1")
         self.assertEqual(self.count("SELECT count(*) FROM staff_advances"), 1)
 

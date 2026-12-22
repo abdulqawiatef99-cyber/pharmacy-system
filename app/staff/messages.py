@@ -139,7 +139,12 @@ def conversation(db: Database, ctx: Context, other: str, limit: int = 50, before
         params.append(at["at"])
     limit = max(1, min(int(limit), MAX_PAGE))
     rows = list(db.all(_COLUMNS + f" WHERE{where} ORDER BY m.rowid DESC LIMIT ?", (*params, limit + 1)))
-    return {"items": _shape(db, ctx, reversed(rows[:limit])), "more": len(rows) > limit}
+    page = rows[:limit]
+    # what he has not read above this page: his screen fetches it too, or «seen down to here» would cover what he never got
+    above = db.one("SELECT count(*) n FROM staff_messages WHERE org_id=? AND to_user=? AND from_user=? AND seen_at IS NULL"
+                   " AND rowid<(SELECT rowid FROM staff_messages WHERE id=?)",
+                   (ctx.org_id, ctx.user_id, other, page[-1]["id"]))["n"] if len(rows) > limit else 0
+    return {"items": _shape(db, ctx, reversed(page)), "more": len(rows) > limit, "unread_above": above}
 
 
 def tasks(db: Database, ctx: Context) -> dict:

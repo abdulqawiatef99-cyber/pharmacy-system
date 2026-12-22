@@ -36,7 +36,7 @@ class TestCiMinutes(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash") and os.name == "posix", "a Linux job's own shell line")
     def test_docs_only_changes_skip_the_tests_but_keep_the_check(self):
-        linux = self.ci[self.ci.index("\n  linux:\n"):self.ci.index("\n  windows:\n")]
+        linux = self.ci[self.ci.index("\n  linux:\n"):self.ci.index("\n  windows-tests:\n")]
         self.assertIn("No data files or secrets", linux)               # the secrets check always runs
         self.assertNotIn("if:", linux[linux.index("steps:"):])
         # green for documents only when the tests were skipped for that reason, and for code only when every part passed
@@ -81,8 +81,19 @@ class TestCiMinutes(unittest.TestCase):
             lower = commit(app__a="2")                            # another request, not in develop yet
             upper = commit(docs__a="2")                           # documents only, standing on it
             self.assertTrue(code(lower, upper, into="lower"))
+            undone = commit(app__a="1")                           # it also puts the code back as develop has it
+            self.assertTrue(code(lower, undone, into="lower"))    # merged after the other one, it takes that code out
+            git("checkout", "-q", upper)
             git("update-ref", "refs/remotes/origin/develop", lower)
             self.assertFalse(code(lower, upper))                  # once the code is in develop, it is documents only
+            git("checkout", "-q", "-b", "older", lower)            # documents only, and its base has moved on with code since
+            documents = commit(docs__c="1")
+            git("checkout", "-q", "develop")
+            moved = commit(app__c="1")
+            git("update-ref", "refs/remotes/origin/develop", moved)
+            self.assertFalse(code(moved, documents))
+            git("update-ref", "refs/remotes/origin/develop", lower)
+            git("checkout", "-q", upper)
             git("mv", "app/a.py", "docs/b.md")
             self.assertTrue(code(upper, commit(docs__a="3")))     # code moved into docs/ is code that is gone
             self.assertTrue(code(develop, upper, into="main"))    # a release is judged against main
@@ -90,13 +101,13 @@ class TestCiMinutes(unittest.TestCase):
             self.assertFalse(code(lower, upper, into="", event="push"))
 
     def test_windows_runs_only_where_it_matters(self):
-        win = self.ci[self.ci.index("\n  windows:\n"):]
+        win = self.ci[self.ci.index("\n  windows-tests:\n"):self.ci.index("\n  windows:\n")]
         self.assertIn("needs.changes.outputs.windows == 'true'", win)
         for path in ("app/printing/", "installer/", "scripts/windows/", "app/migrations/", "requirements"):
             self.assertIn(path, self.ci)
 
     def test_windows_fribidi_cache_key_is_the_vcpkg_recipe_not_the_date(self):
-        win = self.ci[self.ci.index("\n  windows:\n"):]
+        win = self.ci[self.ci.index("\n  windows-tests:\n"):self.ci.index("\n  windows:\n")]
         keys = [l.strip() for l in win.splitlines() if l.strip().startswith("key: fribidi-x64-windows")]
         self.assertEqual(len(keys), 1, win)                              # one cache, one key
         # what the build is made from: the vcpkg port (portfile, version, patches), hashed by the runner itself
@@ -113,12 +124,21 @@ class TestCiMinutes(unittest.TestCase):
         self.assertIn("format('unknown-{0}', github.run_id)", keys[0])
 
     def test_windows_fribidi_still_builds_on_a_miss_and_checks_a_hit(self):
-        win = self.ci[self.ci.index("\n  windows:\n"):]
+        win = self.ci[self.ci.index("\n  windows-tests:\n"):self.ci.index("\n  windows:\n")]
         self.assertIn('vcpkg.exe" install fribidi:x64-windows', win)      # the build is still there, for a miss
         self.assertIn("if ($dlls.Count -eq 0)", win)                      # ...and only the miss runs it
         self.assertIn("continue-on-error: true", win)                     # a cache outage cannot fail the job
         self.assertIn("features.check('fribidi')", win)                   # a hit is verified like a build
-        self.assertIn("timeout-minutes: 65", win)                         # the limit is not raised to hide the build
+        self.assertIn("timeout-minutes: 45", win)                         # the limit is not raised to hide the build
+
+    @unittest.skipUnless(shutil.which("bash") and os.name == "posix", "a Linux job's own shell line")
+    def test_the_windows_check_is_green_only_when_every_part_passed(self):
+        end = self.ci[self.ci.index("\n  windows:\n"):]
+        self.assertRegex(end, r"  windows:\n    needs: windows-tests\n    if: .*!cancelled\(\) && needs\.windows-tests\.result != 'skipped'")
+        ask = end[end.index("[ \"$PARTS\" = \"success\" ]"):].split("\n")[0]
+        for parts in ("success", "failure", "cancelled", "skipped", ""):
+            got = subprocess.run(["bash", "-c", ask], env={"PARTS": parts, "PATH": os.environ["PATH"]}).returncode == 0
+            self.assertEqual(got, parts == "success", parts)
 
     def test_runner_images_are_pinned(self):
         for f in WF.glob("*.yml"):

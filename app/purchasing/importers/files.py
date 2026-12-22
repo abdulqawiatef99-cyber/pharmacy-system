@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import zipfile
 
 from ...core.errors import ValidationFailed
+from ...core.messages import msg
 from ..model import ExtractedInvoice
 from .supplier_pdf import SupplierPdf
 from .table import grid_to_invoice
@@ -129,6 +131,8 @@ def read_csv(data: bytes) -> list[list]:
             break
         except UnicodeDecodeError:
             continue
+    if "\n" not in text:                          # saved on an old Mac: its lines end with \r alone
+        text = text.replace("\r", "\n")
     try:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=CSV_DELIMITERS)
     except csv.Error:
@@ -136,7 +140,10 @@ def read_csv(data: bytes) -> list[list]:
         # made it give up, and a ';' or tab file (Excel's CSV on many Arabic Windows setups) came out as
         # one column per line. Fall back to the delimiter found on the most lines.
         dialect = type("Guessed", (csv.excel,), {"delimiter": _guess_delimiter(text[:4096])})
-    return [row for row in csv.reader(io.StringIO(text), dialect)]
+    try:
+        return [row for row in csv.reader(io.StringIO(text), dialect)]
+    except csv.Error as e:                       # bytes that are no rows and cells, whatever the file is called
+        raise ValidationFailed(msg("purchase.file_not_table"), code="not_a_table") from e
 
 
 CSV_DELIMITERS = ",;\t|"
@@ -179,9 +186,29 @@ def _read_pdf(data: bytes, supplier: SupplierPdf | None = None) -> tuple[list[li
     has_text = sum(len(t.strip()) for t in texts) > 40
     if has_text and not grid:
         # text PDF without ruled tables: split lines on runs of 2+ spaces
-        import re
         grid = [re.split(r"\s{2,}", t.strip()) for t in texts if t.strip()]
     return grid, texts, has_text
+
+
+_PAGE = re.compile(rb"<(?:!doctype|html|svg)\b|</(?:html|head|body|script|style|table)\s*>", re.I)       # no sheet holds one
+_TAG_FIRST, _TAG_LAST = re.compile(rb"<[A-Za-z!?]"), re.compile(rb"(?:</[^<>]*|/)>\Z")
+
+
+def _is_page(data: bytes) -> bool:
+    """A web page, a drawing or an XML file: it holds what no sheet has, or begins with a tag and ends with one. A heading on top
+    of a sheet does neither: «<< فاتورة مبيعات >>», <Alpha Trade>, <b>Alpha</b>."""
+    text = data.strip(b"\xef\xbb\xbf \t\r\n")
+    return bool(_PAGE.search(text) or text[:2] in (b"<!", b"<?") or _TAG_FIRST.match(text) and _TAG_LAST.search(text[-200:]))
+
+
+def _text_invoice(data: bytes) -> ExtractedInvoice:
+    """What a text file says as a table, nothing when it is none. A page is never read: its script came out as the lines of an
+    invoice, and a scrap of its style sheet as the supplier's name."""
+    try:
+        rows = [] if _is_page(data) else read_csv(data)
+    except ValidationFailed:
+        rows = []
+    return grid_to_invoice(rows, "structured")
 
 
 def extract_structured(kind: str, data: bytes) -> ExtractedInvoice | None:
@@ -189,7 +216,7 @@ def extract_structured(kind: str, data: bytes) -> ExtractedInvoice | None:
     if kind == "excel":
         return grid_to_invoice(read_excel(data), "structured")
     if kind == "csv":
-        return grid_to_invoice(read_csv(data), "structured")
+        return _text_invoice(data)
     if kind == "pdf":
         supplier = SupplierPdf()
         grid, texts, has_text = _read_pdf(data, supplier)

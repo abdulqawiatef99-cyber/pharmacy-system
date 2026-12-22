@@ -33,6 +33,8 @@ saved without its list price has no discount (N9: never today's price).
 The whole-box rule (owner's note: «بعض الأصناف لو في منها رصيد شريط لو شريطين بنحتاج نوفر كمان علبة عشان أحياناً بعض
 العملاء بيطلبوا علبة») is the owner's switch too, off until he turns it on (keep_box): an item with strips left and no
 whole box here or coming gets one box, even when the strips cover the period. See _open_box for which items.
+What ran out and stopped selling (the owner's switch, off until he turns it on) comes as a list of its own beside the
+rows, "sold_out": see sold_out.py. Off, nothing of it is in the answer.
 """
 from __future__ import annotations
 
@@ -48,12 +50,12 @@ from math import floor
 
 from ..core import audit
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from ..core.messages import msg
+from ..core.messages import day_read, msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
                           real_discount_bp)
-from ..core.clock import local_today
+from ..core.clock import local_day_text, local_today
 
 PERIODS = (7, 14, 30)
 PERIOD_DEFAULT = 7
@@ -382,7 +384,7 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
             elif left > 0:
                 # nobody marked it for two weeks: no longer counted as coming, so it is shown (review c-purchasing 11)
                 ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
-                            "missing_packs": left, "why": "old_sent", "since": str(o["created_at"])[:10]})
+                            "missing_packs": left, "why": "old_sent", "since": local_day_text(o["created_at"])})
         elif ln["status"] in ("arrived", "partial"):
             # what came is counted until its invoice is entered (before or after the line was ticked)
             if left > 0:
@@ -398,6 +400,24 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
             ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
                         "missing_packs": int(ln["packs"]), "why": "na"})
     return on_order, arrived, ask
+
+
+def still_coming(db: Database, ctx: Context, item_id: str, today: date) -> int:
+    """Packs of one item that the open orders still wait for. What an invoice entered since the order covers has
+    arrived, whether anybody ticked the line or not, and a line ticked as partly arrived waits for the rest of it
+    (Codex on 919). The same orders, the same coverage and the same two weeks as `_tracked`."""
+    keep, recent = _now(today - timedelta(days=KEEP_DAYS)), _now(today - timedelta(days=SENT_DAYS))
+    lines = sorted(((str(o["created_at"]), o, ln) for o in _load(db, ctx.org_id) for ln in o.get("lines", [])
+                    if o.get("branch_id") == ctx.branch_id and str(o.get("created_at", "")) >= keep
+                    and ln["item_id"] == item_id and ln["status"] != "na"), key=lambda x: x[0])
+    if not lines:
+        return 0
+    invoices, covered = _invoiced(db, ctx, lines[0][0])[1].get(item_id, []), [0] * len(lines)
+    for same in (True, False):                       # the supplier's own invoices first, then anybody's
+        for n, (since, o, ln) in enumerate(lines):
+            covered[n] += _covered(invoices, since, int(ln["packs"]) - covered[n], o["supplier_id"] if same else None)
+    return sum(max(0, int(ln["packs"]) - max(int(ln.get("got") or 0), got)) for (since, _, ln), got in zip(lines, covered)
+               if ln["status"] == "partial" or ln["status"] == "sent" and since >= recent)
 
 
 # ------------------------------------------------------------------ the plausibility line (N1, review 15/12/2026)
@@ -728,7 +748,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     ctx.require("purchases.read")
     if scope not in ("default", "all"):
         raise ValidationFailed("نطاق غير صحيح")
-    from . import demand
+    from . import demand, sold_out
     from .service import Procurement
     clock = [time.perf_counter()]
     tm: dict[str, int] = {}
@@ -740,7 +760,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
 
     p = Procurement(db, today=today)
     today = p.today
-    o, b = ctx.org_id, ctx.branch_id
+    o = ctx.org_id
     m = demand.monthly(db, ctx, months=13, today=today)
     lap("sales_history")
     months = m["months"][:-1]                           # the 12 complete months
@@ -762,6 +782,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     lap("orders")
     see = ctx.can("costs.read")
     rule = keep_box_setting(db, o)
+    look, found = sold_out.enabled(db, o), []
     needed, counts = [], {"regular": 0, "semi": 0, "irregular": 0, "dead": 0, "hidden": 0}
     for it in items:
         iid, pk = it["id"], pack[it["id"]]
@@ -785,6 +806,9 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             month_qty = max(month_qty, 1)
         shown = asked or open_box or (steady and month_qty > 0)
         if not shown:
+            now_units = int(hist.get(m["months"][-1], {}).get("units", 0)) if look else 0
+            if look and on_hand <= 0 and not arrived and not on_order and sold_out.worth_a_look(units, now_units):
+                found.append((it, pk, units, now_units, expired, on_hand))
             if month_qty <= 0:
                 continue
             counts["hidden"] += 1
@@ -797,15 +821,20 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             qty = {k: max(v, 1) for k, v in qty.items()}     # a customer asked and nothing is coming: one box
         if open_box:
             qty = {k: max(v, 1) for k, v in qty.items()}
-        needed.append((it, pk, asked, units, cls, avg, expired, on_hand, arrived, on_order, qty, shown, open_box))
+        needed.append((it, pk, asked, units, cls, avg, expired, on_hand, arrived, on_order, qty, shown, open_box, None))
 
-    last, per = _purchases(db, ctx, today, sups, {it["id"] for it, *_ in needed})
+    last, per = _purchases(db, ctx, today, sups, {it["id"] for it, *_ in needed + found})
     lap("purchases")
+    ran_out = []
+    if look:
+        needed += sold_out.pick(db, ctx, found, months=months, cut=m["cutoff"], last=last, today=today)
+        lap("sold_out")
     ceiling = discount_ceiling(db, o) if see else None
     rows, odd_of = [], {}
-    for it, pk, asked, units, cls, avg, expired, on_hand, arrived, on_order, qty, shown, open_box in needed:
+    for it, pk, asked, units, cls, avg, expired, on_hand, arrived, on_order, qty, shown, open_box, gone in needed:
         iid = it["id"]
-        counts[cls] += 1
+        if gone is None:
+            counts[cls] += 1
         histories = per.get(iid, {})
         if ceiling is not None:                    # the owner's switch is on (and he may read costs)
             _judge([recs[0] for recs in histories.values()], ceiling, it["public_price"])
@@ -852,6 +881,8 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
                    f" ({sum(1 for u in units[-3:] if u > 0)} من آخر 3)"]
         if avg:
             reasons.append(f"متوسط الشهر {float(avg) / pk:.1f} علبة")
+        if gone is not None:
+            reasons = gone["reasons"]
         if asked:
             reasons.append("مسجل ناقصًا (كشكول النواقص / طلب عميل)")
         if open_box:
@@ -861,7 +892,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
         if on_order:
             reasons.append(f"متطلب ولسه موصلش: {on_order} وحدة")
         for a in stale.get(iid, ()):
-            reasons.append(f"طلبية قديمة من {a['supplier'] or ''} ({a['since']}) لسه «اتبعتت»: {a['missing_packs']} علبة"
+            reasons.append(f"طلبية قديمة من {a['supplier'] or ''} ({day_read(a['since'])}) لسه «اتبعتت»: {a['missing_packs']} علبة"
                            f" مش محسوبة في الطريق بعد {SENT_DAYS} يوم")
         if expired:
             reasons.append(f"منتهي ومش محسوب: {expired} وحدة")
@@ -880,14 +911,15 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
         side = [{k: v for k, v in x.items() if k not in ("unsure", "raw_name", "_prev_ok")} for x in side]
         if best:
             best = {k: v for k, v in best.items() if k not in ("unsure", "raw_name", "_prev_ok")}
-        rows.append({"unsure_raw": unsure_raw, "item_id": iid, "code": it["code"], "label": it["name_en"] or it["name_ar"], "pack_size": pk,
+        (rows if gone is None else ran_out).append({"unsure_raw": unsure_raw, "item_id": iid, "code": it["code"], "label": it["name_en"] or it["name_ar"], "pack_size": pk,
                      "public_price": price, "on_hand": on_hand, "arrived": arrived, "on_order": on_order,
                      "expired": expired, "units": units, "avg_month": round(float(avg), 2), "class": cls,
                      "qty": qty, "asked": asked, "shown": shown, "supply": not it["drug"], "flags": flags,
                      "implausible_discount": bool(odd), "open_box": open_box,
                      "keep_box": rule["items"].get(iid) if rule["enabled"] else None,
-                     "suppliers": side, "best": best, "last": lst, "reasons": reasons})
-    rows.sort(key=lambda r: (not r["asked"], -(r["public_price"] or 0) * r["qty"]["30"], r["label"] or ""))
+                     "suppliers": side, "best": best, "last": lst, "reasons": reasons, **(gone["row"] if gone else {})})
+    for part in (rows, ran_out):
+        part.sort(key=lambda r: (not r["asked"], -(r["public_price"] or 0) * r["qty"]["30"], r["label"] or ""))
     # the plan's check list for discounts, in the rows' order: what to look at on which old invoice
     check_discounts = [{"item_id": r["item_id"], "label": r["label"], "supplier_id": rec["supplier_id"],
                         "supplier": rec["supplier"], "estock_supplier_id": rec.get("estock_supplier_id"),
@@ -904,7 +936,8 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
     used = sorted({(r["best"] or {}).get("supplier_id") for r in rows} - {None},  # empty without costs.read
                   key=lambda s: sups[s]["name"] if s in sups else "")
     lap("rows")
-    return {"rows": rows, "months": months, "periods": list(PERIODS), "period_default": PERIOD_DEFAULT,
+    return {"rows": rows, **({"sold_out": ran_out} if look else {}),
+            "months": months, "periods": list(PERIODS), "period_default": PERIOD_DEFAULT,
             "counts": counts, "ask_about": ask_about, "check_names": check, "expensive_from": expensive_from,
             "keep_box": {"enabled": rule["enabled"], "can_switch": bool(ctx.is_owner and ctx.can("settings.manage")),
                          "can_pick": ctx.can("purchases.approve"), "own": len(rule["items"])},
