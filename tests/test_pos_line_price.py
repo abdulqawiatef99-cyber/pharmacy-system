@@ -38,7 +38,7 @@ class TestLinePrice(unittest.TestCase):
                                                 "15.00", "1 علبة × 96.00<br>1 علبة × 102.00", "33.34"])
 
     def test_the_cart_uses_it(self):
-        self.assertIn('<td class="num">${linePrice(l)}</td>', JS)
+        self.assertIn('<td class="num c-price">${linePrice(l)}</td>', JS)
         self.assertNotIn("l.allocations.map((a) => money(a.unit_price))", JS)
 
 
