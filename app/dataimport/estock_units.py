@@ -17,16 +17,15 @@ place that reads the lines of an invoice with their returns, for the order's dem
 """
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import NamedTuple
 
 PER_BOX, SMALLEST = "per_box", "smallest"      # what sale_unit_change counts
-CLEAR = 0.15              # said plainly: the price or the cost is within about 15% of a whole box's at this unit,
-APART = 0.40              # and at any other unit of the item both are at least half as far off again
-DISCOUNTED = 0.70         # a return's price beside its own sale's: the same day's price, down to half of it
+CLEAR = Decimal("1.16")   # said plainly: at this unit the price or the cost makes a whole box's, 16% more or less,
+APART = Decimal("1.5")    # and at any other unit of the item both are at least half as far off again
+DISCOUNTED = Decimal(2)   # a return's price beside its own sale's: the same day's price, down to half of it
 VOTES, SHARE = 20, 0.9    # clear lines needed before the column is believed, and the share that must agree
 PROOF = 5                 # of them, lines where it had to say more than 1: a column of ones fits every whole box
 SAMPLE = 5000             # the newest lines: the nearest to the item card's present price
@@ -65,19 +64,19 @@ def _factor(v) -> int | None:
 
 
 def _nearest(units: tuple[int, ...], box: Decimal, cost: Decimal, price: Decimal, paid: Decimal,
-             clear: float = CLEAR) -> tuple[int, bool]:
+             clear: Decimal = CLEAR) -> tuple[int, bool]:
     """(the unit whose price and cost come nearest to a whole box's, whether they say it plainly). Two witnesses, as
     a line may be sold at cost or before a price rise: the better one leads, the other breaks a tie."""
     far = []
     for n in units:
-        gaps = [abs(math.log(float(of_line) * n / float(of_box)))
-                for of_line, of_box in ((price, box), (paid, cost)) if of_line > 0 and of_box > 0]
-        if gaps:
-            far.append((min(gaps), max(gaps), n))
+        off = sorted(max(whole, of_box) / min(whole, of_box)              # how many times too much or too little
+                     for whole, of_box in ((price * n, box), (paid * n, cost)) if whole > 0 and of_box > 0)
+        if off:
+            far.append((off[0], off[-1], n))
     if not far:
         return 1, False
-    best = min(far, key=lambda x: (x[0] + x[1] / 4, x[2]))
-    return best[2], best[0] <= clear and all(x[0] - best[0] >= APART for x in far if x is not best)
+    best = min(far, key=lambda x: (x[0] ** 4 * x[1], x[2]))
+    return best[2], best[0] <= clear and all(x[0] >= APART * best[0] for x in far if x is not best)
 
 
 class SoldUnits:
@@ -139,7 +138,8 @@ class SoldUnits:
         units, box, cost = self.items.get(ident(pid), ((1,), Decimal(0), Decimal(0)))
         f = _factor(factor)
         if f and self.reading == PER_BOX:
-            return f, True
+            # a unit the card does not have is the line's best word, and known only when the price agrees (Codex on 913)
+            return f, f in units or _nearest((f,), box, cost, number(price), number(paid))[1]
         n, plain = _nearest(units, box, cost, number(price), number(paid)) if len(units) > 1 else (1, True)
         if f and self.reading == SMALLEST and units[-1] % f == 0 and units[-1] // f in units:
             # counted on the item's card as it is today: a price that plainly says another unit means it has changed since
@@ -161,11 +161,12 @@ class SoldUnits:
         of: dict[str, list] = defaultdict(list)
         for i, r in enumerate(lines):
             of[ident(r["product_id"])].append(i)
-        back = [self._back(r, r, n, boxes[i]) for i, (r, (n, _)) in enumerate(zip(lines, sold))]
+        back = [self._back(r, r, n, boxes[i], (1, number(r["back_amount"]))) for i, (r, (n, _)) in enumerate(zip(lines, sold))]
         more, sure = [Fraction(0)] * len(lines), [known for _, known in back]
         for pid, at in of.items():
             first, whole = at[0], sum(boxes[i] for i in at)
-            said = [self._back(d, lines[first], sold[first][0], whole) for d in docs if ident(d["product_id"]) == pid]
+            said = [self._back(d, lines[first], sold[first][0], whole, (number(d["back_amount"]),))
+                    for d in docs if ident(d["product_id"]) == pid]
             rest = sum(q for q, _ in said) - sum(back[i][0] for i in at)
             for i in at:
                 more[i] = max(Fraction(0), min(rest, boxes[i] - back[i][0]))
@@ -173,11 +174,13 @@ class SoldUnits:
                 sure[i] = sure[i] and all(known for _, known in said)
         return [Line(n, known and sure[i], boxes[i], back[i][0], more[i]) for i, (n, known) in enumerate(sold)]
 
-    def _back(self, r, line, sold_in: int, sold: Fraction) -> tuple[Fraction, bool]:
+    def _back(self, r, line, sold_in: int, sold: Fraction, per: tuple) -> tuple[Fraction, bool]:
         """(the boxes that came back, whether their unit is known). The return's own column says the unit; else it is
-        the one that does not give back more than was sold, at the price it was sold at; else the sale's, as a guess."""
-        amount = number(r["back_amount"])
-        if amount <= 0:
+        the one that does not give back more than was sold, at the price it was sold at; else the sale's, as a guess.
+        per: how many units its back_price may be for. A document keeps the money of all that came back (each of the 21 of
+        more than one, of 134 read from the pharmacy's history on 22/12/2026: 2 strips at 23.00 are 46.00); what the
+        column holds on a sale line is not checked yet."""
+        if number(r["back_amount"]) <= 0:
             return Fraction(0), True
         if self.reading and _factor(r["back_unit_change"]):
             n, known = self.per_box(ident(line["product_id"]), r["back_unit_change"], None, None)
@@ -187,8 +190,8 @@ class SoldUnits:
         fit = tuple(n for n in sorted(units) if self.boxes(r["back_amount"], n) <= sold)
         price, whole = number(r["back_price"]), number(line["sell_price"]) * sold_in
         if len(fit) > 1 and price > 0 and whole > 0:
-            n, plain = _nearest(fit, whole, Decimal(0), price, Decimal(0), DISCOUNTED)
-            fit = (n,) if plain else fit
+            told = {n for n, plain in (_nearest(fit, whole, Decimal(0), price / q, Decimal(0), DISCOUNTED) for q in per) if plain}
+            fit = tuple(told) if len(told) == 1 else fit
         return (self.boxes(r["back_amount"], fit[0]), True) if len(fit) == 1 else (self.boxes(r["back_amount"], sold_in), False)
 
     def said(self) -> dict:
