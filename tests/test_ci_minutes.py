@@ -86,6 +86,14 @@ class TestCiMinutes(unittest.TestCase):
             git("checkout", "-q", upper)
             git("update-ref", "refs/remotes/origin/develop", lower)
             self.assertFalse(code(lower, upper))                  # once the code is in develop, it is documents only
+            git("checkout", "-q", "-b", "older", lower)            # documents only, and its base has moved on with code since
+            documents = commit(docs__c="1")
+            git("checkout", "-q", "develop")
+            moved = commit(app__c="1")
+            git("update-ref", "refs/remotes/origin/develop", moved)
+            self.assertFalse(code(moved, documents))
+            git("update-ref", "refs/remotes/origin/develop", lower)
+            git("checkout", "-q", upper)
             git("mv", "app/a.py", "docs/b.md")
             self.assertTrue(code(upper, commit(docs__a="3")))     # code moved into docs/ is code that is gone
             self.assertTrue(code(develop, upper, into="main"))    # a release is judged against main

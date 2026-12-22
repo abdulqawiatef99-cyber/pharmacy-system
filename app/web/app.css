@@ -1240,8 +1240,9 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .sbk-sugg { border: 1px dashed var(--ai); background: var(--ai-bg); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
 /* تلميح فاتورة الشراء: نص خفيف بجانب العلامة، مختلف عن الشارات عمدًا (الفاتورة ليست علامة «وصل») */
 .sbk-hint { font-size: .85em; color: var(--ink-soft, var(--ink)); font-style: italic; }
-.sbk-unsent { background: var(--danger-bg, #fdecec); border: 1px solid var(--danger, #b3261e); border-radius: 8px;
-  padding: 4px 8px; margin-block-end: 6px; display: flex; gap: 8px; align-items: center; }
+.sbk-unsent { background: var(--err-bg); border: 1px solid var(--err); border-radius: 8px;
+  padding: 4px 8px; margin-block-end: 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sbk-unsent span { overflow-wrap: anywhere; min-width: 0; }
 .sbk-composer { position: sticky; inset-block-end: 0; }
 .sbk-replybar { display: flex; gap: 8px; align-items: center; background: var(--brand-soft); border-radius: 8px;
   padding: 4px 8px; margin-block-end: 6px; }
@@ -1279,4 +1280,26 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 @media (max-width: 768px) {
   .stm-cols { grid-template-columns: minmax(0, 1fr); }
   .stm-open .stm-people { display: none; }
+}
+
+/* a hidden supplier select in a wide table is cut off with the table: it used to widen the whole page on a phone */
+.tablewrap td:has(> .spHide) { position: relative; }
+
+/* «أصناف خلصت ووقف بيعها»: the twelve months as small figures; on a phone one block for each item, not a wide table */
+.prMon { display: grid; grid-template-columns: repeat(12, minmax(1.5em, 1fr)); gap: 2px; text-align: center; }
+.prMon small, .prSoldT .lbl { display: block; color: var(--muted); }
+@media (min-width: 701px) {
+  .prSoldT .lbl { display: none; }
+  .prSoldT td:first-child { min-width: 230px; }
+  .prSoldT td:nth-child(5) { min-width: 210px; }
+  .prSoldT .sp { min-width: 11em; }
+}
+@media (max-width: 700px) {
+  .prSoldT thead { display: none; }
+  .prSoldT tbody tr:nth-child(even) > td { background: none; }
+  .prSoldT tr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; padding: 10px 0; align-items: end;
+    border-bottom: 2px solid var(--line); }
+  .prSoldT td { border: 0; padding: 0; text-align: start; }
+  .prSoldT td.w { grid-column: 1 / -1; }
+  #app .prSoldT :is(.btn, input) { min-height: 44px; }
 }

@@ -299,6 +299,8 @@ class TestAWrongShapeIsRefusedInWords(APICase):
         number of thousands of digits, and bytes that are no text."""
         for method, path, body in (("POST", "/api/sales", {"customer_id": ["x"]}), ("POST", "/api/purchases", {"supplier_id": ["x"]}),
                                    ("POST", "/api/customers", {"name": "Two", "notes": ["x"]}), ("POST", "/api/customers", {"name": "Two", "phone": 5}),
+                                   ("PATCH", f"/api/customers/{self.cus}", {"notes": {"a": 1}}), ("PATCH", f"/api/customers/{self.cus}", {"phone2": ["x"]}),
+                                   ("POST", "/api/suppliers", {"name": "S2", "phone": ["x"]}), ("POST", "/api/suppliers", {"name": ["x"]}),
                                    ("POST", f"/api/suppliers/{self.sup}/pay", {"amount": 100, "method": "drawer", "ref": ["x"]}),
                                    ("POST", "/api/customers", {"name": "a\ud83d"}), ("POST", "/api/customers", {"name": "x", "tags": ["\udc00"]})):
             self.refused(method, path, body)

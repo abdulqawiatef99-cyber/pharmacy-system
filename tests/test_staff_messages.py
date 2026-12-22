@@ -110,6 +110,18 @@ class TestMessages(Base):
                 break
         self.assertEqual(got, list("0123456"))
 
+    def test_a_page_says_how_many_he_has_not_read_above_it(self):
+        self.say(self.m, self.a, "من غيره")                                 # another sender's and his own are not counted
+        ids = [self.say(self.ctx, self.a, str(n))["id"] for n in range(8)]
+        self.say(self.a, self.ctx, "رد")
+
+        def above(**page):
+            return sm.conversation(self.db, self.a, self.ctx.user_id, **page)["unread_above"]
+        self.assertEqual((above(limit=4), above(limit=2, before=ids[4]), above(limit=9)), (5, 2, 0))
+        sm.seen(self.db, self.a, ids[3])
+        self.assertEqual((above(limit=4), above(limit=2, before=ids[4])), (1, 0))
+        self.assertEqual(sm.conversation(self.db, self.ctx, self.a.user_id, limit=4)["unread_above"], 0)
+
     def test_a_reply_quotes_and_the_newest_conversation_is_first(self):
         x = self.say(self.ctx, self.a, "س" * 300)
         y = self.say(self.a, self.ctx, "حاضر", reply_to=x["id"])

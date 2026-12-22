@@ -58,7 +58,7 @@ jobs:
           LAND=$BASE
           if [ "$EVENT" = "pull_request" ] && [ "$INTO" != "main" ]; then LAND=$(git merge-base origin/develop "$HEAD") || LAND=""; fi
           if [ "$EVENT" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ -z "$LAND" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
-             || ! files=$(git diff --name-only --no-renames "$BASE" "$HEAD" && git diff --name-only --no-renames "$LAND" "$HEAD"); then
+             || ! files=$(git diff --name-only --no-renames "$BASE...$HEAD" && git diff --name-only --no-renames "$LAND" "$HEAD"); then
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "windows=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "$files"

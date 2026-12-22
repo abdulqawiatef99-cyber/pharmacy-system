@@ -25,6 +25,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales.service import cost_piasters, local_today
@@ -539,7 +540,7 @@ class Counting:
                              after={"entry_id": eid, "item_id": item_id, "batch_id": batch_id,
                                     "expiry_date": lot["expiry_date"], "reason": reason})
                 notify.emit(self.db, ctx, "expired_stock_accepted", "warning",
-                            f"جرد تشغيلة منتهية: {item['name_en'] or item['name_ar']} ({lot['expiry_date']})",
+                            f"جرد تشغيلة منتهية: {item['name_en'] or item['name_ar']} ({day_read(lot['expiry_date'])})",
                             reason, "batch", batch_id)
             if item_total > COUNT_REASON_ABOVE:      # the figure that needed the reason: the item's total
                 audit.record(self.db, ctx, "count.large_entry", "count_session", sid,
@@ -742,7 +743,7 @@ class Counting:
                                 "expiry_date": lot["expiry_date"], **({"reason": reason} if expired else {})})
             if expired:
                 notify.emit(self.db, ctx, "expired_stock_accepted", "warning",
-                            f"زيادة جرد على تشغيلة منتهية: {lot['batch_no'] or 'بدون رقم'} ({lot['expiry_date']})",
+                            f"زيادة جرد على تشغيلة منتهية: {lot['batch_no'] or 'بدون رقم'} ({day_read(lot['expiry_date'])})",
                             reason, "batch", batch_id)
         return {"item_id": item_id, "batch_id": batch_id, "batch_no": lot["batch_no"],
                 "expiry_date": lot["expiry_date"], "expiry_precision": lot["expiry_precision"]}
