@@ -33,8 +33,8 @@ class TestRegeneratingNarrower(ReversalCase):
         with self.assertRaises(Conflict) as e:                       # the screen's read is refused first
             hk.claim(self.db, self.ctx, "shibin", "2026-02-20", "2026-02-28", regen=feb["saved"]["id"])
         self.assertEqual(e.exception.code, "claim_regen_narrower")
-        self.assertIn("2026-02-01", str(e.exception))                # the days the issued claim covers
-        self.assertIn("2026-02-28", str(e.exception))
+        self.assertIn("01/02/2026", str(e.exception))                # the days the issued claim covers
+        self.assertIn("28/02/2026", str(e.exception))
         with self.assertRaises(Conflict) as e:                       # and the write, not only the read
             self.issue("2026-02-20", "2026-02-28", regen=feb["saved"]["id"], note="تضييق الفترة")
         self.assertEqual(e.exception.code, "claim_regen_narrower")
