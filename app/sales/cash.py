@@ -500,7 +500,7 @@ class CashDrawer:
         if amount > DRAWER_MAX:
             raise _too_large()
         if len((note or "").strip()) < 3:
-            raise ValidationFailed("اكتب سبب الحركة")
+            raise ValidationFailed(msg("cash.movement_reason_required"))
         with self.db.transaction():
             shift = record(self.db, ctx, -amount if kind == "payout" else amount, kind, note=note.strip())
             audit.record(self.db, ctx, f"cash.{kind}", "cash_shift", shift, after={"amount": amount, "note": note})
@@ -602,7 +602,7 @@ class CashDrawer:
             expected = self._expected(sid)
             diff = counted_cash - expected
             if diff and ctx.can("cash.see_expected") and len((note or "").strip()) < 3:
-                raise ValidationFailed("يوجد فرق في الخزينة؛ اكتب سببه قبل الإغلاق", code="difference_note_required",
+                raise ValidationFailed(msg("cash.difference_note_required"), code="difference_note_required",
                                        details={"expected": expected, "difference": diff})
             # A close that leaves the next shift short does not pass on its own either: the owner's rule is a
             # confirmation AND a written reason, so the reason is what lets the close through — three characters at

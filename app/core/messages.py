@@ -531,6 +531,14 @@ MESSAGES.update({
         "ar": "الشيفت غير موجود: حدّث شاشة «الشيفت» واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the Shift screen and pick the open shift",
     },
+    "cash.movement_reason_required": {
+        "ar": "اكتب سبب الحركة",
+        "en": "Enter the reason for the movement",
+    },
+    "cash.difference_note_required": {
+        "ar": "يوجد فرق في الخزينة؛ اكتب سببه قبل الإغلاق",
+        "en": "There is a difference in the drawer: enter its reason before closing",
+    },
     "cash.movement_invalid": {
         "ar": "بيانات الحركة غير صحيحة: اكتب المبلغ والسبب ثم أعد التسجيل",
         "en": "The movement data is not valid: enter the amount and the reason, then record it again",
@@ -678,6 +686,10 @@ MESSAGES.update({
         "ar": "الملاحظة يجب أن تكون نصًا",
         "en": "The note must be text",
     },
+    "shift.float_total_too_large": {
+        "ar": "الفكة أكبر من 10,000 ج: راجع الأرقام",
+        "en": "The float is more than 10,000 EGP: check the numbers",
+    },
     "shift.not_found": {
         "ar": "الشيفت غير موجود: حدّث الشاشة واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the screen and pick the open shift",
@@ -717,6 +729,14 @@ MESSAGES.update({
     "register.no_branch": {
         "ar": "لا يوجد فرع متاح: اطلب من المالك إضافة فرع قبل إضافة خزينة",
         "en": "No branch available: ask the owner to add a branch before adding a drawer",
+    },
+    "register.name_required": {
+        "ar": "اكتب اسم الخزينة",
+        "en": "Enter the drawer name",
+    },
+    "register.owner_only": {
+        "ar": "ربط الأجهزة وتعديل الأدراج للمالك أو المدير",
+        "en": "Only an owner or manager can link devices and edit drawers",
     },
     "register.name_invalid": {
         "ar": "اسم الخزينة من حرف واحد إلى 80 حرفًا: اكتب اسمًا أقصر",
