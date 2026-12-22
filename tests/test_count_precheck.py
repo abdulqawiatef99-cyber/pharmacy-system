@@ -5,10 +5,12 @@ unclear: every problem on its own line, with where that line is fixed — never 
 reads only and changes no approval rule: what it calls an error is exactly a line approve() refuses today,
 and everything else is a note the approval accepts.
 """
+from datetime import timedelta
 from decimal import Decimal
 
 from app.catalog import service as cat
 from app.core import accounts
+from app.core.clock import local_today
 from app.core.errors import Conflict, Forbidden, ValidationFailed
 from app.inventory import service as inv
 from app.inventory.counting import Counting
@@ -23,8 +25,8 @@ class CountCase(DBTestCase):
         self.b = cat.create_item(self.db, self.ctx, {"name_en": "Cataflam 50mg 20 tab", "location": "B2"})
         self.n = cat.create_item(self.db, self.ctx, {"name_en": "NoCost 10 tab", "location": "C3"})
         with self.db.transaction():
-            self.ba1 = inv.get_or_create_batch(self.db, self.ctx, self.a, "OLD", "2027-01-31")
-            self.ba2 = inv.get_or_create_batch(self.db, self.ctx, self.a, "NEW", "2028-01-31")
+            self.ba1 = inv.get_or_create_batch(self.db, self.ctx, self.a, "OLD", (local_today() + timedelta(days=60)).isoformat())
+            self.ba2 = inv.get_or_create_batch(self.db, self.ctx, self.a, "NEW", (local_today() + timedelta(days=400)).isoformat())
             # an expired lot with nothing in it: a surplus counted at item level then has no lot to belong to
             self.gone = inv.get_or_create_batch(self.db, self.ctx, self.b, "GONE", "2020-01-31")
             for item, batch, q in ((self.a, self.ba1, 10), (self.a, self.ba2, 10), (self.b, None, 5)):
