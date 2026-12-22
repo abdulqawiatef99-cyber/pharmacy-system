@@ -19,6 +19,8 @@
       <a href="#/purchases" data-nav="purchases">الشراء</a>
       <a href="#/items" data-nav="items">الأصناف</a>
       <a href="#/counts" data-nav="counts">الجرد</a>
+      <!-- The links in this menu are not rendered while it is closed: a browser test or a screenshot script opens a
+           screen by its own address (for example #/system) instead of clicking here. See docs/UI-NAV.md. -->
       <details class="more" id="navMore"><summary>المزيد <span id="updBadge" class="badge b-warn" hidden>تحديث</span><span id="bkBadge" class="badge b-err" hidden>النسخة</span></summary>
         <div class="menu">
           <a href="#/shift" data-nav="shift">الشيفت والخزينة</a>
@@ -29,7 +31,7 @@
           <a href="#/transfers" data-nav="transfers" id="navTransfers" hidden>مراجعة التحويلات</a>
           <a href="#/profit" data-nav="profit" id="navProfit">الربح</a>
           <a href="#/shortages" data-nav="shortages">النواقص</a>
-          <a href="#/shortage-book" data-nav="shortage-book" id="navShortageBook">كشكول النواقص</a>
+          <a href="#/shortage-book" data-nav="shortage-book" id="navShortageBook">كشكول النواقص <span id="sbkBadge" class="badge b-err" hidden></span></a>
           <a href="#/suppliers" data-nav="suppliers">الموردون وحساباتهم</a>
           <a href="#/supplier-returns" data-nav="supplier-returns" id="navSupRet" hidden>مرتجعات للموردين</a>
           <a href="#/procurement" data-nav="procurement">الطلبية</a>
@@ -60,6 +62,7 @@
   <a href="#/reports" id="alertBar" class="alertbar noprint" role="status" aria-live="polite" hidden></a>
   <div id="toast" role="status" hidden></div>
   <script src="/static/scan.js" defer></script>
+  <script src="/static/barcode-engine.js" defer></script>
   <script src="/static/app.js" type="module"></script>
 </body>
 </html>

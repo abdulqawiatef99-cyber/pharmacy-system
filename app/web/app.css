@@ -189,6 +189,23 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
   .lines td input { min-width: 0; }
 }
 .scanvideo { width: 100%; max-height: 50vh; border-radius: 10px; margin-top: 8px; }
+/* The camera is for the phone: the counter PC has a hardware scanner and a cashier who knows that screen, so
+   nothing new appears on it (plan, section 6). Under 700px it is 44x44 and shares the search row, where it adds no
+   height and covers nothing - measured in test_barcode_camera_layout at 390x650. */
+.scan-btn { display: none; }
+@media (max-width: 700px) { .scan-btn { display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0; } }
+/* .btn and .pos-actions .btn set 40px and outrank one class: the id is what makes the measured height 44 */
+#posCam, #qaCam { min-height: 44px; min-width: 44px; }
+#posCam { flex: 0 0 auto; align-self: center; }
+/* the camera shares the search row with the field: it sits beside the field instead of under it (a button in the
+   search column cost a whole extra row on a 390x650 phone) */
+.pos-search-row { display: flex; gap: 6px; align-items: center; }
+.pos-search-row input { flex: 1 1 auto; min-width: 0; }
+.scan-dialog { padding: 14px; }
+.scan-box h3 { margin: 0; font-size: 1rem; }
+.scan-box video { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; display: block; margin-top: 8px; }
+.scan-hint { margin: 8px 0 0; font-weight: 600; }
 /* the count screen's own list of items: it scrolls inside a bounded box (the sticky header stays put) instead of
    growing the page with every item, so 379 items or 30,000 leave the page the same length; the variance box still
    sits below it on the page, as it did before */
@@ -629,7 +646,14 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .pos-work .tabs { flex: none; max-block-size: 6rem; margin: 0; overflow: auto; }
 .pos-work .tab, #pTabs .tab { padding-block: 4px; min-height: 32px; }
 .pos-entry { flex: none; }
-.pos-entry > label + label { display: block; margin-block-start: 4px; }
+.pos-entry > label.small { display: block; margin-block-start: 4px; }
+/* زر كشكول النواقص في شاشة البيع: في سطر البحث نفسه، بجانب الخانة لا تحتها، فلا يأخذ سطرًا من الفاتورة
+   (test_invoice_viewport: شاشة الكاشير تحتفظ بسطورها). */
+.pos-search-row #posQ { min-inline-size: 0; }
+.pos-book { flex: none; min-block-size: 32px; padding-inline: 8px; white-space: nowrap; }
+/* a phone's search row already holds the camera: with both, the field was 82px wide. There the book opens from the
+   menu, until the phone's own sale screen gives it a place */
+@media (max-width: 700px) { .pos-book { display: none; } }
 .pos-work #posQ { min-height: 44px; padding-block: 5px; }
 .pos-work #posRes { flex: none; max-block-size: 24dvh; overflow: auto; }
 .pos-work #posRes:empty, #posSafety:empty, #qaErr:empty { display: none; }
@@ -816,6 +840,111 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-bar #posDone { white-space: normal; }
 }
 
+/* ---------------------------------------------------------------- شاشة البيع في الموبايل (390px)
+   «قرار المدير والنماذج، المالك لسه ماجربوش». Measured on this branch before this block, 390x650 with six
+   lines: the cart table was 740px wide inside a 352px pane, so the quantity cell sat at x -18..164, the price at
+   -78..-18, the discount at -263..-154, the line total at -324..-263 and ✕ at -369..-324 — off the screen behind a
+   horizontal scroll, and the cashier read the name column only. Hit areas were −/+ 36x18, ✕ 29x18, the discount
+   fields 72x32, the quantity field 46x32, the tabs 37 high and «إتمام البيع» 111x36.
+   This block is the phone alone: no rule here reaches a screen wider than 700px, and every rule is measured by
+   tests/test_pos_phone_layout.py at 390x650 and 1280x1024. */
+@media screen and (max-width: 700px) {
+  /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
+     whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
+     thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on
+     the last band, with the expiry badge beside the name. */
+  #posCart .cart { display: block; inline-size: 100%; min-inline-size: 0; border-collapse: separate; }
+  #posCart .cart thead { display: none; }
+  #posCart .cart tbody { display: block; }
+  #posCart .cart tbody tr {
+    display: grid; align-items: center; gap: 1px 6px; padding: 1px 4px;
+    grid-template-columns: minmax(8.5rem, 1fr) auto auto auto;
+    grid-template-areas: "name name name rm" "qty qty qty qty" "disc price exp total";
+    border-block-end: 1px solid var(--line);
+  }
+  #posCart .cart tbody tr:nth-child(even) { background: var(--zebra); }
+  #posCart .cart tbody tr:nth-child(even) > td { background: none; }
+  #posCart .cart tbody tr > td { display: block; min-inline-size: 0; padding: 0; border: 0; vertical-align: top; }
+  /* the name band is one 44px row: the line's name (clamped to two lines) and the stock figure beside it, never on a
+     line of its own - that second line was what made a long Arabic name's card 157px instead of 137px. */
+  #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
+  #posCart .cart tbody tr > td.c-name > .name-line { flex: 1 1 auto; min-inline-size: 0; }
+  #posCart .cart tbody tr > td.c-name > .muted.small { flex: none; white-space: nowrap; }
+  #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  #posCart .cart tbody tr > td.c-price { grid-area: price; }
+  #posCart .cart tbody tr > td.c-exp { grid-area: exp; }
+  #posCart .cart tbody tr > td.c-disc { grid-area: disc; }
+  #posCart .cart tbody tr > td.c-total { grid-area: total; }
+  #posCart .cart tbody tr > td.c-rm { grid-area: rm; justify-self: end; }
+  #posCart .cart tbody tr > td.c-empty { grid-column: 1 / -1; }
+  /* the E-Stock look adds columns and changes their order: the cells are named, so each still lands in its own place,
+     and the three it adds are already on the card (the unit beside the quantity) or one tap away (the item card) */
+  #posCart .cart tbody tr > td:is(.c-unit, .c-stock, .c-gross) { display: none; }
+  /* every figure on the card says what it is: the header row is gone on the phone */
+  #posCart .cart tbody tr > td:is(.c-price, .c-exp, .c-disc, .c-total) {
+    font-size: var(--table-small); line-height: 1.2;
+  }
+  #posCart .cart tbody tr > td:is(.c-price, .c-exp, .c-disc, .c-total)::before {
+    display: block; font-size: var(--table-small); color: var(--muted); line-height: 1.2;
+  }
+  #posCart .cart tbody tr > td.c-price::before { content: "\0627\0644\0633\0639\0631"; }
+  #posCart .cart tbody tr > td.c-exp::before { content: "\0627\0644\0635\0644\0627\062d\064a\0629"; }
+  /* the discount cell carries its own two suffixes (the currency and the percent sign), so the word «الخصم» is the
+     one label the phone card drops: it was a 16px line of its own under a 44px pair of fields. */
+  #posCart .cart tbody tr > td.c-disc { display: flex; align-items: center; }
+  #posCart .cart tbody tr > td.c-disc::before { display: none; }
+  #posCart .cart tbody tr > td.c-total::before { content: "\0627\0644\0625\062c\0645\0627\0644\064a"; }
+  /* the line's own name is the way into the item card on the phone («قرار المدير والنماذج، المالك لسه ماجربوش»): the separate «كارت الصنف»
+     button cost a whole 44px line of the card, so it is hidden here and the name itself is the 44px target. The
+     dotted underline is the hint; the press itself asks for the width (app.js renderCart). */
+  #posCart .cart td button[data-pos-card] { display: none; }
+  #posCart .cart .name-line[data-name-card] {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    min-block-size: 44px; max-block-size: 44px; cursor: pointer;
+    font-size: var(--table-small); line-height: 1.2;
+    text-decoration: underline dotted; text-underline-offset: 3px;
+  }
+  /* the two rows above the cart that the phone does not need: the sort note (the tab above already says how many
+     lines the invoice has) and the tabs' own padding. Measured at 390x650, they cost a whole line its room. */
+  #posCart > p.muted.small { display: none; }
+  /* the three rows above the cart that cost a line its room at 390x650: the tabs' own padding, the search and
+     customer labels (beside their fields instead of above them) and the payment bar's padding */
+  .pos-work .tabs { padding: 0; margin-block-end: 0; border: 0; }
+  .pos-work .tabs .tab { padding-block: 0; margin: 0; }
+  .pos-entry > label.f, .pos-customer > label.f { font-size: 0; }        /* the label's words, not the field */
+  .pos-entry > label.f > input, .pos-customer > label.f > input { font-size: max(13px, 1rem); inline-size: 100%; }
+  .pos-bar { padding: 2px; row-gap: 2px; }
+
+  /* the line's batch list («التشغيلات: 12/2028 x 10») is the one thing the card drops on the phone: its date is the
+     badge in the «الصلاحية» cell of the same card, and its second line was what pushed a whole line out of the cart
+     pane at 390x650 (measured: 87px for the name band with it, 44 without). */
+  #posCart .cart .line-notes { display: none; }
+  /* the quantity: - field + in one band, each 44x44 (the 44px rule the plan sets), the mixed boxes/strips beside it */
+  #posCart .cart .qty { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  #posCart .cart .qty .qn { inline-size: 3.5rem; text-align: center; }
+  #posCart .cart .qty.mix { margin-block-start: 0; gap: 4px; }
+  /* the discount: two labelled fields, 44 high, side by side, and the pair keeps its own line on the card */
+  #posCart .cart .disc2 { display: flex; flex-wrap: nowrap; gap: 4px; }
+  #posCart .cart .disc2 .dfield { display: inline-flex; align-items: center; gap: 4px; }
+  #posCart .cart .disc2 .narrow { inline-size: 3rem; }
+  /* nothing on this screen is smaller than 44x44 under the thumb: buttons, fields, selects, links and the menus.
+     The two rules the table itself sets (#app table ...) are the ones these have to outrank, hence #app here too. */
+  #app .pos :is(button, .btn, summary, a, input:not([type=checkbox], [type=radio]), select) { min-block-size: 44px; }
+  #app .pos :is(button, .btn, a, summary) { display: inline-flex; align-items: center; justify-content: center; }
+  #app .pos :is(button, .btn) { min-inline-size: 44px; }
+  #app .pos input[type=checkbox] { inline-size: 44px; block-size: 44px; }
+  /* the compact block above zeroes the row buttons' height to keep a 75px row; on the card they are the thumb's
+     targets, so they get the 44 back (same specificity as that rule, later in the file) */
+  #posCart .cart td .btn.small { min-block-size: 44px; padding-block: 0; }
+  /* the shortage book on the phone: a chip on the invoice tab row (app.js placePosBook moves it there), never beside
+     the search field - that is what squeezed the field to 82px - and never lost under the «more» menu. 44 high, its
+     own width, and the tab row already scrolls, so it costs the search field nothing. */
+  .pos-book.pos-book-tab {
+    display: inline-flex; align-items: center; gap: 4px; flex: none; min-block-size: 44px;
+    padding-inline: 10px; font-size: var(--table-small); white-space: nowrap;
+  }
+}
+
 @media print {
   .invoice-workspace { display: block; padding: 0; }
   .invoice-side, .pos-work, .invoice-side-scroll, .invoice-lines, .purchase-workspace .invoice-lines {
@@ -967,10 +1096,14 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
   #estockSaleTools h2 { flex: 1 0 100%; font-size: 1rem; margin: 0; padding-block-end: 4px; }
   #estockSaleTools button { display: inline-flex; gap: 5px; align-items: center; }
   body[data-estock] .pos-bar .sum.due { background: var(--zebra); border: 1px solid var(--line); padding: 4px 6px; }
-  body[data-estock] #posCart .cart { min-inline-size: 720px; }
-  /* Only the ten-column cart shows Balance; separate it from Before discount in both screen directions. */
-  body[data-estock] #posCart .cart:has(thead th:nth-child(10)) :is(th, td):nth-child(7) {
-    border-inline-start: 2px solid var(--muted);
+  /* the ten columns side by side are the counter's; on a phone every line is a card (the phone block above) */
+  @media (min-width: 701px) {
+    body[data-estock] #posCart .cart { min-inline-size: 720px; }
+    body[data-estock] #posCart .line-stock { display: none; }              /* the stock has its own column here */
+    /* Only the ten-column cart shows Balance; separate it from Before discount in both screen directions. */
+    body[data-estock] #posCart .cart:has(thead th:nth-child(10)) :is(th, td):nth-child(7) {
+      border-inline-start: 2px solid var(--muted);
+    }
   }
   body[data-estock] #app:is([data-estock-screen="items"], [data-estock-screen="purchases"], [data-estock-screen="sales"], [data-estock-screen="reports"], [data-estock-screen="owner-reports"]) :is(th, td) {
     padding-block: 4px;
@@ -1010,4 +1143,37 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
   #estockDock:not([hidden]) { overflow-x: auto; flex-wrap: nowrap; border-inline: 0; border-radius: 0; }
   #estockDock a { flex: 0 0 auto; }
   #estockSaleTools { margin-block: 4px; }
+}
+
+/* كشكول النواقص كشاشة محادثة (21/12/2026): فقاعات، والردّ، وتحويل صنفًا صنفًا بعلامة «مطلوب»/«وصل»،
+   وتلميح فاتورة الشراء (ليس علامة)، وكارت اقتراح المساعد. الألوان من متغيرات البرنامج نفسها. */
+.sbk-chat-list { display: flex; flex-direction: column; gap: 8px; max-block-size: 60vh; overflow-y: auto;
+  padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.sbk-msg { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 8px 10px;
+  max-inline-size: 92%; align-self: flex-start; display: grid; gap: 4px; list-style: none; }
+.sbk-msg.own { align-self: flex-end; background: var(--brand-soft); }
+.sbk-msg.flash { outline: 2px solid var(--focus); }
+.sbk-head { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+/* سطر فيه عربي ولاتيني: اتجاه كل سطر من أول حرف فيه، لكن المحاذاة تتبع المحادثة لا السطر */
+.sbk-msg .sbk-text { white-space: pre-wrap; unicode-bidi: plaintext; }
+html[dir="rtl"] .sbk-msg .sbk-text { text-align: right; }
+html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
+.sbk-msg .proofs figure { width: 140px; }
+.sbk-tags, .sbk-acts, .sbk-conv-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.sbk-acts .chip.on { outline: 2px solid var(--brand); }
+.sbk-quote { text-align: start; border-inline-start: 3px solid var(--brand); background: var(--brand-soft);
+  border-radius: 8px; padding: 4px 8px; font-size: .9em; color: var(--ink); cursor: pointer; }
+.sbk-sugg { border: 1px dashed var(--ai); background: var(--ai-bg); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
+/* تلميح فاتورة الشراء: نص خفيف بجانب العلامة، مختلف عن الشارات عمدًا (الفاتورة ليست علامة «وصل») */
+.sbk-hint { font-size: .85em; color: var(--ink-soft, var(--ink)); font-style: italic; }
+.sbk-unsent { background: var(--danger-bg, #fdecec); border: 1px solid var(--danger, #b3261e); border-radius: 8px;
+  padding: 4px 8px; margin-block-end: 6px; display: flex; gap: 8px; align-items: center; }
+.sbk-composer { position: sticky; inset-block-end: 0; }
+.sbk-replybar { display: flex; gap: 8px; align-items: center; background: var(--brand-soft); border-radius: 8px;
+  padding: 4px 8px; margin-block-end: 6px; }
+.sbk-dialog { inline-size: min(760px, 94vw); }
+.sbk-dialog .sbk-chat-list { max-block-size: 50vh; }
+@media (max-width: 768px) {
+  .sbk-msg { max-inline-size: 100%; }
+  .sbk-chat-list { max-block-size: none; }
 }

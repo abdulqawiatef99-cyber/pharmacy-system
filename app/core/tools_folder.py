@@ -70,6 +70,19 @@ def desktop_dir() -> Path | None:
     return p if p.is_dir() else None
 
 
+def publish_ca(root_cert: Path, home: Path) -> str | None:
+    """The pharmacy's own certificate authority beside the owner scripts, so he finds it to send to the phone
+    once (tls). Never raises: a missing folder is not a reason for the program not to start."""
+    try:
+        tools = Path(home) / "tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        dest = tools / "pharmacy-root-ca.crt"
+        _write_if_changed(dest, Path(root_cert).read_bytes())
+        return str(dest)
+    except OSError:
+        return None
+
+
 def refresh(release_root: Path, home: Path, desktop: Path | None = None) -> dict:
     """Copy the owner scripts of `release_root` into home\\tools; keep the Desktop shortcut to it.
     Returns what changed. Never raises: the program must start whatever happens here."""
