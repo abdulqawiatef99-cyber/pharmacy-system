@@ -13731,6 +13731,15 @@ async function viewStaffMessages(who) {
   }, 10000);
 }
 
+// Is a message in front of the reader: inside the list on the counter, inside the page on a phone (there the list has
+// no height of its own), and above the box he writes in, on both.
+function chatInSight(list, form, row) {
+  if (!row) return true;
+  const box = list.getBoundingClientRect(), r = row.getBoundingClientRect();
+  const edge = Math.min(innerHeight, box.bottom, form ? form.getBoundingClientRect().top : innerHeight);
+  return r.top + 24 <= edge && r.bottom > Math.max(0, box.top);
+}
+
 async function staffTalk(host, person, setTask, drawSide) {
   const url = `/api/staff-messages?with=${encodeURIComponent(person.id)}`;
   const first = await api(url);
@@ -13738,6 +13747,7 @@ async function staffTalk(host, person, setTask, drawSide) {
     <button type="button" class="btn small secondary" id="stmOlder">رسائل أقدم</button>
     <ul class="sbk-chat-list" id="stmList"></ul>
     ${person.active ? `<form class="sbk-composer panel" id="stmForm">
+      <button type="button" class="chip on" id="stmNew" hidden>رسائل جديدة بالأسفل ↓</button>
       <div class="sbk-replybar" id="stmReply" hidden><span></span><button type="button" class="chip">إلغاء الردّ</button></div>
       <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b></div>
       <label class="f">الرسالة <textarea name="text" rows="2" maxlength="1000"></textarea></label>
@@ -13749,19 +13759,35 @@ async function staffTalk(host, person, setTask, drawSide) {
   const node = (m) => { byId.set(m.id, m); const t = document.createElement("template"); t.innerHTML = staffBubble(m); return t.content.firstElementChild; };
   const drawnRow = (id) => list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   const replace = (m) => { const old = drawnRow(m.id); if (old && JSON.stringify(byId.get(m.id)) !== JSON.stringify(m)) old.replaceWith(node(m)); };
+  const newBelow = $("#stmNew");
+  const toEnd = () => {
+    list.scrollTop = list.scrollHeight;
+    if (!chatInSight(list, form, list.lastElementChild)) list.lastElementChild.scrollIntoView({ block: "center" });
+  };
+  // read = it was in front of him: what waits under the screen, or arrives while he is up in the older ones, stays
+  // unread and a button says it is there (three notes of Codex on 897; the shortage book does the same)
+  let marking = false;
   const markSeen = async () => {
-    const last = [...list.children].map((n) => byId.get(n.dataset.id)).filter((m) => m && !m.own && !m.seen_at).pop();
-    if (!last || document.hidden) return;
+    if (!list.isConnected || document.hidden || marking) return;
+    const waiting = [...list.children].filter((n) => { const m = byId.get(n.dataset.id); return m && !m.own && !m.seen_at; });
+    const last = waiting.filter((n) => chatInSight(list, form, n)).pop();
+    if (newBelow) newBelow.hidden = !waiting.length || waiting[waiting.length - 1] === last;
+    if (!last) return;
+    marking = true;
     try {
-      const s = await api(`/api/staff-messages/${encodeURIComponent(last.id)}/seen`, { method: "POST", body: {} });
-      byId.forEach((m) => { if (!m.own) m.seen_at ||= "seen"; });
+      const s = await api(`/api/staff-messages/${encodeURIComponent(last.dataset.id)}/seen`, { method: "POST", body: {} });
+      for (const n of waiting) { byId.get(n.dataset.id).seen_at = "seen"; if (n === last) break; }
       setStaffBadge(s.unread);
     } catch { /* لا اتصال: تُعلَّم في التحديث التالي */ }
+    finally { marking = false; }
   };
-  const fill = (items) => { byId.clear(); list.replaceChildren(...items.map(node)); list.scrollTop = list.scrollHeight; };
+  const fill = (items) => { byId.clear(); list.replaceChildren(...items.map(node)); if (items.length) toEnd(); };
   fill(first.items);
   older.hidden = !first.more;
   await markSeen();
+  const left = new AbortController();                      // the list, or the page on a phone; gone with the conversation
+  document.addEventListener("scroll", () => { if (list.isConnected) markSeen(); else left.abort(); }, { capture: true, passive: true, signal: left.signal });
+  newBelow?.addEventListener("click", () => { toEnd(); markSeen(); });
   older.addEventListener("click", async () => {
     older.disabled = true;
     try {
@@ -13805,32 +13831,34 @@ async function staffTalk(host, person, setTask, drawSide) {
       try {
         const m = await api("/api/staff-messages", { method: "POST", body, _key: key });
         keyFor = null;
-        form.reset(); setDmy(form.due, ""); $("#stmDue").hidden = true; setReply(null);
+        // what he went on writing while this one was on its way is his next message: it stays
+        if (form.text.value === body.text) { form.reset(); setDmy(form.due, ""); $("#stmDue").hidden = true; setReply(null); }
         // the message is saved: a network that drops now must not call it unsent. The refresh first, so a colleague's
         // message that came before this one is drawn before it
         try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ }
         if (!drawnRow(m.id)) list.append(node(m));
-        list.scrollTop = list.scrollHeight;
+        toEnd();
       } catch (err) { $("#stmUnsent").hidden = false; toast(err.message, true); }
       finally { btn.disabled = false; }
     });
   }
   async function refresh() {
     const page = await api(url);
+    if (!list.isConnected) return;                         // he left while the answer was on its way: nothing here is read
     const fresh = page.items.filter((m) => !byId.has(m.id));
     if (fresh.length && fresh.length === page.items.length && byId.size) {
       fill(page.items); older.hidden = !page.more;         // more than a page arrived while the screen was away: no hole
     } else {
       page.items.forEach((m) => { if (!m.own && m.seen_at && byId.get(m.id)?.seen_at) m.seen_at = byId.get(m.id).seen_at; replace(m); });
       if (fresh.length) {
-        const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+        const atEnd = chatInSight(list, form, list.lastElementChild);
         let next = null;                                   // the server's order, whatever is on the screen already
         for (const m of page.items.slice().reverse()) {
           let row = drawnRow(m.id);
           if (!row) { row = node(m); list.insertBefore(row, next); }
           next = row;
         }
-        if (atEnd) list.scrollTop = list.scrollHeight;
+        if (atEnd) toEnd();
       }
     }
     await markSeen();
