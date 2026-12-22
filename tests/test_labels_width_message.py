@@ -121,6 +121,23 @@ class TestLabelWidthRefusal(APICase):
         self.assertIn("يحتاج 97.6 مم", caught.exception.message)
         self.assertIn("مقاسًا أعرض", caught.exception.message)
 
+    def test_the_browser_page_in_driver_mode_names_its_own_size(self):
+        """Independent review of #908: with the printer off the screen opens the browser page, drawn on the saved size,
+        and its refusal said «Windows' paper» of 38 mm for a paper of 60."""
+        iid = self.long_item(12)
+        rs.save(self.db, self.ctx, {"label_lang": "driver", "label_target": "win:Xprinter XP-235B", "label_size": "38x25"})
+        e = self.error(items=f"{iid}:1")
+        self.assertNotIn("ويندوز", e["message"])
+        self.assertIn("38 مم", e["message"])
+
+    def test_windows_paper_is_never_said_equal_to_what_the_code_needs(self):
+        from app.printing import labels as lb
+        from app.printing.service import label_refusal
+        err = lb.PrinterError("wide")
+        for need, have, said in ((23.5, 23.453, "23.4"), (48.0, 38.04, "38"), (24.0, 24.0 - 1e-9, "24")):
+            err.needed_mm, err.have_mm = need, have
+            self.assertIn(f"{said} مم", label_refusal(err, 60.0, "driver").message)
+
     def test_every_new_key_translates(self):
         for key in ("print.label_code_too_wide", "print.label_code_too_wide_a4", "print.label_code_too_wide_max",
                     "print.label_code_too_wide_driver"):
