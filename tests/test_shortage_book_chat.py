@@ -31,6 +31,7 @@ from app.procurement import purchase_plan
 from app.procurement import shortage_assist as assist
 from app.procurement import shortage_book as book
 from app.procurement import suppliers as sup
+from app.purchasing.service import Purchasing
 from tests.helpers import DBTestCase
 from tests.test_api import APICase, H
 
@@ -378,6 +379,21 @@ class TestDuplicatesAtConversion(Base):
         c = book.convert_check(self.db, self.ctx, self.m["id"], self.pan)
         self.assertTrue(c["open_order"])
         self.assertFalse(c["already_short"])
+
+    def test_an_order_whose_invoice_was_entered_is_not_open(self):
+        """Nobody ticks the order when it arrives: the invoice says it (Codex on 899). What the invoice does not cover
+        is still on its way, and what came short is still missing."""
+        supplier = self.db.one("SELECT id FROM suppliers WHERE org_id=? LIMIT 1", (self.ctx.org_id,))["id"]
+        purchase_plan.create_order(self.db, self.ctx, supplier_id=supplier, lines=[{"item_id": self.pan, "packs": 5}])
+        is_open = lambda item: book.convert_check(self.db, self.ctx, self.m["id"], item)["open_order"]     # noqa: E731
+        bought = Purchasing(self.db)
+        for boxes, still in ((3, True), (2, False)):
+            inv = bought.create_manual(self.ctx, supplier_id=supplier)
+            bought.add_line(self.ctx, inv, {"item_id": self.pan, "raw_name": "Panadol", "qty": boxes}, None)
+            self.assertEqual(is_open(self.pan), still, f"{boxes} boxes entered")
+        order = purchase_plan.create_order(self.db, self.ctx, supplier_id=supplier, lines=[{"item_id": self.amox, "packs": 5}])
+        purchase_plan.set_line(self.db, self.ctx, order["id"], self.amox, status="partial", got=2)
+        self.assertTrue(is_open(self.amox))
 
     def test_a_clean_item_says_nothing(self):
         c = book.convert_check(self.db, self.ctx, self.m["id"], self.pan)

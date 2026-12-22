@@ -413,18 +413,11 @@ def _merge_note(had: dict, text: str) -> tuple[str, list]:
 
 
 def _open_order(db: Database, ctx: Context, item_id: str) -> bool:
-    """هل الصنف في طلبية لم تُستلم كلها؟ الطلبية محفوظة في إعدادات الصيدلية (purchase_plan)، والفرع هو فرع
-    من يسأل. قراءة فقط، وبلا صلاحية الشراء: التحويل لا يحتاجها."""
+    """هل الصنف في طلبية لم تُستلم كلها؟ بحساب خطة الشراء نفسها: ما دخلت فاتورته وصل، حتى لو لم يُعلَّم عليه في
+    الطلبية (كودكس على 899). قراءة فقط، وبلا صلاحية الشراء: التحويل لا يحتاجها."""
     from . import purchase_plan
-    for o in purchase_plan._load(db, ctx.org_id):     # noqa: SLF001 — نفس الحزمة، والقراءة فقط
-        if o.get("branch_id") != ctx.branch_id:
-            continue
-        for ln in o.get("lines", []):
-            if not isinstance(ln, dict) or ln.get("item_id") != item_id or ln.get("status") == "na":
-                continue
-            if int(ln.get("got") or 0) < int(ln.get("packs") or 0):
-                return True
-    return False
+    on_order, _, ask = purchase_plan._tracked(db, ctx, local_today(), {item_id: 1})     # noqa: SLF001 — نفس الحزمة
+    return bool(on_order.get(item_id)) or any(a["why"] == "partial" for a in ask)
 
 
 def convert_check(db: Database, ctx: Context, message_id: str, item_id: str) -> dict:
