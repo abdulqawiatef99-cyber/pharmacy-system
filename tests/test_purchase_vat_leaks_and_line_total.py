@@ -252,6 +252,14 @@ class TestThePressMovesATypedTotalByTheTaxOnly(Case):
         self.assertEqual((after["tax_amount"], after["line_total"]), (6269, 89556), "the paper's own figure comes back")
         self.assertEqual(self.p.get(self.ctx, iid)["invoice"]["computed_total"], 89556 + 6269)
 
+    def test_a_total_typed_below_its_own_tax_never_goes_negative(self):
+        iid, line_id = self.line(qty=4, unit_net_price=84999, tax_included=0)
+        self.p.apply_vat(self.ctx, iid, self.version(iid))
+        self.p.update_line(self.ctx, iid, line_id, {"line_total": 10000}, self.version(iid))
+        self.p.undo_vat(self.ctx, iid, self.version(iid))
+        self.assertEqual(self.stored(line_id)["line_total"], 10000)
+        self.assertIn("line_total_mismatch", self.blocking(iid))
+
     def test_undo_leaves_an_empty_tax_empty(self):
         iid, line_id = self.line(qty=2, unit_net_price=BOX_NET, tax_included=0)
         self.p.apply_vat(self.ctx, iid, self.version(iid))
