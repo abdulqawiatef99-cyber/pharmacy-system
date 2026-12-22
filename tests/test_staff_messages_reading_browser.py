@@ -402,7 +402,8 @@ class TestReadingAMessage(APICase):
         return [messages.post(self.db, self.mona, self.ctx.user_id, t)["id"] for t in texts]
 
     def many(self, n, word="رسالة"):
-        return self.write(*(f"{word} {i}" for i in range(n)))
+        with self.db.transaction():      # they arrive together: a refresh that falls between two of them follows to the later ones
+            return self.write(*(f"{word} {i}" for i in range(n)))
 
     def read_long_ago(self, n):
         ids = self.many(n, "قديمة")
