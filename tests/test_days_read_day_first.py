@@ -1,0 +1,68 @@
+"""What he reads is day/month/year (owner 05/12), in the sentences the server writes too; what is stored stays as it is.
+
+Half of the screens still showed 2026-12-22 (the suppliers, the shift, the notifications, the reports) and the other half
+22/12/2026: on a phone the first broke over two lines. (manager's review of the screens, 22/12/2026)"""
+from __future__ import annotations
+
+import re
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+from app.core import messages
+from app.inventory.counting import Counting
+from app.catalog import service as cat
+from app.inventory import service as inv
+from tests.test_cashier_acceptance import Base
+
+JS = (Path(__file__).resolve().parents[1] / "app" / "web" / "app.js").read_text(encoding="utf-8")
+
+
+class TestTheSentencesOfTheServer(unittest.TestCase):
+    def test_a_stored_day_is_written_day_first_and_named_by_its_month_in_english(self):
+        text = messages.msg("hikma.claim_issued", start="2026-02-01", end="2026-02-28", total="10.00")
+        self.assertIn("01/02/2026", text)
+        self.assertNotRegex(text, r"\d{4}-\d{2}-\d{2}")
+        english = messages.translate(text)
+        self.assertIn("01 Feb 2026", english)
+        self.assertNotIn("01/02/2026", english)
+        self.assertIn("01 Feb 2026", messages.msg_en("hikma.claim_issued", start="2026-02-01", end="2026-02-28", total="10.00"))
+
+    def test_what_is_not_a_day_is_left_alone(self):
+        for value in ("P20261221-10", "2026-12-05T10:00:00Z", "2026-1", 5, None, ""):
+            self.assertEqual(messages.day_read(value), value)
+        self.assertEqual(messages.moment_read("2026-02-01T13:20:05"), "01/02/2026 13:20")
+
+
+class TestTheScreens(unittest.TestCase):
+    def test_no_screen_writes_a_stored_day_or_moment_as_it_is(self):
+        """dayOf() gives the stored form, for a comparison or a file: on a screen it goes through dayDmy() or stamp()."""
+        self.assertNotIn("esc(dayOf(", JS)
+        self.assertRegex(JS, r"const stamp = \(iso\) => \(iso \? `\$\{dayDmy\(iso\)\} \$\{hhmm\(iso\)\}`")
+        raw = re.findall(r"(?<!=\"\$\{)esc\([a-z]+\.(?:day|spent_on|due|first_day|last_day|last_date|last_paid|last_invoice|invoice_date|expiry_date|shortage_at)(?: \|\| \"[^\"]*\")?\)", JS)
+        self.assertEqual(raw, [])
+
+    def test_a_file_gets_the_stored_moment(self):
+        """In Excel the column is sorted, so the export writes the moment itself (owner 05/12)."""
+        self.assertEqual([l for l in JS.splitlines() if re.search(r"rows: .*\bstamp\(", l)], [])
+
+
+class TestTheSmallDailyCount(Base):
+    def test_it_is_named_day_first_and_opened_once_a_day(self):
+        from app.sales.service import local_today
+        c = Counting(self.db)
+        sid = c.create_daily(self.ctx)
+        title = self.db.one("SELECT title FROM count_sessions WHERE id=?", (sid,))["title"]
+        self.assertEqual(title, f"جرد يومي صغير {local_today():%d/%m/%Y}")
+        with self.assertRaises(Exception) as again:
+            c.create_daily(self.ctx)
+        self.assertEqual(again.exception.code, "daily_open")
+        with self.db.transaction():              # one opened today by the program before this update
+            self.db.execute("UPDATE count_sessions SET title=? WHERE id=?", (f"جرد يومي صغير {local_today().isoformat()}", sid))
+        with self.assertRaises(Exception) as again:
+            c.create_daily(self.ctx)
+        self.assertEqual(again.exception.code, "daily_open")
+
+
+if __name__ == "__main__":
+    unittest.main()

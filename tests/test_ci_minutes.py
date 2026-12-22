@@ -81,6 +81,9 @@ class TestCiMinutes(unittest.TestCase):
             lower = commit(app__a="2")                            # another request, not in develop yet
             upper = commit(docs__a="2")                           # documents only, standing on it
             self.assertTrue(code(lower, upper, into="lower"))
+            undone = commit(app__a="1")                           # it also puts the code back as develop has it
+            self.assertTrue(code(lower, undone, into="lower"))    # merged after the other one, it takes that code out
+            git("checkout", "-q", upper)
             git("update-ref", "refs/remotes/origin/develop", lower)
             self.assertFalse(code(lower, upper))                  # once the code is in develop, it is documents only
             git("mv", "app/a.py", "docs/b.md")

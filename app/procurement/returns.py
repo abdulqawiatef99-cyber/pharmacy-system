@@ -303,6 +303,15 @@ def _lot_invoice_lines(db: Database, ctx: Context, supplier_id: str, item_id: st
     return receipts, lines, traced, credit_remaining
 
 
+def _zero_needs_a_reason(db: Database, ctx: Context, item_id: str, worth: int, note: str | None) -> None:
+    """A typed zero where the supplier was paid: the goods left the shelf, his account did not move, and nothing was
+    asked (full review, area 1, finding 3). It passes with its reason written, as a value above the cost does."""
+    if worth > 0 and len((note or "").strip()) < 3:
+        name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["n"]
+        raise ValidationFailed(msg("returns.zero_value_reason", name=name, amount=f"{worth / 100:,.2f}"),
+                               code="reason_required", details={"line_total": 0, "worth": worth})
+
+
 def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                      batch_id: str | None, qty: int, value: int | None, *, line_total: int | None = None,
                      explicit_unit_values: bool, note: str | None = None, over_cost: list | None = None) -> list[tuple]:
@@ -328,6 +337,8 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             raise Conflict(msg("returns.supplier_mismatch"),
                            code="return_supplier_mismatch")
         if not at_cost:
+            if want == 0 and cost is not None:
+                _zero_needs_a_reason(db, ctx, item_id, _half_up(cost * qty), note)
             cap, bound = _value_cap(db, ctx, item_id, batch_id, cost)
             # the bound is held exactly: whole piasters against a box, the cost per unit as it is (never rounded up)
             if (want * bound[1] > bound[0] * qty) if isinstance(bound, tuple) else (Decimal(want) > bound * qty):
@@ -360,6 +371,8 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             for line_id, paid, bonus in _plan(receipts, lines, qty)]
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
+    if not at_cost and want == 0:
+        _zero_needs_a_reason(db, ctx, item_id, limit, note)
     if not at_cost and want > limit:
         raise Conflict(f"قيمة المرتجع أكبر من قيمة الكمية في فواتير المورد؛ الحد الأقصى {limit} قرش",
                        code="return_value_exceeds")
@@ -391,6 +404,11 @@ def get(db: Database, ctx: Context, rid: str) -> dict:
         "SELECT l.*, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date FROM supplier_return_lines l"
         " JOIN items i ON i.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.return_id=?"
         " ORDER BY i.name_en, l.rowid", (rid,))]
+    from .purchase_plan import HIDDEN_LABEL, _hidden_of
+    hidden = _hidden_of(db, ctx, [x["item_id"] for x in out["lines"]])       # the slip and the page read them here too
+    for x in out["lines"]:
+        if x["item_id"] in hidden:
+            x.update(name_en=HIDDEN_LABEL, name_ar=HIDDEN_LABEL)
     if not (ctx.can("suppliers.pay") or ctx.can("costs.read")):
         out.pop("total", None)
         out.pop("tax_total", None)

@@ -43,6 +43,7 @@ from pathlib import Path
 from ..db import Database
 from . import audit, backup, backup_location, notify, responsive
 from .errors import ValidationFailed
+from .messages import moment_read
 from .numbers import whole_number
 from .permissions import Context
 from ..core.clock import local_today
@@ -807,7 +808,7 @@ class AutoBackup:
         if h["reasons"]:
             said = "، ".join(LINES[r] for r in h["reasons"] if r in LINES)
             if h["level"] == "error" and h["last_fresh_at"]:
-                said += f" — آخر نسخة سليمة: {h['last_fresh_at'][:16].replace('T', ' ')}"
+                said += f" — آخر نسخة سليمة: {moment_read(h['last_fresh_at'])}"
             do = "افتح «البرنامج والنسخ الاحتياطي»." if detail else "بلّغ صاحب الصيدلية."
             text = f"{'✕' if h['level'] == 'error' else '⚠'} {said}. {do}"
         out = {"warn": bool(h["reasons"]), "healthy": h["ok"], "level": h["level"], "reasons": h["reasons"],

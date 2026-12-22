@@ -260,6 +260,8 @@ input.narrow { width: 80px; }
 .who a { color: inherit; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
 .tile { min-height: 56px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; font-weight: 600; }
+a.tile { display: grid; place-content: center; padding: 8px; text-align: center; text-decoration: none; color: inherit; }     /* a link's words sat in the corner */
+a.tile:hover { border-color: var(--brand); }
 .tile.on { border: 2px solid var(--brand); background: var(--ok-bg); }
 dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px; max-width: 420px; width: calc(100% - 32px);
   background: var(--panel); color: var(--ink); }
@@ -347,6 +349,7 @@ a { color: var(--brand); }
 
 /* top navigation: main screens + "more" menu */
 .topbar nav { align-items: center; flex-wrap: nowrap; }
+.topbar nav > a, .topbar nav summary { white-space: nowrap; }     /* «شاشة البيع» on two lines made the bar of the counter's screen a line taller */
 .more { position: relative; }
 .more > summary { list-style: none; cursor: pointer; padding: 8px 12px; border-radius: 10px; font-weight: 500; }
 .more > summary::-webkit-details-marker { display: none; }

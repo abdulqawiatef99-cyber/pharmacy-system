@@ -13,6 +13,7 @@ from datetime import date
 
 from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -157,6 +158,9 @@ def _own_period(s: dict, period) -> str:
     months = (y - y0) * 12 + (m - m0)
     if months < 0 or months % s["every_months"]:
         raise ValidationFailed("هذا الشهر ليس من مواعيد هذا البند")
+    today = local_today()
+    if (y - today.year) * 12 + m - today.month > 12:            # as far as next_open looks
+        raise ValidationFailed(msg("expenses.schedule_far_month"), code="far_month")
     return period
 
 

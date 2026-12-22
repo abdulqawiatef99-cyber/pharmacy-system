@@ -13,7 +13,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit
 from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
-from ..core.permissions import Context
+from ..core.messages import msg
+from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..sales.service import _local_date, local_today
 from ..core.clock import pharmacy_tz
@@ -135,7 +136,10 @@ def add_advance(db: Database, ctx: Context, uid: str, amount: int, month: str, n
     """A salary advance (سلفة): paid now, deducted from the chosen month."""
     ctx.require("payroll.manage")
     _member(db, ctx, uid)
-    _month(month)
+    (y, m), today = _month(month), local_today()
+    if not -3 <= (y - today.year) * 12 + m - today.month <= 12:
+        # money leaves the drawer now, and a month that is never paid never takes it back (full review, area 1)
+        raise ValidationFailed(msg("payroll.advance_far_month"), code="far_month")
     if not isinstance(amount, int) or amount <= 0:
         raise ValidationFailed("المبلغ غير صحيح")
     if not paid_from or not isinstance(paid_from, str):
@@ -250,13 +254,13 @@ def pay(db: Database, ctx: Context, uid: str, month: str, paid_from: str, expect
         for amount in (pr["net"], pr["advances"]):
             if amount > 0 and not fin._can_approve(db, ctx, amount):
                 raise Forbidden(f"الراتب أكبر من حد المدير ({fin.manager_limit(db, ctx.org_id) / 100:,.0f} ج) — يحتاج إلى المالك",
-                                code="approval_required", details={"permission": "users.manage", "label": "صرف راتب كبير"})
+                                code="approval_required", details={"permission": OWNER_DECISION, "label": "صرف راتب كبير"})
         # money that never passed through the pharmacy's accounts is the owner's decision (as for expenses): a
         # manager's salary "from outside" would be marked paid with its expense still pending (#348 Codex)
         from . import money
         if paid_from == money.OUTSIDE and pr["net"] > 0 and not money.is_owner(ctx):
             raise Forbidden("راتب من خارج حسابات البرنامج يصرفه المالك", code="approval_required",
-                            details={"permission": "users.manage", "label": "صرف راتب من خارج الحسابات"})
+                            details={"permission": OWNER_DECISION, "label": "صرف راتب من خارج الحسابات"})
         _pay_tx(db, ctx, pr, name, cat["id"], month, uid, paid_from)
     return month_sheet(db, ctx, month)
 

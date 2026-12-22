@@ -11,7 +11,7 @@ from .messages import msg
 from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
 from dataclasses import replace
 
-from .permissions import APPROVER_ROLES, DEFAULT_ROLES, PERMISSIONS, ROLE_ORDER, ROLES_VERSION, PIN_LOGIN_ROLES, PIN_SESSION_PERMISSIONS, Context
+from .permissions import APPROVER_ROLES, DEFAULT_ROLES, OWNER_DECISION, PERMISSIONS, ROLE_ORDER, ROLES_VERSION, PIN_LOGIN_ROLES, PIN_SESSION_PERMISSIONS, Context
 
 SESSION_TTL = timedelta(hours=12)
 SESSION_IDLE = timedelta(hours=2)
@@ -402,6 +402,7 @@ def with_approval(db: Database, ctx: Context, approver_id: str, pin: str, *, all
     access = effective_access(db, ctx.org_id, approver_id)
     if access["role_code"] not in APPROVER_ROLES:
         raise Forbidden("الموافقة من المالك أو المدير فقط", code="approver_invalid")
-    people.verify_pin(db, approver_id, pin, org_id=ctx.org_id)
-    return replace(ctx, approver_id=approver_id, approver_permissions=access["permissions"],
+    people.verify_approval_pin(db, ctx, approver_id, pin)
+    lent = access["permissions"] | ({OWNER_DECISION} if access["role_code"] == "owner" else set())
+    return replace(ctx, approver_id=approver_id, approver_permissions=lent,
                    approver_discount_bp=access["max_discount_bp"])

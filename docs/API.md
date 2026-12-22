@@ -15,7 +15,8 @@ percent = **basis points** (12.5% = 1250), quantities = **base units** unless th
 Non-2xx → `{"error": {"code", "message" (Arabic, for display), "details"}}`.
 Common codes: `unauthorized`, `session_expired`, `forbidden`, `not_found`, `validation_failed`,
 `conflict`, `stale_version` (reload and retry), `insufficient_stock`, `safety_unresolved`,
-`duplicate_file`, `duplicate_invoice`, `rate_limited`.
+`duplicate_file`, `duplicate_invoice`, `rate_limited`, `approval_required` (an approver's PIN can open it),
+`password_sign_in_required` (no PIN opens it: settings, people, staff rights, payroll).
 Optimistic locking: editing endpoints take the `version` you last read.
 
 ## Endpoints

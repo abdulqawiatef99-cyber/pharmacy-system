@@ -81,9 +81,9 @@ class TestIssueOrder(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue("2026-02-01", "2026-02-28")
         text = e.exception.message
-        self.assertIn("من 2026-02-01 إلى 2026-02-28", text)               # the period he asked for
-        self.assertIn("من 2026-03-01 إلى 2026-03-31", text)               # the claim issued after it
-        self.assertIn("أعد توليد هذه المطالبة من 2026-02-01 واكتب السبب", text)   # what to do, from where
+        self.assertIn("من 01/02/2026 إلى 28/02/2026", text)               # the period he asked for
+        self.assertIn("من 01/03/2026 إلى 31/03/2026", text)               # the claim issued after it
+        self.assertIn("أعد توليد هذه المطالبة من 01/02/2026 واكتب السبب", text)   # what to do, from where
         self.assertEqual((e.exception.details["from"], e.exception.details["to"]), ("2026-03-01", "2026-03-31"))
 
     def test_a_request_for_part_of_the_gap_is_widened_from_the_day_after_the_previous_claim(self):
@@ -97,10 +97,10 @@ class TestIssueOrder(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue("2026-02-15", "2026-02-28")
         text = e.exception.message
-        self.assertIn("من 2026-02-15 إلى 2026-02-28", text)               # the period he asked for
-        self.assertIn("من 2026-03-01 إلى 2026-03-31", text)               # the claim he widens
-        self.assertIn("أعد توليد هذه المطالبة من 2026-02-01 واكتب السبب", text)   # not from 15 February
-        self.assertNotIn("من 2026-02-15 واكتب السبب", text)
+        self.assertIn("من 15/02/2026 إلى 28/02/2026", text)               # the period he asked for
+        self.assertIn("من 01/03/2026 إلى 31/03/2026", text)               # the claim he widens
+        self.assertIn("أعد توليد هذه المطالبة من 01/02/2026 واكتب السبب", text)   # not from 15 February
+        self.assertNotIn("من 15/02/2026 واكتب السبب", text)
         self.assertEqual(e.exception.details["widen_from"], "2026-02-01")
         got = self.issue("2026-02-01", "2026-03-31", regen=mar["id"], note="توسيع مطالبة مارس على كل فبراير")
         self.assertEqual(got["saved"]["id"], mar["id"])
@@ -115,7 +115,7 @@ class TestIssueOrder(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue("2025-12-01", "2025-12-31")
         self.assertEqual(e.exception.details["widen_from"], "2025-12-01")
-        self.assertIn("أعد توليد هذه المطالبة من 2025-12-01 واكتب السبب", e.exception.message)
+        self.assertIn("أعد توليد هذه المطالبة من 01/12/2025 واكتب السبب", e.exception.message)
 
     def test_the_message_names_the_first_claim_after_the_gap_not_the_last(self):
         """P2 on #711: January, March and April issued, February asked for. The refusal named April — the latest-ending
@@ -125,7 +125,7 @@ class TestIssueOrder(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue("2026-02-01", "2026-02-28")
         text = e.exception.message
-        self.assertIn("من 2026-03-01 إلى 2026-03-31", text)               # the first claim after the gap
+        self.assertIn("من 01/03/2026 إلى 31/03/2026", text)               # the first claim after the gap
         self.assertNotIn("2026-04-01", text)                             # not the last issued one
         self.assertEqual(e.exception.details["claim_id"], mar["id"])
         self.assertNotEqual(e.exception.details["claim_id"], apr["id"])
@@ -138,7 +138,7 @@ class TestIssueOrder(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue("2026-02-01", "2026-02-28")
         self.assertEqual(e.exception.details["claim_id"], mar["id"])
-        self.assertIn("من 2026-03-01 إلى 2026-03-31", e.exception.message)
+        self.assertIn("من 01/03/2026 إلى 31/03/2026", e.exception.message)
 
     def test_a_period_before_the_first_claim_names_the_first_one(self):
         """January is the only claim and December of the year before is asked for: the first claim after that period is
@@ -146,7 +146,7 @@ class TestIssueOrder(ReversalCase):
         self.january()
         with self.assertRaises(Conflict) as e:
             self.issue("2025-12-01", "2025-12-31")
-        self.assertIn("من 2026-01-01 إلى 2026-01-31", e.exception.message)
+        self.assertIn("من 01/01/2026 إلى 31/01/2026", e.exception.message)
         self.assertEqual((e.exception.details["from"], e.exception.details["to"]), ("2026-01-01", "2026-01-31"))
 
     def test_the_route_the_message_names_works(self):
@@ -252,13 +252,13 @@ class TestIssueOrder(ReversalCase):
             self.issue("2025-12-01", "2025-12-31")
         self.assertEqual(e.exception.code, "claim_earlier_than_issued")
         text = e.exception.message
-        self.assertIn("من 2026-04-01 إلى 2026-04-30", text)              # the claim it would widen
+        self.assertIn("من 01/04/2026 إلى 30/04/2026", text)              # the claim it would widen
         self.assertIn("يتجاوز الحد الأقصى", text)                        # too long, said plainly
-        self.assertNotIn("أعد توليد هذه المطالبة من 2025-12-01", text)   # and not named as the route
+        self.assertNotIn("أعد توليد هذه المطالبة من 01/12/2025", text)   # and not named as the route
         self.assertEqual(e.exception.details["widen_from"], "2025-12-01")
         self.assertEqual(e.exception.details["earliest_start"], "2026-01-28")
         self.assertTrue(e.exception.details["widen_too_long"])
-        self.assertIn("2026-01-28", text)                                # the longest widening there is
+        self.assertIn("28/01/2026", text)                                # the longest widening there is
         self.assertEqual(self.db.all("SELECT id FROM hikma_claims WHERE date_from='2025-12-01'"), [])
 
     def test_a_widening_within_the_limit_still_names_the_route(self):
@@ -268,17 +268,17 @@ class TestIssueOrder(ReversalCase):
         apr = self.issue("2026-04-01", "2026-04-30")["saved"]
         with self.assertRaises(Conflict) as e:
             self.issue("2026-02-01", "2026-02-28")
-        self.assertIn("أعد توليد هذه المطالبة من 2026-02-01 واكتب السبب", e.exception.message)
+        self.assertIn("أعد توليد هذه المطالبة من 01/02/2026 واكتب السبب", e.exception.message)
         self.assertNotIn("widen_too_long", e.exception.details)
         got = self.issue("2026-02-01", "2026-04-30", regen=apr["id"], note="توسيع مطالبة أبريل على فبراير ومارس")
         self.assertEqual((got["saved"]["date_from"], got["saved"]["date_to"]), ("2026-02-01", "2026-04-30"))
         with self.assertRaises(Conflict) as e:                            # exactly 92 days: still a route
             self.issue("2026-01-28", "2026-01-31")
-        self.assertIn("أعد توليد هذه المطالبة من 2026-01-28 واكتب السبب", e.exception.message)
+        self.assertIn("أعد توليد هذه المطالبة من 28/01/2026 واكتب السبب", e.exception.message)
         with self.assertRaises(Conflict) as e:                            # one day more: no route
             self.issue("2026-01-27", "2026-01-31")
         self.assertIn("يتجاوز الحد الأقصى", e.exception.message)
-        self.assertNotIn("أعد توليد هذه المطالبة من 2026-01-27", e.exception.message)
+        self.assertNotIn("أعد توليد هذه المطالبة من 27/01/2026", e.exception.message)
 
     def test_the_oldest_first_order_still_works_and_leaves_the_claim_whole(self):
         """The guard must not narrow the order that was always right: January, February, March still go through, and
@@ -355,7 +355,7 @@ class TestTheRefusalOverHTTP(ReversalCase):
         self.assertEqual(refused.status_code, 409, refused.text)
         err = refused.json()["error"]
         self.assertEqual(err["code"], "claim_earlier_than_issued")
-        self.assertIn("من 2026-03-01 إلى 2026-03-31", err["message"])
+        self.assertIn("من 01/03/2026 إلى 31/03/2026", err["message"])
         self.assertNotIn("2026-04-01", err["message"])
         self.assertEqual(err["details"]["claim_id"], mar_id)
         blocked = self.c.post("/api/reports/hikma-claim/issue", headers=H,

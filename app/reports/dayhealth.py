@@ -18,6 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from ..core import dbhealth
+from ..core.messages import moment_read
 from ..core.permissions import Context
 from ..db import Database
 
@@ -56,7 +57,7 @@ def day_checks(db: Database, ctx: Context, *, backup: dict | None = None, day: d
         elif backup.get("late") or not backup.get("last_good_at"):
             out.append(_c("backup", "warn", "النسخة الاحتياطية", "مفيش نسخة احتياطية جديدة من بدري — خليه يعمل نسخة من «البرنامج والنسخ الاحتياطي»"))
         else:
-            out.append(_c("backup", "ok", "النسخة الاحتياطية", f"آخر نسخة سليمة {backup['last_good_at'][:16].replace('T', ' ')}"))
+            out.append(_c("backup", "ok", "النسخة الاحتياطية", f"آخر نسخة سليمة {moment_read(backup['last_good_at'])}"))
     from ..inventory import integrity
     st = integrity.last_state(db, org)
     if st and st.get("alert"):

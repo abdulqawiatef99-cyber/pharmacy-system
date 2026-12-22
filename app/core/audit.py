@@ -164,6 +164,7 @@ def list_for_entity(db: Database, ctx: Context, entity_type: str, entity_id: str
 
 ACTION_LABELS = {
     "attendance.fix": "تعديل حضور", "batch.price_change": "تعديل سعر تشغيلة/رصيد", "auth.login_failed": "دخول فشل", "auth.pin_failed": "رقم سري خاطئ",
+    "auth.approval_closed": "توقف الموافقة بالرقم السري",
     "backup.settings": "إعدادات النسخ الاحتياطي", "backup.local_dir": "مكان النسخ الاحتياطي على الجهاز", "cash.drawer_auto": "فتح الدرج مع البيع", "cash.drawer_open": "فتح الدرج بدون بيع", "cash.shift_close": "إغلاق شيفت",
     "cash.shift_open": "فتح شيفت", "cash.change_count": "عدّ الفكة", "cash.change_count_days": "ميعاد عدّ الفكة", "category.save": "حفظ قسم", "count.approve": "اعتماد جرد", "count.cancel": "إلغاء جرد",
     "count.create": "بدء جرد", "customer.create": "عميل جديد", "customer.payment": "تحصيل من عميل",

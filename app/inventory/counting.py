@@ -222,13 +222,15 @@ class Counting:
     def create_daily(self, ctx: Context, n: int = 10) -> str:
         """Opens today's mini-count of the picked items (blind); sales go on, the expected qty follows them."""
         from ..sales.service import local_today
-        if self.db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND branch_id=? AND status='open' AND title=?",
-                       (ctx.org_id, ctx.branch_id, f"جرد يومي صغير {local_today().isoformat()}")):
+        today = local_today()
+        title = f"جرد يومي صغير {today:%d/%m/%Y}"
+        if self.db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND branch_id=? AND status='open' AND title IN (?,?)",
+                       (ctx.org_id, ctx.branch_id, title, f"جرد يومي صغير {today.isoformat()}")):      # as it was before 12/2026
             raise Conflict("جرد النهارده الصغير مفتوح بالفعل: كمّله من القايمة", code="daily_open")
         picks = self.daily_pick(ctx, n)
         if not picks:
             raise ValidationFailed("مفيش أصناف تتجرد النهارده (كل اللي عليه رصيد اتجرد في آخر أسبوعين)")
-        return self.create(ctx, title=f"جرد يومي صغير {local_today().isoformat()}", scope="items",
+        return self.create(ctx, title=title, scope="items",
                            item_ids=[p["item_id"] for p in picks], blind=True)
 
     def _session(self, ctx: Context, sid: str, *, open_only: bool = False) -> dict:
