@@ -52,8 +52,9 @@ class TestHistory(Base):
 
     def test_a_customers_items_and_an_items_history(self):
         items = h.customer_items(self.db, self.ctx, self.cust)
-        self.assertCountEqual([(i["item"], i["qty"], i["invoices"]) for i in items],
-                              [("Testamol 500 Tab", "1", 1), ("Testaclav 1g Tab", "1", 1)])
+        # in boxes: one of the two strips of a box, and a box that came back
+        self.assertEqual([(i["item"], i["qty"], i["invoices"]) for i in items],
+                         [("Testaclav 1g Tab", "0.5", 1), ("Testamol 500 Tab", "0", 1)])
         hist = h.item_history(self.db, self.ctx, self.item("100")["id"])
         self.assertEqual({r["kind"] for r in hist}, {"sale", "sale_return", "purchase"})
         self.assertEqual(hist[0]["kind"], "sale_return")                  # newest first

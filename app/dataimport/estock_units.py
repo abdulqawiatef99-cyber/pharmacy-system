@@ -18,7 +18,7 @@ place that reads the lines of an invoice with their returns, for the order's dem
 from __future__ import annotations
 
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from fractions import Fraction
 from typing import NamedTuple
 
@@ -32,6 +32,11 @@ SAMPLE = 5000             # the newest lines: the nearest to the item card's pre
 
 COLUMNS = ("product_id", "amount", "sale_unit_change", "sell_price", "buy_price",      # what `invoice` reads of a line
            "back_amount", "back_unit_change", "back_price")                            # (a return: the first, these three)
+
+
+def in_boxes(boxes: Fraction) -> str:
+    """A number of boxes for a person to read: 3, 0.5, 1.33."""
+    return f"{(Decimal(boxes.numerator) / boxes.denominator).quantize(Decimal('0.01'), ROUND_HALF_UP):f}".rstrip("0").rstrip(".")
 
 
 class Line(NamedTuple):

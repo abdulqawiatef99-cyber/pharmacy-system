@@ -27,6 +27,8 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/home'); await p.waitForSelector('#topbar:not([hidden])');
   const left = {};
   await p.goto(base + '/#/home'); await p.waitForSelector('#app h1');
+  // the words are translated after the screen is drawn: on a slow machine the first look is still Arabic
+  await p.waitForFunction(() => !/[\u0600-\u06FF]/.test(document.querySelector('#app h1')?.innerText || 'ا'), null, { timeout: 15000 }).catch(() => {});
   const greetEn = (await p.locator('#app h1').innerText()).trim();
   const screens = ['home', 'pos', 'sales', 'purchases', 'items', 'counts', 'shift', 'reports', 'stock-check', 'customers',
                    'expenses', 'suppliers', 'users', 'system', 'me'];

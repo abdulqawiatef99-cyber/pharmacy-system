@@ -249,6 +249,19 @@ class TestAReturnOnAnOldInvoice(Old):
         self.assertEqual((self.lines(1), self.claimed()), ([(3, 3)], {}))
 
 
+class TestTheCustomersOldItems(Old):
+    def test_strips_and_boxes_of_one_item_add_up_in_boxes(self):
+        t = archive(votes=0)
+        sale(t, 1, 11, 1, BOX, "90.0000", small=30)
+        sale(t, 2, 11, 10, ("2", 3), "30.0000", small=30)
+        back(t, 2, 11, 2, "60.0000", back_price="60.0000")
+        sale(t, 3, 10, 2, BOX, "288.0000")
+        self.ready(t)
+        cust = self.db.one("SELECT id FROM customers WHERE name='أحمد تجربة'")["id"]
+        self.assertEqual([(i["item"], i["qty"], i["invoices"]) for i in eh.customer_items(self.db, self.ctx, cust)],
+                         [("Testofen 30 tab", "3.67", 2), ("Testviscon 24 sach", "2", 1)])
+
+
 class TestTheReading(Case):
     def units(self, t):
         self.assertTrue(self.run_import(tables=t)["ok"])
