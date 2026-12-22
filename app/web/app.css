@@ -945,6 +945,28 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
 }
 
+/* ---------------------------------------------------------------- الجرد في الموبايل (390px)
+   «قرار المدير والنماذج، المالك لسه ماجربوش»: the count from the phone too. Measured on this base at 390x650 with a session of twelve items:
+   the list table is 332px inside a 390px screen (no sideways scroll), its rows 52-66px, but five of the eight controls
+   are under 44x44: the help button 117x36, the more link 50x22, cancel 81x36, the back link 30x25 and «next uncounted»
+   149x36. The camera button and «تحديث الفروق» are already 44 and above. */
+@media screen and (max-width: 700px) {
+  /* the whole count screen, the entry panel included, is under the thumb: fields, buttons, links and the menus */
+  #app:has(#cntList) :is(button, .btn, input:not([type=checkbox], [type=radio]), select, a, summary) { min-block-size: 44px; }
+  #app:has(#cntList) :is(button, .btn) { min-inline-size: 44px; }
+  #app:has(#cntList) :is(a, summary) { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 44px; }
+  #app:has(#cntList) input[type=checkbox] { inline-size: 44px; block-size: 44px; }
+  /* the first screen of the count, before one is open, and the report the owner approves a count from: it scrolls
+     inside its own box (at 390px it made the page 796px wide) */
+  #app:has(#cntForm, #cntDaily) :is(button, .btn) { min-block-size: 44px; min-inline-size: 44px; }
+  #cntVarBox { overflow-x: auto; }
+  /* a counted item's name wraps inside its cell instead of being cut by the column */
+  .cnt-list table { inline-size: 100%; table-layout: fixed; }
+  .cnt-list td, .cnt-list th { white-space: normal; overflow-wrap: anywhere; }
+  .cnt-list td:nth-child(2), .cnt-list th:nth-child(2) { inline-size: 28%; }
+  .cnt-list td:nth-child(3), .cnt-list th:nth-child(3) { inline-size: 26%; }
+}
+
 @media print {
   .invoice-workspace { display: block; padding: 0; }
   .invoice-side, .pos-work, .invoice-side-scroll, .invoice-lines, .purchase-workspace .invoice-lines {
