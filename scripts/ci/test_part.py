@@ -19,12 +19,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def weight(path: Path) -> float:
-    """Seconds, roughly: a test in a real browser takes some three, another some eight hundredths."""
-    seconds = 0.5
+    """Seconds, roughly: a test in a real browser takes some three, and none on Windows, where there is no browser; another some eight
+    hundredths."""
+    seconds, in_browser = 0.5, 0.01 if sys.platform == "win32" else 3
     for c in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(c, ast.ClassDef):
             browser = any("browser" in ast.unparse(d) for d in c.decorator_list)
-            seconds += (3 if browser else 0.08) * sum(getattr(f, "name", "").startswith("test") for f in c.body)
+            seconds += (in_browser if browser else 0.08) * sum(getattr(f, "name", "").startswith("test") for f in c.body)
     return seconds
 
 
