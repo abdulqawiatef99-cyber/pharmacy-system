@@ -285,6 +285,14 @@ const I18N_AFTER = { "صورة": "pictures", "اختلاف": "differences", "ت�
 // words that come next to numbers ("3 فاتورة", "76.45 ج", "5 يوم") and a few fixed bits
 const NUM = "(\\d[\\d.,]*)";
 const I18N_FULL_TEXT = [
+  [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
+  // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
+  [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
+  [/غير موجود عند: (.*)/g, "Not available at: $1"],
+  [/باقي (\d+) يوم$/g, "$1 days left"],
+  [/(\d+) سطر بدون تكلفة: خارج الفرق/g, "$1 lines without a cost: left out of the difference"],
+  [/(\d+) سطر بدون تكلفة/g, "$1 lines without a cost"],
+  [/^(\d+) شهور$/g, "$1 months"],
   // «الليستة والمقارنة»: counts, prices and the supplier's own words inside the sentences
   [/أكمل ربط الأصناف \((\d+)\)/g, "Go on tying items ($1)"],
   [/جارٍ ربط الأصناف… باقي (\d+) سطر/g, "Tying items… $1 lines left"],
@@ -1351,6 +1359,7 @@ const routes = [
   [/^#\/counts$/, viewCounts],
   [/^#\/procurement$/, viewProcurement],
   [/^#\/deadstock$/, viewDeadstock],
+  [/^#\/clearance$/, viewClearance],
   [/^#\/supplier-lists$/, viewSupplierLists],
   [/^#\/sales$/, async () => { await viewSales(); estockPanel("list", "sale"); }],
   [/^#\/system$/, viewSystem],
@@ -1628,7 +1637,7 @@ const SCREENS = {
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
   expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
   shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], messages: ["الرسائل والمهام", "staff.messages"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
-  procurement: ["الطلبية", "purchases.read"], "supplier-lists": ["الليستة والمقارنة", "costs.read"], deadstock: ["الرواكد", "purchases.read"], recalls: ["تنبيهات السحب", "items.read"],
+  procurement: ["الطلبية", "purchases.read"], "supplier-lists": ["الليستة والمقارنة", "costs.read"], deadstock: ["الرواكد", "purchases.read"], clearance: ["عرض التصريف", "costs.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
   staff: ["الحضور والرواتب", "payroll.manage"], system: ["البرنامج والنسخ الاحتياطي", null], me: ["المظهر واللغة ورقمي السري", null],
   feedback: ["الشكاوى والمقترحات", null], groups: ["المجموعات العلاجية", "items.read"], notifications: ["الإشعارات", "notifications.read"],
@@ -1728,6 +1737,7 @@ const HELP = {
   procurement: ["الطلبية: الأصناف المنتظمة اللي هتخلص، والكشكول وطلبات العملاء، مقسمة على الموردين بأعلى خصم حقيقي.", ["اختار المدة: أسبوع (الافتراضي) أو أسبوعين أو شهر؛ الأعمدة التلاتة ظاهرة جنب بعض.", "التنبيهات (غالي، ثلاجة، خصم أقل، مطابقة مش مؤكدة) محتاجة موافقتك قبل الطلب.", "بعد ما تبعت الطلبية بنفسك اضغط «اتبعتت: تابعها»، وبعدين علّم كل صنف: وصل، وصل جزء، أو مش موجود عنده.", "لا يطلب البرنامج ولا يبعت شيئًا من تلقاء نفسه."]],
   "supplier-lists": ["الليستة والمقارنة: ليستة أسعار كل مورد جنب الأخرى، وأعلى خصم حقيقي لكل صنف قبل الطلب.", ["ارفع ليستة المورد (Excel أو CSV)، وراجع الأعمدة قبل الحفظ.", "البرنامج يربط الأصناف المؤكدة وحدها، والباقي ينتظر تأكيدك مرة واحدة ثم يتذكره.", "اختر الأصناف من جدول المقارنة وأضفها إلى الطلبية.", "لا يطلب البرنامج ولا يرسل شيئًا، ولا يغيّر أي سعر."]],
   deadstock: ["الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.", []],
+  clearance: ["عرض التصريف: قريب الانتهاء والراكد في عرض واحد جاهز، ومعه أصناف مطلوبة في السوق.", ["علّم الأصناف وعدّل الكمية واكتب الخصم.", "الملخص يعرض ما يدفعه المشتري وتكلفته علينا والفرق.", "ملف Excel للمشتري بدون تكلفة.", "لا يُحفظ شيء ولا يتحرك رصيد: عند الاتفاق سجّل فاتورة بيع."]],
   system: ["البرنامج: التحديث، والنسخ الاحتياطي، وشكل الإيصال، وأجهزة البطاقات.", []],
   registers: ["هذا الجهاز: اعرف الخزينة اللي المتصفح مربوط بيها.", ["المالك أو المدير يقدر يربط خزينة ويضبط طابعاتها من هنا."]],
   users: ["المستخدمون: الأدوار والصلاحيات وحدود الخصم.", []],
@@ -7882,6 +7892,7 @@ async function viewDeadstock() {
   <section class="panel">
     <h1>الرواكد</h1>
     <p class="muted">الأصناف اللي عليها رصيد في الصيدلية وماتباعتش من المدة دي، من بيع البرنامج نفسه. الأغلى الأول.</p>
+    ${canScreen("clearance") ? `<p><a href="#/clearance">جهّز عرض تصريف من الراكد وقريب الانتهاء</a></p>` : ""}
     <div class="row"><label class="f">ماتباعتش من<select id="dpDays">${[30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === 90 ? "selected" : ""}>${d} يوم</option>`).join("")}</select></label></div>
     <div id="dpOut"><p class="muted">…</p></div>
   </section>
@@ -8953,6 +8964,126 @@ async function viewSupplierLists() {
   compare();
 }
 
+// ------------------------------------------------------------------ clearance offer («عرض التصريف»)
+async function viewClearance() {
+  const here = onThisScreen(), pick = new Map(), known = new Map();      // pick: line key -> { packs, bp } as typed
+  const keyOf = (r) => `${r.item_id}|${r.batch}`;
+  const GROUPS = [["near", "قريب الانتهاء", "الكمية هنا هي ما لن نبيعه قبل تاريخ الانتهاء، من متوسط بيعنا"],
+    ["slow", "راكد", "رصيد لم يُبع في المدة المختارة"], ["sweet", "أصناف مطلوبة في السوق", "مورد قال إنها غير موجودة عنده، وعندنا منها أكثر من بيع شهر: تُضاف ليصبح العرض أقوى"],
+    ["hand", "أضفتها بنفسك", ""]];
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>عرض التصريف</h1><a href="#/deadstock">الرواكد</a></div>
+    <p class="muted">قائمة جاهزة تعرضها على مشترٍ: قريب الانتهاء والراكد، ومعها أصناف مطلوبة. لا يُحفظ شيء ولا يتحرك رصيد ولا يُرسل شيء.</p>
+    <div class="row">
+      <label class="f">لم يُبع من <select id="clDays">${[30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === 90 ? "selected" : ""}>${d} يوم</option>`).join("")}</select></label>
+      <label class="f">ينتهي خلال <select id="clMonths">${[3, 6, 9, 12].map((n) => `<option value="${n}" ${n === 6 ? "selected" : ""}>${n} شهور</option>`).join("")}</select></label>
+      <label class="f">خصم الراكد وقريب الانتهاء % <input id="clBp" class="clNum" inputmode="decimal" value="0"></label>
+      <label class="f">خصم الأصناف المطلوبة % <input id="clBpSweet" class="clNum" inputmode="decimal" value="0"></label></div>
+    <div id="clSum" class="muted">علّم الأصناف التي تدخل العرض.</div>
+    <div class="row"><button type="button" class="btn" id="clXlsx" disabled>ملف Excel للمشتري</button></div></section>
+    <div id="clOut"><section class="panel"><p class="muted">جارٍ الحساب…</p></section></div>
+    <section class="panel"><h2>أضف صنفًا بنفسك</h2><input id="clFind" type="search" placeholder="ابحث باسم الصنف" autocomplete="off"><div id="clFound" class="cands"></div></section>`;
+  const bpOf = (v) => { const t = readNumber(v); return /^\d{1,2}(\.\d{1,2})?$/.test(t) ? Math.round(+t * 100) : null; };
+  let data = null; const hand = [];
+  const rowHtml = (r) => {
+    const k = keyOf(r), p = pick.get(k);
+    return `<tr data-k="${esc(k)}"><td><label><input type="checkbox" class="clOn" ${p ? "checked" : ""}> ${esc(r.label)}</label>${r.supplier ? `<div class="muted">غير موجود عند: ${esc(r.supplier)}</div>` : ""}</td>
+      <td>${r.expiry_date ? esc(dmy(r.expiry_date)) : "—"}${r.days_left != null ? `<div class="muted">باقي ${r.days_left} يوم</div>` : ""}</td>
+      <td>${r.why === "slow" ? (r.last_sale ? esc(dayDmy(r.last_sale)) : r.last_sale_old_month ? esc(r.last_sale_old_month.slice(5, 7) + "/" + r.last_sale_old_month.slice(0, 4)) : "لا يوجد بيع") : "—"}</td>
+      <td class="num">${r.packs}</td><td><input type="number" class="clQty" min="1" max="${r.packs}" step="1" value="${p ? esc(p.packs) : r.packs}" aria-label="الكمية (علبة)"></td>
+      <td class="num">${money(r.price)}</td><td class="num">${money(r.value)}</td><td class="num">${r.cost == null ? "غير معروفة" : money(r.cost)}</td></tr>`;
+  };
+  const draw = () => {
+    const cut = data.slow_cut ? `<p class="badge b-warn">الراكد أكثر من 2000 صنف: المعروض هو الأعلى قيمة</p>` : "";
+    const since = data.history_since && data.history_since.slice(0, 10) > new Date(Date.now() - data.days * 86400000).toISOString().slice(0, 10)
+      ? `<p class="badge b-warn">البرنامج يبيع من ${esc(dayDmy(data.history_since))} فقط: راجع الراكد قبل عرضه</p>` : "";
+    $("#clOut").innerHTML = since + cut + GROUPS.map(([g, title, why]) => {
+      const x = g === "hand" ? { rows: hand, total: hand.length, value: hand.reduce((a, r) => a + r.value, 0) } : data[g];
+      if (g === "hand" && !hand.length) return "";
+      return `<section class="panel" data-g="${g}"><h2>${title}</h2>${why ? `<p class="muted">${why}</p>` : ""}
+        <div class="totals"><div>السطور<b>${x.total}</b></div><div>بسعر الجمهور<b>${money(x.value)} ج</b></div>${x.cost != null ? `<div>بالتكلفة<b>${money(x.cost)} ج</b>${x.unknown_cost ? `<span>${x.unknown_cost} سطر بدون تكلفة</span>` : ""}</div>` : ""}</div>
+        ${x.rows.length ? `<div class="row"><button type="button" class="chip tgl" data-all>علّم الكل</button><button type="button" class="chip tgl" data-no>أزِل العلامات</button></div>
+        <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الصلاحية</th><th>آخر بيع</th><th>المتاح (علبة)</th><th>الكمية (علبة)</th><th>سعر الجمهور</th><th>القيمة</th><th>التكلفة</th></tr></thead>
+        <tbody>${x.rows.map(rowHtml).join("")}</tbody></table></div>` : `<p class="muted">لا توجد أصناف هنا</p>`}</section>`;
+    }).join("");
+  };
+  const lines = () => [...pick].map(([k, p]) => {
+    const r = known.get(k);
+    return { item_id: r.item_id, batch: r.batch, packs: p.packs, discount_bp: bpOf($(r.why === "sweet" || r.why === "hand" ? "#clBpSweet" : "#clBp").value) };
+  });
+  let seq = 0, wait = null;
+  const sum = () => { $("#clXlsx").disabled = true; clearTimeout(wait); wait = setTimeout(sumNow, 250); };
+  const sumNow = async () => {
+    const mine = ++seq, box = $("#clSum"), ls = lines();
+    if (!box) return;
+    box.className = "muted";
+    if (!ls.length) { box.textContent = "علّم الأصناف التي تدخل العرض."; return; }
+    if (ls.some((l) => l.discount_bp == null)) { box.textContent = "اكتب الخصم من صفر إلى أقل من 100"; return; }
+    if (ls.some((l) => !prPacks(l.packs))) { box.textContent = "اكتب الكمية (علبة واحدة على الأقل)"; return; }
+    let r;
+    try { r = await api("/api/procurement/clearance/price", { method: "POST", body: { lines: ls } }); } catch (e) { if (mine === seq) box.textContent = e.message; return; }
+    if (mine !== seq || !here()) return;
+    box.className = "";
+    box.innerHTML = `<div class="totals"><div>سطور العرض<b>${r.rows.length}</b></div><div>يدفع المشتري<b>${money(r.total)} ج</b></div><div>بسعر الجمهور<b>${money(r.public)} ج</b></div>
+      <div>التكلفة علينا<b>${money(r.cost)} ج</b>${r.unknown_cost ? `<span>${r.unknown_cost} سطر بدون تكلفة: خارج الفرق</span>` : ""}</div><div>${r.profit < 0 ? "خسارة" : "ربح"}<b class="${r.profit < 0 ? "err" : ""}">${money(Math.abs(r.profit))} ج</b></div></div>`;
+    $("#clXlsx").disabled = false;
+  };
+  const load = async () => {
+    try { data = await api(`/api/procurement/clearance?days=${$("#clDays").value}&months=${$("#clMonths").value}`); }
+    catch (e) { $("#clOut").innerHTML = `<section class="panel"><p class="muted">${esc(e.message)}</p></section>`; return; }
+    if (!here()) return;
+    known.clear();
+    [...hand, ...data.near.rows, ...data.slow.rows, ...data.sweet.rows].forEach((r) => known.set(keyOf(r), r));
+    [...pick.keys()].forEach((k) => { if (!known.has(k)) pick.delete(k); });      // a line that left the list leaves the offer
+    draw(); sum();
+  };
+  $("#clOut").addEventListener("change", (e) => {
+    const tr = e.target.closest("[data-k]"); if (!tr) return;
+    const on = tr.querySelector(".clOn"), q = digits(tr.querySelector(".clQty").value);
+    if (e.target.classList.contains("clQty")) on.checked = true;
+    if (on.checked) pick.set(tr.dataset.k, { packs: prPacks(q) || q }); else pick.delete(tr.dataset.k);
+    sum();
+  });
+  $("#clOut").addEventListener("click", (e) => {
+    const all = e.target.closest("[data-all]"), no = e.target.closest("[data-no]"); if (!all && !no) return;
+    e.target.closest("[data-g]").querySelectorAll("[data-k]").forEach((tr) => {
+      tr.querySelector(".clOn").checked = !!all;
+      if (all) pick.set(tr.dataset.k, { packs: prPacks(digits(tr.querySelector(".clQty").value)) || 0 }); else pick.delete(tr.dataset.k);
+    });
+    sum();
+  });
+  ["#clBp", "#clBpSweet"].forEach((q) => $(q).addEventListener("input", sum));
+  ["#clDays", "#clMonths"].forEach((q) => $(q).addEventListener("change", load));
+  let fseq = 0;
+  $("#clFind").addEventListener("input", async (e) => {
+    const v = e.target.value.trim(), mine = ++fseq;
+    if (v.length < 2) { $("#clFound").innerHTML = ""; return; }
+    try {
+      const its = await api(`/api/items?q=${encodeURIComponent(v)}`);
+      if (mine === fseq && $("#clFound")) $("#clFound").innerHTML = its.slice(0, 8).map((it) => `<button type="button" class="btn small secondary" data-hand="${esc(it.id)}">${esc(it.name_en || it.name_ar || "")}</button>`).join("");
+    } catch (er) { toast(er.message, true); }
+  });
+  $("#clFound").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-hand]"); if (!b || !data) return;
+    try {
+      const r = await api(`/api/procurement/clearance?item_id=${encodeURIComponent(b.dataset.hand)}`);
+      const fresh = r.rows.filter((x) => !known.has(keyOf(x)));
+      if (!fresh.length) { toast("الصنف موجود في القائمة", true); return; }
+      fresh.forEach((x) => { hand.push(x); known.set(keyOf(x), x); });
+      $("#clFound").innerHTML = ""; $("#clFind").value = "";
+      draw();
+    } catch (er) { toast(er.message, true); }
+  });
+  $("#clXlsx").addEventListener("click", async () => {
+    const res = await fetch("/api/procurement/clearance.xlsx", { method: "POST", body: JSON.stringify({ lines: lines() }), credentials: "same-origin",
+      headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "Idempotency-Key": newKey() } });
+    if (!res.ok) { let t = "التنزيل فشل"; try { t = (await res.json()).error.message || t; } catch { /* not JSON */ } toast(t, true); return; }
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: `${"عرض التصريف"}.xlsx` });
+    document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  });
+  load();
+}
+
 async function viewProcurement() {
   app.innerHTML = `
   <section class="panel">
@@ -8968,7 +9099,7 @@ async function viewProcurement() {
     </form>
     <div class="row" id="prChips">${PR_CHIPS.map(([k, t]) => `<button type="button" class="chip tgl" data-chip="${k}">${t}</button>`).join("")}
       <label class="f">المورد <select id="prSupSel"><option value="">كل الموردين</option></select></label></div>
-    <p class="muted" id="prCounts"></p>
+    <p class="muted" id="prCounts"></p><div id="prKeep"></div>
   </section>
   <section class="panel"><div class="tablewrap"><table>
     <thead><tr><th>الصنف</th><th>الحالة</th><th>الرصيد</th><th>وصل ومش متسجل</th><th>متطلب</th>
@@ -9015,7 +9146,8 @@ async function viewProcurement() {
     document.querySelectorAll(".prP").forEach((th) => th.classList.toggle("on", th.dataset.p === st.period));
     $("#prBody").innerHTML = v.map((r) => `<tr class="${r.shown ? "" : "muted"}"><td>${esc(r.label)}${r.asked ? ` <span class="badge b-warn">مطلوب</span>` : ""}${r.supply ? ` <span class="badge">مستلزمات</span>` : ""}
       <div class="muted">${r.reasons.map(esc).join("<br>")}</div>
-      <button type="button" class="chip tgl prPrice" data-id="${esc(r.item_id)}">السعر اتغيّر؟</button></td>
+      <button type="button" class="chip tgl prPrice" data-id="${esc(r.item_id)}">السعر اتغيّر؟</button>
+      ${st.keep?.enabled && st.keep.can_pick && r.pack_size > 1 ? `<label class="f">علبة كاملة دائمًا <select class="prKeepSel" data-id="${esc(r.item_id)}"><option value="">القاعدة العامة</option><option value="1" ${r.keep_box === true ? "selected" : ""}>نعم</option><option value="0" ${r.keep_box === false ? "selected" : ""}>لا</option></select></label>` : ""}</td>
       <td><span class="badge ${CLASS_AR[r.class][1]}">${CLASS_AR[r.class][0]}</span></td>
       <td>${r.on_hand}</td><td>${r.arrived || "—"}</td><td>${r.on_order || "—"}</td>
       ${["7", "14", "30"].map((p) => `<td class="${p === st.period ? "on" : "muted"}">${r.qty[p]}</td>`).join("")}
@@ -9174,7 +9306,7 @@ async function viewProcurement() {
         }
       }
     }
-    st.all = out.all_suppliers;
+    st.all = out.all_suppliers; st.keep = out.keep_box; drawKeep();
     st.sups = Object.fromEntries(out.all_suppliers.map((s) => [s.id, s.name]));
     $("#prSupSel").innerHTML = `<option value="">كل الموردين</option>${out.all_suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
     if (st.sup && !st.sups[st.sup]) st.sup = "";
@@ -9212,7 +9344,22 @@ async function viewProcurement() {
     if (o[r.item_id]) { delete o[r.item_id]; PR_ORDER.set(o); } else add(r);
     draw();
   });
-  $("#prBody").addEventListener("change", (e) => {
+  const drawKeep = () => {
+    const k = st.keep, box = $("#prKeep"); if (!k || !box) return;
+    box.innerHTML = k.enabled || k.can_switch ? `<div class="row"><span class="${k.enabled ? "" : "muted"}">${k.enabled ? "✓ قاعدة العلبة الكاملة تعمل: الصنف المنتظم الذي بقي منه شريط أو شريطان تُضاف له علبة (ما عدا الغالي والثلاجة)." : "قاعدة العلبة الكاملة مغلقة: إذا بقي من الصنف شريط أو شريطان تُضاف له علبة لمن يطلب علبة."}</span>
+      ${k.can_switch ? `<button type="button" class="btn small secondary" id="prKeepTog">${k.enabled ? "أوقف القاعدة" : "شغّل القاعدة"}</button>` : ""}</div>` : "";
+    $("#prKeepTog")?.addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { await api("/api/procurement/keep-box", { method: "POST", body: { enabled: !k.enabled } }); await load(); } catch (er) { toast(er.message, true); e.target.disabled = false; }
+    });
+  };
+  $("#prBody").addEventListener("change", async (e) => {
+    const kb = e.target.closest(".prKeepSel");
+    if (kb) {
+      try { await api("/api/procurement/keep-box", { method: "POST", body: { item_id: kb.dataset.id, keep: kb.value === "" ? null : kb.value === "1" } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+      await load().catch((er) => toast(er.message, true)); return;
+    }
     const s = e.target.closest(".prSup");
     if (s) {
       st.pick[s.dataset.id] = s.value;

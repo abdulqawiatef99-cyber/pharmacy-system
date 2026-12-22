@@ -3949,6 +3949,42 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import supplier_lists as sl
         return J(sl.remove(db, ctx_of(req), req.path_params["id"]))
 
+    # ------------------------------------------------ «عرض التصريف» (clearance offer; nothing is stored)
+    @handler
+    async def clearance_offer(req):
+        from ..procurement import clearance as cl
+        qp = req.query_params
+        if qp.get("item_id"):
+            return J(await off_loop(cl.item_lines, db, ctx_of(req), qp["item_id"]))
+        try:
+            days, months = whole_number(qp.get("days") or 90), whole_number(qp.get("months") or 6)
+        except (TypeError, ValueError):
+            raise ValidationFailed(msg("clearance.choice_invalid"))
+        return J(await off_loop(cl.offer, db, ctx_of(req), days=days, months=months))
+
+    @handler
+    async def clearance_price(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return J(await off_loop(cl.price, db, ctx_of(req), b.get("lines")))
+
+    @handler
+    async def clearance_xlsx(req):
+        from ..procurement import clearance as cl
+        b = await body(req)
+        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
+
+    @handler
+    async def proc_keep_box(req):
+        """The whole-box rule: the owner's switch, or one item's own answer when item_id is given."""
+        from ..procurement import purchase_plan as pp
+        b = await body(req)
+        if b.get("item_id"):
+            return J(pp.set_keep_box_item(db, ctx_of(req), b["item_id"], b.get("keep")))
+        return J(pp.set_keep_box(db, ctx_of(req), enabled=b.get("enabled")))
+
     @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
@@ -5633,6 +5669,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/message", proc_message, methods=["POST"]),
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
+        Route("/api/procurement/keep-box", proc_keep_box, methods=["POST"]),
+        Route("/api/procurement/clearance", clearance_offer),
+        Route("/api/procurement/clearance/price", clearance_price, methods=["POST"]),
+        Route("/api/procurement/clearance.xlsx", clearance_xlsx, methods=["POST"]),
         Route("/api/procurement/lists", suplist_all, methods=["GET", "POST"]),
         Route("/api/procurement/lists/read", suplist_read, methods=["POST"]),
         Route("/api/procurement/lists/switch", suplist_switch, methods=["POST"]),

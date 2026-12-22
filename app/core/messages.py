@@ -2469,6 +2469,50 @@ MESSAGES.update({
 })
 
 MESSAGES.update({
+    # ------------------------------------------------------------------ عرض التصريف
+    "clearance.choice_invalid": {
+        "ar": "اختر المدة من القائمة",
+        "en": "Choose the period from the list",
+    },
+    "clearance.item_no_stock": {
+        "ar": "لا توجد علبة كاملة صالحة للعرض من هذا الصنف",
+        "en": "There is no whole box of this item that can be offered",
+    },
+    "clearance.lines_invalid": {
+        "ar": "اختر أصناف العرض: من سطر إلى {limit} سطر",
+        "en": "Choose the items of the offer: 1 to {limit} lines",
+    },
+    "clearance.line_invalid": {
+        "ar": "راجع سطور العرض: الكمية علب كاملة، والخصم من صفر إلى أقل من 100%",
+        "en": "Check the offer lines: whole boxes, and a discount from zero to under 100%",
+    },
+    "clearance.not_enough": {
+        "ar": "المتاح للعرض من «{name}» بهذه الصلاحية {packs} علبة: قلّل الكمية أو حدّث الشاشة",
+        "en": "«{name}» with this expiry has {packs} boxes to offer: reduce the quantity or refresh the screen",
+    },
+    "clearance.no_price": {
+        "ar": "«{name}» بدون سعر جمهور: اكتب سعره في بطاقة الصنف أولًا",
+        "en": "«{name}» has no public price: enter it in the item card first",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ قاعدة العلبة الكاملة في الطلبية
+    "keepbox.owner_only": {
+        "ar": "تشغيل قاعدة العلبة الكاملة وإيقافها للمالك فقط",
+        "en": "Only the owner turns the whole-box rule on or off",
+    },
+    "keepbox.choice_invalid": {
+        "ar": "اختر تشغيل قاعدة العلبة الكاملة أو إيقافها",
+        "en": "Choose to turn the whole-box rule on or off",
+    },
+    "keepbox.reason": {
+        "ar": "لا توجد علبة كاملة على الرف (الباقي {qty} وحدة): علبة لمن يطلب علبة",
+        "en": "No whole box on the shelf ({qty} units left): one box for whoever asks for a box",
+    },
+})
+
+MESSAGES.update({
     # ------------------------------------------------------------------ رسائل ومهام بين الموظفين
     "staff_msg.missing": {
         "ar": "الرسالة أو المهمة غير موجودة: حدّث الشاشة",
