@@ -531,6 +531,14 @@ MESSAGES.update({
         "ar": "الشيفت غير موجود: حدّث شاشة «الشيفت» واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the Shift screen and pick the open shift",
     },
+    "cash.movement_reason_required": {
+        "ar": "اكتب سبب الحركة",
+        "en": "Enter the reason for the movement",
+    },
+    "cash.difference_note_required": {
+        "ar": "يوجد فرق في الخزينة؛ اكتب سببه قبل الإغلاق",
+        "en": "There is a difference in the drawer: enter its reason before closing",
+    },
     "cash.movement_invalid": {
         "ar": "بيانات الحركة غير صحيحة: اكتب المبلغ والسبب ثم أعد التسجيل",
         "en": "The movement data is not valid: enter the amount and the reason, then record it again",
@@ -678,6 +686,10 @@ MESSAGES.update({
         "ar": "الملاحظة يجب أن تكون نصًا",
         "en": "The note must be text",
     },
+    "shift.float_total_too_large": {
+        "ar": "الفكة أكبر من 10,000 ج: راجع الأرقام",
+        "en": "The float is more than 10,000 EGP: check the numbers",
+    },
     "shift.not_found": {
         "ar": "الشيفت غير موجود: حدّث الشاشة واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the screen and pick the open shift",
@@ -717,6 +729,14 @@ MESSAGES.update({
     "register.no_branch": {
         "ar": "لا يوجد فرع متاح: اطلب من المالك إضافة فرع قبل إضافة خزينة",
         "en": "No branch available: ask the owner to add a branch before adding a drawer",
+    },
+    "register.name_required": {
+        "ar": "اكتب اسم الخزينة",
+        "en": "Enter the drawer name",
+    },
+    "register.owner_only": {
+        "ar": "ربط الأجهزة وتعديل الأدراج للمالك أو المدير",
+        "en": "Only an owner or manager can link devices and edit drawers",
     },
     "register.name_invalid": {
         "ar": "اسم الخزينة من حرف واحد إلى 80 حرفًا: اكتب اسمًا أقصر",
@@ -1278,6 +1298,25 @@ MESSAGES.update({
     "print.label_too_small": {
         "ar": "الملصق أصغر من أن يحمل الحقول المختارة: أوقف بعض الحقول، أو اختر مقاسًا أعرض أو أكبر",
         "en": "The label is too small for the chosen fields: switch some fields off, or choose a wider or larger size",
+    },
+    # جزء ج، 22/12: a code too wide for the label had this same sentence, so the answer to «my code is long»
+    # was «switch some fields off», which cannot make a code narrower. The width refusal names the width it
+    # needs and the control that changes it: the size on a roll, the column count on an A4 sheet.
+    "print.label_code_too_wide": {
+        "ar": "الكود أطول من عرض الملصق: يحتاج {need} مم والملصق الحالي يعطي {have} مم. اختر مقاسًا أعرض يصل إلى {widest} مم",
+        "en": "The code is wider than the label: it needs {need} mm and the current label gives {have} mm. Choose a wider size up to {widest} mm",
+    },
+    "print.label_code_too_wide_a4": {
+        "ar": "الكود أطول من عرض الخانة: يحتاج {need} مم والخانة الحالية تعطي {have} مم. اختر شبكة بأعمدة أقل تصل إلى {widest} مم",
+        "en": "The code is wider than the cell: it needs {need} mm and the current cell gives {have} mm. Choose a grid with fewer columns up to {widest} mm",
+    },
+    "print.label_code_too_wide_driver": {
+        "ar": "الكود أطول من ورق الطابعة في ويندوز: يحتاج {need} مم والورق {have} مم. اختر ورقًا أعرض من «تفضيلات الطباعة» للطابعة في ويندوز",
+        "en": "The code is wider than the printer's paper in Windows: it needs {need} mm and the paper is {have} mm. Choose a wider paper in the printer's «Printing preferences» in Windows",
+    },
+    "print.label_code_too_wide_max": {
+        "ar": "الكود أطول من أوسع عرض متاح ({widest} مم): يحتاج {need} مم. قصّر كود الصنف ثم أعد الطباعة",
+        "en": "The code is wider than the widest width available ({widest} mm): it needs {need} mm. Shorten the item code, then print again",
     },
     "count.expiry_invalid": {
         "ar": "صلاحية غير صحيحة: اكتب الصلاحية بالشكل شهر/سنة (مثل 10/27) أو امسحها",
