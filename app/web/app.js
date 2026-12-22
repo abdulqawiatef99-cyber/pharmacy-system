@@ -9692,6 +9692,8 @@ let POS_ACTIONS_HOME = null, POS_ACTIONS_AFTER = null;
 const POS_PHONE = matchMedia("(max-width: 700px)");
 let POS_BOOK_HOME = null, POS_BOOK_AFTER = null;
 function placePosBook() {
+  // the words over the search field are hidden on the phone, so the field says them itself
+  if ($("#posQ")) $("#posQ").placeholder = POS_PHONE.matches ? "صنف أو باركود" : "";
   const book = $("#posBook"), tabs = $(".pos-work .tabs");      // the sale's own invoice tabs, not the purchase row
   if (!book || !tabs) return;
   if (!POS_BOOK_HOME) {                       // where it was written: kept once, so it goes back to its own place
@@ -9981,6 +9983,9 @@ function drawPos(tabs) {
     res = found.items;
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
+    const hasPack = (r) => !isSuspended(r) && (r.is_service || r.available_qty >= r.pack_size);
+    const hasUnit = (r) => !isSuspended(r) && r.pack_size > 1 && !r.is_service && r.available_qty > 0;
+    const onEnter = res.findIndex((r) => hasPack(r) || hasUnit(r));      // the row the second Enter adds
     const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
@@ -10000,10 +10005,11 @@ function drawPos(tabs) {
           : `<b class="price">${money(r.next_pack_price ?? r.next_unit_price) || "—"} ج</b>`}
           ${r.pack_size > 1 && r.next_unit_price != null && r.next_pack_price != null ? `<div class="muted small">${money(r.next_unit_price)} ج / ${esc(unitName(r))}</div>` : ""}
           ${r.price_stock?.length > 1 ? `<div class="muted small">${r.price_stock.map((p) => `${money(p.price) || "بدون سعر"} ج · ${esc(fmtStock(p.qty, r))}`).join(" / ")}</div>` : ""}</div>
-        ${r.is_service || r.available_qty >= r.pack_size ? `<button class="btn small" data-add="${i}" data-kind="pack">علبة${i === 0 ? " ↵" : ""}</button>` : ""}
-        ${r.pack_size > 1 && !r.is_service && r.available_qty > 0 ? `<button class="btn small secondary" data-add="${i}" data-kind="unit">${esc(unitName(r))}</button>
+        ${isSuspended(r) ? `<span class="badge b-err">✕ موقوف</span>` : ""}
+        ${hasPack(r) ? `<button class="btn small" data-add="${i}" data-kind="pack">علبة${i === onEnter ? " ↵" : ""}</button>` : ""}
+        ${hasUnit(r) ? `<button class="btn small secondary" data-add="${i}" data-kind="unit">${esc(unitName(r))}</button>
           <button class="btn small secondary" data-mix="${i}" title="علبة وشريط مع بعض (Alt+Enter)">${esc(packName(r))} + ${esc(unitName(r))}</button>` : ""}
-        ${!r.is_service && !r.available_qty ? `<span class="badge b-err">✕ نفد</span>` : ""}
+        ${!isSuspended(r) && !r.is_service && !r.available_qty ? `<span class="badge b-err">✕ نفد</span>` : ""}
         ${packAsk(r) && canFixPack() ? `<button class="btn small secondary" data-search-pack="${i}">${PACK_QUESTIONS[packAsk(r)][0]}</button>` : ""}
         ${r.is_service ? "" : `<button class="btn small ${r.stock_qty ? "secondary" : ""}" data-alt="${i}" title="المثيل والبديل">↔ مثيل / بديل</button>`}</div>`).join("")
       + (found.hidden_no_stock ? `<p class="muted small">${found.hidden_no_stock} صنف رصيده صفر مش ظاهر — <a href="#" id="posShowZero">اعرضهم</a></p>` : "")
@@ -10394,6 +10400,7 @@ function scanAddQty(r, unit) {
 // note = a line for the cashier once the add succeeded (UX-26: a unit instead of a box), shown with any warning
 // UX-27: boxes and strips of one item in one add (one line, one request)
 async function addMixed(item) {
+  if (refuseSuspended(item)) return;             // before the quantity window: nothing to count for an item that is not sold
   const want = (item.pack_size || 1) + 1, avail = item.available_qty ?? null;
   const r = await qtyDialog(item, avail != null ? Math.max(1, Math.min(want, avail)) : want, "علبة + شريط", avail);
   if (r) return addItem(item, r.packs, r.units);
@@ -10403,8 +10410,9 @@ async function addMixed(item) {
 // opposite of what he is looking at. It says it is suspended, names the item, and says where it is turned back on
 // and which permission that takes - the program's own label for items.write. Caught wherever the chosen item is
 // known: a scan or a name that found exactly one item, and a row picked from a list of several.
+const isSuspended = (item) => !!item && (item.status || "active") !== "active";
 function refuseSuspended(item) {
-  if (!item || (item.status || "active") === "active") return false;
+  if (!isSuspended(item)) return false;
   toast(`الصنف «${item.name_ar || item.name_en}» موقوف ولا يمكن بيعه. أعد تفعيله من بطاقة الصنف (تحتاج صلاحية إضافة وتعديل الأصناف).`, true);
   return true;
 }
@@ -10624,10 +10632,10 @@ function renderCart(findings = null) {
         <td class="c-qty"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
             ? `<b>${qtyText(l.qty_base, l.item)}</b>`
-            : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
+            : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" placeholder="كمية" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
           ${l.item.pack_size > 1 && !l.item.is_service ? `<div class="qty mix" data-qline="${esc(l.id)}" data-was="${l.qty_base}">
-            <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
-            <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
+            <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" placeholder="0" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
+            <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" placeholder="0" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
           ${packAsk(l.item) && canFixPack()
             ? `<button type="button" class="btn small secondary" data-cart-pack="${esc(l.id)}">${PACK_QUESTIONS[packAsk(l.item)][0]}</button>` : ""}</td>
         <td class="num c-price">${linePrice(l)}</td>
