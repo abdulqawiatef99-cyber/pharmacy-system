@@ -2,12 +2,18 @@
 
 A tiny run: every snapshot's stock check is clean, everything is measured, the work folder is gone.
 """
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from tests import speed_folder
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,47 +54,64 @@ class TestScale(unittest.TestCase):
         return data, out.read_text(encoding="utf-8")
 
     def test_tiny_run_measures_every_snapshot(self):
+        with speed_folder.folder() as tmp:
+            data, _ = speed_folder.within_limits(self, Path(tmp), lambda n: self.tiny_run(Path(tmp) / f"run{n}"))
+            self.assertEqual([l.split(": ")[1] for l in data["summary"]], ["ALL PASS"] * 4)
+
+
+class TestTheSpeedGate(unittest.TestCase):
+    """The decision of the two speed tests, without running anything: one step over its limit is a failure, unless the disk itself was
+    seen holding a write during that very run."""
+
+    def runs(self, *runs):
+        """Each run: (its verdicts, the ms the disk held a small write meanwhile). How many of them were taken, and how it ended."""
+        disks, taken = [], []
+
+        class Disk:
+            def __init__(self, where):
+                disks.append(self)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+        def run(n):
+            verdicts, disks[-1].longest = runs[n - 1]
+            taken.append(n)
+            return {"summary": [f"size {i}: {v}" for i, v in enumerate(verdicts)]}, "text"
+
+        with mock.patch.object(speed_folder, "Disk", Disk), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                speed_folder.within_limits(self, Path("nowhere"), run)
+            except AssertionError as e:
+                return len(taken), str(e)
+        return len(taken), "passed"
+
+    def test_only_a_run_in_which_the_disk_held_a_write_is_taken_again(self):
+        good, slow, bad = ["ALL PASS", "ALL PASS"], ["ALL PASS", "1 SLOW: complete sale 340 ms"], ["1 SLOW: add line 310 ms", "INCOMPLETE: backup HTTP 500"]
+        self.assertEqual(self.runs((good, 500)), (1, "passed"))
+        self.assertEqual(self.runs((slow, 250), (good, 3)), (2, "passed"))
+        for name, runs, taken, says in (("a calm disk", [(slow, 99), (good, 3)], 1, "complete sale 340 ms"),
+                                        ("something failed", [(bad, 500), (good, 3)], 1, "backup HTTP 500"),
+                                        ("calm the second time", [(slow, 250), (slow, 4), (good, 3)], 2, "complete sale 340 ms"),
+                                        ("never calm", [(slow, 250)] * 5, 4, "in each of 4 runs")):
+            with self.subTest(name):
+                n, end = self.runs(*runs)
+                self.assertEqual(n, taken)
+                self.assertIn(says, end)
+
+    def test_the_disk_beside_it_is_really_measured(self):
         with tempfile.TemporaryDirectory() as tmp:
-            data, _ = self.tiny_run(Path(tmp) / "first")
-            verdicts = [l.split(": ")[1] for l in data["summary"]]
-            first = None
-            if verdicts != ["ALL PASS"] * 4 and all(v == "ALL PASS" or v.endswith(" SLOW") for v in verdicts):
-                # Only timings over their limits, nothing failed: the machine may have been busy (this failed on
-                # develop / windows on 19/11 with "2 SLOW" and every request answered). Measured once more; the
-                # gate stays what it was, every timing on this tiny pharmacy within its limit. A real regression
-                # is slow both times.
-                first = data["summary"]
-                data, _ = self.tiny_run(Path(tmp) / "second")
-            self.assertEqual([l.split(": ")[1] for l in data["summary"]], ["ALL PASS"] * 4,
-                             f"over the limits twice: first {first}, then {data['summary']}" if first else data["summary"])
-
-
-class TestScaleGate(unittest.TestCase):
-    """The decision of the test above, without running anything: slow once is measured again, slow twice or
-    anything failed is a failure."""
-
-    @staticmethod
-    def run_with(*summaries):
-        from unittest import mock
-        t = TestScale("test_tiny_run_measures_every_snapshot")
-        runs = [({"summary": [f"s{i}: {v}" for i, v in enumerate(vs)]}, "") for vs in summaries]
-        with mock.patch.object(TestScale, "tiny_run", side_effect=runs) as m:
-            t.test_tiny_run_measures_every_snapshot()
-        return m.call_count
-
-    def test_all_pass_is_measured_once(self):
-        self.assertEqual(self.run_with(["ALL PASS"] * 4), 1)
-
-    def test_slow_once_is_measured_again_and_must_then_pass(self):
-        self.assertEqual(self.run_with(["ALL PASS", "ALL PASS", "2 SLOW", "ALL PASS"], ["ALL PASS"] * 4), 2)
-
-    def test_slow_twice_fails(self):
-        with self.assertRaises(AssertionError):
-            self.run_with(["ALL PASS", "ALL PASS", "2 SLOW", "ALL PASS"], ["1 SLOW", "ALL PASS", "ALL PASS", "ALL PASS"])
-
-    def test_a_failed_request_is_not_measured_again(self):
-        with self.assertRaises(AssertionError):
-            self.run_with(["ALL PASS", "INCOMPLETE", "ALL PASS", "ALL PASS"], ["ALL PASS"] * 4)
+            with speed_folder.Disk(Path(tmp)) as calm:
+                time.sleep(0.12)
+            real = os.fsync
+            with mock.patch("os.fsync", side_effect=lambda f: (time.sleep(0.2), real(f))), speed_folder.Disk(Path(tmp)) as held:
+                time.sleep(0.05)
+            self.assertGreater(calm.longest, 0)
+            self.assertGreaterEqual(held.longest, 200)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 TURNS_WORKER = r"""
