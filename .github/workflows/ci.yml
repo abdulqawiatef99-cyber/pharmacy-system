@@ -4,7 +4,8 @@ name: CI
 # Minutes (GitHub Free: 2,000 a month, Windows counts 2x; they ran out on 12/11 after 435 runs):
 # - a PR runs CI only once it carries the label "ci" (the agent adds it when the head is final and the
 #   full suite passed locally); later pushes to a labelled PR run again. Unlabelled pushes run nothing.
-# - docs-only changes run the linux job without the test steps (the branch guard still sees "linux" green).
+# - docs-only changes, judged against develop (a release against main), run the linux job without the test steps (the
+#   branch guard still sees "linux" green).
 # - Windows runs on PRs into main, on demand, and on pushes to develop that touch Windows-relevant files.
 #   For a PR into develop that needs both runners, put <!-- run-windows-ci --> in its body before adding ci.
 
@@ -49,9 +50,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          INTO: ${{ github.base_ref }}
         run: |
+          # A request that stands on another one is judged against develop, where it will land: documents on top of code
+          # that is not in develop yet were green with no test run, and brought that code in with them (22/12/2026).
+          if [ "$EVENT" = "pull_request" ] && [ "$INTO" != "main" ]; then BASE=$(git merge-base origin/develop "$HEAD") || BASE=""; fi
           if [ "$EVENT" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
-             || ! files=$(git diff --name-only "$BASE" "$HEAD"); then
+             || ! files=$(git diff --name-only --no-renames "$BASE" "$HEAD"); then
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "windows=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "$files"

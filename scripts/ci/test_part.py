@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import sys
 import time
+import traceback
 import unittest
 from pathlib import Path
 
@@ -56,11 +57,15 @@ class _Timed(unittest.TextTestResult):
 def main(part: int, of: int) -> int:
     names = parts(of)[part - 1]
     print(f"part {part} of {of}: {len(names)} of {len(modules())} test files", flush=True)
-    suite = unittest.defaultTestLoader.loadTestsFromNames([f"tests.{n}" for n in names])
-    result = unittest.TextTestRunner(resultclass=_Timed).run(suite)
+    try:
+        suite = unittest.defaultTestLoader.loadTestsFromNames([f"tests.{n}" for n in names])
+        result = unittest.TextTestRunner(resultclass=_Timed).run(suite)
+    except SystemExit:          # a file that calls sys.exit() while it is read would end the part as if it had passed
+        traceback.print_exc()
+        return 1
     for name, seconds in sorted(_Timed.took.items(), key=lambda x: -x[1])[:15]:
         print(f"{seconds:7.1f} s  {name}")
-    return 0 if result.wasSuccessful() else 1
+    return 0 if result.wasSuccessful() and result.testsRun else 1
 
 
 if __name__ == "__main__":

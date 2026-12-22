@@ -1,6 +1,10 @@
 """CI runs the suite in parts, each on a machine of its own: every test file is in exactly one of them."""
 import importlib.util
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,11 +22,26 @@ class TestTheParts(unittest.TestCase):
         parts = test_part.parts(len(numbers))
         self.assertEqual(sorted(n for p in parts for n in p), sorted(p.stem for p in (ROOT / "tests").rglob("test*.py")))
         self.assertTrue(all(parts))
+        # the parts are counted by the matrix: a second key beside «part» would double it and leave half the files out
+        self.assertRegex(ci, r"\n      matrix:\n        part: \[[\d, ]+\]\n    \S")
 
     def test_the_parts_are_the_same_on_every_machine_and_about_as_long(self):
         self.assertEqual(test_part.parts(4), test_part.parts(4))
         load = [sum(test_part.weight(ROOT / "tests" / f"{n}.py") for n in p) for p in test_part.parts(4)]
         self.assertLess(max(load), 1.2 * min(load))
+
+    def test_a_part_that_did_not_run_its_tests_is_red(self):
+        passes = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+        for name, text, code in (("passes", passes, 0), ("ends the run itself", passes + "\n\nraise SystemExit(0)\n", 1),
+                                 ("no tests in it", "", 1)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                for folder in ("tests", "scripts/ci"):
+                    (Path(tmp) / folder).mkdir(parents=True)
+                (Path(tmp) / "tests" / "__init__.py").touch()
+                (Path(tmp) / "tests" / "test_x.py").write_text(text, encoding="utf-8")
+                shutil.copy(ROOT / "scripts" / "ci" / "test_part.py", Path(tmp) / "scripts" / "ci")
+                got = subprocess.run([sys.executable, "scripts/ci/test_part.py", "1", "1"], cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(got.returncode, code, got.stderr)
 
 
 if __name__ == "__main__":
