@@ -23,6 +23,9 @@ BOUNDARY = {"a6edcfac3505": 48.0, "1234567890123": 37.0, "6221025012340": 30.0,
 class TestLabelWidthRefusal(APICase):
     def setUp(self):
         super().setUp()
+        # a code of a known width: the tail of the item's own random id fits 35 mm once in 230 runs, and the check was red for it
+        with self.db.transaction():
+            self.db.execute("INSERT INTO item_barcodes (org_id, item_id, barcode) VALUES (?,?,'a6edcfac3505')", (self.ctx.org_id, self.pan))
         self.http_login()
 
     def labels(self, **params):
