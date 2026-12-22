@@ -4530,7 +4530,7 @@ window.I18N_EN = {
 "ضريبة الصنف على السطر كله: الصافي × الكمية × نسبة الصنف": "The item's VAT on the whole line: net x quantity x the item's rate",
 "اكتب سعر الصيدلي والكمية الأول": "Type the pharmacist price and the quantity first",
 "الضريبة على الصنف": "VAT on the item",
-"بيستخدمها زر «ضريبة الأصناف» في فاتورة الشراء بعد ما يتفتح من الإعدادات. وهو مقفول، النسبة دي مابتغيّرش حاجة.": "Used by the «VAT on the items» button of a purchase invoice once it is turned on in the settings. While it is off, this rate changes nothing.",
+"بيستخدمها زر «ضريبة الأصناف» في فاتورة الشراء بعد ما يتفتح من الإعدادات. وهو مقفول، النسبة دي مابتغيّرش أي مبلغ.": "Used by the «VAT on the items» button of a purchase invoice once it is turned on in the settings. While it is off, this rate changes nothing.",
 "بدون ضريبة": "No VAT",
 "ضريبة العلبة": "VAT per pack",
 "ضريبة العلبة الواحدة بثلاثة أرقام عشرية زي ما هي على الورقة: 31.345": "The tax of one pack with three decimals, as printed on the paper: 31.345",

@@ -125,12 +125,16 @@ class TestTheBoxTaxOnTheLine(PerPackCase):
         self.assertEqual(d["lines"][0]["unit_tax_milli"], BOX_MILLI)
         self.assertEqual(d["lines"][0]["tax_amount"], PAPER_TAX)
 
-    def test_clearing_the_box_tax_leaves_the_line_alone(self):
+    def test_clearing_the_box_tax_clears_the_lines_tax(self):
+        """One figure in two units: an empty box beside a line that still pays 62.69 hid a tax (independent review, #903)."""
         iid, d = self.invoice()
         d = self.edit(iid, d["lines"][0]["id"], {"unit_tax_milli": BOX_MILLI})
         d = self.edit(iid, d["lines"][0]["id"], {"unit_tax_milli": None})
-        self.assertEqual(d["lines"][0]["unit_tax_milli"], None)
-        self.assertEqual(d["lines"][0]["tax_amount"], PAPER_TAX)   # a cleared box does not zero the line's tax
+        self.assertEqual((d["lines"][0]["unit_tax_milli"], d["lines"][0]["tax_amount"]), (None, None))
+        self.assertEqual(d["invoice"]["computed_total"], 44778)
+        # an empty box beside a typed line tax in one request: the typed figure is the answer
+        d = self.edit(iid, d["lines"][0]["id"], {"unit_tax_milli": None, "tax_amount": PAPER_TAX})
+        self.assertEqual((d["lines"][0]["unit_tax_milli"], d["lines"][0]["tax_amount"]), (BOX_MILLI, PAPER_TAX))
 
     def test_a_fourth_decimal_is_refused_not_rounded(self):
         iid, d = self.invoice()
