@@ -1228,8 +1228,9 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .sbk-sugg { border: 1px dashed var(--ai); background: var(--ai-bg); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
 /* تلميح فاتورة الشراء: نص خفيف بجانب العلامة، مختلف عن الشارات عمدًا (الفاتورة ليست علامة «وصل») */
 .sbk-hint { font-size: .85em; color: var(--ink-soft, var(--ink)); font-style: italic; }
-.sbk-unsent { background: var(--danger-bg, #fdecec); border: 1px solid var(--danger, #b3261e); border-radius: 8px;
-  padding: 4px 8px; margin-block-end: 6px; display: flex; gap: 8px; align-items: center; }
+.sbk-unsent { background: var(--err-bg); border: 1px solid var(--err); border-radius: 8px;
+  padding: 4px 8px; margin-block-end: 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sbk-unsent span { overflow-wrap: anywhere; min-width: 0; }
 .sbk-composer { position: sticky; inset-block-end: 0; }
 .sbk-replybar { display: flex; gap: 8px; align-items: center; background: var(--brand-soft); border-radius: 8px;
   padding: 4px 8px; margin-block-end: 6px; }

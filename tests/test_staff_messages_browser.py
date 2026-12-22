@@ -77,7 +77,7 @@ const { chromium } = require('playwright');
   await a.route('**/api/staff-messages', (r) => (cut && r.request().method() === 'POST' ? r.abort() : r.continue()));
   await send(a, 'حاضر، خلصت');
   await a.waitForSelector('#stmUnsent:not([hidden])', { timeout: 20000 });
-  out.kept = await a.inputValue('#stmForm [name=text]');
+  out.kept = await a.locator('#stmUnsent span').innerText();
   cut = false;
   await a.click('#stmForm [type=submit]');
   await a.waitForSelector('#stmList .sbk-quote');
@@ -124,7 +124,7 @@ class TestTwoPeopleTalk(APICase):
         self.assertEqual((out["bell"], out["stillUnread"]), ("2", "2"))   # the list alone reads nothing
         self.assertTrue(out["oneThingOnThePhone"])
         self.assertEqual(out["receiverHasCancel"], 0)
-        self.assertEqual((out["kept"], out["sentOnce"]), ("حاضر، خلصت", 1))
+        self.assertEqual((out["kept"], out["sentOnce"]), ("(1) «حاضر، خلصت»", 1))
         self.assertFalse(out["falseAlarm"])
         self.assertEqual(out["order"], ["قبلك", "بعدك"])
         self.assertIn("قُرئت", out["seen"])
