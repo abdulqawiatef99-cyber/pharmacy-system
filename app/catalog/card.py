@@ -182,11 +182,17 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     m = demand.monthly(db, ctx, months=12, today=today, item_id=item_id)
     qty = {mo: c["units"] for mo, c in m["items"].get(item_id, {}).items()}
     own = {mo for mo in m["months"] if m["cutoff"] and mo >= m["cutoff"][:7]}
-    if it["is_service"]:                    # sold without a stock movement: the program's own sales are its sale lines
-        for r in db.all("SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
-                        " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id"
-                        " WHERE s.org_id=? AND s.branch_id=? AND l.item_id=? AND s.status='completed' AND s.completed_at >= ?"
-                        " GROUP BY 1", (ctx.org_id, branch, item_id, m["months"][0])):
+    # a service is sold without a stock movement: its sales are its sale lines. It may become an ordinary item later, and an
+    # item that has moved never becomes a service (update_item): so they are the sales from before its first movement
+    moved = db.one("SELECT created_at t FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? ORDER BY rowid LIMIT 1",
+                   (ctx.org_id, branch, item_id))
+    until = moved["t"] if moved else "~"
+    if db.one("SELECT 1 FROM sales WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at<? LIMIT 1",
+              (ctx.org_id, branch, until)):                        # stocked before the first sale: nothing to look for
+        for r in db.all("SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_lines l"
+                        " CROSS JOIN sales s ON s.id=l.sale_id JOIN sale_allocations a ON a.sale_line_id=l.id"    # by its own lines
+                        " WHERE l.item_id=? AND s.org_id=? AND s.branch_id=? AND s.status='completed' AND s.completed_at>=?"
+                        " AND s.completed_at<? GROUP BY 1", (item_id, ctx.org_id, branch, m["months"][0], until)):
             qty[r["ym"]] = qty.get(r["ym"], 0) + int(r["q"] or 0)
             own.add(r["ym"])
     out["monthly"] = [{"month": mo, "qty": qty.get(mo, 0),

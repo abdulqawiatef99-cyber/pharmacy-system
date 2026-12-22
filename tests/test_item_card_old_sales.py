@@ -14,9 +14,11 @@ from decimal import Decimal
 from unittest import mock
 
 from app.catalog import card
+from app.catalog import service as catalog
 from app.core.clock import local_today
 from app.dataimport import estock_history as eh
 from app.db import new_id
+from app.inventory import service as inv
 from app.procurement import demand
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
@@ -158,19 +160,32 @@ class OldSales(Base):
             self.assertEqual(m["archive_from"], "2026-05-10")
 
     def test_a_service_has_the_old_sales_and_its_own(self):
-        """A service is sold without a stock movement: the program's own sales of it are its sale lines."""
+        """A service is sold without a stock movement: the program's own sales of it are its sale lines, also after it has
+        become an ordinary item with a shelf (the other way round is refused: an item that moved is never a service)."""
         today = local_today()
         old = (today.replace(day=1) - timedelta(days=70)).replace(day=5)
-        self.old(old.isoformat(), "3", boxes=1)
+        self.old(old.isoformat(), "6", boxes=2)                        # the one that came without stock
         self.moved()
-        with self.db.transaction():
-            self.db.execute("UPDATE items SET is_service=1 WHERE code='102'")
+        iid = self.item("E6")["id"]
+        catalog.update_item(self.db, self.ctx, iid, {"is_service": 1})
         CashDrawer(self.db).open(self.ctx, 0)
         s = Sales(self.db)
-        sid = s.create(self.ctx)
-        d = s.add_line(self.ctx, sid, self.item("102")["id"], units=2)
-        s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={})
-        self.assertEqual(self.card("102", today=today), {f"{old:%Y-%m}": (14, "import"), f"{today:%Y-%m}": (2, "sales")})
+
+        def sell(units):
+            sid = s.create(self.ctx)
+            d = s.add_line(self.ctx, sid, iid, units=units)
+            s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={})
+        sell(2)
+        want = {f"{old:%Y-%m}": (2, "import"), f"{today:%Y-%m}": (2, "sales")}
+        self.assertEqual(self.card("E6", today=today), want)
+        catalog.update_item(self.db, self.ctx, iid, {"is_service": 0})
+        self.assertEqual(self.card("E6", today=today), want)
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, iid, "L1", (today + timedelta(days=400)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=iid, qty_delta=10, batch_id=lot, movement_type="adjustment")
+        sell(3)
+        want[f"{today:%Y-%m}"] = (2 + 3, "sales")                      # each sale once: 2 as a service, 3 from the shelf
+        self.assertEqual(self.card("E6", today=today), want)
 
     def test_whoever_opens_the_card_sees_them_and_no_one_elses(self):
         self.old("2026-08-09", boxes=1)
