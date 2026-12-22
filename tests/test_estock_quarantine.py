@@ -166,6 +166,24 @@ class TestAReturnWithNoReadableInvoiceNumber(Base):
                 self.world({"insert_date": day})
                 self.assertEqual("2" in self.held(), held)
 
+    def test_a_day_that_is_no_day_frees_nobody(self):
+        """Codex on 922: a damaged day reads as text before any other, and says nothing of what came before what."""
+        for day in ("2026-00-00T00:00:00", "2026-02-30T10:00:00", "2026-1105 T10:00", "2026-W44-1"):
+            with self.subTest(day):
+                self.setUp()
+                self.world({"insert_date": day})
+                self.assertEqual(self.held(), ["1", "2"])
+
+    def test_an_invoice_whose_own_day_is_damaged_is_not_freed_by_it(self):
+        self.world({"insert_date": "2026-11-04T10:00:00"}, Branches_sales_details=[
+            {**base_tables()["Branches_sales_details"][0], "details_id": "7", "sales_id": "4", "back_amount": "0"}],
+            Sales_header=[{**base_tables()["Sales_header"][0], "sales_id": "4", "customer_id": "0", "insert_date": "2026-99-99T12:00:00"}])
+        from app.core.errors import Conflict
+        from app.sales import estock_returns as er
+        with self.assertRaises(Conflict) as e:
+            er.invoice_lines(self.db, self.ctx, "4")
+        self.assertEqual(e.exception.code, "estock_history_quarantined")
+
     def test_a_row_that_says_nothing_holds_them_all(self):
         for loose in ({"product_id": "-3.1e20"}, {"product_id": "99999"}, {"product_id": "-3.1e20", "back_sales_id": "-1e30"}):
             with self.subTest(loose):
