@@ -144,9 +144,9 @@ def _old_lines(a, cut: str | None, lo: str | None) -> tuple[str, str, tuple]:
 def _begins(db: Database, ctx: Context, a, cut: str | None, lo: str | None) -> str | None:
     """Where the archive begins, for the plan and for an item's card: the day of its first line, in the time asked for,
     whose item the program knows. The monthly upload counts only for the months before that day."""
-    at, lines, params = _old_lines(a, cut, lo)
+    at, of_lines, params = _old_lines(a, cut, lo)
     known = _known(db, ctx, a)
-    with closing(a.con.execute(f'SELECT {at} at, {a.col(a.lines()[0], "product_id", "l")} pid{lines}'
+    with closing(a.con.execute(f'SELECT {at} at, {a.col(a.lines()[0], "product_id", "l")} pid{of_lines}'
                                f' ORDER BY {a.col("Sales_header", "insert_date", "h")}', params)) as rows:
         return next((r["at"][:10] for r in rows if _month(r["at"]) and known(r["pid"])), None)
 
@@ -186,9 +186,9 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         pid = _id(pid)
         return emap.get(pid) or by_code.get(codes.get(pid, "\0"))
 
-    at, lines, params = _old_lines(a, cut, lo)
+    at, of_lines, params = _old_lines(a, cut, lo)
     rows = a.rows(f'SELECT {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
-                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}{lines}', params)
+                  f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}{of_lines}', params)
     # returns: per sale and item, the larger of the lines' own back_amount and the return documents for that sale
     # (estock_returns.py does the same, #346): counted once, in the sale's month, never below zero
     docs: dict[tuple[str, str], list] = {}
