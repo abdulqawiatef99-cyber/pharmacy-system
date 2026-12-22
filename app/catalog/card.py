@@ -132,16 +132,6 @@ def set_shortage(db: Database, ctx: Context, item_id: str, on: bool) -> None:
 
 
 # -------------------------------------------------------------------------- the card
-def _months_back(today: date, n: int) -> list[str]:
-    y, m, out = today.year, today.month, []
-    for _ in range(n):
-        out.append(f"{y:04d}-{m:02d}")
-        m -= 1
-        if m == 0:
-            y, m = y - 1, 12
-    return out[::-1]
-
-
 def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
          recent_purchases: bool = False) -> dict:
     ctx.require("items.read")
@@ -186,18 +176,21 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
         # person who may change the price is asked about exactly what it would touch, not about this branch alone.
         from .service import stock_price_batches
         out["reprice_stock"] = stock_price_batches(db, ctx, item_id)
-    months = _months_back(today or local_today(), 12)
-    sold = {r["ym"]: r["q"] for r in db.all(
-        "SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
-        " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id"
-        " WHERE s.org_id=? AND l.item_id=? AND s.status='completed' AND s.completed_at >= ? GROUP BY 1",
-        (ctx.org_id, item_id, months[0]))}
-    imported = {r["ym"]: r["q"] for r in db.all(
-        "SELECT substr(period_start,1,7) ym, sum(qty_base) q FROM consumption_history WHERE org_id=? AND item_id=?"
-        " AND period_start >= ? AND period_end < date(period_start, '+40 days') GROUP BY 1",
-        (ctx.org_id, item_id, months[0]))}
-    out["monthly"] = [{"month": m, "qty": int(sold.get(m, 0) or imported.get(m, 0) or 0),
-                       "source": "sales" if m in sold else "import" if m in imported else None} for m in months]
+    # the plan's own source (demand.monthly): the old program's sales up to the move, the program's own from it, each
+    # once. A light bar is a month that only the old program sold in
+    from ..procurement import demand
+    m = demand.monthly(db, ctx, months=12, today=today, item_id=item_id)
+    qty = {mo: c["units"] for mo, c in m["items"].get(item_id, {}).items()}
+    own = {mo for mo in m["months"] if m["cutoff"] and mo >= m["cutoff"][:7]}
+    if it["is_service"]:                    # sold without a stock movement: the program's own sales are its sale lines
+        for r in db.all("SELECT substr(s.completed_at,1,7) ym, sum(a.qty_base - a.returned_qty) q FROM sale_allocations a"
+                        " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id"
+                        " WHERE s.org_id=? AND s.branch_id=? AND l.item_id=? AND s.status='completed' AND s.completed_at >= ?"
+                        " GROUP BY 1", (ctx.org_id, branch, item_id, m["months"][0])):
+            qty[r["ym"]] = qty.get(r["ym"], 0) + int(r["q"] or 0)
+            own.add(r["ym"])
+    out["monthly"] = [{"month": mo, "qty": qty.get(mo, 0),
+                       "source": None if not qty.get(mo) else "sales" if mo in own else "import"} for mo in m["months"]]
     if ctx.can("costs.read"):     # owner 17/11: purchase price = margin; owner only unless he opens it per person
         sup = db.all(
             "SELECT s.name supplier, s.supplier_type, max(p.invoice_date) last_date, l.discount_bp,"

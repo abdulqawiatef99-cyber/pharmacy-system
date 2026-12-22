@@ -3996,6 +3996,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(pp.set_keep_box(db, ctx_of(req), enabled=b.get("enabled")))
 
     @handler
+    async def proc_sold_out(req):
+        """The owner's switch for the list of what ran out and stopped selling (the plan's answer carries it as "sold_out")."""
+        from ..procurement import sold_out
+        return J(sold_out.set_enabled(db, ctx_of(req), (await body(req)).get("enabled")))
+
+    @handler
     async def proc_offer(req):
         ctx = ctx_of(req)
         b = await body(req)
@@ -5685,6 +5691,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/procurement/suppliers/{id}", proc_supplier_costs),
         Route("/api/procurement/offer", proc_offer, methods=["POST"]),
         Route("/api/procurement/keep-box", proc_keep_box, methods=["POST"]),
+        Route("/api/procurement/sold-out", proc_sold_out, methods=["POST"]),
         Route("/api/procurement/clearance", clearance_offer),
         Route("/api/procurement/clearance/price", clearance_price, methods=["POST"]),
         Route("/api/procurement/clearance.xlsx", clearance_xlsx, methods=["POST"]),

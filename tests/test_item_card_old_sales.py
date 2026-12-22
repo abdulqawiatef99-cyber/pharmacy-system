@@ -1,0 +1,165 @@
+"""The item card's twelve months read the same source as the purchases plan (demand.monthly): an item sold in the old
+E-Stock archive no longer shows nothing for the months before the move, and no sale is counted twice around the move.
+Invented data; the archive is built by the real move, its lines as the old program writes them: the amount is in the
+unit that was sold (a box line: 1 box; a strip line: 1 strip, with the strips of a box beside it)."""
+import os
+import random
+import sqlite3
+import stat
+from contextlib import closing
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal
+from unittest import mock
+
+from app.catalog import card
+from app.core.clock import local_today
+from app.dataimport import estock_history as eh
+from app.db import new_id
+from app.procurement import demand
+from app.sales.cash import CashDrawer
+from app.sales.service import Sales
+from tests.test_estock_db_import import Base, base_tables
+
+TODAY = date(2026, 11, 22)
+PER_BOX = {"1": 3, "3": 14}                      # base_tables(): products 1 (code 100) and 3 (code 102)
+
+
+class OldSales(Base):
+    def setUp(self):
+        super().setUp()
+        demand._cache.clear()
+        self.t, self.n = base_tables(), 100
+        for name in ("Sales_header", "Branches_sales_details", "Back_Sales_details"):
+            self.t[name] = []                          # only the invoices a test writes itself
+
+    def old(self, day, product="1", *, boxes=None, strips=None, back=None):
+        """One old invoice with one line."""
+        self.n += 1
+        sid, at = str(self.n), f"{day} 12:00:00.000"
+        price = Decimal("42.00")
+        self.t["Sales_header"].append({"sales_id": sid, "store_id": "1", "customer_id": "0", "total_bill_net": "42.0000",
+                                       "insert_date": at, "ticket_name": "", "ticket_id": "", "ticket_num": ""})
+        line = {"branch_id": "3", "details_id": f"d{sid}", "sales_id": sid, "product_id": product, "insert_date": at,
+                "back_amount": back or "0"}
+        if boxes:
+            line |= {"amount": str(boxes), "sale_unit": "1", "sale_unit_change": "1", "sell_price": f"{price:.4f}"}
+        else:
+            line |= {"amount": str(strips), "sale_unit": "2", "sale_unit_change": str(PER_BOX[product]),
+                     "sell_price": f"{price / PER_BOX[product]:.4f}"}
+        self.t["Branches_sales_details"].append(line)
+        return sid
+
+    def moved(self):
+        self.assertTrue(self.run_import(tables=self.t)["ok"])
+        demand._cache.clear()
+
+    def sold(self, code, qty, at, kind="sale", ref=None):
+        """A movement of the program's own, at a time we choose."""
+        with self.db.transaction():
+            self.db.execute("INSERT INTO stock_movements (id, org_id, branch_id, item_id, qty_delta, movement_type,"
+                            " ref_type, ref_id, created_at) VALUES (?,?,?,?,?,?,'sale',?,?)",
+                            (new_id(), self.ctx.org_id, self.ctx.branch_id, self.item(code)["id"],
+                             qty if kind == "sale_return" else -qty, kind, ref or new_id(), at))
+
+    def card(self, code="100", ctx=None, today=TODAY):
+        months = card.card(self.db, ctx or self.ctx, self.item(code)["id"], today)["monthly"]
+        self.assertEqual(len(months), 12)
+        return {m["month"]: (m["qty"], m["source"]) for m in months if m["qty"] or m["source"]}
+
+    def plan_months(self, code, today=TODAY):
+        m = demand.monthly(self.db, self.ctx, months=12, today=today)
+        return {mo: v["units"] for mo, v in m["items"].get(self.item(code)["id"], {}).items() if v["units"]}
+
+    def test_the_months_before_the_move_are_on_the_card(self):
+        self.old("2026-03-10", boxes=2)
+        self.old("2026-08-09", boxes=1)
+        self.old("2025-11-20", boxes=5)                                # a year ago: outside the twelve months
+        self.moved()
+        self.assertEqual(self.card(), {"2026-03": (6, "import"), "2026-08": (3, "import")})        # strips: 3 a box
+
+    def test_the_month_of_the_move_counts_each_sale_once(self):
+        self.old("2026-10-10", boxes=1)
+        self.old("2026-11-05", boxes=1)
+        self.old("2026-11-19", boxes=1)                                # typed in both programs after the move
+        self.moved()
+        self.sold("100", 2, "2026-11-18T08:00:00.000Z")                # the program's first sale: the move
+        self.sold("100", 1, "2026-11-20T08:00:00.000Z")
+        self.assertEqual(self.card(), {"2026-10": (3, "import"), "2026-11": (3 + 2 + 1, "sales")})
+        self.assertEqual(self.plan_months("100"), {"2026-10": 3, "2026-11": 6})
+
+    def test_the_card_and_the_plan_never_say_two_figures(self):
+        rnd = random.Random(3)
+        for _ in range(120):
+            day, product = date(2025, 11, 10) + timedelta(days=rnd.randrange(375)), rnd.choice("13")
+            kind = {"boxes": rnd.randint(1, 3)} if rnd.random() < .5 else {"strips": rnd.randint(1, 4)}
+            sid = self.old(day.isoformat(), product, **kind, back="1" if rnd.random() < .15 else None)
+            if rnd.random() < .15:                                     # some came back on a paper of their own
+                self.t["Back_Sales_details"].append({"back_sales_id": "1", "sales_id": sid, "product_id": product,
+                                                     "back_amount": "1"})
+        self.moved()
+        self.sold("100", 4, "2026-11-19T09:00:00.000Z", ref="s1")
+        self.sold("100", 1, "2026-11-20T09:00:00.000Z", "sale_return", ref="s1")
+        self.sold("102", 5, "2026-11-20T10:00:00.000Z")
+        for code in ("100", "101", "102"):
+            want = self.plan_months(code)
+            self.assertEqual({mo: q for mo, (q, _) in self.card(code).items()}, want, code)
+            self.assertEqual(len(want) >= 10, code != "101", code)     # 101 never sold
+        # an item the archive's own map does not know is found by its code, by the card as by the plan
+        path = eh.archive_path(self.db)
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        with closing(sqlite3.connect(path)) as con, con:
+            con.execute("DELETE FROM map_items WHERE program_id=?", (self.item("102")["id"],))
+        demand._cache.clear()
+        want = self.plan_months("102")
+        self.assertGreaterEqual(len(want), 10)
+        self.assertEqual({mo: q for mo, (q, _) in self.card("102").items()}, want)
+
+    def test_an_uploaded_month_counts_only_where_the_archive_does_not(self):
+        self.old("2026-05-10", boxes=1)
+        self.moved()
+        with self.db.transaction():
+            for mo, end in (("2026-02", "28"), ("2026-06", "30"), ("2026-05", "31")):
+                self.db.execute("INSERT INTO consumption_history (id, org_id, branch_id, item_id, period_start,"
+                                " period_end, qty_base, source) VALUES (?,?,?,?,?,?,30,'manual')",
+                                (new_id(), self.ctx.org_id, self.ctx.branch_id, self.item("100")["id"], f"{mo}-01",
+                                 f"{mo}-{end}"))
+        self.assertEqual(self.card(), {"2026-02": (30, "import"), "2026-05": (3, "import")})
+        self.assertEqual(self.plan_months("100"), {"2026-02": 30, "2026-05": 3})
+
+    def test_a_service_has_the_old_sales_and_its_own(self):
+        """A service is sold without a stock movement: the program's own sales of it are its sale lines."""
+        today = local_today()
+        old = (today.replace(day=1) - timedelta(days=70)).replace(day=5)
+        self.old(old.isoformat(), "3", boxes=1)
+        self.moved()
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET is_service=1 WHERE code='102'")
+        CashDrawer(self.db).open(self.ctx, 0)
+        s = Sales(self.db)
+        sid = s.create(self.ctx)
+        d = s.add_line(self.ctx, sid, self.item("102")["id"], units=2)
+        s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={})
+        self.assertEqual(self.card("102", today=today), {f"{old:%Y-%m}": (14, "import"), f"{today:%Y-%m}": (2, "sales")})
+
+    def test_whoever_opens_the_card_sees_them_and_no_one_elses(self):
+        self.old("2026-08-09", boxes=1)
+        self.moved()
+        seller = replace(self.ctx, role_code="assistant", permissions=frozenset({"items.read"}))     # no purchases.read
+        self.assertEqual(self.card(ctx=seller), {"2026-08": (3, "import")})
+        with self.db.transaction():
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES ('br2',?,'فرع آخر')", (self.ctx.org_id,))
+        self.assertEqual(self.card(ctx=replace(self.ctx, branch_id="br2")), {})       # the archive is the first branch's
+
+    def test_it_opens_without_reading_the_whole_archive(self):
+        self.old("2026-08-09", boxes=1)
+        self.moved()
+        self.sold("100", 2, "2026-11-19T09:00:00.000Z")
+        want = {"2026-08": (3, "import"), "2026-11": (2, "sales")}
+        with mock.patch.object(demand, "_archive_months", side_effect=AssertionError("the whole archive")):
+            self.assertEqual(self.card(), want)
+        path = eh.archive_path(self.db)
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        path.write_bytes(b"not a database, for the test only")          # damaged: the card opens with what it has
+        del want["2026-08"]
+        self.assertEqual(self.card(), want)
