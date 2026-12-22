@@ -11,7 +11,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from tests.helpers import needs_browser
+from tests.helpers import needs_node
 
 WEB = Path(__file__).resolve().parent.parent / "app" / "web"
 
@@ -66,7 +66,7 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
 """
 
 
-@needs_browser
+@needs_node
 class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
