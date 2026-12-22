@@ -6,9 +6,11 @@ last line really in front of the reader, whatever the program believes. What the
 What must be read is waited for, however slow the machine is; what must stay unread is looked at after a pause. The ten-second refresh is made one
 second by the page's own clock: nothing in the program is changed for it.
 """
+from datetime import timedelta
 from unittest import mock
 
 from app.core import people, ui_settings
+from app.core.clock import local_today
 from app.staff import messages
 from tests import test_shortage_book_reading_browser as book
 from tests.helpers import needs_browser
@@ -287,6 +289,14 @@ QUEUE = OPEN + r"""
   out.asked = [await asked()]; await again(); out.never = await p.locator('.stm .sbk-unsent').innerText(); out.asked.push(await asked(), await p.locator('#stmForm').count());
 """ + TAIL
 
+TWINS = OPEN + r"""
+  await talk(); await upTo(1); await behind('breaks');
+  await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', 'DAY'); await p.fill('#stmForm [name=text]', 'هات الطلبية');
+  await p.press('#stmForm [name=text]', 'Enter'); await p.waitForSelector('#stmUnsent:not([hidden]) button:not([hidden])');
+  await behind('twins'); await p.click('#stmUnsent button');
+  await p.waitForFunction(() => document.querySelector('#stmUnsent').hidden && document.querySelector('#stmSending').hidden); await upTo(4);
+""" + TAIL
+
 AS_TYPED = OPEN + r"""
   await talk(); await upTo(5); await pause(600);
   for (let i = 0; i < 5 && await button() !== 'hidden'; i++) await press();
@@ -541,6 +551,23 @@ class TestReadingAMessage(APICase):
         self.assertEqual([tuple(r) for r in rows], [("message", "وقعت", None), ("message", "وبعدها", None), ("message", "اتحفظت", None),
                                                     ("message", "التانية", None), ("task", "ليوم فات", "2027-02-01"), ("message", "تمام", None), ("message", "تمام", None),
                                                     ("message", "بعد الدخول", None)])
+
+    def test_his_task_is_not_taken_for_another_message_of_the_same_words(self):
+        """The second reviewer of 915: the program failed at a task before it was saved, and from another device he had written
+        the same words. The look took that one for his task: it was gone with its day, and nobody told him."""
+        first, = self.write("سؤال")
+        broken = mock.patch.object(messages, "new_id", side_effect=RuntimeError("synthetic failure"))
+        self.addCleanup(mock.patch.stopall)
+        day = local_today() + timedelta(days=40)
+
+        def twins():
+            broken.stop()
+            messages.post(self.db, self.ctx, self.mona.user_id, "هات الطلبية")
+            messages.post(self.db, self.ctx, self.mona.user_id, "هات الطلبية", task=True)
+        self.steps(TWINS.replace("DAY", f"{day:%d/%m/%Y}"), 1366, [first], breaks=broken.start, twins=twins)
+        rows = self.db.all("SELECT kind, body, due_date FROM staff_messages WHERE from_user=? ORDER BY rowid", (self.ctx.user_id,))
+        self.assertEqual([tuple(r) for r in rows], [("message", "هات الطلبية", None), ("task", "هات الطلبية", None),
+                                                    ("task", "هات الطلبية", day.isoformat())])
 
     def test_what_a_person_typed_is_shown_as_he_typed_it(self):
         self.write("👍", "العملاء", "\u200b")
