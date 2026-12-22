@@ -53,9 +53,12 @@ NO_INVOICE = {
     "table.xls": "<table><tr><td>الصنف</td><td>الكمية</td></tr></table>".encode(),
     "empty.xlsx": xlsx(),
     "shopping.xlsx": xlsx(["لبن", 2], ["عيش", 5]),
+    "titles.xlsx": xlsx(["الصنف", "الكمية", "الإجمالي"]),              # the titles of a table, and nothing under them
+    "titles.csv": "الصنف;الكمية;الإجمالي\r\n;;\r\n ; ;\r\n".encode(),
 }
 HEAD_ONLY = {
-    "titles.xlsx": xlsx(["الصنف", "الكمية", "الإجمالي"]),
+    "titles and a number.xlsx": xlsx(["رقم الفاتورة: 77"], ["الصنف", "الكمية", "الإجمالي"]),
+    "a row that was not read.csv": "الصنف;الكمية;الإجمالي\nEdge Tab 24;;\n".encode(),
     "number.csv": "رقم الفاتورة: 123\n".encode(),
     "supplier.xlsx": xlsx(["المورد: شركة تجربة للأدوية"], ["كشف"]),
     "day.csv": "تاريخ الفاتورة: 12/12/2026\n".encode(),
@@ -96,6 +99,15 @@ class TestOddFiles(APICase):
                 self.assertEqual(r.status_code, 201, r.text)
                 self.assertEqual((r.json()["lines"], self.left()[0]["purchase_invoices"]), ([], n))
                 self.assertTrue(r.json()["invoice"]["source_file_id"])
+
+    def test_an_invoice_that_begins_like_a_page_is_an_invoice(self):
+        """A page is < and a letter. «<< فاتورة مبيعات >>» above a table is a heading, and so is <Alpha Trade>: its lines are read."""
+        self.http_login()
+        for top in ("<< فاتورة مبيعات >>", "<فاتورة>", "< 2026 >", "<Alpha Trade>"):
+            with self.subTest(top):
+                r = self.send("sheet.csv", f"{top};;\nالصنف;الكمية;الإجمالي\nEdge Tab 24;2;64\n".encode())
+                self.assertEqual(r.status_code, 201, r.text)
+                self.assertEqual([(x["raw_name"], x["qty"], x["line_total"]) for x in r.json()["lines"]], [("Edge Tab 24", 2, 6400)])
 
     def test_a_table_saved_on_an_old_mac_is_an_invoice(self):
         """Its lines end with a carriage return alone: this answered 500 too, and it is no reason to refuse it."""
@@ -140,4 +152,7 @@ class TestNothingRead(unittest.TestCase):
         self.assertTrue(ExtractedInvoice(method="structured", warnings=["header_not_found"]).nothing_read())
         for field, value in (("supplier_name", "x"), ("invoice_no", "1"), ("invoice_date", "2026-12-12"), ("declared_total", 0)):
             self.assertFalse(ExtractedInvoice(method="structured", warnings=["header_not_found"], **{field: value}).nothing_read(), field)
-        self.assertFalse(ExtractedInvoice(method="structured", warnings=["no_lines"]).nothing_read())     # the table's titles
+        self.assertFalse(ExtractedInvoice(method="structured", warnings=["no_lines"]).nothing_read())     # a table not understood
+        titles = {"method": "structured", "warnings": ["no_lines"], "titles_only": True}
+        self.assertTrue(ExtractedInvoice(**titles).nothing_read())
+        self.assertFalse(ExtractedInvoice(**titles, invoice_no="1").nothing_read())

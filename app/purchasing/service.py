@@ -24,8 +24,9 @@ from ..catalog import gs1, matching, service as catalog
 from ..catalog.normalize import normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
+from ..core.clock import paper_day_sql
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
-from ..core.messages import msg
+from ..core.messages import day_read, msg
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -66,7 +67,7 @@ LIST_CAP = 5000
 # The purchase list's orders (owner request 36). The supplier's invoice number is compared as a number when it
 # is all digits (9 before 10, leading zeros ignored, any length); the others come after, as text,
 # and an invoice with no number last.
-_LIST_DAY = "coalesce(pi.invoice_date, substr(pi.created_at,1,10))"
+_LIST_DAY = paper_day_sql("pi.invoice_date", "pi.created_at")          # a draft has no approval: the day it was entered
 _NO = "trim(coalesce(pi.invoice_no,''))"
 _NUM = f"({_NO} <> '' AND {_NO} NOT GLOB '*[^0-9]*')"
 _LIST_NO = (f"NOT {_NUM}, {_NO} = '', CASE WHEN {_NUM} THEN length(ltrim({_NO},'0')) END,"
@@ -430,8 +431,7 @@ class Purchasing:
         if not inv["supplier_id"] or not item_id:
             return None
         r = self.db.one(
-            "SELECT l.discount_bp, p.id invoice_id, p.invoice_no,"
-            " coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10)) day"
+            f"SELECT l.discount_bp, p.id invoice_id, p.invoice_no, {paper_day_sql('p.invoice_date', 'p.approved_at')} day"
             " FROM purchase_invoices p JOIN purchase_invoice_lines l ON l.invoice_id=p.id AND l.org_id=p.org_id"
             " WHERE p.org_id=? AND p.supplier_id=? AND p.status='approved' AND p.id<>?"
             " AND l.item_id=? AND l.discount_bp IS NOT NULL AND l.qty>0"
@@ -696,7 +696,7 @@ class Purchasing:
                 d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
             except ValueError:
                 raise ValidationFailed(msg("purchase.date_invalid"))
-            where += " AND coalesce(pi.invoice_date, substr(pi.created_at,1,10)) BETWEEN ? AND ?"
+            where += f" AND {_LIST_DAY} BETWEEN ? AND ?"
             params += [d1.isoformat(), d2.isoformat()]
             dated = True
         return where, params, dated
@@ -1634,7 +1634,7 @@ class Purchasing:
         name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "صنف"
         supplier = self.db.one("SELECT name FROM suppliers WHERE id=? AND org_id=?",
                                (inv["supplier_id"], ctx.org_id)) if inv["supplier_id"] else None
-        body = (f"{name} — صلاحية {details.get('expiry', '')}، كمية {details.get('qty', '')}"
+        body = (f"{name} — صلاحية {day_read(details.get('expiry', ''))}، كمية {details.get('qty', '')}"
                 f"{'، المورد ' + supplier['name'] if supplier else ''}. السبب: {reason}")
         notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
                     "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])

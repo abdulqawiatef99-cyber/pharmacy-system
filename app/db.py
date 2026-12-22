@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Any
 
+from .core.clock import local_day_text
+
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
@@ -65,6 +67,7 @@ class Database:
         conn = sqlite3.connect(self.path, timeout=15, isolation_level=None,
                                check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.create_function("pharmacy_day", 1, local_day_text, deterministic=True)      # for queries, never in the schema
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA busy_timeout = 15000")

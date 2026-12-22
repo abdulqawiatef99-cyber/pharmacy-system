@@ -13,7 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit
 from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
-from ..core.messages import msg
+from ..core.messages import month_read, msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..sales.service import _local_date, local_today
@@ -275,11 +275,11 @@ def _pay_tx(db: Database, ctx: Context, pr, name: str, cat_id: str, month: str, 
     spent = min(last, local_today()).isoformat()
     if pr["net"] > 0:
         eid = fin.record(db, ctx, category_id=cat_id, amount=pr["net"], paid_from=paid_from,
-                         note=f"مرتب {name} — {month}", spent_on=spent, kind="payroll")["id"]
+                         note=f"مرتب {name} — {month_read(month)}", spent_on=spent, kind="payroll")["id"]
     # advances were already paid out when given: book them as salary expense of that month too, also when
     # they took the whole salary and nothing is left to pay now
     if pr["advances"]:
         fin.record(db, ctx, category_id=cat_id, amount=pr["advances"], paid_from="outside",
-                   note=f"سلف {name} — {month} (صُرفت من قبل)", spent_on=spent, move_money=False)
+                   note=f"سلف {name} — {month_read(month)} (صُرفت من قبل)", spent_on=spent, move_money=False)
     db.execute("UPDATE payroll SET status='paid', paid_at=?, expense_id=? WHERE id=?", (_now(), eid, pr["id"]))
     audit.record(db, ctx, "payroll.pay", "user", uid, after={"month": month, "net": pr["net"], "from": paid_from})

@@ -35,6 +35,7 @@ class TestDayChecks(Base):
         self.assertEqual({k: c["status"] for k, c in got.items()},
                          {"backup": "ok", "stock": "ok", "drafts": "ok", "couriers": "ok", "transfers": "ok", "expenses": "ok",
                           "returns": "ok", "alerts": "ok"})
+        self.assertIn("21/11/2026 10:00", str(got["backup"]))
 
     def test_problems_come_first_and_say_what_to_do(self):
         s = Sales(self.db)

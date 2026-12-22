@@ -259,8 +259,12 @@ applyPrefs(PREFS);
 // customer or item name is never "translated". Item names follow the separate names setting.
 const I18N = { on: false, map: null, re: null, obs: null };
 const AR = /[\u0600-\u06FF]/;
+// a day on an English screen reads 07 Dec 2026: he takes 07/12/2026 for 12 July. A field keeps day/month/year, and says so
+const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const enDays = (s) => s.replace(/(?<![\d/])(\d{2})\/(0[1-9]|1[0-2])\/(\d{4})(?![\d/])/g, (m, d, mo, y) => `${d}\u00a0${MON3[mo - 1]}\u00a0${y}`);
 function trString(s) {
-  if (!s || !AR.test(s)) return null;
+  if (!s) return null;
+  if (!AR.test(s)) { const days = enDays(s); return days === s ? null : days; }
   const t = s.replace(/\s+/g, " ").trim();
   let out = I18N.map.get(t);
   if (out === undefined) {
@@ -273,7 +277,7 @@ function trString(s) {
   }
   if (out == null || out === t) return null;
   const lead = s.match(/^\s*/)[0], trail = s.match(/\s*$/)[0];
-  return lead + out + trail;
+  return lead + enDays(out) + trail;
 }
 const I18N_BEFORE = { "ملف": "File", "سطر": "Line", "العبوة": "Pack", "ربح": "profit", "كود": "Code", "حركة": "Movements", "اليوم": "Today",
   "رقم": "No.", "فواتير": "Invoices", "طُبع": "Printed", "صرف": "Pay", "شهر": "Month", "إلى": "to", "العميل": "Customer", "رصيده": "Balance",
@@ -291,6 +295,7 @@ const I18N_FULL_TEXT = [
   [/متوسط الشهر ([\d.]+) علبة، من الشهور التي كان فيها على الرف \((\d+)\)/g, "Monthly average $1 boxes, from the months it was on the shelf ($2)"],
   [/متوسط الشهر ([\d.]+) علبة، من آخر الشهور كما في الطلبية/g, "Monthly average $1 boxes, from the last months as in the order"],
   [/\(قبلها (-?[\d.]+%|—)\)/g, "(before it $1)"],
+  [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
   [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
@@ -760,12 +765,14 @@ const LOGIN_PREFILL_KEY = "pharm-login-prefill";
 async function signInWithPassword() {
   const warn = [];
   if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+  if (staffWaiting()) warn.push("فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.");
   try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
   if (warn.length && !confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return false;
   try { sessionStorage.setItem(LOGIN_PREFILL_KEY, JSON.stringify({ user: ME?.user?.username || "", back: routeHash() })); } catch { /* private mode: no prefill */ }
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();
+  STAFF_OUT.clear();                                       // he was asked above
   // one real load and nothing drawn before it: the reloaded page finds no session and opens the sign-in by
   // itself (a hash change first drew a sign-in form the reload then wiped — typed text could be lost)
   location.reload();
@@ -974,6 +981,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
   Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
   let r, data, ctl = null, timer = null;
+  const who = ME?.user?.id;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
   try {
     for (let attempt = 0; ; attempt++) {
@@ -988,11 +996,11 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
         // the server never answered: say so now, not after three tries of the same silence
         if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);
         if (method === "GET" && attempt >= 1) throw new Error("لا يوجد اتصال بالخادم");
-        if (attempt >= 2) {
+        if (attempt < 2) await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
+        if (attempt >= 2 || (method !== "GET" && ME?.user?.id !== who)) {       // a colleague signed in meanwhile: never in his name
           if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
           throw new Error("لا يوجد اتصال بالخادم — لم يتأكد حفظ العملية، راجعها قبل التكرار");
         }
-        await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
       }
     }
     // an answer that started and never finished is cut by the same signal
@@ -2169,7 +2177,7 @@ function gsRows(g, rows) {
     suppliers: () => ({ href: `#/suppliers/${r.id}`, label: r.name, sub: r.phone }),
     sales: () => ({ href: `#/sales/${r.id}`, label: `فاتورة ${r.sale_no}`, sub: [r.customer, money(r.total), st(r.status)].filter(Boolean).join(" · ") }),
     purchases: () => ({ href: `#/purchases/${r.id}`, label: `فاتورة ${r.invoice_no || r.serial_no || ""}`,
-      sub: [r.supplier_name, r.invoice_date, st(r.status)].filter(Boolean).join(" · ") }),
+      sub: [r.supplier_name, dmy(r.invoice_date), st(r.status)].filter(Boolean).join(" · ") }),
     supplier_returns: () => ({ href: `#/supplier-returns/${r.id}`, label: `مرتجع ${r.return_no}`,
       sub: [r.supplier, dayDmy(r.created_at), r.item, r.lines ? `${r.lines} صنف` : ""].filter(Boolean).join(" · ") }),
   })[g]?.()).filter(Boolean);
@@ -2369,9 +2377,10 @@ $("#alertBar")?.addEventListener("click", (e) => {
   WANT_EXPIRY = true;
 });
 $("#logout").addEventListener("click", async () => {
-  if (PREFS.logout_confirm !== "off") {
+  if (PREFS.logout_confirm !== "off" || staffWaiting()) {
     const warn = [];
     if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+    if (staffWaiting()) warn.push("فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.");
     try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
     if (!confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return;
   }
@@ -3176,7 +3185,7 @@ function bindQuickAdd() {
     if (request !== lastDiscSeq || !button.isConnected || item?.id !== it.id || !last
       || (CUR?.invoice.supplier_id || null) !== supplier) return;
     button.dataset.bp = last.discount_bp;
-    button.textContent = `آخر خصم من نفس المورد: ${pct(last.discount_bp)}%${last.date ? ` (${last.date})` : ""}`;
+    button.textContent = `آخر خصم من نفس المورد: ${pct(last.discount_bp)}%${last.date ? ` (${dmy(last.date)})` : ""}`;
     button.hidden = false;
   };
   $("#qaLastDisc", picker).addEventListener("click", (e) => {
@@ -6091,7 +6100,7 @@ function countProblemLabel(problem, message) {
 // the lot a differences line is about: «تشغيلة X · 11/2028», and «جديدة» when the books had none of it
 function countLotText(l) {
   if (!l.batch_no && !l.expiry_date) return "";
-  const e = l.expiry_date ? (l.expiry_precision === "month" ? `${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}` : l.expiry_date) : "";
+  const e = l.expiry_date ? `${l.expiry_precision === "month" ? "" : `${l.expiry_date.slice(8, 10)}/`}${l.expiry_date.slice(5, 7)}/${l.expiry_date.slice(0, 4)}` : "";
   return `${l.batch_no || ""}${e ? ` · ${e}` : ""}`;
 }
 function countLotNote(l) {
@@ -7116,6 +7125,7 @@ function screenIdle() {
   // and only while no field holds text the person typed but the screen has not saved yet
   if ($("dialog[open]")) return false;
   if (API.busy || Date.now() - API.last < 3000) return false;     // a scan or a save may still be on its way
+  if (staffWaiting()) return false;                               // messages that could not be sent live in this page only
   const typed = [...document.querySelectorAll("input, textarea, select")].some((el) =>
     el.type === "checkbox" || el.type === "radio" ? el.checked !== el.defaultChecked
       : el.tagName === "SELECT" ? [...el.options].some((o) => o.selected !== o.defaultSelected)
@@ -7193,7 +7203,6 @@ const lastPriceHtml = (lp) => `<div class="last-price">${lp.dates_only ? "" : lp
 const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");                     // a recorded moment -> its day, day-first
 const stamp = (iso) => (iso ? `${dayDmy(iso)} ${hhmm(iso)}` : "");          // the same moment, day-first, with its time (a file gets the stored moment and a Mo column)
 const dmyDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? dmy(v) : v);   // a plain ISO day as he reads it; a full instant is left alone
-const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // an English reader reads 07 Dec 2026, not 07/12/2026 (which he takes as 12 July); the Excel file writes the same
 // shape, so the screen and the file never disagree (review P2-4)
 const enDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ""))
@@ -7753,7 +7762,7 @@ function refundRow(s, wallets) {
   const needsWallet = plan.mode === "mixed" || (plan.method === "transfer" && !plan.channel_id);
   const wallet = needsWallet && wallets.length ? `<label id="rWalletChoice" class="f" ${plan.mode === "mixed" ? "hidden" : ""}>المحفظة الأصلية<select id="rWallet">
         ${wallets.map(([id, name]) => `<option value="${esc(id || "")}">${esc(name || "تحويل من غير قناة مسجلة")}</option>`).join("")}
-      </select><small class="muted">الرد في حدود التحويل المؤكد وصوله</small></label>` : "";
+      </select><small class="muted">الرد في حدود التحويل الذي وصل</small></label>` : "";
   return `${plan.mode === "single" ? how : ""}<div class="row mt" id="rRow">${plan.mode === "mixed" ? how : ""}${wallet}
       <label class="f grow">سبب المرتجع<input id="rReason" lang="ar" placeholder="مثال: العميل غيّر رأيه"></label>
       <button class="btn" id="rGo">تسجيل المرتجع</button></div>`;
@@ -8169,7 +8178,7 @@ async function viewDeadstock() {
         <td>${esc(dmy(x.nearest_expiry || "غير مسجلة"))}</td><td>${esc(dmy(x.last_purchase || "قبل الفترة"))}</td><td>${esc(x.supplier || x.note || "")}</td></tr>`).join("")}
         </tbody></table></div>`;
       $("#dsOut").innerHTML = `
-      <section class="panel"><h2>الملخص — بتاريخ ${esc(r.as_of)} (قيمة المخزون ${r.stock_value.toFixed(2)} ج)</h2>
+      <section class="panel"><h2>الملخص — بتاريخ ${esc(dmy(r.as_of))} (قيمة المخزون ${r.stock_value.toFixed(2)} ج)</h2>
         <div class="totals">${r.summary.map((s) => `<div>${esc(s.label)}<b>${s.value.toFixed(0)} ج</b><span class="muted">${s.items} صنف · ${s.share}%</span></div>`).join("")}
         <div>أخطاء مشتريات<b>${r.purchase_mistakes.value.toFixed(0)} ج</b><span class="muted">${r.purchase_mistakes.items} صنف اشتُري ولم يُبع</span></div>
         <div>منتهي<b>${r.expiry.expired_value.toFixed(0)} ج</b><span class="muted">وخلال 6 أشهر ${r.expiry.within_6_months_value.toFixed(0)} ج</span></div></div>
@@ -8511,8 +8520,8 @@ async function viewHikmaClaim() {
       await load(REGEN);
     } catch (er) { toast(er.message, true); }
   }));
-  $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to}`, sheets(false)));
-  $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${R.from} - ${R.to}`, `${R.from} إلى ${R.to} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
+  $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, rangeText(R.from, R.to), sheets(false)));
+  $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, `${rangeText(R.from, R.to)} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
   // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
   // already showed — so the link in «المزيد» lands on a figure and not on a form waiting for «اعرض».
   // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
@@ -9495,12 +9504,12 @@ async function viewProcurement() {
       if (!li) return;
       if (it.date) {
         const when = Object.assign(document.createElement("span"), { className: "prCheap muted" });
-        when.textContent = ` · بسعر شراء ${it.date}`;
+        when.textContent = ` · بسعر شراء ${dmy(it.date)}`;
         li.append(when);
       }
       if (!it.cheaper) return;
       const span = Object.assign(document.createElement("span"), { className: "prCheap" });
-      span.textContent = ` · أرخص عند ${it.cheaper.supplier || "مورد تاني"} بـ ${money(it.cheaper.diff)} ج${it.cheaper.date ? ` (سعر ${it.cheaper.date})` : ""}`;
+      span.textContent = ` · أرخص عند ${it.cheaper.supplier || "مورد تاني"} بـ ${money(it.cheaper.diff)} ج${it.cheaper.date ? ` (سعر ${dmy(it.cheaper.date)})` : ""}`;
       li.append(span);
     }));
     if (tot) tot.innerHTML = `<b>${esc(`إجمالي الطلبية التقديري: ${money(r.total)} ج`)}</b>${r.unknown ? ` · ${esc(`${r.unknown} سطر بدون سعر معروف`)} ${esc("(مش داخل في الإجمالي)")}` : ""}
@@ -12761,7 +12770,7 @@ async function estockReportBelow(box, f, t, ours) {
     ${ours != null && sales !== null && !bad ? `<p><b>مبيعات الفترة قبل المرتجع، البرنامج + إي ستوك: ${money(ours + sales)} ج</b></p>` : ""}
     ${bad ? `<p class="badge b-warn">⚠ ${bad} فاتورة إي ستوك إجماليها مش مقروء: محسوبة في العدد ومش في المبلغ، ومفيش جمع مع البرنامج</p>` : ""}
     <div class="tablewrap"><table><thead><tr><th>${by === "day" ? "اليوم" : "الشهر"}</th><th>فواتير</th><th>المبيعات</th><th>المرتجع بتاريخه</th>${buy ? "<th>المشتريات</th>" : ""}</tr></thead><tbody>
-    ${per.rows.map((r) => `<tr><td>${esc(r.period)} ${ES_BADGE}</td><td class="num">${r.sales_count || 0}</td><td class="num">${esMoney(r.sales || "0.00")}${warn(r.sales_unreadable)}</td>
+    ${per.rows.map((r) => `<tr><td>${esc(dmy(r.period))} ${ES_BADGE}</td><td class="num">${r.sales_count || 0}</td><td class="num">${esMoney(r.sales || "0.00")}${warn(r.sales_unreadable)}</td>
       <td class="num">${esMoney(r.returns || "0.00")}${warn(r.returns_unreadable)}</td>${buy ? `<td class="num">${esMoney(r.purchases || "0.00")}${warn(r.purchases_unreadable)}</td>` : ""}</tr>`).join("")}</tbody>
     <tfoot><tr><th>الإجمالي</th><th class="num">${T.sales_count || 0}</th><th class="num">${esMoney(T.sales || "0.00")}</th><th class="num">${esMoney(T.returns || "0.00")}</th>${buy ? `<th class="num">${esMoney(T.purchases || "0.00")}</th>` : ""}</tr></tfoot></table></div>
     <p class="muted"><span>أرقام إي ستوك زي ما هي، للاطلاع: مش داخلة في الخزينة ولا الأرصدة ولا أرقام البرنامج فوق.</span> <span>مرتجع إي ستوك محسوب بتاريخ رجوعه، وربح إي ستوك مش محسوب هنا.</span></p>`;
@@ -13309,7 +13318,7 @@ async function viewShortages() {
     try { await api(`/api/items/${encodeURIComponent(r.id)}/shortage-note`, { method: "POST", body: { note, qty: qty || null } }); viewShortages(); }
     catch (er) { toast(er.message, true); }
   }));
-  wireTools("short", () => ({ title: "النواقص", subtitle: isoDay(new Date()), el: $("#shRep"), sheets: [
+  wireTools("short", () => ({ title: "النواقص", subtitle: dmy(isoDay(new Date())), el: $("#shRep"), sheets: [
     { name: "النواقص", columns: [Tx("الصنف"), Tx("السبب"), Tx("الرصيد"), Tx("حد الطلب"), Tx("المبيع في 60 يومًا"), Tx("المقترح"), N("المقترح بالوحدة"), M("سعر الجمهور"), Tx("آخر مورد"), Tx("تاريخ آخر شراء"), { label: "خصم آخر مرة %", type: "num" }, M("سعر الصيدلي آخر مرة"), Tx("ملاحظة النواقص"), N("الكمية المطلوبة")],
       rows: items.map((r) => [r.name_en || r.name_ar, r.reasons.map((x) => SH_REASON[x][1].replace(/^[⚠✕] /, "")).join("، "), fmtStock(r.stock, it(r)) || "0",
         r.min_stock ? fmtStock(r.min_stock, it(r)) : "", fmtStock(r.sold_60d, it(r)) || "0", r.suggest_base ? fmtStock(r.suggest_base, it(r)) : "", r.suggest_base || "", r.public_price ?? "", r.last_supplier || "", r.last_date || "",
@@ -13406,9 +13415,9 @@ async function viewShortageBookClassic(st) {
 // («خلص أموكسيسيلين وبنادول» يصير صنفين، لكل واحد علامته)، وعلامة «مطلوب» ثم «وصل» بيد صاحب الصلاحية،
 // وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
 // ما تبدأ به كل فقاعة في البرنامج: صاحبها ووقتها، والرسالة التي يردّ عليها، ونصها (الكشكول ورسائل الموظفين)
-const chatTop = (m, by, quoted) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(quoted)}</button>` : ""}
-    ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}`;
+const chatTop = (m, by, quoted, typed = true) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
+    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: <span${typed ? " data-raw" : ""}>${esc(quoted)}</span></button>` : ""}
+    ${m.body ? `<div class="sbk-text" data-raw>${esc(m.body)}</div>` : ""}`;      // as he typed it: a 👍 is the whole message
 function chatJump(list, id) {
   const t = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1200); }
@@ -13417,7 +13426,7 @@ function sbkBubble(m, canConv) {
   const own = ME.user && m.user_id === ME.user.id;
   const convs = m.conversions || [];
   return `<li class="sbk-msg${own ? " own" : ""}" data-id="${esc(m.id)}">
-    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview))}
+    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview), m.reply_to?.preview !== "image")}
     ${(m.images || []).length ? `<div class="proofs">${m.images.map((im) => `<figure><a href="/api/shortage-book/images/${esc(im.id)}" target="_blank"><img src="/api/shortage-book/images/${esc(im.id)}" alt="صورة في كشكول النواقص" loading="lazy"></a></figure>`).join("")}</div>` : ""}
     ${convs.map((c) => `<div class="sbk-conv-row" data-cid="${esc(c.id)}">
       <span class="badge b-ok">✓ في النواقص <bdi>${esc(sbkItemName(c))}</bdi></span>
@@ -13771,7 +13780,7 @@ const staffBubble = (m) => `<li class="sbk-msg${m.own ? " own" : ""}" data-id="$
     ${m.own ? `<div class="muted small" data-stm-seen>${seenLine(m)}</div>` : ""}
     <div class="sbk-acts"><button type="button" class="chip" data-stm-reply>ردّ</button>${taskButtons(m)}</div></li>`;
 const staffTaskRow = (m) => `<li data-id="${esc(m.id)}"><div class="grow"><div><b>${esc(m.own ? m.to_name : m.from_name)}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    <div class="sbk-text">${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
+    <div class="sbk-text" data-raw>${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
     <div class="row">${taskButtons(m)}<a class="btn small secondary" href="#/messages/${esc(m.own ? m.to_user : m.from_user)}">المحادثة</a></div></li>`;
 
 async function viewStaffMessages(who) {
@@ -13829,32 +13838,66 @@ function chatInSight(row) {
   if (r.bottom < box.top || r.top > box.bottom) return false;
   const words = document.createRange(), v = window.visualViewport;
   words.selectNodeContents(row.querySelector(".sbk-text") || row);
-  const last = [...words.getClientRects()].pop();
-  if (!last) return false;
+  const last = [...words.getClientRects()].pop() || { left: r.left, width: r.width, top: r.bottom - 12, height: 8 };    // nothing to draw: its foot
   const x = last.left + last.width / 2, y = last.top + last.height / 2;
   if (v && (y < v.offsetTop || y > v.offsetTop + v.height || x < v.offsetLeft || x > v.offsetLeft + v.width)) return false;
   return row.contains(document.elementFromPoint(x, y));
 }
 
+// What he sends leaves the box at once and goes in its order, whatever screen he is on. What could not be sent waits here with its
+// own key (saved before the network dropped, it is not written twice) until he sends it again. It is kept by the person who wrote
+// it: who signs in after him on this PC neither sends it nor sees it. In the page's memory only, so leaving the page asks first.
+const STAFF_OUT = new Map();
+function staffOut(to) {
+  const key = `${ME.user.id} ${to.id}`;
+  if (!STAFF_OUT.has(key)) STAFF_OUT.set(key, { me: ME.user.id, to, items: [], busy: false, screen: null });
+  return STAFF_OUT.get(key);
+}
+const staffWaiting = () => [...STAFF_OUT.values()].reduce((n, q) => n + (q.me === ME?.user?.id ? q.items.length : 0), 0);
+window.addEventListener("beforeunload", (e) => { if (staffWaiting()) e.preventDefault(); });
+// refused, so nothing was saved: it comes back to be changed. Any other failure may have saved it, and it waits with its key
+const STAFF_REFUSED = new Set(["empty", "too_long", "kind_invalid", "due_needs_task", "due_invalid", "due_past", "due_far", "to_self",
+  "not_found", "validation_failed", "wrong_shape", "approval_required", "forbidden"]);
+async function staffSend(q) {
+  if (q.busy) return;
+  const mine = () => ME?.user?.id === q.me, here = () => (mine() && q.screen?.list.isConnected ? q.screen : null);
+  q.busy = true;
+  here()?.draw();
+  try {
+    while (q.items.length && mine()) {
+      const m = await api("/api/staff-messages", { method: "POST", body: q.items[0].body, _key: q.items[0].key });
+      q.items.shift();
+      here()?.sent(m);
+    }
+  } catch (err) {
+    if (here() && STAFF_REFUSED.has(err.code)) here().back(q.items.shift());
+    if (here()) toast(err.message, true);
+    else if (mine()) toast(`رسائلك إلى ${q.to.name} لم تُرسل (${q.items.length}): افتح المحادثة لإعادة الإرسال`, true);
+  } finally { q.busy = false; }
+  here()?.draw();
+  here()?.after();
+}
+
 async function staffTalk(host, person, setTask, drawSide) {
   const url = `/api/staff-messages?with=${encodeURIComponent(person.id)}`;
-  // reading begins at the oldest message he has not read: the pages above it come with the first one, or what was never
-  // sent to his screen would be read with it
+  // reading begins at the oldest message he has not read: the pages above that hold unread ones come with the first page, or
+  // what was never sent to his screen would be read with it
   const withUnread = async (page) => {
-    for (let n = 0; page.more && n < 10 && !page.items.some((m) => !m.own && m.seen_at); n++) {
+    while (page.unread_above) {
       const up = await api(`${url}&limit=200&before=${encodeURIComponent(page.items[0].id)}`);
-      page.items.unshift(...up.items); page.more = up.more;
+      if (!up.items.length) break;
+      page.items.unshift(...up.items); page.more = up.more; page.unread_above = up.unread_above;
     }
     return page;
   };
-  let first = await api(url);
-  if (person.unread) first = await withUnread(first);
+  const first = await withUnread(await api(url));
   host.innerHTML = `<div class="row between"><h2>${esc(person.name)}</h2><a class="btn small secondary" href="#/messages">رجوع إلى القائمة</a></div>
     <button type="button" class="btn small secondary" id="stmOlder">رسائل أقدم</button>
     <div class="stm-list"><ul class="sbk-chat-list" id="stmList"></ul><button type="button" class="chip on stm-new" id="stmNew" hidden></button></div>
     ${person.active ? `<form class="sbk-composer panel" id="stmForm">
-      <div class="sbk-replybar" id="stmReply" hidden><span></span><button type="button" class="chip">إلغاء الردّ</button></div>
-      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b> <span></span> <button type="button" class="btn small" hidden>إعادة الإرسال</button></div>
+      <div class="sbk-replybar" id="stmReply" hidden><span data-raw></span><button type="button" class="chip">إلغاء الردّ</button></div>
+      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b> <span data-raw></span>
+        <button type="button" class="btn small">إعادة الإرسال</button></div>
       <div class="muted small" id="stmSending" role="status" hidden>جارٍ الإرسال…</div>
       <label class="f">الرسالة <textarea name="text" rows="2" maxlength="1000"></textarea></label>
       <div class="row mt"><label><input type="checkbox" name="task"> مهمة</label>
@@ -13865,14 +13908,28 @@ async function staffTalk(host, person, setTask, drawSide) {
   const node = (m) => { byId.set(m.id, m); const t = document.createElement("template"); t.innerHTML = staffBubble(m); return t.content.firstElementChild; };
   const drawnRow = (id) => list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   const replace = (m) => { const old = drawnRow(m.id); if (old && JSON.stringify(byId.get(m.id)) !== JSON.stringify(m)) old.replaceWith(node(m)); };
+  // the page too: on a phone the program's bar and strips lie over it, at its head or its foot, and a keyboard takes the rest.
+  // Not while he writes: his box stays where it is, and the button takes him to what he has not seen
+  const onPage = (row) => {
+    if (chatInSight(row) || form?.contains(document.activeElement)) return;
+    const v = window.visualViewport;
+    let top = v ? v.offsetTop : 0, foot = v ? v.offsetTop + v.height : innerHeight;
+    for (const bar of document.querySelectorAll("#topbar, #alertBar, #dhikrBar")) {
+      const b = bar.getBoundingClientRect();
+      if (!b.height || b.width < innerWidth / 2) continue;             // hidden, or a column at the side
+      if (b.top < innerHeight / 2) top = Math.max(top, b.bottom); else foot = Math.min(foot, b.top);
+    }
+    const at = row.getBoundingClientRect(), up = at.top - top - 8, down = at.bottom - foot + 8;
+    if (up < 0) window.scrollBy(0, up);
+    else if (down > 0) window.scrollBy(0, Math.min(down, up));         // a long one: its first line under the bar
+  };
   const toEnd = () => {
     list.scrollTop = list.scrollHeight;
-    const last = list.lastElementChild;
-    if (last && !chatInSight(last)) last.scrollIntoView({ block: "nearest" });
+    if (list.lastElementChild) onPage(list.lastElementChild);
   };
   const show = (row) => {                                  // its first line at the top of the list
     list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
-    if (!chatInSight(row)) row.scrollIntoView({ block: "nearest" });
+    onPage(row);
   };
   // Read is what was in front of him, from the oldest unread one down, and it stops before the first he has not had in
   // front of him: what waits under the screen or above it stays unread, and a button takes him there (Codex on 897, and
@@ -13921,6 +13978,7 @@ async function staffTalk(host, person, setTask, drawSide) {
   newBtn.addEventListener("click", () => {
     const n = nextUnread();
     if (!n) return;
+    newBtn.focus({ preventScroll: true });                 // a phone's keyboard makes room for what he asked to see
     const at = n.getBoundingClientRect(), box = list.getBoundingClientRect(), rest = at.bottom - box.bottom + 60;
     if (rest > 0 && at.top < box.top + 40 && at.bottom > box.top + 40) list.scrollTop += Math.min(rest, box.height - 60);   // a long one he is in: on down
     else show(n);
@@ -13951,62 +14009,48 @@ async function staffTalk(host, person, setTask, drawSide) {
     if ("stmReply" in b.dataset && form) setReply(byId.get(row.dataset.id));
   });
   if (form) {
-    const outbox = [], unsent = $("#stmUnsent"), again = unsent.querySelector("button"), sending = $("#stmSending"), dueBox = $("#stmDue");
+    const out = staffOut(person), unsent = $("#stmUnsent"), sending = $("#stmSending"), dueBox = $("#stmDue");
     $("#stmReply button").addEventListener("click", () => setReply(null));
     form.task.addEventListener("change", () => { dueBox.hidden = !form.task.checked; });
     form.text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
-    // What he sends leaves the box at once, and goes in its order: on a slow network the next words were sent again with
-    // the first ones still in front of them. What could not be sent comes back to the box when the box is empty, or waits
-    // above it for another try, with the same key: a message saved before the network dropped is not written twice.
-    let busy = false, failed = null;
-    const giveBack = (o, refused) => {
+    let returned = false, slow = null;
+    // the words go back before what he is writing now; its reply, task and day only when he is writing nothing
+    const back = (o) => {
       const more = form.text.value;
       form.text.value = more.trim() ? `${o.body.text}\n${more}` : o.body.text;
-      form.task.checked = o.body.task; setDmy(form.due, o.body.due || ""); dueBox.hidden = !o.body.task;
-      if (o.reply) setReply(o.reply);
-      failed = refused ? null : { sig: JSON.stringify(o.body), key: o.key };
+      if (!more.trim()) {
+        form.task.checked = o.body.task; setDmy(form.due, o.body.due || ""); dueBox.hidden = !o.body.task;
+        setReply(o.reply);
+      }
     };
-    const sendAll = async () => {
-      if (busy) return;
-      busy = true;
-      unsent.hidden = true;
-      const slow = setTimeout(() => { sending.hidden = false; }, 400);
-      try {
-        // a write goes on after he leaves the screen, a read does not: every message first, then one refresh
-        while (outbox.length) {
-          const m = await api("/api/staff-messages", { method: "POST", body: outbox[0].body, _key: outbox[0].key });
-          outbox.shift();
-          if (!list.isConnected) continue;
-          if (!drawnRow(m.id)) list.append(node(m));
-          toEnd();
-          markSeen();
-        }
-      } catch (err) {
-        // refused by the program (too long, a person who left): it was not saved, so it comes back to be changed. A network
-        // that dropped may have saved it: alone it comes back, and with others written since it waits, with its own key
-        if (!list.isConnected) return toast(`لم تُرسل الرسالة: «${outbox[0].body.text.slice(0, 60)}»`, true);   // he left the screen
-        const o = outbox[0], refused = !!err.code && !["unreadable_response", "idempotency_unconfirmed", "timeout"].includes(err.code);
-        const back = refused || (outbox.length === 1 && !form.text.value.trim());
-        if (back) { giveBack(o, refused); outbox.shift(); }
-        unsent.querySelector("span").textContent = outbox.length ? `«${outbox[0].body.text.slice(0, 60)}»` : "";
-        again.hidden = !outbox.length;
-        unsent.hidden = false;
-        toast(err.message, true);
-      } finally { clearTimeout(slow); sending.hidden = true; busy = false; }
-      try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ }     // it puts a colleague's message in its place
+    out.screen = {
+      list,
+      draw: () => {
+        const n = out.items.length;
+        clearTimeout(slow);
+        sending.hidden = true;
+        if (out.busy) slow = setTimeout(() => { sending.hidden = false; }, 400);
+        unsent.hidden = out.busy || !(n || returned);
+        unsent.querySelector("span").textContent = n ? `(${n}) ${out.items.map((o) => `«${o.body.text.slice(0, 40)}»`).join(" · ")}` : "";
+        unsent.querySelector("button").hidden = !n;
+      },
+      sent: (m) => { if (!drawnRow(m.id)) list.append(node(m)); toEnd(); markSeen(); },
+      back: (o) => { returned = true; back(o); },
+      after: async () => { try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ } },     // a colleague's message goes in its place
     };
-    again.addEventListener("click", sendAll);
+    unsent.querySelector("button").addEventListener("click", () => staffSend(out));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      if (!form.text.value.trim()) { if (!busy) toast("اكتب الرسالة أولًا", true); return; }
-      const body = { to: person.id, text: form.text.value, task: form.task.checked,
-        due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
-      const sig = JSON.stringify(body);                    // نفس الرسالة بعد انقطاع تُرسل بمفتاحها فلا تُكتب مرتين
-      outbox.push({ body, reply: replyTo, key: failed?.sig === sig ? failed.key : newKey() });
-      failed = null;
-      form.reset(); setDmy(form.due, ""); dueBox.hidden = true; setReply(null);
-      sendAll();
+      if (form.text.value.trim()) {
+        const body = { to: person.id, text: form.text.value, task: form.task.checked,
+          due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
+        out.items[returned ? "unshift" : "push"]({ body, reply: replyTo, key: newKey() });      // a refused one keeps its place
+        form.reset(); setDmy(form.due, ""); dueBox.hidden = true; setReply(null);
+      } else if (!out.items.length) { toast("اكتب الرسالة أولًا", true); return; }      // an empty box sends what waits
+      returned = false;
+      staffSend(out);
     });
+    out.screen.draw();                                     // what waited while he was on another screen, or is still going
   }
   async function refresh() {
     const page = await api(url);
@@ -14080,7 +14124,7 @@ async function viewCustomers(filter = "") {
     cur = { list, f };
     $("#cuBody").innerHTML = list.map((c) => `<tr class="clickable" data-go="${esc(c.id)}"><td class="num">${esc(c.estock_code ?? "")}</td><td><b>${esc(c.name)}</b>${c.name_alt ? `<div class="muted small">${esc(c.name_alt)}</div>` : ""}</td><td dir="ltr">${[c.phone, c.phone2, c.phone3].filter(Boolean).map(esc).join("<br>")}</td>
       <td>${c.balance > 0 ? `<span class="badge b-err">✕ ${money(c.balance)}</span>` : c.balance < 0 ? `<span class="badge b-warn">له <bdi>${money(-c.balance)}</bdi></span>` : `<span class="ok">✓ لا يوجد</span>`}</td>
-      <td>${c.next_refill ? `<span class="badge ${c.next_refill <= today ? "b-err" : "b-warn"}">${c.next_refill <= today ? "✕ فات موعده" : "⚠"} ${esc(c.next_refill)}</span>` : "—"}</td></tr>`).join("")
+      <td>${c.next_refill ? `<span class="badge ${c.next_refill <= today ? "b-err" : "b-warn"}">${c.next_refill <= today ? "✕ فات موعده" : "⚠"} ${esc(dmy(c.next_refill))}</span>` : "—"}</td></tr>`).join("")
       || `<tr><td colspan="5" class="muted">لا يوجد عملاء</td></tr>`;
     document.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/customers/${tr.dataset.go}`; }));
 
@@ -14266,7 +14310,7 @@ async function viewCustomer(id) {
     if (!usualBox?.isConnected) return;
     usualBox.innerHTML = `<h2>أدوية العميل <span class="muted small">(آخر 6 شهور)</span></h2>${items.length ? `<table><thead><tr><th>الصنف</th><th>مرات الشراء</th><th>آخر مرة</th><th>الكمية المعتادة</th><th>ميعاد الطلب الشهري</th><th>متوفر؟</th></tr></thead><tbody>
       ${items.map((x) => `<tr><td>${itemHtml(x)}</td><td class="num">${x.times}</td><td>${esc(dayDmy(x.last_at))}</td><td>${esc(fmtStock(x.last_qty || 1, x))}</td>
-        <td>${x.refill_due ? `${esc(x.refill_due)}${x.refill_days_left <= 0 ? ` <span class="badge b-warn">جه ميعاده</span>` : ""}` : "—"}</td><td>${x.in_stock ? "✓" : `<span class="badge b-err">لا</span>`}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">مفيش مشتريات في آخر 6 شهور</p>`}`;
+        <td>${x.refill_due ? `${esc(dmy(x.refill_due))}${x.refill_days_left <= 0 ? ` <span class="badge b-warn">جه ميعاده</span>` : ""}` : "—"}</td><td>${x.in_stock ? "✓" : `<span class="badge b-err">لا</span>`}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">مفيش مشتريات في آخر 6 شهور</p>`}`;
   }).catch(() => { if (usualBox?.isConnected) usualBox.remove(); });
   $("#cPrep")?.addEventListener("click", async () => {
     try { const r = await api(`/api/customers/${id}/refills`, { method: "POST", body: { prepare: true } }); await toPos(r.sale_id); } catch (err) { toast(err.message, true); }
@@ -14560,7 +14604,7 @@ async function exportXlsx(filename, subtitle, sheets) {
       body: JSON.stringify({ filename, title: `${ME.organization.name} — ${filename}`, subtitle, sheets }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error?.message || "فشل التصدير");
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(await r.blob()); a.download = `${filename.replace(/[\\/:*?"<>|]/g, " ")}.xlsx`;
+    a.href = URL.createObjectURL(await r.blob()); a.download = `${filename.replace(/(\d{2})\/(\d{2})\/(\d{4})/g, "$1-$2-$3").replace(/[\\/:*?"<>|]/g, " ")}.xlsx`;
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
   } catch (err) { toast(err.message, true); }
@@ -15090,12 +15134,12 @@ async function viewReports() {
     // the bottom strip opens this screen: go straight to the expiry list it was counting
     if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "center" }); }
     const today = isoDay(new Date());
-    wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${today}`, el: $("#rExpBox"), sheets: [
+    wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${dmy(today)}`, el: $("#rExpBox"), sheets: [
       { name: "الصلاحية", columns: [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
         rows: s.expiring.map((e) => [e.name_en || e.name_ar, e.batch_no || "", e.expiry_date, e.days_left, e.qty, fmtStock(e.qty, it(e)), e.value]) },
       // the sheet holds the first 500 of a cut list: the file itself says so (M-044)
       ...(cutNotes.length ? [{ name: "ملاحظة", columns: [Tx("ملاحظة")], rows: cutNotes.map((t) => [t]) }] : [])] }));
-    if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: today, el: $("#rValBox"), sheets: [
+    if (s.value_by_category) wireTools("value", () => ({ title: "قيمة المخزون", subtitle: dmy(today), el: $("#rValBox"), sheets: [
       { name: "قيمة المخزون", columns: [Tx("القسم"), N("أصناف"), M("بالتكلفة"), M("بسعر الجمهور")],
         // the two lines the screen says under this table, in the same shape as the rows above it: the costless
         // items keep their count and the public-price value standing on them, and the expected profit is the
@@ -15180,7 +15224,7 @@ async function viewStaff(month) {
       <table class="mt"><tbody>${p.attendance.map((x) => `<tr><td>${esc(dmy(x.day))}</td><td>${tm(x.check_in)} <bdi>←</bdi> ${tm(x.check_out)}</td><td>${x.source === "owner" ? `<span class="badge b-warn">⚠ تعديل: ${esc(x.note || "")}</span>` : x.source === "phone" ? "هاتف" : "الكمبيوتر"}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table></details>
   </section>`; }).join("") || `<section class="panel"><p class="muted">لا يوجد موظفون — أضفهم من «المستخدمون».</p></section>`}`;
   $("#stM").addEventListener("change", (e) => viewStaff(e.target.value));
-  wireTools("pay", () => ({ title: "الحضور والرواتب", subtitle: `شهر ${month}`, el: app, sheets: [
+  wireTools("pay", () => ({ title: "الحضور والرواتب", subtitle: `شهر ${dmy(month)}`, el: app, sheets: [
     { name: "الرواتب", columns: [Tx("الموظف"), Tx("النوع"), M("الأساسي"), N("أيام العمل"), N("حضر (يوم)"), { label: "ساعات", type: "num" }, N("غياب (يوم)"), M("خصم الغياب"), M("السلف"), M("المكافأة"), M("الخصم"), M("الصافي"), Tx("الحالة")],
       rows: r.people.map((p) => [p.full_name, p.role_name, p.monthly_salary, p.work_days, p.days_present, p.hours, p.suggested.missing_days, p.suggested.absence_deduction, p.advances,
         p.payroll?.bonus || 0, p.payroll?.deduction || 0, p.payroll ? p.payroll.net : p.suggested.net, p.payroll ? (p.payroll.status === "paid" ? "صُرف" : "معتمد") : "مقترح"]) },
@@ -15408,8 +15452,10 @@ async function viewUsers() {
       <fieldset class="mt"><legend>ترتيب رد وسائل الدفع</legend><div class="row">
         ${sales.refund_order.map((method, i) => `<label class="f">الأولوية ${i + 1}<select name="tender">
           ${Object.entries(REFUND_METHOD_LABELS).map(([key, label]) => `<option value="${key}" ${method === key ? "selected" : ""}>${esc(label)}</option>`).join("")}
-        </select></label>`).join("")}</div></fieldset>
+        </select></label>`).join("")}</div>
+        <p class="muted small">الترتيب يحدد من أين يُرد المبلغ عند اختيار «حسب الأولوية». وفي الاستبدال يُسدَّد ثمن الأصناف الجديدة من أول وسيلة في الترتيب، فيخرج الباقي للعميل من آخرها.</p></fieldset>
       <label class="chk mt"><input type="checkbox" name="unreviewed" ${sales.refund_unreviewed_wallet ? "checked" : ""}> السماح برد تحويل المحفظة قبل مراجعته</label>
+      <p class="muted small">يشمل التحويل الذي بلا صورة، وردّه نقدًا من الخزينة بموافقة المالك أو المدير. وإذا ظهر بعد الرد أنه لم يصل، فالمبلغ خسارة على الصيدلية.</p>
       <label class="chk mt"><input type="checkbox" name="capCredit" ${sales.refund_cap_mixed_credit ? "checked" : ""}> حدّ الرد على حساب العميل في الدفع المختلط هو الجزء الآجل</label>
       <button class="btn small secondary mt">احفظ</button>
     </form></section>` : ""}`;

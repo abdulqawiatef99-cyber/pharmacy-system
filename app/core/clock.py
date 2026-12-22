@@ -68,8 +68,14 @@ def local_date_of(utc_iso: str) -> date:
 
 def local_day_text(utc_iso: str | None) -> str:
     """The same day as text, for a list or a sort: from midnight to two or three in the morning the day in UTC is still the
-    one before. A text that is no stored moment keeps its own first ten characters."""
+    one before. A text that is no stored moment keeps its own first ten characters. The database knows it as pharmacy_day()."""
     try:
         return local_date_of(utc_iso).isoformat()
     except (TypeError, ValueError):
         return str(utc_iso or "")[:10]
+
+
+def paper_day_sql(written: str, moment: str) -> str:
+    """SQL for the day of a paper, one definition for every screen: the date written on it, else the pharmacy's day of that
+    stored moment (when it was approved, or entered)."""
+    return f"coalesce(nullif({written}, ''), pharmacy_day({moment}))"
