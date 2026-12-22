@@ -20,7 +20,7 @@ def _src() -> str:
 
 def _fns() -> str:
     src = _src()
-    out = [re.search(r"^const unitName = .*$", src, re.M).group(0),
+    out = [re.search(r"^const dmy = .*?^\};", src, re.S | re.M).group(0), re.search(r"^const unitName = .*$", src, re.M).group(0),
            re.search(r"^const SR_NO_LOT = .*$", src, re.M).group(0)]
     for name in ("srLotText", "srBoxValue"):
         m = re.search(r"^function " + name + r"\(.*?^\}", src, re.S | re.M)
@@ -44,9 +44,9 @@ class TestBoxOnly(unittest.TestCase):
                 {"batch_no": "A1", "expiry_date": "2027-05-31", "qty": 30},
                 {"batch_no": None, "expiry_date": None, "qty": 31},
                 {"batch_no": None, "expiry_date": "2027-01-31", "qty": 2})) + "]));")
-        self.assertEqual(out, ["تشغيلة A1 — صلاحية 2027-05 — متاح 10 علبة",
+        self.assertEqual(out, ["تشغيلة A1 — صلاحية 05/2027 — متاح 10 علبة",
                                "من غير رقم تشغيلة ولا صلاحية (اتسجل كده في فاتورة الشراء) — متاح 10 علبة + 1 شريط",
-                               "من غير رقم تشغيلة — صلاحية 2027-01 — متاح 0 علبة + 2 شريط"])
+                               "من غير رقم تشغيلة — صلاحية 01/2027 — متاح 0 علبة + 2 شريط"])
 
     def test_the_value_field_is_the_suppliers_box_price(self):
         # the cap's box price after the discount (the owner's 154.32 a box), else the unit proposal x the box,
