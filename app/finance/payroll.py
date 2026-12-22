@@ -16,7 +16,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
 from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
-from ..sales.service import _local_date, local_today
+from ..sales.service import local_today
 from ..core.clock import months_ahead, pharmacy_tz
 
 

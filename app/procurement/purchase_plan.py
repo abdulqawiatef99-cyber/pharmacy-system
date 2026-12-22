@@ -758,7 +758,7 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
 
     p = Procurement(db, today=today)
     today = p.today
-    o, b = ctx.org_id, ctx.branch_id
+    o = ctx.org_id
     m = demand.monthly(db, ctx, months=13, today=today)
     lap("sales_history")
     months = m["months"][:-1]                           # the 12 complete months

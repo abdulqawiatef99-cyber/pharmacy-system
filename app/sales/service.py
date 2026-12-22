@@ -663,10 +663,6 @@ class Sales:
         recalled = sum(r["qty"] for r in rows if r["recalled"] and not r["expired"])
         return sum(r["qty"] for r in rows) - expired - recalled, expired, recalled
 
-    def _available(self, ctx: Context, branch_id: str, item_id: str) -> tuple[int, int]:
-        sellable, expired, recalled = self._held(ctx, branch_id, item_id)
-        return sellable, expired + recalled
-
     @staticmethod
     def _short(sellable: int, expired: int, recalled: int, item: dict | None = None) -> Conflict:
         # UX-27: in the item's boxes and strips («10 علبة + 1 شريط»), as the screen shows the stock

@@ -11,7 +11,7 @@ from .messages import msg
 from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
 from dataclasses import replace
 
-from .permissions import APPROVER_ROLES, DEFAULT_ROLES, OWNER_DECISION, PERMISSIONS, ROLE_ORDER, ROLES_VERSION, PIN_LOGIN_ROLES, PIN_SESSION_PERMISSIONS, Context
+from .permissions import APPROVER_ROLES, DEFAULT_ROLES, OWNER_DECISION, PERMISSIONS, ROLES_VERSION, PIN_LOGIN_ROLES, PIN_SESSION_PERMISSIONS, Context
 
 SESSION_TTL = timedelta(hours=12)
 SESSION_IDLE = timedelta(hours=2)
