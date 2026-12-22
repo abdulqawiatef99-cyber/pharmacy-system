@@ -25,6 +25,7 @@ import threading
 from contextlib import closing
 from datetime import date, datetime, timezone
 from fractions import Fraction
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +38,7 @@ from .service import OWN_LOT
 
 _lock = threading.Lock()
 _cache: dict[tuple, dict] = {}            # (archive path, mtime, org, branch, cut-off) -> archive months
+_reading: dict[tuple, str | None] = {}    # (archive path, mtime) -> how its column counts the units (SoldUnits.reading)
 
 
 def _whole(v: Fraction) -> int:
@@ -118,12 +120,12 @@ def _archive_branch_ok(db: Database, ctx: Context) -> bool:
     return r["n"] == 1 and r["id"] == ctx.branch_id
 
 
-def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None) -> dict:
+def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None, sold=None) -> dict:
     from ..dataimport.estock_units import COLUMNS, SoldUnits
     lt, extra, xp = a.lines()
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
-    sold = SoldUnits(a)
+    sold = sold or SoldUnits(a)                            # given when only one item is in sight (_one_item_archive)
     emap = a.map("items")
     _, by_code = _program_items(db, ctx.org_id)
     codes: dict[str, str] = {}
@@ -272,6 +274,7 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
     under the names of the archive's own tables (a temporary name comes first)."""
     from ..dataimport import estock_archive
     from ..dataimport import estock_history as eh
+    from ..dataimport.estock_units import SoldUnits
     item = db.one("SELECT * FROM items WHERE org_id=? AND id=?", (ctx.org_id, item_id))
     p = eh.archive_path(db)
     if not item or not p or estock_archive.owner_org(p) != ctx.org_id or not _archive_branch_ok(db, ctx):
@@ -282,6 +285,9 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
         lines = a.lines()                                  # which table holds the lines: asked while all are in sight
         if not (a.has("Sales_header") and a.has(lines[0])):
             return {}
+        key = (str(p), Path(p).stat().st_mtime)
+        if key not in _reading:                            # all its lines say how it counts the units, not this item's: once
+            _reading[key] = SoldUnits(a, only=set()).reading
         # the archive's first day, not this item's: the monthly upload counts only for the months before it. It is the day
         # of the first line whose item the program knows, so the lines are read by their day up to that one
         raw, sale = a.col("Sales_header", "insert_date", "h"), a.col("Sales_header", "sales_id")
@@ -290,7 +296,8 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
                             f' "e_{lines[0]}" l ON {a.col(lines[0], "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
                             f' WHERE {raw} >= ? AND {at} >= ?{f" AND {at} < ?" if cut else ""}{lines[1]} ORDER BY {raw}',
                             (lo[:10], lo, *([cut] if cut else []), *lines[2]))
-        first = next((r["at"][:10] for r in early if _month(r["at"]) and _known(db, ctx, a, r["pid"])), None)
+        known = _known(db, ctx, a)
+        first = next((r["at"][:10] for r in early if _month(r["at"]) and known(r["pid"])), None)
         early.close()
 
         def only(table: str, column: str, among: str) -> None:
@@ -313,18 +320,26 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
         con.execute("CREATE TEMP TABLE items (" + ", ".join(f'"{k}"' for k in item.keys()) + ")")
         con.execute("INSERT INTO items VALUES (" + ",".join("?" * len(item.keys())) + ")", tuple(item))
         a.lines = lambda: lines
-        out = _read_archive(SimpleNamespace(all=a.rows), ctx, a, cut, lo)
+        sold = SoldUnits(a)                                # this item's own units and prices
+        sold.reading = _reading[key]
+        out = _read_archive(SimpleNamespace(all=a.rows), ctx, a, cut, lo, sold)
     return {"items": out.get("items", {}), "first": first}
 
 
-def _known(db: Database, ctx: Context, a, pid) -> bool:
-    """Is this item of the old program one of ours? As _read_archive() finds it: the move's own map, else the code."""
-    pid = _id(pid)
-    if "map_items" in a.tables and a.rows('SELECT 1 FROM "map_items" WHERE estock_id=?', (pid,)):
-        return True
-    code = a.rows(f'SELECT trim({a.col("Products", "product_code")}) c FROM "e_Products" WHERE'
-                  f' {a.col("Products", "product_id")}=?', (pid,)) if a.has("Products") else []
-    return any(r["c"] and db.one("SELECT 1 FROM items WHERE org_id=? AND code=?", (ctx.org_id, r["c"])) for r in code)
+def _known(db: Database, ctx: Context, a):
+    """Answers for an item id of the old program: is it one of ours? As _read_archive() finds it, by the move's own map,
+    else by the code; asked once for an id, not for each of its lines."""
+    mapped = "map_items" in a.tables
+    code = (f'SELECT trim({a.col("Products", "product_code")}) c FROM "e_Products" WHERE {a.col("Products", "product_id")}=?'
+            if a.has("Products") else None)
+
+    @cache
+    def known(pid) -> bool:
+        pid = _id(pid)
+        return bool(mapped and a.rows('SELECT 1 FROM "map_items" WHERE estock_id=?', (pid,))
+                    or code and any(r["c"] and db.one("SELECT 1 FROM items WHERE org_id=? AND code=?", (ctx.org_id, r["c"]))
+                                    for r in a.rows(code, (pid,))))
+    return known
 
 
 def _next_month(mo: str) -> str:
