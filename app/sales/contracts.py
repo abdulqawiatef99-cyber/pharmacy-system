@@ -226,7 +226,7 @@ def claim(db: Database, ctx: Context, contract_id: str, date_from: str, date_to:
     from these figures; this only gathers them, each line marked with its source.
 
     E-Stock line values come from its archive: sale = total_sell (else amount x sell_price - disc_money)
-    minus back_amount x back_price; cost = (amount - back_amount) x buy_price. To be checked once against
+    minus what came back at the money E-Stock kept for it; cost = what stayed x buy_price. To be checked once against
     E-Stock's own «مبيعات أصناف عميل» report in the rehearsal before a real claim."""
     from .service import _local_date, line_fixed, local_day_bounds, outstanding_value, returns_history
     ctx.require("sales.totals")
@@ -394,10 +394,13 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             # a returned pack comes off at what it was charged (Codex on #340/#381): the line's own return at its
             # back_price when E-Stock kept one, else, and for a return kept only in the return documents, at the
             # line's net price per pack (its discount included); the program's own returns by their exact refund.
-            # That back_price is for one of the unit that came back, so it goes with the return's own number
+            # E-Stock's return documents keep in back_price the money of all that came back (estock_units); whether the
+            # line's own is that too, or for one, is not checked yet: the one nearer to what was charged is taken
             net_unit = gross / amt if amt else Decimal(0)
-            sale = gross - ((_dec(r["back_amount"]) or 0) * bpr if bpr is not None and bpr > 0 else line_back * net_unit) \
-                - take * net_unit - Decimal(prefund) / 100
+            charged, given, q = line_back * net_unit, bpr or Decimal(0), _dec(r["back_amount"]) or Decimal(0)
+            if given > 0 and q > 0:
+                charged = min(given, given * q, key=lambda v, near=charged: abs(v - near))
+            sale = gross - charged - take * net_unit - Decimal(prefund) / 100
             back += prog_back
             code, name = prods.get(r["product_id"], (r["product_id"], None))
             row = {"source": "estock", "day": (r["at"] or "")[:10], "invoice": r["bill"] or r["sid"],
