@@ -8522,9 +8522,9 @@ async function viewDispensingNotes() {
   const draw = (notes) => {
     app.innerHTML = `<section class="panel"><h1>ملاحظات الصرف</h1>
       <p class="muted">ملاحظة بتظهر للبائع مرة واحدة في الفاتورة لما يكون فيها صنف بالمادة الفعالة دي. مبتوقفش البيع.</p>
-      <table><thead><tr><th>المادة الفعالة</th><th>شغالة</th><th>اللي بيظهر (سطر لكل قاعدة)</th><th></th></tr></thead><tbody>
+      <table class="phone-rows"><thead><tr><th>المادة الفعالة</th><th>شغالة</th><th>اللي بيظهر (سطر لكل قاعدة)</th><th></th></tr></thead><tbody>
       ${Object.entries(notes).map(([k, v]) => `<tr data-k="${esc(k)}"><td><b>${esc(k)}</b>${v.confirmed ? "" : ` <span class="badge b-warn">محتاج تأكيد</span>`}${v.source ? `<div class="muted small">${esc(v.source)}</div>` : ""}</td>
-        <td><input type="checkbox" data-on ${v.enabled ? "checked" : ""}></td>
+        <td><input type="checkbox" data-on aria-label="شغالة" ${v.enabled ? "checked" : ""}></td>
         <td><textarea data-rules rows="3">${esc((v.rules || []).join("\n"))}</textarea></td>
         <td><button class="btn small" data-save>حفظ</button></td></tr>`).join("")}</tbody></table>
       <div class="row"><input id="dnNew" placeholder="مادة فعالة جديدة (بالإنجليزي)"><button class="btn secondary" id="dnAdd">إضافة (هتبدأ مقفولة)</button></div></section>`;
@@ -8725,7 +8725,7 @@ async function viewItemHealth() {
         + Object.entries(r.counts).map(([k, n]) => `<button class="btn small ${only === k ? "" : "secondary"}" data-k="${esc(k)}">${esc(IH_KEYS[k] || k)} (${n})</button>`).join("");
       const rows = r.rows.filter((x) => !kind || x.key === kind), all = r.matching ?? rows.length;
       $("#ihOut").className = "";
-      $("#ihOut").innerHTML = rows.length ? `<table><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
+      $("#ihOut").innerHTML = rows.length ? `<table class="phone-rows"><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
         ${rows.map((x) => `<tr><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>

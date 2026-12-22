@@ -1308,3 +1308,17 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
   .prSoldT td.w { grid-column: 1 / -1; }
   #app .prSoldT :is(.btn, input) { min-height: 44px; }
 }
+
+/* on a phone every button is a finger's size on every screen (the screens that already have 44 keep it); a table of
+   «phone-rows» is read as rows of two: the first two cells side by side, every other cell as wide as the screen under them */
+@media (max-width: 700px) {
+  #app :is(button, summary):where(:not(.btn)), #app .btn:where(.small), #app table :is(button, .btn) { min-block-size: 40px; }
+  #app .helpline .link { margin-block: -8px; }
+  #app .tourbtn { margin-block-end: 6px; }
+  .phone-rows thead { display: none; }
+  .phone-rows tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: 8px; border-block-end: 1px solid var(--line); }
+  .phone-rows tbody tr:nth-child(even) > td { background: none; }
+  .phone-rows td { border: 0; }
+  .phone-rows td:nth-child(n + 3) { grid-column: 1 / -1; }
+  .phone-rows textarea { inline-size: 100%; min-inline-size: 0; }
+}
