@@ -32,7 +32,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections import defaultdict
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -98,11 +97,6 @@ def _p(d: Decimal) -> int:
     return int(d.quantize(Decimal("1"), ROUND_HALF_UP))
 
 
-def _half(x: int) -> int:
-    """Half of an integer amount of piastres, half up (the one rounding of the claim)."""
-    return (x + 1) // 2 if x >= 0 else -((-x + 1) // 2)
-
-
 def _total(figures: dict[str, tuple[int, Decimal]]) -> int:
     """The claim's total for these figures (per store: value, exact cost): the pharmacy's stock at its value plus the
     hospital store's margin, minus the hospital's half of both margins — that half carried exact, in half-piastres,
@@ -121,22 +115,10 @@ def _split_exact(exact_parts: list[Decimal], total: int) -> list[int]:
     """`total` piastres over the stores' exact parts (their share of the claim before rounding): whole piastres that
     add up to `total` exactly, each store within one piastre of its exact part. The parts are not whole piastres when a
     lot's cost is not (Codex H7), so they are floored from the exact value and the stores with the largest fractions
-    take the rest in turn - the same rule `_split` uses for whole parts."""
+    take the rest in turn."""
     parts = [int(math.floor(x)) for x in exact_parts]
     rest = total - sum(parts)
     order = sorted(range(len(exact_parts)), key=lambda i: (-(exact_parts[i] - parts[i]), -abs(exact_parts[i]), i))
-    for k in range(max(0, rest) if order else 0):
-        parts[order[k % len(order)]] += 1
-    return parts
-
-
-def _split(xs: list[int], total: int) -> list[int]:
-    """`total` piastres over the exact half-piastre parts `xs`: whole piastres that add up to `total` exactly, each
-    part within one piastre of its exact value. Every part keeps its floor and the parts with the largest halves
-    take the remaining piastres in turn, so the claim's two stores add up to the one rounded total."""
-    parts = [x // 2 for x in xs]
-    rest = total - sum(parts)
-    order = sorted(range(len(xs)), key=lambda i: (-(xs[i] - 2 * parts[i]), -abs(xs[i]), i))
     for k in range(max(0, rest) if order else 0):
         parts[order[k % len(order)]] += 1
     return parts

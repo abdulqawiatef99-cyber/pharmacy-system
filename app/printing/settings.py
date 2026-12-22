@@ -327,7 +327,7 @@ def save(db: Database, ctx: Context, data: dict) -> dict:
             if t:
                 try:
                     qr.encode(t)
-                except qr.QRTooLong as e:
+                except qr.QRTooLong:
                     log.exception("qr text too long: %d bytes", len(str(data[k]).encode("utf-8")))
                     raise ValidationFailed(msg("print.qr_too_long").format(
                         limit=qr.capacity(qr.MAX_VERSION), half=qr.capacity(qr.MAX_VERSION) // 2))

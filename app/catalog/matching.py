@@ -21,7 +21,6 @@ import threading
 import time
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from functools import lru_cache
 
 from ..db import Database
 from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name

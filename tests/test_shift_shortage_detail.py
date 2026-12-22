@@ -4,7 +4,7 @@ against 6,994.50 counted, and «فواتير التوصيل كلها كانت م
 
 `difference_hunt` now names every row that made up the expected cash (the same rows `_expected()` sums) and marks
 the delivery invoices whose cash was recorded into this shift while the invoice itself belongs to an older one —
-`_movement_shift` sends the money to the open shift of the register when the sale's own shift is closed, so it
+`cash.record` sends the money to the open shift of whoever takes it in, so it
 lands in today's drawer while `sales.shift_id` still points at the old one. Synthetic data only.
 """
 import unittest

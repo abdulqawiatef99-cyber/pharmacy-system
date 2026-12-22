@@ -137,7 +137,7 @@ def _read_db(path: Path) -> dict:
                         if r["kind"] in ("card", "transfer")]
         calibration = []
         if "registers" in tables:               # 0067: the label numbers belong to the device, not to the record
-            from ..printing.settings import CALIBRATION_KEYS, DEFAULTS, calibration as cal_of
+            from ..printing.settings import CALIBRATION_KEYS, DEFAULTS
             cols = {r[1] for r in con.execute("PRAGMA table_info(registers)")}
             have = [k for k in CALIBRATION_KEYS if k in cols]
             if have:

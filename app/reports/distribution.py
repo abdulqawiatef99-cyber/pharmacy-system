@@ -131,13 +131,6 @@ def _packs(units: int, pack_size) -> Decimal:
     return Decimal(units) / (size if size > 0 else Decimal(1))
 
 
-def _share_bp(value: int, total: int) -> int:
-    """`value` as a share of `total` in basis points, half up; 0 when nothing sold."""
-    if total <= 0:
-        return 0
-    return int((Decimal(value) * 10000 / total).quantize(Decimal("1"), ROUND_HALF_UP))
-
-
 def _shares(rows: list[dict], total: int) -> None:
     """Give each row its share of the whole in basis points, rounded so the rows add up to exactly 10000. Rounding
     each row on its own leaves 99.99% on the screen when three forms split the money evenly (review v2), so the

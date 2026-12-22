@@ -149,19 +149,6 @@ def verify_chain_recent(db: Database, *, clock=time.monotonic) -> list[dict]:
         return problems
 
 
-def list_for_entity(db: Database, ctx: Context, entity_type: str, entity_id: str) -> list[dict]:
-    ctx.require("audit.read")
-    rows = db.all("SELECT * FROM audit_log WHERE org_id=? AND entity_type=? AND entity_id=?"
-                  " ORDER BY at, id", (ctx.org_id, entity_type, entity_id))
-    out = []
-    for r in rows:
-        d = dict(r)
-        for k in ("before_json", "after_json"):
-            d[k] = json.loads(d[k]) if d[k] else None
-        out.append(d)
-    return out
-
-
 ACTION_LABELS = {
     "attendance.fix": "تعديل حضور", "batch.price_change": "تعديل سعر تشغيلة/رصيد", "auth.login_failed": "دخول فشل", "auth.pin_failed": "رقم سري خاطئ",
     "auth.approval_closed": "توقف الموافقة بالرقم السري",
