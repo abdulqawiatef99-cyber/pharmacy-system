@@ -186,7 +186,7 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         return emap.get(pid) or by_code.get(codes.get(pid, "\0"))
 
     at, of_lines, params = _old_lines(a, cut, lo)
-    rows = a.rows(f'SELECT {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
+    rows = a.rows(f'SELECT l.rowid line, {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
                   f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}{of_lines}', params)
     # returns: per sale and item, the larger of the lines' own back_amount and the return documents for that sale
     # (estock_returns.py does the same, #346): counted once, in the sale's month, never below zero
@@ -220,6 +220,7 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
             add(iid, m, r["sid"], sold.boxes(r["amount"], sold.per_box(r["product_id"], r["sale_unit_change"], r["sell_price"],
                                                                        r["buy_price"])[0]))
     for k, lines in held.items():
+        lines.sort(key=lambda x: x[2]["line"])     # as they were typed: the first line says what a paper with no unit gives back
         for (iid, m, r), line in zip(lines, sold.invoice([r for *_, r in lines], docs.get(k, []))):
             add(iid, m, r["sid"], line.sold - line.back - line.more)
     return {"items": items, "units": sold.said()}

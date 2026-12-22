@@ -148,6 +148,24 @@ class OldSales(Base):
         self.assertEqual(self.plan_months("102"), {"2026-08": 14})
         self.assertEqual(self.card("102"), {"2026-08": (14, "import")})
 
+    def test_a_return_paper_that_says_no_unit_is_read_one_way(self):
+        """A box and a strip of one item on one invoice, and a paper that gives one back without saying which: the first line
+        of the invoice, as it was typed, says it, to the plan and to the card."""
+        def two_lines(day, first, second):
+            sid = self.old(day, **first)
+            self.old(day, **second)
+            self.t["Sales_header"].pop()                               # the second line is of the same invoice
+            self.t["Branches_sales_details"][-1]["sales_id"] = sid
+            self.t["Back_Sales_details"].append({"back_sales_id": sid, "sales_id": sid, "product_id": "1", "back_amount": "1"})
+        two_lines("2026-07-10", {"boxes": 2}, {"small": 1})            # 2 boxes and a strip, a box back: 7 - 3
+        two_lines("2026-08-10", {"small": 2}, {"boxes": 1})            # 2 strips and a box, a strip back: 5 - 1
+        two_lines("2026-09-10", {"boxes": 1}, {"small": 2})
+        two_lines("2026-10-10", {"small": 1}, {"boxes": 2})
+        self.moved()
+        want = {"2026-07": 7 - 3, "2026-08": 5 - 1, "2026-09": 5 - 3, "2026-10": 7 - 1}
+        self.assertEqual(self.plan_months("100"), want)
+        self.assertEqual({mo: qty for mo, (qty, _) in self.card().items()}, want)
+
     def test_an_uploaded_month_counts_only_where_the_archive_does_not(self):
         self.old("2026-01-10", "77", boxes=1, box_price="10.00")       # an item the program never had: the archive's
         self.old("2026-05-10", boxes=1)                                # months start with the first one it knows
