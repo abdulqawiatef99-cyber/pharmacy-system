@@ -2174,6 +2174,16 @@ MESSAGES.update({
         "ar": "هذا الملف سُجّل من قبل كفاتورة",
         "en": "This file was already recorded as an invoice",
     },
+    "purchase.file_not_invoice": {
+        "ar": "هذا الملف ليس فاتورة يقرؤها البرنامج: لا يوجد فيه صنف ولا اسم مورد ولا رقم فاتورة. اختر ملف الفاتورة، أو"
+              " أدخل الفاتورة يدويًا",
+        "en": "This file is not an invoice the program can read: it has no item, no supplier's name and no invoice number."
+              " Choose the invoice's file, or enter the invoice by hand",
+    },
+    "purchase.file_not_table": {
+        "ar": "لا يمكن قراءة هذا الملف: محتواه ليس جدولًا. اختر ملف Excel (.xlsx) أو CSV",
+        "en": "This file cannot be read: what is in it is not a table. Choose an Excel (.xlsx) or CSV file",
+    },
     "purchase.branch_missing": {
         "ar": "لا يوجد فرع محدد للمستخدم",
         "en": "The user has no branch selected",

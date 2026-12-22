@@ -239,6 +239,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
         inv.lines.append(line)
     if not inv.lines:
         inv.warnings.append("no_lines")
+        inv.titles_only = not any(str(c).strip() for r in rows[hi + 1:] for c in r if c is not None)
     return inv
 
 

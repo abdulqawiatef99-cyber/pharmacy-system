@@ -1,6 +1,7 @@
 """Customers: profile, credit account, monthly (chronic) orders the pharmacist confirms."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, timedelta
 
@@ -13,7 +14,7 @@ from ..db import Database, new_id
 
 
 from ..catalog.normalize import spelling_key, spelling_sql
-from ..core.clock import local_today
+from ..core.clock import local_day_bounds, local_day_text, local_month_sql, local_today
 
 # update 1: a name also matches by its Arabic spelling key (جالهوم = جلهوم, ى/ي, ة/ه), every word of the query
 SEARCH_SQL = ("c.name LIKE ? OR coalesce(c.name_alt,'') LIKE ? OR coalesce(c.phone,'') LIKE ?"
@@ -155,6 +156,23 @@ def _bal_sql() -> str:
     return "coalesce((SELECT sum(amount) FROM customer_ledger l WHERE l.org_id=c.org_id AND l.customer_id=c.id),0)"
 
 
+def _due(at: str, every_days: int) -> date:
+    """The day a monthly item is due: so many days after the pharmacy's day it was last taken on."""
+    return date.fromisoformat(local_day_text(at)) + timedelta(days=every_days)
+
+
+def next_refills(db: Database, org_id: str, ids: list[str] | None = None) -> dict[str, str]:
+    """{customer: the day the first of his monthly items is due}, of all of them or of these. The list, the customer's card
+    and the home screen say one day."""
+    out: dict[str, str] = {}
+    for r in db.all("SELECT customer_id, coalesce(last_at, created_at) at, every_days FROM customer_refills WHERE org_id=:org"
+                    " AND (:ids IS NULL OR customer_id IN (SELECT value FROM json_each(:ids)))",
+                    {"org": org_id, "ids": None if ids is None else json.dumps(ids)}):
+        due = _due(r["at"], r["every_days"]).isoformat()
+        out[r["customer_id"]] = min(due, out.get(r["customer_id"], due))
+    return out
+
+
 def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, today: date | None = None,
             sort: str | None = None) -> list[dict]:
     """only: debt (they owe us) / credit (we owe them, biggest first; zero is in neither) / refill. Every customer is listed (owner 21/11: none hidden for E-Stock's flags). sort: code (the
@@ -162,10 +180,7 @@ def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, to
     ctx.require("sales.read")
     today = today or local_today()
     rank, rank_params = "1", []
-    sql = (f"SELECT c.*, {_bal_sql()} balance,"
-           " (SELECT min(date(coalesce(r.last_at, r.created_at), '+' || r.every_days || ' days')) FROM customer_refills r"
-           "  WHERE r.customer_id=c.id) next_refill, {rank} rank,"
-           f" {CODE_SQL} estock_code"
+    sql = (f"SELECT c.*, {_bal_sql()} balance, {CODE_SQL} estock_code," " {rank} rank"
            " FROM customers c WHERE c.org_id=?")
     params: list = [ctx.org_id]
     if q.strip():
@@ -181,15 +196,18 @@ def listing(db: Database, ctx: Context, q: str = "", only: str | None = None, to
     elif only == "credit":                     # #291: the pharmacy owes them (negative ledger balance)
         sql += " AND balance < 0"
     elif only == "refill":
-        sql += " AND next_refill IS NOT NULL AND next_refill <= ?"
-        params.append((today + timedelta(days=5)).isoformat())
+        soon = (today + timedelta(days=5)).isoformat()
+        sql += " AND id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps([cid for cid, due in next_refills(db, ctx.org_id).items() if due <= soon]))
     # «بالرصيد»: the biggest amount first; for the customers we owe (negative) that is the most negative first
     order = {"name": "name", "balance": "balance, name" if only == "credit" else "balance DESC, name",
              "code": "estock_code IS NULL, estock_code, name"}.get(sort or ("balance" if only in ("debt", "credit") else "code"))
     if order is None:
         raise ValidationFailed(msg("customer.sort_unknown"))
     sql += f" ORDER BY rank, {order} LIMIT 300"
-    return [dict(r) for r in db.all(sql, tuple(params))]
+    rows = [dict(r) for r in db.all(sql, tuple(params))]
+    due = next_refills(db, ctx.org_id, [r["id"] for r in rows])
+    return [{**r, "next_refill": due.get(r["id"])} for r in rows]
 
 
 def update(db: Database, ctx: Context, cid: str, data: dict) -> dict:
@@ -273,18 +291,20 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
                     " coalesce((SELECT sum(qty) FROM stock_balances b WHERE b.item_id=i.id AND b.org_id=r.org_id),0) stock"
                     " FROM customer_refills r JOIN items i ON i.id=r.item_id WHERE r.customer_id=? ORDER BY i.name_en", (cid,)):
         d = dict(r)
-        from .service import _local_date
-        base = _local_date(d["last_at"] or d["created_at"])
-        due = base + timedelta(days=d["every_days"])
+        due = _due(d["last_at"] or d["created_at"], d["every_days"])
         d["due"], d["days_left"], d["in_stock"] = due.isoformat(), (due - today).days, d["stock"] >= d["qty_base"]
         refills.append(d)
     out["refills"] = refills
+    first = db.one("SELECT min(completed_at) t FROM sales WHERE org_id=? AND customer_id=? AND status='completed'",
+                   (ctx.org_id, cid))["t"]
+    now = today.isoformat()[:7]
+    month_of, args, *_ = local_month_sql("s.completed_at", local_day_text(first)[:7] or now, now)
     out["suggest_refills"] = [dict(r) for r in db.all(
         # bought the same item in 3+ different months: probably monthly medicine
-        "SELECT l.item_id, i.name_en, i.name_ar, count(DISTINCT substr(s.completed_at,1,7)) months, max(l.qty_base) qty_base"
+        f"SELECT l.item_id, i.name_en, i.name_ar, count(DISTINCT {month_of}) months, max(l.qty_base) qty_base"
         " FROM sale_lines l JOIN sales s ON s.id=l.sale_id JOIN items i ON i.id=l.item_id WHERE s.org_id=? AND s.customer_id=?"
         " AND s.status='completed' AND l.item_id NOT IN (SELECT item_id FROM customer_refills WHERE customer_id=?)"
-        " GROUP BY l.item_id HAVING months >= 3 ORDER BY months DESC LIMIT 10", (ctx.org_id, cid, cid))]
+        " GROUP BY l.item_id HAVING months >= 3 ORDER BY months DESC LIMIT 10", (*args, ctx.org_id, cid, cid))]
     return out
 
 
@@ -376,7 +396,7 @@ def usual_items(db: Database, ctx: Context, cid: str, months: int = 6, today: da
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (cid, ctx.org_id)):
         raise NotFound(msg("sale.customer_not_found"))
     today = today or local_today()
-    since = (today - timedelta(days=31 * months)).isoformat()
+    since = local_day_bounds(today - timedelta(days=31 * months))[0]
     rows = db.all(
         "SELECT l.item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.is_service, count(DISTINCT s.id) times,"
         " max(s.completed_at) last_at,"

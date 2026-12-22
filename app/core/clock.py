@@ -50,6 +50,32 @@ def local_day_bounds(day: date) -> tuple[str, str]:
     return start.strftime(STAMP), end.strftime(STAMP)
 
 
+def local_month_sql(column: str, first: str, last: str) -> tuple[str, list[str], str, str]:
+    """To count stored moments by the pharmacy's months, from `first` to `last` ("YYYY-MM"): the SQL that says which month
+    the column's moment is in, its parameters, and the UTC moments where the first month begins and the last one ends."""
+    y, m, edges = int(first[:4]), int(first[5:7]), []
+    while not edges or f"{y:04d}-{m:02d}" <= last:
+        edges.append((local_day_bounds(date(y, m, 1))[0], f"{y:04d}-{m:02d}"))
+        y, m = y + m // 12, m % 12 + 1
+    case = "CASE" + f" WHEN {column} >= ? THEN ?" * len(edges) + " END"                     # the newest month is asked first
+    return case, [v for edge in reversed(edges) for v in edge], edges[0][0], local_day_bounds(date(y, m, 1))[0]
+
+
 def local_date_of(utc_iso: str) -> date:
     """The pharmacy's date of a stored UTC timestamp."""
     return datetime.strptime(utc_iso, STAMP).replace(tzinfo=timezone.utc).astimezone(pharmacy_tz()).date()
+
+
+def local_day_text(utc_iso: str | None) -> str:
+    """The same day as text, for a list or a sort: from midnight to two or three in the morning the day in UTC is still the
+    one before. A text that is no stored moment keeps its own first ten characters. The database knows it as pharmacy_day()."""
+    try:
+        return local_date_of(utc_iso).isoformat()
+    except (TypeError, ValueError):
+        return str(utc_iso or "")[:10]
+
+
+def paper_day_sql(written: str, moment: str) -> str:
+    """SQL for the day of a paper, one definition for every screen: the date written on it, else the pharmacy's day of that
+    stored moment (when it was approved, or entered)."""
+    return f"coalesce(nullif({written}, ''), pharmacy_day({moment}))"

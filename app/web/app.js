@@ -9501,7 +9501,7 @@ async function viewProcurement() {
     const out = await api("/api/procurement/orders");
     const open = out.orders.filter((o) => o.status !== "done" && o.status !== "arrived").concat(out.orders.filter((o) => o.status === "arrived").slice(0, 5));
     $("#prTrack").className = open.length ? "" : "muted";
-    $("#prTrack").innerHTML = open.length ? open.map((o) => `<div><h3>${esc(o.supplier)} · ${esc(dmy(String(o.created_at).slice(0, 10)))} — وصل ${o.received} · لسه ${o.missing}</h3><ul>
+    $("#prTrack").innerHTML = open.length ? open.map((o) => `<div><h3>${esc(o.supplier)} · ${esc(dayDmy(o.created_at))} — وصل ${o.received} · لسه ${o.missing}</h3><ul>
       ${o.lines.map((l) => `<li>${esc(l.label)} × ${l.packs} — <b>${PR_LINE_AR[l.status]}${l.status === "partial" ? ` ${l.got}/${l.packs}` : ""}</b>
         ${["arrived", "partial", "na", "sent"].filter((s) => s !== l.status || s === "partial").map((s) => `<button type="button" class="chip tgl prLine" data-o="${esc(o.id)}" data-i="${esc(l.item_id)}" data-s="${s}" data-n="${l.packs}">${PR_LINE_AR[s]}</button>`).join(" ")}</li>`).join("")}</ul></div>`).join("")
       : "مفيش طلبيات مفتوحة. بعد ما تبعت طلبية لمورد اضغط «اتبعتت: تابعها».";
@@ -13000,7 +13000,7 @@ async function viewSupplierReturnInvoice() {
     catch (err) { if (gen === listGen) toast(err.message, true); return; }
     if (gen !== listGen) return;
     $("#siList").innerHTML = rows.length ? `<h2>فواتير المورد</h2><div class="tablewrap"><table><thead><tr><th>رقم الفاتورة</th><th>التاريخ</th>${money_ ? "<th>الإجمالي</th>" : ""}${pickItem ? "<th>الصنف عليها؟</th>" : ""}<th></th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${esc(r.invoice_no || r.serial_no || "")}</td><td>${esc(dmy(r.invoice_date || (r.approved_at || "").slice(0, 10)))}</td>${money_ ? `<td class="num">${money(r.total || 0)}</td>` : ""}${pickItem ? `<td>${r.has_item ? `<span class="chip">عليها</span>` : "—"}</td>` : ""}
+      ${rows.map((r) => `<tr><td>${esc(r.invoice_no || r.serial_no || "")}</td><td>${esc(dmy(r.day))}</td>${money_ ? `<td class="num">${money(r.total || 0)}</td>` : ""}${pickItem ? `<td>${r.has_item ? `<span class="chip">عليها</span>` : "—"}</td>` : ""}
         <td><button type="button" class="btn small secondary" data-si-pick="${esc(r.id)}">افتحها</button></td></tr>`).join("")}</tbody></table></div>`
       : `<p class="muted">مفيش فواتير شراء معتمدة للمورد ده</p>`;
     $("#siList").querySelectorAll("[data-si-pick]").forEach((b) => b.addEventListener("click", () => load(`id=${encodeURIComponent(b.dataset.siPick)}`)));

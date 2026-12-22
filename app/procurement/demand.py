@@ -31,8 +31,7 @@ from types import SimpleNamespace
 
 from ..core.permissions import Context
 from ..db import Database
-from ..core.clock import local_today
-from ..core.clock import pharmacy_tz
+from ..core.clock import local_month_sql, local_today, pharmacy_tz
 from ..inventory.service import PHARMACY_OWNED
 from .service import OWN_LOT
 
@@ -168,7 +167,7 @@ def _known(db: Database, ctx: Context, a):
 
 
 def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None, sold=None) -> dict:
-    from ..dataimport.estock_units import COLUMNS, SoldUnits
+    from ..dataimport.estock_units import COLUMNS, SoldUnits, number
     lt = a.lines()[0]
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
@@ -209,12 +208,13 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
 
     # every quantity in boxes from here on: a box and a strip of the same item are never added as they are
     held: dict[tuple[str, str], list] = {}         # lines with something that came back: `invoice` nets them, together
+    came_back = cache(lambda v: number(v) > 0)     # the archive keeps a value as text, and the text "0" is not empty
     for r in rows:
         m, iid = _month(r["at"]), item_of(r["product_id"])
         if not m or not iid:
             continue
         k = (_id(r["sid"]), _id(r["product_id"]))
-        if r["back_amount"] or k in docs:
+        if k in docs or came_back(r["back_amount"]):
             held.setdefault(k, []).append((iid, m, r))
         else:
             add(iid, m, r["sid"], sold.boxes(r["amount"], sold.per_box(r["product_id"], r["sale_unit_change"], r["sell_price"],
@@ -268,10 +268,7 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     # review g-speed 3: the program's own sales are summed per item and calendar month inside the database (each
     # local month turned into its UTC bounds) instead of reading every movement of the year into Python.
     # Review 15/12 N5: of the pharmacy's own lots only (and movements with no lot), never a hospital lot's.
-    bounds = [_utc(f"{mo}-01T00:00:00") for mo in ms] + [_utc(_next_month(ms[-1]) + "-01T00:00:00")]
-    month_of = "CASE " + " ".join("WHEN m.created_at >= ? THEN ?" for _ in ms) + " END"
-    month_args = [a for i in range(len(ms) - 1, -1, -1) for a in (bounds[i], ms[i])]     # newest edge first
-    month_args += only                                                                   # then the one item asked for
+    month_of, month_args, since, until = local_month_sql("m.created_at", ms[0], ms[-1])
     for r in db.all(
             "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.movement_type, m.qty_delta,"
             f" {month_of} mo FROM stock_movements m" + OWN_LOT +
@@ -279,7 +276,7 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
             f" AND {at} >= ? AND {at} < ?" + PHARMACY_OWNED + ")"
             " SELECT item_id, mo, -sum(qty_delta) units,"
             " count(DISTINCT CASE WHEN movement_type='sale' THEN ref_id END) events FROM w GROUP BY item_id, mo",
-            (*month_args, ctx.org_id, ctx.branch_id, bounds[0], bounds[-1])):
+            (*month_args, *only, ctx.org_id, ctx.branch_id, since, until)):
         c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Fraction(0), 0])
         c[0] += int(r["units"])
         c[1] += int(r["events"])
@@ -352,19 +349,8 @@ def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None,
     return {"items": out.get("items", {}), "first": first}
 
 
-def _next_month(mo: str) -> str:
-    y, m = int(mo[:4]), int(mo[5:7])
-    return f"{y + (m == 12):04d}-{m % 12 + 1:02d}"
-
-
 def _local_day(local_iso: str) -> str:
     return local_iso[:10]
-
-
-def _utc(local_iso: str) -> str:
-    """Local wall time -> the program's UTC text, for comparing with created_at."""
-    dt = datetime.fromisoformat(local_iso).astimezone(pharmacy_tz()).astimezone(timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def archive_window(db: Database, ctx: Context, start_local: str) -> tuple[dict[str, tuple[int, int]], str | None]:

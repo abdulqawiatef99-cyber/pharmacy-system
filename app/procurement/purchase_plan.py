@@ -55,7 +55,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 from .smart_order import (EXPENSIVE_DEFAULT, HISTORY_DAYS, LATEST_PURCHASE_FIRST, PURCHASE_DAY_SQL, _official_bp,
                           real_discount_bp)
-from ..core.clock import local_today
+from ..core.clock import local_day_text, local_today
 
 PERIODS = (7, 14, 30)
 PERIOD_DEFAULT = 7
@@ -384,7 +384,7 @@ def _tracked(db: Database, ctx: Context, today: date, pack: dict) -> tuple[dict,
             elif left > 0:
                 # nobody marked it for two weeks: no longer counted as coming, so it is shown (review c-purchasing 11)
                 ask.append({"item_id": iid, "label": ln.get("label"), "supplier": o.get("supplier"),
-                            "missing_packs": left, "why": "old_sent", "since": str(o["created_at"])[:10]})
+                            "missing_packs": left, "why": "old_sent", "since": local_day_text(o["created_at"])})
         elif ln["status"] in ("arrived", "partial"):
             # what came is counted until its invoice is entered (before or after the line was ticked)
             if left > 0:
