@@ -12802,7 +12802,7 @@ async function staffTalk(host, person, setTask, drawSide) {
   const drawnRow = (id) => list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   const replace = (m) => { const old = drawnRow(m.id); if (old && JSON.stringify(byId.get(m.id)) !== JSON.stringify(m)) old.replaceWith(node(m)); };
   const markSeen = async () => {
-    const last = [...byId.values()].filter((m) => !m.own && !m.seen_at).pop();
+    const last = [...list.children].map((n) => byId.get(n.dataset.id)).filter((m) => m && !m.own && !m.seen_at).pop();
     if (!last || document.hidden) return;
     try {
       const s = await api(`/api/staff-messages/${encodeURIComponent(last.id)}/seen`, { method: "POST", body: {} });
@@ -12819,10 +12819,7 @@ async function staffTalk(host, person, setTask, drawSide) {
     try {
       const page = await api(`${url}&before=${encodeURIComponent(list.querySelector("[data-id]").dataset.id)}`);
       const height = list.scrollHeight, top = list.scrollTop;
-      const latest = [...byId.values()];
-      byId.clear();                                        // the map keeps the order of the screen: older rows first
       list.prepend(...page.items.map(node));
-      latest.forEach((m) => byId.set(m.id, m));
       list.scrollTop = top + (list.scrollHeight - height);
       older.hidden = !page.more;
     } catch (err) { toast(err.message, true); }
@@ -12861,10 +12858,11 @@ async function staffTalk(host, person, setTask, drawSide) {
         const m = await api("/api/staff-messages", { method: "POST", body, _key: key });
         keyFor = null;
         form.reset(); setDmy(form.due, ""); $("#stmDue").hidden = true; setReply(null);
-        await refresh();
+        // the message is saved: a network that drops now must not call it unsent. The refresh first, so a colleague's
+        // message that came before this one is drawn before it
+        try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ }
         if (!drawnRow(m.id)) list.append(node(m));
         list.scrollTop = list.scrollHeight;
-        await drawSide();
       } catch (err) { $("#stmUnsent").hidden = false; toast(err.message, true); }
       finally { btn.disabled = false; }
     });
@@ -12878,7 +12876,12 @@ async function staffTalk(host, person, setTask, drawSide) {
       page.items.forEach((m) => { if (!m.own && m.seen_at && byId.get(m.id)?.seen_at) m.seen_at = byId.get(m.id).seen_at; replace(m); });
       if (fresh.length) {
         const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-        list.append(...fresh.map(node));
+        let next = null;                                   // the server's order, whatever is on the screen already
+        for (const m of page.items.slice().reverse()) {
+          let row = drawnRow(m.id);
+          if (!row) { row = node(m); list.insertBefore(row, next); }
+          next = row;
+        }
         if (atEnd) list.scrollTop = list.scrollHeight;
       }
     }

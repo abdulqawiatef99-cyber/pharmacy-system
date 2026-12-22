@@ -82,10 +82,23 @@ const { chromium } = require('playwright');
   await a.click('#stmForm [type=submit]');
   await a.waitForSelector('#stmList .sbk-quote');
   out.sentOnce = await a.evaluate(() => [...document.querySelectorAll('#stmList .sbk-text')].filter((n) => n.textContent === 'حاضر، خلصت').length);
+  // saved, and the reading after it is cut; meanwhile the owner's message arrived first: neither «not sent» nor out of order
+  await o.evaluate(async () => {
+    const { people } = await (await fetch('/api/staff-messages/people')).json();
+    await fetch('/api/staff-messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ to: people[0].id, text: 'قبلك' }) });
+  });
+  let cutReads = true;
+  await a.route('**/api/staff-messages?*', (r) => (cutReads ? r.abort() : r.continue()));
+  await send(a, 'بعدك');
+  await a.waitForFunction(() => [...document.querySelectorAll('#stmList .sbk-text')].some((n) => n.textContent === 'بعدك'));
+  out.falseAlarm = await a.locator('#stmUnsent').isVisible();
+  cutReads = false;
+  await a.waitForFunction(() => [...document.querySelectorAll('#stmList .sbk-text')].some((n) => n.textContent === 'قبلك'), null, { timeout: 25000 });
+  out.order = await a.evaluate(() => [...document.querySelectorAll('#stmList .sbk-text')].map((n) => n.textContent).slice(-2));
   out.widePhone = await wide(a);
   await shot(a, 'phone-talk');
 
-  await o.waitForFunction(() => document.querySelectorAll('#stmList .sbk-msg').length === 3, null, { timeout: 25000 });
+  await o.waitForFunction(() => document.querySelectorAll('#stmList .sbk-msg').length >= 3, null, { timeout: 25000 });
   out.seen = await o.locator('#stmList [data-stm-seen]').first().innerText();
   out.done = await o.locator('#stmList .sbk-msg').first().locator('.badge.b-ok').innerText();
   out.pwned = await o.evaluate(() => window.__pwned === 1) || await a.evaluate(() => window.__pwned === 1);
@@ -112,6 +125,8 @@ class TestTwoPeopleTalk(APICase):
         self.assertTrue(out["oneThingOnThePhone"])
         self.assertEqual(out["receiverHasCancel"], 0)
         self.assertEqual((out["kept"], out["sentOnce"]), ("حاضر، خلصت", 1))
+        self.assertFalse(out["falseAlarm"])
+        self.assertEqual(out["order"], ["قبلك", "بعدك"])
         self.assertIn("قُرئت", out["seen"])
         self.assertEqual(out["done"], "تمّت")
         self.assertFalse(out["pwned"])
