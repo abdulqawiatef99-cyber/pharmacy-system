@@ -10,6 +10,7 @@ from pathlib import Path
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.messages import day_read
 from app.inventory import service as inventory
 from app.purchasing.service import Purchasing
 from tests.helpers import OWNER_PW, needs_browser
@@ -315,7 +316,7 @@ class TestInvoiceItemCard(APICase):
                 " INSERT INTO items (id, org_id, name_en, name_norm, dedupe_key)"
                 " SELECT 'ux1-'||x, ?, 'Fixture '||x, 'fixture '||x, 'ux1-'||x FROM n", (self.ctx.org_id,))
         self.assertEqual(self.db.one("SELECT count(*) n FROM items")["n"], 30_000)
-        out = run_node(self, PURCHASE, "owner", OWNER_PW, draft, self.barcode, EXPIRY)
+        out = run_node(self, PURCHASE, "owner", OWNER_PW, draft, self.barcode, day_read(EXPIRY))
         print(f"UX-1 item card on 30,000 items: {out['elapsed']:.1f} ms")
         self.assertLess(out["elapsed"], 300)
         self.assertEqual(out["options"], ["keep", "all", "per_batch"])

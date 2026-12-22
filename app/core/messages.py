@@ -2432,7 +2432,7 @@ MESSAGES.update({
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
     },
     "returns.zero_value_reason": {
-        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، والكمية دي مشتراة بـ {amount} ج: اكتب القيمة، أو اكتب السبب في الملاحظة",
+        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، وهذه الكمية مشتراة بـ {amount} ج: اكتب القيمة، أو اكتب السبب في الملاحظة",
         "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP: type the value, or write the reason in the note",
     },
     "payroll.advance_far_month": {

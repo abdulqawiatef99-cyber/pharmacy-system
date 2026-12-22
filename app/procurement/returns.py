@@ -371,7 +371,7 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             for line_id, paid, bonus in _plan(receipts, lines, qty)]
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
-    if not at_cost and want == 0:
+    if not at_cost and want == 0 and cost is not None and _half_up(cost):     # a zero the program offered itself is no slip
         _zero_needs_a_reason(db, ctx, item_id, limit, note)
     if not at_cost and want > limit:
         raise Conflict(f"قيمة المرتجع أكبر من قيمة الكمية في فواتير المورد؛ الحد الأقصى {limit} قرش",

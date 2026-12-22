@@ -291,7 +291,8 @@ class TestExcelKeepsRealDates(unittest.TestCase):
 
     def test_the_three_moment_columns_send_the_stored_value(self):
         js = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        self.assertEqual(js.count('Mo("الوقت")'), 2)        # the simple sales sheet and the invoices report
+        # the simple sales sheet, the invoices report, and of the staff reports: returns, discounts, prices, packs
+        self.assertEqual(js.count('Mo("الوقت")'), 6)
         self.assertIn('Mo("تاريخ الإدخال على السيستم")', js)
         self.assertIn("i.created_at, i.lines, amt(i)", js)
         self.assertIn("r.sale_no, r.completed_at,", js)

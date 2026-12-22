@@ -4924,6 +4924,7 @@ window.I18N_EN = {
 "ردّ": "Reply",
 "إلغاء الردّ": "Cancel the reply",
 "لم تُرسل الرسالة": "The message was not sent",
+"لم تُرسل الرسالة: «0»": "The message was not sent: “0”",
 "إعادة الإرسال": "Send again",
 "📷 صورة من الكاميرا": "📷 Photo from the camera",
 "📎 صورة من ملف": "📎 Photo from a file",
@@ -5135,6 +5136,8 @@ window.I18N_EN = {
 "توقفت الموافقة بالرقم السري بعد 20 محاولة خاطئة في يوم واحد": "Approval by PIN stopped after 20 wrong tries in one day",
 "تعود الموافقة عندما يسجّل الدخول بكلمة المرور من جديد، والأفضل أن يغيّر رقمه السري": "approval comes back when he signs in with his password again, and it is better that he changes his PIN",
 "رسائل جديدة بالأسفل ↓": "New messages below ↓",
+"رسائل لم تقرأها بالأعلى ↑": "Messages you have not read above ↑",
+"جارٍ الإرسال…": "Sending…",
 "باقي الخانات ▾": "Other boxes ▾",
 "باقي الخانات ▴": "Other boxes ▴",
 };
