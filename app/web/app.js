@@ -3083,23 +3083,29 @@ function labelDialog(rows, { title, note = "", ticked, remember = false }) {
     <div class="row"><button type="button" class="btn small secondary" data-all="1">علّم الكل</button><button type="button" class="btn small secondary" data-all="0">شيل الكل</button></div>
     <table class="lbl-items"><tbody>${rows.map((r, i) => `${head(r, i)}<tr><td><label class="chk"><input type="checkbox" data-i="${i}" ${ticked.has(r.id) ? "checked" : ""}> <span>${esc(r.name || "")}${price(r)}</span></label></td>
       <td><input type="number" min="1" max="500" step="1" class="narrow" data-n="${i}" value="${r.boxes || 1}"></td></tr>`).join("")}</tbody></table>
+    <p class="err" role="alert" hidden></p>
     <div class="row"><button type="button" class="btn" data-go="1">اطبع</button><button type="button" class="btn secondary" data-go="0">مش دلوقتي</button></div></form>`;
   document.body.append(d);
+  const say = (text) => {                                      // here, above the buttons: a toast stands behind the dialog
+    const p = d.querySelector("[role=alert]"); p.textContent = text; p.hidden = !text;
+    if (text) d.querySelector("[data-go]").scrollIntoView({ block: "nearest" });
+  };
   d.querySelector("form").addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
   d.addEventListener("close", () => d.remove());
   d.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
+    say("");
     if (b.dataset.all) { d.querySelectorAll("[data-i]").forEach((c) => { c.checked = b.dataset.all === "1"; }); return; }
     if (b.dataset.go === "0") { d.close(); return; }
     if (b.dataset.go !== "1") return;
     const pick = [...d.querySelectorAll("[data-i]")].filter((c) => c.checked)
       .map((c) => ({ id: rows[+c.dataset.i].id, count: Math.max(1, Math.min(500, parseInt(d.querySelector(`[data-n="${c.dataset.i}"]`).value, 10) || 1)) }));
-    if (!pick.length) { toast("اختر صنفًا واحدًا على الأقل", true); return; }
+    if (!pick.length) { say("اختر صنفًا واحدًا على الأقل"); return; }
     const n = pick.reduce((a, x) => a + x.count, 0);
     // the label printer takes 500 labels a job: say so here, the dialog stays open (Codex P2 on #406)
-    if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
+    if (n > 500) { say(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`); return; }
     // and 200 items: the server leaves out what is past them, and a month of changed prices can hold more
-    if (pick.length > 200) { toast(`أقصى عدد في المرة 200 صنف؛ المختار ${pick.length}. اطبع على دفعات`, true); return; }
+    if (pick.length > 200) { say(`أقصى عدد في المرة 200 صنف؛ المختار ${pick.length}. اطبع على دفعات`); return; }
     if (!confirm(`هتطبع ${n} ملصق لـ ${pick.length} صنف؟`)) return;
     // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406). The dialog waits for
     // the second question a large count is asked: «no» leaves it open on his counts and remembers none of them

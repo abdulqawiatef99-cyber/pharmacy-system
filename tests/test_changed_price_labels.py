@@ -176,8 +176,19 @@ MANY = HEAD + r"""
   await p.goto(base + '/#/owner-reports'); await p.reload();
   await p.check('#orAll');
   await p.click('#orLabels');
-  await p.click('dialog [data-go="1"]');
-  out.said = await p.locator('#toast').innerText();
+  // pressed, and what can be read where it stands: a message behind the dialog is not said
+  const press = async () => {
+    await p.click('dialog [data-go="1"]');
+    return p.evaluate(() => { const m = document.querySelector('dialog [role=alert]'), b = m.getBoundingClientRect();
+      return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === m ? m.innerText : ''; });
+  };
+  out.said = [await press()];
+  out.buttons = await p.evaluate(() => { const g = document.querySelector('dialog [data-go="0"]'), b = g.getBoundingClientRect(); return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === g; });
+  await p.fill('dialog [data-n="0"]', '400');
+  out.said.push(await press());
+  await p.click('dialog [data-all="0"]');
+  out.quiet = await p.locator('dialog [role=alert]').isHidden();
+  out.said.push(await press());
   out.open = await p.locator('dialog').count();
 """ + TAIL
 
@@ -226,14 +237,17 @@ class TestTheScreens(LabelCase):
         self.assertEqual(out["paper"], out["head"][1:])                # no column of ticks on the paper
         self.assertEqual(out["paperRow"], 8)
 
-    def test_more_items_than_one_job_takes_are_not_left_out_in_silence(self):
-        """The server prints the first 200 items of a job and drops the rest."""
+    def test_what_one_job_cannot_take_is_said_where_it_is_read(self):
+        """The server prints the first 200 items of a job and drops the rest, and the printer takes 500 labels."""
         ids = [self.item(f"Many {n}", 1000) for n in range(201)]
         with self.db.transaction():
             for i in ids:
                 catalog.record_price(self.db, self.ctx, i, 1000, 900, "import")
         out = run_node(self, MANY, "owner", OWNER_PW)
-        self.assertEqual(out, {**out, "said": "أقصى عدد في المرة 200 صنف؛ المختار 201. اطبع على دفعات", "open": 1, "asked": [], "printed": []})
+        self.assertEqual(out["said"], ["أقصى عدد في المرة 200 صنف؛ المختار 201. اطبع على دفعات",
+                                       "أقصى عدد في المرة 500 ملصق؛ المختار 600. قلّل العدد أو اطبع على دفعات",
+                                       "اختر صنفًا واحدًا على الأقل"])
+        self.assertEqual((out["buttons"], out["quiet"], out["open"], out["asked"], out["printed"]), (True, True, 1, [], []))
 
     def test_no_button_for_whoever_may_not_print_a_label(self):
         """The server asks for items.read. This manager was refused it, and the stock too."""
