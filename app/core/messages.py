@@ -2367,3 +2367,71 @@ MESSAGES.update({
         "en": "The root certificate is not on this PC: turn on HTTPS for phones on the network screen first",
     },
 })
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ رسائل ومهام بين الموظفين
+    "staff_msg.missing": {
+        "ar": "الرسالة أو المهمة غير موجودة: حدّث الشاشة",
+        "en": "Message or task not found: refresh the screen",
+    },
+    "staff_msg.empty": {
+        "ar": "اكتب الرسالة أولًا",
+        "en": "Write the message first",
+    },
+    "staff_msg.too_long": {
+        "ar": "الرسالة أطول من {max} حرف: قسّمها على رسالتين",
+        "en": "The message is longer than {max} characters: split it into two",
+    },
+    "staff_msg.kind_invalid": {
+        "ar": "اختر رسالة أو مهمة",
+        "en": "Choose a message or a task",
+    },
+    "staff_msg.due_needs_task": {
+        "ar": "اليوم المطلوب للمهام فقط: اختر «مهمة» أو امسح اليوم",
+        "en": "A day is for tasks only: choose «Task» or clear the day",
+    },
+    "staff_msg.due_invalid": {
+        "ar": "اليوم المطلوب غير صحيح",
+        "en": "The day asked for is not valid",
+    },
+    "staff_msg.due_past": {
+        "ar": "اليوم المطلوب مضى: اختر اليوم أو يومًا بعده",
+        "en": "The day asked for has passed: choose today or a later day",
+    },
+    "staff_msg.due_far": {
+        "ar": "اليوم المطلوب بعيد جدًا: آخره سنة من اليوم",
+        "en": "The day asked for is too far: a year from today at most",
+    },
+    "staff_msg.to_self": {
+        "ar": "اختر شخصًا غيرك",
+        "en": "Choose someone other than yourself",
+    },
+    "staff_msg.person_missing": {
+        "ar": "هذا الشخص غير موجود في الصيدلية أو حسابه موقوف",
+        "en": "This person is not in the pharmacy, or his account is stopped",
+    },
+    "staff_msg.reply_missing": {
+        "ar": "الرسالة التي تردّ عليها ليست في هذه المحادثة",
+        "en": "The message being answered is not in this conversation",
+    },
+    "staff_msg.state_invalid": {
+        "ar": "حالة المهمة غير صحيحة",
+        "en": "The task state is not valid",
+    },
+    "staff_msg.not_a_task": {
+        "ar": "هذه رسالة وليست مهمة",
+        "en": "This is a message, not a task",
+    },
+    "staff_msg.cancel_writer_only": {
+        "ar": "إلغاء المهمة لمن كتبها فقط",
+        "en": "Only the person who wrote the task can call it off",
+    },
+    "staff_msg.done_receiver_only": {
+        "ar": "من وصلته المهمة هو الذي ينهيها بزر «تمّت»",
+        "en": "Only the person the task was given to can mark it done",
+    },
+    "staff_msg.closed_already": {
+        "ar": "المهمة أُغلقت بالفعل: حدّث الشاشة",
+        "en": "The task is already closed: refresh the screen",
+    },
+})

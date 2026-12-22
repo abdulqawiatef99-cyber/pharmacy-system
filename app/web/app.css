@@ -1199,3 +1199,18 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
   .sbk-msg { max-inline-size: 100%; }
   .sbk-chat-list { max-block-size: none; }
 }
+
+/* رسائل ومهام بين الموظفين (22/12/2026): الأشخاص بجانب المحادثة، وعلى الهاتف كل منهما وحده */
+.stm-cols { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; margin-block-start: 12px; }
+.stm-people { display: grid; gap: 6px; align-content: start; }
+.stm-person { display: block; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); text-decoration: none; }
+.stm-person.on { background: var(--brand-soft); border-color: var(--brand); }
+#stmList { margin: 8px 0; min-block-size: 120px; max-block-size: 45vh; }
+#stmForm { position: static; }
+/* محادثة مفتوحة: مهامها ظاهرة فيها، فلا تدفعها قائمة المهام إلى أسفل الشاشة */
+.stm-open .stm-tasks, .stm-open .stm-intro { display: none; }
+.stm .sbk-text { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .stm-cols { grid-template-columns: minmax(0, 1fr); }
+  .stm-open .stm-people { display: none; }
+}

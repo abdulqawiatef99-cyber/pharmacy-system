@@ -1300,6 +1300,7 @@ const routes = [
   [/^#\/estock-item\/([\w-]+)$/, viewEstockItem],
   [/^#\/shortages$/, viewShortages],
   [/^#\/shortage-book$/, viewShortageBook],
+  [/^#\/messages(?:\/([\w-]+))?$/, viewStaffMessages],
   [/^#\/transfers$/, viewTransfers],
   [/^#\/audit$/, viewAudit],
   [/^#\/supplier-returns\/invoice$/, viewSupplierReturnInvoice],
@@ -1487,6 +1488,7 @@ async function route() {
     $("#navAudit").hidden = !ME.permissions.includes("audit.read");
     $("#navSupRet").hidden = !ME.permissions.includes("purchases.read");
     $("#navShortageBook").hidden = !ME.permissions.includes("shortages.book");
+    $("#navMessages").hidden = !ME.permissions.includes("staff.messages");
     $("#navOwnerRep").hidden = !ME.permissions.includes("sales.totals");
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
     // UI P1-3 (full review 15/12): every other link to a screen this person cannot open is not drawn — a PIN
@@ -1506,6 +1508,8 @@ async function route() {
       route.sbkBadgeUser = ME.user.id; clearInterval(route.sbkBadgeTimer);
       refreshBookBadge(); route.sbkBadgeTimer = setInterval(refreshBookBadge, 60000);
     }
+    if (setStaffBadge.user !== ME.user.id) { setStaffBadge(0); refreshStaffBadge(); }
+    if (!route.staffMsgTimer) route.staffMsgTimer = setInterval(refreshStaffBadge, 60000);
   }
   refreshEstockFrame();
   if (!ME) showStockAlert(null);
@@ -1603,7 +1607,7 @@ const SCREENS = {
   items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"],
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
   expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
-  shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
+  shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], messages: ["الرسائل والمهام", "staff.messages"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
   procurement: ["الطلبية", "purchases.read"], deadstock: ["الرواكد", "purchases.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
   staff: ["الحضور والرواتب", "payroll.manage"], system: ["البرنامج والنسخ الاحتياطي", null], me: ["المظهر واللغة ورقمي السري", null],
@@ -1678,6 +1682,7 @@ const HELP = {
   suppliers: ["الموردون: الحسابات والدفعات وكشف الحساب.", ["اضغط على المورد لعرض كشف حسابه وتسجيل دفعة."]],
   shortages: ["النواقص: ما سُجّل ناقصًا، أو وصل إلى حد الطلب، أو نفد وكان يُباع.", ["تُزال العلامة تلقائيًا عند اعتماد فاتورة شراء الصنف."]],
   "shortage-book": ["كشكول النواقص: ما ينقص على الرف يكتبه الموظف أو يصوّره من حسابه، وكل رسالة باسم صاحبها ووقتها.", ["«حوّل إلى صنف في النواقص» يسجّل الصنف ناقصًا ويكتب نص الرسالة ملاحظةً عليه.", "الصور تُحفظ على جهاز الصيدلية، ولا تُرسل إلى أي مكان."]],
+  messages: ["الرسائل والمهام: تكتب لشخص واحد من الصيدلية رسالة أو مهمة، وتعرف متى قرأها ومتى أنهاها.", ["لا يقرأ المحادثة غير طرفيها.", "المهمة ينهيها من وصلته بزر «تمّت»، ويلغيها من كتبها.", "زر «رسائل» في الشريط العلوي يظهر عندما تصلك رسالة لم تقرأها."]],
   transfers: ["مراجعة التحويلات: قارن كل تحويل برسائل البنك أو المحفظة.", ["حدد \"وصل المبلغ\" أو \"بها مشكلة\" من الفاتورة."]],
   audit: ["سجل العمليات: كل عملية باسم من قام بها ووقتها، ولا يمكن تعديله.", []],
   "supplier-returns": ["مرتجعات للموردين: تخرج الكمية من المخزون وتُخصم قيمتها من حساب المورد.", ["اطبع الإذن ليوقّعه مندوب المورد."]],
@@ -12592,13 +12597,19 @@ async function viewShortageBookClassic(st) {
 // فقاعة لكل رسالة باسم صاحبها ووقتها، والردّ على رسالة، وصورة من الكاميرا أو من ملف، وتحويل صنفًا صنفًا
 // («خلص أموكسيسيلين وبنادول» يصير صنفين، لكل واحد علامته)، وعلامة «مطلوب» ثم «وصل» بيد صاحب الصلاحية،
 // وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
+// ما تبدأ به كل فقاعة في البرنامج: صاحبها ووقتها، والرسالة التي يردّ عليها، ونصها (الكشكول ورسائل الموظفين)
+const chatTop = (m, by, quoted) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
+    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(quoted)}</button>` : ""}
+    ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}`;
+function chatJump(list, id) {
+  const t = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1200); }
+}
 function sbkBubble(m, canConv) {
   const own = ME.user && m.user_id === ME.user.id;
   const convs = m.conversions || [];
   return `<li class="sbk-msg${own ? " own" : ""}" data-id="${esc(m.id)}">
-    <div class="sbk-head"><b>${esc(m.by_name || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(sbkPreview(m.reply_to.preview))}</button>` : ""}
-    ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}
+    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview))}
     ${(m.images || []).length ? `<div class="proofs">${m.images.map((im) => `<figure><a href="/api/shortage-book/images/${esc(im.id)}" target="_blank"><img src="/api/shortage-book/images/${esc(im.id)}" alt="صورة في كشكول النواقص" loading="lazy"></a></figure>`).join("")}</div>` : ""}
     ${convs.map((c) => `<div class="sbk-conv-row" data-cid="${esc(c.id)}">
       <span class="badge b-ok">✓ في النواقص <bdi>${esc(sbkItemName(c))}</bdi></span>
@@ -12733,11 +12744,7 @@ async function bookChatInto(host, st) {
   });
   list.addEventListener("click", async (e) => {
     const jump = e.target.closest(".sbk-quote");
-    if (jump) {
-      const t = list.querySelector(`[data-id="${CSS.escape(jump.dataset.jump)}"]`);
-      if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1200); }
-      return;
-    }
+    if (jump) return chatJump(list, jump.dataset.jump);
     const b = e.target.closest("button");
     if (!b) return;
     const row = b.closest("[data-id]"), id = row && row.dataset.id, msg = byId.get(id) || null;
@@ -12899,6 +12906,203 @@ function sbkConvert(messageId, prefill = null, done = null) {
       if (done && res?.message) done(res.message); else viewShortageBook();
     } catch (err) { toast(err.message, true); btn.disabled = false; }
   });
+}
+
+// ------------------------------------------------------------------ رسائل ومهام بين الموظفين (22/12/2026)
+// محادثة بين شخصين: من كتب، ومتى، ومتى قرأها الآخر، والمهمة بيومها وحالتها. الفقاعة وألوانها من كشكول النواقص.
+const TASK_STATE = { open: ["b-warn", "مفتوحة"], done: ["b-ok", "تمّت"], cancelled: ["", "أُلغيت"] };
+function taskBadges(m) {
+  if (m.kind !== "task") return "";
+  const [cls, label] = TASK_STATE[m.state];
+  return `<div class="sbk-tags"><span class="badge b-info">مهمة</span> <span class="badge ${cls}">${label}</span>
+    ${m.done_at ? `<span class="muted small">${esc(stamp(m.done_at))}</span>` : ""}
+    ${m.due_date ? `<span class="badge ${m.overdue ? "b-err" : ""}">${m.overdue ? "متأخرة: كانت ليوم" : "ليوم"} <bdi>${esc(dmy(m.due_date))}</bdi></span>` : ""}</div>`;
+}
+const taskButtons = (m) => (m.kind !== "task" ? ""
+  : m.own ? (m.state === "open" ? `<button type="button" class="chip" data-stm-state="cancelled">إلغاء المهمة</button>` : "")
+    : m.state === "open" ? `<button type="button" class="btn small" data-stm-state="done">✓ تمّت</button>`
+      : m.state === "done" ? `<button type="button" class="chip" data-stm-state="open">افتحها مرة أخرى</button>` : "");
+const seenLine = (m) => (m.seen_at ? `✓✓ قُرئت <bdi>${esc(stamp(m.seen_at))}</bdi>` : "✓ أُرسلت، ولم تُقرأ بعد");
+const staffBubble = (m) => `<li class="sbk-msg${m.own ? " own" : ""}" data-id="${esc(m.id)}">
+    ${chatTop(m, m.from_name, m.reply_to?.preview)}
+    ${taskBadges(m)}
+    ${m.own ? `<div class="muted small" data-stm-seen>${seenLine(m)}</div>` : ""}
+    <div class="sbk-acts"><button type="button" class="chip" data-stm-reply>ردّ</button>${taskButtons(m)}</div></li>`;
+const staffTaskRow = (m) => `<li data-id="${esc(m.id)}"><div class="grow"><div><b>${esc(m.own ? m.to_name : m.from_name)}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
+    <div class="sbk-text">${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
+    <div class="row">${taskButtons(m)}<a class="btn small secondary" href="#/messages/${esc(m.own ? m.to_user : m.from_user)}">المحادثة</a></div></li>`;
+
+async function viewStaffMessages(who) {
+  app.innerHTML = `<section class="panel stm${who ? " stm-open" : ""}" id="stm">
+    <h1>الرسائل والمهام</h1>
+    <p class="muted stm-intro">كل رسالة لشخص واحد، ولا يقرؤها غيركما. تحت كل رسالة كتبتها يظهر متى قرأها، وتحت كل مهمة متى تمّت.</p>
+    <div id="stmTasks" class="stm-tasks"></div>
+    <div class="stm-cols"><div id="stmPeople" class="stm-people"></div><div id="stmTalk"></div></div></section>`;
+  let drawn = "", side = null;
+  const setTask = async (btn, id) => {
+    btn.disabled = true;
+    try {
+      const m = await api(`/api/staff-messages/${encodeURIComponent(id)}/state`, { method: "POST", body: { state: btn.dataset.stmState } });
+      toast("✓ تغيّرت حالة المهمة");
+      talk?.replace(m);
+      await drawSide();
+    } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; }
+  };
+  const drawSide = async () => {
+    side = await api("/api/staff-messages/people");
+    const now = JSON.stringify(side);
+    if (now === drawn || !$("#stmPeople")) return;         // nothing new: a button under the finger stays where it is
+    drawn = now;
+    const group = (title, rows, n = rows.filter((t) => t.state === "open").length) => (rows.length ? `<h2>${title}${n ? ` <span class="badge b-warn">${n}</span>` : ""}</h2><ul class="notes sbk-list">${rows.map(staffTaskRow).join("")}</ul>` : "");
+    $("#stmTasks").innerHTML = group("مهام مطلوبة مني", side.tasks.mine)
+      + group("مهام طلبتها من غيري", side.tasks.given);
+    $("#stmPeople").innerHTML = side.people.map((p) => `<a class="stm-person${p.id === who ? " on" : ""}" href="#/messages/${esc(p.id)}">
+      <b>${esc(p.name)}</b> <span class="muted small">${p.active ? esc(p.role_name) : "حسابه موقوف"}</span>${p.unread ? ` <span class="badge b-err">${p.unread}</span>` : ""}</a>`).join("")
+      || `<p class="muted">لا يوجد غيرك في الصيدلية بعد: أضف الموظفين من شاشة «المستخدمون».</p>`;
+  };
+  $("#stmTasks").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-stm-state]");
+    if (b) setTask(b, b.closest("[data-id]").dataset.id);
+  });
+  let talk = null;
+  await drawSide();
+  const person = who && side.people.find((p) => p.id === who);
+  if (who && !person) { location.hash = "#/messages"; return; }
+  if (person) talk = await staffTalk($("#stmTalk"), person, setTask, drawSide);
+  else if (side.people.length) $("#stmTalk").innerHTML = `<p class="muted">اختر شخصًا لتكتب له رسالة أو مهمة.</p>`;
+  const root = $("#stm");
+  const timer = setInterval(async () => {
+    if (!document.contains(root)) { clearInterval(timer); return; }
+    if (document.hidden) return;
+    try { await talk?.refresh(); await drawSide(); } catch { /* الشبكة قطعت: المحاولة التالية */ }
+  }, 10000);
+}
+
+async function staffTalk(host, person, setTask, drawSide) {
+  const url = `/api/staff-messages?with=${encodeURIComponent(person.id)}`;
+  const first = await api(url);
+  host.innerHTML = `<div class="row between"><h2>${esc(person.name)}</h2><a class="btn small secondary" href="#/messages">رجوع إلى القائمة</a></div>
+    <button type="button" class="btn small secondary" id="stmOlder">رسائل أقدم</button>
+    <ul class="sbk-chat-list" id="stmList"></ul>
+    ${person.active ? `<form class="sbk-composer panel" id="stmForm">
+      <div class="sbk-replybar" id="stmReply" hidden><span></span><button type="button" class="chip">إلغاء الردّ</button></div>
+      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b></div>
+      <label class="f">الرسالة <textarea name="text" rows="2" maxlength="1000"></textarea></label>
+      <div class="row mt"><label><input type="checkbox" name="task"> مهمة</label>
+        <span id="stmDue" hidden><label class="f">مطلوبة ليوم (اختياري) ${dmyField('name="due"', "")}</label></span>
+        <button class="btn" type="submit">إرسال</button></div></form>` : `<p class="muted">حساب هذا الشخص موقوف: المحادثة للقراءة فقط.</p>`}`;
+  const list = $("#stmList"), older = $("#stmOlder"), form = $("#stmForm"), byId = new Map();
+  let replyTo = null, key = null, keyFor = null;
+  const node = (m) => { byId.set(m.id, m); const t = document.createElement("template"); t.innerHTML = staffBubble(m); return t.content.firstElementChild; };
+  const drawnRow = (id) => list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  const replace = (m) => { const old = drawnRow(m.id); if (old && JSON.stringify(byId.get(m.id)) !== JSON.stringify(m)) old.replaceWith(node(m)); };
+  const markSeen = async () => {
+    const last = [...list.children].map((n) => byId.get(n.dataset.id)).filter((m) => m && !m.own && !m.seen_at).pop();
+    if (!last || document.hidden) return;
+    try {
+      const s = await api(`/api/staff-messages/${encodeURIComponent(last.id)}/seen`, { method: "POST", body: {} });
+      byId.forEach((m) => { if (!m.own) m.seen_at ||= "seen"; });
+      setStaffBadge(s.unread);
+    } catch { /* لا اتصال: تُعلَّم في التحديث التالي */ }
+  };
+  const fill = (items) => { byId.clear(); list.replaceChildren(...items.map(node)); list.scrollTop = list.scrollHeight; };
+  fill(first.items);
+  older.hidden = !first.more;
+  await markSeen();
+  older.addEventListener("click", async () => {
+    older.disabled = true;
+    try {
+      const page = await api(`${url}&before=${encodeURIComponent(list.querySelector("[data-id]").dataset.id)}`);
+      const height = list.scrollHeight, top = list.scrollTop;
+      list.prepend(...page.items.map(node));
+      list.scrollTop = top + (list.scrollHeight - height);
+      older.hidden = !page.more;
+    } catch (err) { toast(err.message, true); }
+    finally { older.disabled = false; }
+  });
+  const setReply = (m) => {
+    replyTo = m;
+    $("#stmReply").hidden = !m;
+    $("#stmReply span").textContent = m ? `${m.from_name}: ${m.body.slice(0, 60)}` : "";
+    if (m) form.text.focus();
+  };
+  list.addEventListener("click", (e) => {
+    const jump = e.target.closest("[data-jump]"), b = e.target.closest("button"), row = e.target.closest("[data-id]");
+    if (jump) return chatJump(list, jump.dataset.jump);
+    if (!b || !row) return;
+    if (b.dataset.stmState) return setTask(b, row.dataset.id);
+    if ("stmReply" in b.dataset && form) setReply(byId.get(row.dataset.id));
+  });
+  if (form) {
+    $("#stmReply button").addEventListener("click", () => setReply(null));
+    form.task.addEventListener("change", () => { $("#stmDue").hidden = !form.task.checked; });
+    form.text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector("[type=submit]");
+      if (btn.disabled) return;
+      if (!form.text.value.trim()) { toast("اكتب الرسالة أولًا", true); return; }
+      const body = { to: person.id, text: form.text.value, task: form.task.checked,
+        due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
+      // نفس الرسالة بعد انقطاع تُرسل بمفتاحها فلا تُكتب مرتين، وأي تغيير فيها رسالة جديدة
+      const sig = JSON.stringify(body);
+      if (sig !== keyFor) { key = newKey(); keyFor = sig; }
+      btn.disabled = true;
+      $("#stmUnsent").hidden = true;
+      try {
+        const m = await api("/api/staff-messages", { method: "POST", body, _key: key });
+        keyFor = null;
+        form.reset(); setDmy(form.due, ""); $("#stmDue").hidden = true; setReply(null);
+        // the message is saved: a network that drops now must not call it unsent. The refresh first, so a colleague's
+        // message that came before this one is drawn before it
+        try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ }
+        if (!drawnRow(m.id)) list.append(node(m));
+        list.scrollTop = list.scrollHeight;
+      } catch (err) { $("#stmUnsent").hidden = false; toast(err.message, true); }
+      finally { btn.disabled = false; }
+    });
+  }
+  async function refresh() {
+    const page = await api(url);
+    const fresh = page.items.filter((m) => !byId.has(m.id));
+    if (fresh.length && fresh.length === page.items.length && byId.size) {
+      fill(page.items); older.hidden = !page.more;         // more than a page arrived while the screen was away: no hole
+    } else {
+      page.items.forEach((m) => { if (!m.own && m.seen_at && byId.get(m.id)?.seen_at) m.seen_at = byId.get(m.id).seen_at; replace(m); });
+      if (fresh.length) {
+        const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+        let next = null;                                   // the server's order, whatever is on the screen already
+        for (const m of page.items.slice().reverse()) {
+          let row = drawnRow(m.id);
+          if (!row) { row = node(m); list.insertBefore(row, next); }
+          next = row;
+        }
+        if (atEnd) list.scrollTop = list.scrollHeight;
+      }
+    }
+    await markSeen();
+  }
+  return { refresh, replace };
+}
+
+// «رسائل» في الشريط العلوي، من أي شاشة: تظهر فقط عندما توجد رسالة لم تُقرأ، ومعها سطر واحد أول ما تصل
+async function refreshStaffBadge() {
+  if (!ME?.permissions?.includes("staff.messages")) { setStaffBadge(0); return; }
+  if (document.hidden) return;
+  const user = ME.user.id;
+  try {
+    const { unread } = await api("/api/staff-messages/summary");
+    if (ME?.user.id !== user) return;
+    if (setStaffBadge.user === user && unread > setStaffBadge.n) toast("وصلتك رسالة جديدة: اضغط «رسائل» في الشريط العلوي");
+    setStaffBadge(unread);
+    setStaffBadge.user = user;
+  } catch { /* لا اتصال */ }
+}
+function setStaffBadge(n) {
+  setStaffBadge.n = n;
+  $("#msgBell").hidden = !n;
+  for (const id of ["#msgBellN", "#msgBadge"]) { $(id).hidden = !n; $(id).textContent = n > 99 ? "99+" : String(n); }
 }
 
 // ------------------------------------------------------------------ customers
