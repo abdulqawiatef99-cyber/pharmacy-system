@@ -174,7 +174,7 @@ ACTION_LABELS = {
     "expense_schedule.update": "تعديل مصروف مجدول", "import.analyze": "تحليل ملف استيراد", "import.apply": "تطبيق استيراد",
     "import.decide": "قرار في الاستيراد", "import.discard": "إلغاء استيراد", "item.alias_remap": "ربط اسم صنف",
     "item.barcode_add": "إضافة باركود", "item.barcode_remove": "إزالة باركود", "item.category": "تغيير قسم صنف",
-    "item.create": "صنف جديد", "shortage_book.post": "كتابة في كشكول النواقص", "shortage_book.convert": "تحويل رسالة إلى صنف ناقص", "item.stock_reprice": "إعادة تسعير الرصيد", "item.stock_reprice_revert": "رجوع عن إعادة تسعير الرصيد", "item.flags": "علامات أصناف", "item.shortage": "علامة ناقص", "item.update": "تعديل صنف", "org.create": "إنشاء الصيدلية",
+    "item.create": "صنف جديد", "shortage_book.post": "كتابة في كشكول النواقص", "shortage_book.convert": "تحويل رسالة إلى صنف ناقص", "shortage_book.mark": "علامة مطلوب/وصل على صنف في الكشكول", "shortage_book.suggestion": "قرار في اقتراح مساعد الكشكول", "settings.shortage_chat": "فتح/إغلاق كشكول النواقص بالشكل الجديد", "item.stock_reprice": "إعادة تسعير الرصيد", "item.stock_reprice_revert": "رجوع عن إعادة تسعير الرصيد", "item.flags": "علامات أصناف", "item.shortage": "علامة ناقص", "item.update": "تعديل صنف", "org.create": "إنشاء الصيدلية",
     "payment_channel.save": "جهاز / محفظة", "payroll.advance": "سلفة", "payroll.approve": "اعتماد مرتب", "payroll.pay": "صرف مرتب",
     "payroll.set_pay": "إعداد مرتب", "print.labels": "طباعة ملصقات", "print.receipt": "طباعة إيصال", "print.test": "تجربة طابعة",
     "procurement.consumption_import": "رفع مبيعات للطلبية", "procurement.offer_eval": "تقييم عرض", "purchase.approve": "اعتماد فاتورة شراء",

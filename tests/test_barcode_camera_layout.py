@@ -26,11 +26,12 @@ const { chromium } = require('playwright');
     localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 }));
   });
   const measure = () => p.evaluate(() => {
+    const bookSize = () => { const r = document.querySelector('#posBook').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; };
     const btn = document.querySelector('#posCam');
     if (!btn) return { missing: true };
     const b = btn.getBoundingClientRect();
     // not rendered at all (display: none above 700px): hidden means it covers nothing
-    if (!b.width || !b.height) return { hidden: true, onTotal: 0, onRow: 0, onDone: 0 };
+    if (!b.width || !b.height) return { hidden: true, book: bookSize(), onTotal: 0, onRow: 0, onDone: 0 };
     const overlap = (el) => {
       const r = el.getBoundingClientRect();
       const w = Math.min(b.right, r.right) - Math.max(b.left, r.left);
@@ -43,6 +44,8 @@ const { chromium } = require('playwright');
       width: Math.round(b.width), height: Math.round(b.height),
       ownHitArea: !!hit && btn.contains(hit),
       hit: hit ? (hit.id || hit.className || hit.tagName) : null,
+      field: Math.round(document.querySelector('#posQ').getBoundingClientRect().width),
+      book: bookSize(),
       onTotal: overlap(document.querySelector('.sum.due')),
       onRow: Math.max(0, ...rows.map(overlap)),
       onDone: overlap(document.querySelector('#posDone')),
@@ -58,6 +61,7 @@ const { chromium } = require('playwright');
     await p.goto(base + '/#/pos');
     await p.waitForSelector('table.cart tbody tr');
     await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
     out[name] = await measure();
   }
   console.log(JSON.stringify(out));
@@ -98,6 +102,13 @@ class TestCameraButtonLayout(APICase):
 
     def test_the_button_measures_44_and_covers_nothing_on_a_phone(self):
         self.check("phone")
+
+    def test_the_phone_field_stays_wide_enough_beside_the_camera(self):
+        """With the shortage book's button in the same row the field was 82px: the book opens from the menu there,
+        and stays beside the field on the counter's screen."""
+        self.assertGreaterEqual(self.out["phone"]["field"], 125, self.out["phone"])
+        self.assertEqual(self.out["phone"]["book"], [0, 0])
+        self.assertGreater(self.out["desk"]["book"][0], 0)
 
     def test_the_button_is_not_on_the_counter_screen_at_all(self):
         """The counter PC has a hardware scanner and a cashier who knows that screen: the camera is for the phone

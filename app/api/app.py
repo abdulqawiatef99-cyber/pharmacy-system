@@ -2069,14 +2069,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     # ------------------------------------------------------------- كشكول النواقص (the shortage book)
     # The staff write from their own accounts; each message keeps its author and its time. Nothing leaves
     # the device: the pictures are files under this pharmacy's own upload folder.
-    async def _book_upload(req) -> tuple[str, list[tuple[bytes, str]]]:
+    async def _book_upload(req) -> tuple[dict, list[tuple[bytes, str]]]:
         from ..procurement import shortage_book as book
         ctype = req.headers.get("content-type", "").lower()
         if "json" in ctype:                    # a client with no picture: the text alone as JSON
             b = await body(req)
             if b.get("images"):
                 raise ValidationFailed("الصور تُرفع كـ multipart/form-data")
-            return str(b.get("text") or ""), []
+            return {"text": str(b.get("text") or ""), "reply_to": b.get("reply_to") or None}, []
         if "multipart/form-data" not in ctype and "application/x-www-form-urlencoded" not in ctype:
             raise ValidationFailed("ارفع الصور كـ multipart/form-data")
         # the book's own ceiling, not the generic upload one: a bigger request is refused from its Content-Length
@@ -2096,16 +2096,48 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if len(data) > s.max_upload_bytes:
                 raise ValidationFailed(msg("api.file_too_big"))
             images.append((data, up.filename or ""))
-        return str(form.get("text") or ""), images
+        return {"text": str(form.get("text") or ""), "reply_to": form.get("reply_to") or None}, images
 
     @handler
     async def shortage_book_view(req):
         from ..procurement import shortage_book as book
         ctx = ctx_of(req)
         if req.method == "POST":
-            text, images = await _book_upload(req)
-            return J(await run_in_threadpool(book.post, db, s.upload_dir, ctx, text, images))
-        return J({"items": await off_loop(book.listing, db, ctx, _qlimit(req, 200, 500))})
+            sent, images = await _book_upload(req)
+            return J(await run_in_threadpool(book.post, db, s.upload_dir, ctx, sent["text"], images,
+                                             sent["reply_to"]))
+        qp = req.query_params
+        # الشكل الجديد مغلق: نفس الرد الذي تعرفه الشاشة القديمة، بلا أي حقل من المحادثة
+        chat = book.chat_enabled(db, ctx.org_id)
+        ids = [i for i in (qp.get("ids") or "").split(",") if i][:100]
+        return J({"items": await off_loop(book.listing, db, ctx, _qlimit(req, 200, 500),
+                                          qp.get("after") or None, chat, qp.get("before") or None),
+                  "chat": chat,
+                  "states": await off_loop(book.states, db, ctx, ids) if chat and ids else []})
+
+    @handler
+    async def shortage_book_settings(req):
+        from ..procurement import shortage_book as book
+        return J(await off_loop(book.chat_state, db, ctx_of(req)))
+
+    @handler
+    async def shortage_book_switch(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.set_chat_enabled, db, ctx_of(req), b.get("on")))
+
+    @handler
+    async def shortage_book_seen(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.seen, db, ctx_of(req), str(b.get("id") or "")))
+
+    @handler
+    async def shortage_book_check(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await off_loop(book.convert_check, db, ctx_of(req), req.path_params["id"],
+                                str(b.get("item_id") or "")))
 
     @handler
     async def shortage_book_convert(req):
@@ -2113,6 +2145,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         return J(await run_in_threadpool(book.convert, db, ctx_of(req), req.path_params["id"],
                                          str(b.get("item_id") or ""), b.get("qty")))
+
+    @handler
+    async def shortage_book_mark(req):
+        from ..procurement import shortage_book as book
+        b = await body(req)
+        return J(await run_in_threadpool(book.mark, db, ctx_of(req), req.path_params["id"],
+                                         req.path_params["cid"], b.get("status")))
 
     @handler
     async def shortage_book_image(req):
@@ -5215,7 +5254,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/export/xlsx", export_xlsx, methods=["POST"]),
         Route("/api/shortages", shortages_list),
         Route("/api/shortage-book", shortage_book_view, methods=["GET", "POST"]),
+        Route("/api/shortage-book/settings", shortage_book_settings),
+        Route("/api/shortage-book/switch", shortage_book_switch, methods=["POST"]),
+        Route("/api/shortage-book/seen", shortage_book_seen, methods=["POST"]),
+        Route("/api/shortage-book/{id}/check", shortage_book_check, methods=["POST"]),
         Route("/api/shortage-book/{id}/convert", shortage_book_convert, methods=["POST"]),
+        Route("/api/shortage-book/{id}/conversions/{cid}/mark", shortage_book_mark, methods=["POST"]),
         Route("/api/shortage-book/images/{id}", shortage_book_image),
         Route("/api/purchases", purchases_list),
         Route("/api/purchases", purchases_manual, methods=["POST"]),

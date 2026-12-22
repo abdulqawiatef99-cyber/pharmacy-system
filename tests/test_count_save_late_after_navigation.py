@@ -37,6 +37,12 @@ const { chromium } = require('playwright');
     await p.keyboard.press('Enter');
     await p.waitForSelector('#cntQty');
   };
+  // the first count's own search field stays until the second one is drawn: typing before that types into the count
+  // he is leaving, and the answer is dropped with it. So the move is over when the field is a new one, not the old
+  const moveTo = async (sid) => {
+    await p.evaluate((id) => { document.querySelector('#cntQ').dataset.left = '1'; location.hash = '#/counts/' + id; }, sid);
+    await p.waitForFunction(() => { const q = document.querySelector('#cntQ'); return !!q && !q.dataset.left; });
+  };
   const toast = async () => ({
     hidden: await p.locator('#toast').isHidden(),
     cls: await p.evaluate(() => document.querySelector('#toast').className),
@@ -57,8 +63,7 @@ const { chromium } = require('playwright');
   const answered1 = p.waitForResponse((r) => r.url().includes('/entries'));
   await p.locator('#cntQty').press('Enter');
   await sent1;
-  await p.evaluate((sid) => { location.hash = '#/counts/' + sid; }, sid2);
-  await p.waitForSelector('#cntQ');
+  await moveTo(sid2);
   out.hash_now = await p.evaluate(() => location.hash);
   out.save_status = (await answered1).status();
   await p.waitForTimeout(800);                 // the late answer is read here
@@ -85,8 +90,7 @@ const { chromium } = require('playwright');
   await p.locator('#cntQty').press('Enter');
   await sent2;
   const posts_before = posts.length;           // only what a late answer adds from here counts
-  await p.evaluate((sid) => { location.hash = '#/counts/' + sid; }, sid2);
-  await p.waitForSelector('#cntQ');
+  await moveTo(sid2);
   await pick(code2);                           // the screen the cashier moved to has its own item and quantity
   await p.locator('#cntQty').fill('4');
   out.refused_status = (await answered2).status();
