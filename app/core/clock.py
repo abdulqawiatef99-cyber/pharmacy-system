@@ -53,3 +53,12 @@ def local_day_bounds(day: date) -> tuple[str, str]:
 def local_date_of(utc_iso: str) -> date:
     """The pharmacy's date of a stored UTC timestamp."""
     return datetime.strptime(utc_iso, STAMP).replace(tzinfo=timezone.utc).astimezone(pharmacy_tz()).date()
+
+
+def local_day_text(utc_iso: str | None) -> str:
+    """The same day as text, for a list or a sort: from midnight to two or three in the morning the day in UTC is still the
+    one before. A text that is no stored moment keeps its own first ten characters."""
+    try:
+        return local_date_of(utc_iso).isoformat()
+    except (TypeError, ValueError):
+        return str(utc_iso or "")[:10]

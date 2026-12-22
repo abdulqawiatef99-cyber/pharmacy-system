@@ -21,8 +21,9 @@ from ..db import Database
 HISTORY_DAYS = 365                      # purchases used for last / best supplier
 # «آخر مورد» (review c-purchasing 7), one definition for every purchases screen: the latest approved purchase by the
 # invoice's own date (the paper the pharmacist reads), the entry time only between invoices of the same day. An old
-# invoice typed in today is not the latest purchase. Needs result columns day, approved_at, inv.
-PURCHASE_DAY_SQL = "coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10))"
+# invoice typed in today is not the latest purchase. Needs result columns day, approved_at, inv. An invoice without a date
+# counts on the day it was approved, the pharmacy's day and not the day in UTC: `undated` u says it (purchase_plan).
+PURCHASE_DAY_SQL = "coalesce(nullif(p.invoice_date, ''), u.day)"
 LATEST_PURCHASE_FIRST = "day DESC, approved_at DESC, inv DESC"
 EXPENSIVE_DEFAULT = 30000               # piasters per pack: 300 EGP (owner's approval line in the order playbook)
 MAX_ORDER_LINES = 2000

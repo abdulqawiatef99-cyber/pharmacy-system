@@ -10,7 +10,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales import cash
-from ..core.clock import local_today
+from ..core.clock import local_day_bounds, local_today
 
 TYPES = ("company", "warehouse", "distributor", "other")
 
@@ -332,7 +332,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     they sold in the last 60 days."""
     ctx.require("inventory.read")
     day = today or local_today()
-    since = (day - timedelta(days=60)).isoformat()
+    since = local_day_bounds(day - timedelta(days=60))[0]
     # stock: what can still be sold (expired lots are not on the shelf, as in the order plan); sold: this
     # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
     rows = db.all(
