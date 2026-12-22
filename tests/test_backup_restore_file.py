@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -61,7 +62,9 @@ class TestWhatIsInsideTheFile(InspectCase):
         self.assertEqual(info["bytes"], self.archive.stat().st_size)
         self.assertEqual(info["pharmacy"], "صيدلية الاختبار")
         self.assertEqual(info["items"], 2)
-        self.assertEqual(info["created_at"][:4], "2026")          # the backup's own date, from its manifest
+        with zipfile.ZipFile(self.archive) as z:
+            made = json.loads(z.read("manifest.json"))["created_at"]
+        self.assertEqual(info["created_at"], made)                # the backup's own date, from its manifest
         self.assertTrue(info["last_sale_at"].startswith("2026-12-05"))
         self.assertEqual(info["counts"]["items"], 2)
 
