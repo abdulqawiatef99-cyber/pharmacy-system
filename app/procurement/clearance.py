@@ -3,7 +3,8 @@
 
 Three groups, whole boxes only:
 - near: lots that end within the chosen months, only the boxes our own sales will not empty before the date;
-- slow: items with no sale for the chosen days (the «الرواكد» report's own rule, E-Stock's months included);
+- slow: items with no sale for the chosen days (the «الرواكد» report's own rule, E-Stock's months included) that were
+  not bought in those days either;
 - sweet: what makes the offer worth taking: an item a supplier told us he does not have (an order line marked «مش
   موجود عنده» in the last months) that we hold more of than we sell in a month. Never a box we need ourselves.
 
@@ -19,7 +20,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
-from ..core.clock import local_today
+from ..core.clock import local_day_bounds, local_today
 from ..core.errors import NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.numbers import whole_number
@@ -88,6 +89,7 @@ def offer(db: Database, ctx: Context, *, days: int = 90, months: int = 6, today:
     # the report hands over its 2,000 most valuable items; "slow_cut" says so when there are more
     m = demand.monthly(db, ctx, months=13, today=today)
     whole = m["months"][:-1]
+    bought_since = local_day_bounds(today - timedelta(days=days))[0]
 
     def units(iid: str) -> list[int]:
         hist = m["items"].get(iid, {})
@@ -100,6 +102,7 @@ def offer(db: Database, ctx: Context, *, days: int = 90, months: int = 6, today:
     for iid, side in lots.items():
         # the report reads the program's own movements; a month uploaded from the old program is a sale too
         unsold = iid in still and not any(units(iid)[-(days // 30):])
+        fresh = unsold and (still[iid]["last_purchase"] or "") >= bought_since      # just bought: still has its chance
         avg = Fraction(0) if unsold else monthly(iid)
         spent = 0                            # what the earlier lots take from our own sales is not counted twice
         for lot in side:
@@ -113,7 +116,7 @@ def offer(db: Database, ctx: Context, *, days: int = 90, months: int = 6, today:
                 if risk // lot["pack_size"]:
                     near.append(_line(lot, risk // lot["pack_size"], costs.get(iid), why="near", days_left=left))
                     taken.add(iid)
-            elif unsold and packs:
+            elif unsold and not fresh and packs:
                 r = still[iid]
                 slow.append(_line(lot, packs, costs.get(iid), why="slow", last_sale=r["last_sale"],
                                   last_sale_old_month=r["last_sale_old_month"]))
