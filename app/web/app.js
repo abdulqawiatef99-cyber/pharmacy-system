@@ -4832,7 +4832,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
         ${it.vat_bp != null && ![0, 500, 1400].includes(it.vat_bp) ? `<option value="${it.vat_bp}" selected>${it.vat_bp / 100}%</option>` : ""}
         ${[[0, "بدون ضريبة"], [500, "5%"], [1400, "14%"]]
           .map(([bp, t]) => `<option value="${bp}" ${(it.vat_bp ?? 0) === bp ? "selected" : ""}>${t}</option>`).join("")}
-      </select><span class="muted">بيستخدمها زر «ضريبة الأصناف» في فاتورة الشراء بعد ما يتفتح من الإعدادات. وهو مقفول، النسبة دي مابتغيّرش حاجة.</span></label>
+      </select><span class="muted">بيستخدمها زر «ضريبة الأصناف» في فاتورة الشراء بعد ما يتفتح من الإعدادات. وهو مقفول، النسبة دي مابتغيّرش أي مبلغ.</span></label>
       <label class="chk" id="noPriceRow" ${id || !canPrice ? "hidden" : ""}><input type="checkbox" name="no_price" id="noPriceIn" ${it.no_price ? "checked" : ""}> 🚫 الصنف بدون سعر جمهور (عينة أو هدية، أو يُسعَّر بعدين)</label>
       <label class="f">اسم العبوة <input name="pack_unit_name" value="${esc(unitVal(it.pack_unit_name, "علبة"))}"></label>
       <label class="f">اسم الوحدة الصغيرة <input name="base_unit_name" value="${esc(unitVal(it.base_unit_name, "وحدة"))}" placeholder="شريط / أمبول / قرص"></label>
