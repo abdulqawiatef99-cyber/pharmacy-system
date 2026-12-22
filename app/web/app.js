@@ -285,6 +285,7 @@ const I18N_AFTER = { "صورة": "pictures", "اختلاف": "differences", "ت�
 // words that come next to numbers ("3 فاتورة", "76.45 ج", "5 يوم") and a few fixed bits
 const NUM = "(\\d[\\d.,]*)";
 const I18N_FULL_TEXT = [
+  [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
   [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
@@ -754,12 +755,14 @@ const LOGIN_PREFILL_KEY = "pharm-login-prefill";
 async function signInWithPassword() {
   const warn = [];
   if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+  if (staffWaiting()) warn.push("فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.");
   try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
   if (warn.length && !confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return false;
   try { sessionStorage.setItem(LOGIN_PREFILL_KEY, JSON.stringify({ user: ME?.user?.username || "", back: routeHash() })); } catch { /* private mode: no prefill */ }
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();
+  STAFF_OUT.clear();                                       // he was asked above
   // one real load and nothing drawn before it: the reloaded page finds no session and opens the sign-in by
   // itself (a hash change first drew a sign-in form the reload then wiped — typed text could be lost)
   location.reload();
@@ -962,6 +965,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
   Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
   let r, data, ctl = null, timer = null;
+  const who = ME?.user?.id;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
   try {
     for (let attempt = 0; ; attempt++) {
@@ -976,11 +980,11 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
         // the server never answered: say so now, not after three tries of the same silence
         if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);
         if (method === "GET" && attempt >= 1) throw new Error("لا يوجد اتصال بالخادم");
-        if (attempt >= 2) {
+        if (attempt < 2) await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
+        if (attempt >= 2 || (method !== "GET" && ME?.user?.id !== who)) {       // a colleague signed in meanwhile: never in his name
           if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
           throw new Error("لا يوجد اتصال بالخادم — لم يتأكد حفظ العملية، راجعها قبل التكرار");
         }
-        await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
       }
     }
     // an answer that started and never finished is cut by the same signal
@@ -2357,9 +2361,10 @@ $("#alertBar")?.addEventListener("click", (e) => {
   WANT_EXPIRY = true;
 });
 $("#logout").addEventListener("click", async () => {
-  if (PREFS.logout_confirm !== "off") {
+  if (PREFS.logout_confirm !== "off" || staffWaiting()) {
     const warn = [];
     if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+    if (staffWaiting()) warn.push("فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.");
     try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
     if (!confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return;
   }
@@ -7078,6 +7083,7 @@ function screenIdle() {
   // and only while no field holds text the person typed but the screen has not saved yet
   if ($("dialog[open]")) return false;
   if (API.busy || Date.now() - API.last < 3000) return false;     // a scan or a save may still be on its way
+  if (staffWaiting()) return false;                               // messages that could not be sent live in this page only
   const typed = [...document.querySelectorAll("input, textarea, select")].some((el) =>
     el.type === "checkbox" || el.type === "radio" ? el.checked !== el.defaultChecked
       : el.tagName === "SELECT" ? [...el.options].some((o) => o.selected !== o.defaultSelected)
@@ -13316,9 +13322,9 @@ async function viewShortageBookClassic(st) {
 // («خلص أموكسيسيلين وبنادول» يصير صنفين، لكل واحد علامته)، وعلامة «مطلوب» ثم «وصل» بيد صاحب الصلاحية،
 // وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
 // ما تبدأ به كل فقاعة في البرنامج: صاحبها ووقتها، والرسالة التي يردّ عليها، ونصها (الكشكول ورسائل الموظفين)
-const chatTop = (m, by, quoted) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(quoted)}</button>` : ""}
-    ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}`;
+const chatTop = (m, by, quoted, typed = true) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
+    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: <span${typed ? " data-raw" : ""}>${esc(quoted)}</span></button>` : ""}
+    ${m.body ? `<div class="sbk-text" data-raw>${esc(m.body)}</div>` : ""}`;      // as he typed it: a 👍 is the whole message
 function chatJump(list, id) {
   const t = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1200); }
@@ -13327,7 +13333,7 @@ function sbkBubble(m, canConv) {
   const own = ME.user && m.user_id === ME.user.id;
   const convs = m.conversions || [];
   return `<li class="sbk-msg${own ? " own" : ""}" data-id="${esc(m.id)}">
-    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview))}
+    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview), m.reply_to?.preview !== "image")}
     ${(m.images || []).length ? `<div class="proofs">${m.images.map((im) => `<figure><a href="/api/shortage-book/images/${esc(im.id)}" target="_blank"><img src="/api/shortage-book/images/${esc(im.id)}" alt="صورة في كشكول النواقص" loading="lazy"></a></figure>`).join("")}</div>` : ""}
     ${convs.map((c) => `<div class="sbk-conv-row" data-cid="${esc(c.id)}">
       <span class="badge b-ok">✓ في النواقص <bdi>${esc(sbkItemName(c))}</bdi></span>
@@ -13681,7 +13687,7 @@ const staffBubble = (m) => `<li class="sbk-msg${m.own ? " own" : ""}" data-id="$
     ${m.own ? `<div class="muted small" data-stm-seen>${seenLine(m)}</div>` : ""}
     <div class="sbk-acts"><button type="button" class="chip" data-stm-reply>ردّ</button>${taskButtons(m)}</div></li>`;
 const staffTaskRow = (m) => `<li data-id="${esc(m.id)}"><div class="grow"><div><b>${esc(m.own ? m.to_name : m.from_name)}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    <div class="sbk-text">${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
+    <div class="sbk-text" data-raw>${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
     <div class="row">${taskButtons(m)}<a class="btn small secondary" href="#/messages/${esc(m.own ? m.to_user : m.from_user)}">المحادثة</a></div></li>`;
 
 async function viewStaffMessages(who) {
@@ -13739,32 +13745,66 @@ function chatInSight(row) {
   if (r.bottom < box.top || r.top > box.bottom) return false;
   const words = document.createRange(), v = window.visualViewport;
   words.selectNodeContents(row.querySelector(".sbk-text") || row);
-  const last = [...words.getClientRects()].pop();
-  if (!last) return false;
+  const last = [...words.getClientRects()].pop() || { left: r.left, width: r.width, top: r.bottom - 12, height: 8 };    // nothing to draw: its foot
   const x = last.left + last.width / 2, y = last.top + last.height / 2;
   if (v && (y < v.offsetTop || y > v.offsetTop + v.height || x < v.offsetLeft || x > v.offsetLeft + v.width)) return false;
   return row.contains(document.elementFromPoint(x, y));
 }
 
+// What he sends leaves the box at once and goes in its order, whatever screen he is on. What could not be sent waits here with its
+// own key (saved before the network dropped, it is not written twice) until he sends it again. It is kept by the person who wrote
+// it: who signs in after him on this PC neither sends it nor sees it. In the page's memory only, so leaving the page asks first.
+const STAFF_OUT = new Map();
+function staffOut(to) {
+  const key = `${ME.user.id} ${to.id}`;
+  if (!STAFF_OUT.has(key)) STAFF_OUT.set(key, { me: ME.user.id, to, items: [], busy: false, screen: null });
+  return STAFF_OUT.get(key);
+}
+const staffWaiting = () => [...STAFF_OUT.values()].reduce((n, q) => n + (q.me === ME?.user?.id ? q.items.length : 0), 0);
+window.addEventListener("beforeunload", (e) => { if (staffWaiting()) e.preventDefault(); });
+// refused, so nothing was saved: it comes back to be changed. Any other failure may have saved it, and it waits with its key
+const STAFF_REFUSED = new Set(["empty", "too_long", "kind_invalid", "due_needs_task", "due_invalid", "due_past", "due_far", "to_self",
+  "not_found", "validation_failed", "wrong_shape", "approval_required", "forbidden"]);
+async function staffSend(q) {
+  if (q.busy) return;
+  const mine = () => ME?.user?.id === q.me, here = () => (mine() && q.screen?.list.isConnected ? q.screen : null);
+  q.busy = true;
+  here()?.draw();
+  try {
+    while (q.items.length && mine()) {
+      const m = await api("/api/staff-messages", { method: "POST", body: q.items[0].body, _key: q.items[0].key });
+      q.items.shift();
+      here()?.sent(m);
+    }
+  } catch (err) {
+    if (here() && STAFF_REFUSED.has(err.code)) here().back(q.items.shift());
+    if (here()) toast(err.message, true);
+    else if (mine()) toast(`رسائلك إلى ${q.to.name} لم تُرسل (${q.items.length}): افتح المحادثة لإعادة الإرسال`, true);
+  } finally { q.busy = false; }
+  here()?.draw();
+  here()?.after();
+}
+
 async function staffTalk(host, person, setTask, drawSide) {
   const url = `/api/staff-messages?with=${encodeURIComponent(person.id)}`;
-  // reading begins at the oldest message he has not read: the pages above it come with the first one, or what was never
-  // sent to his screen would be read with it
+  // reading begins at the oldest message he has not read: the pages above that hold unread ones come with the first page, or
+  // what was never sent to his screen would be read with it
   const withUnread = async (page) => {
-    for (let n = 0; page.more && n < 10 && !page.items.some((m) => !m.own && m.seen_at); n++) {
+    while (page.unread_above) {
       const up = await api(`${url}&limit=200&before=${encodeURIComponent(page.items[0].id)}`);
-      page.items.unshift(...up.items); page.more = up.more;
+      if (!up.items.length) break;
+      page.items.unshift(...up.items); page.more = up.more; page.unread_above = up.unread_above;
     }
     return page;
   };
-  let first = await api(url);
-  if (person.unread) first = await withUnread(first);
+  const first = await withUnread(await api(url));
   host.innerHTML = `<div class="row between"><h2>${esc(person.name)}</h2><a class="btn small secondary" href="#/messages">رجوع إلى القائمة</a></div>
     <button type="button" class="btn small secondary" id="stmOlder">رسائل أقدم</button>
     <div class="stm-list"><ul class="sbk-chat-list" id="stmList"></ul><button type="button" class="chip on stm-new" id="stmNew" hidden></button></div>
     ${person.active ? `<form class="sbk-composer panel" id="stmForm">
-      <div class="sbk-replybar" id="stmReply" hidden><span></span><button type="button" class="chip">إلغاء الردّ</button></div>
-      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b> <span></span> <button type="button" class="btn small" hidden>إعادة الإرسال</button></div>
+      <div class="sbk-replybar" id="stmReply" hidden><span data-raw></span><button type="button" class="chip">إلغاء الردّ</button></div>
+      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b> <span data-raw></span>
+        <button type="button" class="btn small">إعادة الإرسال</button></div>
       <div class="muted small" id="stmSending" role="status" hidden>جارٍ الإرسال…</div>
       <label class="f">الرسالة <textarea name="text" rows="2" maxlength="1000"></textarea></label>
       <div class="row mt"><label><input type="checkbox" name="task"> مهمة</label>
@@ -13775,14 +13815,28 @@ async function staffTalk(host, person, setTask, drawSide) {
   const node = (m) => { byId.set(m.id, m); const t = document.createElement("template"); t.innerHTML = staffBubble(m); return t.content.firstElementChild; };
   const drawnRow = (id) => list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   const replace = (m) => { const old = drawnRow(m.id); if (old && JSON.stringify(byId.get(m.id)) !== JSON.stringify(m)) old.replaceWith(node(m)); };
+  // the page too: on a phone the program's bar and strips lie over it, at its head or its foot, and a keyboard takes the rest.
+  // Not while he writes: his box stays where it is, and the button takes him to what he has not seen
+  const onPage = (row) => {
+    if (chatInSight(row) || form?.contains(document.activeElement)) return;
+    const v = window.visualViewport;
+    let top = v ? v.offsetTop : 0, foot = v ? v.offsetTop + v.height : innerHeight;
+    for (const bar of document.querySelectorAll("#topbar, #alertBar, #dhikrBar")) {
+      const b = bar.getBoundingClientRect();
+      if (!b.height || b.width < innerWidth / 2) continue;             // hidden, or a column at the side
+      if (b.top < innerHeight / 2) top = Math.max(top, b.bottom); else foot = Math.min(foot, b.top);
+    }
+    const at = row.getBoundingClientRect(), up = at.top - top - 8, down = at.bottom - foot + 8;
+    if (up < 0) window.scrollBy(0, up);
+    else if (down > 0) window.scrollBy(0, Math.min(down, up));         // a long one: its first line under the bar
+  };
   const toEnd = () => {
     list.scrollTop = list.scrollHeight;
-    const last = list.lastElementChild;
-    if (last && !chatInSight(last)) last.scrollIntoView({ block: "nearest" });
+    if (list.lastElementChild) onPage(list.lastElementChild);
   };
   const show = (row) => {                                  // its first line at the top of the list
     list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
-    if (!chatInSight(row)) row.scrollIntoView({ block: "nearest" });
+    onPage(row);
   };
   // Read is what was in front of him, from the oldest unread one down, and it stops before the first he has not had in
   // front of him: what waits under the screen or above it stays unread, and a button takes him there (Codex on 897, and
@@ -13831,6 +13885,7 @@ async function staffTalk(host, person, setTask, drawSide) {
   newBtn.addEventListener("click", () => {
     const n = nextUnread();
     if (!n) return;
+    newBtn.focus({ preventScroll: true });                 // a phone's keyboard makes room for what he asked to see
     const at = n.getBoundingClientRect(), box = list.getBoundingClientRect(), rest = at.bottom - box.bottom + 60;
     if (rest > 0 && at.top < box.top + 40 && at.bottom > box.top + 40) list.scrollTop += Math.min(rest, box.height - 60);   // a long one he is in: on down
     else show(n);
@@ -13861,62 +13916,48 @@ async function staffTalk(host, person, setTask, drawSide) {
     if ("stmReply" in b.dataset && form) setReply(byId.get(row.dataset.id));
   });
   if (form) {
-    const outbox = [], unsent = $("#stmUnsent"), again = unsent.querySelector("button"), sending = $("#stmSending"), dueBox = $("#stmDue");
+    const out = staffOut(person), unsent = $("#stmUnsent"), sending = $("#stmSending"), dueBox = $("#stmDue");
     $("#stmReply button").addEventListener("click", () => setReply(null));
     form.task.addEventListener("change", () => { dueBox.hidden = !form.task.checked; });
     form.text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
-    // What he sends leaves the box at once, and goes in its order: on a slow network the next words were sent again with
-    // the first ones still in front of them. What could not be sent comes back to the box when the box is empty, or waits
-    // above it for another try, with the same key: a message saved before the network dropped is not written twice.
-    let busy = false, failed = null;
-    const giveBack = (o, refused) => {
+    let returned = false, slow = null;
+    // the words go back before what he is writing now; its reply, task and day only when he is writing nothing
+    const back = (o) => {
       const more = form.text.value;
       form.text.value = more.trim() ? `${o.body.text}\n${more}` : o.body.text;
-      form.task.checked = o.body.task; setDmy(form.due, o.body.due || ""); dueBox.hidden = !o.body.task;
-      if (o.reply) setReply(o.reply);
-      failed = refused ? null : { sig: JSON.stringify(o.body), key: o.key };
+      if (!more.trim()) {
+        form.task.checked = o.body.task; setDmy(form.due, o.body.due || ""); dueBox.hidden = !o.body.task;
+        setReply(o.reply);
+      }
     };
-    const sendAll = async () => {
-      if (busy) return;
-      busy = true;
-      unsent.hidden = true;
-      const slow = setTimeout(() => { sending.hidden = false; }, 400);
-      try {
-        // a write goes on after he leaves the screen, a read does not: every message first, then one refresh
-        while (outbox.length) {
-          const m = await api("/api/staff-messages", { method: "POST", body: outbox[0].body, _key: outbox[0].key });
-          outbox.shift();
-          if (!list.isConnected) continue;
-          if (!drawnRow(m.id)) list.append(node(m));
-          toEnd();
-          markSeen();
-        }
-      } catch (err) {
-        // refused by the program (too long, a person who left): it was not saved, so it comes back to be changed. A network
-        // that dropped may have saved it: alone it comes back, and with others written since it waits, with its own key
-        if (!list.isConnected) return toast(`لم تُرسل الرسالة: «${outbox[0].body.text.slice(0, 60)}»`, true);   // he left the screen
-        const o = outbox[0], refused = !!err.code && !["unreadable_response", "idempotency_unconfirmed", "timeout"].includes(err.code);
-        const back = refused || (outbox.length === 1 && !form.text.value.trim());
-        if (back) { giveBack(o, refused); outbox.shift(); }
-        unsent.querySelector("span").textContent = outbox.length ? `«${outbox[0].body.text.slice(0, 60)}»` : "";
-        again.hidden = !outbox.length;
-        unsent.hidden = false;
-        toast(err.message, true);
-      } finally { clearTimeout(slow); sending.hidden = true; busy = false; }
-      try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ }     // it puts a colleague's message in its place
+    out.screen = {
+      list,
+      draw: () => {
+        const n = out.items.length;
+        clearTimeout(slow);
+        sending.hidden = true;
+        if (out.busy) slow = setTimeout(() => { sending.hidden = false; }, 400);
+        unsent.hidden = out.busy || !(n || returned);
+        unsent.querySelector("span").textContent = n ? `(${n}) ${out.items.map((o) => `«${o.body.text.slice(0, 40)}»`).join(" · ")}` : "";
+        unsent.querySelector("button").hidden = !n;
+      },
+      sent: (m) => { if (!drawnRow(m.id)) list.append(node(m)); toEnd(); markSeen(); },
+      back: (o) => { returned = true; back(o); },
+      after: async () => { try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ } },     // a colleague's message goes in its place
     };
-    again.addEventListener("click", sendAll);
+    unsent.querySelector("button").addEventListener("click", () => staffSend(out));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      if (!form.text.value.trim()) { if (!busy) toast("اكتب الرسالة أولًا", true); return; }
-      const body = { to: person.id, text: form.text.value, task: form.task.checked,
-        due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
-      const sig = JSON.stringify(body);                    // نفس الرسالة بعد انقطاع تُرسل بمفتاحها فلا تُكتب مرتين
-      outbox.push({ body, reply: replyTo, key: failed?.sig === sig ? failed.key : newKey() });
-      failed = null;
-      form.reset(); setDmy(form.due, ""); dueBox.hidden = true; setReply(null);
-      sendAll();
+      if (form.text.value.trim()) {
+        const body = { to: person.id, text: form.text.value, task: form.task.checked,
+          due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
+        out.items[returned ? "unshift" : "push"]({ body, reply: replyTo, key: newKey() });      // a refused one keeps its place
+        form.reset(); setDmy(form.due, ""); dueBox.hidden = true; setReply(null);
+      } else if (!out.items.length) { toast("اكتب الرسالة أولًا", true); return; }      // an empty box sends what waits
+      returned = false;
+      staffSend(out);
     });
+    out.screen.draw();                                     // what waited while he was on another screen, or is still going
   }
   async function refresh() {
     const page = await api(url);
