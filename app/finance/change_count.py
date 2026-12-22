@@ -105,6 +105,8 @@ def state(db: Database, ctx: Context) -> dict:
 def record(db: Database, ctx: Context, denominations, note=None) -> dict:
     """One count of this drawer's change against the target as it stands now."""
     ctx.require("cash.close")
+    if denominations == {}:                  # nothing typed is not «nothing there»: an empty drawer is typed as 0
+        raise ValidationFailed(msg("change_count.empty"), code="empty")
     total, counted = count_total(denominations)
     if set(counted) - set(SMALL):
         raise ValidationFailed(msg("change_count.big_note"), code="big_note")

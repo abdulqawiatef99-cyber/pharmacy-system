@@ -47,7 +47,7 @@ class TestCount(Base):
         drawer = CashDrawer(self.db)
         sid = drawer.open(self.ctx, 40000)
         before = drawer.summary(self.ctx, sid)
-        cc.record(self.db, self.ctx, {})
+        cc.record(self.db, self.ctx, {"100": 0})
         self.assertEqual(drawer.summary(self.ctx, sid), before)
         for table in ("cash_movements", "money_movements"):
             self.assertEqual(self.db.one(f"SELECT count(*) c FROM {table}")["c"], 0)
@@ -59,7 +59,7 @@ class TestCount(Base):
         self.assertEqual((old["rows"][0]["target"], old["short"]), (20000, 8300))
 
     def test_impossible_counts_are_refused_and_write_nothing(self):
-        for bad in ({"20000": 1}, {"700": 1}, {"100": -1}, {"100": 1.5}, {"100": "x"}, None, [1]):
+        for bad in ({}, {"20000": 1}, {"700": 1}, {"100": -1}, {"100": 1.5}, {"100": "x"}, None, [1]):
             with self.subTest(bad=bad):
                 self.assertRaises(ValidationFailed, cc.record, self.db, self.ctx, bad)
         self.assertRaises(ValidationFailed, cc.record, self.db, self.ctx, COUNT, 5)

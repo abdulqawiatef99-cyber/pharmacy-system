@@ -649,6 +649,10 @@ MESSAGES.update({
         "ar": "عدّ الفكة لفئة 100 جنيه فأقل: لا تكتب فئة أكبر منها",
         "en": "The change count is for notes of 100 pounds and less: leave out anything bigger",
     },
+    "change_count.empty": {
+        "ar": "اكتب عدد كل فئة، واكتب 0 للفئة غير الموجودة",
+        "en": "Write the number of every note, and 0 for a note that is not there",
+    },
     "change_count.days_invalid": {
         "ar": "اختر كل كم يوم يُعدّ، من 0 (بدون تذكير) إلى {max}",
         "en": "Choose how many days between counts, from 0 (no reminder) to {max}",
