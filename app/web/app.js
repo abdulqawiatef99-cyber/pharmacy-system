@@ -405,7 +405,11 @@ const I18N_PATTERNS = [
 const SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA", "INPUT"]);
 function trNode(root) {
   if (!I18N.on || !root) return;
-  if (root.nodeType === 3) { const v = trString(root.nodeValue); if (v != null) root.nodeValue = v; return; }
+  if (root.nodeType === 3) {
+    const v = root.parentElement?.closest("[data-raw], .iname-ar") ? null : trString(root.nodeValue);
+    if (v != null) root.nodeValue = v;
+    return;
+  }
   const attrs = (el) => { for (const a of ["placeholder", "title", "aria-label"]) { const v = el.getAttribute?.(a); if (v) { const x = trString(v); if (x != null) el.setAttribute(a, x); } } };
   if (root.nodeType !== 1 || root.closest?.("[data-raw], .iname-ar")) return;
   attrs(root);
@@ -2566,7 +2570,7 @@ async function viewLogin() {
     e.preventDefault();
     try {
       const r = await api("/api/auth/pin", { method: "POST", body: { user_id: quickUser, pin: e.target.pin.value } });
-      ME = r.me; location.hash = "#/pos";
+      ME = r.me; location.hash = "#/pos"; staffRemind();
     } catch (err) { e.target.pin.value = ""; toast(err.message, true); }
   });
   $("#loginForm").addEventListener("submit", async (e) => {
@@ -2575,7 +2579,7 @@ async function viewLogin() {
     try {
       const r = await api("/api/auth/login", { method: "POST",
         body: { username: f.get("username"), password: f.get("password") } });
-      ME = r.me; location.hash = back || "#/home";
+      ME = r.me; location.hash = back || "#/home"; staffRemind();
     } catch (err) { toast(err.message, true); }
   });
 }
@@ -13378,7 +13382,7 @@ async function bookChatInto(host, st) {
     <div class="sbk-chat-list" data-sbk-list></div>
     <form class="panel sbk-composer" data-sbk-form>
       <button type="button" class="chip on" data-sbk-new hidden>رسائل جديدة بالأسفل ↓</button>
-      <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
+      <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho data-raw></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
       <div class="sbk-unsent" data-sbk-unsent hidden><b>لم تُرسل الرسالة</b> <button type="button" class="btn small" data-sbk-retry>إعادة الإرسال</button></div>
       <label class="f">الرسالة <textarea rows="2" maxlength="500" data-sbk-text placeholder="مثال: أموكسيسيلين 500 خلص من الرف"></textarea></label>
       <div class="row mt">
@@ -13777,24 +13781,41 @@ function staffOut(to) {
 }
 const staffWaiting = () => [...STAFF_OUT.values()].reduce((n, q) => n + (q.me === ME?.user?.id ? q.items.length : 0), 0);
 window.addEventListener("beforeunload", (e) => { if (staffWaiting()) e.preventDefault(); });
+const staffLeft = (q) => toast(`رسائلك إلى ${q.to.name} لم تُرسل (${q.items.length}): افتح المحادثة لإعادة الإرسال`, true);
+const staffRemind = () => {                // his sign-in ended while something was leaving: said once he is back
+  const q = [...STAFF_OUT.values()].find((x) => x.me === ME?.user?.id && x.items.length && !x.busy);
+  if (q) setTimeout(() => { if (ME?.user?.id === q.me && q.items.length) staffLeft(q); }, 800);
+};
 // refused, so nothing was saved: it comes back to be changed. Any other failure may have saved it, and it waits with its key
 const STAFF_REFUSED = new Set(["empty", "too_long", "kind_invalid", "due_needs_task", "due_invalid", "due_past", "due_far", "to_self",
   "not_found", "validation_failed", "wrong_shape", "approval_required", "forbidden"]);
+// the server began it and did not finish: that key is closed for good, and only the conversation says whether it was saved
+const STAFF_LOOK = new Set(["internal", "idempotency_unconfirmed"]);
 async function staffSend(q) {
   if (q.busy) return;
   const mine = () => ME?.user?.id === q.me, here = () => (mine() && q.screen?.list.isConnected ? q.screen : null);
   q.busy = true;
   here()?.draw();
+  let o = null;                                            // the one on its way: a corrected one may stand before it by the time it is answered
+  const off = () => q.items.splice(q.items.indexOf(o), 1)[0];
+  const saved = (m) => { off(); for (const x of q.items) x.had.add(m.id); here()?.sent(m); };
   try {
     while (q.items.length && mine()) {
-      const m = await api("/api/staff-messages", { method: "POST", body: q.items[0].body, _key: q.items[0].key });
-      q.items.shift();
-      here()?.sent(m);
+      o = q.items[0];
+      if (o.look) {
+        const page = await api(`/api/staff-messages?with=${encodeURIComponent(q.to.id)}`, { settleAfterNavigation: true });
+        if (!mine()) break;
+        const m = page.items.find((x) => x.own && !o.had.has(x.id) && x.body === o.body.text.trim());
+        if (m) { saved(m); continue; }
+        o.key = newKey(); o.look = false;
+      }
+      saved(await api("/api/staff-messages", { method: "POST", body: o.body, _key: o.key }));
     }
   } catch (err) {
-    if (here() && STAFF_REFUSED.has(err.code)) here().back(q.items.shift());
-    if (here()) toast(err.message, true);
-    else if (mine()) toast(`رسائلك إلى ${q.to.name} لم تُرسل (${q.items.length}): افتح المحادثة لإعادة الإرسال`, true);
+    o.look ||= STAFF_LOOK.has(err.code);
+    if (here() && STAFF_REFUSED.has(err.code)) here().back(off());
+    if (here()) toast(o.look ? "لم يتأكد حفظ الرسالة. اضغط «إعادة الإرسال»: البرنامج يراجع المحادثة أولًا ولا يكررها" : err.message, true);
+    else if (mine()) staffLeft(q);
   } finally { q.busy = false; }
   here()?.draw();
   here()?.after();
@@ -13813,6 +13834,8 @@ async function staffTalk(host, person, setTask, drawSide) {
     return page;
   };
   const first = await withUnread(await api(url));
+  // suspended meanwhile: what waits for him can never leave. It is shown once, to be copied, and he is no longer asked about it
+  const never = person.active || staffOut(person).busy ? [] : staffOut(person).items.splice(0);
   host.innerHTML = `<div class="row between"><h2>${esc(person.name)}</h2><a class="btn small secondary" href="#/messages">رجوع إلى القائمة</a></div>
     <button type="button" class="btn small secondary" id="stmOlder">رسائل أقدم</button>
     <div class="stm-list"><ul class="sbk-chat-list" id="stmList"></ul><button type="button" class="chip on stm-new" id="stmNew" hidden></button></div>
@@ -13824,7 +13847,8 @@ async function staffTalk(host, person, setTask, drawSide) {
       <label class="f">الرسالة <textarea name="text" rows="2" maxlength="1000"></textarea></label>
       <div class="row mt"><label><input type="checkbox" name="task"> مهمة</label>
         <span id="stmDue" hidden><label class="f">مطلوبة ليوم (اختياري) ${dmyField('name="due"', "")}</label></span>
-        <button class="btn" type="submit">إرسال</button></div></form>` : `<p class="muted">حساب هذا الشخص موقوف: المحادثة للقراءة فقط.</p>`}`;
+        <button class="btn" type="submit">إرسال</button></div></form>` : `<p class="muted">حساب هذا الشخص موقوف: المحادثة للقراءة فقط.</p>
+      ${never.length ? `<div class="sbk-unsent" role="alert"><b>لم تُرسل الرسالة</b> <span data-raw>${never.map((o) => `«${esc(o.body.text)}»`).join(" · ")}</span></div>` : ""}`}`;
   const list = $("#stmList"), older = $("#stmOlder"), form = $("#stmForm"), byId = new Map();
   let replyTo = null;
   const node = (m) => { byId.set(m.id, m); const t = document.createElement("template"); t.innerHTML = staffBubble(m); return t.content.firstElementChild; };
@@ -13880,7 +13904,7 @@ async function staffTalk(host, person, setTask, drawSide) {
       setStaffBadge(s.unread);
     } catch { return; }                                    // no connection: what he saw is remembered for the next refresh
     finally { marking = false; }
-    markSeen();                                            // and what came in front of him while that was on its way
+    look();                                                // and what came in front of him while that was on its way
   };
   const fill = (items) => {
     byId.clear(); list.replaceChildren(...items.map(node));
@@ -13890,7 +13914,7 @@ async function staffTalk(host, person, setTask, drawSide) {
   fill(first.items);
   older.hidden = !first.more;
   const left = new AbortController();                      // the list, or the page on a phone; gone with the conversation
-  let looking = false;
+  let looking = false;                                     // decided in the frame he is given: a place the list only passes on its way is never drawn
   const look = () => {
     if (!list.isConnected) { left.abort(); return; }
     if (!looking) { looking = true; requestAnimationFrame(() => { looking = false; markSeen(); }); }
@@ -13904,7 +13928,7 @@ async function staffTalk(host, person, setTask, drawSide) {
     const at = n.getBoundingClientRect(), box = list.getBoundingClientRect(), rest = at.bottom - box.bottom + 60;
     if (rest > 0 && at.top < box.top + 40 && at.bottom > box.top + 40) list.scrollTop += Math.min(rest, box.height - 60);   // a long one he is in: on down
     else show(n);
-    markSeen();
+    look();
   });
   older.addEventListener("click", async () => {
     older.disabled = true;
@@ -13956,7 +13980,7 @@ async function staffTalk(host, person, setTask, drawSide) {
         unsent.querySelector("span").textContent = n ? `(${n}) ${out.items.map((o) => `«${o.body.text.slice(0, 40)}»`).join(" · ")}` : "";
         unsent.querySelector("button").hidden = !n;
       },
-      sent: (m) => { if (!drawnRow(m.id)) list.append(node(m)); toEnd(); markSeen(); },
+      sent: (m) => { if (!drawnRow(m.id)) list.append(node(m)); toEnd(); look(); },
       back: (o) => { returned = true; back(o); },
       after: async () => { try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ } },     // a colleague's message goes in its place
     };
@@ -13966,7 +13990,8 @@ async function staffTalk(host, person, setTask, drawSide) {
       if (form.text.value.trim()) {
         const body = { to: person.id, text: form.text.value, task: form.task.checked,
           due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
-        out.items[returned ? "unshift" : "push"]({ body, reply: replyTo, key: newKey() });      // a refused one keeps its place
+        // a refused one keeps its place; what is on the screen now is not it, if he has to look for it later
+        out.items[returned ? "unshift" : "push"]({ body, reply: replyTo, key: newKey(), had: new Set(byId.keys()), look: false });
         form.reset(); setDmy(form.due, ""); dueBox.hidden = true; setReply(null);
       } else if (!out.items.length) { toast("اكتب الرسالة أولًا", true); return; }      // an empty box sends what waits
       returned = false;
@@ -13995,9 +14020,9 @@ async function staffTalk(host, person, setTask, drawSide) {
         if (atEnd) { const n = nextUnread(); if (n) show(n); else toEnd(); }
       }
     }
-    markSeen();
+    look();
   }
-  markSeen();
+  look();
   return { refresh, replace };
 }
 
