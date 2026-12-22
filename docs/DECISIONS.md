@@ -413,8 +413,11 @@ items' own rates.
 milli, so 31.345 is 31345) and `tax_amount` keeps its meaning: the tax of the whole line in piasters. The only
 conversion between them is in `Purchasing.update_line`: typing the pack's tax writes `tax_amount =
 line_tax_piasters(milli, qty) = half_up_div(milli × qty, 10)`; typing the line's tax writes `unit_tax_milli =
-half_up_div(tax × 10, qty)`; changing the quantity re-derives the line's tax from the pack's figure, because that is
-the one the person typed. The invoice button «ضريبة الأصناف» computes every line as `line_tax_expected(net, qty,
+half_up_div(tax × 10, qty)`; changing the quantity re-derives the line's tax from the figure that was GIVEN: the
+pack's tax the person typed, the item's rate the button used, or the line's tax he typed over the quantity it was typed
+for (`field_sources.unit_tax_milli` says which: `user`, `rate`, `inferred`; `field_sources.tax_given` keeps the last
+pair), never from a figure already rounded, so a quantity changed and changed back leaves the money as it was (review of
+#903, 22/12/2026). The invoice button «ضريبة الأصناف» computes every line as `line_tax_expected(net, qty,
 item.vat_bp)`, shows the whole plan before writing, writes it, and keeps the previous figures in
 `purchase_invoices.vat_undo` for «تراجع». It recomputes from the net and never adds to what is there, so pressing it
 twice writes the same figures; `vat_applied_at`/`vat_total` let the screen say «الصافي اتغير بعد الضريبة» when the
