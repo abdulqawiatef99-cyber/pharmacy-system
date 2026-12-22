@@ -3059,12 +3059,14 @@ function purchaseLabels(cur) {
     // the label printer takes 500 labels a job: say so here, the dialog stays open (Codex P2 on #406)
     if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
     if (!confirm(`هتطبع ${n} ملصق لـ ${pick.length} صنف؟`)) return;
+    // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406). The dialog waits for
+    // the second question a large count is asked: «no» leaves it open on his counts and remembers none of them
+    b.disabled = true;
+    if (await printLabels(pick.map((x) => [x.id, x.count])) === false) { b.disabled = false; return; }
     const keep = lblRemembered(); rows.forEach((r2) => keep.delete(r2.id)); pick.forEach((x) => keep.add(x.id));
     pick.forEach((x) => lblSaid(x.id, x.count));
     try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
     d.close();
-    // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406)
-    await printLabels(pick.map((x) => [x.id, x.count]));
   });
   d.showModal();
 }
@@ -4178,21 +4180,39 @@ async function altPanel(itemId, box, onAdd = null) {
 let LABEL_CFG = null;
 const labelSize = (f) => (f.label_preset.value === "custom" ? `${+f.label_w.value}x${+f.label_h.value}` : f.label_preset.value);
 const labelFields = (f) => Object.fromEntries([...f.querySelectorAll("[data-lf]")].map((x) => [x.dataset.lf, x.checked]));
+// Owner's note 18: a large or an unlikely count is asked about a second time. The server decides which run that is and
+// refuses it («labels_confirm») until «confirm» comes with it, so no path prints it unasked. Returns false when he
+// said no: the caller then remembers nothing about that count.
 async function printLabels(list) {
   const q = list.map(([id, n]) => `${encodeURIComponent(id)}:${n}`).join(",");
+  let sure = false;
   // QA-29: the page is asked first (check=1 prints and records nothing), so a refusal is said, not lost in the frame
   const page = async () => {
-    try { await api(`/labels?items=${q}&check=1`); } catch (er) { toast(er.message, true); return; }
-    printInFrame(`/labels?items=${q}`);
+    const yes = sure ? "&confirm=1" : "";
+    try { await api(`/labels?items=${q}&check=1${yes}`); } catch (er) { return again(er, page) ?? toast(er.message, true); }
+    printInFrame(`/labels?items=${q}${yes}`);
+  };
+  const again = (er, print) => {              // null: not that question, the caller says the refusal
+    if (sure || er.code !== "labels_confirm") return null;
+    sure = confirm(er.message);
+    if (sure) return print();
+    toast("لم تُطبع الملصقات");
+    return false;
+  };
+  const direct = async () => {
+    try {
+      const r = await api("/api/print/labels", { method: "POST", body: { items: list.map(([id, n]) => ({ id, count: n })), ...(sure ? { confirm: true } : {}) } });
+      toast(`✓ أُرسل ${r.labels} ملصق إلى الطابعة`);
+    } catch (er) {
+      const said = again(er, direct);
+      if (said !== null) return said;
+      if (er.code === "labels_in_browser") return page();
+      toast(er.message, true); if (er.code === "print_failed") return page();
+    }
   };
   try { LABEL_CFG = await api("/api/settings/receipt"); } catch { LABEL_CFG = { label_lang: "browser" }; }
   const mode = LABEL_CFG.device_label_lang || LABEL_CFG.label_lang;
-  if (mode === "browser" || mode === "a4") return page();
-  try { const r = await api("/api/print/labels", { method: "POST", body: { items: list.map(([id, n]) => ({ id, count: n })) } }); toast(`✓ أُرسل ${r.labels} ملصق إلى الطابعة`); }
-  catch (er) {
-    if (er.code === "labels_in_browser") return page();
-    toast(er.message, true); if (er.code === "print_failed") page();
-  }
+  return mode === "browser" || mode === "a4" ? page() : direct();
 }
 
 async function viewItems() {
@@ -4594,8 +4614,10 @@ async function viewItem(id) {
   mountQuickPrice(app, c, () => viewItem(id));
   $("#lbGo")?.addEventListener("click", () => {
     const n = Math.min(500, Math.max(1, +$("#lbN").value || 1));
-    lblSaid(id, n);
-    printLabels([[id, n]]);
+    printLabels([[id, n]]).then((r) => {
+      if (r === false) return;                    // a count he said no to is not the item's count
+      lblSaid(id, n);
+    });
   });
   $("#shortBtn")?.addEventListener("click", async () => {
     try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: !c.shortage_at } }); viewItem(id); }

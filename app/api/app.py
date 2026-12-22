@@ -5273,6 +5273,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             cells += [f'<div class="lb">{top}{mark}{content}</div>'] * n
         if not cells:
             raise ValidationFailed("اختر الأصناف")
+        ps.confirm_large_labels(db, ctx, wanted, req.query_params.get("confirm") == "1")
         if req.query_params.get("check") == "1":       # QA-29: the screen asks first; nothing printed, nothing recorded
             return Response(status_code=204)
         with db.transaction():
@@ -5382,7 +5383,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
                     if it and not (it["hidden"] and not ctx.can("items.hidden")):
                         _label_barcode_ok(cfg, it, ps.label_data(db, ctx, it, cfg))
-            return ps.print_labels(db, ctx, wanted, size=b.get("size"))
+            return ps.print_labels(db, ctx, wanted, size=b.get("size"), confirmed=b.get("confirm") is True)
         return J(await run_in_threadpool(run))
 
     @handler

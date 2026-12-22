@@ -4023,6 +4023,7 @@ window.I18N_EN = {
 "🪙 مفيش فكة": "🪙 No change",
 "أصناف بسعر يناسب الباقي (0 ج):": "Items priced to fit the change (0 EGP):",
 "مفيش صنف متاح بسعر يناسب الباقي": "No item in stock fits the change",
+"لم تُطبع الملصقات": "The labels were not printed",
 "أقصى عدد في المرة 500 ملصق؛ المختار 0. قلّل العدد أو اطبع على دفعات": "At most 500 labels per job; 0 selected. Lower the counts or print in batches",
 "أدوية العميل": "Customer's medicines",
 "أدويته المعتادة (آخر 6 شهور):": "His usual items (last 6 months):",
