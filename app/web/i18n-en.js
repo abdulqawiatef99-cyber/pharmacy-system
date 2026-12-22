@@ -4922,7 +4922,9 @@ window.I18N_EN = {
 "ردّ": "Reply",
 "إلغاء الردّ": "Cancel the reply",
 "لم تُرسل الرسالة": "The message was not sent",
+"فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.": "Some messages are not sent yet: send them from the conversation before you sign out.",
 "إعادة الإرسال": "Send again",
+"لم يتأكد حفظ الرسالة. اضغط «إعادة الإرسال»: البرنامج يراجع المحادثة أولًا ولا يكررها": "Saving the message was not confirmed. Press «Send again»: the program looks in the conversation first and does not repeat it",
 "📷 صورة من الكاميرا": "📷 Photo from the camera",
 "📎 صورة من ملف": "📎 Photo from a file",
 "ردًّا على 0: 0": "Replying to 0: 0",
@@ -5115,6 +5117,8 @@ window.I18N_EN = {
 "رسالة أو مهمة لموظف": "Message or task to a staff member",
 "تغيير حالة مهمة": "Task state change",
 "رسائل جديدة بالأسفل ↓": "New messages below ↓",
+"رسائل لم تقرأها بالأعلى ↑": "Messages you have not read above ↑",
+"جارٍ الإرسال…": "Sending…",
 "باقي الخانات ▾": "Other boxes ▾",
 "باقي الخانات ▴": "Other boxes ▴",
 };

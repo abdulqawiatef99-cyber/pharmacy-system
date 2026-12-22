@@ -1228,8 +1228,9 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .sbk-sugg { border: 1px dashed var(--ai); background: var(--ai-bg); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
 /* تلميح فاتورة الشراء: نص خفيف بجانب العلامة، مختلف عن الشارات عمدًا (الفاتورة ليست علامة «وصل») */
 .sbk-hint { font-size: .85em; color: var(--ink-soft, var(--ink)); font-style: italic; }
-.sbk-unsent { background: var(--danger-bg, #fdecec); border: 1px solid var(--danger, #b3261e); border-radius: 8px;
-  padding: 4px 8px; margin-block-end: 6px; display: flex; gap: 8px; align-items: center; }
+.sbk-unsent { background: var(--err-bg); border: 1px solid var(--err); border-radius: 8px;
+  padding: 4px 8px; margin-block-end: 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sbk-unsent span { overflow-wrap: anywhere; min-width: 0; }
 .sbk-composer { position: sticky; inset-block-end: 0; }
 .sbk-replybar { display: flex; gap: 8px; align-items: center; background: var(--brand-soft); border-radius: 8px;
   padding: 4px 8px; margin-block-end: 6px; }
@@ -1254,7 +1255,18 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .stm-person { display: block; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); text-decoration: none; }
 .stm-person.on { background: var(--brand-soft); border-color: var(--brand); }
 #stmList { margin: 8px 0; min-block-size: 120px; max-block-size: 45vh; }
+/* the button stands on the list's foot, or at the foot of the screen while that is below it; the last message ends above it */
+.stm-list { position: relative; }
+.stm-new { position: sticky; inset-block-end: 12px; z-index: 3; display: flex; inline-size: max-content; min-block-size: 40px; margin: -56px auto 16px;
+  border: 1px solid var(--brand); background: var(--brand); color: var(--brand-ink); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.stm-new[hidden] { display: none; }
+body[data-topbar="bottom"] .stm-new { inset-block-end: calc(12px + var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
+#stmList.has-new { padding-block-end: 64px; }
 #stmForm { position: static; }
+/* the program's bar keeps one size on this screen: «رسائل ٣» coming into it, and leaving it once he has read, took a row of its
+   own on a phone, and the page moved what he was reading from in front of him */
+body:has(#stm) #msgBell[hidden] { display: block !important; visibility: hidden; }
+body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.4em; text-align: center; }
 /* محادثة مفتوحة: مهامها ظاهرة فيها، فلا تدفعها قائمة المهام إلى أسفل الشاشة */
 .stm-open .stm-tasks, .stm-open .stm-intro { display: none; }
 .stm .sbk-text { overflow-wrap: anywhere; }

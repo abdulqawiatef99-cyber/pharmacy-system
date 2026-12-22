@@ -285,6 +285,7 @@ const I18N_AFTER = { "صورة": "pictures", "اختلاف": "differences", "ت�
 // words that come next to numbers ("3 فاتورة", "76.45 ج", "5 يوم") and a few fixed bits
 const NUM = "(\\d[\\d.,]*)";
 const I18N_FULL_TEXT = [
+  [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
   [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
@@ -399,7 +400,11 @@ const I18N_PATTERNS = [
 const SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA", "INPUT"]);
 function trNode(root) {
   if (!I18N.on || !root) return;
-  if (root.nodeType === 3) { const v = trString(root.nodeValue); if (v != null) root.nodeValue = v; return; }
+  if (root.nodeType === 3) {
+    const v = root.parentElement?.closest("[data-raw], .iname-ar") ? null : trString(root.nodeValue);
+    if (v != null) root.nodeValue = v;
+    return;
+  }
   const attrs = (el) => { for (const a of ["placeholder", "title", "aria-label"]) { const v = el.getAttribute?.(a); if (v) { const x = trString(v); if (x != null) el.setAttribute(a, x); } } };
   if (root.nodeType !== 1 || root.closest?.("[data-raw], .iname-ar")) return;
   attrs(root);
@@ -754,12 +759,14 @@ const LOGIN_PREFILL_KEY = "pharm-login-prefill";
 async function signInWithPassword() {
   const warn = [];
   if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+  if (staffWaiting()) warn.push("فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.");
   try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
   if (warn.length && !confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return false;
   try { sessionStorage.setItem(LOGIN_PREFILL_KEY, JSON.stringify({ user: ME?.user?.username || "", back: routeHash() })); } catch { /* private mode: no prefill */ }
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();
+  STAFF_OUT.clear();                                       // he was asked above
   // one real load and nothing drawn before it: the reloaded page finds no session and opens the sign-in by
   // itself (a hash change first drew a sign-in form the reload then wiped — typed text could be lost)
   location.reload();
@@ -962,6 +969,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
   Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
   let r, data, ctl = null, timer = null;
+  const who = ME?.user?.id;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
   try {
     for (let attempt = 0; ; attempt++) {
@@ -976,11 +984,11 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
         // the server never answered: say so now, not after three tries of the same silence
         if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);
         if (method === "GET" && attempt >= 1) throw new Error("لا يوجد اتصال بالخادم");
-        if (attempt >= 2) {
+        if (attempt < 2) await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
+        if (attempt >= 2 || (method !== "GET" && ME?.user?.id !== who)) {       // a colleague signed in meanwhile: never in his name
           if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
           throw new Error("لا يوجد اتصال بالخادم — لم يتأكد حفظ العملية، راجعها قبل التكرار");
         }
-        await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
       }
     }
     // an answer that started and never finished is cut by the same signal
@@ -2357,9 +2365,10 @@ $("#alertBar")?.addEventListener("click", (e) => {
   WANT_EXPIRY = true;
 });
 $("#logout").addEventListener("click", async () => {
-  if (PREFS.logout_confirm !== "off") {
+  if (PREFS.logout_confirm !== "off" || staffWaiting()) {
     const warn = [];
     if (SALE && SALE.status === "draft" && SALE.lines?.length) warn.push("فيه فاتورة بيع مفتوحة لسه ماخلصتش (هتفضل معلقة).");
+    if (staffWaiting()) warn.push("فيه رسايل لسه ما اتبعتتش: ابعتها من المحادثة قبل ما تخرج.");
     try { if (ME?.permissions?.includes("sales.read") && await api("/api/cash/current")) warn.push("الشيفت لسه مفتوح: اقفله لو هتمشي."); } catch { /* no open shift */ }
     if (!confirm(["تخرج من البرنامج؟", ...warn].join("\n"))) return;
   }
@@ -2550,7 +2559,7 @@ async function viewLogin() {
     e.preventDefault();
     try {
       const r = await api("/api/auth/pin", { method: "POST", body: { user_id: quickUser, pin: e.target.pin.value } });
-      ME = r.me; location.hash = "#/pos";
+      ME = r.me; location.hash = "#/pos"; staffRemind();
     } catch (err) { e.target.pin.value = ""; toast(err.message, true); }
   });
   $("#loginForm").addEventListener("submit", async (e) => {
@@ -2559,7 +2568,7 @@ async function viewLogin() {
     try {
       const r = await api("/api/auth/login", { method: "POST",
         body: { username: f.get("username"), password: f.get("password") } });
-      ME = r.me; location.hash = back || "#/home";
+      ME = r.me; location.hash = back || "#/home"; staffRemind();
     } catch (err) { toast(err.message, true); }
   });
 }
@@ -7078,6 +7087,7 @@ function screenIdle() {
   // and only while no field holds text the person typed but the screen has not saved yet
   if ($("dialog[open]")) return false;
   if (API.busy || Date.now() - API.last < 3000) return false;     // a scan or a save may still be on its way
+  if (staffWaiting()) return false;                               // messages that could not be sent live in this page only
   const typed = [...document.querySelectorAll("input, textarea, select")].some((el) =>
     el.type === "checkbox" || el.type === "radio" ? el.checked !== el.defaultChecked
       : el.tagName === "SELECT" ? [...el.options].some((o) => o.selected !== o.defaultSelected)
@@ -13316,9 +13326,9 @@ async function viewShortageBookClassic(st) {
 // («خلص أموكسيسيلين وبنادول» يصير صنفين، لكل واحد علامته)، وعلامة «مطلوب» ثم «وصل» بيد صاحب الصلاحية،
 // وتلميح فاتورة الشراء بجانب العلامة (وليس علامة)، وعدّاد ما لم يُقرأ. نفس الكود يرسم الشاشة كاملة ونافذة شاشة البيع، فلا يفرّق بينهما شيء.
 // ما تبدأ به كل فقاعة في البرنامج: صاحبها ووقتها، والرسالة التي يردّ عليها، ونصها (الكشكول ورسائل الموظفين)
-const chatTop = (m, by, quoted) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: ${esc(quoted)}</button>` : ""}
-    ${m.body ? `<div class="sbk-text">${esc(m.body)}</div>` : ""}`;
+const chatTop = (m, by, quoted, typed = true) => `<div class="sbk-head"><b>${esc(by || "")}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
+    ${m.reply_to ? `<button type="button" class="sbk-quote" data-jump="${esc(m.reply_to.id)}"><b>${esc(m.reply_to.by_name || "")}</b>: <span${typed ? " data-raw" : ""}>${esc(quoted)}</span></button>` : ""}
+    ${m.body ? `<div class="sbk-text" data-raw>${esc(m.body)}</div>` : ""}`;      // as he typed it: a 👍 is the whole message
 function chatJump(list, id) {
   const t = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1200); }
@@ -13327,7 +13337,7 @@ function sbkBubble(m, canConv) {
   const own = ME.user && m.user_id === ME.user.id;
   const convs = m.conversions || [];
   return `<li class="sbk-msg${own ? " own" : ""}" data-id="${esc(m.id)}">
-    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview))}
+    ${chatTop(m, m.by_name, sbkPreview(m.reply_to?.preview), m.reply_to?.preview !== "image")}
     ${(m.images || []).length ? `<div class="proofs">${m.images.map((im) => `<figure><a href="/api/shortage-book/images/${esc(im.id)}" target="_blank"><img src="/api/shortage-book/images/${esc(im.id)}" alt="صورة في كشكول النواقص" loading="lazy"></a></figure>`).join("")}</div>` : ""}
     ${convs.map((c) => `<div class="sbk-conv-row" data-cid="${esc(c.id)}">
       <span class="badge b-ok">✓ في النواقص <bdi>${esc(sbkItemName(c))}</bdi></span>
@@ -13357,7 +13367,7 @@ async function bookChatInto(host, st) {
     <div class="sbk-chat-list" data-sbk-list></div>
     <form class="panel sbk-composer" data-sbk-form>
       <button type="button" class="chip on" data-sbk-new hidden>رسائل جديدة بالأسفل ↓</button>
-      <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
+      <div class="sbk-replybar" data-sbk-replybar hidden><span data-sbk-replywho data-raw></span><button type="button" class="chip" data-sbk-replyoff>إلغاء الردّ</button></div>
       <div class="sbk-unsent" data-sbk-unsent hidden><b>لم تُرسل الرسالة</b> <button type="button" class="btn small" data-sbk-retry>إعادة الإرسال</button></div>
       <label class="f">الرسالة <textarea rows="2" maxlength="500" data-sbk-text placeholder="مثال: أموكسيسيلين 500 خلص من الرف"></textarea></label>
       <div class="row mt">
@@ -13681,7 +13691,7 @@ const staffBubble = (m) => `<li class="sbk-msg${m.own ? " own" : ""}" data-id="$
     ${m.own ? `<div class="muted small" data-stm-seen>${seenLine(m)}</div>` : ""}
     <div class="sbk-acts"><button type="button" class="chip" data-stm-reply>ردّ</button>${taskButtons(m)}</div></li>`;
 const staffTaskRow = (m) => `<li data-id="${esc(m.id)}"><div class="grow"><div><b>${esc(m.own ? m.to_name : m.from_name)}</b> <span class="muted small">${esc(stamp(m.created_at))}</span></div>
-    <div class="sbk-text">${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
+    <div class="sbk-text" data-raw>${esc(m.body)}</div>${taskBadges(m)}${m.own ? `<div class="muted small">${seenLine(m)}</div>` : ""}</div>
     <div class="row">${taskButtons(m)}<a class="btn small secondary" href="#/messages/${esc(m.own ? m.to_user : m.from_user)}">المحادثة</a></div></li>`;
 
 async function viewStaffMessages(who) {
@@ -13731,37 +13741,182 @@ async function viewStaffMessages(who) {
   }, 10000);
 }
 
+// A message was read when its LAST line was in front of the reader: its writer's name and the time above it are not the
+// message. In front = on the part of the screen he sees (a zoom and a phone's keyboard make it smaller) and nothing over
+// it: the bar, the box he writes in, the button at the list's foot, a window of the program.
+function chatInSight(row) {
+  const box = row.parentElement.getBoundingClientRect(), r = row.getBoundingClientRect();
+  if (r.bottom < box.top || r.top > box.bottom) return false;
+  const words = document.createRange(), v = window.visualViewport;
+  words.selectNodeContents(row.querySelector(".sbk-text") || row);
+  const last = [...words.getClientRects()].pop() || { left: r.left, width: r.width, top: r.bottom - 12, height: 8 };    // nothing to draw: its foot
+  const x = last.left + last.width / 2, y = last.top + last.height / 2;
+  if (v && (y < v.offsetTop || y > v.offsetTop + v.height || x < v.offsetLeft || x > v.offsetLeft + v.width)) return false;
+  return row.contains(document.elementFromPoint(x, y));
+}
+
+// What he sends leaves the box at once and goes in its order, whatever screen he is on. What could not be sent waits here with its
+// own key (saved before the network dropped, it is not written twice) until he sends it again. It is kept by the person who wrote
+// it: who signs in after him on this PC neither sends it nor sees it. In the page's memory only, so leaving the page asks first.
+const STAFF_OUT = new Map();
+function staffOut(to) {
+  const key = `${ME.user.id} ${to.id}`;
+  if (!STAFF_OUT.has(key)) STAFF_OUT.set(key, { me: ME.user.id, to, items: [], busy: false, screen: null });
+  return STAFF_OUT.get(key);
+}
+const staffWaiting = () => [...STAFF_OUT.values()].reduce((n, q) => n + (q.me === ME?.user?.id ? q.items.length : 0), 0);
+window.addEventListener("beforeunload", (e) => { if (staffWaiting()) e.preventDefault(); });
+const staffLeft = (q) => toast(`رسائلك إلى ${q.to.name} لم تُرسل (${q.items.length}): افتح المحادثة لإعادة الإرسال`, true);
+const staffRemind = () => {                // his sign-in ended while something was leaving: said once he is back
+  const q = [...STAFF_OUT.values()].find((x) => x.me === ME?.user?.id && x.items.length && !x.busy);
+  if (q) setTimeout(() => { if (ME?.user?.id === q.me && q.items.length) staffLeft(q); }, 800);
+};
+// refused, so nothing was saved: it comes back to be changed. Any other failure may have saved it, and it waits with its key
+const STAFF_REFUSED = new Set(["empty", "too_long", "kind_invalid", "due_needs_task", "due_invalid", "due_past", "due_far", "to_self",
+  "not_found", "validation_failed", "wrong_shape", "approval_required", "forbidden"]);
+// the server began it and did not finish: that key is closed for good, and only the conversation says whether it was saved
+const STAFF_LOOK = new Set(["internal", "idempotency_unconfirmed"]);
+async function staffSend(q) {
+  if (q.busy) return;
+  const mine = () => ME?.user?.id === q.me, here = () => (mine() && q.screen?.list.isConnected ? q.screen : null);
+  q.busy = true;
+  here()?.draw();
+  let o = null;                                            // the one on its way: a corrected one may stand before it by the time it is answered
+  const off = () => q.items.splice(q.items.indexOf(o), 1)[0];
+  const saved = (m) => { off(); for (const x of q.items) x.had.add(m.id); here()?.sent(m); };
+  try {
+    while (q.items.length && mine()) {
+      o = q.items[0];
+      if (o.look) {
+        const page = await api(`/api/staff-messages?with=${encodeURIComponent(q.to.id)}`, { settleAfterNavigation: true });
+        if (!mine()) break;
+        // the same words are not enough: a plain message he wrote meanwhile from another device is not his task for Thursday
+        const m = page.items.find((x) => x.own && !o.had.has(x.id) && x.body === o.body.text.trim() && x.kind === (o.body.task ? "task" : "message")
+          && (x.due_date || null) === (o.body.due || null) && (x.reply_to?.id || null) === o.body.reply_to);
+        if (m) { saved(m); continue; }
+        o.key = newKey(); o.look = false;
+      }
+      saved(await api("/api/staff-messages", { method: "POST", body: o.body, _key: o.key }));
+    }
+  } catch (err) {
+    o.look ||= STAFF_LOOK.has(err.code);
+    if (here() && STAFF_REFUSED.has(err.code)) here().back(off());
+    if (here()) toast(o.look ? "لم يتأكد حفظ الرسالة. اضغط «إعادة الإرسال»: البرنامج يراجع المحادثة أولًا ولا يكررها" : err.message, true);
+    else if (mine()) staffLeft(q);
+  } finally { q.busy = false; }
+  here()?.draw();
+  here()?.after();
+}
+
 async function staffTalk(host, person, setTask, drawSide) {
   const url = `/api/staff-messages?with=${encodeURIComponent(person.id)}`;
-  const first = await api(url);
+  // reading begins at the oldest message he has not read: the pages above that hold unread ones come with the first page, or
+  // what was never sent to his screen would be read with it
+  const withUnread = async (page) => {
+    while (page.unread_above) {
+      const up = await api(`${url}&limit=200&before=${encodeURIComponent(page.items[0].id)}`);
+      if (!up.items.length) break;
+      page.items.unshift(...up.items); page.more = up.more; page.unread_above = up.unread_above;
+    }
+    return page;
+  };
+  const first = await withUnread(await api(url));
+  // suspended meanwhile: what waits for him can never leave. It is shown once, to be copied, and he is no longer asked about it
+  const never = person.active || staffOut(person).busy ? [] : staffOut(person).items.splice(0);
   host.innerHTML = `<div class="row between"><h2>${esc(person.name)}</h2><a class="btn small secondary" href="#/messages">رجوع إلى القائمة</a></div>
     <button type="button" class="btn small secondary" id="stmOlder">رسائل أقدم</button>
-    <ul class="sbk-chat-list" id="stmList"></ul>
+    <div class="stm-list"><ul class="sbk-chat-list" id="stmList"></ul><button type="button" class="chip on stm-new" id="stmNew" hidden></button></div>
     ${person.active ? `<form class="sbk-composer panel" id="stmForm">
-      <div class="sbk-replybar" id="stmReply" hidden><span></span><button type="button" class="chip">إلغاء الردّ</button></div>
-      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b></div>
+      <div class="sbk-replybar" id="stmReply" hidden><span data-raw></span><button type="button" class="chip">إلغاء الردّ</button></div>
+      <div class="sbk-unsent" id="stmUnsent" role="alert" hidden><b>لم تُرسل الرسالة</b> <span data-raw></span>
+        <button type="button" class="btn small">إعادة الإرسال</button></div>
+      <div class="muted small" id="stmSending" role="status" hidden>جارٍ الإرسال…</div>
       <label class="f">الرسالة <textarea name="text" rows="2" maxlength="1000"></textarea></label>
       <div class="row mt"><label><input type="checkbox" name="task"> مهمة</label>
         <span id="stmDue" hidden><label class="f">مطلوبة ليوم (اختياري) ${dmyField('name="due"', "")}</label></span>
-        <button class="btn" type="submit">إرسال</button></div></form>` : `<p class="muted">حساب هذا الشخص موقوف: المحادثة للقراءة فقط.</p>`}`;
+        <button class="btn" type="submit">إرسال</button></div></form>` : `<p class="muted">حساب هذا الشخص موقوف: المحادثة للقراءة فقط.</p>
+      ${never.length ? `<div class="sbk-unsent" role="alert"><b>لم تُرسل الرسالة</b> <span data-raw>${never.map((o) => `«${esc(o.body.text)}»`).join(" · ")}</span></div>` : ""}`}`;
   const list = $("#stmList"), older = $("#stmOlder"), form = $("#stmForm"), byId = new Map();
-  let replyTo = null, key = null, keyFor = null;
+  let replyTo = null;
   const node = (m) => { byId.set(m.id, m); const t = document.createElement("template"); t.innerHTML = staffBubble(m); return t.content.firstElementChild; };
   const drawnRow = (id) => list.querySelector(`[data-id="${CSS.escape(id)}"]`);
   const replace = (m) => { const old = drawnRow(m.id); if (old && JSON.stringify(byId.get(m.id)) !== JSON.stringify(m)) old.replaceWith(node(m)); };
-  const markSeen = async () => {
-    const last = [...list.children].map((n) => byId.get(n.dataset.id)).filter((m) => m && !m.own && !m.seen_at).pop();
-    if (!last || document.hidden) return;
-    try {
-      const s = await api(`/api/staff-messages/${encodeURIComponent(last.id)}/seen`, { method: "POST", body: {} });
-      byId.forEach((m) => { if (!m.own) m.seen_at ||= "seen"; });
-      setStaffBadge(s.unread);
-    } catch { /* لا اتصال: تُعلَّم في التحديث التالي */ }
+  // the page too: on a phone the program's bar and strips lie over it, at its head or its foot, and a keyboard takes the rest.
+  // Not while he writes: his box stays where it is, and the button takes him to what he has not seen
+  const onPage = (row) => {
+    if (chatInSight(row) || form?.contains(document.activeElement)) return;
+    const v = window.visualViewport;
+    let top = v ? v.offsetTop : 0, foot = v ? v.offsetTop + v.height : innerHeight;
+    for (const bar of document.querySelectorAll("#topbar, #alertBar, #dhikrBar")) {
+      const b = bar.getBoundingClientRect();
+      if (!b.height || b.width < innerWidth / 2) continue;             // hidden, or a column at the side
+      if (b.top < innerHeight / 2) top = Math.max(top, b.bottom); else foot = Math.min(foot, b.top);
+    }
+    const at = row.getBoundingClientRect(), up = at.top - top - 8, down = at.bottom - foot + 8;
+    if (up < 0) window.scrollBy(0, up);
+    else if (down > 0) window.scrollBy(0, Math.min(down, up));         // a long one: its first line under the bar
   };
-  const fill = (items) => { byId.clear(); list.replaceChildren(...items.map(node)); list.scrollTop = list.scrollHeight; };
+  const toEnd = () => {
+    list.scrollTop = list.scrollHeight;
+    if (list.lastElementChild) onPage(list.lastElementChild);
+  };
+  const show = (row) => {                                  // its first line at the top of the list
+    list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+    onPage(row);
+  };
+  // Read is what was in front of him, from the oldest unread one down, and it stops before the first he has not had in
+  // front of him: what waits under the screen or above it stays unread, and a button takes him there (Codex on 897, and
+  // the independent review of 915: he opened eight, saw three, and the eight were called read)
+  const inFront = new Set(), newBtn = $("#stmNew");
+  const waiting = () => [...list.children].filter((n) => { const m = byId.get(n.dataset.id); return m && !m.own && !m.seen_at; });
+  const nextUnread = () => waiting().find((n) => !inFront.has(n.dataset.id));
+  let marking = false, newWords = "";
+  const markSeen = async () => {
+    if (!list.isConnected || document.hidden) return;
+    const unread = waiting();
+    for (const n of unread) if (!inFront.has(n.dataset.id) && chatInSight(n)) inFront.add(n.dataset.id);
+    const next = nextUnread();
+    newBtn.hidden = !next;
+    list.classList.toggle("has-new", !!next);
+    if (next) {
+      const words = next.getBoundingClientRect().bottom < list.getBoundingClientRect().bottom ? "رسائل لم تقرأها بالأعلى ↑" : "رسائل جديدة بالأسفل ↓";
+      if (newWords !== words) newBtn.textContent = newWords = words;
+    }
+    const last = unread[(next ? unread.indexOf(next) : unread.length) - 1];
+    if (!last || marking) return;
+    marking = true;
+    try {
+      const s = await api(`/api/staff-messages/${encodeURIComponent(last.dataset.id)}/seen`, { method: "POST", body: {} });
+      for (const n of unread) { const m = byId.get(n.dataset.id); if (m) m.seen_at = "seen"; if (n === last) break; }
+      setStaffBadge(s.unread);
+    } catch { return; }                                    // no connection: what he saw is remembered for the next refresh
+    finally { marking = false; }
+    look();                                                // and what came in front of him while that was on its way
+  };
+  const fill = (items) => {
+    byId.clear(); list.replaceChildren(...items.map(node));
+    const n = nextUnread();
+    if (n) show(n); else toEnd();
+  };
   fill(first.items);
   older.hidden = !first.more;
-  await markSeen();
+  const left = new AbortController();                      // the list, or the page on a phone; gone with the conversation
+  let looking = false;                                     // decided in the frame he is given: a place the list only passes on its way is never drawn
+  const look = () => {
+    if (!list.isConnected) { left.abort(); return; }
+    if (!looking) { looking = true; requestAnimationFrame(() => { looking = false; markSeen(); }); }
+  };
+  document.addEventListener("scroll", look, { capture: true, passive: true, signal: left.signal });
+  document.addEventListener("visibilitychange", look, { signal: left.signal });
+  newBtn.addEventListener("click", () => {
+    const n = nextUnread();
+    if (!n) return;
+    newBtn.focus({ preventScroll: true });                 // a phone's keyboard makes room for what he asked to see
+    const at = n.getBoundingClientRect(), box = list.getBoundingClientRect(), rest = at.bottom - box.bottom + 60;
+    if (rest > 0 && at.top < box.top + 40 && at.bottom > box.top + 40) list.scrollTop += Math.min(rest, box.height - 60);   // a long one he is in: on down
+    else show(n);
+    look();
+  });
   older.addEventListener("click", async () => {
     older.disabled = true;
     try {
@@ -13787,54 +13942,74 @@ async function staffTalk(host, person, setTask, drawSide) {
     if ("stmReply" in b.dataset && form) setReply(byId.get(row.dataset.id));
   });
   if (form) {
+    const out = staffOut(person), unsent = $("#stmUnsent"), sending = $("#stmSending"), dueBox = $("#stmDue");
     $("#stmReply button").addEventListener("click", () => setReply(null));
-    form.task.addEventListener("change", () => { $("#stmDue").hidden = !form.task.checked; });
+    form.task.addEventListener("change", () => { dueBox.hidden = !form.task.checked; });
     form.text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
-    form.addEventListener("submit", async (e) => {
+    let returned = false, slow = null;
+    // the words go back before what he is writing now; its reply, task and day only when he is writing nothing
+    const back = (o) => {
+      const more = form.text.value;
+      form.text.value = more.trim() ? `${o.body.text}\n${more}` : o.body.text;
+      if (!more.trim()) {
+        form.task.checked = o.body.task; setDmy(form.due, o.body.due || ""); dueBox.hidden = !o.body.task;
+        setReply(o.reply);
+      }
+    };
+    out.screen = {
+      list,
+      draw: () => {
+        const n = out.items.length;
+        clearTimeout(slow);
+        sending.hidden = true;
+        if (out.busy) slow = setTimeout(() => { sending.hidden = false; }, 400);
+        unsent.hidden = out.busy || !(n || returned);
+        unsent.querySelector("span").textContent = n ? `(${n}) ${out.items.map((o) => `«${o.body.text.slice(0, 40)}»`).join(" · ")}` : "";
+        unsent.querySelector("button").hidden = !n;
+      },
+      sent: (m) => { if (!drawnRow(m.id)) list.append(node(m)); toEnd(); look(); },
+      back: (o) => { returned = true; back(o); },
+      after: async () => { try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ } },     // a colleague's message goes in its place
+    };
+    unsent.querySelector("button").addEventListener("click", () => staffSend(out));
+    form.addEventListener("submit", (e) => {
       e.preventDefault();
-      const btn = form.querySelector("[type=submit]");
-      if (btn.disabled) return;
-      if (!form.text.value.trim()) { toast("اكتب الرسالة أولًا", true); return; }
-      const body = { to: person.id, text: form.text.value, task: form.task.checked,
-        due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
-      // نفس الرسالة بعد انقطاع تُرسل بمفتاحها فلا تُكتب مرتين، وأي تغيير فيها رسالة جديدة
-      const sig = JSON.stringify(body);
-      if (sig !== keyFor) { key = newKey(); keyFor = sig; }
-      btn.disabled = true;
-      $("#stmUnsent").hidden = true;
-      try {
-        const m = await api("/api/staff-messages", { method: "POST", body, _key: key });
-        keyFor = null;
-        form.reset(); setDmy(form.due, ""); $("#stmDue").hidden = true; setReply(null);
-        // the message is saved: a network that drops now must not call it unsent. The refresh first, so a colleague's
-        // message that came before this one is drawn before it
-        try { await refresh(); await drawSide(); } catch { /* التحديث التالي يكمل */ }
-        if (!drawnRow(m.id)) list.append(node(m));
-        list.scrollTop = list.scrollHeight;
-      } catch (err) { $("#stmUnsent").hidden = false; toast(err.message, true); }
-      finally { btn.disabled = false; }
+      if (form.text.value.trim()) {
+        const body = { to: person.id, text: form.text.value, task: form.task.checked,
+          due: form.task.checked ? dmySent(form.due) : null, reply_to: replyTo?.id || null };
+        // a refused one keeps its place; what is on the screen now is not it, if he has to look for it later
+        out.items[returned ? "unshift" : "push"]({ body, reply: replyTo, key: newKey(), had: new Set(byId.keys()), look: false });
+        form.reset(); setDmy(form.due, ""); dueBox.hidden = true; setReply(null);
+      } else if (!out.items.length) { toast("اكتب الرسالة أولًا", true); return; }      // an empty box sends what waits
+      returned = false;
+      staffSend(out);
     });
+    out.screen.draw();                                     // what waited while he was on another screen, or is still going
   }
   async function refresh() {
     const page = await api(url);
+    if (!list.isConnected) return;                         // he left while the answer was on its way: nothing here is read
     const fresh = page.items.filter((m) => !byId.has(m.id));
     if (fresh.length && fresh.length === page.items.length && byId.size) {
-      fill(page.items); older.hidden = !page.more;         // more than a page arrived while the screen was away: no hole
+      await withUnread(page);                              // more than a page arrived while the screen was away: no hole
+      if (!list.isConnected) return;
+      fill(page.items); older.hidden = !page.more;
     } else {
       page.items.forEach((m) => { if (!m.own && m.seen_at && byId.get(m.id)?.seen_at) m.seen_at = byId.get(m.id).seen_at; replace(m); });
       if (fresh.length) {
-        const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+        const atEnd = !list.lastElementChild || chatInSight(list.lastElementChild);
         let next = null;                                   // the server's order, whatever is on the screen already
         for (const m of page.items.slice().reverse()) {
           let row = drawnRow(m.id);
           if (!row) { row = node(m); list.insertBefore(row, next); }
           next = row;
         }
-        if (atEnd) list.scrollTop = list.scrollHeight;
+        if (atEnd) { const n = nextUnread(); if (n) show(n); else toEnd(); }
       }
     }
-    await markSeen();
+    look();
   }
+  look();
   return { refresh, replace };
 }
 
