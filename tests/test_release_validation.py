@@ -43,6 +43,16 @@ class TestReleaseValidation(unittest.TestCase):
             budgets = [c.kwargs['timeout'] for c in run.call_args_list]
             self.assertEqual(budgets, [2700, 300, 300, 300])                  # tests, selftest, init, verify
 
+    def test_a_random_password_that_begins_with_a_dash_is_still_a_password(self):
+        """22/12/2026: 7,088 tests had passed on Windows, and release 40 was red: the password made for the next step was read as an option."""
+        real = subprocess.run
+        def run(args, **kw):
+            return subprocess.CompletedProcess(args, 0) if 'unittest' in args else real(args, **kw)
+        with tempfile.TemporaryDirectory() as temporary, patch('scripts.validate_local_release.subprocess.run', side_effect=run), \
+                patch('scripts.validate_local_release.secrets.token_urlsafe', return_value='-begins-with-a-dash-2026'):
+            report = validate(Path(__file__).resolve().parents[1], Path(temporary) / 'logs')
+        self.assertEqual([(s['name'], s['returncode']) for s in report['steps']], [('tests', 0), ('selftest', 0), ('init', 0), ('verify', 0)])
+
     def test_timeout_is_recorded_and_temporary_database_directory_is_removed(self):
         with tempfile.TemporaryDirectory() as temporary:
             with patch('scripts.validate_local_release.subprocess.run', side_effect=subprocess.TimeoutExpired('synthetic', 1)) as run:
