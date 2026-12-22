@@ -122,7 +122,8 @@ class TestLabelWidthRefusal(APICase):
         self.assertIn("مقاسًا أعرض", caught.exception.message)
 
     def test_every_new_key_translates(self):
-        for key in ("print.label_code_too_wide", "print.label_code_too_wide_a4", "print.label_code_too_wide_max"):
+        for key in ("print.label_code_too_wide", "print.label_code_too_wide_a4", "print.label_code_too_wide_max",
+                    "print.label_code_too_wide_driver"):
             ar = msg(key).format(need="48", have="35", widest="110")
             english = translate(ar)
             self.assertTrue(english, key)

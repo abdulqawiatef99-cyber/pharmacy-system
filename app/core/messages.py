@@ -1310,6 +1310,10 @@ MESSAGES.update({
         "ar": "الكود أطول من عرض الخانة: يحتاج {need} مم والخانة الحالية تعطي {have} مم. اختر شبكة بأعمدة أقل تصل إلى {widest} مم",
         "en": "The code is wider than the cell: it needs {need} mm and the current cell gives {have} mm. Choose a grid with fewer columns up to {widest} mm",
     },
+    "print.label_code_too_wide_driver": {
+        "ar": "الكود أطول من ورق الطابعة في ويندوز: يحتاج {need} مم والورق {have} مم. اختر ورقًا أعرض من «تفضيلات الطباعة» للطابعة في ويندوز",
+        "en": "The code is wider than the printer's paper in Windows: it needs {need} mm and the paper is {have} mm. Choose a wider paper in the printer's «Printing preferences» in Windows",
+    },
     "print.label_code_too_wide_max": {
         "ar": "الكود أطول من أوسع عرض متاح ({widest} مم): يحتاج {need} مم. قصّر كود الصنف ثم أعد الطباعة",
         "en": "The code is wider than the widest width available ({widest} mm): it needs {need} mm. Shorten the item code, then print again",

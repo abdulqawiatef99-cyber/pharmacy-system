@@ -474,18 +474,22 @@ def label_size(cfg: dict, size: str | None = None) -> tuple[float, float]:
         raise ValidationFailed(msg("print.label_size_invalid")) from e
 
 
-def label_refusal(err, w_mm: float, a4: bool = False) -> ValidationFailed:
+def label_refusal(err, w_mm: float, lang: str = "") -> ValidationFailed:
     """The refusal the screen shows for a label that does not fit. Two causes shared one sentence
     («الملصق أصغر...»), so a code too wide was answered with «أوقف بعض الحقول», which cannot make a code
-    narrower: the width refusal now names the width it needs and the control that changes it (جزء ج، 22/12)."""
+    narrower: the width refusal now names the width it needs and the control that changes it (جزء ج، 22/12).
+    In driver mode both come from Windows: its page is the width, its printer preferences the control (Codex, #908)."""
     from . import labels as lb
-    need = getattr(err, "needed_mm", 0)
+    need, a4 = getattr(err, "needed_mm", 0), lang == "a4"
     if not need:
         return ValidationFailed(msg("print.label_too_small"), code="label_too_small")
+    w_mm = getattr(err, "have_mm", w_mm)
     widest = lb.a4_cell(1, 1)[0] if a4 else lb.MAX_W_MM      # the widest width the screen can offer
     need_mm, have_mm, widest_mm = f"{need:g}", f"{round(w_mm, 2):g}", f"{widest:g}"
     if need > widest:
         text = msg("print.label_code_too_wide_max").format(need=need_mm, widest=widest_mm)
+    elif lang == "driver":
+        text = msg("print.label_code_too_wide_driver").format(need=need_mm, have=have_mm)
     elif a4:
         text = msg("print.label_code_too_wide_a4").format(need=need_mm, have=have_mm, widest=widest_mm)
     else:
@@ -541,7 +545,8 @@ def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple
     try:
         img, dropped = lb.render_label(sample, w, h, cfg["label_dpi"], cfg["label_fields"])
     except escpos.PrinterError as e:
-        raise label_refusal(e, w, cfg["label_lang"] == "a4") from e
+        lang = cfg["label_lang"]
+        raise label_refusal(e, w, "" if lang == "driver" and source != "windows" else lang) from e
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue(), dropped, {"size": f"{round(w, 1):g}x{round(h, 1):g}", "source": source}
@@ -708,7 +713,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
         if getattr(e, "needed_mm", 0):
             # A code too wide for the label is the one refusal this path can hand back as advice: the same
             # sentence the browser page and the preview give, with the width it needs (جزء ج، 22/12).
-            raise label_refusal(e, w, cfg["label_lang"] == "a4") from e
+            raise label_refusal(e, w, cfg["label_lang"]) from e
         # The label driver's own Arabic sentences explain what a generic one cannot (the paper size in the
         # driver, the missing Windows printer, the Windows-only case), so they keep their words. Anything
         # else is machine text and never reaches the screen.

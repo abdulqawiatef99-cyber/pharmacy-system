@@ -154,6 +154,7 @@ def bar_module(value: str, w_mm: float, dpi: int) -> int:
     if module < max(2, dots(MIN_MODULE_MM, dpi)):
         err = PrinterError("الكود أطول من عرض الملصق؛ اختر مقاسًا أعرض")
         err.needed_mm = bar_min_mm(value, dpi)     # the screen names the width it needs (جزء ج، 22/12)
+        err.have_mm = w_mm                         # the width it was really drawn on: Windows' page in driver mode
         raise err
     return module
 

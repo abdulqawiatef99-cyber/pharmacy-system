@@ -5257,7 +5257,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
             except lb.PrinterError as err:
-                raise ps.label_refusal(err, w, cfg["label_lang"] == "a4") from err
+                raise ps.label_refusal(err, w, cfg["label_lang"]) from err
             phone = e(data["phone"]) if on["phone"] else ""
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
