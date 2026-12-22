@@ -170,9 +170,9 @@ def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
 
 
 def _lines_say_it(con) -> bool:
-    """Does the old program write what came back on the sold line itself? Its own readable return documents answer:
-    every one of them, twenty or more, is on its line. Then the one with no readable number is on its line as well, and
-    `_invoice` counts it there."""
+    """Does the old program mark the sold line at every return? Its own readable return documents answer: every one of
+    them, twenty or more, has a mark on its line. Then the one with no readable number marked its line as well, and an
+    invoice with no mark on its lines had no return. (A mark says that something came back, not how much.)"""
     from ..dataimport.estock_history import _Arch
     a, t = _Arch(con), "Back_Sales_details"
     lines, extra, params = a.lines()
@@ -188,24 +188,31 @@ def _lines_say_it(con) -> bool:
     return n >= SAID and said == n
 
 
-def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, products: set[str]) -> None:
+def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, lines: list[dict]) -> None:
     """Refuses while a return with no readable invoice number can be this invoice's: a refund here might be its second.
 
-    What such a row still says is used: its other half (the head of the lines, or the lines of the head) names the
-    invoice; it came back of a product this invoice does not hold; or it came back before this invoice was sold."""
-    if not loose or _lines_say_it(con):
+    What such a row still says is used, as long as it does not contradict itself: its other half (the head of the lines,
+    or the lines of the head) names the invoice; it came back of a product this invoice does not hold; or it came back
+    before this invoice was sold. And where the old program marks the sold line at every return, a line of that product
+    with no mark had none; one that has a mark is held, for how much of it is this row's, and its money, are not known."""
+    if not loose:
         return
-    known = {_number(r["product_id"]) for r in _rows(con, "Products", {})} if _has(con, "Products") else set()
+    of = lambda ls: {_ident(l.get("product_id")) for l in ls}   # noqa: E731
+    products, marked = of(lines), of(l for l in lines if (_dec(l.get("back_amount")) or 0) != 0)
+    marks = _lines_say_it(con)
+    known = ({_number(r["product_id"]) for r in _rows(con, "Products", {})} if _has(con, "Products") else set()) - {None}
+    first = max("2000", min((str(h["insert_date"])[:4] for h in _rows(con, "Sales_header", {}) if h.get("insert_date")), default=""))
     for t, r in loose:
         other = next(x for x in RETURN_TABLES if x != t)
         doc = _number(r.get("back_sales_id"))
+        pid, at = _number(r.get("product_id")), str(r.get("insert_date") or "")[:10]
         named = {_number(x.get("sales_id")) for x in _rows(con, other, {"back_sales_id": doc})} - {None} if doc else set()
-        if named:
+        if named and (pid not in known or any(pid in of(_local_lines(con, n)) for n in named)):
             ours = sales_id in named
         else:
-            pid, at = _number(r.get("product_id")), str(r.get("insert_date") or "")[:10]
             ours = not (pid in known and pid not in products) and \
-                not (day and "2000" <= at[:4] <= "2100" and len(at) == 10 and at < day)
+                not (day and len(at) == 10 and first <= at[:4] and at < day) and \
+                not (marks and not (marked & {pid} if pid in known else marked))
         if ours:
             raise Conflict(msg("estock.loose_return"), code="estock_history_quarantined",
                            details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
@@ -229,7 +236,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         h = heads[0]
         items, customers = _map(con, "items"), _map(con, "customers")
         lines = _local_lines(con, sales_id)
-        _loose_returns(con, loose, sales_id, str(h.get("insert_date") or "")[:10], {_ident(l.get("product_id")) for l in lines})
+        _loose_returns(con, loose, sales_id, str(h.get("insert_date") or "")[:10], lines)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})

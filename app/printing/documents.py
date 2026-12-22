@@ -269,6 +269,6 @@ def print_shift_slip(db: Database, ctx: Context, shift_id: str) -> dict:
 def print_supplier_return(db: Database, ctx: Context, return_id: str) -> dict:
     from . import settings as rs
     from ..procurement import returns
-    r = returns.get(db, ctx, return_id)
+    r = returns.get(db, ctx, return_id, on_paper=True)
     cfg = rs.get(db, ctx.org_id)
     return _send(db, ctx, supplier_return_rows(_org(db, ctx), r, cfg), cfg, "print.supplier_return", "supplier_return", return_id)

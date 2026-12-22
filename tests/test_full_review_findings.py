@@ -2,13 +2,17 @@
 off, a hidden item named through four doors, and requests of a wrong shape that answered 500. Synthetic data only."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from decimal import Decimal
+from unittest import mock
 from uuid import uuid4
 
-from app.catalog import service as cat
+from app.catalog import service as cat, suggest_sections
 from app.core import people
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import DomainError, Forbidden, NotFound, ValidationFailed
 from app.finance import expenses, payroll, schedules
+from app.inventory import service as inventory
 from app.printing import documents, settings as receipt
 from app.procurement import returns
 from app.purchasing.service import Purchasing
@@ -28,25 +32,71 @@ def month(ahead: int) -> str:
 
 
 class TestASupplierReturnTypedAsZero(BoxReturns):
-    def back(self, note=None, **value):
-        return returns.create(self.db, self.ctx, self.sup, [{"item_id": self.item, "batch_id": self.batch(), "qty_packs": 2,
-                                                             "reason": "expired", **value}], note)
+    def back(self, note=None, ctx=None, **line):
+        return returns.create(self.db, ctx or self.ctx, self.sup, [{"item_id": self.item, "batch_id": self.batch(), "qty_packs": 2,
+                                                                    "reason": "expired", **line}], note, explicit_unit_values=True)
 
-    def test_it_needs_its_reason(self):
-        """Two boxes bought at 32.00 left the shelf and the supplier was still owed 320.00, with no question asked."""
+    def told(self):
+        n = self.db.one("SELECT severity, body FROM notifications WHERE kind='supplier_return' ORDER BY rowid DESC LIMIT 1")
+        a = self.db.one("SELECT after_json FROM audit_log WHERE action='supplier.return' ORDER BY rowid DESC LIMIT 1")
+        return n["severity"], n["body"], json.loads(a["after_json"])["for_nothing"]
+
+    def asked(self, worth, **line):
+        with self.assertRaises(ValidationFailed) as refused:
+            self.back(**line)
+        self.assertEqual((refused.exception.code, refused.exception.details["worth"]), ("zero_reason_required", worth))
+        self.assertIn(f"{worth / 100:.2f}", refused.exception.message)
+
+    def test_it_needs_a_reason_of_its_own(self):
+        """Two boxes bought at 32.00 left the shelf and the supplier was still owed 320.00, with no question asked. The
+        note is not the reason: it is usually the representative's name (independent review of 922)."""
         for value in ({"box_value": 0}, {"unit_value": 0}):
-            for note in (None, "", " . "):
-                with self.subTest(value=value, note=note), self.assertRaises(ValidationFailed) as refused:
-                    self.back(note, **value)
-                self.assertEqual(refused.exception.code, "reason_required")
-                self.assertIn("64.00", refused.exception.message)
+            for why in ({}, {"zero_reason": None}, {"zero_reason": " . "}, {"note": "محمد"}):
+                with self.subTest(value=value, why=why):
+                    self.asked(6400, **value, **why)
         self.assertEqual((self.on_hand(), self.balance()), (200, 32000))
-        done = self.back("اتفقنا إنها من غير قيمة", box_value=0)
+        done = self.back("محمد", box_value=0, zero_reason="المورد لا يعوّض هذه التشغيلة")
         self.assertEqual((done["total"], self.on_hand(), self.balance()), (0, 160, 32000))
+        severity, body, kept = self.told()
+        self.assertEqual((severity, kept), ("warning", [{"item_id": self.item, "worth": 6400, "why": "المورد لا يعوّض هذه التشغيلة"}]))
+        self.assertIn("المورد لا يعوّض هذه التشغيلة", body)
+
+    def test_one_reason_does_not_answer_for_another_line(self):
+        other = cat.create_item(self.db, self.ctx, {"name_en": "Second tab", "pack_size": 1, "public_price": 1000})
+        with self.db.transaction():
+            inventory.post_movement(self.db, self.ctx, item_id=other, qty_delta=5, movement_type="opening", unit_cost=Decimal("8"))
+        lines = [{"item_id": self.item, "batch_id": self.batch(), "qty_packs": 1, "reason": "expired", "box_value": 0, "zero_reason": "بلا تعويض"},
+                 {"item_id": other, "qty_base": 1, "reason": "expired", "unit_value": 0}]
+        with self.assertRaises(ValidationFailed) as refused:
+            returns.create(self.db, self.ctx, self.sup, lines, explicit_unit_values=True)
+        self.assertEqual((refused.exception.code, refused.exception.details["item_id"]), ("zero_reason_required", other))
+        self.assertEqual(self.on_hand(), 200)
 
     def test_a_value_or_none_asks_nothing(self):
         self.assertEqual(self.back(box_value=1)["total"], 2)
         self.assertEqual(self.back()["total"], 6400)
+        self.assertEqual(self.told()[::2], ("info", None))
+
+    def test_an_item_with_no_cost_and_nothing_typed(self):
+        """It went out at 0.00 with no word."""
+        bare = cat.create_item(self.db, self.ctx, {"name_en": "Bare tab", "pack_size": 1, "public_price": 5500})
+        with self.db.transaction():
+            inventory.post_movement(self.db, self.ctx, item_id=bare, qty_delta=5, movement_type="opening")
+        line = {"item_id": bare, "batch_id": None, "qty_packs": 1}
+        with self.assertRaises(ValidationFailed) as refused:
+            self.back(**line)
+        self.assertEqual((refused.exception.code, refused.exception.details), ("value_required", {"item_id": bare}))
+        self.assertEqual(self.back(**line, box_value=2000)["total"], 2000)
+        self.assertEqual(self.back(**line, box_value=0)["total"], 0)
+        self.assertEqual((self.told()[0], self.told()[2]), ("warning", [{"item_id": bare, "worth": None, "why": None}]))
+        # a person who may return and does not see values is not stopped: the owner is told
+        uid = people.add_user(self.db, self.ctx, username="pharma1", full_name="P", password=PW, role_code="pharmacist")
+        for perm, mode in (("purchases.approve", "grant"), ("purchases.return_by_box", "grant"), ("costs.read", "deny"), ("suppliers.pay", "deny")):
+            people.set_exception(self.db, self.ctx, uid, perm, mode)
+        self.back(ctx=self.login("pharma1", PW), **line)
+        severity, body, kept = self.told()
+        self.assertEqual((severity, kept), ("warning", [{"item_id": bare, "worth": None, "why": None}]))
+        self.assertIn("ليس له تكلفة", body)
 
 
 class TestMonthsFarOff(APICase):
@@ -68,6 +118,35 @@ class TestMonthsFarOff(APICase):
         for near in (month(-3), month(0), month(12)):
             payroll.add_advance(self.db, self.ctx, self.uid, 10000, near, None, "drawer")
         self.assertEqual(self.drawer(), 70000)
+
+    def test_a_salary(self):
+        """The salary of 2099-01, with a bonus of 500.00, was approved and paid from the drawer (independent review of 922)."""
+        for far in ("1999-01", "2099-01", month(-13), month(13)):
+            with self.subTest(far), self.assertRaises(ValidationFailed) as refused:
+                payroll.approve(self.db, self.ctx, self.uid, far, bonus=50000)
+            self.assertEqual(refused.exception.code, "far_month")
+        for near in (month(-12), month(0), month(12)):
+            payroll.approve(self.db, self.ctx, self.uid, near, bonus=1000)
+            payroll.pay(self.db, self.ctx, self.uid, near, "drawer")
+        self.assertEqual(self.drawer(), 97000)
+
+    def test_the_first_month_of_a_scheduled_expense(self):
+        """1999-01 was saved, offered as late and paid; 2099-01 was saved and never came up (independent review of 922)."""
+        cat_id = self.db.one("SELECT id FROM expense_categories WHERE org_id=? LIMIT 1", (self.ctx.org_id,))["id"]
+        item = lambda start, sid=None, **more: schedules.save(self.db, self.ctx, {     # noqa: E731
+            "name": "إيجار", "category_id": cat_id, "amount": 1000, "day_of_month": 1, "start_month": start, "paid_from": "drawer", **more}, sid)
+        for far in ("1999-01", "2099-01", month(-13), month(13)):
+            with self.subTest(far), self.assertRaises(ValidationFailed) as refused:
+                item(far)
+            self.assertEqual(refused.exception.code, "far_month")
+        sid = item(month(-12))["id"]
+        item(month(12))
+        # an item that is years old by now is still edited, with the first month it has
+        with self.db.transaction():
+            self.db.execute("UPDATE expense_schedules SET start_month=? WHERE id=?", (month(-40), sid))
+        self.assertEqual(item(month(-40), sid, amount=2000)["amount"], 2000)
+        with self.assertRaises(ValidationFailed):
+            item(month(-41), sid)
 
     def test_a_scheduled_expense(self):
         s = {"start_month": month(0), "every_months": 1}
@@ -98,6 +177,54 @@ class TestAHiddenItemIsNotNamed(BoxReturns):
                 self.assertIn("صنف مخفي", str(line))
             self.assertIn("Box tab", str(read(self.ctx)[0]))
 
+    def pharmacist(self):
+        uid = people.add_user(self.db, self.ctx, username="pharma1", full_name="P", password=PW, role_code="pharmacist")
+        people.set_exception(self.db, self.ctx, uid, "purchases.approve", "grant")
+        a = self.login("pharma1", PW)
+        self.assertTrue(a.can("purchases.read") and a.can("purchases.approve") and a.can("items.write") and not a.can("items.hidden"))
+        return a
+
+    def test_the_four_doors_that_were_left(self):
+        """Independent review of 922: the invoice to return from, the refusal of too many boxes, the price review of an
+        approved invoice, and the suggested sections."""
+        a = self.pharmacist()
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET hidden=1, public_price=5000, dosage_form='tablet', category_id=NULL WHERE id=?", (self.item,))
+            if not self.db.one("SELECT 1 FROM categories WHERE name=? AND org_id=?", (suggest_sections.MEDICINES, self.ctx.org_id)):
+                self.db.execute("INSERT INTO categories (id, org_id, name, no_return) VALUES ('med',?,?,0)", (self.ctx.org_id, suggest_sections.MEDICINES))
+        sections = lambda c: suggest_sections.suggest(self.db, c)      # noqa: E731
+        for read in (lambda c: returns.from_invoice(self.db, c, self.sup, "INV-1")["lines"], lambda c: self.p.price_review(c, self.inv)["changes"]):
+            self.assertIn("صنف مخفي", str(read(a)))
+            self.assertNotIn("Box tab", str(read(a)))
+            self.assertIn("Box tab", str(read(self.ctx)))
+        self.assertNotIn("Box tab", str(sections(a)))
+        self.assertIn("Box tab", str(sections(self.ctx)))
+        with self.assertRaises(DomainError) as refused:
+            returns.create_from_invoice(self.db, a, self.sup, self.inv, [{"purchase_line_id": self.line["id"], "paid_units": 220, "reason": "expired"}])
+        self.assertIn("صنف مخفي", refused.exception.message)
+        self.assertNotIn("Box tab", refused.exception.message)
+
+    def test_the_paper_the_supplier_signs_names_the_goods(self):
+        a = self.pharmacist()
+        done = returns.create(self.db, a, self.sup, [{"item_id": self.item, "batch_id": self.batch(), "qty_packs": 1, "reason": "expired"}])
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (self.item,))
+        self.http_login("pharma1", PW)
+        self.assertNotIn("Box tab", self.c.get(f"/api/supplier-returns/{done['id']}", headers=H).text)
+        self.assertIn("Box tab", self.c.get(f"/supplier-return/{done['id']}", headers=H).text)
+        with mock.patch("app.printing.documents._send", side_effect=lambda db, ctx, rows, *a: rows):
+            self.assertIn("BOX TAB", str(documents.print_supplier_return(self.db, a, done["id"])))
+
+    def test_a_new_item_is_not_saved_hidden_by_who_may_not_hide(self):
+        """It was saved, and the answer was «غير موجود»: he would type it again."""
+        a = self.pharmacist()
+        people.set_exception(self.db, self.ctx, a.user_id, "items.price", "grant")
+        a, before = self.login("pharma1", PW), self.db.one("SELECT count(*) n FROM items")["n"]
+        with self.assertRaises(Forbidden):
+            cat.create_item(self.db, a, {"name_en": "Betatest 10mg", "pack_size": 1, "public_price": 1000, "hidden": True})
+        self.assertEqual(self.db.one("SELECT count(*) n FROM items")["n"], before)
+        cat.create_item(self.db, a, {"name_en": "Betatest 10mg", "pack_size": 1, "public_price": 1000, "hidden": False})
+
     def test_the_draft_he_types_keeps_its_names(self):
         draft = self.p.create_manual(self.ctx, supplier_id=self.sup)
         self.p.add_line(self.ctx, draft, {"item_id": self.item, "qty": 1}, self.p.get(self.ctx, draft)["invoice"]["version"])
@@ -126,7 +253,7 @@ class TestAWrongShapeIsRefusedInWords(APICase):
                 ("stock_movements", "supplier_ledger", "customer_ledger", "expenses", "supplier_returns", "purchase_invoice_lines")]
 
     def refused(self, method, path, body):
-        r = self.c.request(method, path, json=body, headers=self.key())
+        r = self.c.request(method, path, content=json.dumps(body), headers={**self.key(), "Content-Type": "application/json"})
         self.assertIn(r.status_code, (400, 409, 422), (method, path, body, r.status_code, r.text[:200]))
         self.assertRegex(r.json()["error"]["message"], "[\u0600-\u06ff]")
 
@@ -164,8 +291,22 @@ class TestAWrongShapeIsRefusedInWords(APICase):
                     {"item_id": self.pan, "qty_packs": 1, "reason": "expired", field: bad}]})
         self.assertEqual(self.rows(), before, "a refused request wrote something")
 
+    def test_other_names_and_what_no_text_can_be(self):
+        """What the independent review of 922 found left: a list or a number under other names, half of a character, a
+        number of thousands of digits, and bytes that are no text."""
+        for method, path, body in (("POST", "/api/sales", {"customer_id": ["x"]}), ("POST", "/api/purchases", {"supplier_id": ["x"]}),
+                                   ("POST", "/api/customers", {"name": "Two", "notes": ["x"]}), ("POST", "/api/customers", {"name": "Two", "phone": 5}),
+                                   ("POST", f"/api/suppliers/{self.sup}/pay", {"amount": 100, "method": "drawer", "ref": ["x"]}),
+                                   ("POST", "/api/customers", {"name": "a\ud83d"}), ("POST", "/api/customers", {"name": "x", "tags": ["\udc00"]})):
+            self.refused(method, path, body)
+        for raw in (b'{"amount": ' + b"9" * 4400 + b"}", b'{"name": "\xff\xfe"}'):
+            r = self.c.post("/api/customers", content=raw, headers={**self.key(), "Content-Type": "application/json"})
+            self.assertEqual(r.status_code, 422, r.text[:200])
+        ok = self.c.post("/api/customers", json={"name": "وردة 🌹", "notes": "x"}, headers=self.key())
+        self.assertEqual(ok.status_code, 201, ok.text[:200])
+
     def test_the_reads(self):
-        for path in ("/api/sales?day=x", "/api/sales/summary?day=x", "/api/sales?no=" + "9" * 23,
+        for path in ("/api/sales?day=2026-12-22T99:99", "/api/sales?day=x", "/api/sales/summary?day=x", "/api/sales?no=" + "9" * 23,
                      "/api/money/movements?from=9999-12-31", "/api/money/summary?from=9999-12-31",
                      "/api/reports/day-review?day=9999-12-31"):
             with self.subTest(path):
@@ -176,7 +317,6 @@ class TestAWrongShapeIsRefusedInWords(APICase):
             self.assertEqual(self.c.get(path, headers=H).status_code, 200, path)
 
     def test_a_fault_of_the_program_stays_a_fault(self):
-        from unittest import mock
         with mock.patch.object(Sales, "day_summary", side_effect=ValueError("a real one")), self.assertLogs("pharm", "ERROR"):
             r = self.c.get(f"/api/sales/summary?day={local_today()}", headers=H)
         self.assertEqual(r.status_code, 500)
@@ -187,6 +327,10 @@ class TestAWrongShapeIsRefusedInWords(APICase):
         rows = documents.shift_rows("P", CashDrawer(self.db).report(self.ctx, shift), receipt.get(self.db, self.ctx.org_id))
         self.assertIn("المتوقع في الخزينة", [r[1] for r in rows])
         self.assertNotIn("المعدود", [r[1] for r in rows])
+        self.http_login()
+        page = self.c.get(f"/shift-report/{shift}", headers=H)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("المعدود", page.text)
 
 
 if __name__ == "__main__":

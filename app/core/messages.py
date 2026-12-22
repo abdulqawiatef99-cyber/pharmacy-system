@@ -2432,12 +2432,24 @@ MESSAGES.update({
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
     },
     "returns.zero_value_reason": {
-        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، وهذه الكمية مشتراة بـ {amount} ج: اكتب القيمة، أو اكتب السبب في الملاحظة",
-        "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP: type the value, or write the reason in the note",
+        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، وهذه الكمية مشتراة بـ {amount} ج. اكتب سبب إرجاعها بلا قيمة، أو ارجع واكتب القيمة",
+        "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP. Write why it goes back for nothing, or go back and type the value",
+    },
+    "returns.value_needed": {
+        "ar": "«{name}»: ليس له تكلفة مسجلة، فاكتب قيمة المرتجع (أو اكتب صفرًا إذا كان يرجع بلا قيمة)",
+        "en": "“{name}”: it has no recorded cost, so type the value of the return (or type zero if it goes back for nothing)",
     },
     "payroll.advance_far_month": {
         "ar": "شهر السلفة بعيد: اختر شهرًا من آخر ثلاثة شهور إلى سنة قادمة",
         "en": "The month of the advance is far off: choose one between three months ago and a year from now",
+    },
+    "payroll.far_month": {
+        "ar": "شهر الراتب بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The month of the salary is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_start": {
+        "ar": "أول شهر بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The first month is far off: choose one between a year ago and a year from now",
     },
     "expenses.schedule_far_month": {
         "ar": "الشهر بعيد: يمكن دفع المصروف المجدول لسنة قادمة على الأكثر",
