@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import defaultdict
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -29,6 +28,7 @@ from ..core.clock import local_today
 
 REF = "estock_sale_return"
 ACTION = "estock.sale_return"
+SCALE = "in_sold_units"       # on a return's record: its lines count the unit that was really sold (a sachet is 1 of 24)
 COST_Q = Decimal("0.000001")
 
 
@@ -111,14 +111,36 @@ def _map(con, kind: str) -> dict[str, str]:
     return {r[0]: r[1] for r in con.execute(f'SELECT estock_id, program_id FROM "map_{kind}"')}
 
 
-QUARANTINE_TABLES = ("Sales_header", "Sales_details", "Branches_sales_details", "Back_sales_header", "Back_Sales_details")
+RETURN_TABLES = ("Back_sales_header", "Back_Sales_details")
+QUARANTINE_TABLES = ("Sales_header", "Sales_details", "Branches_sales_details", *RETURN_TABLES)
+SAID = 20          # readable return documents, every one of them on its sold line too, before the lines are believed
 
 
-def _quarantine_guard(con, sales_id: str) -> None:
+def _number(v) -> str | None:
+    """An id that can be one: whole, above zero, and one the old program could have counted to."""
+    d = _dec(v)
+    return str(int(d)) if d is not None and d == d.to_integral_value() and 0 < d < 2 ** 53 else None
+
+
+def _day(v) -> str:
+    """The day of a row, when it can be one. A damaged day (2026-00-00) reads as text before any other and says nothing
+    of what came before what, so it frees no invoice (Codex on 922)."""
+    text = str(v or "")[:10]
+    try:
+        return text if date.fromisoformat(text).isoformat() == text else ""
+    except ValueError:
+        return ""
+
+
+def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
     """A row of this invoice (its lines or a return of it) was quarantined at the move (impossible values, #380):
-    what was sold or already returned is not known, so no refund is made (Codex on #380). A quarantined row
-    whose invoice id itself is unreadable could be any invoice: then no old invoice is refunded."""
-    unknown, ids, clash = False, set(), set()
+    what was sold or already returned is not known, so no refund is made (Codex on #380).
+
+    Answers the quarantined RETURNS whose invoice number cannot be read: `_loose_returns` says whether one of them can
+    be this invoice's. A sale's head or line with no readable number holds nobody else: this invoice has its own, and an
+    unknown line of it would only add to what may come back. One such row had refused every old invoice in the pharmacy
+    (40 of 40 tried on 22/12/2026)."""
+    loose, ids, clash = [], set(), set()
     # only this pharmacy's lines count (Codex on #381), as _local_lines reads them: Sales_details when it was read,
     # else this branch's rows of the Branches_ mirror; another branch's quarantined row says nothing about ours
     local_details = _local_read(con)
@@ -132,39 +154,87 @@ def _quarantine_guard(con, sales_id: str) -> None:
             continue
         if t == "Branches_sales_details" and local_details:
             continue                                   # the local lines are Sales_details: the mirror is not used
-        cols = {r[1].lower(): r[1] for r in con.execute(f'PRAGMA table_info("q_{t}")')}
-        if "sales_id" not in cols:
-            unknown = True
-            continue
-        mirror = t == "Branches_sales_details" and branch is not None and "branch_id" in cols
-        sel = f'"{cols["sales_id"]}"' + (f', "{cols["branch_id"]}"' if mirror else ", NULL")
         # an exact second copy of a row (Codex on #385) is set apart and read once: it hides nothing
-        for v, b, why in con.execute(f'SELECT {sel}, _reason FROM "q_{t}" WHERE coalesce(_reason, \'\') <> ?',
-                                     (COPY_REASON,)):
-            if mirror and _ident(b) != branch:
-                bd = _dec(b)
+        for row in con.execute(f'SELECT * FROM "q_{t}" WHERE coalesce(_reason, \'\') <> ?', (COPY_REASON,)):
+            r = {k.lower(): row[k] for k in row.keys()}
+            if t == "Branches_sales_details" and branch is not None and "branch_id" in r and _ident(r["branch_id"]) != branch:
+                bd = _dec(r["branch_id"])
                 # a readable other branch is not ours; an impossible id (the importer's rule, #383 review) keeps the hold
                 if bd is not None and bd == bd.to_integral_value() and -1 <= bd <= 2 ** 53:
                     continue
-            d = _dec(v)
-            if d is None or d != d.to_integral_value() or not (0 < d < 2 ** 53):
-                unknown = True
+            of = _number(r.get("sales_id"))
+            if of is None:
+                if t in RETURN_TABLES:
+                    loose.append((t, r))
             else:
-                ids.add(str(int(d)))
-                if why == CONFLICT_REASON:
-                    clash.add(str(int(d)))
-    if sales_id in clash and not unknown:
+                ids.add(of)
+                if r["_reason"] == CONFLICT_REASON:
+                    clash.add(of)
+    if sales_id in clash:
         raise Conflict(msg("estock.dup_invoice"),
                        code="estock_history_duplicate")
-    if unknown or sales_id in ids:
+    if sales_id in ids:
         raise Conflict(msg("estock.impossible_line"), code="estock_history_quarantined",
-                       details={"invoice": sales_id, "all_invoices": unknown})
+                       details={"invoice": sales_id, "all_invoices": False})
+    return loose
+
+
+def _lines_say_it(con) -> bool:
+    """Does the old program mark the sold line at every return? Its own readable return documents answer: every one of
+    them, twenty or more, has a mark on its line. Then the one with no readable number marked its line as well, and an
+    invoice with no mark on its lines had no return. (A mark says that something came back, not how much.)"""
+    from ..dataimport.estock_history import _Arch
+    a, t = _Arch(con), "Back_Sales_details"
+    lines, extra, params = a.lines()
+    if not (a.has(t) and a.has(lines)):
+        return False
+    of = {n: (a.col(t, n, "b"), a.col(lines, n, "l")) for n in ("sales_id", "product_id")}
+    back = a.col(lines, "back_amount", "l")
+    if "NULL" in (back, *of["sales_id"], *of["product_id"]):
+        return False
+    n, said = con.execute(
+        f'SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM "e_{lines}" l WHERE {of["sales_id"][1]}={of["sales_id"][0]}'
+        f' AND {of["product_id"][1]}={of["product_id"][0]} AND CAST({back} AS REAL)>0{extra})), 0) FROM "e_{t}" b', params).fetchone()
+    return n >= SAID and said == n
+
+
+def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, lines: list[dict]) -> None:
+    """Refuses while a return with no readable invoice number can be this invoice's: a refund here might be its second.
+
+    What such a row still says is used, as long as it does not contradict itself: its other half (the head of the lines,
+    or the lines of the head) names the invoice; it came back of a product this invoice does not hold; or it came back
+    before this invoice was sold. And where the old program marks the sold line at every return, a line of that product
+    with no mark had none; one that has a mark is held, for how much of it is this row's, and its money, are not known."""
+    if not loose:
+        return
+    of = lambda ls: {_ident(l.get("product_id")) for l in ls}   # noqa: E731
+    products, marked = of(lines), of(l for l in lines if (_dec(l.get("back_amount")) or 0) != 0)
+    marks = _lines_say_it(con)
+    known = ({_number(r["product_id"]) for r in _rows(con, "Products", {})} if _has(con, "Products") else set()) - {None}
+    first = max("2000", min((str(h["insert_date"])[:4] for h in _rows(con, "Sales_header", {}) if h.get("insert_date")), default=""))
+    for t, r in loose:
+        other = next(x for x in RETURN_TABLES if x != t)
+        doc = _number(r.get("back_sales_id"))
+        pid, at = _number(r.get("product_id")), _day(r.get("insert_date"))
+        named = {_number(x.get("sales_id")) for x in _rows(con, other, {"back_sales_id": doc})} - {None} if doc else set()
+        if named and (pid not in known or any(pid in of(_local_lines(con, n)) for n in named)):
+            ours = sales_id in named
+        else:
+            ours = not (pid in known and pid not in products) and \
+                not (day and at and first <= at[:4] and at < day) and \
+                not (marks and not (marked & {pid} if pid in known else marked))
+        if ours:
+            raise Conflict(msg("estock.loose_return"), code="estock_history_quarantined",
+                           details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
-    """Everything a return needs, read from the archive (no write)."""
+    """Everything a return needs, read from the archive (no write). A line's amount counts the unit it was sold in
+    (estock_units): 3 sachets of a 24-sachet box are 3 base units at a twenty-fourth of the box's cost, not 72."""
+    from ..dataimport.estock_history import _Arch
+    from ..dataimport.estock_units import COLUMNS, SoldUnits
     with closing(_archive(db, ctx)) as con:
-        _quarantine_guard(con, sales_id)
+        loose = _quarantine_guard(con, sales_id)
         heads = _rows(con, "Sales_header", {"sales_id": sales_id})
         if not heads:
             raise NotFound(msg("estock.not_in_history"))
@@ -176,15 +246,12 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         h = heads[0]
         items, customers = _map(con, "items"), _map(con, "customers")
         lines = _local_lines(con, sales_id)
+        _loose_returns(con, loose, sales_id, _day(h.get("insert_date")), lines)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
-    # E-Stock's return documents name the product, not the line: what they hold beyond the lines' own
-    # back_amount is spread over that product's lines in order, once (#346 review), never on each line
-    extra: dict[str, Decimal] = defaultdict(Decimal)
-    for b in back_lines:
-        extra[_ident(b.get("product_id"))] += _dec(b.get("back_amount")) or 0
-    for l in lines:
-        extra[_ident(l.get("product_id"))] -= _dec(l.get("back_amount")) or 0
+        units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
+    # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
+    old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
     keys = [_ident(l.get("details_id")) or str(n) for n, l in enumerate(lines, start=1)]
     if len(set(keys)) != len(keys):
@@ -196,20 +263,17 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         iid = items.get(pid)
         item = db.one("SELECT id, pack_size, is_service, coalesce(name_en, name_ar) name FROM items WHERE id=? AND org_id=?",
                       (iid, ctx.org_id)) if iid else None
-        amt, back = _dec(l.get("amount")) or Decimal(0), _dec(l.get("back_amount")) or Decimal(0)
-        take = max(Decimal(0), min(extra[pid], amt - back))
-        extra[pid] -= take
-        ts = _dec(l.get("total_sell"))
-        net = ts if ts is not None else amt * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
+        o, ts = old[n - 1], _dec(l.get("total_sell"))
+        net = ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
         pack = item["pack_size"] if item else 1
-        sold, ret = amt * pack, (back + take) * pack
+        sold, ret = o.sold * pack, (o.back + o.more) * pack
+        whole = lambda v: int(v) if o.known and v.denominator == 1 else None   # noqa: E731 - a guessed unit moves no stock
         out_lines[key] = {
             "line_key": key, "product_id": pid, "item_id": item["id"] if item else None, "item": item["name"] if item else None,
-            "is_service": bool(item["is_service"]) if item else False, "pack": pack,
-            "sold_units": int(sold) if sold == sold.to_integral_value() else None,
-            "estock_returned_units": int(ret) if ret == ret.to_integral_value() else None,
+            "is_service": bool(item["is_service"]) if item else False, "pack": pack, "per_box": o.per_box,
+            "sold_units": whole(sold), "estock_returned_units": whole(ret),
             "net": _piasters(net), "expiry": str(l.get("exp_date") or "")[:10] or None,
-            "unit_cost": ((_dec(l.get("buy_price")) or 0) / pack).quantize(COST_Q, ROUND_HALF_UP)
+            "unit_cost": ((_dec(l.get("buy_price")) or 0) * o.per_box / pack).quantize(COST_Q, ROUND_HALF_UP)
             if _dec(l.get("buy_price")) is not None and _dec(l.get("buy_price")) >= 0 else None,
             "batch_no": f"{_ident(h.get('store_id'))}-{_ident(l.get('counter_id'))}" if _ident(l.get("counter_id")) else None}
     net = _dec(h.get("total_bill_net")) or Decimal(0)
@@ -229,10 +293,17 @@ def _program_history(db: Database, ctx: Context, sales_id: str) -> list[dict]:
         " ORDER BY rowid", (ctx.org_id, ACTION, sales_id))]
 
 
-def _returned_in_program(hist: list[dict], key: str) -> int:
+def returned_units(record: dict, key: str, per_box: int) -> int:
+    """Units of the line one of the program's returns took back. A return recorded before 22/12/2026 counted every sold
+    sachet as a whole box's units (SCALE is not on it): its number is brought to the units that really came back."""
+    n = int((record.get("lines") or {}).get(key, 0))
+    return n if record.get(SCALE) else -(-n // per_box)
+
+
+def _returned_in_program(hist: list[dict], key: str, per_box: int) -> int:
     """Units of the line the program already took back, from the audit records of its returns: a service line
     has no stock movement, so the movements cannot count it (#346 review)."""
-    return sum(int(hh.get("lines", {}).get(key, 0)) for hh in hist)
+    return sum(returned_units(hh, key, per_box) for hh in hist)
 
 
 def invoice_lines(db: Database, ctx: Context, sales_id: str) -> list[dict]:
@@ -244,7 +315,7 @@ def invoice_lines(db: Database, ctx: Context, sales_id: str) -> list[dict]:
     for k, l in inv["lines"].items():
         refunded = sum(int(hh.get("line_refunds", {}).get(k, 0)) for hh in hist)
         out.append({**{x: l[x] for x in ("line_key", "item_id", "item", "sold_units", "net", "expiry")},
-                    "returned_units": (l["estock_returned_units"] or 0) + _returned_in_program(hist, k),
+                    "returned_units": (l["estock_returned_units"] or 0) + _returned_in_program(hist, k, l["per_box"]),
                     "refunded_in_program": refunded})
     return out
 
@@ -313,7 +384,7 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
                                          "label": f"مرتجع صنف من قسم «{nr['name']}»"})
             if l["sold_units"] is None or l["estock_returned_units"] is None:
                 raise ValidationFailed(msg("estock.fractional_line"), code="fractional_line")
-            done = l["estock_returned_units"] + _returned_in_program(hist, str(k))
+            done = l["estock_returned_units"] + _returned_in_program(hist, str(k), l["per_box"])
             left_units = l["sold_units"] - done
             if q > left_units:
                 raise Conflict(msg("estock.return_exceeds_sold").format(qty=max(0, left_units)), code="return_exceeds_sold",
@@ -367,6 +438,6 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
                                 note=f"مرتجع فاتورة إي ستوك {sales_id}")
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
-                     after={**out, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
+                     after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
                             "customer_id": inv["customer_id"]})
     return out

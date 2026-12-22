@@ -7,6 +7,7 @@ holds invoices; a gap with no invoices changes nothing. Synthetic data only."""
 from datetime import date, timedelta
 
 from app.core.errors import Conflict
+from app.core.messages import day_read
 from app.db import new_id
 from app.reports import hikma_claim as hk
 from tests.helpers import today
@@ -52,7 +53,7 @@ class TestClaimGap(SalesCase):
         with self.assertRaises(Conflict) as e:
             hk.issue(self.db, self.ctx, "shibin", r["from"], r["to"], expected=r["fingerprint"])
         self.assertEqual(e.exception.code, "claim_gap")
-        self.assertIn(self.day(9), str(e.exception))       # the day to start the period from
+        self.assertIn(day_read(self.day(9)), str(e.exception))       # the day to start the period from
         self.assertEqual(self.claims(), 1)                 # nothing recorded
         # the period started the day after the claim before it: no gap, both invoices in, and it is recorded
         whole = hk.claim(self.db, self.ctx, "shibin", self.day(9), self.day(1))

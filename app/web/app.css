@@ -211,7 +211,27 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
    sits below it on the page, as it did before */
 .cnt-list { max-height: 45vh; overflow-y: auto; }
 .cnt-list tr.counted td { color: var(--muted); }
-@media (max-width: 700px) { .topbar nav { order: 3; flex-basis: 100%; overflow-x: auto; white-space: nowrap; } .topbar { gap: 6px; } }
+/* the count's four numbered steps: side by side on the counter PC, two by two on a phone */
+.cnt-steps { list-style: none; counter-reset: cnt; padding: 0; margin: 10px 0; display: grid; gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cnt-steps li { counter-increment: cnt; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.cnt-steps b::before { content: counter(cnt) ". "; }
+.cnt-steps span { display: block; font-size: .8125rem; color: var(--muted); }
+.cnt-steps li.done { background: var(--ok-bg); }
+.cnt-steps li.done b::before { content: "✓ "; color: var(--ok); }
+.cnt-steps li.now { border: 2px solid var(--brand); background: var(--brand-soft); }
+.cnt-now { font-weight: 600; margin: 0 0 10px; }
+@media (max-width: 700px) { .cnt-steps { grid-template-columns: 1fr 1fr; } }
+/* the differences first: a line that matches is shown on request, and always on the printed report */
+@media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
+@media print { .cnt-diff tr.allsame { display: none; } }
+@media (max-width: 700px) {
+  .topbar nav { order: 3; flex-basis: 100%; overflow-x: auto; white-space: nowrap; }
+  .topbar { gap: 6px; }
+  /* the time of the last backup had a row of its own on every screen of a phone: it is in «البرنامج», and a red strip
+     under the bar says so when the backup is late or has failed (#backupAlert) */
+  #backupWhen { display: none; }
+}
 
 /* items list: click a row to see its batches */
 tr.clickable { cursor: pointer; }
@@ -240,6 +260,8 @@ input.narrow { width: 80px; }
 .who a { color: inherit; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
 .tile { min-height: 56px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; font-weight: 600; }
+a.tile { display: grid; place-content: center; padding: 8px; text-align: center; text-decoration: none; color: inherit; }     /* a link's words sat in the corner */
+a.tile:hover { border-color: var(--brand); }
 .tile.on { border: 2px solid var(--brand); background: var(--ok-bg); }
 dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px; max-width: 420px; width: calc(100% - 32px);
   background: var(--panel); color: var(--ink); }
@@ -327,6 +349,8 @@ a { color: var(--brand); }
 
 /* top navigation: main screens + "more" menu */
 .topbar nav { align-items: center; flex-wrap: nowrap; }
+/* «شاشة البيع» on two lines made the bar of the counter's screen a line taller; under 1000 px one line would push a row down */
+@media (min-width: 1000px) { .topbar nav > a, .topbar nav summary { white-space: nowrap; } }
 .more { position: relative; }
 .more > summary { list-style: none; cursor: pointer; padding: 8px 12px; border-radius: 10px; font-weight: 500; }
 .more > summary::-webkit-details-marker { display: none; }
@@ -448,10 +472,12 @@ th.big { font-size: 1.5rem; }
 
 .quick { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .quick .btn.big { width: auto; margin: 0; min-width: 180px; }
-.hbars { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; align-items: end; height: 110px; }
+.hbars { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; align-items: end; height: 110px; }
 .hbars > div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
 .hbars span { width: 100%; background: var(--brand); border-radius: 3px 3px 0 0; min-height: 1px; }
 .hbars small { font-size: .625rem; color: var(--muted); }
+/* 24 hours are wider than a phone when every one is named: each fourth is, and the page stays as wide as the screen */
+@media (max-width: 700px) { .hbars small { white-space: nowrap; } .hbars > div:not(:nth-child(4n+1)) small { visibility: hidden; } }
 .brand { color: inherit; text-decoration: none; }
 
 .fb { font-size: .875rem; }
@@ -945,6 +971,52 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
 }
 
+/* ---------------------------------------------------------------- الجرد في الموبايل (390px)
+   «قرار المدير والنماذج، المالك لسه ماجربوش»: the count from the phone too. Measured on this base at 390x650 with a session of twelve items:
+   the list table is 332px inside a 390px screen (no sideways scroll), its rows 52-66px, but five of the eight controls
+   are under 44x44: the help button 117x36, the more link 50x22, cancel 81x36, the back link 30x25 and «next uncounted»
+   149x36. The camera button and «تحديث الفروق» are already 44 and above. */
+@media screen and (max-width: 700px) {
+  /* the whole count screen, the entry panel included, is under the thumb: fields, buttons, links and the menus */
+  #app:has(#cntList) :is(button, .btn, input:not([type=checkbox], [type=radio]), select, a, summary) { min-block-size: 44px; }
+  #app:has(#cntList) :is(button, .btn) { min-inline-size: 44px; }
+  #app:has(#cntList) :is(a, summary) { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 44px; }
+  #app:has(#cntList) input[type=checkbox] { inline-size: 44px; block-size: 44px; }
+  /* the first screen of the count, before one is open, and the report the owner approves a count from: it scrolls
+     inside its own box (at 390px it made the page 796px wide) */
+  #app:has(.cnt-steps) :is(button, .btn) { min-block-size: 44px; min-inline-size: 44px; }     /* the four steps: whoever counts sees them, with or without the form */
+  #cntVarBox { overflow-x: auto; }
+  /* a counted item's name wraps inside its cell instead of being cut by the column */
+  .cnt-list table { inline-size: 100%; table-layout: fixed; }
+  .cnt-list td, .cnt-list th { white-space: normal; overflow-wrap: anywhere; }
+  .cnt-list td:nth-child(2), .cnt-list th:nth-child(2) { inline-size: 28%; }
+  .cnt-list td:nth-child(3), .cnt-list th:nth-child(3) { inline-size: 26%; }
+}
+
+/* ---------------------------------------------------------------- سطر فاتورة الشراء في الموبايل (390px)
+   «قرار المدير والنماذج، المالك لسه ماجربوش». One line is a card of five boxes and a row of buttons; the other boxes
+   open under it with «باقي الخانات» (app.js PU_REST). Nothing here reaches a screen wider than 700px except the
+   first rule, which keeps that button off it. */
+.pu-rest { display: none; }
+@media screen and (max-width: 700px) {
+  #app .purchase-workspace .lines :is(input, select, button, .btn) { min-block-size: 44px; }
+  #app .purchase-workspace .lines :is(button, .btn) { min-inline-size: 44px; }
+  .purchase-workspace .lines tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .purchase-workspace .lines td { min-inline-size: 0; }
+  .purchase-workspace .lines td :is(input, select) { inline-size: 100%; max-inline-size: none; }
+  .purchase-workspace .lines td.pacts { grid-column: 1 / -1; order: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .purchase-workspace .lines td[data-rest] { order: 2; }
+  .purchase-workspace .lines tr:not([data-rest-open]) td[data-rest] { display: none; }
+  .purchase-workspace .lines td.ptax { grid-column: 1 / -1; }
+  .pu-rest { display: inline-flex; align-items: center; }
+}
+/* the boxes above the lines too, on a phone held upright. Not up to 700px: there the taller boxes push the quick-add
+   row under a bar that stands at the bottom (tests/test_u2_topbar_places_layout.py, 700x900). */
+@media screen and (max-width: 600px) {
+  #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
+  #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+}
+
 @media print {
   .invoice-workspace { display: block; padding: 0; }
   .invoice-side, .pos-work, .invoice-side-scroll, .invoice-lines, .purchase-workspace .invoice-lines {
@@ -1096,6 +1168,8 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
   #estockSaleTools h2 { flex: 1 0 100%; font-size: 1rem; margin: 0; padding-block-end: 4px; }
   #estockSaleTools button { display: inline-flex; gap: 5px; align-items: center; }
   body[data-estock] .pos-bar .sum.due { background: var(--zebra); border: 1px solid var(--line); padding: 4px 6px; }
+  /* the dock's row took 55px of the invoice on a phone; its five screens are in the top menu too */
+  @media (max-width: 700px) { body:has(.pos.invoice-workspace) #estockDock:not([hidden]) { display: none; } }
   /* the ten columns side by side are the counter's; on a phone every line is a card (the phone block above) */
   @media (min-width: 701px) {
     body[data-estock] #posCart .cart { min-inline-size: 720px; }
@@ -1166,8 +1240,9 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .sbk-sugg { border: 1px dashed var(--ai); background: var(--ai-bg); border-radius: 10px; padding: 8px; display: grid; gap: 4px; }
 /* تلميح فاتورة الشراء: نص خفيف بجانب العلامة، مختلف عن الشارات عمدًا (الفاتورة ليست علامة «وصل») */
 .sbk-hint { font-size: .85em; color: var(--ink-soft, var(--ink)); font-style: italic; }
-.sbk-unsent { background: var(--danger-bg, #fdecec); border: 1px solid var(--danger, #b3261e); border-radius: 8px;
-  padding: 4px 8px; margin-block-end: 6px; display: flex; gap: 8px; align-items: center; }
+.sbk-unsent { background: var(--err-bg); border: 1px solid var(--err); border-radius: 8px;
+  padding: 4px 8px; margin-block-end: 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sbk-unsent span { overflow-wrap: anywhere; min-width: 0; }
 .sbk-composer { position: sticky; inset-block-end: 0; }
 .sbk-replybar { display: flex; gap: 8px; align-items: center; background: var(--brand-soft); border-radius: 8px;
   padding: 4px 8px; margin-block-end: 6px; }
@@ -1176,4 +1251,60 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 @media (max-width: 768px) {
   .sbk-msg { max-inline-size: 100%; }
   .sbk-chat-list { max-block-size: none; }
+}
+
+/* «الليستة والمقارنة»: the best offer of a row, and a quantity box that fits a phone */
+.slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
+.slQty { width: 5em; min-width: 0; }
+#slReview { scroll-margin-top: 130px; }
+
+/* «عرض التصريف»: number boxes that fit a phone */
+.clQty, .clNum { width: 6em; min-width: 0; }
+
+/* رسائل ومهام بين الموظفين (22/12/2026): الأشخاص بجانب المحادثة، وعلى الهاتف كل منهما وحده */
+.stm-cols { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; margin-block-start: 12px; }
+.stm-people { display: grid; gap: 6px; align-content: start; }
+.stm-person { display: block; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); text-decoration: none; }
+.stm-person.on { background: var(--brand-soft); border-color: var(--brand); }
+#stmList { margin: 8px 0; min-block-size: 120px; max-block-size: 45vh; }
+/* the button stands on the list's foot, or at the foot of the screen while that is below it; the last message ends above it */
+.stm-list { position: relative; }
+.stm-new { position: sticky; inset-block-end: 12px; z-index: 3; display: flex; inline-size: max-content; min-block-size: 40px; margin: -56px auto 16px;
+  border: 1px solid var(--brand); background: var(--brand); color: var(--brand-ink); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.stm-new[hidden] { display: none; }
+body[data-topbar="bottom"] .stm-new { inset-block-end: calc(12px + var(--alertbar-h, 0px) + var(--topbar-size, 0px)); }
+#stmList.has-new { padding-block-end: 64px; }
+#stmForm { position: static; }
+/* the program's bar keeps one size on this screen: «رسائل ٣» coming into it, and leaving it once he has read, took a row of its
+   own on a phone, and the page moved what he was reading from in front of him */
+body:has(#stm) #msgBell[hidden] { display: block !important; visibility: hidden; }
+body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.4em; text-align: center; }
+/* محادثة مفتوحة: مهامها ظاهرة فيها، فلا تدفعها قائمة المهام إلى أسفل الشاشة */
+.stm-open .stm-tasks, .stm-open .stm-intro { display: none; }
+.stm .sbk-text { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .stm-cols { grid-template-columns: minmax(0, 1fr); }
+  .stm-open .stm-people { display: none; }
+}
+
+/* a hidden supplier select in a wide table is cut off with the table: it used to widen the whole page on a phone */
+.tablewrap td:has(> .spHide) { position: relative; }
+
+/* «أصناف خلصت ووقف بيعها»: the twelve months as small figures; on a phone one block for each item, not a wide table */
+.prMon { display: grid; grid-template-columns: repeat(12, minmax(1.5em, 1fr)); gap: 2px; text-align: center; }
+.prMon small, .prSoldT .lbl { display: block; color: var(--muted); }
+@media (min-width: 701px) {
+  .prSoldT .lbl { display: none; }
+  .prSoldT td:first-child { min-width: 230px; }
+  .prSoldT td:nth-child(5) { min-width: 210px; }
+  .prSoldT .sp { min-width: 11em; }
+}
+@media (max-width: 700px) {
+  .prSoldT thead { display: none; }
+  .prSoldT tbody tr:nth-child(even) > td { background: none; }
+  .prSoldT tr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; padding: 10px 0; align-items: end;
+    border-bottom: 2px solid var(--line); }
+  .prSoldT td { border: 0; padding: 0; text-align: start; }
+  .prSoldT td.w { grid-column: 1 / -1; }
+  #app .prSoldT :is(.btn, input) { min-height: 44px; }
 }

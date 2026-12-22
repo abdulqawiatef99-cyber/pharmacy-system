@@ -10,7 +10,8 @@ has everything and can never be restricted.
 A person who lacks a permission can still do the action if an approver (the
 owner or a manager) types his PIN on the same screen: the request then carries
 the approver, `require()` accepts the approver's permissions, and the audit row
-records who approved.
+records who approved. The four rights of PASSWORD_SESSION_PERMISSIONS are never
+lent that way: their holder signs in with his password.
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ PERMISSIONS: dict[str, str] = {
     "inventory.read": "عرض المخزون",
     "shortages.book": "كشكول النواقص: كتابة الرسائل والصور",
     "shortages.convert": "تحويل رسالة في كشكول النواقص إلى صنف ناقص",
+    "staff.messages": "الرسائل والمهام بين الموظفين",
     "inventory.adjust": "تسويات المخزون",
     "inventory.expired_bulk_zero": "تصفير المنتهي جماعي (تسوية واحدة للتشغيلات المنتهية المختارة، بسبب مكتوب)",
     "inventory.count": "تسجيل الجرد",
@@ -90,6 +92,7 @@ GROUPS: list[tuple[str, list[str]]] = [
                          "items.groups", "suppliers.read", "suppliers.write", "suppliers.pay", "suppliers.pay_advance"]),
     ("المخزون", ["inventory.read", "inventory.count", "inventory.adjust", "inventory.expired_bulk_zero"]),
     ("كشكول النواقص", ["shortages.book", "shortages.convert"]),
+    ("الرسائل والمهام", ["staff.messages"]),
     ("النقدية", ["cash.close", "cash.manage", "expenses.record", "expenses.approve", "balances.correct"]),
     ("السلامة الدوائية", ["safety.read", "safety.override", "safety.override_critical",
                           "safety.manage", "safety.approve"]),
@@ -98,7 +101,7 @@ GROUPS: list[tuple[str, list[str]]] = [
 assert sorted(p for _, ps in GROUPS for p in ps) == sorted(PERMISSIONS), "every permission in one group"
 
 _EMPLOYEE = ["items.read", "suppliers.read", "purchases.read", "purchases.create", "purchases.edit",
-             "inventory.read", "inventory.count", "shortages.book", "safety.read", "sales.read", "sales.create",
+             "inventory.read", "inventory.count", "shortages.book", "staff.messages", "safety.read", "sales.read", "sales.create",
              "sales.return", "cash.close", "expenses.record"]
 
 # code -> (display name, permissions, default max discount in basis points)
@@ -122,10 +125,22 @@ PIN_SESSION_PERMISSIONS = frozenset({
     "items.read", "inventory.read", "safety.read", "sales.read", "sales.create", "sales.return", "cash.close",
     "sales.credit",      # kept only when the person has it (role or per-person grant): Codex P2 on #525
     "shortages.book",    # the notebook is the staff's own: a PIN login keeps it (converting an item does not)
+    "staff.messages",    # a task must reach the assistant however he signs in
 })
 PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "users.permissions", "payroll.manage"})
+# What the approval box asks for when a money action is the owner's own to decide (an amount over the manager's limit,
+# money from outside the accounts, an opening balance). It is no permission of the table above: his PIN lends this one
+# decision, never his rights.
+OWNER_DECISION = "owner"
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-15-expired-bulk-zero"
+ROLES_VERSION = "2026-12-22-staff-messages"
+
+
+def password_only(perm: str) -> Forbidden:
+    """The refusal of a right no PIN opens. It carries no challenge, so the screen shows the sentence and no box."""
+    from .messages import msg
+    return Forbidden(msg("auth.password_only", label=PERMISSIONS[perm]), code="password_sign_in_required",
+                     details={"permission": perm, "label": PERMISSIONS[perm]})
 
 
 @dataclass(frozen=True)
@@ -174,5 +189,7 @@ class Context:
                 from .messages import msg
                 raise Forbidden(msg("auth.pin_session_limited"), code="pin_session_limited",
                                 details={"permission": perm, "label": PERMISSIONS[perm], "pin_session": True})
+            if perm in PASSWORD_SESSION_PERMISSIONS:
+                raise password_only(perm)
             raise Forbidden(f"ليس لديك صلاحية: {PERMISSIONS[perm]}", code="approval_required",
                             details={"permission": perm, "label": PERMISSIONS[perm]})

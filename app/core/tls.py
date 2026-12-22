@@ -45,7 +45,9 @@ LOG = logging.getLogger("pharmacy.tls")
 # IPv6 ULA and link-local, plus loopback. Nothing routable on the public internet.
 LOCAL_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
               "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10")
-LOCAL_NAMES = ("localhost", ".local")          # .local is mDNS: a name that never exists on the internet
+# `local` is mDNS: a name that never exists on the internet. Written without a leading dot: it covers every name under
+# it (RFC 5280), and a strict verifier refuses the whole certificate for the dotted form (security review 22/12/2026).
+LOCAL_NAMES = ("localhost", "local")
 
 CA_DAYS = 3650          # ten years: the root is the one thing the phones keep trusting
 SERVER_DAYS = 397       # under the 398-day limit browsers apply to a server certificate
@@ -150,7 +152,7 @@ def _permitted_host(host: str) -> bool:
 
 def _constraints() -> x509.NameConstraints:
     """The names this authority may sign for: the private ranges it serves, and the local names only. Nothing
-    a caller passes can widen this (review 22/12): a host name is never added, only `localhost` and `.local`."""
+    a caller passes can widen this (review 22/12): a host name is never added, only `localhost` and `local`."""
     names = [x509.DNSName(n) for n in LOCAL_NAMES]
     nets = [x509.IPAddress(ipaddress.ip_network(n)) for n in LOCAL_NETS]
     return x509.NameConstraints(permitted_subtrees=names + nets, excluded_subtrees=None)

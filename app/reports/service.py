@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from ..core import notify
 from ..core.errors import ValidationFailed
+from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
@@ -325,6 +326,9 @@ def home(db: Database, ctx: Context) -> dict:
     out["shift_open"] = bool(sh)
     if not sh:
         out["alerts"].append({"level": "warning", "text": "لا يوجد شيفت مفتوح — البيع النقدي متوقف", "link": "#/shift"})
+    from ..finance import change_count
+    if change_count.due(db, ctx):
+        out["alerts"].append({"level": "warning", "text": "حان موعد عدّ الفكة في هذه الخزينة", "link": "#/change-count"})
     if ctx.can("inventory.read"):
         soon = (today + timedelta(days=30)).isoformat()
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
@@ -356,13 +360,19 @@ def home(db: Database, ctx: Context) -> dict:
             if n and n["state"] != "later":
                 when = "فات موعده" if n["state"] == "late" else "موعده اليوم" if n["days"] == 0 else f"موعده بعد {n['days']} يوم"
                 out["alerts"].append({"level": "error" if n["state"] == "late" else "warning",
-                                      "text": f"{sc['name']} {when} ({n['due']})", "link": "#/expenses"})
-    soon5 = (today + timedelta(days=5)).isoformat()
-    r = db.one("SELECT count(DISTINCT customer_id) c FROM customer_refills WHERE org_id=? AND"
-               " date(coalesce(last_at, created_at), '+' || every_days || ' days') <= ?", (ctx.org_id, soon5))["c"] \
-        if ctx.can("sales.read") else 0
+                                      "text": f"{sc['name']} {when} ({day_read(n['due'])})", "link": "#/expenses"})
+    from ..sales.customers import next_refills
+    soon = (today + timedelta(days=5)).isoformat()
+    r = sum(due <= soon for due in next_refills(db, ctx.org_id).values()) if ctx.can("sales.read") else 0
     if r:
         out["alerts"].append({"level": "info", "text": f"{r} عميل اقترب موعد طلبهم الشهري", "link": "#/customers"})
+    from ..staff import messages as staff_messages
+    if ctx.can(staff_messages.PERM):          # a task that was read leaves the top bar, never this list, until it is done
+        t = staff_messages.summary(db, ctx)
+        if t["overdue"]:
+            out["alerts"].append({"level": "error", "text": f"{t['overdue']} مهمة متأخرة مطلوبة منك", "link": "#/messages"})
+        if t["open_tasks"] > t["overdue"]:
+            out["alerts"].append({"level": "info", "text": f"{t['open_tasks'] - t['overdue']} مهمة مفتوحة مطلوبة منك", "link": "#/messages"})
     if ctx.can("notifications.read"):
         out["notifications_unread"] = notify.unread_count(db, ctx)
     return out

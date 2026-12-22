@@ -33,7 +33,7 @@ class TestGapWithOnlyReturns(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue("2026-03-01", "2026-03-31")
         self.assertEqual(e.exception.code, "claim_gap")
-        self.assertIn("2026-02-01", str(e.exception))            # the day to start the period from
+        self.assertIn("01/02/2026", str(e.exception))            # the day to start the period from
         self.assertEqual(len(self.db.all("SELECT id FROM hikma_claims")), 1)      # nothing recorded
         r = hk.claim(self.db, self.ctx, "shibin", "2026-03-01", "2026-03-31")
         self.assertEqual(r["gap"], {"from": "2026-02-01", "to": "2026-02-28", "invoices": 0, "returns": 1})

@@ -14,6 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import service as inv
@@ -251,7 +252,7 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
                      after={"qty": current + qty_delta, "reason": reason, "note": note, "batch": batch_id, "value": value})
         if expired:
             notify.emit(db, ctx, "expired_stock_accepted", "warning",
-                        f"زيادة رصيد على تشغيلة منتهية: {name} ({lot_expiry})", note, "batch", batch_id)
+                        f"زيادة رصيد على تشغيلة منتهية: {name} ({day_read(lot_expiry)})", note, "batch", batch_id)
         if value < 0 or known_cost is None:
             worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
             # a surplus on an item with no recorded cost adds stock worth nothing on the books, and it used to
@@ -326,7 +327,7 @@ def correct_expiry(db: Database, ctx: Context, item_id: str, batch_id: str, *, e
                      after={"expiry_date": iso, "expiry_precision": prec, "reason": reason})
         notify.emit(db, ctx, "expiry_corrected", "warning",
                     f"تصحيح تاريخ صلاحية: {lot['name']} — تشغيلة {lot['batch_no'] or 'بدون رقم'}",
-                    f"{lot['expiry_date'] or 'بدون تاريخ'} ← {iso}. السبب: {reason}", "item", item_id)
+                    f"{day_read(lot['expiry_date']) or 'بدون تاريخ'} ← {day_read(iso)}. السبب: {reason}", "item", item_id)
     return {"item_id": item_id, "batch_id": batch_id, "before": lot["expiry_date"], "after": iso,
             "expiry_precision": prec}
 

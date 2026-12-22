@@ -270,7 +270,9 @@ class SafetyEngine:
         ctx.require("safety.read")
         item_ids = []
         for l in lines:
-            if not self.db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id)):
+            r = self.db.one("SELECT hidden FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))
+            # a sale already holds its items; a question from outside one names a hidden item to nobody who may not see it
+            if not r or (r["hidden"] and context_type == "check" and not ctx.can("items.hidden")):
                 raise NotFound(msg("sale.item_not_found"))
             item_ids.append(l["item_id"])
         labels = {i: self.db.one("SELECT coalesce(name_en,name_ar) n FROM items WHERE id=?", (i,))["n"]

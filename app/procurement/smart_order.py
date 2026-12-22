@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 
+from ..core.clock import paper_day_sql
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database
@@ -22,7 +23,7 @@ HISTORY_DAYS = 365                      # purchases used for last / best supplie
 # «آخر مورد» (review c-purchasing 7), one definition for every purchases screen: the latest approved purchase by the
 # invoice's own date (the paper the pharmacist reads), the entry time only between invoices of the same day. An old
 # invoice typed in today is not the latest purchase. Needs result columns day, approved_at, inv.
-PURCHASE_DAY_SQL = "coalesce(nullif(p.invoice_date, ''), substr(p.approved_at,1,10))"
+PURCHASE_DAY_SQL = paper_day_sql("p.invoice_date", "p.approved_at")
 LATEST_PURCHASE_FIRST = "day DESC, approved_at DESC, inv DESC"
 EXPENSIVE_DEFAULT = 30000               # piasters per pack: 300 EGP (owner's approval line in the order playbook)
 MAX_ORDER_LINES = 2000

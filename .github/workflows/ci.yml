@@ -4,7 +4,8 @@ name: CI
 # Minutes (GitHub Free: 2,000 a month, Windows counts 2x; they ran out on 12/11 after 435 runs):
 # - a PR runs CI only once it carries the label "ci" (the agent adds it when the head is final and the
 #   full suite passed locally); later pushes to a labelled PR run again. Unlabelled pushes run nothing.
-# - docs-only changes run the linux job without the test steps (the branch guard still sees "linux" green).
+# - docs-only changes, judged against develop (a release against main), run the linux job without the test steps (the
+#   branch guard still sees "linux" green).
 # - Windows runs on PRs into main, on demand, and on pushes to develop that touch Windows-relevant files.
 #   For a PR into develop that needs both runners, put <!-- run-windows-ci --> in its body before adding ci.
 
@@ -49,9 +50,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          INTO: ${{ github.base_ref }}
         run: |
-          if [ "$EVENT" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
-             || ! files=$(git diff --name-only "$BASE" "$HEAD"); then
+          # A request that stands on another one is judged against develop too, where it will land: documents on top of code
+          # that is not in develop yet were green with no test run, and brought that code in with them (22/12/2026). And
+          # against its own base: one that undoes the code below it differs from develop by its documents only.
+          LAND=$BASE
+          if [ "$EVENT" = "pull_request" ] && [ "$INTO" != "main" ]; then LAND=$(git merge-base origin/develop "$HEAD") || LAND=""; fi
+          if [ "$EVENT" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ -z "$LAND" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+             || ! files=$(git diff --name-only --no-renames "$BASE...$HEAD" && git diff --name-only --no-renames "$LAND" "$HEAD"); then
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "windows=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "$files"
@@ -59,11 +66,17 @@ jobs:
           if echo "$files" | grep -qE '^(app/printing/|installer/|scripts/windows/|launcher\.py|release_bootstrap\.py|release_protocol\.json|requirements|app/migrations/|app/core/(updater|backup|autobackup)\.py|\.github/workflows/)'; then
             echo "windows=true" >> "$GITHUB_OUTPUT"; else echo "windows=false" >> "$GITHUB_OUTPUT"; fi
 
-  linux:
+  # The suite takes 35 minutes on one machine: in parts, each on a machine of its own, about ten (22/12/2026: a slow
+  # machine was stopped at the 40-minute limit with nothing wrong in the code).
+  linux-tests:
     needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false          # one part failing never hides what the others would say
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
-    # the suite takes 11-13 minutes on the runner (22/11: 12m50s): 15 cut a green run; 25 leaves room (U4-5)
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,36 +85,54 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: No data files or secrets in the repository
-        run: python scripts/check_secrets.py $(git ls-files)
-      - name: No cancelled owner rule anywhere (rules live only in docs/OWNER_RULES.md)
-        run: python scripts/check_rules.py
       # The release BEFORE 0.4 (main until 21/11), which writes the old-format backup (test_legacy_restore) and the
       # per-batch 99.99 sales (test_legacy_split_refund). Pinned: since v0.4.0 is on main, main no longer writes
       # them, and every PR went red (update 1).
       - name: Old release source (writes the old-format backup and sales for the legacy tests)
-        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@v4
         with:
           ref: 25328e3c7851d68e3154eaf5315d1962051220e2
           path: _release
           persist-credentials: false
       - name: Install
-        if: needs.changes.outputs.code == 'true'
         run: python -m pip install -r requirements-dev.txt
       - name: Browser for the UI tests (Node Playwright + Chromium, pinned)
-        if: needs.changes.outputs.code == 'true'
         run: |
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
           bash scripts/ci/install_browser.sh "$RUNNER_TEMP/pw/node_modules/.bin/playwright"
       - name: Tests
-        if: needs.changes.outputs.code == 'true'
         env:
           PYTHONUTF8: "1"
           PHARM_RELEASE_SRC: ${{ github.workspace }}/_release
           NODE_PATH: ${{ runner.temp }}/pw/node_modules
           PHARM_REQUIRE_BROWSER: "1"   # a missing browser fails here instead of skipping (#70)
-        run: python -m unittest discover -s tests -t .
+        run: python scripts/ci/test_part.py ${{ matrix.part }} ${{ strategy.job-total }}
+
+  # The one check the merge rule and the branch guard look for: green only when every part ran and passed, or when the
+  # change is documents only.
+  linux:
+    needs: [changes, linux-tests]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: No data files or secrets in the repository
+        run: python scripts/check_secrets.py $(git ls-files)
+      - name: No cancelled owner rule anywhere (rules live only in docs/OWNER_RULES.md)
+        run: python scripts/check_rules.py
+      - name: Every part of the suite passed
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          PARTS: ${{ needs.linux-tests.result }}
+        run: |
+          echo "code changed: $CODE, the parts: $PARTS"
+          [ "$PARTS" = "success" ] || { [ "$CODE" = "false" ] && [ "$PARTS" = "skipped" ]; }
 
   windows:
     needs: changes

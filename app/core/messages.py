@@ -16,6 +16,23 @@ import string
 
 MESSAGES: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------------ البيع والدفع
+    # ------------------------------------------------------------------ فاتورة الشراء: ضريبة الأصناف
+    "purchase.vat_button_off": {
+        "ar": "زر ضريبة الأصناف مقفول من الإعدادات",
+        "en": "The VAT on the items button is switched off in the settings",
+    },
+    "purchase.vat_no_rate": {
+        "ar": "لا يوجد سطر عليه نسبة ضريبة: حدّد نسبة الصنف من بطاقة الصنف أولًا",
+        "en": "No line carries a tax rate: set the item's rate on its card first",
+    },
+    "purchase.nothing_to_undo": {
+        "ar": "لم تُكتب ضريبة بالزر على هذه الفاتورة",
+        "en": "The button has written no tax on this invoice",
+    },
+    "purchase.vat_total_mismatch": {
+        "ar": "إجمالي الضريبة المسجَّل على الفاتورة ({stored} ج) لا يساوي ضريبة سطورها ({lines} ج): اضغط «ضريبة الأصناف» من جديد أو «تراجع»، ثم اعتمد الفاتورة",
+        "en": "The invoice's stored VAT total ({stored} EGP) does not match the tax on its lines ({lines} EGP): press VAT on the items again or Undo, then approve the invoice",
+    },
     "sale.amount_positive": {
         "ar": "اكتب مبلغًا أكبر من صفر",
         "en": "Enter an amount greater than zero",
@@ -139,6 +156,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "sale.discount_limit": {
         "ar": "الخصم المسموح لك {limit}% فقط والمطلوب {asked}%: اطلب من المالك أو المدير الموافقة برقمه السري",
         "en": "Your discount limit is {limit}% and {asked}% was requested: ask the owner or the manager to approve with his PIN",
+    },
+    "sale.discount_limit_owner": {
+        "ar": "الخصم المسموح لك {limit}% فقط والمطلوب {asked}%: اطلب من المالك الموافقة برقمه السري",
+        "en": "Your discount limit is {limit}% and {asked}% was requested: ask the owner to approve with his PIN",
     },
     "sale.discount_below_cost": {
         "ar": "الخصم ينزل بالسعر عن التكلفة، والبيع بخسارة ممنوع لأي حد: قلّل الخصم إلى سعر التكلفة",
@@ -279,6 +300,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "sale.refund_transfer_unconfirmed": {
         "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد {how} (الحد الأقصى {can} ج): أكّد وصول التحويل من صورة التحويل ثم أعد المحاولة",
         "en": "This invoice's transfer is not confirmed in full, so {how} cannot be refunded (at most {can} EGP): confirm the transfer from its photo, then try again",
+    },
+    "sale.refund_over_arrived": {
+        "ar": "تحويل هذه الفاتورة لم يتأكد وصوله كاملًا، فلا يُرد أكثر مما وصل فعلًا وما على العميل منها (المتاح الآن {limit} ج): أكّد وصول التحويل من صورته ثم أعد المحاولة",
+        "en": "This invoice's transfer is not confirmed in full, so no more can go back than what really arrived and what the customer owes on it ({limit} EGP left): confirm the transfer from its photo, then try again",
     },
     "sale.refund_changed_amount": {
         "ar": "تغيّر مبلغ الاسترداد بعد شاشة التأكيد (من {before} ج إلى {after} ج): راجع الأرقام وأعد التأكيد",
@@ -514,6 +539,14 @@ MESSAGES.update({
         "ar": "الشيفت غير موجود: حدّث شاشة «الشيفت» واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the Shift screen and pick the open shift",
     },
+    "cash.movement_reason_required": {
+        "ar": "اكتب سبب الحركة",
+        "en": "Enter the reason for the movement",
+    },
+    "cash.difference_note_required": {
+        "ar": "يوجد فرق في الخزينة؛ اكتب سببه قبل الإغلاق",
+        "en": "There is a difference in the drawer: enter its reason before closing",
+    },
     "cash.movement_invalid": {
         "ar": "بيانات الحركة غير صحيحة: اكتب المبلغ والسبب ثم أعد التسجيل",
         "en": "The movement data is not valid: enter the amount and the reason, then record it again",
@@ -645,6 +678,26 @@ MESSAGES.update({
         "ar": "المبلغ لا يقبل القسمة على فئة {denom}: عدّل المبلغ أو اختر فئة أخرى",
         "en": "The amount does not divide by the {denom} note: change the amount or pick another note",
     },
+    "change_count.big_note": {
+        "ar": "عدّ الفكة لفئة 100 جنيه فأقل: لا تكتب فئة أكبر منها",
+        "en": "The change count is for notes of 100 pounds and less: leave out anything bigger",
+    },
+    "change_count.empty": {
+        "ar": "اكتب عدد كل فئة، واكتب 0 للفئة غير الموجودة",
+        "en": "Write the number of every note, and 0 for a note that is not there",
+    },
+    "change_count.days_invalid": {
+        "ar": "اختر كل كم يوم يُعدّ، من 0 (بدون تذكير) إلى {max}",
+        "en": "Choose how many days between counts, from 0 (no reminder) to {max}",
+    },
+    "change_count.note_invalid": {
+        "ar": "الملاحظة يجب أن تكون نصًا",
+        "en": "The note must be text",
+    },
+    "shift.float_total_too_large": {
+        "ar": "الفكة أكبر من 10,000 ج: راجع الأرقام",
+        "en": "The float is more than 10,000 EGP: check the numbers",
+    },
     "shift.not_found": {
         "ar": "الشيفت غير موجود: حدّث الشاشة واختر الشيفت المفتوح",
         "en": "Shift not found: refresh the screen and pick the open shift",
@@ -684,6 +737,14 @@ MESSAGES.update({
     "register.no_branch": {
         "ar": "لا يوجد فرع متاح: اطلب من المالك إضافة فرع قبل إضافة خزينة",
         "en": "No branch available: ask the owner to add a branch before adding a drawer",
+    },
+    "register.name_required": {
+        "ar": "اكتب اسم الخزينة",
+        "en": "Enter the drawer name",
+    },
+    "register.owner_only": {
+        "ar": "ربط الأجهزة وتعديل الأدراج للمالك أو المدير",
+        "en": "Only an owner or manager can link devices and edit drawers",
     },
     "register.name_invalid": {
         "ar": "اسم الخزينة من حرف واحد إلى 80 حرفًا: اكتب اسمًا أقصر",
@@ -839,6 +900,10 @@ MESSAGES.update({
         "ar": "فاتورة إي ستوك هذه (أو مرتجعها) بها سطر عُزل في النقل بقيم مستحيلة: المرتجع عليها موقوف إلى أن يراجعها المالك",
         "en": "This eStock invoice (or its return) has a line isolated in the transfer with impossible values: returns on it are on hold until the owner reviews it",
     },
+    "estock.loose_return": {
+        "ar": "في تاريخ إي ستوك مرتجع رقم فاتورته غير مقروء، وقد يكون من هذه الفاتورة: المرتجع عليها موقوف إلى أن يراجعها المالك حتى لا تُرد القيمة مرتين",
+        "en": "The eStock history has a return whose invoice number cannot be read, and it may be of this invoice: returns on it are on hold until the owner reviews it, so that nothing is refunded twice",
+    },
     "estock.not_in_history": {
         "ar": "هذه الفاتورة ليست في تاريخ إي ستوك: راجع رقم الفاتورة أو حدّث ملف إي ستوك",
         "en": "This invoice is not in the eStock history: check the invoice number or refresh the eStock file",
@@ -914,6 +979,14 @@ MESSAGES.update({
         "ar": "حجم الطلب غير معروف: أعد إرسال الطلب من الشاشة",
         "en": "The request size is unknown: send the request again from the screen",
     },
+    "api.number_too_big": {
+        "ar": "رقم أكبر من المسموح في الطلب: راجع الأرقام وأعد المحاولة",
+        "en": "A number in the request is too big: check the figures and try again",
+    },
+    "api.address_unreadable": {
+        "ar": "التاريخ أو الرقم في عنوان الصفحة غير مقبول: اختر الفترة من الشاشة وأعد المحاولة",
+        "en": "The date or the number in the address is not accepted: choose the period on the screen and try again",
+    },
     "api.body_invalid": {
         "ar": "صيغة الطلب غير صحيحة: حدّث الشاشة وأعد المحاولة",
         "en": "The request format is not valid: refresh the screen and try again",
@@ -982,6 +1055,18 @@ MESSAGES.update({
         "ar": "صلاحية الموافق تغيّرت: أعد طلب الموافقة من العملية نفسها",
         "en": "The approver's permission changed: request the approval again from the operation itself",
     },
+    "approval.box_closed": {
+        "ar": "الموافقة بالرقم السري متوقفة لهذا الشخص بعد محاولات خاطئة كثيرة: يسجّل الدخول بكلمة المرور على أي جهاز لتعود، أو اختر شخصًا آخر يوافق",
+        "en": "Approval by PIN is stopped for this person after too many wrong tries: he signs in with his password on any device to bring it back, or choose someone else to approve",
+    },
+    "approval.closed_title": {
+        "ar": "توقفت الموافقة بالرقم السري بعد {n} محاولة خاطئة في يوم واحد",
+        "en": "Approval by PIN stopped after {n} wrong tries in one day",
+    },
+    "approval.closed_body": {
+        "ar": "{name}: تعود الموافقة عندما يسجّل الدخول بكلمة المرور من جديد، والأفضل أن يغيّر رقمه السري",
+        "en": "{name}: approval comes back when he signs in with his password again, and it is better that he changes his PIN",
+    },
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1017,8 +1102,34 @@ MESSAGES.update({
 })
 
 
+_DAY, _DAY_READ = re.compile(r"(\d{4})-(\d{2})-(\d{2})\Z"), re.compile(r"(\d{2})/(\d{2})/(\d{4})\Z")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def day_read(value):
+    """A stored day the way he reads it, the day first (owner 05/12): 2026-02-01 -> 01/02/2026. Anything else as it is."""
+    m = _DAY.match(value) if isinstance(value, str) else None
+    return f"{m[3]}/{m[2]}/{m[1]}" if m else value
+
+
+def month_read(iso: str) -> str:
+    """The same for a stored month: 2026-12 -> 12/2026."""
+    return f"{iso[5:7]}/{iso[:4]}"
+
+
+def moment_read(iso: str) -> str:
+    """The same for a stored local moment, with its time: 2026-02-01T13:20:05 -> 01/02/2026 13:20."""
+    return f"{day_read(iso[:10])} {iso[11:16]}"
+
+
+def _day_english(value):
+    """01 Feb 2026 for an English reader, as on the screens: he takes 01/02 for the second of January."""
+    m = _DAY_READ.match(day_read(value)) if isinstance(value, str) else None
+    return f"{m[1]} {_MONTHS[int(m[2]) - 1]} {m[3]}" if m and 1 <= int(m[2]) <= 12 else value
+
+
 def msg(key: str, **values) -> str:
-    """The Arabic text of `key`, with `{name}` placeholders filled from `values`.
+    """The Arabic text of `key`, with `{name}` placeholders filled from `values`; a stored day is written day first.
 
     An unknown key returns the key itself: a typo shows up as `sale.some_key` on the screen instead of
     turning a refusal into a crash, so no refusal ever changes behaviour because of this module.
@@ -1027,7 +1138,7 @@ def msg(key: str, **values) -> str:
     if entry is None:
         return key
     text = entry["ar"]
-    return text.format(**values) if values else text
+    return text.format(**{name: day_read(value) for name, value in values.items()}) if values else text
 
 
 _LIST_LABELS = ("sale.method_card", "sale.method_transfer", "sale.method_cash", "sale.method_credit",
@@ -1062,7 +1173,7 @@ def translate(text) -> str | None:
         for pattern, english in _templates():
             match = pattern.match(text)
             if match:
-                values = {name: (translate(value) or value) for name, value in match.groupdict().items()}
+                values = {name: (translate(value) or _day_english(value)) for name, value in match.groupdict().items()}
                 return english.format(**values)
     except Exception:            # a translation must never take down a refusal
         return None
@@ -1093,7 +1204,7 @@ def msg_en(key: str, **values) -> str:
     if entry is None:
         return key
     text = entry["en"]
-    return text.format(**values) if values else text
+    return text.format(**{name: _day_english(value) for name, value in values.items()}) if values else text
 
 MESSAGES.update({
     "sale.stock_available": {
@@ -1154,6 +1265,10 @@ MESSAGES.update({
     "auth.pin_session_limited": {
         "ar": "هذه الخطوة تحتاج الدخول بكلمة المرور، وليس بالرقم السري",
         "en": "This step needs a sign-in with your password, not the PIN",
+    },
+    "auth.password_only": {
+        "ar": "ليس لديك صلاحية: {label}. لا يفتحها الرقم السري: سجّل الدخول بكلمة المرور من حساب له هذه الصلاحية",
+        "en": "You do not have this permission: {label}. A PIN does not open it: sign in with the password of an account that has it",
     },
     "data_home.local_only": {
         "ar": "تسجيل جهاز بيانات الصيدلية يتم من شاشة الجهاز نفسه فقط",
@@ -1245,6 +1360,25 @@ MESSAGES.update({
     "print.label_too_small": {
         "ar": "الملصق أصغر من أن يحمل الحقول المختارة: أوقف بعض الحقول، أو اختر مقاسًا أعرض أو أكبر",
         "en": "The label is too small for the chosen fields: switch some fields off, or choose a wider or larger size",
+    },
+    # جزء ج، 22/12: a code too wide for the label had this same sentence, so the answer to «my code is long»
+    # was «switch some fields off», which cannot make a code narrower. The width refusal names the width it
+    # needs and the control that changes it: the size on a roll, the column count on an A4 sheet.
+    "print.label_code_too_wide": {
+        "ar": "الكود أطول من عرض الملصق: يحتاج {need} مم والملصق الحالي يعطي {have} مم. اختر مقاسًا أعرض يصل إلى {widest} مم",
+        "en": "The code is wider than the label: it needs {need} mm and the current label gives {have} mm. Choose a wider size up to {widest} mm",
+    },
+    "print.label_code_too_wide_a4": {
+        "ar": "الكود أطول من عرض الخانة: يحتاج {need} مم والخانة الحالية تعطي {have} مم. اختر شبكة بأعمدة أقل تصل إلى {widest} مم",
+        "en": "The code is wider than the cell: it needs {need} mm and the current cell gives {have} mm. Choose a grid with fewer columns up to {widest} mm",
+    },
+    "print.label_code_too_wide_driver": {
+        "ar": "الكود أطول من ورق الطابعة في ويندوز: يحتاج {need} مم والورق {have} مم. اختر ورقًا أعرض من «تفضيلات الطباعة» للطابعة في ويندوز",
+        "en": "The code is wider than the printer's paper in Windows: it needs {need} mm and the paper is {have} mm. Choose a wider paper in the printer's «Printing preferences» in Windows",
+    },
+    "print.label_code_too_wide_max": {
+        "ar": "الكود أطول من أوسع عرض متاح ({widest} مم): يحتاج {need} مم. قصّر كود الصنف ثم أعد الطباعة",
+        "en": "The code is wider than the widest width available ({widest} mm): it needs {need} mm. Shorten the item code, then print again",
     },
     "count.expiry_invalid": {
         "ar": "صلاحية غير صحيحة: اكتب الصلاحية بالشكل شهر/سنة (مثل 10/27) أو امسحها",
@@ -1372,6 +1506,19 @@ MESSAGES.update({
     "print.label_count_too_many": {
         "ar": "الأصناف المختارة تحتاج أكثر من {max} ملصقًا: اختر أصنافًا أقل أو قلّل عدد الملصقات ثم أعد الطباعة",
         "en": "The items you chose need more than {max} labels: choose fewer items or lower the label count, then print again",
+    },
+    # the second question before a large or an unlikely label run (owner's note 18)
+    "print.labels_confirm": {
+        "ar": "عدد كبير من الملصقات: {total} ملصق.{lines}\nراجع العدد قبل الطباعة. تطبعهم؟",
+        "en": "A large number of labels: {total}.{lines}\nCheck the count before printing. Print them?",
+    },
+    "print.labels_confirm_line": {
+        "ar": "«{name}»: {count} ملصق",
+        "en": "«{name}»: {count} labels",
+    },
+    "print.labels_confirm_line_stock": {
+        "ar": "«{name}»: {count} ملصق، والموجود في المخزون {boxes} علبة",
+        "en": "«{name}»: {count} labels, and {boxes} boxes in stock",
     },
     "print.label_count_invalid": {
         "ar": "عدد الملصقات غير صحيح: اكتب عددًا صحيحًا أكبر من صفر في خانة «العدد» ثم أعد الطباعة",
@@ -2027,6 +2174,16 @@ MESSAGES.update({
         "ar": "هذا الملف سُجّل من قبل كفاتورة",
         "en": "This file was already recorded as an invoice",
     },
+    "purchase.file_not_invoice": {
+        "ar": "هذا الملف ليس فاتورة يقرؤها البرنامج: لا يوجد فيه صنف ولا اسم مورد ولا رقم فاتورة. اختر ملف الفاتورة، أو"
+              " أدخل الفاتورة يدويًا",
+        "en": "This file is not an invoice the program can read: it has no item, no supplier's name and no invoice number."
+              " Choose the invoice's file, or enter the invoice by hand",
+    },
+    "purchase.file_not_table": {
+        "ar": "لا يمكن قراءة هذا الملف: محتواه ليس جدولًا. اختر ملف Excel (.xlsx) أو CSV",
+        "en": "This file cannot be read: what is in it is not a table. Choose an Excel (.xlsx) or CSV file",
+    },
     "purchase.branch_missing": {
         "ar": "لا يوجد فرع محدد للمستخدم",
         "en": "The user has no branch selected",
@@ -2293,6 +2450,30 @@ MESSAGES.update({
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
     },
+    "returns.zero_value_reason": {
+        "ar": "«{name}»: قيمة المرتجع المكتوبة صفر، وهذه الكمية مشتراة بـ {amount} ج. اكتب سبب إرجاعها بلا قيمة، أو ارجع واكتب القيمة",
+        "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP. Write why it goes back for nothing, or go back and type the value",
+    },
+    "returns.value_needed": {
+        "ar": "«{name}»: ليس له تكلفة مسجلة. اكتب قيمة العلبة الواحدة في هذا المرتجع بالجنيه (0 إذا كان يرجع بلا قيمة)",
+        "en": "“{name}”: it has no recorded cost. Type the value of one box in this return, in EGP (0 if it goes back for nothing)",
+    },
+    "payroll.advance_far_month": {
+        "ar": "شهر السلفة بعيد: اختر شهرًا من آخر ثلاثة شهور إلى سنة قادمة",
+        "en": "The month of the advance is far off: choose one between three months ago and a year from now",
+    },
+    "payroll.far_month": {
+        "ar": "شهر الراتب بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The month of the salary is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_start": {
+        "ar": "أول شهر بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
+        "en": "The first month is far off: choose one between a year ago and a year from now",
+    },
+    "expenses.schedule_far_month": {
+        "ar": "الشهر بعيد: يمكن دفع المصروف المجدول لسنة قادمة على الأكثر",
+        "en": "The month is far off: a scheduled expense can be paid at most a year ahead",
+    },
     "returns.reason_required": {
         "ar": "{what} ولا توجد فاتورة شراء له: اكتب السبب في الملاحظة",
         "en": "{what} and it has no purchase invoice: write the reason in the note",
@@ -2348,5 +2529,233 @@ MESSAGES.update({
     "net.tls_ca_missing": {
         "ar": "شهادة الجذر غير موجودة على هذا الجهاز: شغّل HTTPS للهواتف أولًا من شاشة الشبكة",
         "en": "The root certificate is not on this PC: turn on HTTPS for phones on the network screen first",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ الليستة والمقارنة
+    "suplist.switched_off": {
+        "ar": "شاشة «الليستة والمقارنة» مغلقة: يفتحها المالك من الشاشة نفسها",
+        "en": "The «Lists and comparison» screen is off: the owner turns it on from the screen itself",
+    },
+    "suplist.switch_owner_only": {
+        "ar": "تشغيل «الليستة والمقارنة» وإيقافها للمالك فقط",
+        "en": "Only the owner turns «Lists and comparison» on or off",
+    },
+    "suplist.switch_invalid": {
+        "ar": "اختر تشغيل الشاشة أو إيقافها",
+        "en": "Choose to turn the screen on or off",
+    },
+    "suplist.supplier_missing": {
+        "ar": "اختر المورد صاحب الليستة من القائمة",
+        "en": "Choose the supplier this list belongs to",
+    },
+    "suplist.supplier_stopped": {
+        "ar": "المورد موقوف: شغّله من «الموردون وحساباتهم» قبل حفظ ليستته",
+        "en": "This supplier is stopped: turn it on in Suppliers before saving its list",
+    },
+    "suplist.list_missing": {
+        "ar": "الليستة غير موجودة أو حلّت محلها ليستة أحدث: حدّث الشاشة",
+        "en": "The list is not there, or a newer one replaced it: refresh the screen",
+    },
+    "suplist.line_missing": {
+        "ar": "سطر الليستة غير موجود: حدّث الشاشة",
+        "en": "The list line is not there: refresh the screen",
+    },
+    "suplist.file_empty": {
+        "ar": "الملف فارغ: اختر ملف الليستة الذي أرسله المورد",
+        "en": "The file is empty: choose the list file the supplier sent",
+    },
+    "suplist.file_kind": {
+        "ar": "الليستة تُقرأ من ملف Excel (.xlsx) أو CSV فقط: اطلبها من المورد بهذه الصيغة",
+        "en": "A list is read from an Excel (.xlsx) or CSV file only: ask the supplier for one of these",
+    },
+    "suplist.sheet_missing": {
+        "ar": "الورقة المختارة غير موجودة في الملف: اختر ورقة من القائمة",
+        "en": "The chosen sheet is not in the file: choose one from the list",
+    },
+    "suplist.too_many_rows": {
+        "ar": "الليستة أكبر من {limit} سطر: قسّم الملف",
+        "en": "The list has more than {limit} lines: split the file",
+    },
+    "suplist.columns_invalid": {
+        "ar": "اختيار الأعمدة غير صحيح: كل نوع يُختار لعمود واحد فقط",
+        "en": "The column choice is not valid: each kind goes to one column only",
+    },
+    "suplist.columns_needed": {
+        "ar": "حدّد عمود اسم الصنف، وعمود الخصم أو السعر بعد الخصم",
+        "en": "Choose the item name column, and the discount or the price after discount column",
+    },
+    "suplist.no_lines": {
+        "ar": "لا يوجد في الملف سطر فيه صنف وخصم أو سعر: راجع اختيار الأعمدة",
+        "en": "No line in the file has an item with a discount or a price: check the columns",
+    },
+    "suplist.date_invalid": {
+        "ar": "اكتب تاريخ الليستة",
+        "en": "Enter the date of the list",
+    },
+    "suplist.date_future": {
+        "ar": "تاريخ الليستة لا يكون بعد اليوم",
+        "en": "The date of the list cannot be after today",
+    },
+    "suplist.newer_exists": {
+        "ar": "توجد ليستة أحدث لهذا المورد بتاريخ {date}: لا تحل ليستة أقدم محلها",
+        "en": "This supplier has a newer list dated {date}: an older one does not replace it",
+    },
+    "suplist.state_invalid": {
+        "ar": "اختر نوع السطور من القائمة",
+        "en": "Choose which lines to show from the list",
+    },
+    "suplist.pick_item": {
+        "ar": "اختر الصنف، أو اضغط «ليس عندنا»",
+        "en": "Choose the item, or press «Not ours»",
+    },
+    "suplist.compare_invalid": {
+        "ar": "اختيارات المقارنة غير صحيحة: اخترها من القوائم",
+        "en": "The comparison choices are not valid: choose them from the lists",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ عرض التصريف
+    "clearance.choice_invalid": {
+        "ar": "اختر المدة من القائمة",
+        "en": "Choose the period from the list",
+    },
+    "clearance.item_no_stock": {
+        "ar": "لا توجد علبة كاملة صالحة للعرض من هذا الصنف",
+        "en": "There is no whole box of this item that can be offered",
+    },
+    "clearance.lines_invalid": {
+        "ar": "اختر أصناف العرض: من سطر إلى {limit} سطر",
+        "en": "Choose the items of the offer: 1 to {limit} lines",
+    },
+    "clearance.line_invalid": {
+        "ar": "راجع سطور العرض: الكمية علب كاملة، والخصم من صفر إلى أقل من 100%",
+        "en": "Check the offer lines: whole boxes, and a discount from zero to under 100%",
+    },
+    "clearance.not_enough": {
+        "ar": "المتاح للعرض من «{name}» بهذه الصلاحية {packs} علبة: قلّل الكمية أو حدّث الشاشة",
+        "en": "«{name}» with this expiry has {packs} boxes to offer: reduce the quantity or refresh the screen",
+    },
+    "clearance.no_price": {
+        "ar": "«{name}» بدون سعر جمهور: اكتب سعره في بطاقة الصنف أولًا",
+        "en": "«{name}» has no public price: enter it in the item card first",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ قاعدة العلبة الكاملة في الطلبية
+    "keepbox.owner_only": {
+        "ar": "تشغيل قاعدة العلبة الكاملة وإيقافها للمالك فقط",
+        "en": "Only the owner turns the whole-box rule on or off",
+    },
+    "keepbox.choice_invalid": {
+        "ar": "اختر تشغيل قاعدة العلبة الكاملة أو إيقافها",
+        "en": "Choose to turn the whole-box rule on or off",
+    },
+    "keepbox.reason": {
+        "ar": "لا توجد علبة كاملة على الرف (الباقي {qty} وحدة): علبة لمن يطلب علبة",
+        "en": "No whole box on the shelf ({qty} units left): one box for whoever asks for a box",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ رسائل ومهام بين الموظفين
+    "staff_msg.missing": {
+        "ar": "الرسالة أو المهمة غير موجودة: حدّث الشاشة",
+        "en": "Message or task not found: refresh the screen",
+    },
+    "staff_msg.empty": {
+        "ar": "اكتب الرسالة أولًا",
+        "en": "Write the message first",
+    },
+    "staff_msg.too_long": {
+        "ar": "الرسالة أطول من {max} حرف: قسّمها على رسالتين",
+        "en": "The message is longer than {max} characters: split it into two",
+    },
+    "staff_msg.kind_invalid": {
+        "ar": "اختر رسالة أو مهمة",
+        "en": "Choose a message or a task",
+    },
+    "staff_msg.due_needs_task": {
+        "ar": "اليوم المطلوب للمهام فقط: اختر «مهمة» أو امسح اليوم",
+        "en": "A day is for tasks only: choose «Task» or clear the day",
+    },
+    "staff_msg.due_invalid": {
+        "ar": "اليوم المطلوب غير صحيح",
+        "en": "The day asked for is not valid",
+    },
+    "staff_msg.due_past": {
+        "ar": "اليوم المطلوب مضى: اختر اليوم أو يومًا بعده",
+        "en": "The day asked for has passed: choose today or a later day",
+    },
+    "staff_msg.due_far": {
+        "ar": "اليوم المطلوب بعيد جدًا: آخره سنة من اليوم",
+        "en": "The day asked for is too far: a year from today at most",
+    },
+    "staff_msg.to_self": {
+        "ar": "اختر شخصًا غيرك",
+        "en": "Choose someone other than yourself",
+    },
+    "staff_msg.person_missing": {
+        "ar": "هذا الشخص غير موجود في الصيدلية أو حسابه موقوف",
+        "en": "This person is not in the pharmacy, or his account is stopped",
+    },
+    "staff_msg.reply_missing": {
+        "ar": "الرسالة التي تردّ عليها ليست في هذه المحادثة",
+        "en": "The message being answered is not in this conversation",
+    },
+    "staff_msg.state_invalid": {
+        "ar": "حالة المهمة غير صحيحة",
+        "en": "The task state is not valid",
+    },
+    "staff_msg.not_a_task": {
+        "ar": "هذه رسالة وليست مهمة",
+        "en": "This is a message, not a task",
+    },
+    "staff_msg.cancel_writer_only": {
+        "ar": "إلغاء المهمة لمن كتبها فقط",
+        "en": "Only the person who wrote the task can call it off",
+    },
+    "staff_msg.done_receiver_only": {
+        "ar": "من وصلته المهمة هو الذي ينهيها بزر «تمّت»",
+        "en": "Only the person the task was given to can mark it done",
+    },
+    "staff_msg.closed_already": {
+        "ar": "المهمة أُغلقت بالفعل: حدّث الشاشة",
+        "en": "The task is already closed: refresh the screen",
+    },
+})
+
+MESSAGES.update({
+    # ------------------------------------------------------------------ أصناف خلصت ووقف بيعها (الطلبية)
+    "soldout.owner_only": {
+        "ar": "تشغيل قائمة «أصناف خلصت ووقف بيعها» وإيقافها للمالك فقط",
+        "en": "Only the owner turns the «Ran out and stopped selling» list on or off",
+    },
+    "soldout.choice_invalid": {
+        "ar": "اختر تشغيل قائمة «أصناف خلصت ووقف بيعها» أو إيقافها",
+        "en": "Choose to turn the «Ran out and stopped selling» list on or off",
+    },
+    "soldout.this_month": {
+        "ar": "بيع منه هذا الشهر {qty} وحدة",
+        "en": "Sold {qty} units this month",
+    },
+    "soldout.months": {
+        "ar": "بيع في {months} من آخر 12 شهرًا",
+        "en": "Sold in {months} of the last 12 months",
+    },
+    "soldout.average": {
+        "ar": "متوسط الشهر {avg} علبة، من الشهور التي كان فيها على الرف ({months})",
+        "en": "Monthly average {avg} boxes, from the months it was on the shelf ({months})",
+    },
+    "soldout.plan_average": {
+        "ar": "متوسط الشهر {avg} علبة، من آخر الشهور كما في الطلبية",
+        "en": "Monthly average {avg} boxes, from the last months as in the order",
+    },
+    "soldout.no_average": {
+        "ar": "لا يوجد متوسط من الشهور السابقة: الاقتراح علبة واحدة",
+        "en": "No average from the months before: one box is suggested",
     },
 })

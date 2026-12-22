@@ -11,7 +11,7 @@ from .messages import msg
 from .errors import Conflict, Forbidden, NotFound, Unauthorized, ValidationFailed
 from dataclasses import replace
 
-from .permissions import APPROVER_ROLES, DEFAULT_ROLES, PERMISSIONS, ROLE_ORDER, ROLES_VERSION, PIN_LOGIN_ROLES, PIN_SESSION_PERMISSIONS, Context
+from .permissions import APPROVER_ROLES, DEFAULT_ROLES, OWNER_DECISION, PERMISSIONS, ROLE_ORDER, ROLES_VERSION, PIN_LOGIN_ROLES, PIN_SESSION_PERMISSIONS, Context
 
 SESSION_TTL = timedelta(hours=12)
 SESSION_IDLE = timedelta(hours=2)
@@ -231,8 +231,12 @@ def logout(db: Database, token: str) -> None:
 
 
 def end_network_sessions(db: Database) -> int:
-    """End every session signed in from the shop network; this device's own sessions stay. Called inside the caller's
-    transaction when the https switch of the shop network changes.
+    """End every session that arrived from a network address; the sessions from loopback stay. Called inside the
+    caller's transaction when the https switch of the shop network changes.
+
+    What stays is decided by the address and nothing else: 127.0.0.1 and its ipv4-mapped form. A window opened on this
+    PC through the shop network's own address is a network session like a phone's, and ends with the phones; a session
+    with no address recorded is not a connection from the network and stays.
 
     A Secure cookie is neither sent nor replaceable over the plain address, so a phone keeps the session it had on
     https while someone else signs in on the plain address, and brings it back when https returns: the owner's
@@ -398,6 +402,7 @@ def with_approval(db: Database, ctx: Context, approver_id: str, pin: str, *, all
     access = effective_access(db, ctx.org_id, approver_id)
     if access["role_code"] not in APPROVER_ROLES:
         raise Forbidden("الموافقة من المالك أو المدير فقط", code="approver_invalid")
-    people.verify_pin(db, approver_id, pin, org_id=ctx.org_id)
-    return replace(ctx, approver_id=approver_id, approver_permissions=access["permissions"],
+    people.verify_approval_pin(db, ctx, approver_id, pin)
+    lent = access["permissions"] | ({OWNER_DECISION} if access["role_code"] == "owner" else set())
+    return replace(ctx, approver_id=approver_id, approver_permissions=lent,
                    approver_discount_bp=access["max_discount_bp"])

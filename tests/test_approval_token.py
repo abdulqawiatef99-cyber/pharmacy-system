@@ -18,7 +18,7 @@ from tests.r3_debt import owe
 
 PW = "Staff-Pass-2026"
 JS = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
-SUMMARY, USERS = "/api/backup", "/api/users"          # settings.manage / users.manage
+SUMMARY, USERS = "/api/money/accounts", "/api/users"          # cash.see_expected / users.manage (never lent)
 
 
 class ApprovalToken(APICase):
@@ -39,7 +39,7 @@ class ApprovalToken(APICase):
         self.assertEqual(self.a.get(USERS, headers=hdr).status_code, 403)
 
     def test_a_token_works_on_its_path_only(self):
-        hdr = approval_headers(self.a, self.owner, "9753", "settings.manage", SUMMARY)
+        hdr = approval_headers(self.a, self.owner, "9753", "cash.see_expected", SUMMARY)
         self.assertIn("X-Approval", hdr)
         self.assertEqual(self.a.get(SUMMARY, headers=hdr).status_code, 200)
         self.assertEqual(self.a.get(SUMMARY, headers=hdr).status_code, 200)      # same screen, within 90 s
@@ -48,9 +48,9 @@ class ApprovalToken(APICase):
         self.assertEqual(r.json()["error"]["code"], "approval_mismatch")
 
     def test_a_token_is_for_one_method_too(self):
-        hdr = approval_headers(self.a, self.owner, "9753", "settings.manage", SUMMARY)   # GET: read the status
+        hdr = approval_headers(self.a, self.owner, "9753", "cash.see_expected", SUMMARY)   # GET: read the balances
         self.assertEqual(self.a.get(SUMMARY, headers=hdr).status_code, 200)
-        r = self.a.put(SUMMARY, headers={**hdr, "Idempotency-Key": "different-method"}, json={})                                  # PUT: change settings
+        r = self.a.post(SUMMARY, headers={**hdr, "Idempotency-Key": "different-method"}, json={})   # POST: add an account
         self.assertEqual(r.status_code, 403, r.text)
         self.assertEqual(r.json()["error"]["code"], "approval_mismatch")
 
@@ -67,34 +67,34 @@ class ApprovalToken(APICase):
         self.assertEqual(r.json()["error"]["details"]["permission"], "users.manage")
 
     def test_two_permissions_on_one_action_are_asked_one_by_one(self):
-        # the read refuses users.manage; a second refused permission on it gets its own server challenge
+        # the read refuses cash.see_expected; a second refused permission on it gets its own server challenge
         # (made here as the server would make it: no route today reads with two approval permissions)
         session = self.a.cookies.get(COOKIE)
         asst = accounts.resolve_session(self.db, session)
-        void = approvals.challenge(asst, session, f"GET {USERS}", "sales.void", None)
-        first = self.a.post("/api/approvals/check", json={"permission": "sales.void", "path": USERS,
+        void = approvals.challenge(asst, session, f"GET {SUMMARY}", "sales.void", None)
+        first = self.a.post("/api/approvals/check", json={"permission": "sales.void", "path": SUMMARY,
                                                           "challenge": void},
                             headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"}).json()
-        manage = self.a.get(USERS, headers={**H, "X-Approval": first["token"]}).json()["error"]["details"]
-        self.assertEqual(manage["permission"], "users.manage")
-        r = self.a.post("/api/approvals/check", json={"permission": "users.manage", "path": USERS,
+        manage = self.a.get(SUMMARY, headers={**H, "X-Approval": first["token"]}).json()["error"]["details"]
+        self.assertEqual(manage["permission"], "cash.see_expected")
+        r = self.a.post("/api/approvals/check", json={"permission": "cash.see_expected", "path": SUMMARY,
                                                       "challenge": manage["challenge"],
                                                       "previous": first["token"]},
                         headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"}).json()
         self.assertNotEqual(r["token"], first["token"])
-        self.assertEqual(self.a.get(USERS, headers={**H, "X-Approval": r["token"]}).status_code, 200)
-        r2 = self.a.get(USERS, headers={**H, "X-Approval": first["token"]})      # the old one is replaced
+        self.assertEqual(self.a.get(SUMMARY, headers={**H, "X-Approval": r["token"]}).status_code, 200)
+        r2 = self.a.get(SUMMARY, headers={**H, "X-Approval": first["token"]})      # the old one is replaced
         self.assertEqual(r2.json()["error"]["code"], "approval_expired")
 
     def test_the_token_expires(self):
-        hdr = approval_headers(self.a, self.owner, "9753", "settings.manage", SUMMARY)
+        hdr = approval_headers(self.a, self.owner, "9753", "cash.see_expected", SUMMARY)
         self.expire_all()
         r = self.a.get(SUMMARY, headers=hdr)
         self.assertEqual(r.status_code, 403)
         self.assertEqual(r.json()["error"]["code"], "approval_expired")
 
     def test_the_token_belongs_to_the_session_that_asked(self):
-        hdr = approval_headers(self.a, self.owner, "9753", "settings.manage", SUMMARY)
+        hdr = approval_headers(self.a, self.owner, "9753", "cash.see_expected", SUMMARY)
         other = TestClient(self.app)
         self.http_login("asst", PW, client=other)                               # same user, another session
         r = other.get(SUMMARY, headers=hdr)
@@ -154,11 +154,11 @@ class ApprovalToken(APICase):
         self.assertTrue(all('_key: opts.headers["Idempotency-Key"]' in r for r in retries), retries)
 
     def test_a_wrong_pin_gets_no_token(self):
-        r = self.a.post("/api/approvals/check", json={"permission": "settings.manage", "path": SUMMARY},
+        r = self.a.post("/api/approvals/check", json={"permission": "cash.see_expected", "path": SUMMARY},
                         headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "1111"})
         self.assertEqual(r.status_code, 401)
         self.assertNotIn("token", r.json())
-        r = self.a.post("/api/approvals/check", json={"permission": "settings.manage", "path": "/not-api"},
+        r = self.a.post("/api/approvals/check", json={"permission": "cash.see_expected", "path": "/not-api"},
                         headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"})
         self.assertNotIn("token", r.json())
 

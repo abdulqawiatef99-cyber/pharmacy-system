@@ -88,9 +88,9 @@ def helpers_js():
     start = js.index("const MONTHS_AR = ")
     end = js.index('if (typeof document !== "undefined") {', start)
     esc = 'const esc = (v) => String(v ?? "");\n'   # a pass-through: this file's values carry no markup characters
-    is_en_at = js.index("const isEn = ")
+    is_en_at, months_at = js.index("const isEn = "), js.index("const MON3 = ")
     return (esc + js[ascii_at:js.index("\n", ascii_at)] + "\n" + js[digits_at:js.index("\n", digits_at)] + "\n"
-            + js[is_en_at:js.index("\n", is_en_at)] + "\n" + js[range_at:js.index("\n", range_at)] + "\n" + js[start:end])
+            + js[months_at:js.index("\n", months_at)] + "\n" + js[is_en_at:js.index("\n", is_en_at)] + "\n" + js[range_at:js.index("\n", range_at)] + "\n" + js[start:end])
 
 
 @unittest.skipUnless(shutil.which("node"), "Node not available")
@@ -275,9 +275,11 @@ class TestExcelKeepsRealDates(unittest.TestCase):
         from openpyxl import load_workbook
 
         from app.reports.export import xlsx
-        spec = {"sheets": [{"name": "فواتير البيع", "columns": [{"label": "الوقت", "type": "moment"}],
-                            "rows": [["2026-11-21T04:05:00.000Z"], ["2026-11-21T11:40:00.000Z"]]}]}
+        spec = {"sheets": [{"name": "فواتير البيع", "columns": [{"label": "الوقت", "type": "moment"}, {"label": "كلام", "type": "text"}],
+                            "rows": [["2026-11-21T04:05:00.000Z"] * 2, ["2026-11-21T11:40:00.000Z", "دفعة 2026-11-21T11:40:00.000Z"]]}]}
         ws = load_workbook(_io.BytesIO(xlsx(spec))).worksheets[0]
+        # sent under a column of words by mistake, it is still no stored text two hours behind; words that hold one stay his words
+        self.assertEqual((ws.cell(2, 2).value, ws.cell(3, 2).value), (ws.cell(2, 1).value, "دفعة 2026-11-21T11:40:00.000Z"))
         early, late = ws.cell(2, 1).value, ws.cell(3, 1).value
         self.assertEqual(early, _on_the_pharmacy_clock("2026-11-21T04:05:00.000Z"))   # Cairo: 06:05
         self.assertEqual(late, _on_the_pharmacy_clock("2026-11-21T11:40:00.000Z"))    # Cairo: 13:40
@@ -291,7 +293,8 @@ class TestExcelKeepsRealDates(unittest.TestCase):
 
     def test_the_three_moment_columns_send_the_stored_value(self):
         js = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        self.assertEqual(js.count('Mo("الوقت")'), 2)        # the simple sales sheet and the invoices report
+        # the simple sales sheet, the invoices report, of the staff reports: returns, discounts, prices, packs; the log, warnings
+        self.assertEqual(js.count('Mo("الوقت")'), 8)
         self.assertIn('Mo("تاريخ الإدخال على السيستم")', js)
         self.assertIn("i.created_at, i.lines, amt(i)", js)
         self.assertIn("r.sale_no, r.completed_at,", js)

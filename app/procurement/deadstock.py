@@ -18,6 +18,7 @@ import io
 from datetime import date, datetime, timedelta
 
 from ..core.errors import ValidationFailed
+from ..core.messages import day_read
 from ..dataimport import estock
 from ..core.clock import local_today
 
@@ -130,7 +131,7 @@ def to_xlsx(rep: dict) -> bytes:
                rep["purchase_mistakes"]["value"]])
     ws.append(["منتهي الصلاحية", None, rep["expiry"]["expired_value"]])
     ws.append(["ستنتهي خلال 6 أشهر", None, rep["expiry"]["within_6_months_value"]])
-    ws.append([f"بتاريخ {rep['as_of']} — مخزن {rep['store']}. الأصناف الموسمية والمزمنة غير مستبعدة: راجعها قبل البيع."])
+    ws.append([f"بتاريخ {day_read(rep['as_of'])} — مخزن {rep['store']}. الأصناف الموسمية والمزمنة غير مستبعدة: راجعها قبل البيع."])
     head = ["الكود", "الصنف", "الشركة", "الرصيد (علبة)", "التكلفة المحبوسة", "بيع الفترة", "الرصيد يكفي (شهر)",
             "أقرب صلاحية", "آخر شراء", "المورد", "ملاحظة"]
     for k, lbl in SEGMENTS:

@@ -13,6 +13,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from fractions import Fraction
 from pathlib import Path
 
 from ..core.errors import NotFound, ValidationFailed
@@ -267,8 +268,9 @@ def invoice(db: Database, ctx: Context, kind: str, estock_id: str) -> dict:
 
 # ---------------------------------------------------------------- per customer / per item
 def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
-    """What a customer bought in E-Stock, per item: quantity (E-Stock units, net of what came back), how many
-    invoices, first and last day. Most bought first."""
+    """What a customer bought in E-Stock, per item: boxes that stayed with him (a strip is its part of the box, what came
+    back is taken off: estock_units), how many invoices, first and last day. Most bought first."""
+    from .estock_units import COLUMNS, SoldUnits, as_text
     ctx.require("sales.read")
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
         raise NotFound("العميل غير موجود")
@@ -278,19 +280,30 @@ def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
         lt, extra, xp = a.lines()
         if not ids or not (a.has("Sales_header") and a.has(lt)):
             return []
-        rows = a.rows(f'SELECT {a.col(lt, "product_id", "l")} pid,'
-                      f' sum(coalesce({a.col(lt, "amount", "l")}, 0) - coalesce({a.col(lt, "back_amount", "l")}, 0)) qty,'
-                      f' count(DISTINCT {a.col("Sales_header", "sales_id", "h")}) n,'
-                      f' min({a.col("Sales_header", "insert_date", "h")}) first, max({a.col("Sales_header", "insert_date", "h")}) last'
-                      f' FROM "e_Sales_header" h JOIN "e_{lt}" l'
-                      f' ON {a.col(lt, "sales_id", "l")}={a.col("Sales_header", "sales_id", "h")}'
-                      f' WHERE {a.col("Sales_header", "customer_id", "h")} IN ({",".join("?" * len(ids))}){extra}'
-                      f' GROUP BY pid ORDER BY qty DESC', (*ids, *xp))
+        his = (f'{a.col("Sales_header", "customer_id", "h")} IN ({",".join("?" * len(ids))})')
+        sid, bt = a.col("Sales_header", "sales_id", "h"), "Back_Sales_details"
+        invoices: dict[str, list] = {}
+        for r in a.rows(f'SELECT {sid} sid, {a.col("Sales_header", "insert_date", "h")} at,'
+                        f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)} FROM "e_Sales_header" h'
+                        f' JOIN "e_{lt}" l ON {a.col(lt, "sales_id", "l")}={sid} WHERE {his}{extra}', (*ids, *xp)):
+            invoices.setdefault(r["sid"], []).append(r)
+        docs: dict[str, list] = {}
+        for r in a.rows(f'SELECT {sid} sid, {", ".join(a.col(bt, c, "b") + " " + c for c in COLUMNS)} FROM "e_Sales_header" h'
+                        f' JOIN "e_{bt}" b ON {a.col(bt, "sales_id", "b")}={sid} WHERE {his}', tuple(ids)) if a.has(bt) else ():
+            docs.setdefault(r["sid"], []).append(r)
+        units = SoldUnits(a, only={r["product_id"] for rows in invoices.values() for r in rows})
+        bought: dict[str, dict] = {}
+        for number, rows in invoices.items():
+            for r, line in zip(rows, units.invoice(rows, docs.get(number, []))):
+                it = bought.setdefault(r["product_id"], {"boxes": Fraction(0), "in": set(), "days": set()})
+                it["boxes"] += line.sold - line.back - line.more
+                it["in"].add(number)
+                it["days"].add(r["at"] or "")
         items = a.map("items")
-    names = _names(db, ctx, "items", [items.get(r["pid"]) for r in rows])
-    return [{"source": SOURCE, "item_id": items.get(r["pid"]), "item": names.get(items.get(r["pid"])),
-             "estock_product_id": r["pid"], "qty": str(Decimal(str(r["qty"] or 0)).normalize()), "invoices": r["n"],
-             "first_day": _day(r["first"]), "last_day": _day(r["last"])} for r in rows]
+    names = _names(db, ctx, "items", [items.get(pid) for pid in bought])
+    return [{"source": SOURCE, "item_id": items.get(pid), "item": names.get(items.get(pid)), "estock_product_id": pid,
+             "qty": as_text(it["boxes"]), "invoices": len(it["in"]), "first_day": _day(min(it["days"])),
+             "last_day": _day(max(it["days"]))} for pid, it in sorted(bought.items(), key=lambda x: -x[1]["boxes"])]
 
 
 def item_history(db: Database, ctx: Context, item_id: str, *, limit: int = 500, kind: str | None = None,

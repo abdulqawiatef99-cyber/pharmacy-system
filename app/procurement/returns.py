@@ -6,6 +6,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
+from ..core.clock import paper_day_sql
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
@@ -203,6 +204,9 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                                    code="return_whole_box", details={"pack_size": ps, "qty_base": qty})
         if reason not in REASONS:
             raise ValidationFailed("اختر سبب المرتجع لكل صنف")
+        zero_why = ln.get("zero_reason")          # why this line goes back for nothing, asked when the supplier was paid for it
+        if zero_why is not None and not isinstance(zero_why, str):
+            raise ValidationFailed(msg("api.body_invalid"))
         value = ln.get("unit_value")
         if value is not None:
             if not (ctx.can("costs.read") or ctx.allowed("suppliers.pay")):
@@ -220,8 +224,8 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             if not isinstance(box_value, int) or isinstance(box_value, bool) or box_value < 0:
                 raise ValidationFailed("قيمة العلبة غير صحيحة")
             line_total = (qty // ps) * box_value
-        clean.append((item_id, batch_id, qty, value, line_total, reason, packs is not None or ps > 1))
-    rid, over_cost = new_id(), []
+        clean.append((item_id, batch_id, qty, value, line_total, reason, packs is not None or ps > 1, (zero_why or "").strip()[:200]))
+    rid, over_cost, for_nothing = new_id(), [], []
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
                    " ON CONFLICT(org_id, branch_id, kind) DO NOTHING", (ctx.org_id, ctx.branch_id))
@@ -233,7 +237,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                    " VALUES (?,?,?,?,?,0,?,?)", (rid, ctx.org_id, ctx.branch_id, supplier_id, no,
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
-        for item_id, batch_id, qty, value, line_total, reason, by_box in clean:
+        for at, (item_id, batch_id, qty, value, line_total, reason, by_box, zero_why) in enumerate(clean):
             if by_box:
                 # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
                 # than were bought from them — said before the shelf, because it is the rule the screen shows.
@@ -249,11 +253,14 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             if qty > available:
                 lot = "التشغيلة" if batch_id else "الرصيد بدون تشغيلة"
                 raise Conflict(f"الكمية المطلوبة أكبر من {lot}؛ المتاح {available} وحدة", code="insufficient_stock")
-            for qty, value, tax, purchase_line_id, bonus in _lot_return_rows(db, ctx, supplier_id, item_id,
-                                                                            batch_id, qty, value,
-                                                                            line_total=line_total,
-                                                                            explicit_unit_values=explicit_unit_values,
-                                                                            note=note, over_cost=over_cost):
+            try:
+                rows = _lot_return_rows(db, ctx, supplier_id, item_id, batch_id, qty, value, line_total=line_total,
+                                        explicit_unit_values=explicit_unit_values, note=note, over_cost=over_cost,
+                                        zero_why=zero_why, for_nothing=for_nothing)
+            except ValidationFailed as e:
+                e.details = {**(e.details or {}), "line": at}      # which line of the screen: one item may stand on two
+                raise
+            for qty, value, tax, purchase_line_id, bonus in rows:
                 lid = new_id()
                 db.execute("INSERT INTO supplier_return_lines (id, return_id, item_id, batch_id, qty_base, unit_value,"
                            " reason, purchase_line_id, is_bonus, tax_value) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -272,10 +279,12 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                                                           f"مرتجع رقم {no}", ctx.user_id))
         audit.record(db, ctx, "supplier.return", "supplier_return", rid,
                      after={"supplier": supplier_id, "no": no, "total": total, "lines": len(clean),
-                            "over_cost": over_cost or None, "approved_by": ctx.approver_id if over_cost else None})
-        notify.emit(db, ctx, "supplier_return", "warning" if over_cost else "info",
+                            "over_cost": over_cost or None, "approved_by": ctx.approver_id if over_cost else None,
+                            "for_nothing": for_nothing or None})
+        notify.emit(db, ctx, "supplier_return", "warning" if over_cost or for_nothing else "info",
                     f"مرتجع رقم {no} إلى {sup['name']} — {total / 100:,.2f} ج",
-                    f"{len(clean)} صنف" + (f" · بقيمة أعلى من التكلفة: {(note or '').strip()[:200]}" if over_cost else ""),
+                    f"{len(clean)} صنف" + (f" · بقيمة أعلى من التكلفة: {(note or '').strip()[:200]}" if over_cost else "")
+                    + "".join(f" · بلا قيمة: {z['why'] or 'الصنف ليس له تكلفة مسجلة'}" for z in for_nothing[:3]),
                     "supplier_return", rid)
     if not ctx.can("purchases.read"):
         # saved: answer without the slip this person may not read, never a 403 after the commit (#324 S6)
@@ -303,9 +312,25 @@ def _lot_invoice_lines(db: Database, ctx: Context, supplier_id: str, item_id: st
     return receipts, lines, traced, credit_remaining
 
 
+def _zero_needs_a_reason(db: Database, ctx: Context, item_id: str, batch_id: str | None, worth: int, why: str,
+                         for_nothing: list | None) -> None:
+    """A typed zero where the supplier was paid: the goods left the shelf, his account did not move, and nothing was
+    asked (full review, area 1, finding 3). It passes with a reason of its own, kept in the audit and in the owner's
+    notice: the note of the return is usually the representative's name (independent review of 922)."""
+    if worth <= 0:
+        return
+    if len(why) < 3:
+        name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["n"]
+        raise ValidationFailed(msg("returns.zero_value_reason", name=name, amount=f"{worth / 100:,.2f}"),
+                               code="zero_reason_required", details={"item_id": item_id, "batch_id": batch_id, "worth": worth})
+    if for_nothing is not None:
+        for_nothing.append({"item_id": item_id, "worth": worth, "why": why})
+
+
 def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                      batch_id: str | None, qty: int, value: int | None, *, line_total: int | None = None,
-                     explicit_unit_values: bool, note: str | None = None, over_cost: list | None = None) -> list[tuple]:
+                     explicit_unit_values: bool, note: str | None = None, over_cost: list | None = None,
+                     zero_why: str = "", for_nothing: list | None = None) -> list[tuple]:
     """`value` is a typed figure per unit; `line_total` a typed figure for the whole line (boxes x the box value the
     screen shows, owner 15/12/2026). Neither: the line is credited at this supplier's own cost."""
     cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id)
@@ -322,12 +347,17 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
         on_hand = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
         if qty <= on_hand - sum(r["on_shelf"] for r in traced):
             # The selected supplier has no receipt units left, so ledger replay cannot assign this return to one.
+            _zero_needs_a_reason(db, ctx, item_id, batch_id, _half_up((cost or 0) * qty), zero_why, for_nothing)
             return [(qty, 0, 0, None, 0)]
     if not receipts:
         if traced:
             raise Conflict(msg("returns.supplier_mismatch"),
                            code="return_supplier_mismatch")
         if not at_cost:
+            if want == 0 and cost is not None:
+                _zero_needs_a_reason(db, ctx, item_id, batch_id, _half_up(cost * qty), zero_why, for_nothing)
+            elif want == 0 and for_nothing is not None:
+                for_nothing.append({"item_id": item_id, "worth": None, "why": zero_why or None})
             cap, bound = _value_cap(db, ctx, item_id, batch_id, cost)
             # the bound is held exactly: whole piasters against a box, the cost per unit as it is (never rounded up)
             if (want * bound[1] > bound[0] * qty) if isinstance(bound, tuple) else (Decimal(want) > bound * qty):
@@ -349,6 +379,14 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                                              "line_total": want})
                 if over_cost is not None:
                     over_cost.append({"item_id": item_id, "unit_value": value, "line_total": want, "cap": cap})
+        elif cost is None:
+            # nothing typed and nothing known: it went out at 0.00 with no word. Who sees the values writes one (a zero
+            # too); for another the return is kept, and the owner's notice says it carries no value
+            if ctx.can("costs.read") or ctx.can("suppliers.pay"):
+                name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["n"]
+                raise ValidationFailed(msg("returns.value_needed", name=name), code="value_required", details={"item_id": item_id})
+            if for_nothing is not None:
+                for_nothing.append({"item_id": item_id, "worth": None, "why": None})
         total = (_half_up(cost * qty) if cost is not None else 0) if at_cost else want
         return [(q, unit, 0, None, 0) for q, unit in _pieces(qty, total)]
 
@@ -360,6 +398,8 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
             for line_id, paid, bonus in _plan(receipts, lines, qty)]
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
+    if not at_cost and want == 0:
+        _zero_needs_a_reason(db, ctx, item_id, batch_id, limit, zero_why, for_nothing)
     if not at_cost and want > limit:
         raise Conflict(f"قيمة المرتجع أكبر من قيمة الكمية في فواتير المورد؛ الحد الأقصى {limit} قرش",
                        code="return_value_exceeds")
@@ -379,7 +419,9 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
     return rows
 
 
-def get(db: Database, ctx: Context, rid: str) -> dict:
+def get(db: Database, ctx: Context, rid: str, *, on_paper: bool = False) -> dict:
+    """`on_paper`: the slip the supplier's representative signs. It names what he takes, whoever prints it: «صنف مخفي»
+    on it is a signature on nothing, and the person has just returned that item by its name."""
     ctx.require("purchases.read")
     r = db.one("SELECT r.*, s.name supplier, s.supplier_type, u.full_name by_name FROM supplier_returns r"
                " JOIN suppliers s ON s.id=r.supplier_id LEFT JOIN users u ON u.id=r.created_by WHERE r.id=? AND r.org_id=?",
@@ -391,6 +433,11 @@ def get(db: Database, ctx: Context, rid: str) -> dict:
         "SELECT l.*, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date FROM supplier_return_lines l"
         " JOIN items i ON i.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.return_id=?"
         " ORDER BY i.name_en, l.rowid", (rid,))]
+    from .purchase_plan import HIDDEN_LABEL, _hidden_of
+    hidden = set() if on_paper else _hidden_of(db, ctx, [x["item_id"] for x in out["lines"]])
+    for x in out["lines"]:
+        if x["item_id"] in hidden:
+            x.update(name_en=HIDDEN_LABEL, name_ar=HIDDEN_LABEL)
     if not (ctx.can("suppliers.pay") or ctx.can("costs.read")):
         out.pop("total", None)
         out.pop("tax_total", None)
@@ -536,13 +583,13 @@ def invoices_for(db: Database, ctx: Context, supplier_id: str, item_id: str | No
     item_id = item_id or None
     rows = [dict(r) for r in db.all(
         "SELECT pi.id, pi.invoice_no, pi.serial_no, pi.invoice_date, pi.approved_at,"
-        " coalesce(pi.computed_total, pi.declared_total) total,"
+        f" {paper_day_sql('pi.invoice_date', 'pi.approved_at')} day, coalesce(pi.computed_total, pi.declared_total) total,"
         " EXISTS(SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=pi.id AND l.org_id=pi.org_id"
         "        AND l.item_id=?) has_item"
         " FROM purchase_invoices pi WHERE pi.org_id=? AND pi.supplier_id=? AND pi.status='approved'"
-        " ORDER BY has_item DESC, coalesce(pi.invoice_date, substr(pi.approved_at,1,10)) DESC, pi.approved_at DESC"
+        " ORDER BY has_item DESC, day DESC, pi.approved_at DESC"
         " LIMIT ?", (item_id, ctx.org_id, supplier_id, INVOICE_PICK_CAP))]
-    rows.sort(key=lambda r: (r["invoice_date"] or (r["approved_at"] or "")[:10], r["approved_at"] or ""), reverse=True)
+    rows.sort(key=lambda r: (r["day"], r["approved_at"] or ""), reverse=True)
     show = ctx.can("suppliers.pay") or ctx.can("costs.read")
     for r in rows:
         r["has_item"] = bool(r["has_item"]) if item_id else None
@@ -557,7 +604,8 @@ def from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_no: str, 
     a return from the invoice."""
     ctx.require("purchases.approve")
     inv_row = _invoice(db, ctx, supplier_id, invoice_no=invoice_no, invoice_id=invoice_id or None)
-    lines = _invoice_lines(db, ctx, inv_row["id"])
+    lines = _invoice_lines(db, ctx, inv_row["id"])              # named to whoever returns them: two hidden items that read the same
+                                                                # would send the wrong one back (independent review of 922)
     for line in lines:
         line.pop("credited")
     show = ctx.can("suppliers.pay") or ctx.can("costs.read")
