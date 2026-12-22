@@ -1200,6 +1200,11 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
   .sbk-chat-list { max-block-size: none; }
 }
 
+/* «الليستة والمقارنة»: the best offer of a row, and a quantity box that fits a phone */
+.slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
+.slQty { width: 5em; min-width: 0; }
+#slReview { scroll-margin-top: 130px; }
+
 /* رسائل ومهام بين الموظفين (22/12/2026): الأشخاص بجانب المحادثة، وعلى الهاتف كل منهما وحده */
 .stm-cols { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; margin-block-start: 12px; }
 .stm-people { display: grid; gap: 6px; align-content: start; }
