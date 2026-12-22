@@ -355,6 +355,7 @@ const { chromium } = require('playwright');
     const r = await (await fetch('/api/shortage-book?limit=50')).json();
     return (r.items || []).map((m) => m.body);
   });
+  out.shown = await p.evaluate(() => [...document.querySelectorAll('.sbk-text')].map((n) => n.textContent));
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => {
@@ -442,6 +443,8 @@ class TestThePointerAfterSending(APICase):
         self.assertTrue(out["mine"])
         self.assertTrue(out["colleague"], json.dumps(out, ensure_ascii=False))
         self.assertIn("رسالة الزميل قبل رسالتي", out["apiItems"])      # السيرفر يحملها، والواجهة هي التي أسقطتها
+        # and in the server's own order: his came first, so it is drawn above mine, not under it
+        self.assertEqual(out["shown"], out["apiItems"], json.dumps(out, ensure_ascii=False))
 
 
 class TestTheQuantityInBoxes(Base):
@@ -666,7 +669,9 @@ const { chromium } = require('playwright');
   await p.locator('[data-sbk-send]').click();
   out.drawn = await p.waitForFunction((t) => [...document.querySelectorAll('.sbk-text')].some((n) => n.textContent === t), text)
     .then(() => true).catch(() => false);
+  await p.locator('[data-sbk-text]').fill('مسودة اتكتبت والردّ لسه في الطريق');   // before the first answer is back
   await p.waitForTimeout(Math.max(0, 16000 - (Date.now() - t0)));    // ردّ الإرسال يصل بعد الجلب
+  out.draft = await p.evaluate(() => document.querySelector('[data-sbk-text]').value);
   out.bubbles = await p.evaluate((t) => [...document.querySelectorAll('.sbk-text')].filter((n) => n.textContent === t).length, text);
   console.log(JSON.stringify(out));
   await b.close();
@@ -686,6 +691,8 @@ class TestTheSecondBubbleInABrowser(APICase):
         out = run_node(self, DOUBLE_SCRIPT, "owner", OWNER_PW)
         self.assertTrue(out["drawn"], json.dumps(out, ensure_ascii=False))
         self.assertEqual(out["bubbles"], 1, json.dumps(out, ensure_ascii=False))
+        # what he typed while the answer was on its way was never sent: the answer must not wipe it
+        self.assertEqual(out["draft"], "مسودة اتكتبت والردّ لسه في الطريق", json.dumps(out, ensure_ascii=False))
 
 
 class TestOneCursorOnly(Base):

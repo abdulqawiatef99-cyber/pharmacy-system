@@ -224,6 +224,9 @@ def _target_for(counted: dict, amount: int, *, largest_first: bool = True) -> di
 
 # ------------------------------------------------------------------------------ difference hunt (U2-29)
 EDIT_ACTIONS = ("sale.details", "sale.invoice_discount", "sale.contract_repriced", "sale.transfer_review")
+NO_CAUSE = "مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الخزينة من غير ما تتسجل"
+
+
 def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
     """Where a drawer difference usually comes from, listed for the owner: cash sales in piaster fractions no
     coin can pay, sales paid without cash that opened the drawer, sales whose payments do not add up to the
@@ -325,7 +328,7 @@ def difference_hunt(db: Database, ctx: Context, shift_id: str) -> dict:
         hints.insert(0, msg("delivery_credit.hunt_hint").format(
             amount=delivery_credit._egp(sum(x["cash_amount"] for x in fixed)), n=len(fixed)))
     if not hints:
-        hints.append("مفيش سبب ظاهر في السيستم: غالبًا فكة اتدّت غلط أو فلوس اتحطت في الخزينة من غير ما تتسجل")
+        hints.append(NO_CAUSE)
     # the expected cash rebuilt from the rows below, so the owner can see it add up (opening + every movement)
     movements_total = sum(r["amount"] for r in ledger)
     return {"shift_id": shift_id, "difference": s["difference"], "fractions": fractions,

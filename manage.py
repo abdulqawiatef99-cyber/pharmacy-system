@@ -302,7 +302,7 @@ def cmd_serve(a, s):
     mobile = None
     if net["lan"] and not a.no_tls:
         from app.core import tls as tlsmod
-        mobile = tlsmod.MobileHttps(port=a.tls_port)
+        mobile = tlsmod.MobileHttps(port=a.tls_port, plain_port=a.port)
         try:
             # the PC's own shop-network addresses, plus any name the owner listed in PHARM_ALLOWED_HOSTS: a name
             # that is not under .local is left out of the certificate and reported on the screen (Codex on 886)

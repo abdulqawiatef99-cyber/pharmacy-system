@@ -17,6 +17,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.helpers import needs_browser
+
 WEB = Path(__file__).resolve().parent.parent / "app" / "web"
 # A made-up medicine box code, (01)06223456789013(17)270531(10)AB1234, one character per square. The test draws the
 # picture itself: scripts/check_secrets.py keeps pictures out of the repository, and this needs no exception to it.
@@ -157,7 +159,7 @@ const out = {};
 """
 
 
-@unittest.skipUnless(shutil.which("node"), "Node not available")
+@needs_browser
 class TestBarcodeEngine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

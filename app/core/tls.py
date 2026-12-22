@@ -333,6 +333,7 @@ class MobileHttps:
     """What the app knows about the shop-network listener. Built before the app, switched on after the listener
     actually answers: until then no phone is redirected to a port that is not there."""
     port: int = DEFAULT_PORT
+    plain_port: int | None = None      # the program's ordinary port, for a page that has to go back to it
     material: Material | None = None
     active: bool = False
     error: str | None = None
