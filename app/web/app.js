@@ -4117,8 +4117,10 @@ app.addEventListener("click", async (e) => {
   } else if (t.dataset.confirm) {
     await save(`${base}/lines/${t.dataset.confirm}`, { changes: { confirm_fields: [t.dataset.cfield] } });
   } else if (t.dataset.vat) {
-    // «حط ضريبة السطر 62.69»: the item's own rate over the whole line, as the server computed it for the issue
-    await save(`${base}/lines/${t.dataset.vat}`, { changes: { tax_amount: +t.dataset.vatvalue } });
+    // «حط ضريبة السطر 62.69»: the item's own rate over the whole line, as the server computed it for the issue. After
+    // «ضريبة الأصناف» it is that button on one line: sent as a typed tax, «تراجع» would leave it on the invoice
+    await (CUR.invoice.vat_applied_at ? save(`${base}/vat`, { line_id: t.dataset.vat }, "POST")
+      : save(`${base}/lines/${t.dataset.vat}`, { changes: { tax_amount: +t.dataset.vatvalue } }));
   } else if (t.id === "vatApply") {
     await openVatDialog();
   } else if (t.id === "vatUndo") {
