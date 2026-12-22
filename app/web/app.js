@@ -1705,7 +1705,7 @@ const HELP = {
   purchases: ["فواتير الشراء: ارفع ملف الفاتورة أو أدخلها يدويًا، وراجعها ثم اعتمدها.", ["لا يتغير المخزون إلا بعد الاعتماد.", "الخانات المنقطة تحتاج إلى مراجعة قبل الاعتماد."]],
   items: ["الأصناف: ابحث بالاسم العربي أو الإنجليزي أو الكود أو الباركود.", ["حدد أصنافًا بعلامة ✓ لنقلها إلى قسم أو وضع علامة عليها أو تثبيتها في البيع السريع.", "اضغط على الصنف لفتح بطاقته."]],
   "items/1": ["بطاقة الصنف: الرصيد والتشغيلات والأسعار والحركة والمثيل والبديل.", ["التسوية تحتاج إلى سبب، وتظهر في تقرير خسائر المخزون.", "المثيل يظهر عند كتابة المادة الفعالة والتركيز والشكل في تعديل الصنف."]],
-  categories: ["الأقسام تنظّم الأصناف وتحدد ما لا يُقبل إرجاعه.", ["\"اقتراح\" يقترح قسمًا للأصناف التي بدون قسم، وأنت من يعتمد."]],
+  categories: ["الأقسام تنظّم الأصناف وتحدد ما لا يُقبل إرجاعه.", ["\"اقتراح\" يقترح قسمًا للأصناف التي بدون قسم، وأنت من يعتمد.", "«أضف أقسام الأشكال الدوائية» يضيف قسمًا للأقراص وقسمًا للشراب وقسمًا للقطرات وهكذا، وبعدها «اقتراح» يوزّع عليها أصناف قسم «أدوية».", "«دليل الأرفف» يقول كل قسم مكانه فين، ويطلّع الأصناف اللي على رف مش بتاعها. الطباعة وExcel من نفس المكان.", "المكان بيتكتب في بطاقة الصنف، خانة «المكان (الرف)»."]],
   groups: ["المجموعات العلاجية: أنت من يحدد ما هو بديل لما.", ["أضف مواد فعالة أو أصنافًا بعينها إلى المجموعة.", "البرنامج لا يخمّن أي بديل من تلقاء نفسه."]],
   "change-count": ["عدّ الفكة: اكتب عدد كل فئة من 100 جنيه فأقل، فتعرف الناقص والزائد عن المطلوب.", ["المطلوب من كل فئة يُضبط من شاشة الشيفت، وهو نفسه الذي يستخدمه إغلاق الشيفت.", "العدّ للمعلومة فقط: لا يغيّر رصيد الخزينة ولا المتوقع فيها."]],
   shift: ["الشيفت والخزينة: افتح الشيفت برصيد البداية، وأغلقه بعدّ النقدية فئةً فئة.", ["لا يظهر المتوقع للموظف إلا بعد الإغلاق.", "أي فرق يحتاج إلى سبب مكتوب."]],
@@ -1733,7 +1733,8 @@ const HELP = {
   import: ["نقل البيانات من برنامج آخر: ارفع الملف، وراجع التقرير، ثم طبّق.", ["لا يُطبَّق شيء قبل موافقتك."]],
   "estock-move": ["جرّب نقل إي ستوك على نسخة من قاعدة البرنامج الجديدة وراجع تقرير المطابقة.", ["افتح الشاشة من الكمبيوتر اللي عليه إي ستوك. لو الجهاز فصل، ارجع للشاشة واضغط «كمّل التجربة»."]],
   recalls: ["تنبيهات السحب: الصق منشور هيئة الدواء وراجع التشغيلات المطابقة.", []],
-  counts: ["الجرد: ابدأ جردًا شاملًا أو جزئيًا، وسجّل الكميات، ثم راجع الفروق واعتمد.", ["لكل عجز أو زيادة سبب."]],
+  counts: ["الجرد: ابدأ جردًا شاملًا أو جزئيًا، وسجّل الكميات، ثم راجع الفروق واعتمد.", ["أول مرة؟ ابدأ بـ«جرد يومي صغير»: 10 أصناف بس، وتتعلم عليه الخطوات كلها.", "«قسم واحد» يعدّ أصناف قسم، و«رف أو مكان» يعدّ الأصناف المسجلة على الرف ده، و«كل الصيدلية» يعدّ كل الأصناف.", "البيع شغال عادي وانت بتعدّ: اللي يتباع بعد ما تعدّ الصنف بيتحسب لوحده.", "لا يتغيّر أي رصيد قبل «اعتماد التسويات»، وتقدر تلغي الجرد قبلها.", "لو سبت الجرد ورجعت، افتحه من القائمة وكمّل من مكان ما وقفت.", "لكل عجز أو زيادة سبب."]],
+  "counts/1": ["تسجيل الجرد: عدّ كل صنف على الرف واكتب الموجود، وبعدها راجع الفروق واعتمدها.", ["امسح الباركود أو اكتب الاسم، أو اضغط على الصنف من القائمة، أو «التالي الذي لم يُجرد بعد».", "اكتب العلب في خانة والوحدات في الخانة التانية: 3 علب وشريطين يعني 3 و2. لو الرف فاضي اكتب 0.", "الصنف موجود في مكانين؟ سجّل كل مكان لوحده وغيّر «الموقع»: البرنامج يجمعهم.", "عدّيت غلط؟ سجّل الصنف تاني بالرقم الصحيح، والأخير هو اللي يتحسب.", "علبة على الرف من غير رصيد في البرنامج: «ملوش رصيد؟ سجّله بتشغيلة» واكتب رقم التشغيلة والصلاحية من على العلبة.", "«تحديث الفروق» يقارن عدّك برصيد البرنامج: ناقص (−) يعني الموجود أقل، وزيادة يعني الموجود أكتر.", "«فحص ما قبل الاعتماد» يقول كل مشكلة وفين تتحل. زر الاعتماد يفضل مقفول لحد ما المشاكل تخلص.", "الأصناف التي لم تُجرد تفضل زي ما هي. تصفيرها اختيار منفصل بسبب وملاحظة.", "بعد الاعتماد الجرد يتقفل ويفضل للعرض، والتسويات تظهر في «خسائر المخزون» وفي سجل العمليات باسمك."]],
   procurement: ["الطلبية: الأصناف المنتظمة اللي هتخلص، والكشكول وطلبات العملاء، مقسمة على الموردين بأعلى خصم حقيقي.", ["اختار المدة: أسبوع (الافتراضي) أو أسبوعين أو شهر؛ الأعمدة التلاتة ظاهرة جنب بعض.", "التنبيهات (غالي، ثلاجة، خصم أقل، مطابقة مش مؤكدة) محتاجة موافقتك قبل الطلب.", "بعد ما تبعت الطلبية بنفسك اضغط «اتبعتت: تابعها»، وبعدين علّم كل صنف: وصل، وصل جزء، أو مش موجود عنده.", "لا يطلب البرنامج ولا يبعت شيئًا من تلقاء نفسه."]],
   "supplier-lists": ["الليستة والمقارنة: ليستة أسعار كل مورد جنب الأخرى، وأعلى خصم حقيقي لكل صنف قبل الطلب.", ["ارفع ليستة المورد (Excel أو CSV)، وراجع الأعمدة قبل الحفظ.", "البرنامج يربط الأصناف المؤكدة وحدها، والباقي ينتظر تأكيدك مرة واحدة ثم يتذكره.", "اختر الأصناف من جدول المقارنة وأضفها إلى الطلبية.", "لا يطلب البرنامج ولا يرسل شيئًا، ولا يغيّر أي سعر."]],
   deadstock: ["الرواكد: الأصناف اللي عليها رصيد وماتباعتش من مدة، من بيع البرنامج نفسه.", []],
@@ -1844,6 +1845,19 @@ const TOUR = {
     ["a[href='#/items/new']", "صنف جديد", "لو صنف مش موجود، ضيفه من هنا بسعره وعدد الوحدات في العلبة.", "items.write"],
     ["#app table|#itemsHint", "بطاقة الصنف", "اضغط على أي صنف تفتح بطاقته: الرصيد والتشغيلات والسعر والحركة."],
   ],
+  counts: [
+    [".cnt-steps", "الجرد 4 خطوات", "ابدأ، وعدّ، وراجع، واعتمد. قبل الاعتماد لا يتغيّر أي رصيد."],
+    ["#cntDaily", "جرد يومي صغير", "الأسهل للبداية: البرنامج يختار 10 أصناف محتاجة مراجعة، وتعدّها في دقايق.", "inventory.adjust"],
+    ["#cntForm [name=scope]", "هتعدّ إيه؟", "كل الصيدلية، أو قسم واحد، أو رف. الرف الواحد أسهل من الصيدلية كلها مرة واحدة.", "inventory.adjust"],
+    ["#app table", "الجرد المفتوح", "كل جرد بدأته موجود هنا. افتحه بـ«كمّل العدّ» وكمّل من مكان ما وقفت."],
+  ],
+  count: [
+    ["#cntSteps", "انت فين دلوقتي", "الخطوة الحالية معلّمة، والسطر اللي تحتها يقولك تعمل إيه بعد كده."],
+    ["#cntQ", "الصنف", "امسح الباركود أو اكتب الاسم، وبعدها اكتب الموجود على الرف واضغط «حفظ»."],
+    ["#cntNext", "الصنف اللي بعده", "يفتح أول صنف ماتعدّش، علشان ماتنساش صنف."],
+    ["#cntList", "أصناف الجرد", "كل الأصناف المطلوب عدّها، واللي اتعدّ منها. اضغط على أي صنف علشان تعدّه."],
+    ["#cntVar", "الفروق والاعتماد", "بعد العدّ اضغط هنا: يظهر الناقص والزيادة، وفحص يقول لو في مشكلة، وزر الاعتماد.", "inventory.adjust"],
+  ],
   shift: [
     ["#shOpen", "فتح الشيفت", "اكتب الفلوس اللي في الخزينة دلوقتي وافتح الشيفت. من غيره البيع النقدي واقف."],
     ["#shPay", "مصروف من الخزينة", "لو طلّعت فلوس من الخزينة لمصروف، سجّلها هنا بالسبب عشان الحساب يطابق."],
@@ -1866,6 +1880,7 @@ const TOUR = {
 const TOUR_ANCHOR = { pos: "#app p.keys" };              // screens without a heading: where the replay button goes
 const tourScreen = () => {
   const h = location.hash || "#/home";
+  if (/^#\/counts\/[\w-]+$/.test(h)) return "count";                         // one count
   if (/^#\/purchases\/[\w-]+$/.test(h)) return "purchase";                // one purchase invoice (update 1)
   const m = h.match(/^#\/([\w-]+)$/); return m && TOUR[m[1]] && m[1] !== "main" ? m[1] : null;
 };
@@ -1965,7 +1980,7 @@ function tourPlace() {
   const bw = bub.offsetWidth, bh = bub.offsetHeight;
   let left = Math.min(Math.max(8, t.left + t.width / 2 - bw / 2), Math.max(8, W - bw - 8));
   // QA-29: never over the box being typed in or a search box (the sale search, the invoice item search)
-  const keep = [document.activeElement, ...document.querySelectorAll("#posQ, #qaQ, #q")]
+  const keep = [document.activeElement, ...document.querySelectorAll("#posQ, #qaQ, #q, #cntQ")]
     .filter((x) => x && x !== document.body && x.matches?.("input, select, textarea") && tourVisible(x)).map((x) => x.getBoundingClientRect());
   // and never over the screen's own Excel / export buttons (owner: a first click on Export landed on the tour): the
   // places are tried in order and the one covering the fewest of them wins, the anchored one first when they tie
@@ -5111,6 +5126,28 @@ async function viewGroups() {
   }));
 }
 
+// the dosage-form sections (app/catalog/suggest_sections.py FORM_SECTIONS), offered while one of them is missing
+const CAT_FORMS = ["أقراص وكبسولات", "شراب ومعلق", "قطرات عين وأذن وأنف", "نقط بالفم", "كريمات ومراهم", "لبوس", "فوار وأكياس", "بخاخات واستنشاق"];
+const shelfPlaces = (s) => s.places.map((p) => `${p.place} (${p.items})`).join("، ");
+// the guide a person hangs by the shelves, and under it the places that mix sections: what does not belong there
+function drawShelfGuide(box, g) {
+  const rows = g.sections.filter((s) => s.items);
+  box.innerHTML = `<div class="row mt">${reportTools("shelf")}</div><div id="shelfRep">
+    <div class="tablewrap"><table><thead><tr><th>القسم</th><th>يتحط فيه إيه</th><th>الرف أو المكان</th><th>عدد الأصناف</th></tr></thead>
+      <tbody>${rows.map((s) => `<tr><td><b>${esc(s.name)}</b> ${markChip(s.mark)}</td><td>${esc(s.about || "—")}</td><td>${esc(shelfPlaces(s) || "—")}</td><td>${s.items}</td></tr>`).join("")
+        || `<tr><td colspan="4" class="muted">لا توجد أصناف في الأقسام بعد</td></tr>`}</tbody></table></div>
+    <h3 class="mt">أرفف عليها أكتر من قسم (${g.mixed.length})</h3>
+    ${g.mixed.length ? "" : `<p class="muted">كل رف مسجل عليه أصناف قسم واحد بس</p>`}
+    <ul class="plain">${g.mixed.map((m) => `<li class="mt"><b>${esc(m.place)}</b>: <span>أغلبه ${esc(m.section)} (${m.items})</span>
+      <ul>${m.odd.map((o) => `<li><b>${esc(o.section)} (${o.items})</b>: ${o.names.map((n) => `<a href="#/items/${esc(n.id)}">${bidi(upperEn(n.name_en || n.name_ar))}</a>`).join("، ")}${o.items > o.names.length ? "…" : ""}</li>`).join("")}</ul></li>`).join("")}</ul>
+    ${g.no_place ? `<p class="muted">${g.no_place} صنف من غير مكان مسجل: اكتب المكان في بطاقة الصنف علشان يظهر في الدليل.</p>` : ""}
+    ${g.no_section ? `<p class="muted">${g.no_section} صنف من غير قسم.</p>` : ""}</div>`;
+  wireTools("shelf", () => ({ title: "دليل الأرفف", subtitle: "", el: $("#shelfRep"), sheets: [
+    { name: "دليل الأرفف", columns: [Tx("القسم"), Tx("يتحط فيه إيه"), Tx("الرف أو المكان"), N("عدد الأصناف")], rows: rows.map((s) => [s.name, s.about, shelfPlaces(s), s.items]) },
+    { name: "أرفف مخلوطة", columns: [Tx("الرف أو المكان"), Tx("أغلبه"), Tx("القسم الغريب"), N("عدد الأصناف"), Tx("الأصناف")],
+      rows: g.mixed.flatMap((m) => m.odd.map((o) => [m.place, m.section, o.section, o.items, o.names.map((n) => n.name_en || n.name_ar).join("، ")])) }] }));
+}
+
 async function viewCategories() {
   const cats = await loadCats(true), owner = ME.permissions.includes("items.no_return");
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>الأقسام</h1></div></div>
@@ -5125,7 +5162,21 @@ async function viewCategories() {
     ${canW() ? `<form class="panel row" id="catNew"><label class="f">قسم جديد <input name="name" required></label><button class="btn">أضف</button></form>
     <section class="panel"><h2>توزيع الأصناف التي بدون قسم</h2>
       <p class="muted">يقترح البرنامج قسمًا لكل صنف من كلمات اسمه وشكله الدوائي (مثال: AMP / VIAL = حقن، INSULIN = ثلاجة، SHAMPOO = عناية). <b>هذا اقتراح فقط:</b> راجع كل مجموعة وأزِل العلامة عن الخطأ، ثم "انقلها إلى القسم". ما ليس واضحًا يبقى بدون قسم.</p>
-      <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>` : ""}`;
+      <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>
+    ${CAT_FORMS.every((n) => cats.some((c) => c.name === n)) ? "" : `<section class="panel" id="catForms"><h2>قسم لكل شكل دوائي</h2>
+      <p class="muted">علشان الحقن ماتتحطش مع الأقراص، ولا قطرة العين مع النقط اللي بالفم: البرنامج يضيف الأقسام دي، وبعدها «اقتراح» يوزّع عليها أصناف قسم «أدوية» كمان. مفيش صنف يتنقل غير لما تراجعه وتوافق.</p>
+      <p>${CAT_FORMS.map((n) => `<span class="badge b-info">${esc(n)}</span>`).join(" ")}</p>
+      <button class="btn secondary" id="catFormsGo" type="button">أضف أقسام الأشكال الدوائية</button></section>`}` : ""}
+    <section class="panel"><div class="row between"><h2>دليل الأرفف</h2><button class="btn secondary" id="shelfGo" type="button">اعرض الدليل</button></div>
+      <p class="muted">كل قسم وإيه اللي يتحط فيه وعلى أنهي رف، تطبعه وتعلّقه. وتحته الأرفف اللي عليها أصناف من أكتر من قسم.</p>
+      <div id="shelfBox"></div></section>`;
+  $("#catFormsGo")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try { const r = await api("/api/categories/by-form", { method: "POST", body: {} }); toast(`✓ اتضاف ${r.added.length} قسم. اضغط «اقتراح» علشان توزّع الأصناف`); viewCategories(); }
+    catch (err) { toast(err.message, true); }
+  }));
+  $("#shelfGo").addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try { drawShelfGuide($("#shelfBox"), await api("/api/categories/shelf-guide")); } catch (err) { toast(err.message, true); }
+  }));
   document.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", async () => {
     const tr = b.closest("tr"), g = (n) => tr.querySelector(`[name=${n}]`);
     try {
@@ -5143,7 +5194,7 @@ async function viewCategories() {
             <button class="btn small" data-apply="${gi}">انقلها إلى القسم</button></p>
           <ul class="plain cols">${g.items.map((it) => `<li><label class="chk"><input type="checkbox" data-it="${gi}" value="${esc(it.id)}" checked> ${itemHtml(it)}</label></li>`).join("")}</ul>
           ${g.count > g.items.length ? `<p class="muted">يظهر أول ${g.items.length} من ${g.count}. إذا كان خيار "اختر الكل" محددًا، ستُنقل البقية معها؛ أزِل علامة "اختر الكل" لنقل المحدد فقط.</p>` : ""}</details>`).join("")
-        || `<p class="muted">لا توجد اقتراحات</p>`}<p class="muted">${r.unmatched} صنف غير واضح من اسمه — يبقى بدون قسم (يمكنك توزيعها من شاشة الأصناف باستخدام التصفية).</p>`;
+        || `<p class="muted">لا توجد اقتراحات</p>`}${r.unclear_drops ? `<p class="badge b-warn">${r.unclear_drops} صنف نقط اسمه مش بيقول للعين ولا بالفم: حدد قسمه بنفسك من شاشة الأصناف</p>` : ""}<p class="muted">${r.unmatched} صنف غير واضح من اسمه — يبقى بدون قسم (يمكنك توزيعها من شاشة الأصناف باستخدام التصفية).</p>`;
       document.querySelectorAll("[data-all]").forEach((c) => c.addEventListener("change", () => document.querySelectorAll(`[data-it="${c.dataset.all}"]`).forEach((x) => { x.checked = c.checked; })));
       document.querySelectorAll("[data-apply]").forEach((b) => b.addEventListener("click", async () => {
         const gi = b.dataset.apply, g = r.groups[gi], all = document.querySelector(`[data-all="${gi}"]`).checked;
@@ -5370,26 +5421,67 @@ async function viewRecalls() {
 }
 
 // ------------------------------------------------------------------ inventory count
+// owner's notes 23 and 28 (the count is not clear at all): the same four numbered steps on the list and inside a
+// count, the step he is on marked, and one line that says what to press next. Words only: the counting, the check
+// before the approval and the approval itself are the server's and are not touched here.
+const COUNT_STEPS = [["ابدأ الجرد", "اختر هتعدّ إيه: قسم، أو رف، أو كل الصيدلية"],
+  ["عدّ وسجّل", "امسح الصنف واكتب الموجود على الرف"],
+  ["راجع الفروق", "البرنامج يقارن عدّك برصيده"],
+  ["اعتمد", "الرصيد يتصحّح، وقبل الاعتماد لا يتغيّر أي رصيد"]];
+// c: { status, total, counted, report: null | "stale" | { blocking } } -> 0 no step, 1-4 the step he is on, 5 all done
+function countStepOf(c) {
+  if (c.status === "approved") return 5;
+  if (c.status !== "open") return 0;
+  if (c.report && c.report !== "stale") return c.report.blocking ? 3 : 4;
+  return c.report === "stale" || (c.total && c.counted >= c.total) ? 3 : 2;
+}
+const countStepsHtml = (now) => `<ol class="cnt-steps noprint">${COUNT_STEPS.map(([t, d], i) =>
+  `<li class="${i + 1 < now ? "done" : i + 1 === now ? "now" : ""}"${i + 1 === now ? ` aria-current="step"` : ""}><b>${esc(t)}</b><span>${esc(d)}</span></li>`).join("")}</ol>`;
+function countNextText(c, canManage) {
+  if (c.status !== "open") return "";
+  if (c.report === "stale") return "سجّلت عدًّا جديدًا بعد التقرير: اضغط «تحديث الفروق» علشان الأرقام تتجدد.";
+  if (c.report) {
+    return c.report.blocking ? "راجع «فحص ما قبل الاعتماد»: كل مشكلة مكتوب جنبها فين تتحل. بعد ما تخلص، زر «اعتماد التسويات» يشتغل."
+      : "لا توجد مشاكل تمنع الاعتماد. راجع الفروق، وبعدها اضغط «اعتماد التسويات».";
+  }
+  if (c.total && c.counted >= c.total) {
+    return canManage ? "كل الأصناف اتعدّت. اضغط «تحديث الفروق» تحت وراجعها." : "كل الأصناف اتعدّت. المراجعة والاعتماد عند المالك أو المدير.";
+  }
+  if (!c.counted) return "امسح أول صنف، أو اضغط «التالي الذي لم يُجرد بعد»، واكتب الموجود على الرف واضغط «حفظ».";
+  return canManage ? `باقي ${c.total - c.counted} صنف. كمّل العدّ، وتقدر تشوف الفروق في أي وقت من «تحديث الفروق».`
+    : `باقي ${c.total - c.counted} صنف. كمّل العدّ.`;
+}
+// a line that was counted and matches the program's balance: nothing to decide on it
+const countLineSame = (l) => !l.difference && !l.problem && !countSkipped(l);
+const COUNT_SCOPE_HINT = {
+  full: "كل الأصناف. بياخد وقت طويل: الأسهل تبدأ بقسم واحد أو رف واحد.",
+  category: "أصناف القسم اللي هتختاره بس.",
+  location: "الأصناف المسجلة على الرف ده بس. اكتب اسم الرف زي ما هو في بطاقة الصنف، ولو أكتر من رف افصل بينهم بفاصلة.",
+};
 async function viewCounts() {
   const list = await api("/api/counts");
   const canManage = ME.permissions.includes("inventory.adjust");
   app.innerHTML = `
   <section class="panel">
     <h1>الجرد</h1>
-    ${canManage ? `<form id="cntForm" class="row">
-      <label class="f grow">اسم الجرد <input name="title" required placeholder="مثال: جرد رف A"></label>
-      <label class="f">النطاق <select name="scope"><option value="full">شامل</option><option value="category">قسم واحد (جرد جزئي)</option><option value="location">مواقع محددة</option></select></label>
-      <label class="f">القسم <select name="cat"><option value="">—</option>${(await loadCats()).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.items})</option>`).join("")}</select></label>
-      <label class="f">المواقع (إذا كان النطاق مواقع) <input name="locations" placeholder="A1, A2"></label>
-      <button class="btn" type="submit">بدء جرد</button></form>` : ""}
-    ${canManage ? `<div class="row mt"><button class="btn secondary" id="cntDaily">جرد يومي صغير (10 أصناف)</button>
+    ${countStepsHtml(0)}
+    ${canManage ? `<h2 class="mt">جرد يومي صغير: الأسهل</h2>
+      <div class="row"><button class="btn secondary" id="cntDaily">جرد يومي صغير (10 أصناف)</button>
       <span class="muted">البرنامج بيختار أصناف قيمتها عالية أو بتتباع كتير أو كان فيها فرق قبل كده. البيع شغال عادي أثناء الجرد: الكمية المتوقعة بتتحسب بعد اللي اتباع.</span></div>
-      <div id="cntPick" class="muted small"></div>` : ""}
+      <div id="cntPick" class="muted small"></div>
+    <h2 class="mt">جرد تختاره بنفسك</h2><form id="cntForm" class="row">
+      <label class="f">هتعدّ إيه؟ <select name="scope"><option value="full">كل الصيدلية</option><option value="category">قسم واحد</option><option value="location">رف أو مكان</option></select></label>
+      <label class="f" data-for="category" hidden>القسم <select name="cat"><option value="">اختر القسم</option>${(await loadCats()).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.items})</option>`).join("")}</select></label>
+      <label class="f" data-for="location" hidden>اسم الرف أو المكان <input name="locations" placeholder="A1, A2"></label>
+      <label class="f grow">اسم الجرد <input name="title" required></label>
+      <button class="btn" type="submit">بدء جرد</button></form>
+      <p class="muted small" id="cntScopeHint"></p>` : `<p class="muted">افتح الجرد المفتوح من القائمة وابدأ العدّ.</p>`}
   </section>
-  <section class="panel"><table><thead><tr><th>الجرد</th><th>النطاق</th><th>الحالة</th><th>التاريخ</th></tr></thead>
+  <section class="panel"><div class="tablewrap"><table><thead><tr><th>الجرد</th><th>النطاق</th><th>الحالة</th><th>التاريخ</th><th></th></tr></thead>
     <tbody>${list.map((c) => `<tr><td><a href="#/counts/${esc(c.id)}">${esc(c.title)}</a></td><td>${{ full: "شامل", location: "مواقع", items: "أصناف / قسم" }[c.scope] || esc(c.scope)}</td>
-      <td>${{ open: "مفتوح", approved: "معتمد", cancelled: "ملغي" }[c.status]}</td><td>${esc(dayOf(c.created_at))}</td></tr>`).join("")
-      || `<tr><td colspan="4" class="muted">لا يوجد</td></tr>`}</tbody></table></section>`;
+      <td>${{ open: "مفتوح", approved: "معتمد", cancelled: "ملغي" }[c.status]}</td><td>${esc(dayOf(c.created_at))}</td>
+      <td><a class="btn small secondary" href="#/counts/${esc(c.id)}">${c.status === "open" ? "كمّل العدّ" : "عرض"}</a></td></tr>`).join("")
+      || `<tr><td colspan="5" class="muted">لا يوجد</td></tr>`}</tbody></table></div></section>`;
   if (canManage) api("/api/counts/daily-pick").then(({ items }) => {
     if ($("#cntPick")) $("#cntPick").innerHTML = items.length ? `هيتجرد: ${items.map((x) => `${esc(x.label)} (${esc(x.why)})`).join("، ")}` : "مفيش أصناف محتاجة جرد النهارده";
   }).catch(() => {});
@@ -5397,9 +5489,29 @@ async function viewCounts() {
     try { const r = await api("/api/counts", { method: "POST", body: { daily: true } }); location.hash = `#/counts/${r.id}`; }
     catch (err) { toast(err.message, true); }
   });
-  $("#cntForm")?.addEventListener("submit", async (e) => {
+  // only the box this kind of count needs is on the screen, and the count is named for him until he types a name
+  const form = $("#cntForm");
+  let named = false;
+  const paintForm = () => {
+    const scope = form.scope.value, cat = form.cat;
+    form.querySelectorAll("[data-for]").forEach((el) => { el.hidden = el.dataset.for !== scope; });
+    $("#cntScopeHint").textContent = COUNT_SCOPE_HINT[scope];
+    if (named) return;
+    const what = scope === "category" ? (cat.value ? `جرد قسم ${cat.selectedOptions[0].textContent.replace(/ \(\d+\)$/, "")}` : "جرد قسم")
+      : scope === "location" ? `جرد رف ${form.locations.value.trim()}`.trim() : "جرد كل الصيدلية";
+    form.title.value = `${what} ${dmy(isoDay(new Date()))}`;
+  };
+  if (form) {
+    form.title.addEventListener("input", () => { named = !!form.title.value.trim(); });
+    for (const x of [form.scope, form.cat]) x.addEventListener("change", paintForm);
+    form.locations.addEventListener("input", paintForm);
+    paintForm();
+  }
+  form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
+    if (f.scope.value === "category" && !f.cat.value) { toast("اختر القسم الذي ستعدّه", true); f.cat.focus(); return; }
+    if (f.scope.value === "location" && !f.locations.value.trim()) { toast("اكتب اسم الرف أو المكان الذي ستعدّه", true); f.locations.focus(); return; }
     try {
       const r = await api("/api/counts", { method: "POST", body: { title: f.title.value, scope: f.scope.value, category_id: f.cat.value || null,
         locations: f.locations.value.split(/[,،]/).map((x) => x.trim()).filter(Boolean) } });
@@ -5443,6 +5555,7 @@ async function viewCountSession(id, knownPage = null) {
   app.innerHTML = `
   <section class="panel">
     <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
+    <div id="cntSteps"></div>
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
@@ -5471,6 +5584,22 @@ async function viewCountSession(id, knownPage = null) {
   });
   // the state could not be read: the same page again, and the screen draws itself from its answer
   $("#cntRetry")?.addEventListener("click", () => viewCountSession(id));
+  // the four steps and the line that says what to press next. Where the report stands is read off the report itself
+  // (its check panel and the problems listed in it), so the report and its approval know nothing of the steps
+  let reportOld = false, reportPanel = null;
+  const reportState = () => {
+    const panel = $("#cntPre");
+    if (panel !== reportPanel) { reportPanel = panel; reportOld = false; }       // drawn again: read after the last entry
+    if (!panel?.firstElementChild) return null;
+    return reportOld ? "stale" : { blocking: panel.querySelectorAll("li.err").length };
+  };
+  const paintSteps = () => {
+    const box = $("#cntSteps");
+    if (!box || !status) return;
+    const c = { status, total: COUNT_SCOPE?.total || 0, counted: COUNT_SCOPE?.counted || 0, report: reportState() };
+    const now = countStepOf(c), say = countNextText(c, canManage);
+    box.innerHTML = now ? countStepsHtml(now) + (say ? `<p class="cnt-now noprint" role="status">${esc(say)}</p>` : "") : "";
+  };
   const q = $("#cntQ");
   let foundMode = false;           // an item with no balance: counted with a lot and an expiry (inventory.adjust only)
   // «ملوش رصيد» is one state of the line, whether he pressed the button now or the screen came back with it:
@@ -5501,7 +5630,8 @@ async function viewCountSession(id, knownPage = null) {
       ${canManage ? `<button class="btn secondary" id="cntFound" type="button">ملوش رصيد؟ سجّله بتشغيلة</button>` : ""}</div>
       <div id="cntFoundBox" class="row mt" hidden><label class="f">رقم التشغيلة <input id="cntBatch" autocomplete="off"></label>
       <label class="f">الصلاحية <input id="cntExp" autocomplete="off" placeholder="1128"></label>
-      <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div></div>`;
+      <p class="muted small grow">هتتسجل زيادة وتتعتمد في تقرير الفروق. لو مفيش تكلفة مسجلة للصنف ده، التكلفة هتفضل «مش معروفة» (مش صفر) ومش هتدخل في الربح.</p></div>
+      <p class="muted small">عدّ كل اللي على الرف من الصنف ده مرة واحدة واكتبه، ولو الرف فاضي منه اكتب 0. لو لقيت كمية تانية بعد ما حفظت: في نفس المكان علّم «إضافة على السابق»، وفي مكان تاني غيّر «الموقع» وسجّلها لوحدها.</p></div>`;
     // the base units the two boxes add up to, while they are being typed: 30 + 4 shows 604 on the screen too
     const showQty = () => {
       const q = countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps);
@@ -5555,6 +5685,7 @@ async function viewCountSession(id, knownPage = null) {
     if ($("#cntProg")) $("#cntProg").hidden = false;
     const next = $("#cntNext");
     if (next) next.hidden = !p.remaining;
+    paintSteps();
   };
   const loadScope = async (more) => {
     const offset = more && COUNT_SCOPE ? COUNT_SCOPE.items.length : 0;
@@ -5571,6 +5702,7 @@ async function viewCountSession(id, knownPage = null) {
   // after a saved entry: its row if it is on the page, and the counter from the server — so a recount of an item
   // on a page that is not loaded cannot make the counter lie
   const markCounted = (itemId) => {
+    if (reportState()) reportOld = true;   // the report on the screen was read before this entry
     if (!COUNT_SCOPE) return;
     const i = COUNT_SCOPE.items.findIndex((x) => x.id === itemId);
     if (i >= 0 && !COUNT_SCOPE.items[i].counted) {
@@ -5733,15 +5865,19 @@ async function viewCountSession(id, knownPage = null) {
       // list of a line and «اعتماد التسويات» belong to an open one: every press on an approved or cancelled
       // count comes back «الجرد مغلق» from the server, so the screen does not offer it
       const isOpen = (v.session || {}).status === "open";
+      const same = v.lines.filter((l) => countLineSame(l)).length;
       const box = $("#cntVarBox");
       box.className = "";
       box.innerHTML = `<div class="row between"><h2>تقرير الجرد والفروق</h2>${reportTools("count")}</div><div id="cntPre" class="mt"></div><div class="totals"><div>أصناف مجرودة<b>${v.summary.counted_lines}</b></div>
         <div>عجز (وحدات)<b>${v.summary.shortage_units}</b></div><div>زيادة (وحدات)<b>${v.summary.excess_units}</b></div>
         <div>أصناف لم تُجرد ولها رصيد<b>${v.summary.uncounted_items}</b></div></div>
-        <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
-        <tbody>${v.lines.map((l) => `<tr class="${l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${countQtyCell(l.system_qty, l)}</td>
+        <p class="muted small">ناقص (−): الموجود على الرف أقل من رصيد البرنامج. زيادة: الموجود أكتر.</p>
+        ${same ? `<label class="chk noprint"><input type="checkbox" id="cntSame"> اعرض كمان المطابق (${same})</label>` : ""}
+        <div class="tablewrap"><table class="cnt-diff"><thead><tr><th>الصنف</th><th>الرصيد في البرنامج</th><th>المجرود</th><th>مباع أثناء الجرد</th><th>الفرق</th><th>القيمة</th><th></th></tr></thead>
+        <tbody>${same && same === v.lines.length ? `<tr class="allsame"><td colspan="7" class="muted">كل اللي اتعدّ مطابق لرصيد البرنامج</td></tr>` : ""}${v.lines.map((l) => `<tr class="${countLineSame(l) ? "same" : l.difference && !countSkipped(l) ? "has-err" : ""}"><td>${esc(l.label)}${countLotNote(l)}</td><td>${countQtyCell(l.system_qty, l)}</td>
           <td>${countQtyCell(l.counted, l)}</td><td>${l.moves_after_count}</td><td>${countDiffCell(l)}</td><td>${esc(l.value ?? "")}</td>
           <td>${countLineStatus(l, R, isOpen)}</td></tr>`).join("")}</tbody></table></div>
+        ${isOpen ? `<p class="muted small noprint">الاعتماد يصحّح رصيد الأصناف اللي اتعدّت بس. اللي ماتعدّتش تفضل زي ما هي، إلا لو اخترت سبب تصفيرها.</p>` : ""}
         <div class="row mt noprint"><label class="f">سبب العجز (الافتراضي لكل الأصناف) <select id="cntWhy"><option value="">اختر السبب</option>${reasonOpts(R.adjust, null, false)}</select></label>
           ${v.summary.uncounted_items ? `<label class="f">الأصناف التي لم تُجرد (${v.summary.uncounted_items}) <select id="cntZero"><option value="">اتركها كما هي</option>${reasonOpts(R.adjust, null, false).replace(/<option value="/g, '<option value="zero:')}</select></label><label class="f">ملاحظة التصفير (5 حروف على الأقل) <input id="cntZeroNote" type="text" maxlength="200"></label>` : ""}
           ${isOpen ? `<button class="btn" id="cntApprove" disabled>اعتماد التسويات</button>` : ""}</div>`;
@@ -5774,6 +5910,7 @@ async function viewCountSession(id, knownPage = null) {
         const shut = !!(PRE && PRE.session && PRE.session.status && PRE.session.status !== "open");
         if (btn) btn.disabled = !!(shut || (PRE && PRE.blocking.length));   // a check that failed to load never locks the button
       };
+      $("#cntSame")?.addEventListener("change", (e) => box.querySelector(".cnt-diff").classList.toggle("all", e.target.checked));
       box.querySelectorAll("[data-why]").forEach((sel) => sel.addEventListener("change", refreshPrecheck));
       $("#cntWhy")?.addEventListener("change", refreshPrecheck);
       $("#cntZero")?.addEventListener("change", refreshPrecheck);
@@ -5836,6 +5973,7 @@ async function viewCountSession(id, knownPage = null) {
     } catch (err) { toast(err.message, true); }
   };
   $("#cntVar")?.addEventListener("click", showVariances);
+  if ($("#cntVarBox")) new MutationObserver(paintSteps).observe($("#cntVarBox"), { childList: true, subtree: true });
 }
 
 // ------------------------------------------------------------------ stock reasons (أسباب تغيير الرصيد)
@@ -5951,7 +6089,7 @@ function countLineStatus(l, R, open = true) {
     return l.batch_choices && open ? `${picked}${countLotPicker(l)}` : picked;
   }
   if (l.difference < 0) return `<select data-why="${esc(l.item_id)}|${esc(l.batch_key || "")}" class="noprint"><option value="">السبب: مثل الافتراضي</option>${reasonOpts(R.adjust, null, false)}</select>`;
-  return l.difference > 0 ? "زيادة وُجدت" : "";
+  return l.difference > 0 ? "زيادة وُجدت" : countLineSame(l) ? `<span class="badge b-ok">مطابق</span>` : "";
 }
 // request (أ) (owner 08/12/2026): the lot the increase of a counted line is booked on, chosen on the line: the item's
 // own lots with the expired and the withdrawn ones marked, so nobody has to find a batch number by hand.

@@ -211,6 +211,20 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
    sits below it on the page, as it did before */
 .cnt-list { max-height: 45vh; overflow-y: auto; }
 .cnt-list tr.counted td { color: var(--muted); }
+/* the count's four numbered steps: side by side on the counter PC, two by two on a phone */
+.cnt-steps { list-style: none; counter-reset: cnt; padding: 0; margin: 10px 0; display: grid; gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cnt-steps li { counter-increment: cnt; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.cnt-steps b::before { content: counter(cnt) ". "; }
+.cnt-steps span { display: block; font-size: .8125rem; color: var(--muted); }
+.cnt-steps li.done { background: var(--ok-bg); }
+.cnt-steps li.done b::before { content: "✓ "; color: var(--ok); }
+.cnt-steps li.now { border: 2px solid var(--brand); background: var(--brand-soft); }
+.cnt-now { font-weight: 600; margin: 0 0 10px; }
+@media (max-width: 700px) { .cnt-steps { grid-template-columns: 1fr 1fr; } }
+/* the differences first: a line that matches is shown on request, and always on the printed report */
+@media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
+@media print { .cnt-diff tr.allsame { display: none; } }
 @media (max-width: 700px) { .topbar nav { order: 3; flex-basis: 100%; overflow-x: auto; white-space: nowrap; } .topbar { gap: 6px; } }
 
 /* items list: click a row to see its batches */
