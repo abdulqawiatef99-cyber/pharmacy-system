@@ -121,7 +121,14 @@ class TestReading(Base):
 
     def test_a_damaged_number_never_stops_the_file(self):
         r = self.read(xlsx([["Aaa", 100, 1e30], ["Bbb", 1e30, 70], ["Ccc", 100, 70]], head=["الصنف", "سعر الجمهور", "الصافي"]))
-        self.assertEqual([(x["problem"], x["real_bp"]) for x in r["first"]], [("price", None), (None, None), (None, 3000)])
+        self.assertEqual([(x["problem"], x["real_bp"]) for x in r["first"]], [("price", None), ("price", None), (None, 3000)])
+
+    def test_an_impossible_public_price_is_never_the_best(self):
+        self.keep([[1, "Zedocal 500 mg 20 tab", 0, 50], [2, "Norvexin 10 mg 30 tab", None, 50]])
+        self.keep([[1, "Zedocal 500 mg 20 tab", 100, 20]], supplier=self.s2)
+        z = self.row(self.zed)
+        self.assertEqual((z["offers"][self.s1]["why_not"], z["best"]), ("price", self.s2))
+        self.assertEqual(self.row(self.nor)["best"], self.s1, "a price that is simply not written is not a wrong price")
 
     def test_a_file_with_no_header_is_read_by_the_columns_the_person_names(self):
         data = xlsx([["Zedocal 500 mg 20 tab", 100, 25], ["Norvexin 10 mg 30 tab", 60, 30]], head=None)
@@ -295,6 +302,16 @@ class TestComparison(Base):
         pp.set_discount_ceiling(self.db, self.ctx, enabled=True)       # the owner's own switch, 60%
         n = self.row(self.nor)
         self.assertEqual((n["offers"][self.s1]["why_not"], n["best"]), ("implausible", self.s2))
+
+    def test_a_box_priced_far_from_ours_or_a_wild_offer_is_never_best(self):
+        head = HEAD + ["بونص"]
+        self.keep([[1, "Zedocal 500 mg 20 tab", 250, 60, None], [2, "Norvexin 10 mg 30 tab", 60, 95, None]], head=head)
+        self.keep([[1, "Zedocal 500 mg 20 tab", 110, 30, None], [2, "Norvexin 10 mg 30 tab", 60, 20, "1+1000"]],
+                  supplier=self.s2, head=head)
+        z, n = self.row(self.zed), self.row(self.nor)
+        self.assertEqual((z["offers"][self.s1]["why_not"], z["best"]), ("price_far", self.s2))      # 110 is a raise
+        self.assertEqual((n["offers"][self.s1]["why_not"], n["best"]), ("implausible", self.s2))
+        self.assertEqual((n["offers"][self.s2]["bp"], n["offers"][self.s2]["note"]), (2000, "1+1000"))
 
     def test_an_old_list_is_shown_and_never_best(self):
         self.keep([[1, "Zedocal 500 mg 20 tab", 100, 40]], day=TODAY - timedelta(days=20))

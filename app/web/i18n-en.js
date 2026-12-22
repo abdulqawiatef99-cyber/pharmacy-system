@@ -4875,4 +4875,5 @@ window.I18N_EN = {
 "✓ قاعدة العلبة الكاملة تعمل: الصنف المنتظم الذي بقي منه شريط أو شريطان تُضاف له علبة (ما عدا الغالي والثلاجة).": "✓ The whole-box rule is on: a steady item with only a strip or two left gets a box (not the expensive and fridge items).",
 "قاعدة العلبة الكاملة مغلقة: إذا بقي من الصنف شريط أو شريطان تُضاف له علبة لمن يطلب علبة.": "The whole-box rule is off: when only a strip or two of an item are left, it adds a box for whoever asks for a box.",
 "نعم": "Yes",
+"سعر الجمهور بعيد عن سعرنا: راجع العبوة": "Public price far from ours: check the pack",
 };
