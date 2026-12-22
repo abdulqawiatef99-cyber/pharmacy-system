@@ -174,7 +174,7 @@ ENGLISH = ("The item «Suspended 5mg 10 tab» is suspended and cannot be sold. T
            "(needs the Add and edit items permission).")
 
 
-@unittest.skipUnless(shutil.which("node"), "Node not available")
+@needs_browser
 class TestTheSentenceInEnglish(unittest.TestCase):
     """Review 06/12: the item's name is inside the sentence, so it is a full-text pattern with a capture group.
     A key written with 0s never matches at run time and an English cashier gets the Arabic line - this runs the
