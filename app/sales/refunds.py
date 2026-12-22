@@ -209,6 +209,18 @@ def _transfer_unconfirmed(db, ctx, sale, rules=None):
     return state["received" if rules and rules["refund_unreviewed_wallet"] else "verified"] < (sale["paid_transfer"] or 0)
 
 
+def account_room(db, ctx, sale, *, rules):
+    """What may still go on the customer's account when a part of the invoice was a transfer that has not arrived: all that
+    really came in and what he owes on it, less every return of it. None when it all arrived: no limit from here. Without
+    it his account was credited with a transfer that never came (independent review of 923)."""
+    state = transfer_state(db, ctx.org_id, sale["id"], sale["paid_transfer"] or 0)
+    came = state["received" if rules["refund_unreviewed_wallet"] else "verified"]
+    if came >= (sale["paid_transfer"] or 0):
+        return None
+    back = db.one("SELECT coalesce(sum(total), 0) t FROM sale_returns WHERE sale_id=? AND org_id=?", (sale["id"], ctx.org_id))["t"]
+    return max(0, (sale["paid_cash"] or 0) + (sale["paid_card"] or 0) + came + (sale["on_credit"] or 0) - back)
+
+
 def _nothing_left(db, ctx, sale, method=None, rules=None):
     """No room to give anything back. Two different reasons, two different sentences: a wallet nobody confirmed
     is not the same as money that already went back (review of part 2, finding 3)."""
@@ -314,8 +326,8 @@ def plan(db, ctx, sale, *, rules, rounding_left=None):
                 "label": REFUND_WAYS[method], "note": ""}
     options = [{"value": "original", "label": "حسب وسائل الدفع الأصلية"}]
     options += [{"value": m, "label": REFUND_WAYS[m]} for m in ways if room[m] > 0]
-    if (len(options) > 1 and sale["customer_id"] and not rules["refund_cap_mixed_credit"]
-            and room.get("credit", 0) <= 0):          # the owner took the account's limit off: any part may go on it
+    if (len(options) > 1 and sale["customer_id"] and not rules["refund_cap_mixed_credit"] and room.get("credit", 0) <= 0
+            and not _transfer_unconfirmed(db, ctx, sale, rules)):    # the owner took the account's limit off: any part that came
         options.append({"value": "credit", "label": REFUND_WAYS["credit"]})
     if len(options) == 1:          # no way left to give anything back: no choice worth showing
         return _stock_only(db, ctx, sale, ways[0], rules)
