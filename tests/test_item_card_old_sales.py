@@ -94,6 +94,8 @@ class OldSales(Base):
             day, product = date(2025, 11, 10) + timedelta(days=rnd.randrange(375)), rnd.choice("13")
             kind = {"boxes": rnd.randint(1, 3)} if rnd.random() < .5 else {"strips": rnd.randint(1, 4)}
             sid = self.old(day.isoformat(), product, **kind, back="1" if rnd.random() < .15 else None)
+            if rnd.random() < .2:                                      # an id the export wrote as a decimal number
+                self.t["Branches_sales_details"][-1]["product_id"] = f"{product}.0"
             if rnd.random() < .15:                                     # some came back on a paper of their own
                 self.t["Back_Sales_details"].append({"back_sales_id": "1", "sales_id": sid, "product_id": product,
                                                      "back_amount": "1"})

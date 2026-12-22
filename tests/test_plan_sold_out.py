@@ -212,12 +212,36 @@ class TestWhatStoodOnTheShelf(SoldOutBase):
         self.assertEqual(set(got), {i})                                # one month there; the other one stood for four
         self.assertEqual(got[i]["out_on"], "2026-07-31")               # the last day it could be sold
 
-    def test_the_hospitals_lot_is_not_the_pharmacys_shelf(self):
+    def test_a_hospitals_lot_and_a_recalled_one_are_not_the_pharmacys_shelf(self):
         self.starts("2026-05-01")
-        i = self.item_until_june("Shared")
-        self.move(i, 40, "2026-06-01", "purchase", self.lot(i, "2028-01-31", owner="hospital"))
+        shared, recalled = self.item_until_june("Shared"), self.item_until_june("Recalled")
+        self.move(shared, 40, "2026-06-01", "purchase", self.lot(shared, "2028-01-31", owner="hospital"))
+        bad = self.lot(recalled, "2028-01-31")
+        self.move(recalled, 40, "2026-06-01", "purchase", bad)
+        self.db.conn.execute("PRAGMA foreign_keys=OFF")
+        with self.db.transaction():
+            self.db.execute("INSERT INTO recall_matches (id, org_id, notice_item_id, item_id, batch_id, match_basis,"
+                            " qty_in_stock, status) VALUES (?,?,'x',?,?,'batch_only',40,'confirmed')",
+                            (new_id(), self.ctx.org_id, recalled, bad))
+        self.db.conn.execute("PRAGMA foreign_keys=ON")
+        got = self.gone()
+        for i in (shared, recalled):
+            self.assertEqual((got[i]["on_hand"], got[i]["months_counted"], got[i]["out_on"]), (0, 8, "2026-06-20"))
+
+    def test_each_branch_has_its_own_shelf(self):
+        self.starts("2026-05-01")
+        i = self.item_until_june("Two Shops")
+        with self.db.transaction():
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES ('br2',?,'فرع آخر')", (self.ctx.org_id,))
+        self.plan()
+        with self.db.transaction():                                    # the other branch has it, and sold one in October
+            inv.post_movement(self.db, self.ctx, item_id=i, qty_delta=9, movement_type="purchase", branch_id="br2")
+            self.db.execute("INSERT INTO stock_movements (id, org_id, branch_id, item_id, qty_delta, movement_type, ref_type,"
+                            " ref_id, created_at) VALUES (?,?,'br2',?,-1,'sale','sale','s','2026-10-05T10:00:00.000Z')",
+                            (new_id(), self.ctx.org_id, i))
         r = self.gone()[i]
-        self.assertEqual((r["on_hand"], r["months_counted"], r["out_on"]), (0, 8, "2026-06-20"))
+        self.assertEqual((r["units"], r["out_on"]), (list(SUMMER), "2026-06-20"))
+        self.assertEqual(self.plan(ctx=replace(self.ctx, branch_id="br2"))["sold_out"], [])
 
     def test_nothing_since_the_program_started(self):
         i = self.item("Before Us")
@@ -321,6 +345,12 @@ class TestTheOldArchive(SoldOutBase, ArchiveBase):
         r = self.gone()[self.it]
         self.assertEqual((r["months_counted"], r["qty"]["30"], r["out_on"]), (7, 1, "2026-11-21"))
         self.assertEqual(r["last_month"], "2026-05")
+
+    def test_a_later_invoice_of_the_programs_own_makes_it_uncertain_again(self):
+        self.bought("2026-05-10")                                     # was this what stood there, or did more come later?
+        self.buy(self.it, self.s1, days_ago=60)
+        self.left_at_the_move()
+        self.assertEqual(self.gone()[self.it]["months_counted"], 7)
 
     def test_nothing_was_left_at_the_move(self):
         self.bought("2026-05-10")
@@ -453,8 +483,10 @@ class TestTheSwitch(PlanBase):
         with self.assertRaises(Forbidden):
             sold_out.set_enabled(self.db, self.login("mgr2", "Invented-Pass-2026"), True)
         manager = replace(self.ctx, role_code="manager")                               # settings.manage, not the owner
-        with self.assertRaises(Forbidden):
-            sold_out.set_enabled(self.db, manager, True)
+        no_settings = replace(self.ctx, permissions=self.ctx.permissions - {"settings.manage"})        # and the other way
+        for who in (manager, no_settings):
+            with self.assertRaises(Forbidden):
+                sold_out.set_enabled(self.db, who, True)
         for bad in ("yes", 1, None):
             with self.assertRaises(ValidationFailed):
                 sold_out.set_enabled(self.db, self.ctx, bad)
