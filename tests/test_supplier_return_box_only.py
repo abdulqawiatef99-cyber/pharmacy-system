@@ -311,6 +311,30 @@ class TestTheScreen(Base):
         done = self.db.one("SELECT total FROM supplier_returns ORDER BY rowid DESC LIMIT 1")
         self.assertEqual(done["total"], 0)
 
+    def test_two_lines_of_one_item_are_each_asked_once(self):
+        """The answer went on the first line whichever was asked about: seven questions, and nothing saved."""
+        from tests.pos_browser import run_node
+        script = ZERO.replace("answers = [null, 'المورد لا يعوّض هذه التشغيلة']", "answers = ['سبب الأولى', 'سبب التانية', 'زيادة']") \
+            .replace("await p.fill('#srLines [data-sv=\"0\"]', '0'); await p.locator('#srLines [data-sv=\"0\"]').dispatchEvent('change');", """
+  await p.fill('#srQ', 'Strip'); await p.locator('[data-pick]').first().click(); await p.waitForSelector('#srLines [data-sv="1"]');
+  await p.waitForFunction(() => document.querySelector('#srLines [data-sv="1"]')?.value === '154.33');
+  for (const n of [0, 1]) { await p.fill(`#srLines [data-sv="${n}"]`, '0'); await p.locator(`#srLines [data-sv="${n}"]`).dispatchEvent('change'); }""") \
+            .replace("  const refused = r.status();\n  await p.waitForTimeout(400);\n  const stays = p.url().includes('?item=');\n  await p.click('#srGo');\n", "  const refused = r.status(), stays = true;\n")
+        out = run_node(self, script, "owner", OWNER_PW, self.item, self.sup)
+        self.assertEqual(len(out["asked"]), 2, out)
+        self.assertEqual([x["zero_reason"] for x in out["sent"]], ["سبب الأولى", "سبب التانية"])
+
+    def test_an_item_with_no_cost_asks_for_the_value_of_a_box(self):
+        from tests.pos_browser import run_node
+        bare = cat.create_item(self.db, self.ctx, {"name_en": "Bare tab", "pack_size": 3, "public_price": 5500})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=bare, qty_delta=6, movement_type="opening")
+        script = ZERO.replace("answers = [null, 'المورد لا يعوّض هذه التشغيلة']", "answers = [null, '20.50']") \
+            .replace("=== '154.33'", "!== undefined").replace("await p.fill('#srLines [data-sv=\"0\"]', '0'); await p.locator('#srLines [data-sv=\"0\"]').dispatchEvent('change');", "")
+        out = run_node(self, script, "owner", OWNER_PW, bare, self.sup)
+        self.assertEqual((out["refused"], len(out["asked"]), out["sent"][0]["box_value"]), (422, 2, 2050), out)
+        self.assertEqual(self.db.one("SELECT total FROM supplier_returns ORDER BY rowid DESC LIMIT 1")["total"], 2050)
+
     def test_the_new_return_screen_counts_boxes(self):
         from tests.pos_browser import run_node
         out = run_node(self, SCREEN, "owner", OWNER_PW, self.item, self.sup)

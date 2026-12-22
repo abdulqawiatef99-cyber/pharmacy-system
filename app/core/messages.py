@@ -2436,8 +2436,8 @@ MESSAGES.update({
         "en": "“{name}”: the value typed for the return is zero, and this quantity was bought for {amount} EGP. Write why it goes back for nothing, or go back and type the value",
     },
     "returns.value_needed": {
-        "ar": "«{name}»: ليس له تكلفة مسجلة، فاكتب قيمة المرتجع (أو اكتب صفرًا إذا كان يرجع بلا قيمة)",
-        "en": "“{name}”: it has no recorded cost, so type the value of the return (or type zero if it goes back for nothing)",
+        "ar": "«{name}»: ليس له تكلفة مسجلة. اكتب قيمة العلبة الواحدة في هذا المرتجع بالجنيه (0 إذا كان يرجع بلا قيمة)",
+        "en": "“{name}”: it has no recorded cost. Type the value of one box in this return, in EGP (0 if it goes back for nothing)",
     },
     "payroll.advance_far_month": {
         "ar": "شهر السلفة بعيد: اختر شهرًا من آخر ثلاثة شهور إلى سنة قادمة",

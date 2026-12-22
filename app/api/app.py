@@ -169,9 +169,10 @@ def cookie_clear(resp) -> None:
 
 
 MAX_JSON = 256 * 1024
-# text or nothing, wherever they stand in a request
-TEXT_FIELDS = frozenset(("note", "notes", "reason", "batch_id", "item_id", "customer_id", "supplier_id", "category_id",
-                         "channel_id", "invoice_no", "phone", "ref", "month", "shortage_reason", "zero_reason"))
+# text or nothing, wherever they stand in a request. Not «phone» nor «notes»: the label's switches and the dispensing notes
+# send other things under those names (independent review of 922)
+TEXT_FIELDS = frozenset(("note", "reason", "batch_id", "item_id", "customer_id", "supplier_id", "category_id", "channel_id",
+                         "invoice_no", "ref", "month", "shortage_reason", "zero_reason"))
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
 # invoice list alone can hold 5,000 invoices, about 0.6 MB, so the general JSON limit is too small here.
@@ -4434,6 +4435,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def customers_create(req):
         ctx = ctx_of(req)
         b = await body(req)
+        for name in ("phone", "phone2", "phone3", "notes"):
+            if isinstance(b.get(name), (list, dict)):
+                raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
         cid = Sales(db).create_customer(ctx, name=str(b.get("name", "")), phone=b.get("phone") or None,
                                         credit_limit=_int(b.get("credit_limit"), "limit"), notes=b.get("notes"),
                                         **{k: b.get(k) for k in ("name_alt", "address1", "address2", "phone2", "phone3")})
