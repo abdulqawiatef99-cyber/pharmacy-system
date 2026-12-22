@@ -349,7 +349,8 @@ a { color: var(--brand); }
 
 /* top navigation: main screens + "more" menu */
 .topbar nav { align-items: center; flex-wrap: nowrap; }
-.topbar nav > a, .topbar nav summary { white-space: nowrap; }     /* «شاشة البيع» on two lines made the bar of the counter's screen a line taller */
+/* «شاشة البيع» on two lines made the bar of the counter's screen a line taller; under 1000 px one line would push a row down */
+@media (min-width: 1000px) { .topbar nav > a, .topbar nav summary { white-space: nowrap; } }
 .more { position: relative; }
 .more > summary { list-style: none; cursor: pointer; padding: 8px 12px; border-radius: 10px; font-weight: 500; }
 .more > summary::-webkit-details-marker { display: none; }

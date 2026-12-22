@@ -13,6 +13,7 @@ Synthetic data only.
 from datetime import date, timedelta
 
 from app.core.errors import Conflict
+from app.core.messages import day_read
 from app.reports import hikma_claim as hk
 from tests.helpers import today
 from tests.test_m109_hikma_reversal_once import ReversalCase
@@ -26,7 +27,7 @@ class TestTheLastDayMustBeOver(ReversalCase):
         with self.assertRaises(Conflict) as e:
             self.issue(self.day(7), self.day(0))
         self.assertEqual(e.exception.code, "claim_period_open")
-        self.assertIn(self.day(0), str(e.exception))              # the day that has not ended
+        self.assertIn(day_read(self.day(0)), str(e.exception))    # the day that has not ended, as he reads it
         self.assertEqual(self.db.all("SELECT id FROM hikma_claims"), [])
 
     def test_the_screen_still_shows_a_period_that_is_still_open(self):
