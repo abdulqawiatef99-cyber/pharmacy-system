@@ -204,11 +204,12 @@ def supplier_return_rows(org: str, r: dict, cfg: dict) -> Rows:
     if r.get("credit_note_no"):
         out.append(("small", f"إشعار المورد: {r['credit_note_no']}", ""))
     out.append(("rule", "", ""))
+    from . import settings as rs
     from ..procurement.returns import slip_lines
     for l in slip_lines(r["lines"]):            # owner 15/12/2026: in the supplier's boxes
         qty = f"{l['qty_text']}{' (بونص)' if l['is_bonus'] else ''}"
         out.append(("row", escpos.upper_en(l["name"]), qty))
-        bits = [f"تشغيلة {l['batch_no']}" if l.get("batch_no") else "", f"صلاحية {(l.get('expiry_date') or '')[:7]}" if l.get("expiry_date") else "",
+        bits = [f"تشغيلة {l['batch_no']}" if l.get("batch_no") else "", f"صلاحية {rs.fmt_month(l['expiry_date'])}" if l.get("expiry_date") else "",
                 l.get("reason_label") or ""]
         out.append(("detail", " · ".join(b for b in bits if b), ""))
         if show:

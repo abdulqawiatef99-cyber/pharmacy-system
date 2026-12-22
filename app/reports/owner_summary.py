@@ -152,7 +152,7 @@ def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
         if e["removed"]:
             parts.append(f"أصناف اتشالت أو اتقلّلت من الفاتورة {e['removed']} بـ {_egp(e['removed_value'])} ج")
         lines.append(f"• {e['by']}: " + " · ".join(parts))
-    lines.append(f"إجمالي اليوم {the_day.isoformat()} (كل الشيفتات): إلغاء {day['voids']} فاتورة بـ {_egp(day['voids_total'])} ج · "
+    lines.append(f"إجمالي اليوم {the_day:%d/%m/%Y} (كل الشيفتات): إلغاء {day['voids']} فاتورة بـ {_egp(day['voids_total'])} ج · "
                  f"مرتجع نقدي {day['cash_refunds']} بـ {_egp(day['cash_refunds_total'])} ج")
     if out:
         lines.append("خلصوا (اتباعوا آخر 30 يوم): " + "، ".join(x["n"] for x in out))
