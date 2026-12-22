@@ -151,7 +151,8 @@ def suggest(db: Database, ctx: Context, show: int = 300) -> dict:
     fine = {name for name, _ in FORM_SECTIONS if name in cats}
     big = cats[MEDICINES]["id"] if fine and MEDICINES in cats else None
     for it in db.all("SELECT id, name_en, name_ar, dosage_form, category_id FROM items WHERE org_id=? AND status='active'"
-                     " AND (category_id IS NULL OR category_id=?)", (ctx.org_id, big or "")):
+                     " AND (category_id IS NULL OR category_id=?)"
+                     + ("" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"), (ctx.org_id, big or "")):
         en, ar, form = (it["name_en"] or "").upper(), it["name_ar"] or "", (it["dosage_form"] or "").lower()
         hit = None
         for name, pe, pa, forms in RULES:

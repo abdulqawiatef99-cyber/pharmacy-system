@@ -119,9 +119,9 @@ class TestAReturnWithNoReadableInvoiceNumber(Base):
             {**t["Sales_header"][0], "sales_id": s, "total_bill_net": n, "bill_cash": n, "customer_id": "0", "insert_date": at}
             for s, n in (("2", "30.0000"), ("3", "70.0000"))]
         t["Branches_sales_details"] += [
-            {**line, "details_id": "5", "sales_id": "2", "insert_date": at},
+            {**line, "details_id": "5", "sales_id": "2", "insert_date": at, "back_amount": "0"},
             {**line, "details_id": "6", "sales_id": "3", "product_id": "3", "sale_unit_change": "2", "sale_unit": "2",
-             "sell_price": "70.0000", "insert_date": at}]
+             "sell_price": "70.0000", "insert_date": at, "back_amount": "0"}]
         if loose is not None:
             t["Back_Sales_details"].append({"back_sales_id": "2", "sales_id": "-7.4e18", "product_id": "1", "back_amount": "1",
                                             "back_price": "30.0000", **loose})
@@ -178,9 +178,31 @@ class TestAReturnWithNoReadableInvoiceNumber(Base):
         self.world(None, Branches_sales_details=[line], Sales_header=[{"sales_id": "-7.4e18", "store_id": "1", "customer_id": "1"}])
         self.assertEqual(self.held(), [])
 
-    def test_where_the_old_program_writes_it_on_the_sold_line_the_line_is_enough(self):
-        """Twenty readable returns, each on its own sold line: then the unreadable one is on its line too, and counts there."""
-        for on_the_lines, held in ((20, []), (19, ["1", "2"])):
+    def test_a_product_with_no_readable_number_frees_nobody(self):
+        """The old list of items is not cleaned at the move: a damaged number there is not the number of a damaged return."""
+        for number in ("-7.4e18", "0", ""):
+            with self.subTest(number):
+                self.setUp()
+                self.world({"product_id": "-3.1e20"}, Products=[{**base_tables()["Products"][0], "product_id": number}])
+                self.assertEqual(self.held(), ["1", "2", "3"])
+
+    def test_a_document_of_another_product_names_nobody(self):
+        """The row says product 1; document 9 is a return of invoice 3, which holds product 3 only: one of the two is wrong."""
+        self.world({"back_sales_id": "9"}, Back_sales_header=[{"back_sales_id": "9", "sales_id": "3", "customer_id": "0", "total_bill_net": "70.0000"}])
+        self.assertEqual(self.held(), ["1", "2"])
+
+    def test_a_day_years_before_the_first_sale_frees_nobody(self):
+        for day, more in (("2003-01-01T00:00:00", {}), ("1900-01-01T00:00:00", {"Sales_header": [       # the old «no day»
+                {"sales_id": "50", "store_id": "1", "customer_id": "0", "total_bill_net": "1.0000", "insert_date": "1900-01-01T00:00:00"}]})):
+            with self.subTest(day):
+                self.setUp()
+                self.world({"insert_date": day}, **more)
+                self.assertEqual(self.held(), ["1", "2"])
+
+    def test_where_the_old_program_marks_the_sold_line_the_lines_with_no_mark_are_free(self):
+        """Twenty readable returns, each with a mark on its sold line: then the unreadable one marked its line too. Invoice 1
+        has a mark: how much of it is the unreadable one's is not known, so it is held."""
+        for on_the_lines, held in ((20, ["1"]), (19, ["1", "2"])):
             with self.subTest(on_the_lines):
                 self.setUp()
                 at = "2026-11-05T12:00:00"
@@ -193,6 +215,11 @@ class TestAReturnWithNoReadableInvoiceNumber(Base):
                         for n in range(100, 120)]
                 self.world({}, first_back="1", Sales_header=heads, Branches_sales_details=lines, Back_Sales_details=docs)
                 self.assertEqual(self.held(), held)
+                # the head of the return is the damaged row, and its lines name invoice 2: the money given back is not known
+                self.setUp()
+                self.world({"sales_id": "2"}, first_back="1", Sales_header=heads, Branches_sales_details=lines, Back_Sales_details=docs,
+                           Back_sales_header=[{"back_sales_id": "2", "sales_id": "-7.4e18", "customer_id": "0", "total_bill_net": "30.0000"}])
+                self.assertIn("2", self.held())
 
 
 class TestCodexReview380b(Base):

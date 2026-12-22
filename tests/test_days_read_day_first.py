@@ -42,9 +42,15 @@ class TestTheScreens(unittest.TestCase):
         raw = re.findall(r"(?<!=\"\$\{)esc\([a-z]+\.(?:day|spent_on|due|first_day|last_day|last_date|last_paid|last_invoice|invoice_date|expiry_date|shortage_at)(?: \|\| \"[^\"]*\")?\)", JS)
         self.assertEqual(raw, [])
 
+    def test_no_screen_writes_a_month_year_first(self):
+        """The month on the box is 05/2027: on the sale's page, the movements of an item and the lots of a return it was 2027-05."""
+        year_first = [JS[m.start() - 60:m.end()] for m in re.finditer(r"\.slice\(0, 7\)", JS)
+                      if "expiry" in JS[m.start() - 30:m.start()] and not re.search(r"dmy\(|expMonth\(|expRaw", JS[m.start() - 130:m.start()])]
+        self.assertEqual(year_first, [])
+
     def test_a_file_gets_the_stored_moment(self):
         """In Excel the column is sorted, so the export writes the moment itself (owner 05/12)."""
-        self.assertEqual([l for l in JS.splitlines() if re.search(r"rows: .*\bstamp\(", l)], [])
+        self.assertEqual([l for l in JS.splitlines() if re.search(r"rows: .*\b(stamp|hhmm)\(", l)], [])
 
 
 class TestTheSmallDailyCount(Base):

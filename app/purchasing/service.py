@@ -1683,7 +1683,12 @@ class Purchasing:
         if not ctx.allowed("purchases.approve"):
             ctx.require("purchases.edit")
         inv, lines = self._load(ctx, inv_id)
-        return {**self._price_review(ctx, lines), "default": self.price_review_default(ctx), "version": inv["version"]}
+        review = self._price_review(ctx, lines)
+        if inv["status"] != "draft":                       # as the invoice itself: his own draft he typed himself
+            from ..procurement.purchase_plan import HIDDEN_LABEL, _hidden_of
+            hidden = _hidden_of(self.db, ctx, [c["item_id"] for c in review["changes"]])
+            review["changes"] = [{**c, "name": HIDDEN_LABEL} if c["item_id"] in hidden else c for c in review["changes"]]
+        return {**review, "default": self.price_review_default(ctx), "version": inv["version"]}
 
     def _apply_price_review(self, ctx: Context, review: dict, decisions: dict | None, token: str | None,
                             *, require_review: bool) -> list[dict]:

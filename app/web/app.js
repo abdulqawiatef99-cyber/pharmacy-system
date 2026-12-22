@@ -279,7 +279,7 @@ const I18N_BEFORE = { "ملف": "File", "سطر": "Line", "العبوة": "Pack"
   "رقم": "No.", "فواتير": "Invoices", "طُبع": "Printed", "صرف": "Pay", "شهر": "Month", "إلى": "to", "العميل": "Customer", "رصيده": "Balance",
   "عجز": "Shortage", "زيادة": "Surplus", "لم يُجرد": "Not counted", "سيُصفَّر": "Will be set to zero:", "الإجمالي": "Total",
   "(المُرتجع": "(returned", "(الفرق": "(difference", "(المتوقع": "(expected", "معروض أول": "Showing the first", "يظهر أول": "Showing the first",
-  "أُرسل": "Sent", "حد الآجل": "credit limit" };
+  "أُرسل": "Sent", "حد الآجل": "credit limit", "الأولوية": "Priority" };
 const I18N_AFTER = { "صورة": "pictures", "اختلاف": "differences", "تعديل": "edits", "جنيه": "EGP", "عجز": "short", "ملصق": "labels",
   "يومًا": "days", "فقط": "only", "والتكلفة": "and the cost" };
 // words that come next to numbers ("3 فاتورة", "76.45 ج", "5 يوم") and a few fixed bits
@@ -4520,7 +4520,7 @@ async function viewItem(id) {
       <h2 class="mt">الباركود والكود الدولي</h2>
       <ul class="plain">${c.barcodes.map((b) => `<li><bdi dir="ltr">${esc(b.code)}</bdi> ${b.gtin ? `<span class="badge b-ok">✓ دولي</span>` : ""}</li>`).join("") || `<li class="muted">لا يوجد باركود</li>`}</ul>
       <h2 class="mt">البيع آخر 12 شهر</h2>
-      <div class="bars" role="img" aria-label="البيع الشهري">${c.monthly.map((m) => `<div title="${esc(m.month)}: ${m.qty}"><span class="${m.source === "import" ? "imp" : ""}" data-h="${Math.round((m.qty / maxM) * 100)}"></span><small>${esc(m.month.slice(5))}</small></div>`).join("")}</div>
+      <div class="bars" role="img" aria-label="البيع الشهري">${c.monthly.map((m) => `<div title="${esc(dmy(m.month))}: ${m.qty}"><span class="${m.source === "import" ? "imp" : ""}" data-h="${Math.round((m.qty / maxM) * 100)}"></span><small>${esc(m.month.slice(5))}</small></div>`).join("")}</div>
       <p class="muted">${c.monthly.some((m) => m.source === "import") ? "الأعمدة الفاتحة من مبيعات البرنامج القديم." : ""} الأرقام بالـ ${esc(unitName(c))}.</p>
     </section>
     <section class="panel"><h2>التشغيلات والصلاحية</h2>
@@ -4580,7 +4580,8 @@ async function viewItem(id) {
   if ($("#mvRep")) {
     let mv = null, mvType = "", mvScope = "", lastFrom = null, lastTo = null;
     const q = (n) => `${n < 0 ? "−" : ""}${fmtStock(Math.abs(n), { pack_size: c.pack_size, base_unit_name: c.base_unit_name }) || 0}`;
-    const expTxt = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);
+    const expRaw = (r) => (!r.expiry_date ? "" : r.expiry_precision === "month" ? r.expiry_date.slice(0, 7) : r.expiry_date);     // for the file
+    const expTxt = (r) => dmy(expRaw(r));
     const drawMoves = () => {
       $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
         ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
@@ -4647,9 +4648,9 @@ async function viewItem(id) {
       if (lastFrom) loadMoves(lastFrom, lastTo).catch((err) => toast(err.message, true));
     });
     wireTools("mv", () => ({ title: `حركة ${c.name_en || c.name_ar}`, subtitle: `${rangeText(mv.from, mv.to)} · ${mv.scope === "branch" ? "الفرع الحالي" : "كل الفروع"}`, el: $("#mvRep"), sheets: [
-      { name: "حركة الصنف", columns: [Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
-        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [`${dayOf(r.created_at)} ${hhmm(r.created_at)}`, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
-          r.doc_no || "—", r.statement || "", r.batch_no || "", expTxt(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
+      { name: "حركة الصنف", columns: [Mo("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")],
+        rows: [["", "الرصيد أول المدة", "", "", "", "", null, null, mv.opening, ""], ...mv.rows.map((r) => [r.created_at, r.store === "hospital" ? `${r.label} (مخزن المستشفى)` : r.label,
+          r.doc_no || "—", r.statement || "", r.batch_no || "", expRaw(r), r.qty_delta, r.balance_before, r.balance, r.by_name || ""])],
         total: ["", `رصيد الصنف لحد ${dmyDay(mv.to)}`, "", "", "", "", null, null, mv.closing, ""] }] }));
   }
   mountQuickPrice(app, c, () => viewItem(id));
@@ -7987,7 +7988,7 @@ async function viewSale(id) {
       <td class="num">${l.official_prices.map((p) => money(p.gross)).join("<br>")}</td>
       <td class="num">${money(l.discount)}${l.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(l.invoice_share)}</div>` : ""}</td>
       <td class="num">${money(l.line_total ?? l.net)}</td>
-      <td class="muted">${l.allocations.map((a) => `${esc(a.expiry_date ? a.expiry_date.slice(0, 7) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
+      <td class="muted">${l.allocations.map((a) => `${esc(a.expiry_date ? dmy(a.expiry_date.slice(0, 7)) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
       ${s.status === "completed" && can("sales.return") && !courierPending ? `<td>${returnable(l) ? `<input type="number" min="0" max="${returnable(l)}" step="1" value="" placeholder="0" inputmode="numeric" data-ret="${l.id}" class="narrow">
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
@@ -12950,7 +12951,7 @@ const SR_NO_LOT = "من غير رقم تشغيلة ولا صلاحية (اتسج
 function srLotText(b, it) {
   const ps = it.pack_size || 1, boxes = Math.floor(b.qty / ps), rest = b.qty % ps;
   const lot = b.batch_no ? `تشغيلة ${b.batch_no}` : b.expiry_date ? "من غير رقم تشغيلة" : SR_NO_LOT;
-  const exp = b.expiry_date ? ` — صلاحية ${b.expiry_date.slice(0, 7)}` : "";
+  const exp = b.expiry_date ? ` — صلاحية ${dmy(b.expiry_date.slice(0, 7))}` : "";
   return `${lot}${exp} — متاح ${boxes} علبة${rest ? ` + ${rest} ${unitName(it)}` : ""}`;
 }
 // The value field is the box's (owner 15/12/2026): this supplier's box price after his discount when his invoice
@@ -13145,11 +13146,21 @@ async function viewSupplierReturns(arg) {
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,
             // the server counts the boxes too: a box of one unit is that unit, as it always was
             ...((l.item.pack_size || 1) > 1 ? { qty_packs: l.qty } : { qty_base: l.qty }),
-            ...(money_ && l.typed ? ((l.item.pack_size || 1) > 1 ? { box_value: l.box_value } : { unit_value: l.box_value }) : {}) })) } });
+            ...(money_ && l.typed ? ((l.item.pack_size || 1) > 1 ? { box_value: l.box_value } : { unit_value: l.box_value }) : {}),
+            ...(l.zero_reason && !l.box_value ? { zero_reason: l.zero_reason } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
         location.hash = "#/supplier-returns";
-      } catch (err) { toast(err.message, true); if (err.code === "reason_required") $("#srNote")?.focus(); }
+      } catch (err) {
+        const of = lines.findIndex((l) => l.item.id === err.details?.item_id && (err.code === "value_required" || (l.batch_id || null) === (err.details.batch_id || null)));
+        if (err.code === "zero_reason_required" && of >= 0) {     // bought, and typed 0: why does it go back for nothing
+          const why = (prompt(err.message) || "").trim();
+          if (why.length >= 3) { lines[of].zero_reason = why; return $("#srGo").click(); }
+        }
+        toast(err.message, true);
+        if (err.code === "reason_required") $("#srNote")?.focus();
+        if (of >= 0) $(`#srLines [data-sv="${of}"]`)?.focus();
+      }
     });
     const pre = new URLSearchParams(location.hash.split("?")[1] || "").get("item");
     if (pre) addItem(pre).catch((e) => toast(e.message, true));
@@ -13202,8 +13213,8 @@ async function viewTransfers() {
     } catch (err) { toast(err.message, true); }
   });
   wireTools("tr", () => ({ title: "مراجعة التحويلات", subtitle: rangeText(t.from, t.to), el: $("#trRep"), sheets: [
-    { name: "التحويلات", columns: [N("الفاتورة"), Tx("اليوم والوقت"), Tx("المحفظة"), M("مبلغ التحويل"), Tx("البائع"), Tx("الحالة")],
-      rows: t.rows.map((r) => [r.sale_no, `${dayOf(r.completed_at)} ${hhmm(r.completed_at)}`, r.channel || "", r.paid_transfer, r.cashier || "", TR_ST[r.state][1].replace(/^[⚠ℹ✓✕] /, "")]),
+    { name: "التحويلات", columns: [N("الفاتورة"), Mo("اليوم والوقت"), Tx("المحفظة"), M("مبلغ التحويل"), Tx("البائع"), Tx("الحالة")],
+      rows: t.rows.map((r) => [r.sale_no, r.completed_at, r.channel || "", r.paid_transfer, r.cashier || "", TR_ST[r.state][1].replace(/^[⚠ℹ✓✕] /, "")]),
       total: ["الإجمالي", "", "", t.totals.all, "", ""] }] }));
 }
 
@@ -13239,8 +13250,8 @@ async function viewAudit() {
   $("#auG").addEventListener("change", () => load(...get()).catch((e) => toast(e.message, true)));
   $("#auU").addEventListener("change", draw);
   wireTools("audit", () => { const rows = draw(); return { title: "سجل العمليات", subtitle: rangeText(data.from, data.to), el: $("#auRep"), sheets: [
-    { name: "العمليات", columns: [Tx("الوقت"), Tx("بواسطة"), Tx("العملية"), Tx("التفاصيل")],
-      rows: rows.map((r) => [`${dayOf(r.at)} ${hhmm(r.at)}`, r.user_name || "", r.label, auditDetail(r.after_json)]) }] }; });
+    { name: "العمليات", columns: [Mo("الوقت"), Tx("بواسطة"), Tx("العملية"), Tx("التفاصيل")],
+      rows: rows.map((r) => [r.at, r.user_name || "", r.label, auditDetail(r.after_json)]) }] }; });
 }
 
 // ------------------------------------------------------------------ shortages (النواقص)
@@ -14994,8 +15005,8 @@ async function viewReports() {
       } catch (err) { toast(err.message, true); }
     });
     wireTools("warn", () => ({ title: "تحذيرات الأصناف", subtitle: rangeText(W.from, W.to), el: $("#rWarn"), sheets: [
-      { name: "التحذيرات", columns: [Tx("الوقت"), Tx("النوع"), Tx("التحذير"), Tx("الصيدلي"), Tx("ما كتبه"), N("الفاتورة")],
-        rows: W.rows.map((r) => [`${dayOf(r.at)} ${hhmm(r.at)}`, WL[r.finding_code].slice(2), r.message, r.by_name || "", r.reason || "", r.sale_no]) }] }));
+      { name: "التحذيرات", columns: [Mo("الوقت"), Tx("النوع"), Tx("التحذير"), Tx("الصيدلي"), Tx("ما كتبه"), N("الفاتورة")],
+        rows: W.rows.map((r) => [r.at, WL[r.finding_code].slice(2), r.message, r.by_name || "", r.reason || "", r.sale_no]) }] }));
   }
   if (can("costs.read")) {
     let L = null;
@@ -15345,7 +15356,12 @@ async function viewUsers() {
     <label class="chk"><input type="checkbox" id="vatBtnOn"> تشغيل زر «ضريبة الأصناف» في فاتورة الشراء (مقفول افتراضيًا)</label>
     <p class="muted">لما يتفتح، الزر بيكتب ضريبة كل سطر من نسبة ضريبة صنفه على صافي السطر كله، وفيه «تراجع». وهو مقفول، الشاشة زي ما هي بالضبط.</p>
     <button class="btn small secondary" id="vatBtnSave">احفظ</button></section>` : ""}
-  ${ME.user.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
+  ${ME.role === "owner" ? `<section class="panel"><h2>فحص الخصم غير المنطقي في المشتريات</h2>
+    <form id="dcForm"><label class="chk"><input type="checkbox" name="on"> تشغيل فحص الخصم غير المنطقي (مقفول افتراضيًا)</label>
+    <label class="f">أعلى خصم معقول % <input class="narrow" type="number" name="pct" min="1" max="100" step="0.5" required></label>
+    <p class="muted">الخصم الأعلى من هذا الرقم، أو الشراء بصافي صفر، يكون غالبًا خطأ إدخال. عند التشغيل يبقى ظاهرًا في «المشتريات» ومعه «خصم غير منطقي — راجع»، ولا يُختار صاحبه أفضل مورد.</p>
+    <button class="btn small secondary">احفظ</button></form></section>` : ""}
+  ${ME.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
     <form id="refundRules">
       <label class="f">توزيع مرتجع الدفع المختلط<select name="allocation">
         <option value="original_order" ${sales.refund_allocation === "original_order" ? "selected" : ""}>حسب الأولوية</option>
@@ -15393,6 +15409,16 @@ async function viewUsers() {
     api("/api/settings/purchase-vat").then((v) => { vatBtnOn.checked = !!v.vat_button; }).catch(() => {});
     $("#vatBtnSave").addEventListener("click", async () => {
       try { await api("/api/settings/purchase-vat", { method: "PUT", body: { vat_button: vatBtnOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
+  const dcForm = $("#dcForm");
+  if (dcForm) {
+    const shown = (v) => { dcForm.on.checked = v.enabled; dcForm.pct.value = pctOf(v.bp); };
+    api("/api/settings/discount-ceiling").then(shown).catch(() => {});
+    dcForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try { shown(await api("/api/settings/discount-ceiling", { method: "PUT", body: { enabled: dcForm.on.checked, bp: Math.round(+dcForm.pct.value * 100) } })); toast("تم الحفظ"); }
       catch (er) { toast(er.message, true); }
     });
   }

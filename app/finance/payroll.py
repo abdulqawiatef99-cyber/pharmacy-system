@@ -17,7 +17,7 @@ from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..sales.service import _local_date, local_today
-from ..core.clock import pharmacy_tz
+from ..core.clock import months_ahead, pharmacy_tz
 
 
 def _now() -> str:
@@ -136,8 +136,8 @@ def add_advance(db: Database, ctx: Context, uid: str, amount: int, month: str, n
     """A salary advance (سلفة): paid now, deducted from the chosen month."""
     ctx.require("payroll.manage")
     _member(db, ctx, uid)
-    (y, m), today = _month(month), local_today()
-    if not -3 <= (y - today.year) * 12 + m - today.month <= 12:
+    _month(month)
+    if not -3 <= months_ahead(month) <= 12:
         # money leaves the drawer now, and a month that is never paid never takes it back (full review, area 1)
         raise ValidationFailed(msg("payroll.advance_far_month"), code="far_month")
     if not isinstance(amount, int) or amount <= 0:
@@ -190,6 +190,8 @@ def fix_attendance(db: Database, ctx: Context, uid: str, day: str, check_in: str
 def approve(db: Database, ctx: Context, uid: str, month: str, bonus: int = 0, deduction: int = 0, note: str | None = None) -> dict:
     ctx.require("payroll.manage")
     _month(month)
+    if abs(months_ahead(month)) > 12:           # the salary of 2099 was approved and paid from the drawer (review of 922)
+        raise ValidationFailed(msg("payroll.far_month"), code="far_month")
     sheet = {p["id"]: p for p in month_sheet(db, ctx, month)["people"]}
     p = sheet.get(uid)
     if not p:

@@ -22,7 +22,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Hashable
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -169,7 +169,9 @@ def cookie_clear(resp) -> None:
 
 
 MAX_JSON = 256 * 1024
-TEXT_FIELDS = ("note", "reason", "batch_id", "item_id")      # text or nothing, wherever they stand in a request
+# text or nothing, wherever they stand in a request
+TEXT_FIELDS = frozenset(("note", "notes", "reason", "batch_id", "item_id", "customer_id", "supplier_id", "category_id",
+                         "channel_id", "invoice_no", "phone", "ref", "month", "shortage_reason", "zero_reason"))
 MAX_UPLOAD_FILES = 3          # the most files one upload route takes (dead-stock report)
 # A screen's table sent back for an Excel file (reports/export.py, up to MAX_ROWS rows): the range
 # invoice list alone can hold 5,000 invoices, about 0.6 MB, so the general JSON limit is too small here.
@@ -712,7 +714,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 raise ValidationFailed(msg("api.body_invalid"))
             if req.url.path not in JSON_LIMITS:          # a table on its way to a file is cells, thousands of them
                 _check_shape(data)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):       # not JSON, not UTF-8, or a number of thousands of digits
             raise ValidationFailed(msg("api.body_invalid"))
         return data
 
@@ -729,6 +731,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 _check_shape(x)
         elif isinstance(v, int) and abs(v) > MAX_SAFE:
             raise ValidationFailed(msg("api.number_too_big"), code="wrong_shape")
+        elif isinstance(v, str) and not v.isascii() and any("\ud800" <= c <= "\udfff" for c in v):
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape")          # half of a character: nothing can store it
 
     def _part(b: dict, name: str) -> dict:
         """The part of a request that is an object of its own; anything else there is refused in words."""
@@ -748,7 +752,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for name, v in qp.multi_items():
             if name in ("from", "to", "day", "date"):
                 try:
-                    if not 1900 <= date.fromisoformat(v[:10]).year <= 2200:
+                    if not 1900 <= (datetime.fromisoformat(v) if len(v) > 10 else date.fromisoformat(v)).year <= 2200:
                         return True
                 except ValueError:
                     return True
@@ -1957,7 +1961,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Printable return slip (A4) for the supplier's representative to sign."""
         from ..procurement import returns
         ctx = ctx_of(req)
-        r = returns.get(db, ctx, req.path_params["id"])
+        r = returns.get(db, ctx, req.path_params["id"], on_paper=True)
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         e = _html.escape
         m = lambda p: f"{(p or 0) / 100:,.2f}"  # noqa: E731
@@ -3406,6 +3410,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(catalog.save_stock_reprice(db, ctx, await body(req)))
         return J(catalog.stock_reprice_setting(db, ctx.org_id))
+
+    @handler
+    async def discount_ceiling_setting(req):
+        # N1 (review 15/12/2026) shipped off with no way in from any screen: the owner could not open it (review 22/12/2026)
+        from ..procurement import purchase_plan as pp
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(pp.set_discount_ceiling(db, ctx, enabled=b.get("enabled"), bp=b.get("bp")))
+        ctx.require("settings.manage")
+        return J(pp.ceiling_setting(db, ctx.org_id))
 
     @handler
     async def purchase_approve(req):
@@ -4983,7 +4998,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 {f"<tr><td>فواتير ملغاة</td><td>{r['voided_count']}</td></tr>" if r['voided_count'] else ""}</table><hr>
 <table>{cash_rows}<tr class="t"><td>المتوقع في الخزينة</td><td>{m(r['expected_cash'])}</td></tr></table>
 {f"<hr><table>{den_rows}</table>" if den_rows else ""}
-<table><tr class="t"><td>المعدود</td><td>{m(r['counted_cash'])}</td></tr>{res}</table>
+{f"<table><tr class='t'><td>المعدود</td><td>{m(r['counted_cash'])}</td></tr>{res}</table>" if r['counted_cash'] is not None else ""}
 {f"<hr><table>{ch_rows}</table>" if ch_rows else ""}
 {f"<table><tr><td>آجل</td><td>{m(r['credit_total'])}</td></tr>{credit_rows}</table>" if r['credit_total'] else ""}
 {f"<hr><table>{disc_rows}</table>" if disc_rows else ""}
@@ -5718,6 +5733,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/vat/undo", purchase_vat_undo, methods=["POST"]),
         Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
+        Route("/api/settings/discount-ceiling", discount_ceiling_setting, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),

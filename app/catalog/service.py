@@ -178,6 +178,8 @@ def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] |
     exceptions stay the two named ones: a service, and a source whose price arrives with its document."""
     ctx.require("items.write")
     d = _clean_item(data)
+    if d.get("hidden"):
+        ctx.require("items.hidden")          # as on an item that is there: it was saved, and answered «غير موجود» to him
     name = d.get("name_en") or d.get("name_ar")
     if not name:
         raise ValidationFailed(msg("catalog.item_name_required"))

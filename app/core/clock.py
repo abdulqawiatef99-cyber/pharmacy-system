@@ -31,6 +31,13 @@ def local_today() -> date:
     return datetime.now(tz).date() if tz else datetime.now().astimezone().date()
 
 
+def months_ahead(month: str) -> int:
+    """How many months after this one is `YYYY-MM` (negative: before it). A far month is a slip of the finger: money
+    booked on it is never seen again."""
+    today = local_today()
+    return (int(month[:4]) - today.year) * 12 + int(month[5:7]) - today.month
+
+
 def local_day_bounds(day: date) -> tuple[str, str]:
     """UTC ISO bounds of a calendar day in the pharmacy's timezone, whatever the PC is set to."""
     tz = pharmacy_tz()
