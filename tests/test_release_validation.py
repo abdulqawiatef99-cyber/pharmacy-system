@@ -41,7 +41,27 @@ class TestReleaseValidation(unittest.TestCase):
                 report = validate(Path(temporary), Path(temporary) / 'logs')
             self.assertTrue(report['ok'])
             budgets = [c.kwargs['timeout'] for c in run.call_args_list]
-            self.assertEqual(budgets, [2700, 300, 300, 300])                  # tests, selftest, init, verify
+            self.assertEqual(budgets, [300, 300, 300, 2700])                  # selftest, init, verify, and the tests last
+            homes = [c.kwargs['env']['PHARM_DB_PATH'] for c in run.call_args_list]
+            self.assertEqual((len(set(homes[:3])), homes[3] in homes[:3]), (1, False), "the tests found the other steps' database")
+
+    def test_a_part_of_the_tests_runs_beside_the_quick_steps(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch('scripts.validate_local_release.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                report = validate(Path(temporary), Path(temporary) / 'logs', part=(3, 4))
+        self.assertEqual((report['part'], [s['name'] for s in report['steps']]), ('3 of 4', ['selftest', 'init', 'verify', 'tests']))
+        self.assertEqual(run.call_args.args[0][1:], ['scripts/ci/test_part.py', '3', '4'])
+        self.assertEqual(run.call_args.kwargs['timeout'], 1500)
+
+    def test_a_random_password_that_begins_with_a_dash_is_still_a_password(self):
+        """22/12/2026: 7,088 tests had passed on Windows, and release 40 was red: the password made for the next step was read as an option."""
+        real = subprocess.run
+        def run(args, **kw):
+            return subprocess.CompletedProcess(args, 0) if 'unittest' in args else real(args, **kw)
+        with tempfile.TemporaryDirectory() as temporary, patch('scripts.validate_local_release.subprocess.run', side_effect=run), \
+                patch('scripts.validate_local_release.secrets.token_urlsafe', return_value='-begins-with-a-dash-2026'):
+            report = validate(Path(__file__).resolve().parents[1], Path(temporary) / 'logs')
+        self.assertEqual([(s['name'], s['returncode']) for s in report['steps']], [('selftest', 0), ('init', 0), ('verify', 0), ('tests', 0)])
 
     def test_timeout_is_recorded_and_temporary_database_directory_is_removed(self):
         with tempfile.TemporaryDirectory() as temporary:
