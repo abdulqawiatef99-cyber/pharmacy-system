@@ -168,7 +168,7 @@ def _known(db: Database, ctx: Context, a):
 
 
 def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None = None, sold=None) -> dict:
-    from ..dataimport.estock_units import COLUMNS, SoldUnits
+    from ..dataimport.estock_units import COLUMNS, SoldUnits, number
     lt = a.lines()[0]
     if not (a.has("Sales_header") and a.has(lt)):
         return {}
@@ -209,12 +209,13 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
 
     # every quantity in boxes from here on: a box and a strip of the same item are never added as they are
     held: dict[tuple[str, str], list] = {}         # lines with something that came back: `invoice` nets them, together
+    came_back = cache(lambda v: number(v) > 0)     # the archive keeps a value as text, and the text "0" is not empty
     for r in rows:
         m, iid = _month(r["at"]), item_of(r["product_id"])
         if not m or not iid:
             continue
         k = (_id(r["sid"]), _id(r["product_id"]))
-        if r["back_amount"] or k in docs:
+        if k in docs or came_back(r["back_amount"]):
             held.setdefault(k, []).append((iid, m, r))
         else:
             add(iid, m, r["sid"], sold.boxes(r["amount"], sold.per_box(r["product_id"], r["sale_unit_change"], r["sell_price"],
