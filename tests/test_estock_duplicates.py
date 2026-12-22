@@ -219,7 +219,7 @@ class TestCodexReview385c(Base):
         got = h.invoices(self.db, self.ctx, "sale")
         self.assertNotIn("1", [r["estock_id"] for r in got])
         cust = self.db.one("SELECT id FROM customers WHERE name LIKE '%أحمد%'")["id"]
-        self.assertFalse([r for r in h.customer_items(self.db, self.ctx, cust) if (r.get("qty") or 0) > 1])
+        self.assertFalse([r for r in h.customer_items(self.db, self.ctx, cust) if float(r["qty"]) > 1])
 
 
 class TestCodexReview385d(Base):

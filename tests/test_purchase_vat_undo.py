@@ -1,8 +1,9 @@
 """«تراجع» after «ضريبة الأصناف» = as if the button had never been pressed (independent review of 903, 22/12/2026).
 
 Every case is done twice, on two invoices with the same lines and the same steps, one of them pressed first and undone
-at the end: quantities changed, lines split and merged, the switch closed in the middle. The lines, the money due and
-the refusals must be the same at the end, and still be the same when the quantities change again after the undo."""
+at the end: quantities changed, a tax typed, lines split and merged, the button pressed again, the switch closed in the
+middle. The lines, the money due and the refusals must be the same at the end, and still be the same when the quantities
+change again after the undo."""
 from __future__ import annotations
 
 import random
@@ -18,10 +19,9 @@ PAPER = {"qty": 2, "line_total": 51047}                                       # 
 class Twice(Case):
     def start(self, *lines):
         entry_settings.save_vat_button(self.db, self.ctx, {"vat_button": True})
-        self.pair = [self.p.create_manual(self.ctx, supplier_id=self.sup) for _ in range(2)]
-        self.ids = [[self.do(iid, self.p.add_line, {"item_id": self.item, "unit_net_price": BOX_NET, "batch_no": "B1",
-                                                   "expiry_date": "12/2029", **f})["lines"][-1]["id"] for f in lines]
-                    for iid in self.pair]
+        self.pair, self.ids = [self.p.create_manual(self.ctx, supplier_id=self.sup) for _ in range(2)], [[], []]
+        for f in lines:
+            self.assertEqual(self.add(**f), [None, None])
 
     def do(self, iid, action, *args, **more):
         return action(self.ctx, iid, *args, self.p.get(self.ctx, iid)["invoice"]["version"], **more)
@@ -30,7 +30,8 @@ class Twice(Case):
         self.do(self.pair[1], self.p.apply_vat, line_id=None if line is None else self.ids[1][line])
 
     def undo(self):
-        self.do(self.pair[1], self.p.undo_vat)
+        if self.p.get(self.ctx, self.pair[1])["invoice"]["vat_applied_at"]:       # no: a tax was typed on every line since
+            self.do(self.pair[1], self.p.undo_vat)
 
     def switch(self, on):
         entry_settings.save_vat_button(self.db, self.ctx, {"vat_button": on})
@@ -45,6 +46,10 @@ class Twice(Case):
             except DomainError as e:
                 said.append(e.code)
         return said
+
+    def add(self, **f):
+        line = {"item_id": self.item, "unit_net_price": BOX_NET, "batch_no": "B1", "expiry_date": "12/2029", **f}
+        return self.each(lambda iid, ids: ids.append(self.do(iid, self.p.add_line, line)["lines"][-1]["id"]))
 
     def edit(self, line, **changes):
         return self.each(lambda iid, ids: self.do(iid, self.p.update_line, ids[line], changes))
@@ -136,6 +141,75 @@ class TestUndoIsAsIfNeverPressed(Twice):
         self.undo()
         self.assertIsNone(self.same()["due"])
 
+    def test_a_forgotten_line_merged_with_a_pressed_one_and_a_second_press(self):
+        """Nobody typed a tax, and 62.69 of the button's stayed after the undo (independent review of 917)."""
+        for kept, gone in ((0, 1), (1, 0)):
+            with self.subTest(kept=kept):
+                self.start({"qty": 2})
+                self.press()
+                self.add(qty=2)
+                self.merge(kept, gone)
+                self.press()
+                self.undo()
+                got = self.same()
+                self.assertEqual((got["lines"][0][:2], got["due"], got["refused"]), ((4, None), 4 * BOX_NET, []))
+
+    def test_a_tax_typed_after_the_press_is_his(self):
+        for closed in (False, True):
+            for again in (False, True):
+                for total in (None, 2 * BOX_NET, 51047):
+                    with self.subTest(typed_while_closed=closed, pressed_again=again, total=total):
+                        self.start({"qty": 2, **({"line_total": total} if total else {})}, {"qty": 1})
+                        self.press()
+                        self.switch(not closed)
+                        self.edit(0, tax_amount=5000)
+                        self.switch(True)
+                        if again:
+                            self.press()
+                        else:           # the record covers the other line only, and the screen does not ask for a press
+                            seen = self.p.vat_preview(self.ctx, self.pair[1])
+                            inv = self.p.get(self.ctx, self.pair[1])["invoice"]
+                            self.assertEqual((seen["stale"], inv["vat_total"]), (False, 3134))
+                        self.undo()
+                        self.assertEqual(self.same()["lines"][0][1], 5000)
+
+    def test_a_tax_the_reading_was_not_sure_of_still_asks_for_him_after_undo(self):
+        """Independent review of 919: press, another quantity, undo. The imported 40.00 came back as if he had said it."""
+        self.start({"qty": 2})
+        with self.db.transaction():
+            for ids in self.ids:
+                self.db.execute("UPDATE purchase_invoice_lines SET tax_amount=4000, field_sources=json_set(field_sources, '$.tax_amount', 'ai'),"
+                                " field_confidence=json_set(field_confidence, '$.tax_amount', 0.5) WHERE id=?", (ids[0],))
+        self.press()
+        self.edit(0, qty=3)
+        self.undo()
+        self.assertIn("low_confidence", self.same(after=())["refused"])
+
+    def test_a_tax_typed_on_the_only_line_leaves_nothing_to_undo(self):
+        self.start({"qty": 2})
+        self.press()
+        self.edit(0, unit_tax_milli=25000)
+        inv = self.p.get(self.ctx, self.pair[1])["invoice"]
+        self.assertEqual((inv["vat_applied_at"], inv["vat_total"], inv["computed_total"]), (None, None, 2 * BOX_NET + 5000))
+        self.same()
+
+    def test_a_total_typed_after_the_press_is_not_touched_by_a_typed_tax(self):
+        self.start({"qty": 2})
+        self.press()
+        self.edit(0, line_total=51047)
+        self.edit(0, tax_amount=6270)
+        self.undo()
+        self.assertEqual(self.same(after=())["due"], 51047)
+
+    def test_the_undo_of_an_inclusive_line_keeps_the_total_he_typed_after_the_press(self):
+        """510.47 holds its tax: taking the tax off it would leave the supplier 447.78 of a paper of 510.47."""
+        self.start({"qty": 2, "tax_included": 1})
+        self.press()
+        self.edit(0, line_total=51047)
+        self.undo()
+        row = self.db.one("SELECT tax_amount, line_total FROM purchase_invoice_lines WHERE id=?", (self.ids[1][0],))
+        self.assertEqual((row["tax_amount"], row["line_total"]), (None, 51047))
+
     def test_steps_in_any_order(self):
         """Sixty random invoices of one to three lines, one to six steps each, the same ones on every run."""
         rnd, compared = random.Random(903), 0
@@ -156,12 +230,21 @@ class TestUndoIsAsIfNeverPressed(Twice):
                     except DomainError:           # every quantity is empty: there is nothing to press
                         fair = False
                         break
-                if k < .35:
+                if k < .30:
                     step = ("edit", rnd.randrange(many), rnd.choice((1, 2, 5, 9, None)))
                     said = self.edit(step[1], qty=step[2])
-                elif k < .45:
+                elif k < .38:
                     step = ("net", rnd.randrange(many), rnd.choice((BOX_NET, 10000)))
                     said = self.edit(step[1], unit_net_price=step[2])
+                elif k < .48:
+                    step = ("tax", rnd.randrange(many), rnd.choice((None, 3134, 5000)))
+                    said = self.edit(step[1], tax_amount=step[2])
+                elif k < .52 and i > at and on:
+                    step, said = ("press again",), [None, None]
+                    try:
+                        self.press()
+                    except DomainError:
+                        continue
                 elif k < .65:
                     step = ("split", rnd.randrange(many), rnd.choice((1, 2)))
                     said = self.split(*step[1:])

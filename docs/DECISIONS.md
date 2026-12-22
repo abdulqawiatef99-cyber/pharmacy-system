@@ -420,7 +420,9 @@ pair), never from a figure already rounded, so a quantity changed and changed ba
 #903, 22/12/2026). The invoice button «ضريبة الأصناف» computes every line as `line_tax_expected(net, qty,
 item.vat_bp)`, shows the whole plan before writing, writes it, and keeps in `purchase_invoices.vat_undo`, for
 «تراجع», each line as it would be without the button: an edit, a split or a merge after the press is done to that record
-by the same functions, so undo is as if the button had never been pressed (independent review of #903). It recomputes
+by the same functions, so undo is as if the button had never been pressed (independent review of #903). A tax typed by
+hand after the press is the person's, not the button's: the line leaves the record, a later press starts from what he
+typed, and undo leaves it (independent review of #917: a second press had to guess from a mark whose tax it was). It recomputes
 from the net and never adds to what is there, so pressing it
 twice writes the same figures; `vat_applied_at`/`vat_total` let the screen say «الصافي اتغير بعد الضريبة» when the
 net moved after a press. The button ships closed (`org_settings.purchase_vat_button`) and needs `purchases.edit`
