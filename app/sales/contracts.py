@@ -7,6 +7,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from fractions import Fraction
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
@@ -306,7 +307,7 @@ def _store_label(name) -> str:
 
 def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, d2: date, show_cost: bool) -> list[dict]:
     from ..dataimport.estock_history import _Arch
-    from ..dataimport.estock_units import COLUMNS, SoldUnits
+    from ..dataimport.estock_units import COLUMNS, SoldUnits, as_text
     customers = {r["id"]: r["name"] for r in db.all("SELECT id, name FROM customers WHERE org_id=? AND contract_id=?",
                                                     (ctx.org_id, contract_id))}
     con = _archive(db, ctx) if customers else None
@@ -384,11 +385,12 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             old, key, pack = r["old"], idn(r["did"]), packs.get(item_map.get(idn(r["product_id"])), 1)
             in_sold = lambda boxes: Decimal((boxes * old.per_box).numerator) / (boxes * old.per_box).denominator   # noqa: E731
             amt, line_back, take = _dec(r["amount"]) or Decimal(0), in_sold(old.back), in_sold(old.more)
-            back, hist = line_back + take, program[idn(r["sid"])]
-            prog_back = Decimal(sum(er.returned_units(hh, key, old.per_box) for hh in hist)) * old.per_box / pack
+            hist = program[idn(r["sid"])]
+            given_back = Fraction(sum(er.returned_units(hh, key, old.per_box) for hh in hist), pack)
             prefund = sum(int((hh.get("line_refunds") or {}).get(key, 0)) for hh in hist)
             sp, bp, ts, dm, bpr = (_dec(r[x]) for x in ("sell_price", "buy_price", "ts", "dm", "back_price"))
-            if amt - back - prog_back <= 0:
+            left = old.sold - old.back - old.more - given_back                     # exact: thirds of a box add up to it
+            if left <= 0:
                 continue
             gross = ts if ts is not None else amt * (sp or 0) - (dm or 0)
             # a returned pack comes off at what it was charged (Codex on #340/#381): the line's own return at its
@@ -401,16 +403,15 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             if given > 0 and q > 0:
                 charged = min(given, given * q, key=lambda v, near=charged: abs(v - near))
             sale = gross - charged - take * net_unit - Decimal(prefund) / 100
-            back += prog_back
             code, name = prods.get(r["product_id"], (r["product_id"], None))
             row = {"source": "estock", "day": (r["at"] or "")[:10], "invoice": r["bill"] or r["sid"],
                    "customer_id": ids[r["cust"]], "customer": customers[ids[r["cust"]]], "ticket_name": r["tname"], "ticket_ref": r["tref"],
                    "ticket_no": r["tno"], "store": _store_label(stores.get(r["store"], r["store"])), "item_code": code,
                    "item": name,
-                   "qty": str((amt - back).normalize()), "qty_unit": "estock", "sale": _egp(sale), "_sale": sale}
+                   "qty": as_text(left * old.per_box, 3), "qty_unit": "estock", "sale": _egp(sale), "_sale": sale}
             if show_cost:
                 # a negative E-Stock buy price is invalid (the import leaves it unknown): an unknown cost here too
-                exact = (amt - back) * bp if bp is not None and bp >= 0 else None
+                exact = in_sold(left) * bp if bp is not None and bp >= 0 else None
                 row["cost"], row["_cost"] = (_egp(exact) if exact is not None else None), exact
             out.append(row)
     return out

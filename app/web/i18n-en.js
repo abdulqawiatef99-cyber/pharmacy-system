@@ -538,6 +538,7 @@ window.I18N_EN = {
 "التكلفة والربح بيظهروا على شاشة أوسع": "Cost and profit show on a wider screen",
 "⚠ صنف مش مربوط": "⚠ Item not linked",
 "مرتجع من فاتورة إي ستوك قديمة": "Return against an old E-Stock invoice",
+"السطر الذي أمامه «—» لا يظهر هل بيع أو رجع بالعلبة أو بالشريط، لذلك لا يُرجعه البرنامج: راجع الفاتورة الأصلية.": "A line with «—» does not say whether it was sold or came back by the box or by the strip, so the program does not return it: check the original invoice.",
 "← تاريخ إي ستوك": "← E-Stock history",
 "فاتورة قديمة": "Old invoice",
 "المرتجع منها": "Returned of it",

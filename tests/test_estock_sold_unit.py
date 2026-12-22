@@ -182,6 +182,30 @@ class TestWhatCameBack(Old):
         self.assertEqual([self.lines(n) for n in range(1, 8)],
                          [[(24, 24)], [(24, 1)], [(3, 1)], [(24, 3)], [(30, 20)], [(60, 60)], [(60, 20)]])
 
+    def test_a_unit_the_card_has_lost_a_free_box_and_a_unit_the_money_contradicts(self):
+        t = archive()
+        sale(t, 1, 10, 1, BOX, "288.0000")
+        back(t, 1, 10, 1, "24.0000", back_unit_change="12", back_price="24.0000")      # a strip of two sachets, then
+        sale(t, 2, 11, 1, BOX, "0.0000", small=30)                                     # one free, one paid
+        sale(t, 2, 11, 1, BOX, "90.0000", small=30, details_id="2")
+        t["Sales_header"].pop()
+        back(t, 2, 11, 1, "90.0000", back_price="90.0000")
+        sale(t, 3, 10, 24, SACHET, "12.0000")
+        back(t, 3, 10, 1, "12.0000", back_unit_change="1", back_price="12.0000")       # «a box» for a sachet's money
+        self.ready(t)
+        self.assertEqual([self.lines(n) for n in (1, 2, 3)], [[(24, 2)], [(30, 30), (30, 0)], [(None, 0)]])
+
+    def test_nothing_is_claimed_when_the_parts_that_came_back_make_the_whole(self):
+        t = archive()
+        sale(t, 1, 11, 1, BOX, "90.0000", small=30, back_amount="1", back_unit_change="3", back_price="30.0000")
+        back(t, 1, 11, 2, "60.0000", back_unit_change="3", back_price="60.0000")       # the line's strip is one of the two
+        sale(t, 2, 11, 1, BOX, "90.0000", small=30)
+        back(t, 2, 11, 1, "30.0000", back_unit_change="3", back_price="30.0000")
+        self.ready(t)
+        self.assertEqual(self.claimed(), {"1": ("0.333", "30.00", None), "2": ("0.667", "60.00", None)})
+        er.return_items(self.db, self.ctx, "1", {"1": 10}, reason="تجربة", key="a")
+        self.assertEqual(list(self.claimed()), ["2"])
+
     def test_a_return_that_could_be_a_box_or_a_sachet_is_not_paid_again(self):
         t = archive()
         sale(t, 1, 10, 24, SACHET, "12.0000")
@@ -244,6 +268,7 @@ class TestAReturnOnAnOldInvoice(Old):
                 "return_id": "r", "refund": 1200, "parts": {"account": 0, "cash": 1200, "card": 0}, "lines": {"1": 24},
                 "key": "old", "line_refunds": {"1": 1200}})
         self.assertEqual(self.lines(1), [(3, 1)])
+        self.assertEqual([er.returned_units({"lines": {"1": n}}, "1", 24) for n in (1, 24, 25)], [1, 1, 2])
         self.assertEqual(self.claimed(), {"1": ("2", "24.00", "18.96")})
         self.assertEqual(er.return_items(self.db, self.ctx, "1", {"1": 2}, reason="تجربة", key="new")["refund"], 2400)
         self.assertEqual((self.lines(1), self.claimed()), ([(3, 3)], {}))
@@ -276,14 +301,30 @@ class TestTheReading(Case):
         self.assertEqual(u.per_box("10", "24", "", ""), (1, False))                     # nothing says it
         self.assertEqual(u.per_box("2", "", "1.0000", ""), (1, True))                   # one unit only: a box
 
-    def test_a_column_of_ones_is_not_believed_because_most_sales_are_boxes(self):
-        t = archive(votes=0)
-        for n in range(100):
-            unit, price = (BOX, "90.0000") if n % 20 else (("2", 3), "30.0000")
-            sale(t, 900 + n, 11, 1, unit, price, at="2026-03-05T10:00:00.000", factor=ALWAYS_ONE, small=30)
-        u = self.units(t)
-        self.assertEqual((u.reading, u.clear), (None, 100))
-        self.assertEqual(u.per_box("11", "1", "30.0000", ""), (3, True))
+    def test_a_column_that_always_says_the_same_is_not_believed_because_most_sales_are_boxes(self):
+        for says in (ALWAYS_ONE, lambda per, small: "30"):              # 1, or the whole box's smallest units
+            with self.subTest(says(1, 30)):
+                self.tearDown()
+                self.setUp()
+                t = archive(votes=0)
+                for n in range(100):
+                    unit, price = (BOX, "90.0000") if n % 20 else (("2", 3), "30.0000")
+                    sale(t, 900 + n, 11, 1, unit, price, at="2026-03-05T10:00:00.000", factor=says, small=30)
+                u = self.units(t)
+                self.assertEqual((u.reading, u.clear), (None, 100))
+                self.assertEqual(u.per_box("11", says(1, 30), "30.0000", ""), (3, True))
+
+    def test_nine_in_ten_of_the_small_units_must_agree(self):
+        for wrong, reading in ((1, "per_box"), (2, None)):
+            with self.subTest(wrong=wrong):
+                self.tearDown()
+                self.setUp()
+                t = archive(votes=0)
+                for n in range(40):
+                    unit, price = (BOX, "90.0000") if n >= 10 else (("2", 3), "30.0000")
+                    sale(t, 900 + n, 11, 1, unit, price, at="2026-03-05T10:00:00.000", small=30,
+                         factor=ALWAYS_ONE if n < wrong else PER_BOX)
+                self.assertEqual(self.units(t).reading, reading)
 
     def test_smallest_units_are_read_on_the_card_only_while_it_still_fits(self):
         """Two strips in the box when it was sold (2 of the smallest), three of ten on the card today."""

@@ -270,7 +270,7 @@ def invoice(db: Database, ctx: Context, kind: str, estock_id: str) -> dict:
 def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
     """What a customer bought in E-Stock, per item: boxes that stayed with him (a strip is its part of the box, what came
     back is taken off: estock_units), how many invoices, first and last day. Most bought first."""
-    from .estock_units import COLUMNS, SoldUnits, in_boxes
+    from .estock_units import COLUMNS, SoldUnits, as_text
     ctx.require("sales.read")
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
         raise NotFound("العميل غير موجود")
@@ -302,7 +302,7 @@ def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
         items = a.map("items")
     names = _names(db, ctx, "items", [items.get(pid) for pid in bought])
     return [{"source": SOURCE, "item_id": items.get(pid), "item": names.get(items.get(pid)), "estock_product_id": pid,
-             "qty": in_boxes(it["boxes"]), "invoices": len(it["in"]), "first_day": _day(min(it["days"])),
+             "qty": as_text(it["boxes"]), "invoices": len(it["in"]), "first_day": _day(min(it["days"])),
              "last_day": _day(max(it["days"]))} for pid, it in sorted(bought.items(), key=lambda x: -x[1]["boxes"])]
 
 

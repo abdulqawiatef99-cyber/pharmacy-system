@@ -81,7 +81,7 @@ const { chromium } = require('playwright');
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ username: u, password: w }) }), [user, pw]);
   const out = {};
   await p.goto(base + '/#/system');
-  await p.waitForSelector('#bkRestore', { timeout: 15000 });
+  await p.waitForSelector('#bkRestoreCheck', { timeout: 15000 });          // the panel's last part: it is all there
   out.panel = (await p.locator('#bkRestorePanel').count()) > 0;
   out.checkButton = (await p.locator('#bkRestoreCheck').count()) > 0;
   out.fileInput = (await p.locator('#bkRestoreFile').count()) > 0;

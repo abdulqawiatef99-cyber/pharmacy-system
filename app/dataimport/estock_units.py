@@ -27,16 +27,18 @@ CLEAR = Decimal("1.16")   # said plainly: at this unit the price or the cost mak
 APART = Decimal("1.5")    # and at any other unit of the item both are at least half as far off again
 DISCOUNTED = Decimal(2)   # a return's price beside its own sale's: the same day's price, down to half of it
 VOTES, SHARE = 20, 0.9    # clear lines needed before the column is believed, and the share that must agree
-PROOF = 5                 # of them, lines where it had to say more than 1: a column of ones fits every whole box
+PROOF = 5                 # lines of whole boxes, and of smaller units, that must agree: a column that always says the
+                          # same thing fits one of the two whatever the number of its lines
 SAMPLE = 5000             # the newest lines: the nearest to the item card's present price
 
 COLUMNS = ("product_id", "amount", "sale_unit_change", "sell_price", "buy_price",      # what `invoice` reads of a line
            "back_amount", "back_unit_change", "back_price")                            # (a return: the first, these three)
 
 
-def in_boxes(boxes: Fraction) -> str:
-    """A number of boxes for a person to read: 3, 0.5, 1.33."""
-    return f"{(Decimal(boxes.numerator) / boxes.denominator).quantize(Decimal('0.01'), ROUND_HALF_UP):f}".rstrip("0").rstrip(".")
+def as_text(amount: Fraction, places: int = 2) -> str:
+    """An amount for a person to read: 3, 0.5, 1.33."""
+    text = f"{(Decimal(amount.numerator) / amount.denominator).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP):f}"
+    return text.rstrip("0").rstrip(".")
 
 
 class Line(NamedTuple):
@@ -114,7 +116,7 @@ class SoldUnits:
         self._read_column(votes)
 
     def _read_column(self, votes) -> None:
-        said, asked, proved = ({PER_BOX: 0, SMALLEST: 0} for _ in range(3))
+        said, seen = defaultdict(int), {False: 0, True: 0}       # by: is it a small unit?
         for r in votes:
             it, f = self.items.get(ident(r["pid"])), _factor(r["f"])
             if not it or not f or len(it[0]) == 1:
@@ -123,14 +125,12 @@ class SoldUnits:
             if not plain:
                 continue
             self.clear += 1
-            for reading, agrees, tells in ((PER_BOX, f == n, n > 1), (SMALLEST, f * n == it[0][-1], n < it[0][-1])):
-                said[reading] += agrees
-                asked[reading] += tells
-                proved[reading] += agrees and tells
-        best = max(said, key=said.get)
-        if self.clear >= VOTES and said[best] >= SHARE * self.clear and said[PER_BOX] != said[SMALLEST] \
-                and proved[best] >= max(PROOF, SHARE * asked[best]):
-            self.reading, self.agree = best, said[best]
+            seen[n > 1] += 1
+            for reading, agrees in ((PER_BOX, f == n), (SMALLEST, f * n == it[0][-1])):
+                said[reading, n > 1] += agrees
+        for reading in (PER_BOX, SMALLEST):
+            if self.clear >= VOTES and all(said[reading, small] >= max(PROOF, SHARE * seen[small]) for small in seen):
+                self.reading, self.agree = reading, said[reading, False] + said[reading, True]
 
     def per_box(self, pid, factor, price, paid) -> tuple[int, bool]:
         """(how many of the sold unit make one box, whether that is known rather than the nearest guess)."""
@@ -169,8 +169,9 @@ class SoldUnits:
         back = [self._back(r, r, n, boxes[i], (1, number(r["back_amount"]))) for i, (r, (n, _)) in enumerate(zip(lines, sold))]
         more, sure = [Fraction(0)] * len(lines), [known for _, known in back]
         for pid, at in of.items():
-            first, whole = at[0], sum(boxes[i] for i in at)
-            said = [self._back(d, lines[first], sold[first][0], whole, (number(d["back_amount"]),))
+            dearest = max(at, key=lambda i: number(lines[i]["sell_price"]) * sold[i][0])         # a free box says no price
+            whole = sum(boxes[i] for i in at)
+            said = [self._back(d, lines[dearest], sold[dearest][0], whole, (number(d["back_amount"]),))
                     for d in docs if ident(d["product_id"]) == pid]
             rest = sum(q for q, _ in said) - sum(back[i][0] for i in at)
             for i in at:
@@ -180,24 +181,28 @@ class SoldUnits:
         return [Line(n, known and sure[i], boxes[i], back[i][0], more[i]) for i, (n, known) in enumerate(sold)]
 
     def _back(self, r, line, sold_in: int, sold: Fraction, per: tuple) -> tuple[Fraction, bool]:
-        """(the boxes that came back, whether their unit is known). The return's own column says the unit; else it is
-        the one that does not give back more than was sold, at the price it was sold at; else the sale's, as a guess.
+        """(the boxes that came back, whether their unit is known). The return's own column says the unit, when its money
+        does not contradict it; else it is the unit that gives back no more than was sold, at the price it was sold at;
+        else the sale's, as a guess.
         per: how many units its back_price may be for. A document keeps the money of all that came back (each of the 21 of
         more than one, of 134 read from the pharmacy's history on 22/12/2026: 2 strips at 23.00 are 46.00); what the
         column holds on a sale line is not checked yet."""
         if number(r["back_amount"]) <= 0:
             return Fraction(0), True
-        if self.reading and _factor(r["back_unit_change"]):
-            n, known = self.per_box(ident(line["product_id"]), r["back_unit_change"], None, None)
-            if known:
-                return self.boxes(r["back_amount"], n), True
-        units = {*self.items.get(ident(line["product_id"]), ((1,),))[0], sold_in}
-        fit = tuple(n for n in sorted(units) if self.boxes(r["back_amount"], n) <= sold)
+        amount, pid = r["back_amount"], ident(line["product_id"])
+        n, known = self.per_box(pid, r["back_unit_change"], None, None) if self.reading and _factor(r["back_unit_change"]) \
+            else (sold_in, False)
+        units = {*self.items.get(pid, ((1,),))[0], sold_in, n}                # n: a unit the card may have lost since
+        fit = tuple(u for u in sorted(units) if self.boxes(amount, u) <= sold)
         price, whole = number(r["back_price"]), number(line["sell_price"]) * sold_in
-        if len(fit) > 1 and price > 0 and whole > 0:
-            told = {n for n, plain in (_nearest(fit, whole, Decimal(0), price / q, Decimal(0), DISCOUNTED) for q in per) if plain}
-            fit = tuple(told) if len(told) == 1 else fit
-        return (self.boxes(r["back_amount"], fit[0]), True) if len(fit) == 1 else (self.boxes(r["back_amount"], sold_in), False)
+        told = {u for u, plain in (_nearest(fit, whole, Decimal(0), price / q, Decimal(0), DISCOUNTED) for q in per) if plain} \
+            if fit and price > 0 and whole > 0 else set()
+        if known:                                          # written, unless the money plainly says another unit
+            return self.boxes(amount, n), n in fit and (not told or n in told)
+        for only in (told, fit):
+            if len(only) == 1:
+                return self.boxes(amount, *only), True
+        return self.boxes(amount, n), False
 
     def said(self) -> dict:
         """For the plan's own answer: which reading the archive gave, on how many clear lines."""
