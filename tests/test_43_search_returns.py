@@ -257,7 +257,8 @@ class TestTheRowSaysWhyItIsThere(Base):
         js = (__import__("pathlib").Path(__file__).resolve().parent.parent / "app/web/app.js").read_text(encoding="utf-8")
         row = js[js.index("supplier_returns: () =>"):]
         row = row[:row.index("})")]
-        self.assertIn("dayOf(r.created_at)", row)
+        self.assertIn("dayDmy(r.created_at)", row)
+        self.assertIn('const dayDmy = (iso) => (iso ? dmy(dayOf(iso)) : "");', js)      # the Cairo day, day first
         self.assertNotIn("slice(0, 10)", row)
 
 

@@ -25,6 +25,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales.service import cost_piasters, local_today
@@ -222,13 +223,15 @@ class Counting:
     def create_daily(self, ctx: Context, n: int = 10) -> str:
         """Opens today's mini-count of the picked items (blind); sales go on, the expected qty follows them."""
         from ..sales.service import local_today
-        if self.db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND branch_id=? AND status='open' AND title=?",
-                       (ctx.org_id, ctx.branch_id, f"جرد يومي صغير {local_today().isoformat()}")):
+        today = local_today()
+        title = f"جرد يومي صغير {today:%d/%m/%Y}"
+        if self.db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND branch_id=? AND status='open' AND title IN (?,?)",
+                       (ctx.org_id, ctx.branch_id, title, f"جرد يومي صغير {today.isoformat()}")):      # as it was before 12/2026
             raise Conflict("جرد النهارده الصغير مفتوح بالفعل: كمّله من القايمة", code="daily_open")
         picks = self.daily_pick(ctx, n)
         if not picks:
             raise ValidationFailed("مفيش أصناف تتجرد النهارده (كل اللي عليه رصيد اتجرد في آخر أسبوعين)")
-        return self.create(ctx, title=f"جرد يومي صغير {local_today().isoformat()}", scope="items",
+        return self.create(ctx, title=title, scope="items",
                            item_ids=[p["item_id"] for p in picks], blind=True)
 
     def _session(self, ctx: Context, sid: str, *, open_only: bool = False) -> dict:
@@ -537,7 +540,7 @@ class Counting:
                              after={"entry_id": eid, "item_id": item_id, "batch_id": batch_id,
                                     "expiry_date": lot["expiry_date"], "reason": reason})
                 notify.emit(self.db, ctx, "expired_stock_accepted", "warning",
-                            f"جرد تشغيلة منتهية: {item['name_en'] or item['name_ar']} ({lot['expiry_date']})",
+                            f"جرد تشغيلة منتهية: {item['name_en'] or item['name_ar']} ({day_read(lot['expiry_date'])})",
                             reason, "batch", batch_id)
             if item_total > COUNT_REASON_ABOVE:      # the figure that needed the reason: the item's total
                 audit.record(self.db, ctx, "count.large_entry", "count_session", sid,
@@ -740,7 +743,7 @@ class Counting:
                                 "expiry_date": lot["expiry_date"], **({"reason": reason} if expired else {})})
             if expired:
                 notify.emit(self.db, ctx, "expired_stock_accepted", "warning",
-                            f"زيادة جرد على تشغيلة منتهية: {lot['batch_no'] or 'بدون رقم'} ({lot['expiry_date']})",
+                            f"زيادة جرد على تشغيلة منتهية: {lot['batch_no'] or 'بدون رقم'} ({day_read(lot['expiry_date'])})",
                             reason, "batch", batch_id)
         return {"item_id": item_id, "batch_id": batch_id, "batch_no": lot["batch_no"],
                 "expiry_date": lot["expiry_date"], "expiry_precision": lot["expiry_precision"]}

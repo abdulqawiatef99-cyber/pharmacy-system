@@ -1086,8 +1086,34 @@ MESSAGES.update({
 })
 
 
+_DAY, _DAY_READ = re.compile(r"(\d{4})-(\d{2})-(\d{2})\Z"), re.compile(r"(\d{2})/(\d{2})/(\d{4})\Z")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def day_read(value):
+    """A stored day the way he reads it, the day first (owner 05/12): 2026-02-01 -> 01/02/2026. Anything else as it is."""
+    m = _DAY.match(value) if isinstance(value, str) else None
+    return f"{m[3]}/{m[2]}/{m[1]}" if m else value
+
+
+def month_read(iso: str) -> str:
+    """The same for a stored month: 2026-12 -> 12/2026."""
+    return f"{iso[5:7]}/{iso[:4]}"
+
+
+def moment_read(iso: str) -> str:
+    """The same for a stored local moment, with its time: 2026-02-01T13:20:05 -> 01/02/2026 13:20."""
+    return f"{day_read(iso[:10])} {iso[11:16]}"
+
+
+def _day_english(value):
+    """01 Feb 2026 for an English reader, as on the screens: he takes 01/02 for the second of January."""
+    m = _DAY_READ.match(day_read(value)) if isinstance(value, str) else None
+    return f"{m[1]} {_MONTHS[int(m[2]) - 1]} {m[3]}" if m and 1 <= int(m[2]) <= 12 else value
+
+
 def msg(key: str, **values) -> str:
-    """The Arabic text of `key`, with `{name}` placeholders filled from `values`.
+    """The Arabic text of `key`, with `{name}` placeholders filled from `values`; a stored day is written day first.
 
     An unknown key returns the key itself: a typo shows up as `sale.some_key` on the screen instead of
     turning a refusal into a crash, so no refusal ever changes behaviour because of this module.
@@ -1096,7 +1122,7 @@ def msg(key: str, **values) -> str:
     if entry is None:
         return key
     text = entry["ar"]
-    return text.format(**values) if values else text
+    return text.format(**{name: day_read(value) for name, value in values.items()}) if values else text
 
 
 _LIST_LABELS = ("sale.method_card", "sale.method_transfer", "sale.method_cash", "sale.method_credit",
@@ -1131,7 +1157,7 @@ def translate(text) -> str | None:
         for pattern, english in _templates():
             match = pattern.match(text)
             if match:
-                values = {name: (translate(value) or value) for name, value in match.groupdict().items()}
+                values = {name: (translate(value) or _day_english(value)) for name, value in match.groupdict().items()}
                 return english.format(**values)
     except Exception:            # a translation must never take down a refusal
         return None
@@ -1162,7 +1188,7 @@ def msg_en(key: str, **values) -> str:
     if entry is None:
         return key
     text = entry["en"]
-    return text.format(**values) if values else text
+    return text.format(**{name: _day_english(value) for name, value in values.items()}) if values else text
 
 MESSAGES.update({
     "sale.stock_available": {

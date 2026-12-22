@@ -25,7 +25,7 @@ from ..catalog.normalize import normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
-from ..core.messages import msg
+from ..core.messages import day_read, msg
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -1604,7 +1604,7 @@ class Purchasing:
         name = (item and (item["name_ar"] or item["name_en"])) or line.get("raw_name") or "صنف"
         supplier = self.db.one("SELECT name FROM suppliers WHERE id=? AND org_id=?",
                                (inv["supplier_id"], ctx.org_id)) if inv["supplier_id"] else None
-        body = (f"{name} — صلاحية {details.get('expiry', '')}، كمية {details.get('qty', '')}"
+        body = (f"{name} — صلاحية {day_read(details.get('expiry', ''))}، كمية {details.get('qty', '')}"
                 f"{'، المورد ' + supplier['name'] if supplier else ''}. السبب: {reason}")
         notify.emit(self.db, ctx, "very_short_expiry_accepted", "warning",
                     "استلام صنف صلاحيته أقل من 3 شهور", body, "purchase_invoice", inv["id"])

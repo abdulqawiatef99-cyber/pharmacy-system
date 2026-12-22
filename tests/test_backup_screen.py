@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from app.core import autobackup
+from app.core.messages import moment_read
 from tests.test_backup_watchdog import STALE_TITLE, Usage, _Case, ago
 
 
@@ -51,7 +52,7 @@ class TestTheOldKeysStayAsTheyWere(_Case):
         s = self.same()
         self.assertEqual((s["warn"], s["failed"], s["level"]), (True, True, "error"))
         self.assertIn("فشلت", s["text"])
-        self.assertIn(s["last_good_at"][:16].replace("T", " "), s["text"])         # the last good one is named
+        self.assertIn(moment_read(s["last_good_at"]), s["text"])         # the last good one is named
 
     def test_a_good_backup_that_is_now_late(self):
         self.ab.run()

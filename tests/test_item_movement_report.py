@@ -151,6 +151,6 @@ class TestMovementScreen(unittest.TestCase):
         self.assertIn("إي ستوك ماسجلش الرصيد قبل وبعد ولا الموظف", self.js)
 
     def test_the_export_carries_the_same_columns(self):
-        self.assertIn('[Tx("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), '
+        self.assertIn('[Mo("اليوم والوقت"), Tx("الحركة"), Tx("رقم الفاتورة"), Tx("البيان"), Tx("التشغيلة"), '
                       'Dt("الصلاحية"), N("الكمية بالوحدة"), N("الرصيد قبل"), N("الرصيد بعد"), Tx("بواسطة")]', self.js)
         self.assertIn('`رصيد الصنف لحد ${dmyDay(mv.to)}`', self.js)
