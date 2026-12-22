@@ -501,6 +501,41 @@ def label_refusal(err, w_mm: float, lang: str = "") -> ValidationFailed:
                             details={"needed_mm": need, "have_mm": round(w_mm, 2), "widest_mm": widest})
 
 
+def labels_refused(refused: list[tuple]) -> ValidationFailed:
+    """One refusal for every item of a job whose label cannot be printed, [(the item, its own refusal)]: the screen prints the
+    others without them and says which were left out. Its words are the first one's, as for a label printed alone."""
+    first = refused[0][1]
+    return ValidationFailed(first.message, code=first.code, details={**first.details, "left_out": [
+        {"item_id": it["id"], "name_en": it["name_en"], "name_ar": it["name_ar"], "why": e.details.get("why") or e.message}
+        for it, e in refused]})
+
+
+class LabelsTooWide(escpos.PrinterError):
+    """The labels of a job whose code is wider than the label: [(its place in the job, why)]. It speaks for the first one."""
+    def __init__(self, bad: list[tuple[int, escpos.PrinterError]]):
+        super().__init__(*bad[0][1].args)
+        self.bad, self.needed_mm, self.have_mm = bad, bad[0][1].needed_mm, bad[0][1].have_mm
+
+
+def _draw_all(wanted: list[tuple[dict, int]], draw, dropped: set | None) -> list[tuple[Image.Image, int]]:
+    """Every label of a job, drawn, before anything reaches the printer."""
+    out, bad = [], []
+    for k, (data, n) in enumerate(wanted):
+        try:
+            img, gone = draw(data)
+        except escpos.PrinterError as e:
+            if not getattr(e, "needed_mm", 0):
+                raise                            # not this item's code: no label of the job can be drawn
+            bad.append((k, e))
+            continue
+        out.append((img, n))
+        if dropped is not None:
+            dropped.update(gone)
+    if bad:
+        raise LabelsTooWide(bad)
+    return out
+
+
 def label_preview(db: Database, ctx: Context, data: dict | None = None) -> tuple[bytes, list[str], dict]:
     """The label as it will print, for the settings screen (sample item, the saved fields and size).
     Also says which size was drawn and where it came from: the settings, or Windows (driver mode, #100)."""
@@ -601,13 +636,9 @@ def _driver_labels(cfg: dict, wanted: list[tuple[dict, int]], dropped: set | Non
 
     def make(pg):
         if rows == 1:
-            out = []
-            for data, n in wanted:
-                img, gone = lb.render_label(data, pg.w_mm, pg.h_mm, pg.dpi_x, cfg["label_fields"], edge_mm=DRIVER_EDGE_MM)
-                out.append((img.rotate(180) if cfg.get("label_flip") else img, n))
-                if dropped is not None:
-                    dropped.update(gone)
-            return out
+            return [(img.rotate(180) if cfg.get("label_flip") else img, n) for img, n in _draw_all(
+                wanted, lambda data: lb.render_label(data, pg.w_mm, pg.h_mm, pg.dpi_x, cfg["label_fields"], edge_mm=DRIVER_EDGE_MM),
+                dropped)]
         # #100: the driver page holds `rows` labels top to bottom with the gap between them (the pharmacy's
         # XP-235B: a 38x25 mm page = two 38x12.5 labels); each label is drawn on its own part of the page
         gap = float(cfg.get("label_gap") or 0)
@@ -617,12 +648,9 @@ def _driver_labels(cfg: dict, wanted: list[tuple[dict, int]], dropped: set | Non
         # composed at the labels' own (horizontal) resolution; the driver page stretches it to its pixels,
         # so a driver with different vertical dots per inch keeps the rows where they belong
         dots = lambda mm: round(mm * pg.dpi_x / 25.4)            # noqa: E731
-        labels = []
-        for data, n in wanted:
-            img, gone = lb.render_label(data, pg.w_mm, row_mm, pg.dpi_x, cfg["label_fields"], edge_mm=DRIVER_EDGE_MM)
-            labels += [img] * n
-            if dropped is not None:
-                dropped.update(gone)
+        labels = [img for img, n in _draw_all(
+            wanted, lambda data: lb.render_label(data, pg.w_mm, row_mm, pg.dpi_x, cfg["label_fields"], edge_mm=DRIVER_EDGE_MM),
+            dropped) for _ in range(n)]
         width = max(i.size[0] for i in labels)
         height = dots(pg.h_mm)
         pages = []
@@ -690,13 +718,13 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
     if total > lb.MAX_LABELS:
         raise ValidationFailed(msg("print.label_count_too_many", max=lb.MAX_LABELS))
     confirm_large_labels(db, ctx, wanted, confirmed)
-    imgs, dropped = [], set()
+    dropped, items, datas = set(), [], []
     try:
-        datas = []
         for iid, n in wanted:
             it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (iid, ctx.org_id))
             if not it or (it["hidden"] and not ctx.can("items.hidden")):
                 continue
+            items.append(it)
             datas.append((label_data(db, ctx, it, cfg), n))
         if not datas:
             raise ValidationFailed(msg("print.items_required"))
@@ -704,10 +732,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
             pg = _driver_labels({**cfg, "label_target": target or cfg["label_target"]}, datas, dropped)
             w, h = round(pg.w_mm, 1), round(pg.h_mm, 1)
         else:
-            for data, n in datas:
-                img, gone = lb.render_label(data, w, h, cfg["label_dpi"], cfg["label_fields"])
-                imgs.append((img, n))
-                dropped.update(gone)
+            imgs = _draw_all(datas, lambda data: lb.render_label(data, w, h, cfg["label_dpi"], cfg["label_fields"]), dropped)
             escpos.send(target or cfg["label_target"] or "none",
                         lb.job(cfg["label_lang"], imgs, w, h, cfg["label_gap"], lb.shift_dots(cfg["label_shift"], cfg["label_dpi"]),
                                _variant(cfg), cfg["label_dpi"]))
@@ -716,7 +741,7 @@ def print_labels(db: Database, ctx: Context, wanted: list[tuple[str, int]], *, s
         if getattr(e, "needed_mm", 0):
             # A code too wide for the label is the one refusal this path can hand back as advice: the same
             # sentence the browser page and the preview give, with the width it needs (جزء ج، 22/12).
-            raise label_refusal(e, w, cfg["label_lang"]) from e
+            raise labels_refused([(items[k], label_refusal(err, w, cfg["label_lang"])) for k, err in getattr(e, "bad", [(0, e)])]) from e
         # The label driver's own Arabic sentences explain what a generic one cannot (the paper size in the
         # driver, the missing Windows printer, the Windows-only case), so they keep their words. Anything
         # else is machine text and never reaches the screen.

@@ -19,6 +19,7 @@ KNOWN = {
     "#تلاجة", "#برطمان",                                       # examples of the pharmacy's own section names
     "ملاحظات-البرنامج-0.json",                                  # a download file name
     "و", "علبة0", "0 · 0 0 في العلبة · 0رصيد:",                # extractor joins: translated at run time
+    "لم تُطبع ملصقات 0 صنف: 00 — 0",                           # labelsLeft() writes both languages itself: names and a reason are in it
 }
 
 

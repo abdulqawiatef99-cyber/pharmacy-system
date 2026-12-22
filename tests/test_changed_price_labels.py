@@ -1,14 +1,17 @@
 """Labels for the items whose price changed (owner's note 58). An approved purchase says which public prices it changed, old
 and new, and its label dialog puts those items first; the price changes report shows what is in stock now, and opens the same
-dialog for the rows that are chosen. The count is the boxes bought. Nothing here changes a price, a stock or a cost.
+dialog for the rows that are chosen. The count is the boxes left of what was bought: what went back to the supplier takes no
+label. An item whose label cannot be printed never stops the others. Nothing here changes a price, a stock or a cost.
 Invented data only."""
+import json
 from dataclasses import replace
 from datetime import timedelta
 
 from app.catalog import service as catalog
-from app.core import people
+from app.core import accounts, people
 from app.core.clock import local_today
 from app.inventory import service as inv
+from app.procurement import returns
 from app.purchasing.service import Purchasing
 from app.reports import owner
 from tests.helpers import OWNER_PW, needs_browser
@@ -50,24 +53,46 @@ class TestWhatAnInvoiceChanged(LabelCase):
     def test_an_approved_invoice_says_the_old_price_and_the_new_one(self):
         up, down, same, new = self.item("Up Tab", 4000), self.item("Down Tab", 3000), self.item("Same Tab", 2000), self.item("New Tab")
         d = self.bought((up, 3, 1, 5000), (down, 1, 0, 2500), (same, 2, 0, 2000), (new, 1, 0, 1000))
-        want = {up: {"old": 4000, "new": 5000}, down: {"old": 3000, "new": 2500}}      # a first price changed nothing
-        self.assertEqual(d["price_changes"], want)
+        want = {up: {"boxes": 4, "old": 4000, "new": 5000}, down: {"boxes": 1, "old": 3000, "new": 2500},      # a first price changed nothing
+                same: {"boxes": 2}, new: {"boxes": 1}}
+        self.assertEqual(d["labels"], want)
         catalog.update_item(self.db, self.ctx, up, {"public_price": 6000})
         d = self.p.get(self.ctx, d["invoice"]["id"])                                   # later: what it changed stays, and the
-        self.assertEqual(d["price_changes"], want)                                     # price now is on the line's item
+        self.assertEqual(d["labels"], want)                                            # price now is on the line's item
         self.assertEqual({l["item_id"]: l["item"]["public_price"] for l in d["lines"]}[up], 6000)
 
     def test_two_lines_of_one_item_are_one_change(self):
         a, b = self.item("Twice Tab", 4000), self.item("Back Tab", 4000)
         d = self.bought((a, 1, 0, 4500), (a, 1, 0, 5000), (b, 1, 0, 4500), (b, 1, 0, 4000))
-        self.assertEqual(d["price_changes"], {a: {"old": 4000, "new": 5000}})          # b came back to its own price
+        self.assertEqual(d["labels"], {a: {"boxes": 2, "old": 4000, "new": 5000}, b: {"boxes": 2}})      # b came back to its own price
 
     def test_a_price_that_was_not_applied_and_a_draft_changed_nothing(self):
         people.add_user(self.db, self.ctx, username="pharma1", full_name="P", password=PW, role_code="pharmacist")
         a = self.item("Kept Tab", 4000)
         d = self.bought((a, 1, 0, 5000), ctx=self.login("pharma1", PW))                # he may approve, and not change a price
-        self.assertEqual((d["invoice"]["status"], d["price_changes"]), ("approved", {}))
-        self.assertEqual(self.p.get(self.ctx, self.p.create_manual(self.ctx, supplier_id=self.sup))["price_changes"], {})
+        self.assertEqual((d["invoice"]["status"], d["labels"]), ("approved", {a: {"boxes": 1}}))
+        self.assertEqual(self.p.get(self.ctx, self.p.create_manual(self.ctx, supplier_id=self.sup))["labels"], {})
+
+    def test_what_went_back_to_the_supplier_takes_no_label(self):
+        a, b = self.item("Back Some", 4000, pack_size=2), self.item("Back All", 3000)
+        c = self.item("Back Free", 2000)
+        d = self.bought((a, 9, 0, 5000), (b, 6, 0, 3000), (c, 2, 1, 2000))
+        lot = {r["item_id"]: r["batch_id"] for r in self.db.all("SELECT item_id, batch_id FROM stock_movements WHERE movement_type='purchase'")}
+        returns.create(self.db, self.ctx, self.sup, [{"item_id": i, "batch_id": lot[i], "qty_packs": n, "reason": "expired"} for i, n in ((a, 3), (b, 6), (c, 3))])
+        d = self.p.get(self.ctx, d["invoice"]["id"])
+        self.assertEqual({i: x["boxes"] for i, x in d["labels"].items()}, {a: 6, b: 0, c: 0})
+        self.assertEqual([x["boxes"] for x in self.report()["rows"]], [6])
+
+    def test_a_hidden_item_is_not_named_to_whoever_may_not_see_it(self):
+        a, h = self.item("Seen Tab", 4000), self.item("Hidden Tab", 4000)
+        d = self.bought((a, 2, 0, 5000), (h, 3, 0, 5000))
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (h,))
+        who = replace(self.ctx, role_code="manager", permissions=frozenset(self.ctx.permissions - {"items.hidden", "users.manage"}))
+        self.assertEqual(set(self.p.get(self.ctx, d["invoice"]["id"])["labels"]), {a, h})
+        self.assertEqual(set(self.p.get(who, d["invoice"]["id"])["labels"]), {a})
+        self.assertEqual({x["item_id"] for x in self.report()["rows"]}, {a, h})
+        self.assertEqual({x["item_id"] for x in self.report(who)["rows"]}, {a})
 
 
 class TestTheReport(LabelCase):
@@ -81,7 +106,7 @@ class TestTheReport(LabelCase):
             inv.post_movement(self.db, self.ctx, item_id=a, qty_delta=9, batch_id=lot, movement_type="adjustment")
         r = self.report()
         self.assertTrue(r["see_stock"])
-        self.assertEqual({x["item_id"]: (x["old"], x["new"], x["now"], x["boxes"], x["stock"]) for x in r["rows"]},
+        self.assertEqual({x["item_id"]: (x["old"], x["new"], x["now"], x.get("boxes"), x["stock"]) for x in r["rows"]},
                          {a: (4000, 5000, 5000, 6, 12), b: (3000, 3500, 3500, None, 0), s: (1000, 3500, 3500, None, None)})
 
     def test_a_cancelled_invoice_brought_no_boxes(self):
@@ -89,7 +114,23 @@ class TestTheReport(LabelCase):
         d = self.bought((a, 3, 0, 5000))
         self.p.cancel(self.ctx, d["invoice"]["id"], "اتكتبت بالغلط", d["invoice"]["version"])
         self.assertEqual([(x["item_id"], x["boxes"], x["stock"]) for x in self.report()["rows"] if x["source"] == "purchase_invoice"],
-                         [(a, None, 0)])
+                         [(a, 0, 0)])
+        self.assertEqual(self.p.get(self.ctx, d["invoice"]["id"])["labels"], {})
+
+    def test_the_stock_is_this_branch_and_this_pharmacy_alone(self):
+        a = self.item("Two Shelves", 4000)
+        self.bought((a, 3, 0, 5000))
+        with self.db.transaction():
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES ('br-second', ?, 'الفرع التاني')", (self.ctx.org_id,))
+            inv.post_movement(self.db, self.ctx, item_id=a, qty_delta=50, movement_type="adjustment", branch_id="br-second")
+        self.assertEqual([x["stock"] for x in self.report()["rows"]], [3])
+        accounts.create_organization(self.db, name="صيدلية تانية", owner_username="other", owner_full_name="O", owner_password=PW)
+        self.assertEqual(self.report(self.login("other", PW))["rows"], [])
+
+    def test_whoever_may_not_read_purchases_is_not_told_the_boxes(self):
+        self.bought((self.item("Boxes Tab", 4000), 3, 0, 5000))
+        r = self.report(replace(self.ctx, role_code="manager", permissions=frozenset(self.ctx.permissions - {"purchases.read", "users.manage"})))
+        self.assertEqual((r["rows"][0]["new"], "boxes" in r["rows"][0]), (5000, False))
 
     def test_whoever_may_not_read_the_stock_is_not_told_it(self):
         self.bought((self.item("Quiet Tab", 4000), 3, 0, 5000))
@@ -171,25 +212,60 @@ REPORT = HEAD + r"""
   }
 """ + TAIL
 
-MANY = HEAD + r"""
-  await p.evaluate(() => localStorage.setItem('ownerRep', 'prices'));
-  await p.goto(base + '/#/owner-reports'); await p.reload();
-  await p.check('#orAll');
-  await p.click('#orLabels');
-  // pressed, and what can be read where it stands: a message behind the dialog is not said
+JOBS = HEAD + r"""
+  // the job that went to the printer, [items, labels], and what the dialog says then where it can be read: a message behind it is not said
   const press = async () => {
+    const page = p.waitForResponse((r) => new URL(r.url()).pathname === '/labels' && !r.url().includes('check=1'), { timeout: 2500 }).catch(() => null);
+    const from = out.asked.length;
     await p.click('dialog [data-go="1"]');
-    return p.evaluate(() => { const m = document.querySelector('dialog [role=alert]'), b = m.getBoundingClientRect();
-      return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === m ? m.innerText : ''; });
+    const r = await page, job = r && new URL(r.url()).searchParams.get('items').split(',').map((x) => +x.split(':')[1]);
+    await p.waitForFunction(() => !document.querySelector('dialog [data-go="1"]')?.disabled);
+    return { job: job && [job.length, job.reduce((a, n) => a + n, 0)], asked: out.asked.slice(from), ...await p.evaluate(() => {
+      const d = document.querySelector('dialog'), m = d?.querySelector('[role=alert]'); if (!m) return { open: false };
+      const b = m.getBoundingClientRect(), seen = !m.hidden && document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === m;
+      return { open: true, said: seen ? m.innerText : '', ticked: [...d.querySelectorAll('[data-i]')].filter((x) => x.checked).length }; }) };
   };
-  out.said = [await press()];
-  out.buttons = await p.evaluate(() => { const g = document.querySelector('dialog [data-go="0"]'), b = g.getBoundingClientRect(); return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === g; });
-  await p.fill('dialog [data-n="0"]', '400');
-  out.said.push(await press());
+  const open = async (all = true) => { if (all) await p.check('#orAll'); await p.click('#orLabels'); await p.waitForSelector('dialog .lbl-items'); };
+  const why = () => p.$$eval('dialog .lbl-items tr', (t) => t.map((r) => { const w = r.querySelector('[data-why]'); return [r.querySelector('label span').innerText.trim().split(' ')[0], r.querySelector('[data-i]').checked, r.querySelector('[data-n]').value, w.hidden ? '' : w.innerText]; }));
+  const kept = () => p.evaluate(() => localStorage.getItem('lblCounts'));
+  await p.evaluate(() => localStorage.setItem('ownerRep', 'prices'));
+  await p.goto(base + '/#/owner-reports'); await p.reload(); await p.waitForSelector('#orBox tbody tr');
+"""
+
+MANY = JOBS + r"""
+  await open();
+  out.first = await press();                                           // 201 items of one label: a job takes 200
+  out.rest = await press();
+  await open();
+  await p.fill('dialog [data-n="0"]', '400');                          // and 500 labels
+  out.big = await press();
   await p.click('dialog [data-all="0"]');
   out.quiet = await p.locator('dialog [role=alert]').isHidden();
-  out.said.push(await press());
-  out.open = await p.locator('dialog').count();
+  out.none = await press();
+  await p.fill('dialog [data-n="5"]', '1200');                         // one item of more than a job: three presses
+  await p.check('dialog [data-i="5"]');
+  out.one = [];
+  for (let i = 0; i < 3; i++) { const r = await press(); out.one.push([r.job, r.open, r.ticked]); }
+""" + TAIL
+
+LEFT = JOBS + r"""
+  const only = process.argv[4];                                        // the item whose label prints, or nothing
+  await open();
+  out.before = await kept();
+  out.press = await press();
+  out.why = await why();
+  out.after = await kept();
+  await p.click('dialog [data-all="1"]');
+  out.again = only ? null : await press();
+  await p.click('dialog [data-go="0"]');
+""" + TAIL
+
+ASKED = JOBS.replace("await d.accept()", "await (/اطبع|عدد/.test(d.message()) && !/^هتطبع/.test(d.message()) ? d.dismiss() : d.accept())") + r"""
+  await open();
+  await p.fill('dialog [data-n="0"]', '150');                          // more than the server prints without asking: he says no
+  out.press = await press();
+  out.why = await why();
+  out.after = await kept();
 """ + TAIL
 
 
@@ -237,17 +313,52 @@ class TestTheScreens(LabelCase):
         self.assertEqual(out["paper"], out["head"][1:])                # no column of ticks on the paper
         self.assertEqual(out["paperRow"], 8)
 
-    def test_what_one_job_cannot_take_is_said_where_it_is_read(self):
-        """The server prints the first 200 items of a job and drops the rest, and the printer takes 500 labels."""
-        ids = [self.item(f"Many {n}", 1000) for n in range(201)]
+    def changed(self, *ids):
         with self.db.transaction():
             for i in ids:
                 catalog.record_price(self.db, self.ctx, i, 1000, 900, "import")
+
+    def test_one_press_prints_one_job_and_the_next_press_goes_on(self):
+        """The server prints the first 200 items of a job and drops the rest, and the printer takes 500 labels (review of 925: all 205
+        were ticked again after the first 200)."""
+        self.changed(*(self.item(f"Many {n}", 1000) for n in range(201)))
         out = run_node(self, MANY, "owner", OWNER_PW)
-        self.assertEqual(out["said"], ["أقصى عدد في المرة 200 صنف؛ المختار 201. اطبع على دفعات",
-                                       "أقصى عدد في المرة 500 ملصق؛ المختار 600. قلّل العدد أو اطبع على دفعات",
-                                       "اختر صنفًا واحدًا على الأقل"])
-        self.assertEqual((out["buttons"], out["quiet"], out["open"], out["asked"], out["printed"]), (True, True, 1, [], []))
+        self.assertEqual((out["first"]["job"], out["first"]["open"], out["first"]["ticked"]), ([200, 200], True, 1))
+        self.assertEqual(out["first"]["asked"][0], "هتطبع 200 ملصق لـ 200 صنف؟ باقي 1 صنف هيفضلوا متعلّمين للمرة اللي بعدها.")
+        self.assertEqual(out["first"]["said"], "طُبعت الدفعة. باقي 1 صنف متعلّم: اضغط «اطبع» مرة أخرى")
+        self.assertEqual((out["rest"]["job"], out["rest"]["open"]), ([1, 1], False))
+        self.assertEqual((out["big"]["job"], out["big"]["ticked"]), ([101, 500], 100))
+        self.assertEqual((out["quiet"], out["none"]["job"], out["none"]["said"]), (True, None, "اختر صنفًا واحدًا على الأقل"))
+        self.assertEqual(out["one"], [[[1, 500], True, 1], [[1, 500], True, 1], [[1, 200], False, None]])
+
+    def test_an_item_that_cannot_be_printed_never_stops_the_others(self):
+        """Review of 925: one item without a code refused the whole job, and the dialog closed as if it had printed."""
+        good, bad = self.item("Good Tab", 1000), self.item("Codeless Tab", 1000, code=None)
+        self.changed(good, bad)
+        out = run_node(self, LEFT, "owner", OWNER_PW, "good")
+        self.assertEqual((out["press"]["job"], out["press"]["open"], out["press"]["ticked"]), ([1, 1], True, 0))
+        self.assertIn("لم تُطبع ملصقات 1 صنف: CODELESS TAB — ", out["press"]["said"])
+        rows = {r[0]: r[1:] for r in out["why"]}
+        self.assertEqual(rows["GOOD"], [False, "1", ""])
+        self.assertEqual(rows["CODELESS"][:2], [False, "1"])
+        self.assertTrue(rows["CODELESS"][2], "its own row says why")
+        self.assertEqual(json.loads(out["after"]), {good: 1})                          # what was printed is remembered, and nothing else
+
+    def test_when_nothing_was_printed_nothing_is_remembered(self):
+        self.changed(self.item("Codeless One", 1000, code=None), self.item("Codeless Two", 1000, code=None))
+        out = run_node(self, LEFT, "owner", OWNER_PW)
+        for r in (out["press"], out["again"]):
+            self.assertEqual((r["job"], r["open"], r["ticked"]), (None, True, 0))
+            self.assertIn("لم تُطبع ملصقات 2 صنف", r["said"])
+        self.assertEqual((out["before"], out["after"]), (None, None))
+
+    def test_a_no_to_the_second_question_leaves_the_dialog_on_his_counts(self):
+        a, b = self.item("First Tab", 1000), self.item("Second Tab", 1000)
+        self.changed(a, b)
+        out = run_node(self, ASKED, "owner", OWNER_PW)
+        self.assertEqual((out["press"]["job"], out["press"]["open"], out["press"]["ticked"], len(out["press"]["asked"])), (None, True, 2, 2))
+        self.assertEqual(sorted(r[2] for r in out["why"]), ["1", "150"])
+        self.assertIsNone(out["after"])
 
     def test_no_button_for_whoever_may_not_print_a_label(self):
         """The server asks for items.read. This manager was refused it, and the stock too."""
