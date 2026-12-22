@@ -3467,6 +3467,26 @@ document.addEventListener("keydown", (e) => {
   purchaseKeyTimer = setTimeout(flushPurchaseKeys, purchaseKeys.prefixed ? 1000 : PURCHASE_SCAN_GAP);
 }, true);
 
+// On a phone a purchase line shows what the paper is checked by: quantity, public price, discount, total and expiry.
+// The rest stands behind «باقي الخانات» in the same line («قرار المدير والنماذج، المالك لسه ماجربوش»). The counter
+// draws every cell in its column as before: the button and the hiding are in the phone's part of app.css only.
+const PU_REST = ["bonus_qty", "distributor_margin", "unit_net_price", "unit_tax_milli", "tax_amount", "batch_no"];
+const PU_OPEN = new Set();                // the lines whose rest is open: it stays open when a save redraws the invoice
+// a problem on a hidden box opens the line, and it stays open while he corrects it. A total that does not add up is
+// written on the total, but the figures that make it (net and tax) are among the hidden ones
+const puRestProblem = (issues) => issues.some((i) => !i.acknowledged
+  && (PU_REST.includes(i.field) || i.code === "line_total_mismatch"));
+const puRestLabel = (open) => (open ? "باقي الخانات ▴" : "باقي الخانات ▾");
+app.addEventListener("click", (e) => {
+  const button = e.target.closest?.("[data-pu-rest]");
+  if (!button) return;
+  const id = button.dataset.puRest, open = !PU_OPEN.has(id);
+  PU_OPEN[open ? "add" : "delete"](id);
+  button.closest("tr").toggleAttribute("data-rest-open", open);
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = puRestLabel(open);
+});
+
 function renderLine(l) {
   const draft = CUR.invoice.status === "draft";
   const iss = lineIssues(l.id).filter((i) => !draft || i.code !== "public_price_changed");
@@ -3485,32 +3505,34 @@ function renderLine(l) {
   }
   const warning = draft ? purchasePriceWarning(l.item?.public_price, moneyInput(l.public_price)) : "";
   const warningId = draft ? `puPriceWarning-${l.id}` : undefined;
-  return `<tr data-purchase-line="${esc(l.id)}" class="${hasErr ? "has-err" : ""}">
+  if (puRestProblem(iss)) PU_OPEN.add(l.id);
+  const rest = PU_OPEN.has(l.id);
+  return `<tr data-purchase-line="${esc(l.id)}" class="${hasErr ? "has-err" : ""}" ${rest ? "data-rest-open" : ""}>
     <td>${l.line_no}</td>
     <td class="name"><div class="raw">${esc(l.raw_name)}</div>${match}
       ${invoiceCardButton("data-purchase-card", l.id, purchaseCardKey())}
       ${iss.length ? `<div class="muted">${iss.map((i) => (i.level === "error" ? "⛔ " : "⚠️ ") + esc(i.message)).join("<br>")}</div>` : ""}</td>
     <td data-label="كمية">${fieldInput(l, "qty", l.qty ?? "", { step: "1" })}</td>
-    <td data-label="الرصيد">${l.item && l.stock_qty != null ? esc(fmtStock(l.stock_qty, l.item)) : "—"}</td>
-    <td data-label="بونص" data-purchase-bonus ${CUR.invoice.supplier_type === "warehouse" ? "hidden" : ""}>${fieldInput(l, "bonus_qty", l.bonus_qty ?? 0, { step: "1" })}</td>
+    <td data-label="الرصيد" data-rest>${l.item && l.stock_qty != null ? esc(fmtStock(l.stock_qty, l.item)) : "—"}</td>
+    <td data-label="بونص" data-rest data-purchase-bonus ${CUR.invoice.supplier_type === "warehouse" ? "hidden" : ""}>${fieldInput(l, "bonus_qty", l.bonus_qty ?? 0, { step: "1" })}</td>
     <td data-label="سعر الجمهور">${fieldInput(l, "public_price", moneyInput(l.public_price), { describedBy: warningId })}
       ${draft ? `<small class="badge b-warn" id="${esc(warningId)}" data-price-warning role="status" ${warning ? "" : "hidden"}>${esc(warning)}</small>` : ""}</td>
     <td data-label="خصم %">${fieldInput(l, "discount_bp", pct(l.discount_bp))}</td>
-    <td data-label="هامش الموزع">${fieldInput(l, "distributor_margin", moneyInput(l.distributor_margin || 0))}</td>
-    <td data-label="الصافي">${fieldInput(l, "unit_net_price", moneyInput(l.unit_net_price))}</td>
-    ${CUR.vat_button ? `<td data-label="ضريبة العلبة">${fieldInput(l, "unit_tax_milli", milliText(l.unit_tax_milli), { step: "0.001" })}
+    <td data-label="هامش الموزع" data-rest>${fieldInput(l, "distributor_margin", moneyInput(l.distributor_margin || 0))}</td>
+    <td data-label="الصافي" data-rest>${fieldInput(l, "unit_net_price", moneyInput(l.unit_net_price))}</td>
+    ${CUR.vat_button ? `<td data-label="ضريبة العلبة" data-rest>${fieldInput(l, "unit_tax_milli", milliText(l.unit_tax_milli), { step: "0.001" })}
       <div class="muted small">${l.unit_tax_milli != null && l.qty ? `${l.qty} × ${milliText(l.unit_tax_milli)} ج` : ""}</div></td>` : ""}
-    <td data-label="ضريبة السطر">${fieldInput(l, "tax_amount", moneyInput(l.tax_amount))}
+    <td data-label="ضريبة السطر" data-rest class="ptax">${fieldInput(l, "tax_amount", moneyInput(l.tax_amount))}
       <select aria-label="معاملة الضريبة" data-taxmode="${esc(l.id)}" ${draft ? "" : "disabled"}>
         ${l.tax_included == null && (CUR.invoice.source_type !== "manual" || l.tax_amount != null)
           ? '<option value="">تلقائي (حسب إجمالي السطر)</option>' : ""}
         <option value="0">مضافة</option><option value="1" ${l.tax_included ? "selected" : ""}>مشمولة</option>
       </select></td>
     <td data-label="الإجمالي">${fieldInput(l, "line_total", moneyInput(l.line_total))}</td>
-    <td data-label="التشغيلة">${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</td>
+    <td data-label="التشغيلة" data-rest>${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</td>
     <td data-label="الصلاحية">${fieldInput(l, "expiry_date", l.expiry_precision === "month" && l.expiry_date
       ? l.expiry_date.slice(5, 7) + "/" + l.expiry_date.slice(0, 4) : l.expiry_date || "", { type: "text" })}</td>
-    <td>${l.item_id ? labelBtn(l.item_id) : ""}${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
+    <td class="pacts"><button type="button" class="btn small secondary pu-rest" data-pu-rest="${esc(l.id)}" aria-expanded="${rest}">${puRestLabel(rest)}</button>${l.item_id ? labelBtn(l.item_id) : ""}${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
       ${l.item_id && l.qty > 1 ? `<button class="btn small secondary" data-split="${esc(l.id)}" title="جزء من الكمية بصلاحية تانية">+ صلاحية</button>` : ""}` : ""}</td>
   </tr>`;
 }
@@ -3818,13 +3840,18 @@ function pgTarget(el, key) {
   const r = rows.indexOf(el.dataset.line), c = fields.indexOf(el.dataset.field);
   if (r < 0 || c < 0) return null;
   const rtl = document.dir === "rtl";
+  // a box that is not drawn (the rest of a line on a phone) is stepped over, never focused out of sight
+  const drawn = (nr, nc) => !!app.querySelector(
+    `input[data-line="${CSS.escape(rows[nr])}"][data-field="${fields[nc]}"]`)?.getClientRects().length;
   let [nr, nc] = [r, c];
-  if (key === "Enter") { nc = c + 1; if (nc >= fields.length) { nc = 0; nr = r + 1; } }
-  else if (key === "ArrowDown") nr = r + 1;
-  else if (key === "ArrowUp") nr = r - 1;
-  else if (key === (rtl ? "ArrowLeft" : "ArrowRight")) nc = c + 1;
-  else if (key === (rtl ? "ArrowRight" : "ArrowLeft")) nc = c - 1;
-  if (nr < 0 || nr >= rows.length || nc < 0 || nc >= fields.length) return null;
+  do {
+    if (key === "Enter") { nc += 1; if (nc >= fields.length) { nc = 0; nr += 1; } }
+    else if (key === "ArrowDown") nr += 1;
+    else if (key === "ArrowUp") nr -= 1;
+    else if (key === (rtl ? "ArrowLeft" : "ArrowRight")) nc += 1;
+    else if (key === (rtl ? "ArrowRight" : "ArrowLeft")) nc -= 1;
+    if (nr < 0 || nr >= rows.length || nc < 0 || nc >= fields.length) return null;
+  } while (!drawn(nr, nc));
   return { line: rows[nr], field: fields[nc] };
 }
 app.addEventListener("focusin", (e) => {       // U2-2 in the grid too: typing replaces the box
