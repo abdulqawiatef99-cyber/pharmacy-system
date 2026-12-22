@@ -154,7 +154,7 @@ class TestSuspendedItemOnTheSaleScreen(APICase):
 
 
 MIXED = r"""
-const js = require("fs").readFileSync(process.argv[1], "utf8");
+const js = require("fs").readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");       // a copy on Windows ends its lines with two marks
 const cut = (from, to) => { const a = js.indexOf(from); return js.slice(a, js.indexOf(to, a)); };
 const code = cut("async function addMixed(item) {", "\n}\n") + "\n}\n"
   + cut("const isSuspended = ", "function addItem(");
