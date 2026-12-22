@@ -1,5 +1,6 @@
 """Supplier type and account, payments, shortages list."""
 from datetime import timedelta
+from unittest import mock
 
 from app import config
 from app.catalog import card, service as cat
@@ -75,6 +76,32 @@ class TestSuppliers(Base):
             r = next(x for x in sup.shortages(self.db, ph) if x["id"] == self.pan)
             self.assertEqual((r["last_discount_bp"], r["last_net_price"]), (None, None))   # costs stay hidden
             self.assertEqual(r["last_supplier"], "مخزن النهضة")
+
+
+    def test_the_last_supplier_is_read_once_for_the_whole_list(self):
+        """Asked item by item inside the list's own query, it read every invoice once per item: 3 seconds for 500 items
+        after four months of purchases, and more every month (manager's review, 22/12/2026)."""
+        self.buy(packs=5)
+        self.sid = cat.create_supplier(self.db, self.ctx, name="مخزن آخر")
+        self.buy(packs=6)
+        self.sid = cat.create_supplier(self.db, self.ctx, name="مسودة")
+        self.p.add_line(self.ctx, (inv := self.p.create_manual(self.ctx, supplier_id=self.sid)), {"item_id": self.pan, "qty": 1},
+                        self.p.get(self.ctx, inv)["invoice"]["version"])
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoices SET approved_at=datetime(approved_at, '-1 day') WHERE invoice_no='N54000'")
+        card.set_shortage(self.db, self.ctx, self.pan, True)
+        asked, read = [], type(self.db).all
+
+        def all_(db, sql, params=()):
+            asked.append((sql, params))
+            return read(db, sql, params)
+        with mock.patch.object(type(self.db), "all", all_), \
+                mock.patch("app.procurement.purchase_plan._purchases", side_effect=RuntimeError("the history cannot be read")):
+            r = next(x for x in sup.shortages(self.db, self.ctx) if x["id"] == self.pan)
+        self.assertEqual(r["last_supplier"], "مخزن آخر")
+        for sql, params in asked:
+            plan = " | ".join(x["detail"] for x in read(self.db, "EXPLAIN QUERY PLAN " + sql, params))
+            self.assertNotIn("CORRELATED", plan, sql)
 
 
 class TestStatement(TestSuppliers):

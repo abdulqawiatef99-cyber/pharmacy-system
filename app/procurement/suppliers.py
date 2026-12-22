@@ -345,25 +345,28 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         " sold AS (SELECT item_id, -sum(qty_delta) q FROM w GROUP BY item_id)"
         " SELECT i.id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.pack_unit_name, i.min_stock, i.max_stock,"
         "  i.shortage_at, i.location, i.public_price, coalesce(st.q,0) stock, coalesce(st.x,0) expired,"
-        "  max(coalesce(sold.q,0),0) sold_60d,"
-        "  (SELECT sp.name FROM purchase_invoice_lines pl JOIN purchase_invoices p ON p.id=pl.invoice_id JOIN suppliers sp"
-        "   ON sp.id=p.supplier_id WHERE pl.item_id=i.id AND p.org_id=i.org_id AND p.branch_id=? AND p.status='approved'"
-        "   ORDER BY p.approved_at DESC LIMIT 1) last_supplier"
+        "  max(coalesce(sold.q,0),0) sold_60d"
         " FROM items i LEFT JOIN st ON st.item_id=i.id LEFT JOIN sold ON sold.item_id=i.id"
         " WHERE i.org_id=? AND i.status='active' AND i.is_service=0"
         + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0") +       # review M-040, as search
         " AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
-        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since,
-         ctx.branch_id, ctx.org_id))
+        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since, ctx.org_id))
+    # one pass over the invoices for every item together: asked item by item inside the list's own query, it read all
+    # the invoices once per item (3 seconds after four months of purchases, and more every month)
+    last = {r["item_id"]: r["name"] for r in db.all(
+        "SELECT pl.item_id, sp.name FROM purchase_invoices p JOIN purchase_invoice_lines pl ON pl.invoice_id=p.id"
+        " JOIN suppliers sp ON sp.id=p.supplier_id WHERE p.org_id=? AND p.branch_id=? AND p.status='approved'"
+        " AND pl.item_id IN (SELECT value FROM json_each(?)) ORDER BY p.approved_at",
+        (ctx.org_id, ctx.branch_id, json.dumps([r["id"] for r in rows])))}
     out = []
     for r in rows:
         d = dict(r)
         d["reasons"] = [x for x, ok in (("marked", d["shortage_at"]), ("below_min", d["min_stock"] and d["stock"] <= d["min_stock"]),
                                         ("sold_out", d["stock"] <= 0 and d["sold_60d"] > 0)) if ok]
         target = d["max_stock"] or (d["min_stock"] * 2 if d["min_stock"] else d["sold_60d"] // 2)
-        d["suggest_base"] = max(0, (target or 0) - max(0, d["stock"]))
+        d["suggest_base"], d["last_supplier"] = max(0, (target or 0) - max(0, d["stock"])), last.get(d["id"])
         out.append(d)
     _last_purchase(db, ctx, out, today)
     notes, names = _notes(db, ctx.org_id), {}
