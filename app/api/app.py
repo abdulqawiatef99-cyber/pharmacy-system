@@ -3422,6 +3422,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(catalog.stock_reprice_setting(db, ctx.org_id))
 
     @handler
+    async def discount_ceiling_setting(req):
+        # N1 (review 15/12/2026) shipped off with no way in from any screen: the owner could not open it (review 22/12/2026)
+        from ..procurement import purchase_plan as pp
+        ctx = ctx_of(req)
+        if req.method == "PUT":
+            b = await body(req)
+            return J(pp.set_discount_ceiling(db, ctx, enabled=b.get("enabled"), bp=b.get("bp")))
+        ctx.require("settings.manage")
+        return J(pp.ceiling_setting(db, ctx.org_id))
+
+    @handler
     async def purchase_approve(req):
         ctx = ctx_of(req)
         if req.method == "GET":
@@ -5727,6 +5738,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/vat/undo", purchase_vat_undo, methods=["POST"]),
         Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
+        Route("/api/settings/discount-ceiling", discount_ceiling_setting, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),

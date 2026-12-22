@@ -284,7 +284,7 @@ const I18N_BEFORE = { "ملف": "File", "سطر": "Line", "العبوة": "Pack"
   "رقم": "No.", "فواتير": "Invoices", "طُبع": "Printed", "صرف": "Pay", "شهر": "Month", "إلى": "to", "العميل": "Customer", "رصيده": "Balance",
   "عجز": "Shortage", "زيادة": "Surplus", "لم يُجرد": "Not counted", "سيُصفَّر": "Will be set to zero:", "الإجمالي": "Total",
   "(المُرتجع": "(returned", "(الفرق": "(difference", "(المتوقع": "(expected", "معروض أول": "Showing the first", "يظهر أول": "Showing the first",
-  "أُرسل": "Sent", "حد الآجل": "credit limit" };
+  "أُرسل": "Sent", "حد الآجل": "credit limit", "الأولوية": "Priority" };
 const I18N_AFTER = { "صورة": "pictures", "اختلاف": "differences", "تعديل": "edits", "جنيه": "EGP", "عجز": "short", "ملصق": "labels",
   "يومًا": "days", "فقط": "only", "والتكلفة": "and the cost" };
 // words that come next to numbers ("3 فاتورة", "76.45 ج", "5 يوم") and a few fixed bits
@@ -7738,7 +7738,7 @@ function refundRow(s, wallets) {
   const needsWallet = plan.mode === "mixed" || (plan.method === "transfer" && !plan.channel_id);
   const wallet = needsWallet && wallets.length ? `<label id="rWalletChoice" class="f" ${plan.mode === "mixed" ? "hidden" : ""}>المحفظة الأصلية<select id="rWallet">
         ${wallets.map(([id, name]) => `<option value="${esc(id || "")}">${esc(name || "تحويل من غير قناة مسجلة")}</option>`).join("")}
-      </select><small class="muted">الرد في حدود التحويل المؤكد وصوله</small></label>` : "";
+      </select><small class="muted">الرد في حدود التحويل الذي وصل</small></label>` : "";
   return `${plan.mode === "single" ? how : ""}<div class="row mt" id="rRow">${plan.mode === "mixed" ? how : ""}${wallet}
       <label class="f grow">سبب المرتجع<input id="rReason" lang="ar" placeholder="مثال: العميل غيّر رأيه"></label>
       <button class="btn" id="rGo">تسجيل المرتجع</button></div>`;
@@ -15388,7 +15388,12 @@ async function viewUsers() {
     <label class="chk"><input type="checkbox" id="vatBtnOn"> تشغيل زر «ضريبة الأصناف» في فاتورة الشراء (مقفول افتراضيًا)</label>
     <p class="muted">لما يتفتح، الزر بيكتب ضريبة كل سطر من نسبة ضريبة صنفه على صافي السطر كله، وفيه «تراجع». وهو مقفول، الشاشة زي ما هي بالضبط.</p>
     <button class="btn small secondary" id="vatBtnSave">احفظ</button></section>` : ""}
-  ${ME.user.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
+  ${ME.role === "owner" ? `<section class="panel"><h2>فحص الخصم غير المنطقي في المشتريات</h2>
+    <form id="dcForm"><label class="chk"><input type="checkbox" name="on"> تشغيل فحص الخصم غير المنطقي (مقفول افتراضيًا)</label>
+    <label class="f">أعلى خصم معقول % <input class="narrow" type="number" name="pct" min="1" max="100" step="0.5" required></label>
+    <p class="muted">الخصم الأعلى من هذا الرقم، أو الشراء بصافي صفر، يكون غالبًا خطأ إدخال. عند التشغيل يبقى ظاهرًا في «المشتريات» ومعه «خصم غير منطقي — راجع»، ولا يُختار صاحبه أفضل مورد.</p>
+    <button class="btn small secondary">احفظ</button></form></section>` : ""}
+  ${ME.role === "owner" ? `<section class="panel"><h2>قواعد رد المدفوعات</h2>
     <form id="refundRules">
       <label class="f">توزيع مرتجع الدفع المختلط<select name="allocation">
         <option value="original_order" ${sales.refund_allocation === "original_order" ? "selected" : ""}>حسب الأولوية</option>
@@ -15397,8 +15402,10 @@ async function viewUsers() {
       <fieldset class="mt"><legend>ترتيب رد وسائل الدفع</legend><div class="row">
         ${sales.refund_order.map((method, i) => `<label class="f">الأولوية ${i + 1}<select name="tender">
           ${Object.entries(REFUND_METHOD_LABELS).map(([key, label]) => `<option value="${key}" ${method === key ? "selected" : ""}>${esc(label)}</option>`).join("")}
-        </select></label>`).join("")}</div></fieldset>
+        </select></label>`).join("")}</div>
+        <p class="muted small">الترتيب يحدد من أين يُرد المبلغ عند اختيار «حسب الأولوية». وفي الاستبدال يُسدَّد ثمن الأصناف الجديدة من أول وسيلة في الترتيب، فيخرج الباقي للعميل من آخرها.</p></fieldset>
       <label class="chk mt"><input type="checkbox" name="unreviewed" ${sales.refund_unreviewed_wallet ? "checked" : ""}> السماح برد تحويل المحفظة قبل مراجعته</label>
+      <p class="muted small">يشمل التحويل الذي بلا صورة، وردّه نقدًا من الخزينة بموافقة المالك أو المدير. وإذا ظهر بعد الرد أنه لم يصل، فالمبلغ خسارة على الصيدلية.</p>
       <label class="chk mt"><input type="checkbox" name="capCredit" ${sales.refund_cap_mixed_credit ? "checked" : ""}> حدّ الرد على حساب العميل في الدفع المختلط هو الجزء الآجل</label>
       <button class="btn small secondary mt">احفظ</button>
     </form></section>` : ""}`;
@@ -15436,6 +15443,16 @@ async function viewUsers() {
     api("/api/settings/purchase-vat").then((v) => { vatBtnOn.checked = !!v.vat_button; }).catch(() => {});
     $("#vatBtnSave").addEventListener("click", async () => {
       try { await api("/api/settings/purchase-vat", { method: "PUT", body: { vat_button: vatBtnOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
+  const dcForm = $("#dcForm");
+  if (dcForm) {
+    const shown = (v) => { dcForm.on.checked = v.enabled; dcForm.pct.value = pctOf(v.bp); };
+    api("/api/settings/discount-ceiling").then(shown).catch(() => {});
+    dcForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try { shown(await api("/api/settings/discount-ceiling", { method: "PUT", body: { enabled: dcForm.on.checked, bp: Math.round(+dcForm.pct.value * 100) } })); toast("تم الحفظ"); }
       catch (er) { toast(er.message, true); }
     });
   }

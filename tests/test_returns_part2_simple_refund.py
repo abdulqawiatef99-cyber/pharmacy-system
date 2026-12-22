@@ -10,9 +10,12 @@ from starlette.testclient import TestClient
 
 from app import config
 from app.api.app import create_app
+from app.core import accounts, people
 from app.core.errors import Conflict
 from app.purchasing.service import Purchasing
+from app.sales import attachments as att
 from tests.helpers import OWNER_PW
+from tests.test_attachments import PNG
 from tests.test_cashier_v2 import V2
 
 H = {"X-Requested-With": "pharm"}
@@ -439,6 +442,133 @@ class TestCodexOn599(PlanCase):
         r = self.s.return_items(self.ctx, sid, {gift["id"]: 1}, refund_method="auto", reason="الهدية رجعت")
         self.assertEqual(r["refund"], 0)
         self.assertEqual(inv.stock_for_item(self.db, self.ctx, self.gift)["total_qty"], before + 1)
+
+    def rule(self, key, value):
+        with self.db.transaction():
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?, ?, ?)"
+                            " ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value", (self.ctx.org_id, key, value))
+
+    def test_a_transfer_marked_as_never_come_says_so_where_the_unreviewed_may_go_back(self):
+        """Review of 923: it said the goods go back for nothing, offered the button, and the return was refused."""
+        self.rule("refund_unreviewed_wallet", "1")
+        d = self.draft()
+        self.done(d, [{"method": "transfer", "amount": 4000, "channel_id": self.insta}])
+        self.assertEqual(self.plan(d["id"])["mode"], "single")          # nobody looked at it: it may go back
+        att.attach(self.db, self.tmp / "up", self.ctx, d["id"], PNG)
+        aid = att.listing(self.db, self.ctx, d["id"])[0]["id"]
+        att.review(self.db, self.ctx, aid, False, "الفلوس موصلتش")
+        p = self.plan(d["id"])
+        self.assertEqual(p["mode"], "blocked")
+        self.assertIn("ماتأكدش وصوله", p["note"])
+
+    def test_the_account_is_offered_whenever_its_limit_is_off(self):
+        """Review of 923: the server takes any part on the account then, and the screen offered it only for the credit part."""
+        cust = self.s.create_customer(self.ctx, name="عميل الحساب", credit_limit=100000)
+        for paid in ({"paid_cash": 2000, "on_credit": 2000},
+                     {"payments": [{"method": "cash", "amount": 1000}, {"method": "card", "amount": 3000, "channel_id": self.visa}]}):
+            with self.subTest(paid=paid):
+                self.rule("refund_cap_mixed_credit", "0")
+                sid = self.s.create(self.ctx, cust)
+                d = self.s.add_line(self.ctx, sid, self.pan, units=2)
+                f = self.s.safety_check(self.ctx, sid)
+                self.s.complete(self.ctx, sid, safety_decisions={i: "ok" for i in range(len(f))}, **paid)
+                line = d["lines"][0]["id"]
+                r = self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")
+                self.assertEqual([(x["method"], x["amount"]) for x in r["refund_payments"]], [("credit", 2000)])
+                offered = [o["value"] for o in self.plan(sid)["options"]]
+                self.assertEqual(offered.count("credit"), 1, offered)
+                self.rule("refund_cap_mixed_credit", "1")
+                self.assertNotIn("credit", [o["value"] for o in self.plan(sid)["options"]])
+
+    def test_a_transfer_that_never_came_puts_nothing_on_the_account(self):
+        """Independent review of 923: 20.00 in cash and 20.00 by a transfer that never arrived. With the account's limit off
+        the screen offered the account, and the whole 40.00 went on it."""
+        def owed(cust):
+            return self.db.one("SELECT coalesce(sum(amount), 0) b FROM customer_ledger WHERE customer_id=?", (cust,))["b"]
+        for n, (unreviewed, came, arrived) in enumerate((("0", None, False), ("0", False, False), ("1", False, False),
+                                                         ("1", None, True), ("0", True, True))):
+            with self.subTest(unreviewed=unreviewed, came=came):
+                self.rule("refund_unreviewed_wallet", unreviewed)
+                self.rule("refund_cap_mixed_credit", "0")
+                cust = self.s.create_customer(self.ctx, name=f"عميل التحويل {n}", credit_limit=100000)
+                sid = self.s.create(self.ctx, cust)
+                line = self.s.add_line(self.ctx, sid, self.pan, units=2)["lines"][0]["id"]
+                f = self.s.safety_check(self.ctx, sid)
+                self.s.complete(self.ctx, sid, safety_decisions={i: "ok" for i in range(len(f))}, payments=[
+                    {"method": "cash", "amount": 2000}, {"method": "transfer", "amount": 2000, "channel_id": self.insta}])
+                if came is not None:
+                    att.attach(self.db, self.tmp / "up", self.ctx, sid, PNG)
+                    att.review(self.db, self.ctx, att.listing(self.db, self.ctx, sid)[0]["id"], came, "" if came else "الفلوس موصلتش")
+                self.assertEqual("credit" in [o["value"] for o in self.plan(sid)["options"]], arrived)
+                self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")     # what came in cash
+                self.assertEqual(owed(cust), -2000)
+                if arrived:
+                    self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")
+                    self.assertEqual(owed(cust), -4000)
+                    continue
+                with self.assertRaises(Conflict) as e:
+                    self.s.return_items(self.ctx, sid, {line: 1}, refund_method="credit", reason="مرتجع")
+                self.assertEqual((e.exception.code, e.exception.details["max_refund"]), ("refund_exceeds_method", 0))
+                self.assertEqual(owed(cust), -2000)
+
+    def test_all_the_ways_together_never_give_more_than_came_and_is_owed(self):
+        """Independent review of d4b7d990: 20.00 cash, 40.00 by a transfer that never arrived, 20.00 on his account, the
+        account's limit off. 40.00 went on his account, and the drawer then gave 20.00 more: each way asked its own limit
+        alone. The same after a wallet was paid back and its transfer was marked as never come."""
+        looked = lambda sid, came: (att.attach(self.db, self.tmp / "up", self.ctx, sid, PNG),                 # noqa: E731
+                                    att.review(self.db, self.ctx, att.listing(self.db, self.ctx, sid)[0]["id"], came, "" if came else "الفلوس موصلتش"))
+        wallet = lambda amount: {"method": "transfer", "amount": amount, "channel_id": self.insta}            # noqa: E731
+        cash, card = {"method": "cash", "amount": 2000}, {"method": "card", "amount": 2000, "channel_id": self.visa}
+        people.set_pin(self.db, self.ctx, self.ctx.user_id, "482613")                  # card money from the drawer asks for a PIN first
+        boss = accounts.with_approval(self.db, self.ctx, self.ctx.user_id, "482613", allow_self=True)
+        # the switches, the payments, what went on the account, marked before the first return or after it, the first return
+        cases = ((("0", "0"), [cash, wallet(4000)], 2000, "before", (2, "credit")),
+                 (("0", "0"), [cash, wallet(2000)], 0, "before", (1, "credit")),
+                 (("0", "0"), [card, wallet(2000)], 0, "before", (1, "credit")),
+                 (("0", "0"), [cash, wallet(2000)], 0, "before", (1, "cash")),
+                 (("1", "1"), [wallet(6000)], 2000, "after", (3, "transfer")),
+                 (("1", "0"), [wallet(6000)], 2000, "after", (3, "transfer")))
+        for n, ((unreviewed, cap), payments, owed, when, (units, first)) in enumerate(cases):
+            with self.subTest(unreviewed=unreviewed, cap=cap, payments=payments, first=first):
+                self.rule("refund_unreviewed_wallet", unreviewed)
+                self.rule("refund_cap_mixed_credit", cap)
+                sid = self.s.create(self.ctx, self.s.create_customer(self.ctx, name=f"عميل الطرق {n}", credit_limit=100000))
+                total = sum(p["amount"] for p in payments) + owed
+                line = self.s.add_line(self.ctx, sid, self.pan, units=total // 2000)["lines"][0]["id"]
+                f = self.s.safety_check(self.ctx, sid)
+                self.s.complete(self.ctx, sid, safety_decisions={i: "ok" for i in range(len(f))},
+                                payments=payments + ([{"method": "credit", "amount": owed}] if owed else []))
+                if when == "before":
+                    looked(sid, False)
+                self.s.return_items(self.ctx, sid, {line: units}, refund_method=first, reason="مرتجع",
+                                    **({"channel_id": self.insta} if first == "transfer" else {}))
+                if when == "after":
+                    looked(sid, False)
+                gone = lambda: self.db.one("SELECT sum(total) t FROM sale_returns WHERE sale_id=?", (sid,))["t"]     # noqa: E731
+                before = gone()
+                offered = [o["value"] for o in self.plan(sid)["options"]]
+                self.assertFalse(set(offered) - {"original"}, offered)
+                for way in ("cash", "card", "credit", "original", "auto"):
+                    with self.assertRaises(Conflict, msg=way):
+                        self.s.return_items(boss, sid, {line: 1}, refund_method=way, reason="مرتجع")
+                self.assertEqual(gone(), before)
+
+    def test_when_it_all_came_every_way_still_gives_all_of_it_back(self):
+        for unreviewed, came in (("0", True), ("1", None), ("1", True)):
+            with self.subTest(unreviewed=unreviewed, came=came):
+                self.rule("refund_unreviewed_wallet", unreviewed)
+                self.rule("refund_cap_mixed_credit", "0")
+                sid = self.s.create(self.ctx, self.s.create_customer(self.ctx, name=f"عميل وصل {unreviewed}{came}", credit_limit=100000))
+                line = self.s.add_line(self.ctx, sid, self.pan, units=4)["lines"][0]["id"]
+                f = self.s.safety_check(self.ctx, sid)
+                self.s.complete(self.ctx, sid, safety_decisions={i: "ok" for i in range(len(f))}, payments=[
+                    {"method": "cash", "amount": 2000}, {"method": "transfer", "amount": 4000, "channel_id": self.insta}, {"method": "credit", "amount": 2000}])
+                if came:
+                    att.attach(self.db, self.tmp / "up", self.ctx, sid, PNG)
+                    att.review(self.db, self.ctx, att.listing(self.db, self.ctx, sid)[0]["id"], True, "")
+                for way in ("credit", "credit", "cash", "original"):
+                    self.s.return_items(self.ctx, sid, {line: 1}, refund_method=way, reason="مرتجع")
+                self.assertEqual(self.db.one("SELECT sum(total) t FROM sale_returns WHERE sale_id=?", (sid,))["t"], 8000)
 
     def test_without_the_setting_an_unconfirmed_wallet_still_blocks(self):
         sid = self.s.create(self.ctx)

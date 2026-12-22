@@ -2147,12 +2147,11 @@ class Sales:
                                        details={"max_cash": can, "refund": refund, "transfer_not_received": True})
                     raise Conflict(msg("sale.credit_part_not_cash", how=how, can=egp(can)),
                                    code="cash_refund_exceeds_paid", details={"max_cash": can, "refund": refund})
-            if (refund_method == "credit" and rules["refund_cap_mixed_credit"]
-                    and refunds.has_multiple_tenders(self.db, ctx.org_id, s)):
+            if refund_method == "credit" and rules["refund_cap_mixed_credit"] and refunds.has_multiple_tenders(self.db, ctx.org_id, s):
                 limit = dict(refunds.original_capacity(self.db, ctx, s, 0, rules=rules))["credit", None]
                 if refund > limit:
-                    raise Conflict(msg("sale.refund_credit_room").format(limit=egp(limit)),
-                                   code="refund_exceeds_method", details={"max_credit": limit, "refund": refund})
+                    raise Conflict(msg("sale.refund_credit_room").format(limit=egp(limit)), code="refund_exceeds_method",
+                                   details={"max_credit": limit, "refund": refund})
 
             if refund_method in ("original", "card"):
                 payments = refunds.allocate(self.db, ctx, s, refund, rounding_back,
@@ -2167,6 +2166,11 @@ class Sales:
                     payments = [{"method": method, "channel_id": None, "amount": 0}]
             else:
                 payments = [{"method": refund_method, "channel_id": channel_id, "amount": refund}]
+            # each way's own limit has spoken by now, with its own words; this one is over all of them together
+            all_ways = refunds.all_ways_room(self.db, ctx, s, rules=rules)
+            if all_ways is not None and refund > all_ways:
+                raise Conflict(msg("sale.refund_over_arrived").format(limit=egp(all_ways)), code="refund_exceeds_method",
+                               details={"max_refund": all_ways, "refund": refund})
 
             names = {c["id"]: c["name"] for c in self.db.all(
                 "SELECT id, name FROM payment_channels WHERE org_id=?", (ctx.org_id,))}
