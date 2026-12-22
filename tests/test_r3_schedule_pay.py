@@ -1,7 +1,9 @@
 """Scheduled expense pay: the month the screen showed is the month paid, once, and only by who may approve
 expenses. Synthetic data only."""
 import uuid
+from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from starlette.testclient import TestClient
 
@@ -50,8 +52,9 @@ class TestSchedulePayPeriod(APICase):
         self.assertEqual(a.json()["schedule_period"], self.s["next"]["period"])
 
     def test_a_month_that_is_not_one_of_its_due_months_is_refused(self):
-        two = schedules.save(self.db, self.ctx, {"name": "water", "category_id": self.cat_id, "amount": 1000,
-                                                 "day_of_month": 1, "every_months": 2, "start_month": "2026-01"})
+        with mock.patch("app.core.clock.local_today", return_value=date(2026, 1, 1)):   # a first month over a year back is refused
+            two = schedules.save(self.db, self.ctx, {"name": "water", "category_id": self.cat_id, "amount": 1000,
+                                                     "day_of_month": 1, "every_months": 2, "start_month": "2026-01"})
         for bad in ("2026-02", "2025-11", "2026-1", " 2026-03", "2026-13", 202603, True):
             with self.subTest(period=bad), self.assertRaises(ValidationFailed):
                 schedules.pay(self.db, self.ctx, two["id"], period=bad)

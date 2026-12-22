@@ -17,6 +17,7 @@ from tests.helpers import needs_browser
 from tests.test_api import APICase
 
 PW = "Staff-Pass-2026"
+LATER = local_today() + timedelta(days=40)          # the day of a task: one that has not come, whatever the day of the run
 
 OPEN = book.HEAD + r"""
   await p.addInitScript(() => {
@@ -61,7 +62,10 @@ OPEN = book.HEAD + r"""
     await p.route(url, async (r) => { await go; await r.fallback().catch(() => {}); });
     return { asked: p.waitForRequest((r) => r.url().includes('/api/staff-messages?with=')), answer }; };
   const slow = (url, method, ms) => p.route(url, async (r) => { if (r.request().method() !== method) return r.fallback(); await new Promise((d) => setTimeout(d, ms)); await r.fallback().catch(() => {}); });
+""" + f"""
+  const LATER = '{LATER:%d/%m/%Y}';
 """
+
 TAIL = r"""
   out.errors = errors; out.eye = await eye();
 """ + book.TAIL
@@ -208,7 +212,7 @@ TYPING = OPEN + r"""
   out.kept = await box(); out.sent = (await texts()).slice(1);
   // a task for a day, in answer to a message: the next words are neither
   await p.fill('#stmForm [name=text]', ''); await p.locator('#stmList [data-stm-reply]').first().click();
-  await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2027');
+  await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', LATER);
   await p.locator('#stmForm [name=text]').click(); await p.keyboard.type('هات الطلبية'); await p.keyboard.press('Enter');
   await p.keyboard.type('وشكرا', { delay: 40 }); await p.keyboard.press('Enter');
   await upTo(7); await pause(500);
@@ -222,7 +226,7 @@ UNSENT = OPEN + r"""
   let cut = true;
   // the first is saved and its answer is lost; the network is down for everything after it
   await p.route('**/api/staff-messages', async (r) => { if (r.request().method() !== 'POST' || !cut) return r.fallback(); await r.fetch().catch(() => null); await r.abort(); });
-  await p.locator('#stmList [data-stm-reply]').first().click(); await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2027');
+  await p.locator('#stmList [data-stm-reply]').first().click(); await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', LATER);
   await p.fill('#stmForm [name=text]', 'مهمة'); await p.click('#stmForm [type=submit]');
   await p.waitForSelector('#stmUnsent:not([hidden])', { timeout: 20000 });
   out.back = [await form(), (await p.locator('#stmUnsent').innerText()).includes('(1) «مهمة»')];
@@ -246,10 +250,10 @@ UNSENT = OPEN + r"""
   await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2026'); await p.fill('#stmForm [name=text]', 'مهمة بيوم'); await p.click('#stmForm [type=submit]');
   await p.fill('#stmForm [name=text]', 'بعد المهمة'); await p.press('#stmForm [name=text]', 'Enter'); await p.waitForSelector('#stmUnsent button:not([hidden])');
   out.corrected = [await form(), (await p.locator('#stmUnsent').innerText()).includes('(1) «بعد المهمة»')];
-  await p.fill('#stmForm [name=due]', '01/02/2027'); await p.press('#stmForm [name=text]', 'Enter'); await upTo(7); await pause(300);
+  await p.fill('#stmForm [name=due]', LATER); await p.press('#stmForm [name=text]', 'Enter'); await upTo(7); await pause(300);
   // refused by the program: it was not saved, and it comes back to him before the words he is writing, a task of their own
   await behind('gone');
-  await p.fill('#stmForm [name=text]', 'لحساب موقوف'); await p.click('#stmForm [type=submit]'); await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2027'); await p.fill('#stmForm [name=text]', 'وبعدها');
+  await p.fill('#stmForm [name=text]', 'لحساب موقوف'); await p.click('#stmForm [type=submit]'); await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', LATER); await p.fill('#stmForm [name=text]', 'وبعدها');
   await p.waitForSelector('#stmUnsent:not([hidden])'); await pause(300);
   out.refused = [...await form(), await p.locator('#stmUnsent button').isVisible()];
 """ + TAIL
@@ -269,7 +273,7 @@ QUEUE = OPEN + r"""
   await slow('**/api/staff-messages', 'POST', 900);
   await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2026'); await send('ليوم فات'); await send('التانية');
   await p.waitForSelector(waits); await p.click('#stmUnsent button');
-  await p.fill('#stmForm [name=due]', '01/02/2027'); await p.press('#stmForm [name=text]', 'Enter');
+  await p.fill('#stmForm [name=due]', LATER); await p.press('#stmForm [name=text]', 'Enter');
   await upTo(6); await allGone();
   // the same words twice, and the program fails at the second: the first is not taken for it
   await send('تمام'); await send('تمام'); await upTo(7); await behind('breaksAgain'); await p.waitForSelector(waits); await behind('mendedAgain');
@@ -507,7 +511,7 @@ class TestReadingAMessage(APICase):
         self.assertEqual(out["sent"], ["واحد", "اتنين", "تلاتة", "اربعة"])
         self.assertEqual(out["kept"], "لسه بيتكتب")
         rows = self.db.all("SELECT kind, body, due_date, reply_to_id FROM staff_messages WHERE from_user=? ORDER BY rowid", (self.ctx.user_id,))
-        self.assertEqual([tuple(r) for r in rows][4:], [("task", "هات الطلبية", "2027-02-01", first), ("message", "وشكرا", None, None)])
+        self.assertEqual([tuple(r) for r in rows][4:], [("task", "هات الطلبية", LATER.isoformat(), first), ("message", "وشكرا", None, None)])
         self.assertEqual(out["form"], ["", False, "", True])
         self.assertEqual(out["posts"], 6, "one of them left twice")
 
@@ -519,7 +523,7 @@ class TestReadingAMessage(APICase):
         self.assertEqual(out["waits"], ["التانية", True])
         self.assertEqual(out["done"], ["", False])
         self.assertEqual(out["corrected"], [["مهمة بيوم", True, "01/02/2026", False], True], out)
-        self.assertEqual(out["refused"], ["لحساب موقوف\nوبعدها", True, "01/02/2027", False, False], out)
+        self.assertEqual(out["refused"], ["لحساب موقوف\nوبعدها", True, f"{LATER:%d/%m/%Y}", False, False], out)
         rows = self.db.all("SELECT kind, body, reply_to_id FROM staff_messages WHERE from_user=? ORDER BY rowid", (self.ctx.user_id,))
         self.assertEqual([tuple(r) for r in rows], [("task", "مهمة", first), ("message", "الأولى", None), ("message", "التانية", None), ("message", "اتحفظت", None),
                                                     ("task", "مهمة بيوم", None), ("message", "بعد المهمة", None)])
@@ -550,7 +554,7 @@ class TestReadingAMessage(APICase):
         self.assertEqual(out["asked"], [True, False, 0], "asked about a message he can neither send nor drop")
         rows = self.db.all("SELECT kind, body, due_date FROM staff_messages WHERE from_user=? ORDER BY rowid", (self.ctx.user_id,))
         self.assertEqual([tuple(r) for r in rows], [("message", "وقعت", None), ("message", "وبعدها", None), ("message", "اتحفظت", None),
-                                                    ("message", "التانية", None), ("task", "ليوم فات", "2027-02-01"), ("message", "تمام", None), ("message", "تمام", None),
+                                                    ("message", "التانية", None), ("task", "ليوم فات", LATER.isoformat()), ("message", "تمام", None), ("message", "تمام", None),
                                                     ("message", "بعد الدخول", None)])
 
     def test_his_task_is_not_taken_for_another_message_of_the_same_words(self):
