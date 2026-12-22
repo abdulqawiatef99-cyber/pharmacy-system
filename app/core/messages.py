@@ -16,6 +16,23 @@ import string
 
 MESSAGES: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------------ البيع والدفع
+    # ------------------------------------------------------------------ فاتورة الشراء: ضريبة الأصناف
+    "purchase.vat_button_off": {
+        "ar": "زر ضريبة الأصناف مقفول من الإعدادات",
+        "en": "The VAT on the items button is switched off in the settings",
+    },
+    "purchase.vat_no_rate": {
+        "ar": "لا يوجد سطر عليه نسبة ضريبة: حدّد نسبة الصنف من بطاقة الصنف أولًا",
+        "en": "No line carries a tax rate: set the item's rate on its card first",
+    },
+    "purchase.nothing_to_undo": {
+        "ar": "لم تُكتب ضريبة بالزر على هذه الفاتورة",
+        "en": "The button has written no tax on this invoice",
+    },
+    "purchase.vat_total_mismatch": {
+        "ar": "إجمالي الضريبة المسجَّل على الفاتورة ({stored} ج) لا يساوي ضريبة سطورها ({lines} ج): اضغط «ضريبة الأصناف» من جديد أو «تراجع»، ثم اعتمد الفاتورة",
+        "en": "The invoice's stored VAT total ({stored} EGP) does not match the tax on its lines ({lines} EGP): press VAT on the items again or Undo, then approve the invoice",
+    },
     "sale.amount_positive": {
         "ar": "اكتب مبلغًا أكبر من صفر",
         "en": "Enter an amount greater than zero",
