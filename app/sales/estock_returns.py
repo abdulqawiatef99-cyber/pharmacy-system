@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import defaultdict
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -29,6 +28,7 @@ from ..core.clock import local_today
 
 REF = "estock_sale_return"
 ACTION = "estock.sale_return"
+SCALE = "in_sold_units"       # on a return's record: its lines count the unit that was really sold (a sachet is 1 of 24)
 COST_Q = Decimal("0.000001")
 
 
@@ -162,7 +162,10 @@ def _quarantine_guard(con, sales_id: str) -> None:
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
-    """Everything a return needs, read from the archive (no write)."""
+    """Everything a return needs, read from the archive (no write). A line's amount counts the unit it was sold in
+    (estock_units): 3 sachets of a 24-sachet box are 3 base units at a twenty-fourth of the box's cost, not 72."""
+    from ..dataimport.estock_history import _Arch
+    from ..dataimport.estock_units import COLUMNS, SoldUnits
     with closing(_archive(db, ctx)) as con:
         _quarantine_guard(con, sales_id)
         heads = _rows(con, "Sales_header", {"sales_id": sales_id})
@@ -178,13 +181,9 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         lines = _local_lines(con, sales_id)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
-    # E-Stock's return documents name the product, not the line: what they hold beyond the lines' own
-    # back_amount is spread over that product's lines in order, once (#346 review), never on each line
-    extra: dict[str, Decimal] = defaultdict(Decimal)
-    for b in back_lines:
-        extra[_ident(b.get("product_id"))] += _dec(b.get("back_amount")) or 0
-    for l in lines:
-        extra[_ident(l.get("product_id"))] -= _dec(l.get("back_amount")) or 0
+        units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
+    # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
+    old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
     keys = [_ident(l.get("details_id")) or str(n) for n, l in enumerate(lines, start=1)]
     if len(set(keys)) != len(keys):
@@ -196,20 +195,17 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         iid = items.get(pid)
         item = db.one("SELECT id, pack_size, is_service, coalesce(name_en, name_ar) name FROM items WHERE id=? AND org_id=?",
                       (iid, ctx.org_id)) if iid else None
-        amt, back = _dec(l.get("amount")) or Decimal(0), _dec(l.get("back_amount")) or Decimal(0)
-        take = max(Decimal(0), min(extra[pid], amt - back))
-        extra[pid] -= take
-        ts = _dec(l.get("total_sell"))
-        net = ts if ts is not None else amt * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
+        o, ts = old[n - 1], _dec(l.get("total_sell"))
+        net = ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
         pack = item["pack_size"] if item else 1
-        sold, ret = amt * pack, (back + take) * pack
+        sold, ret = o.sold * pack, (o.back + o.more) * pack
+        whole = lambda v: int(v) if o.known and v.denominator == 1 else None   # noqa: E731 - a guessed unit moves no stock
         out_lines[key] = {
             "line_key": key, "product_id": pid, "item_id": item["id"] if item else None, "item": item["name"] if item else None,
-            "is_service": bool(item["is_service"]) if item else False, "pack": pack,
-            "sold_units": int(sold) if sold == sold.to_integral_value() else None,
-            "estock_returned_units": int(ret) if ret == ret.to_integral_value() else None,
+            "is_service": bool(item["is_service"]) if item else False, "pack": pack, "per_box": o.per_box,
+            "sold_units": whole(sold), "estock_returned_units": whole(ret),
             "net": _piasters(net), "expiry": str(l.get("exp_date") or "")[:10] or None,
-            "unit_cost": ((_dec(l.get("buy_price")) or 0) / pack).quantize(COST_Q, ROUND_HALF_UP)
+            "unit_cost": ((_dec(l.get("buy_price")) or 0) * o.per_box / pack).quantize(COST_Q, ROUND_HALF_UP)
             if _dec(l.get("buy_price")) is not None and _dec(l.get("buy_price")) >= 0 else None,
             "batch_no": f"{_ident(h.get('store_id'))}-{_ident(l.get('counter_id'))}" if _ident(l.get("counter_id")) else None}
     net = _dec(h.get("total_bill_net")) or Decimal(0)
@@ -229,10 +225,17 @@ def _program_history(db: Database, ctx: Context, sales_id: str) -> list[dict]:
         " ORDER BY rowid", (ctx.org_id, ACTION, sales_id))]
 
 
-def _returned_in_program(hist: list[dict], key: str) -> int:
+def returned_units(record: dict, key: str, per_box: int) -> int:
+    """Units of the line one of the program's returns took back. A return recorded before 22/12/2026 counted every sold
+    sachet as a whole box's units (SCALE is not on it): its number is brought to the units that really came back."""
+    n = int((record.get("lines") or {}).get(key, 0))
+    return n if record.get(SCALE) else -(-n // per_box)
+
+
+def _returned_in_program(hist: list[dict], key: str, per_box: int) -> int:
     """Units of the line the program already took back, from the audit records of its returns: a service line
     has no stock movement, so the movements cannot count it (#346 review)."""
-    return sum(int(hh.get("lines", {}).get(key, 0)) for hh in hist)
+    return sum(returned_units(hh, key, per_box) for hh in hist)
 
 
 def invoice_lines(db: Database, ctx: Context, sales_id: str) -> list[dict]:
@@ -244,7 +247,7 @@ def invoice_lines(db: Database, ctx: Context, sales_id: str) -> list[dict]:
     for k, l in inv["lines"].items():
         refunded = sum(int(hh.get("line_refunds", {}).get(k, 0)) for hh in hist)
         out.append({**{x: l[x] for x in ("line_key", "item_id", "item", "sold_units", "net", "expiry")},
-                    "returned_units": (l["estock_returned_units"] or 0) + _returned_in_program(hist, k),
+                    "returned_units": (l["estock_returned_units"] or 0) + _returned_in_program(hist, k, l["per_box"]),
                     "refunded_in_program": refunded})
     return out
 
@@ -313,7 +316,7 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
                                          "label": f"مرتجع صنف من قسم «{nr['name']}»"})
             if l["sold_units"] is None or l["estock_returned_units"] is None:
                 raise ValidationFailed(msg("estock.fractional_line"), code="fractional_line")
-            done = l["estock_returned_units"] + _returned_in_program(hist, str(k))
+            done = l["estock_returned_units"] + _returned_in_program(hist, str(k), l["per_box"])
             left_units = l["sold_units"] - done
             if q > left_units:
                 raise Conflict(msg("estock.return_exceeds_sold").format(qty=max(0, left_units)), code="return_exceeds_sold",
@@ -367,6 +370,6 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
                                 note=f"مرتجع فاتورة إي ستوك {sales_id}")
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
-                     after={**out, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
+                     after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
                             "customer_id": inv["customer_id"]})
     return out

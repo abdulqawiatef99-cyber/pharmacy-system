@@ -19,13 +19,21 @@ must not refund more than was paid, put stock back twice, or lose track of what 
 ## Rules
 1. **Find the line** in the archive, through `estock_archive.open_for(path, ctx.org_id)` (another pharmacy reads
    nothing). The item is the program item mapped from `product_id` (`map_items`); an unmapped item is refused.
-2. **Quantity sold** in base units = `amount x pack_size` of the program item (whole units only; a fraction that
-   is not whole units is refused, never rounded).
+2. **Quantity sold** in base units = `amount / (how many of the sold unit make one box) x pack_size` of the program
+   item (whole units only; a fraction that is not whole units is refused, never rounded). `amount` counts the unit that
+   was SOLD, at that unit's price: 3 sachets of a 24-sachet box are 3 base units, not 72 (`dataimport/estock_units.py`,
+   checked on the pharmacy's history 22/12/2026). A unit that neither the column nor the price tells plainly is refused
+   the same way. The cost of a base unit is the line's `buy_price` taken to the same unit.
 3. **Already returned** = E-Stock's own returns of that line: its `back_amount`, plus its share of what the
    invoice's `Back_Sales_details` hold for that product beyond the product's lines' own `back_amount` (the
    documents name the product, not the line: the rest is spread over the product's lines in order, once, never
-   on each line), x pack; plus the program's returns of that line (the units in the audit records of its
+   on each line), in boxes, x pack; plus the program's returns of that line (the units in the audit records of its
    returns, so a service line, which has no stock movement, counts too). A return above what is left is refused.
+   A return has a unit of its own (24 sachets sold, the box back as 1): its `back_unit_change`, else the unit that does
+   not give back more than was sold, at the price it was sold at (a document's `back_price` is the money of all that
+   came back, checked on the pharmacy's history). If neither says it, the line is refused.
+   A program return recorded before 22/12/2026 counted a sachet as a box's units (its record has no `in_sold_units`):
+   it is divided by the sold units in a box.
 4. **Value** of the returned units: the line's net (`total_sell`, else `amount x sell_price - disc_money`) x
    units / units sold, half up to the piaster; the return that empties the line refunds exactly what is left of
    the line's net, so all returns of a line add up to its net, never a piaster more.
