@@ -2170,6 +2170,7 @@ window.I18N_EN = {
 "من غير قسم": "Without section",
 "من فاتورة شراء": "From a purchase invoice",
 "من قاعدة البيانات": "From the database",
+"من نسبة ضريبة الصنف": "From the item's VAT rate",
 "منتهي": "Expired",
 "منخفضة": "Low",
 "منصة الصيدلية": "Pharmacy Platform",

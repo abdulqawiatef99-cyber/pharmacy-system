@@ -231,8 +231,12 @@ def logout(db: Database, token: str) -> None:
 
 
 def end_network_sessions(db: Database) -> int:
-    """End every session signed in from the shop network; this device's own sessions stay. Called inside the caller's
-    transaction when the https switch of the shop network changes.
+    """End every session that arrived from a network address; the sessions from loopback stay. Called inside the
+    caller's transaction when the https switch of the shop network changes.
+
+    What stays is decided by the address and nothing else: 127.0.0.1 and its ipv4-mapped form. A window opened on this
+    PC through the shop network's own address is a network session like a phone's, and ends with the phones; a session
+    with no address recorded is not a connection from the network and stays.
 
     A Secure cookie is neither sent nor replaceable over the plain address, so a phone keeps the session it had on
     https while someone else signs in on the plain address, and brings it back when https returns: the owner's

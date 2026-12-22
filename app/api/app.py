@@ -5257,7 +5257,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             try:
                 on, _dropped = lb.layout(cfg["label_fields"], data, w, h, cfg["label_dpi"])
             except lb.PrinterError as err:
-                raise ValidationFailed(msg("print.label_too_small")) from err
+                # this page prints from the browser on the saved size, whatever printer the direct print uses: only the
+                # sheet has words of its own here (independent review of #908: it named Windows' paper, 38 for 60)
+                raise ps.label_refusal(err, w, "a4" if cfg["label_lang"] == "a4" else "") from err
             phone = e(data["phone"]) if on["phone"] else ""
             pharmacy = f'<span dir="rtl">{e(data["pharmacy"])}</span>' if on["pharmacy"] else ""
             top = f'<div class="t"><span>{phone}</span>{pharmacy}</div>' if on["phone"] or on["pharmacy"] else ""
