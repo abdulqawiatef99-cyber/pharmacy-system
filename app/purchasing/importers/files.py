@@ -6,6 +6,7 @@ import io
 import zipfile
 
 from ...core.errors import ValidationFailed
+from ...core.messages import msg
 from ..model import ExtractedInvoice
 from .supplier_pdf import SupplierPdf
 from .table import grid_to_invoice
@@ -129,6 +130,8 @@ def read_csv(data: bytes) -> list[list]:
             break
         except UnicodeDecodeError:
             continue
+    if "\n" not in text:                          # saved on an old Mac: its lines end with \r alone
+        text = text.replace("\r", "\n")
     try:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=CSV_DELIMITERS)
     except csv.Error:
@@ -136,7 +139,10 @@ def read_csv(data: bytes) -> list[list]:
         # made it give up, and a ';' or tab file (Excel's CSV on many Arabic Windows setups) came out as
         # one column per line. Fall back to the delimiter found on the most lines.
         dialect = type("Guessed", (csv.excel,), {"delimiter": _guess_delimiter(text[:4096])})
-    return [row for row in csv.reader(io.StringIO(text), dialect)]
+    try:
+        return [row for row in csv.reader(io.StringIO(text), dialect)]
+    except csv.Error as e:                       # bytes that are no rows and cells, whatever the file is called
+        raise ValidationFailed(msg("purchase.file_not_table"), code="not_a_table") from e
 
 
 CSV_DELIMITERS = ",;\t|"
@@ -184,12 +190,23 @@ def _read_pdf(data: bytes, supplier: SupplierPdf | None = None) -> tuple[list[li
     return grid, texts, has_text
 
 
+def _text_rows(data: bytes) -> list[list]:
+    """The rows of a text file, none when it holds no table. A page or a drawing (HTML, SVG) is never read for one: a scrap
+    of its style sheet came out as the supplier's name."""
+    if data.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] == b"<":
+        return []
+    try:
+        return read_csv(data)
+    except ValidationFailed:
+        return []
+
+
 def extract_structured(kind: str, data: bytes) -> ExtractedInvoice | None:
     """Excel/CSV/text-PDF extraction. Returns None for a scanned PDF (needs AI)."""
     if kind == "excel":
         return grid_to_invoice(read_excel(data), "structured")
     if kind == "csv":
-        return grid_to_invoice(read_csv(data), "structured")
+        return grid_to_invoice(_text_rows(data), "structured")
     if kind == "pdf":
         supplier = SupplierPdf()
         grid, texts, has_text = _read_pdf(data, supplier)

@@ -203,6 +203,10 @@ class Purchasing:
                            details={"invoice_id": dup["id"]})
 
         extracted = files.extract_structured(kind, data)
+        # a table file of which nothing was read is no invoice, and nothing of it is kept. A photo or a PDF is never refused
+        # for that: the draft shows it beside its lines, for a person to type from
+        if kind in ("excel", "csv") and extracted.nothing_read():
+            raise ValidationFailed(msg("purchase.file_not_invoice"), code="not_an_invoice")
         usage_row = None
         if extracted is None:   # image or scanned PDF
             accounts.check_usage(self.db, ctx, "ai_extraction")

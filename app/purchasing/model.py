@@ -60,6 +60,11 @@ class ExtractedInvoice:
     header_sources: dict = field(default_factory=dict)
     header_confidence: dict = field(default_factory=dict)
 
+    def nothing_read(self) -> bool:
+        """No line, no table (its titles were not found either), and nothing of the head: number, day, supplier, total."""
+        return not self.lines and "header_not_found" in self.warnings and all(
+            v is None for v in (self.supplier_name, self.invoice_no, self.invoice_date, self.declared_total))
+
     def to_json(self) -> dict:
         def conv(v):
             if isinstance(v, Decimal):
