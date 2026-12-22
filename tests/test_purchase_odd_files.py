@@ -56,6 +56,25 @@ NO_INVOICE = {
     "titles.xlsx": xlsx(["الصنف", "الكمية", "الإجمالي"]),              # the titles of a table, and nothing under them
     "titles.csv": "الصنف;الكمية;الإجمالي\r\n;;\r\n ; ;\r\n".encode(),
 }
+
+
+def page(body, script=""):
+    """A supplier's web page as sites write it."""
+    return f"<!DOCTYPE html>\n<html>\n<head>\n<title>شركة تجربة</title>\n{script}\n</head>\n<body>\n{body}\n</body>\n</html>\n".encode()
+
+
+# what such a page holds was read as the lines of an invoice: «cart.push(item», «<tr><td>Edge Tab 24&nbsp», «"name": "Edge Tab 24"»
+PAGES = {
+    "a cart.html": page("<h1>أهلا</h1>", "<script>\nfunction add(item, qty, price) {\n  cart.push(item, qty, price);\n}\n</script>"),
+    "rows of a script.html": page("", '<script>\nvar rows = [\n["Item", "Qty", "Price", "Total"],\n["Edge Tab 24", 2, "32.00", "64.00"]\n];\n</script>'),
+    "goods as json.html": page("", '<script>\n[\n{"name": "Edge Tab 24", "price": "32", "stock": 2},\n{"name": "Back Tab", "price": "9", "stock": 1}\n]\n</script>'),
+    "cells and spaces.xls": page("<table>\n<tr><td>الصنف&nbsp;</td><td>الكمية&nbsp;</td><td>السعر&nbsp;</td></tr>\n"
+                                 "<tr><td>Edge Tab 24&nbsp;</td><td>2&nbsp;</td><td>32&nbsp;</td></tr>\n</table>"),
+    "news.html": page("<p>وصل الصنف, الكمية, السعر الجديد, والخصم</p>\n<p>من بكرة, إن شاء الله, في كل الفروع, كلها</p>"),
+    "a word before it.html": "صفحة\n".encode() + page("", "<style>.a{-vendor-x:1}</style>"),
+    "cut short.html": page("", "<script>\nfunction add(item, qty, price) {\n  cart.push(item, qty, price);\n")[:-20],
+    "no declaration.xml": "<Invoice>\n<Line>item, qty, price</Line>\n<Line>Edge Tab 24, 2, 32</Line>\n</Invoice>\n".encode(),
+}
 HEAD_ONLY = {
     "titles and a number.xlsx": xlsx(["رقم الفاتورة: 77"], ["الصنف", "الكمية", "الإجمالي"]),
     "a row that was not read.csv": "الصنف;الكمية;الإجمالي\nEdge Tab 24;;\n".encode(),
@@ -79,7 +98,7 @@ class TestOddFiles(APICase):
     def test_a_file_that_is_no_invoice_is_refused_in_words_and_leaves_nothing(self):
         self.http_login()
         before = self.left()
-        for name, data in NO_INVOICE.items():
+        for name, data in {**NO_INVOICE, **PAGES}.items():
             with self.subTest(name):
                 r = self.send(name, data)
                 self.assertEqual((r.status_code, r.json()["error"]["code"]), (422, "not_an_invoice"))
@@ -101,9 +120,9 @@ class TestOddFiles(APICase):
                 self.assertTrue(r.json()["invoice"]["source_file_id"])
 
     def test_an_invoice_that_begins_like_a_page_is_an_invoice(self):
-        """A page is < and a letter. «<< فاتورة مبيعات >>» above a table is a heading, and so is <Alpha Trade>: its lines are read."""
+        """A heading on top of a sheet may stand between the marks of a tag, or be a bold word: its lines are read."""
         self.http_login()
-        for top in ("<< فاتورة مبيعات >>", "<فاتورة>", "< 2026 >", "<Alpha Trade>"):
+        for top in ("<< فاتورة مبيعات >>", "<فاتورة>", "< 2026 >", "<Alpha Trade>", "<b>Alpha</b>", "<Head & Body Care>", "<Style>", "<Script>"):
             with self.subTest(top):
                 r = self.send("sheet.csv", f"{top};;\nالصنف;الكمية;الإجمالي\nEdge Tab 24;2;64\n".encode())
                 self.assertEqual(r.status_code, 201, r.text)
