@@ -13152,14 +13152,17 @@ async function viewSupplierReturns(arg) {
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
         location.hash = "#/supplier-returns";
       } catch (err) {
-        const of = lines.findIndex((l) => l.item.id === err.details?.item_id && (err.code === "value_required" || (l.batch_id || null) === (err.details.batch_id || null)));
-        if (err.code === "zero_reason_required" && of >= 0) {     // bought, and typed 0: why does it go back for nothing
+        const at = lines[err.details?.line];                        // by its place: one item and lot may stand on two lines
+        if (at && err.code === "zero_reason_required") {           // bought, and typed 0: why does it go back for nothing
           const why = (prompt(err.message) || "").trim();
-          if (why.length >= 3) { lines[of].zero_reason = why; return $("#srGo").click(); }
+          if (why.length >= 3) { at.zero_reason = why; return $("#srGo").click(); }
+        } else if (at && err.code === "value_required") {          // no cost is known: the 0.00 in its box is nobody's word
+          const v = exactPiasters(prompt(err.message) || "");
+          if (v != null && v >= 0) { at.box_value = v; at.typed = true; draw(); return $("#srGo").click(); }
         }
         toast(err.message, true);
         if (err.code === "reason_required") $("#srNote")?.focus();
-        if (of >= 0) $(`#srLines [data-sv="${of}"]`)?.focus();
+        else if (at) $(`#srLines [data-sv="${err.details.line}"]`)?.focus();
       }
     });
     const pre = new URLSearchParams(location.hash.split("?")[1] || "").get("item");

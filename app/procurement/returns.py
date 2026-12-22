@@ -237,7 +237,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                    " VALUES (?,?,?,?,?,0,?,?)", (rid, ctx.org_id, ctx.branch_id, supplier_id, no,
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
-        for item_id, batch_id, qty, value, line_total, reason, by_box, zero_why in clean:
+        for at, (item_id, batch_id, qty, value, line_total, reason, by_box, zero_why) in enumerate(clean):
             if by_box:
                 # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
                 # than were bought from them — said before the shelf, because it is the rule the screen shows.
@@ -253,12 +253,14 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             if qty > available:
                 lot = "التشغيلة" if batch_id else "الرصيد بدون تشغيلة"
                 raise Conflict(f"الكمية المطلوبة أكبر من {lot}؛ المتاح {available} وحدة", code="insufficient_stock")
-            for qty, value, tax, purchase_line_id, bonus in _lot_return_rows(db, ctx, supplier_id, item_id,
-                                                                            batch_id, qty, value,
-                                                                            line_total=line_total,
-                                                                            explicit_unit_values=explicit_unit_values,
-                                                                            note=note, over_cost=over_cost,
-                                                                            zero_why=zero_why, for_nothing=for_nothing):
+            try:
+                rows = _lot_return_rows(db, ctx, supplier_id, item_id, batch_id, qty, value, line_total=line_total,
+                                        explicit_unit_values=explicit_unit_values, note=note, over_cost=over_cost,
+                                        zero_why=zero_why, for_nothing=for_nothing)
+            except ValidationFailed as e:
+                e.details = {**(e.details or {}), "line": at}      # which line of the screen: one item may stand on two
+                raise
+            for qty, value, tax, purchase_line_id, bonus in rows:
                 lid = new_id()
                 db.execute("INSERT INTO supplier_return_lines (id, return_id, item_id, batch_id, qty_base, unit_value,"
                            " reason, purchase_line_id, is_bonus, tax_value) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -568,16 +570,6 @@ def _invoice_lines(db: Database, ctx: Context, inv_id: str, *, line_ids: set[str
     return out
 
 
-def _named_for(db: Database, ctx: Context, lines: list[dict]) -> list[dict]:
-    """The same lines, a hidden item named «صنف مخفي» to who may not see it, as on the approved invoice itself."""
-    from .purchase_plan import HIDDEN_LABEL, _hidden_of
-    hidden = _hidden_of(db, ctx, [l["item_id"] for l in lines])
-    for l in lines:
-        if l["item_id"] in hidden:
-            l["name"] = HIDDEN_LABEL
-    return lines
-
-
 INVOICE_PICK_CAP = 50
 
 
@@ -614,7 +606,8 @@ def from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_no: str, 
     a return from the invoice."""
     ctx.require("purchases.approve")
     inv_row = _invoice(db, ctx, supplier_id, invoice_no=invoice_no, invoice_id=invoice_id or None)
-    lines = _named_for(db, ctx, _invoice_lines(db, ctx, inv_row["id"]))
+    lines = _invoice_lines(db, ctx, inv_row["id"])              # named to whoever returns them: two hidden items that read the same
+                                                                # would send the wrong one back (independent review of 922)
     for line in lines:
         line.pop("credited")
     show = ctx.can("suppliers.pay") or ctx.can("costs.read")
@@ -699,7 +692,7 @@ def create_from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_id
         inv_row = _invoice(db, ctx, supplier_id, invoice_id=invoice_id)
         if inv_row["branch_id"] != ctx.branch_id:      # its units are that branch's stock (independent review)
             raise Conflict(msg("returns.other_branch"), code="other_branch")
-        by_id = {l["id"]: l for l in _named_for(db, ctx, _invoice_lines(db, ctx, inv_row["id"]))}
+        by_id = {l["id"]: l for l in _invoice_lines(db, ctx, inv_row["id"])}
         plan, partial = [], []
         ids = [str(ln.get("purchase_line_id") or "") for ln in lines if isinstance(ln, dict)]
         if len(ids) != len(lines) or len(set(ids)) != len(ids):      # one entry per line (Codex P1 on #396)
