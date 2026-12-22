@@ -22,7 +22,7 @@ from pathlib import Path
 from app.catalog import service as cat
 from app.inventory import service as inv
 from app.sales.service import Sales
-from tests.helpers import OWNER_PW, needs_browser
+from tests.helpers import OWNER_PW, needs_browser, needs_node
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
 
@@ -78,7 +78,9 @@ const { chromium } = require('playwright');
       const r = rows.find((x) => x.textContent.toUpperCase().includes(name.toUpperCase()));
       const b = r && r.querySelector('[data-add]');
       if (b) b.click();
-      return { rows: rows.length, found: !!r, button: !!b };
+      return { rows: rows.length, found: !!r, button: !!b, mix: !!(r && r.querySelector('[data-mix]')),
+               row: r ? r.innerText.replace(/\s+/g, ' ') : '',
+               enter: rows.filter((x) => x.innerText.includes('↵')).map((x) => x.innerText.replace(/\s+/g, ' ')) };
     }, name);
     await p.waitForTimeout(900);
     return { ...row, ...(await read()) };
@@ -122,15 +124,17 @@ class TestSuspendedItemOnTheSaleScreen(APICase):
         self.assertNotIn("غير موجود", o["toast"], o)                 # never the not-found message
         self.assertEqual(o["lines"], 0, o)                           # and nothing went on the invoice
 
-    def test_picking_the_suspended_one_out_of_a_list_says_the_same(self):
-        """The list path is not the one-item path: the guard sits where the chosen item is known (addItem), so a
-        pick from several is refused by name too and never falls through to the server's generic refusal."""
+    def test_a_list_marks_the_suspended_one_and_gives_it_no_add_button(self):
+        """The list path is not the one-item path: the row says it is stopped before anyone presses, has nothing to
+        press, and the mark of the Enter key stands on the row that Enter adds."""
         o = self.out["pick"]
         self.assertGreaterEqual(o["rows"], 2, o)                     # a list, not one answer
-        self.assertTrue(o["found"] and o["button"], o)
-        self.assertIn("موقوف", o["toast"], o)
-        self.assertIn(SUSPENDED, o["toast"], o)
+        self.assertTrue(o["found"], o)
+        self.assertFalse(o["button"] or o["mix"], o)
+        self.assertIn("موقوف", o["row"], o)
         self.assertEqual(o["lines"], 0, o)
+        self.assertEqual(len(o["enter"]), 1, o)
+        self.assertIn(ACTIVE.upper(), o["enter"][0].upper(), o)
 
     def test_an_unknown_code_still_says_it_is_on_no_item(self):
         o = self.out["unknown"]
@@ -147,6 +151,36 @@ class TestSuspendedItemOnTheSaleScreen(APICase):
         self.assertNotIn(SUSPENDED.upper(), o["results"].upper(), o)   # not offered, not refused
         self.assertEqual(o["toast"], "", o)
         self.assertEqual(o["lines"], 0, o)
+
+
+MIXED = r"""
+const js = require("fs").readFileSync(process.argv[1], "utf8");
+const cut = (from, to) => { const a = js.indexOf(from); return js.slice(a, js.indexOf(to, a)); };
+const code = cut("async function addMixed(item) {", "\n}\n") + "\n}\n"
+  + cut("const isSuspended = ", "function addItem(");
+const run = new Function("item", `const said = [], asked = [], added = [];
+  const toast = (t) => said.push(t), qtyDialog = async (i) => { asked.push(i.name_en); return { packs: 1, units: 1 }; };
+  const addItem = (i) => added.push(i.name_en);
+  ${code}
+  return addMixed(item).then(() => ({ said, asked, added }));`);
+(async () => {
+  const item = { name_en: "Suspended 5mg 10 tab", pack_size: 2, available_qty: 4 };
+  console.log(JSON.stringify([await run({ ...item, status: "inactive" }), await run({ ...item, status: "active" })]));
+})();
+"""
+
+
+@unittest.skipUnless(NODE, "Node not available")
+class TestBoxesAndStripsTogether(unittest.TestCase):
+    def test_a_suspended_item_is_refused_before_the_quantity_window(self):
+        """Every other way in goes through addItem, which refuses by name; this one asked how many first."""
+        r = subprocess.run([NODE, "-e", MIXED, str(ROOT / "app" / "web" / "app.js")], capture_output=True, text=True,
+                           encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        stopped, sold = json.loads(r.stdout)
+        self.assertEqual((stopped["asked"], stopped["added"]), ([], []))
+        self.assertIn(f"«{SUSPENDED}» موقوف", stopped["said"][0])
+        self.assertEqual((sold["asked"], sold["added"], sold["said"]), ([SUSPENDED], [SUSPENDED], []))
 
 
 PROG = r"""
@@ -174,7 +208,7 @@ ENGLISH = ("The item «Suspended 5mg 10 tab» is suspended and cannot be sold. T
            "(needs the Add and edit items permission).")
 
 
-@needs_browser
+@needs_node
 class TestTheSentenceInEnglish(unittest.TestCase):
     """Review 06/12: the item's name is inside the sentence, so it is a full-text pattern with a capture group.
     A key written with 0s never matches at run time and an English cashier gets the Arabic line - this runs the

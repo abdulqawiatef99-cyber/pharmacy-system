@@ -4,7 +4,11 @@ Text checks on the workflow files (no YAML library in requirements): a PR runs C
 label, docs-only changes skip the test steps, Windows runs only where it matters, images are pinned
 (ubuntu-latest moved to a new Ubuntu from 19/10/2026; a silent image change must not break CI).
 """
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,7 +23,8 @@ class TestCiMinutes(unittest.TestCase):
         self.assertIn("types: [opened, synchronize, reopened, labeled]", self.ci)
         self.assertIn("contains(github.event.pull_request.labels.*.name, 'ci')", self.ci)
         self.assertIn("github.event.label.name == 'ci'", self.ci)       # another label must not start a run
-        self.assertRegex(self.ci, r"  linux:\n    needs: changes\n")
+        self.assertRegex(self.ci, r"  linux-tests:\n    needs: changes\n    if: needs\.changes\.outputs\.code == 'true'\n")
+        self.assertRegex(self.ci, r"  linux:\n    needs: \[changes, linux-tests\]\n    if: .*needs\.changes\.result == 'success'")
 
     def test_skipped_events_never_cancel_a_running_validation(self):
         conc = self.ci[self.ci.index("concurrency:"):self.ci.index("jobs:")]
@@ -29,13 +34,60 @@ class TestCiMinutes(unittest.TestCase):
         self.assertIn(gate, conc)
         self.assertIn("github.event.label.name == 'ci'", conc)
 
-    def test_docs_only_changes_skip_the_test_steps_but_keep_the_check(self):
+    @unittest.skipUnless(shutil.which("bash") and os.name == "posix", "a Linux job's own shell line")
+    def test_docs_only_changes_skip_the_tests_but_keep_the_check(self):
         linux = self.ci[self.ci.index("\n  linux:\n"):self.ci.index("\n  windows:\n")]
-        for step in ("Old release source", "Install", "Browser for the UI tests", "Tests"):
-            block = linux[linux.index(f"- name: {step}"):]
-            self.assertTrue(block.split("\n")[1].strip() == "if: needs.changes.outputs.code == 'true'", step)
         self.assertIn("No data files or secrets", linux)               # the secrets check always runs
-        self.assertNotIn("if:", linux[linux.index("No data files"):linux.index("Old release source")])
+        self.assertNotIn("if:", linux[linux.index("steps:"):])
+        # green for documents only when the tests were skipped for that reason, and for code only when every part passed
+        ask = linux[linux.index("[ \"$PARTS\" = \"success\" ]"):].split("\n")[0]
+        for code, parts, green in (("true", "success", True), ("false", "skipped", True), ("true", "skipped", False),
+                                   ("true", "failure", False), ("true", "cancelled", False), ("false", "failure", False),
+                                   ("", "skipped", False)):
+            got = subprocess.run(["bash", "-c", ask], env={"CODE": code, "PARTS": parts, "PATH": os.environ["PATH"]}).returncode == 0
+            self.assertEqual(got, green, (code, parts))
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("git") and os.name == "posix", "a Linux job's own shell lines")
+    def test_documents_on_top_of_code_that_is_not_in_develop_run_the_tests(self):
+        """The job's own lines in a small repository: a request of one document stood on another request's code, was green
+        with no test run, and brought that code into develop (22/12/2026)."""
+        lines = re.search(r"        run: \|\n((?:          .*\n|\n)+)", self.ci[self.ci.index("- id: diff"):])[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"PATH": os.environ["PATH"], "HOME": tmp, "GIT_CONFIG_NOSYSTEM": "1",
+                   **{f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=tmp, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(**files):
+                for name, text in files.items():
+                    path = Path(tmp) / name.replace("__", "/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.with_suffix(".py" if name.startswith("app") else ".md").write_text(text)
+                git("add", "-A")
+                git("commit", "-qm", "x")
+                return git("rev-parse", "HEAD")
+
+            def code(base, head, into="develop", event="pull_request"):
+                out = Path(tmp) / ".git" / "out"
+                out.write_text("")
+                subprocess.run(["bash", "-e", "-c", lines], cwd=tmp, check=True, capture_output=True,
+                               env={**env, "EVENT": event, "BASE": base, "HEAD": head, "INTO": into, "GITHUB_OUTPUT": str(out)})
+                return "code=true" in out.read_text()
+
+            git("init", "-q", "-b", "develop")
+            develop = commit(app__a="1", docs__a="1")
+            git("update-ref", "refs/remotes/origin/develop", develop)
+            lower = commit(app__a="2")                            # another request, not in develop yet
+            upper = commit(docs__a="2")                           # documents only, standing on it
+            self.assertTrue(code(lower, upper, into="lower"))
+            git("update-ref", "refs/remotes/origin/develop", lower)
+            self.assertFalse(code(lower, upper))                  # once the code is in develop, it is documents only
+            git("mv", "app/a.py", "docs/b.md")
+            self.assertTrue(code(upper, commit(docs__a="3")))     # code moved into docs/ is code that is gone
+            self.assertTrue(code(develop, upper, into="main"))    # a release is judged against main
+            self.assertTrue(code(develop, lower, into="", event="push"))
+            self.assertFalse(code(lower, upper, into="", event="push"))
 
     def test_windows_runs_only_where_it_matters(self):
         win = self.ci[self.ci.index("\n  windows:\n"):]

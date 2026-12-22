@@ -538,6 +538,7 @@ window.I18N_EN = {
 "التكلفة والربح بيظهروا على شاشة أوسع": "Cost and profit show on a wider screen",
 "⚠ صنف مش مربوط": "⚠ Item not linked",
 "مرتجع من فاتورة إي ستوك قديمة": "Return against an old E-Stock invoice",
+"السطر الذي أمامه «—» لا يظهر هل بيع أو رجع بالعلبة أو بالشريط، لذلك لا يُرجعه البرنامج: راجع الفاتورة الأصلية.": "A line with «—» does not say whether it was sold or came back by the box or by the strip, so the program does not return it: check the original invoice.",
 "← تاريخ إي ستوك": "← E-Stock history",
 "فاتورة قديمة": "Old invoice",
 "المرتجع منها": "Returned of it",
@@ -3681,6 +3682,7 @@ window.I18N_EN = {
 "رصيد تشغيلة لا يساوي مجموع حركاتها": "Batch stock not equal to the sum of its movements",
 "رصيد صنف لا يساوي مجموع حركاته": "Item stock not equal to the sum of its movements",
 "رصيد بالسالب": "Negative stock",
+"الوحدة الصغرى غير مكتوبة": "Small unit not written",
 "حركة على تشغيلة صنف آخر": "Movement on another item's batch",
 "فاتورة بيع حركتها لا تساوي الفاتورة": "Sales invoice whose movement does not equal the invoice",
 "تشغيل البرنامج": "Program start",
@@ -5125,4 +5127,7 @@ window.I18N_EN = {
 "قائمة «أصناف خلصت ووقف بيعها» مغلقة: تعرض ما نفد رصيده فخرج من الطلبية، كاقتراح فقط.": "The «Ran out and stopped selling» list is off: it shows what ran out and so left the order, as suggestions only.",
 "أوقف القائمة": "Turn the list off",
 "شغّل القائمة": "Turn the list on",
+"رسائل جديدة بالأسفل ↓": "New messages below ↓",
+"باقي الخانات ▾": "Other boxes ▾",
+"باقي الخانات ▴": "Other boxes ▴",
 };
