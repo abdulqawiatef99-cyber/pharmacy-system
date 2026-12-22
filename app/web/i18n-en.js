@@ -2170,6 +2170,7 @@ window.I18N_EN = {
 "من غير قسم": "Without section",
 "من فاتورة شراء": "From a purchase invoice",
 "من قاعدة البيانات": "From the database",
+"من نسبة ضريبة الصنف": "From the item's VAT rate",
 "منتهي": "Expired",
 "منخفضة": "Low",
 "منصة الصيدلية": "Pharmacy Platform",
@@ -5113,4 +5114,7 @@ window.I18N_EN = {
 "زر «رسائل» في الشريط العلوي يظهر عندما تصلك رسالة لم تقرأها.": "The «Messages» button in the top bar shows when you have a message you have not read.",
 "رسالة أو مهمة لموظف": "Message or task to a staff member",
 "تغيير حالة مهمة": "Task state change",
+"رسائل جديدة بالأسفل ↓": "New messages below ↓",
+"باقي الخانات ▾": "Other boxes ▾",
+"باقي الخانات ▴": "Other boxes ▴",
 };

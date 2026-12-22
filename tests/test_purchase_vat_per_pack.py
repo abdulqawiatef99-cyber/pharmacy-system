@@ -190,7 +190,7 @@ class TestTheButton(PerPackCase):
 
     def test_the_box_column_is_drawn_only_while_the_button_is_open(self):
         source = APP_JS.read_text(encoding="utf-8")
-        self.assertIn('${CUR.vat_button ? `<td data-label="ضريبة العلبة">', source,
+        self.assertIn('${CUR.vat_button ? `<td data-label="ضريبة العلبة"', source,
                       "the per-box column must be behind the button, as entry_settings.py promises")
         self.assertIn("${CUR.vat_button ? '<th title=\"ضريبة العلبة", source,
                       "and its header with it")

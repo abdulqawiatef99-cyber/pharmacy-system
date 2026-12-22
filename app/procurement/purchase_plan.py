@@ -911,7 +911,8 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
             "check_discounts": check_discounts, "discount_ceiling_bp": ceiling,
             "suppliers": [{"id": s, "name": sups[s]["name"], "kind": sups[s]["supplier_type"]} for s in used],
             "all_suppliers": [{"id": k, "name": v["name"]} for k, v in sups.items() if v["is_active"]],
-            "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "timings_ms": tm}
+            "shown_ids": len(ids), "estock_archive": bool(m.get("archive_from")), "estock_units": m.get("estock_units"),
+            "timings_ms": tm}
 
 
 # ------------------------------------------------------------------ what the split costs (night 05/12, P2)

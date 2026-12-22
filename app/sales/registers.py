@@ -24,7 +24,7 @@ def can_manage(ctx: Context) -> bool:
 
 def _require_manager(ctx: Context) -> None:
     if not can_manage(ctx):
-        raise Forbidden("ربط الأجهزة وتعديل الأدراج للمالك أو المدير")
+        raise Forbidden(msg("register.owner_only"))
 
 
 def for_request(db: Database, ctx: Context, token: str | None, *, local: bool) -> Context:
@@ -109,7 +109,7 @@ def save(db: Database, ctx: Context, data: dict, rid: int | None = None) -> dict
                                  "label_printer": None, "drawer_kick": False})
         if "name" in data:
             if not isinstance(data["name"], str):
-                raise ValidationFailed("اكتب اسم الخزينة")
+                raise ValidationFailed(msg("register.name_required"))
             fields["name"] = data["name"].strip()
         if not 1 <= len(fields["name"]) <= 80:
             raise ValidationFailed(msg("register.name_invalid"))
