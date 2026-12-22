@@ -26,6 +26,8 @@ LANGS = ("browser", "a4", "tspl", "zpl", "driver")
 DIRECT = ("tspl", "zpl", "driver")             # printed by the server, no browser dialog
 DPIS = (203, 300)
 MAX_LABELS = 500
+MIN_W_MM, MAX_W_MM = 20.0, 110.0   # what a label may measure (parse_size), and the ceiling a width refusal names
+MIN_H_MM, MAX_H_MM = 10.0, 80.0
 SHIFT_MM = 10           # #100: the vertical shift the settings accept, either way (mm)
 TEST_LABELS = 3         # #100: a test run is 3 labels, so a blank label between two printed ones shows
 
@@ -34,7 +36,7 @@ def parse_size(size: str) -> tuple[float, float]:
     """'38x25' or a custom 'W x H' in mm (one decimal allowed): width 20–110, height 10–80."""
     m = re.fullmatch(r"(\d{2,3}(?:\.\d)?)x(\d{2}(?:\.\d)?)", str(size or ""))
     w, h = (float(m.group(1)), float(m.group(2))) if m else (0, 0)
-    if not (20 <= w <= 110 and 10 <= h <= 80):
+    if not (MIN_W_MM <= w <= MAX_W_MM and MIN_H_MM <= h <= MAX_H_MM):
         raise PrinterError("مقاس الملصق: العرض من 20 إلى 110 مم والارتفاع من 10 إلى 80 مم")
     return w, h
 
@@ -134,12 +136,25 @@ def bar_bits(value: str) -> str:
         return bc.code128_modules(value)
 
 
+def bar_min_mm(value: str, dpi: int = 203) -> float:
+    """The narrowest label that still draws `value` at the minimum bar width (0.1 mm steps, measured against
+    the same dots() the drawing uses). The width refusal names this number instead of only «أعرض»."""
+    need = max(2, dots(MIN_MODULE_MM, dpi))
+    W = need * (len(bar_bits(value)) + 20) + 2 * max(3, dots(PAD_MM, dpi))
+    mm = math.floor(W * 25.4 / dpi * 10) / 10
+    while dots(mm, dpi) < W:
+        mm = round(mm + 0.1, 1)
+    return mm
+
+
 def bar_module(value: str, w_mm: float, dpi: int) -> int:
     """Width of one bar in dots across the label (quiet zones of 10 modules); refuses below 0.25 mm."""
     W = dots(w_mm, dpi)
     module = (W - 2 * max(3, dots(PAD_MM, dpi))) // (len(bar_bits(value)) + 20)
     if module < max(2, dots(MIN_MODULE_MM, dpi)):
-        raise PrinterError("الكود أطول من عرض الملصق؛ اختر مقاسًا أعرض")
+        err = PrinterError("الكود أطول من عرض الملصق؛ اختر مقاسًا أعرض")
+        err.needed_mm = bar_min_mm(value, dpi)     # the screen names the width it needs (جزء ج، 22/12)
+        raise err
     return module
 
 

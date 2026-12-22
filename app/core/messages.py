@@ -1299,6 +1299,21 @@ MESSAGES.update({
         "ar": "الملصق أصغر من أن يحمل الحقول المختارة: أوقف بعض الحقول، أو اختر مقاسًا أعرض أو أكبر",
         "en": "The label is too small for the chosen fields: switch some fields off, or choose a wider or larger size",
     },
+    # جزء ج، 22/12: a code too wide for the label had this same sentence, so the answer to «my code is long»
+    # was «switch some fields off», which cannot make a code narrower. The width refusal names the width it
+    # needs and the control that changes it: the size on a roll, the column count on an A4 sheet.
+    "print.label_code_too_wide": {
+        "ar": "الكود أطول من عرض الملصق: يحتاج {need} مم والملصق الحالي يعطي {have} مم. اختر مقاسًا أعرض يصل إلى {widest} مم",
+        "en": "The code is wider than the label: it needs {need} mm and the current label gives {have} mm. Choose a wider size up to {widest} mm",
+    },
+    "print.label_code_too_wide_a4": {
+        "ar": "الكود أطول من عرض الخانة: يحتاج {need} مم والخانة الحالية تعطي {have} مم. اختر شبكة بأعمدة أقل تصل إلى {widest} مم",
+        "en": "The code is wider than the cell: it needs {need} mm and the current cell gives {have} mm. Choose a grid with fewer columns up to {widest} mm",
+    },
+    "print.label_code_too_wide_max": {
+        "ar": "الكود أطول من أوسع عرض متاح ({widest} مم): يحتاج {need} مم. قصّر كود الصنف ثم أعد الطباعة",
+        "en": "The code is wider than the widest width available ({widest} mm): it needs {need} mm. Shorten the item code, then print again",
+    },
     "count.expiry_invalid": {
         "ar": "صلاحية غير صحيحة: اكتب الصلاحية بالشكل شهر/سنة (مثل 10/27) أو امسحها",
         "en": "The expiry is not valid: type it as month/year (for example 10/27) or clear it",
