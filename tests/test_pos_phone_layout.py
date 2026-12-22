@@ -184,6 +184,16 @@ const { chromium } = require('playwright');
   await p.waitForTimeout(500);
   out.estock = await look();
   out.estock.on = await p.evaluate(() => document.body.dataset.estock !== undefined);
+  const dock = () => p.evaluate(() => ({ links: document.querySelectorAll('#estockDock a').length,
+    shown: !!document.querySelector('#estockDock').getClientRects().length }));
+  out.dockSale = await dock();
+  out.hint = await p.evaluate(() => document.querySelector('#posQ').placeholder);
+  await p.evaluate(() => { location.hash = '#/items'; });
+  await p.waitForSelector('#posCart', { state: 'detached' });
+  out.dockItems = await dock();
+  await p.evaluate(() => { location.hash = '#/pos'; });
+  await p.waitForSelector('#posCart .name-line');
+  await p.waitForTimeout(400);
   // the same lines on the counter's width, with no redraw: the stock is said once, in its own column
   const stock = () => p.evaluate(() => ({ beside: !!document.querySelector('#posCart .line-stock').getClientRects().length,
     column: !!document.querySelector('#posCart td.c-stock').getClientRects().length }));
@@ -191,6 +201,8 @@ const { chromium } = require('playwright');
   await p.setViewportSize({ width: 1280, height: 1024 });
   await p.waitForTimeout(300);
   out.stockDesk = await stock();
+  out.dockDesk = await dock();
+  out.hintDesk = await p.evaluate(() => document.querySelector('#posQ').placeholder);
   if (process.env.SHOT_DIR) await shot(`${process.env.SHOT_DIR}/estock-phone.png`);
   console.log(JSON.stringify(out));
   await b.close();
@@ -300,6 +312,14 @@ class TestTheSaleScreenOnAPhone(APICase):
         self.assertLess(shown["name"]["box"]["y"], shown["qty"]["box"]["y"])
         self.assertLess(shown["qty"]["box"]["y"], shown["total"]["box"]["y"])
         self.assertEqual(o["small"], [], "controls under 44x44")
+
+    def test_the_estock_row_leaves_the_sale_on_a_phone_and_only_there(self):
+        self.assertFalse(self.out["dockSale"]["shown"], "the row takes its height from the invoice")
+        for where in ("dockItems", "dockDesk"):
+            self.assertTrue(self.out[where]["shown"] and self.out[where]["links"], (where, self.out[where]))
+
+    def test_the_search_field_says_what_it_takes_when_its_words_are_hidden(self):
+        self.assertEqual((self.out["hint"], self.out["hintDesk"]), ("صنف أو باركود", ""))
 
     def test_the_stock_figure_is_said_once_at_any_width(self):
         """Codex, #893: a window narrowed after the lines were drawn must not lose it."""

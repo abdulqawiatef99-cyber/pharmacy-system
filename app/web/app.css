@@ -1132,6 +1132,8 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
   #estockSaleTools h2 { flex: 1 0 100%; font-size: 1rem; margin: 0; padding-block-end: 4px; }
   #estockSaleTools button { display: inline-flex; gap: 5px; align-items: center; }
   body[data-estock] .pos-bar .sum.due { background: var(--zebra); border: 1px solid var(--line); padding: 4px 6px; }
+  /* the dock's row took 55px of the invoice on a phone; its five screens are in the top menu too */
+  @media (max-width: 700px) { body:has(.pos.invoice-workspace) #estockDock:not([hidden]) { display: none; } }
   /* the ten columns side by side are the counter's; on a phone every line is a card (the phone block above) */
   @media (min-width: 701px) {
     body[data-estock] #posCart .cart { min-inline-size: 720px; }
