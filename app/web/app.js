@@ -13794,7 +13794,9 @@ async function staffSend(q) {
       if (o.look) {
         const page = await api(`/api/staff-messages?with=${encodeURIComponent(q.to.id)}`, { settleAfterNavigation: true });
         if (!mine()) break;
-        const m = page.items.find((x) => x.own && !o.had.has(x.id) && x.body === o.body.text.trim());
+        // the same words are not enough: a plain message he wrote meanwhile from another device is not his task for Thursday
+        const m = page.items.find((x) => x.own && !o.had.has(x.id) && x.body === o.body.text.trim() && x.kind === (o.body.task ? "task" : "message")
+          && (x.due_date || null) === (o.body.due || null) && (x.reply_to?.id || null) === o.body.reply_to);
         if (m) { saved(m); continue; }
         o.key = newKey(); o.look = false;
       }
