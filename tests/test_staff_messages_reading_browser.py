@@ -5,7 +5,7 @@ The page has an eye of its own (EYE): every 40 ms it notes which messages have t
 whatever the program believes. What the writer is told was read is compared with it. The ten-second refresh is made one
 second by the page's own clock: nothing in the program is changed for it.
 """
-from app.core import people
+from app.core import people, ui_settings
 from app.staff import messages
 from tests import test_shortage_book_reading_browser as book
 from tests.helpers import needs_browser
@@ -21,9 +21,10 @@ OPEN = book.HEAD + r"""
       if (document.hidden || window.__away) return;
       for (const row of document.querySelectorAll('#stmList .sbk-msg')) {
         const words = document.createRange(); words.selectNodeContents(row.querySelector('.sbk-text'));
-        const line = [...words.getClientRects()].filter((r) => r.width && r.height).pop();
-        const v = window.visualViewport, y = line && line.top + line.height / 2;
-        const at = line && y < v.offsetTop + v.height && document.elementFromPoint(line.left + line.width / 2, y);
+        const own = row.getBoundingClientRect();           // a message with nothing to draw is seen at its own foot
+        const line = [...words.getClientRects()].filter((r) => r.width && r.height).pop() || new DOMRect(own.left, own.bottom - 10, own.width, 8);
+        const v = window.visualViewport, y = line.top + line.height / 2;
+        const at = y < v.offsetTop + v.height && document.elementFromPoint(line.left + line.width / 2, y);
         if (at && row.contains(at) && !window.__eye[row.dataset.id]) { window.__eye[row.dataset.id] = 1; sessionStorage.eye = JSON.stringify(window.__eye); }
       }
     }, 40);
@@ -209,20 +210,114 @@ UNSENT = OPEN + r"""
   await p.locator('#stmList [data-stm-reply]').first().click(); await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2027');
   await p.fill('#stmForm [name=text]', 'مهمة'); await p.click('#stmForm [type=submit]');
   await p.waitForSelector('#stmUnsent:not([hidden])', { timeout: 20000 });
-  out.back = await form();
+  out.back = [await form(), (await p.locator('#stmUnsent').innerText()).includes('(1) «مهمة»')];
+  // he presses «ردّ» on a message and then sends what waits: it goes as he wrote it, and the reply stays for his next words
+  await p.locator('#stmList [data-stm-reply]').first().click();
   cut = false; await p.click('#stmForm [type=submit]'); await p.waitForFunction(() => document.querySelector('#stmUnsent').hidden); await pause(700);
-  out.again = [await form(), await note()];
+  out.again = [await form(), await note()]; await p.click('#stmReply button');
   // two in a row: the second was being written, so the first waits above the box with its own button
   cut = true; await p.fill('#stmForm [name=text]', 'الأولى'); await p.click('#stmForm [type=submit]'); await p.fill('#stmForm [name=text]', 'التانية');
   await p.waitForSelector('#stmUnsent button:not([hidden])', { timeout: 20000 });
   out.waits = [await box(), (await p.locator('#stmUnsent').innerText()).includes('الأولى')];
   cut = false; await p.click('#stmForm [type=submit]'); await p.waitForFunction(() => document.querySelector('#stmUnsent').hidden); await pause(900);
   out.done = [await box(), await note()];
-  // refused by the program: it was not saved, and it comes back to him before the words he is writing
-  await behind('gone'); await slow('**/api/staff-messages', 'POST', 500);
-  await p.fill('#stmForm [name=text]', 'لحساب موقوف'); await p.click('#stmForm [type=submit]'); await p.fill('#stmForm [name=text]', 'وبعدها');
+  // the program failed after saving it: that is not a refusal, and it goes again with its own key
+  let fail = true;
+  await p.route('**/api/staff-messages', async (r) => { if (r.request().method() !== 'POST' || !fail) return r.fallback(); await r.fetch().catch(() => null); await r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"code":"internal","message":"حدث خطأ"}}' }); });
+  await p.fill('#stmForm [name=text]', 'اتحفظت'); await p.click('#stmForm [type=submit]'); await p.waitForSelector('#stmUnsent button:not([hidden])');
+  fail = false; await p.click('#stmUnsent button'); await p.waitForFunction(() => document.querySelector('#stmUnsent').hidden);
+  // a task for a day that has passed is refused; corrected, it goes before what he wrote after it
+  await slow('**/api/staff-messages', 'POST', 500);
+  await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2026'); await p.fill('#stmForm [name=text]', 'مهمة بيوم'); await p.click('#stmForm [type=submit]');
+  await p.fill('#stmForm [name=text]', 'بعد المهمة'); await p.press('#stmForm [name=text]', 'Enter'); await p.waitForSelector('#stmUnsent button:not([hidden])');
+  out.corrected = [await form(), (await p.locator('#stmUnsent').innerText()).includes('(1) «بعد المهمة»')];
+  await p.fill('#stmForm [name=due]', '01/02/2027'); await p.press('#stmForm [name=text]', 'Enter'); await upTo(7); await pause(300);
+  // refused by the program: it was not saved, and it comes back to him before the words he is writing, a task of their own
+  await behind('gone');
+  await p.fill('#stmForm [name=text]', 'لحساب موقوف'); await p.click('#stmForm [type=submit]'); await p.check('#stmForm [name=task]'); await p.fill('#stmForm [name=due]', '01/02/2027'); await p.fill('#stmForm [name=text]', 'وبعدها');
   await p.waitForSelector('#stmUnsent:not([hidden])'); await pause(300);
-  out.refused = [await box(), await p.locator('#stmUnsent button').isVisible()];
+  out.refused = [...await form(), await p.locator('#stmUnsent button').isVisible()];
+""" + TAIL
+
+AS_TYPED = OPEN + r"""
+  await talk(); await upTo(5); await pause(600);
+  for (let i = 0; i < 5 && await button() !== 'hidden'; i++) await press();
+  out.texts = await texts(); out.waits = [await waiting(), await button()];
+  await p.evaluate(() => { location.hash = '#/messages'; }); await p.waitForSelector('#stmTasks li');
+  out.task = await p.locator('#stmTasks .sbk-text').first().innerText();
+  out.title = await p.locator('#stm h1').innerText();
+""" + TAIL
+
+WRITING = OPEN + r"""
+  out.at = {};
+  for (const [w, h, bar] of [[360, 640, 'top'], [390, 664, 'top'], [360, 740, 'top'], [1366, 768, 'top'], [390, 844, 'bottom'], [1200, 560, 'right']]) {
+    await p.setViewportSize({ width: w, height: h });
+    await behind(`${bar}${w}h${h}`); await talk(); await upTo(20); await pause(400);
+    const n = await p.locator('#stmList .sbk-msg').count(), place = () => p.evaluate(() => document.querySelector('#stmForm [name=text]').getBoundingClientRect().top);
+    await p.locator('#stmForm [name=text]').click(); await p.keyboard.type('بكتب');
+    await p.evaluate(() => document.querySelector('#stmForm [type=submit]').scrollIntoView({ block: 'nearest' })); await pause(200);
+    const at = await place();
+    await behind(`w${w}h${h}${bar}`); await upTo(n + 6); await pause(500);
+    const still = Math.abs(await place() - at) < 3;
+    // pressed as Safari presses a button: his box does not lose the keyboard by itself
+    for (let i = 0; i < 6 && await button() !== 'hidden'; i++) { await p.evaluate(() => document.querySelector('#stmNew').click()); await pause(250); }
+    await pause(300);
+    out.at[`${w}x${h} ${bar}`] = [await p.evaluate(() => document.body.dataset.topbar), still, await waiting(), await box()];
+  }
+""" + TAIL
+
+AWAY = OPEN + r"""
+  await talk(); await upTo(1);
+  const send = async (t) => { await p.fill('#stmForm [name=text]', t); await p.press('#stmForm [name=text]', 'Enter'); };
+  const note = () => p.evaluate(() => { const n = document.querySelector('#stmUnsent'); return n.hidden ? '' : n.querySelector('span').textContent; });
+  const talkTo = await p.evaluate(() => location.hash);
+  const back = async () => { await p.evaluate((h) => { location.hash = h; }, talkTo); await p.waitForSelector('#stmForm'); await pause(300); };
+  const asked = []; p.on('dialog', (d) => { asked.push(d.type() + ' ' + d.message()); d.accept(); });
+  let cut = true;
+  await p.route('**/api/staff-messages', (r) => (cut && r.request().method() === 'POST' ? r.abort() : r.fallback()));
+  // three on a dead network, and he goes to another screen: he is told, and they wait for him there
+  await send('الأولى'); await send('التانية'); await send('التالتة');
+  await p.evaluate(() => { location.hash = '#/items'; });
+  await p.waitForFunction(() => document.querySelector('#toast').textContent.includes('Mona'), null, { timeout: 20000 });
+  out.told = (await p.locator('#toast').innerText()).trim();
+  // a new version comes while he is on the home page: the page loads itself again only when nothing waits in it
+  await p.evaluate(() => { location.hash = '#/home'; window.__same = true; });
+  await p.route('**/api/health', async (r) => { const a = await r.fetch(); await r.fulfill({ response: a, json: { ...await a.json(), web: 'newer' } }); });
+  await pause(3500); await p.evaluate(() => window.dispatchEvent(new Event('focus'))); await pause(800);
+  out.same = await p.evaluate(() => window.__same === true);
+  await back(); out.waits = await note();
+  cut = false; await send('الرابعة'); await upTo(5); await pause(500);
+  out.order = (await texts()).slice(1); out.noteAfter = await note();
+  // three to Mona, the first one's answer slow, and one to Amal that finds no network; he signs out, and a colleague signs in on the
+  // same PC as the network comes back: the first was his, and nothing else leaves in another name
+  const sign = async (user, pw) => { await p.waitForSelector('#loginForm'); await p.fill('#loginForm [name=username]', user); await p.fill('#loginForm [name=password]', pw); await p.press('#loginForm [name=password]', 'Enter'); await p.waitForFunction(() => !document.querySelector('#loginForm')); };
+  await p.route('**/api/staff-messages', async (r) => { if (r.request().method() !== 'POST' || !(r.request().postData() || '').includes('سر 1')) return r.fallback();
+    const a = await r.fetch(); await pause(2500); await r.fulfill({ response: a }).catch(() => {}); });
+  await send('سر 1'); await send('سر 2'); await send('سر 3');
+  const amal = await p.evaluate(async () => '#/messages/' + (await (await fetch('/api/staff-messages/people')).json()).people.find((x) => x.name === 'Amal').id);
+  await p.evaluate((h) => { location.hash = h; }, amal); await p.waitForFunction(() => document.querySelector('#stmTalk h2')?.textContent === 'Amal'); await p.waitForSelector('#stmForm');
+  cut = true; await send('لأمل'); await pause(50);
+  await p.click('#logout'); await p.waitForSelector('#loginForm'); out.asked = asked.splice(0);
+  await sign('sara', """ + f"'{PW}'" + r"""); cut = false; await pause(4000);
+  await back(); out.colleague = await note();
+  await p.click('#logout'); await p.waitForSelector('#loginForm'); out.colleagueAsked = asked.splice(0).filter((q) => q.includes('رسايل'));
+  await sign(user, pw); await p.evaluate((h) => { location.hash = h; }, amal); await p.waitForSelector('#stmUnsent button:not([hidden])'); out.hisToAmal = await note();
+  await p.click('#stmUnsent button'); await upTo(1);
+  await back(); await p.waitForFunction(() => document.querySelector('#stmTalk h2')?.textContent === 'Mona'); await pause(300); out.his = await note();
+  await p.click('#stmUnsent button'); await upTo(8);
+  // and before the page itself is closed or loaded again
+  cut = true; await send('أخيرة'); await p.waitForSelector('#stmUnsent button:not([hidden])', { timeout: 20000 });
+  await p.reload(); await pause(300); out.reload = asked.map((q) => q.split(' ')[0]);
+""" + TAIL
+
+PAGES = OPEN + r"""
+  let reads = 0; p.on('request', (r) => { if (r.url().includes('/api/staff-messages?with=')) reads++; });
+  await p.goto(base + '/#/messages'); await p.reload(); await p.waitForSelector('.stm-person');
+  const count = async (name) => { reads = 0; await p.evaluate((name) => { location.hash = [...document.querySelectorAll('.stm-person')].find((a) => a.textContent.includes(name)).getAttribute('href'); }, name);
+    await p.waitForSelector('#stmForm'); const n = reads; await pause(300);
+    const first = await p.evaluate(() => { const box = document.querySelector('#stmList').getBoundingClientRect(); return [...document.querySelectorAll('#stmList .sbk-msg')].find((r) => r.getBoundingClientRect().bottom > box.top + 20).querySelector('.sbk-text').textContent; });
+    await p.evaluate(() => { location.hash = '#/messages'; }); await p.waitForSelector('.stm-person'); return [n, first]; };
+  out.mostlyHis = await count('Mona'); out.manyUnread = await count('Sara');
 """ + TAIL
 
 
@@ -350,10 +445,66 @@ class TestReadingAMessage(APICase):
     def test_what_could_not_be_sent_waits_and_is_written_once(self):
         first, = self.write("سؤال")
         out = self.steps(UNSENT, gone=lambda: people.set_active(self.db, self.ctx, self.mona.user_id, False))
-        self.assertEqual(out["back"], ["مهمة", True, "01/02/2027", True], "it did not come back as he wrote it")
-        self.assertEqual(out["again"], [["", False, "", False], False])
+        self.assertEqual(out["back"], [["", False, "", False], True], "the note does not say what waits, or the box is not free")
+        self.assertEqual(out["again"], [["", False, "", True], False], "the reply of his next message left with the one that waited")
         self.assertEqual(out["waits"], ["التانية", True])
         self.assertEqual(out["done"], ["", False])
-        self.assertEqual(out["refused"], ["لحساب موقوف\nوبعدها", False], out)
+        self.assertEqual(out["corrected"], [["مهمة بيوم", True, "01/02/2026", False], True], out)
+        self.assertEqual(out["refused"], ["لحساب موقوف\nوبعدها", True, "01/02/2027", False, False], out)
         rows = self.db.all("SELECT kind, body, reply_to_id FROM staff_messages WHERE from_user=? ORDER BY rowid", (self.ctx.user_id,))
-        self.assertEqual([tuple(r) for r in rows], [("task", "مهمة", first), ("message", "الأولى", None), ("message", "التانية", None)])
+        self.assertEqual([tuple(r) for r in rows], [("task", "مهمة", first), ("message", "الأولى", None), ("message", "التانية", None), ("message", "اتحفظت", None),
+                                                    ("task", "مهمة بيوم", None), ("message", "بعد المهمة", None)])
+
+    def test_what_a_person_typed_is_shown_as_he_typed_it(self):
+        self.write("👍", "العملاء", "\u200b")
+        messages.post(self.db, self.mona, self.ctx.user_id, "👍", task=True)
+        self.write("بعدها")
+        for lang, title in (("ar", "الرسائل والمهام"), ("en", "Messages and tasks")):
+            with self.subTest(lang=lang):
+                with self.db.transaction():
+                    self.db.execute("UPDATE staff_messages SET seen_at=NULL")
+                people.set_prefs(self.db, self.ctx, {"lang": lang})
+                out = self.steps(AS_TYPED)
+                self.assertEqual(out["title"], title)
+                self.assertEqual(out["texts"], ["👍", "العملاء", "\u200b", "👍", "بعدها"])
+                self.assertEqual(out["waits"], [0, "hidden"], "it can never be read, nor what comes after it")
+                self.assertEqual(out["task"], "👍")
+
+    def test_the_page_stays_where_he_writes_and_the_button_takes_him_to_what_came(self):
+        before = self.read_long_ago(20)
+        sizes, steps = ("360x640 top", "390x664 top", "360x740 top", "1366x768 top", "390x844 bottom", "1200x560 right"), {}
+        for size, bar in (z.replace("x", "h").split() for z in sizes):
+            steps[bar + size] = lambda bar=bar: ui_settings.save(self.db, self.ctx, {"topbar": bar})
+            steps[f"w{size}{bar}"] = lambda: self.many(6, "جديدة")
+        out = self.steps(WRITING, 390, before, **steps)
+        self.assertEqual(out["at"], {z: [z.split()[1], True, 0, "بكتب"] for z in sizes})
+
+    def test_what_waits_is_kept_for_the_one_who_wrote_it(self):
+        for name in ("sara", "amal"):
+            people.add_user(self.db, self.ctx, username=name, full_name=name.title(), password=PW, role_code="assistant")
+        self.write("سؤال")
+        people.set_prefs(self.db, self.ctx, {"logout_confirm": "off"})
+        out = self.steps(AWAY)
+        self.assertEqual(out["told"], "رسائلك إلى Mona لم تُرسل (3): افتح المحادثة لإعادة الإرسال")
+        self.assertTrue(out["same"], "the page loaded itself again, and they were lost")
+        self.assertEqual(out["waits"], "(3) «الأولى» · «التانية» · «التالتة»")
+        self.assertEqual((out["order"], out["noteAfter"]), (["الأولى", "التانية", "التالتة", "الرابعة"], ""))
+        self.assertEqual(len(out["asked"]), 1, "signed out over messages on their way, and not a word")
+        self.assertIn("رسايل لسه ما اتبعتتش", out["asked"][0])
+        self.assertEqual((out["colleague"], out["colleagueAsked"]), ("", []), "his colleague sees them")
+        self.assertEqual((out["hisToAmal"], out["his"]), ("(1) «لأمل»", "(2) «سر 2» · «سر 3»"), "lost, or sent in another name")
+        self.assertEqual(out["reload"], ["beforeunload"])
+        rows = self.db.all("SELECT u.username who, m.body FROM staff_messages m JOIN users u ON u.id=m.from_user WHERE u.username<>'mona' ORDER BY m.rowid")
+        self.assertEqual([tuple(r) for r in rows], [("owner", t) for t in ("الأولى", "التانية", "التالتة", "الرابعة", "سر 1", "لأمل", "سر 2", "سر 3")])
+
+    def test_it_opens_at_the_first_unread_one_however_many_and_asks_for_no_page_he_needs_not(self):
+        people.add_user(self.db, self.ctx, username="sara", full_name="Sara", password=PW, role_code="assistant")
+        sara = self.login("sara", PW)
+        for n in range(130):
+            messages.post(self.db, self.ctx, self.mona.user_id, f"مني {n}")
+        self.write("واحدة")
+        for n in range(320):
+            messages.post(self.db, sara, self.ctx.user_id, f"كتير {n}")
+        out = self.steps(PAGES)
+        self.assertEqual(out["mostlyHis"][0], 1, out)
+        self.assertEqual(out["manyUnread"], [3, "كتير 0"], out)

@@ -78,7 +78,8 @@ class TestRows(DocCase):
         from app.procurement import returns
         r = returns.get(self.db, self.ctx, rid)
         t = text(docs.supplier_return_rows("صيدلية تجربة", r, rs.get(self.db, self.ctx.org_id)))
-        for part in ("إذن مرتجع للمورد", "مورد المرتجع التجريبي", "SR-1", "ملاحظة: ملاحظة المورد", "توقيع مندوب المورد"):
+        year, month, _ = self.db.one("SELECT expiry_date e FROM batches WHERE batch_no='SR-1'")["e"].split("-")
+        for part in ("إذن مرتجع للمورد", "مورد المرتجع التجريبي", "SR-1", f"صلاحية {month}/{year}", "ملاحظة: ملاحظة المورد", "توقيع مندوب المورد"):
             self.assertIn(part, t, part)
 
 

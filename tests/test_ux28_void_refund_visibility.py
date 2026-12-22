@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 
 from app.core import notify
+from app.core.clock import local_today
 from app.reports.owner_summary import day_totals, shift_summary
 from app.sales.cash import CashDrawer
 from tests.helpers import OWNER_PW, needs_browser
@@ -89,7 +90,7 @@ class TestShiftSummary(Base):
         self.assertEqual(len(out["voids"]), 0)                      # the first shift's void is not this shift's
         self.assertEqual(out["day"], {"voids": 1, "voids_total": d1["total"], "cash_refunds": 1,
                                       "cash_refunds_total": refund})
-        self.assertIn("إجمالي اليوم", out["text"])
+        self.assertIn(f"إجمالي اليوم {local_today():%d/%m/%Y} ", out["text"])
 
     def test_another_pharmacy_is_never_counted(self):
         _, other = self.second_tenant()

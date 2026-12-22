@@ -358,7 +358,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     last = {r["item_id"]: r["name"] for r in db.all(
         "SELECT pl.item_id, sp.name FROM purchase_invoices p JOIN purchase_invoice_lines pl ON pl.invoice_id=p.id"
         " JOIN suppliers sp ON sp.id=p.supplier_id WHERE p.org_id=? AND p.branch_id=? AND p.status='approved'"
-        " AND pl.item_id IN (SELECT value FROM json_each(?)) ORDER BY p.approved_at",
+        " AND pl.item_id IN (SELECT value FROM json_each(?)) ORDER BY p.approved_at, p.rowid",
         (ctx.org_id, ctx.branch_id, json.dumps([r["id"] for r in rows])))}
     out = []
     for r in rows:

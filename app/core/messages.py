@@ -1108,6 +1108,11 @@ def day_read(value):
     return f"{m[3]}/{m[2]}/{m[1]}" if m else value
 
 
+def month_read(iso: str) -> str:
+    """The same for a stored month: 2026-12 -> 12/2026."""
+    return f"{iso[5:7]}/{iso[:4]}"
+
+
 def moment_read(iso: str) -> str:
     """The same for a stored local moment, with its time: 2026-02-01T13:20:05 -> 01/02/2026 13:20."""
     return f"{day_read(iso[:10])} {iso[11:16]}"
