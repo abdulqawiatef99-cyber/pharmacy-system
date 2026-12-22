@@ -40,7 +40,7 @@ def validate(root: Path, output: Path, *, timeout: int = 300, tests_timeout: int
         steps = [('tests', ['-m', 'unittest', 'discover', '-s', 'tests', '-t', '.']),
                  ('selftest', ['manage.py', 'selftest', '--quick']),
                  ('init', ['manage.py', 'init', '--pharmacy', 'Synthetic release check',
-                           '--username', 'synthetic-owner', '--password', secrets.token_urlsafe(24)]),
+                           '--username', 'synthetic-owner', '--password=' + secrets.token_urlsafe(24)]),      # with =: one in 64 begins with a dash
                  ('verify', ['manage.py', 'verify'])]
         for name, arguments in steps:
             started = time.monotonic()
