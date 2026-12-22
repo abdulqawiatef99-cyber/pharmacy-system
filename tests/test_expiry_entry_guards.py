@@ -515,7 +515,7 @@ class TestCorrectExpiry(Base):
         self.assertIn("غلطة كتابة", json.loads(row["after_json"])["reason"])
         n = self.notices("expiry_corrected")
         self.assertEqual(len(n), 1)
-        self.assertIn("2030-05-31", n[0]["body"])
+        self.assertIn("31/05/2030", n[0]["body"])
         got = rep.stock_report(self.db, self.ctx, today=date(2027, 3, 1), months=6)["expiring"]
         self.assertEqual([(e["batch_no"], e["expiry_date"]) for e in got], [("SLIP1", "2027-05-31")])
 

@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from ..core import notify
 from ..core.errors import ValidationFailed
+from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
@@ -359,7 +360,7 @@ def home(db: Database, ctx: Context) -> dict:
             if n and n["state"] != "later":
                 when = "فات موعده" if n["state"] == "late" else "موعده اليوم" if n["days"] == 0 else f"موعده بعد {n['days']} يوم"
                 out["alerts"].append({"level": "error" if n["state"] == "late" else "warning",
-                                      "text": f"{sc['name']} {when} ({n['due']})", "link": "#/expenses"})
+                                      "text": f"{sc['name']} {when} ({day_read(n['due'])})", "link": "#/expenses"})
     soon5 = (today + timedelta(days=5)).isoformat()
     r = db.one("SELECT count(DISTINCT customer_id) c FROM customer_refills WHERE org_id=? AND"
                " date(coalesce(last_at, created_at), '+' || every_days || ' days') <= ?", (ctx.org_id, soon5))["c"] \

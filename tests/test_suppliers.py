@@ -89,6 +89,12 @@ class TestSuppliers(Base):
                         self.p.get(self.ctx, inv)["invoice"]["version"])
         with self.db.transaction():
             self.db.execute("UPDATE purchase_invoices SET approved_at=datetime(approved_at, '-1 day') WHERE invoice_no='N54000'")
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES ('other', ?, 'فرع آخر')", (self.ctx.org_id,))
+            for no, status, branch in (("C", "cancelled", self.ctx.branch_id), ("B", "approved", "other")):      # newer than both, and neither counts
+                self.db.execute("INSERT INTO purchase_invoices (id, org_id, branch_id, supplier_id, invoice_no, status, source_type, approved_at)"
+                                " VALUES (?,?,?,?,?,?,'manual', datetime('now', '+1 day'))", (no, self.ctx.org_id, branch, self.sid, no, status))
+                self.db.execute("INSERT INTO purchase_invoice_lines (id, org_id, invoice_id, line_no, item_id, raw_name, qty) VALUES (?,?,?,1,?,'x',1)",
+                                ("L" + no, self.ctx.org_id, no, self.pan))
         card.set_shortage(self.db, self.ctx, self.pan, True)
         asked, read = [], type(self.db).all
 

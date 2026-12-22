@@ -38,7 +38,7 @@ def builder_js() -> str:
     start = js.index("const MONTHS_AR = ")
     end = js.index('if (typeof document !== "undefined") {', start)
     esc = 'const esc = (v) => String(v ?? "");\n'   # a pass-through: these values carry no markup characters
-    return (esc + one_line(js, "const isEn = ") + "\n" + one_line(js, "const rangeText = ") + "\n"
+    return (esc + one_line(js, "const MON3 = ") + "\n" + one_line(js, "const isEn = ") + "\n" + one_line(js, "const rangeText = ") + "\n"
             + one_line(js, "const subSpan = ") + "\n" + js[start:end])
 
 
