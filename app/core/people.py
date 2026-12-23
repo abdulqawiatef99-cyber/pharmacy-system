@@ -14,7 +14,7 @@ from .messages import msg
 from .numbers import whole_number
 from .permissions import (APPROVER_ROLES, DEFAULT_ROLES, GROUPS, PERMISSIONS, PIN_LOGIN_ROLES, ROLE_ORDER, Context)
 
-WEAK_PINS = {"1234", "12345", "123456", "4321", "54321", "654321", "1212", "2580", "0852"}
+WEAK_PINS = {"2580", "0852", "102030", "010203"}
 # Wrong PINs typed for one approver in one day of the pharmacy before the approval box closes for him. Only his own
 # password sign-in opens it again; his account, his password and his quick PIN sign-in are never locked (owner 02/12).
 APPROVAL_PINS_A_DAY = 20
@@ -30,10 +30,20 @@ def _member(db: Database, ctx: Context, user_id: str) -> dict:
     return dict(m)
 
 
+def _easy_pin(pin: str) -> bool:
+    """What a colleague tries first: one digit over and over, a run up or down (0123, 987654), a piece that repeats
+    (1212, 123123), pairs (1122, 112233), and a year somebody could be born in or that we are in."""
+    d = [int(c) for c in pin]
+    steps = {b - a for a, b in zip(d, d[1:])}
+    return (pin in WEAK_PINS or len(steps) == 1 and steps <= {0, 1, -1}
+            or any(d == d[:n] * (len(d) // n) for n in (2, 3)) or d[::2] == d[1::2]
+            or len(d) == 4 and 1940 <= int(pin) <= 2039)
+
+
 def _check_pin_format(pin: str) -> None:
-    if not pin.isdigit() or not 4 <= len(pin) <= 6:
+    if not pin.isdecimal() or not 4 <= len(pin) <= 6:
         raise ValidationFailed(msg("auth.pin_length"))
-    if len(set(pin)) == 1 or pin in WEAK_PINS:
+    if _easy_pin(pin):
         raise ValidationFailed(msg("auth.pin_weak"))
 
 
@@ -371,7 +381,7 @@ def reset_password(db: Database, ctx: Context, user_id: str, password: str,
     m = _member(db, ctx, user_id)
     if m["role_code"] == "owner" and user_id != ctx.user_id:
         raise Forbidden("كلمة سر المالك يغيّرها هو فقط", code="owner_locked")
-    problems = security.check_password_policy(password)
+    problems = security.check_password_policy(password, m["username"])
     if problems:
         raise ValidationFailed("؛ ".join(problems))
     with db.transaction():       # failed_logins/locked_until: unused legacy columns, only zeroed here (never a lock)

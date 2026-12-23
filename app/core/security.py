@@ -12,6 +12,8 @@ import hmac
 import os
 import secrets
 
+from .messages import msg
+
 # N=2**15, r=8 -> ~32 MiB per hash; tests lower N via set_cost().
 _COST = {"n": 2 ** 15, "r": 8, "p": 1}
 _MAXMEM = 128 * 1024 * 1024
@@ -56,7 +58,31 @@ def needs_rehash(stored: str) -> bool:
         return True
 
 
-def check_password_policy(password: str) -> list[str]:
+# What everybody tries first: digits alone, a row of the keyboard, the alphabet, one of these words or the person's own
+# sign-in name, with digits around it or without.
+_EASY_WORDS = ("administrator", "password", "iloveyou", "pharmacy", "welcome", "manager", "mohamed", "ahmed", "admin",
+               "الصيدلية", "صيدلية", "محمد", "احمد", "أحمد")
+_ROWS = ("qwertyuiopasdfghjklzxcvbnm", "abcdefghijklmnopqrstuvwxyz", "ضصثقفغعهخحجدشسيبلاتنمكطئءؤرلاىةوزظ",
+         "ابتثجحخدذرزسشصضطظعغفقكلمنهوي")
+
+
+def _letters(text: str) -> str:
+    return "".join(c for c in (text or "").casefold() if c.isalpha())
+
+
+def easy_to_guess(password: str, username: str = "") -> bool:
+    """No letters are left once the easy words and the sign-in name are taken out, or only a piece of a row of keys.
+    «Owner-Pass-2026» passes: it has a word that is none of them."""
+    left = _letters(password)
+    for word in sorted({*_EASY_WORDS, _letters(username)}, key=len, reverse=True):
+        if len(word) >= 3:
+            left = left.replace(word, "")
+    return any(left in row or left in row[::-1] for row in _ROWS)          # nothing left is in every row
+
+
+def check_password_policy(password: str, username: str = "") -> list[str]:
+    """What is wrong with a NEW password, in words for the person who types it. A password already in use is never
+    looked at: nobody is kept out by a rule that came after him."""
     problems = []
     if len(password) < MIN_PASSWORD_LENGTH:
         problems.append(f"كلمة المرور لازم تكون {MIN_PASSWORD_LENGTH} حروف على الأقل")
@@ -64,6 +90,8 @@ def check_password_policy(password: str) -> list[str]:
         problems.append("كلمة المرور لا تبدأ ولا تنتهي بمسافة")
     if len(set(password)) < 4:
         problems.append("كلمة المرور ضعيفة جدًا (حروف متكررة)")
+    elif easy_to_guess(password, username):
+        problems.append(msg("auth.password_easy"))
     return problems
 
 
