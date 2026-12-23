@@ -228,6 +228,24 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
                            details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
 
 
+def _owner(db: Database, con, org_id: str, customer_id: str | None, store_id: str) -> str:
+    """Whose goods an old invoice sold. The hospital's own only when all of it is known: its customer is a branch of the hospital
+    this pharmacy bills, its store had stock when the move was made, and the move, which wrote on every row it took the store
+    the row came from, took none of it. Anything less proves nothing, and the goods are the pharmacy's."""
+    from ..dataimport.estock_db import SOURCE
+    from ..reports import hikma_claim
+    if not store_id or not customer_id or not hikma_claim.bills(db, org_id) or \
+            customer_id not in {v["customer_id"] for v in hikma_claim.settings(db, org_id).values()}:
+        return "pharmacy"
+    move = db.one("SELECT id, json_extract(report, '$.source') source FROM import_runs WHERE org_id=? AND kind='opening_stock'"
+                  " AND source_system=? AND status='applied' AND json_extract(options, '$.step')='stock'", (org_id, SOURCE))
+    table, _, branch = str(move["source"] or "").partition(":") if move else ("", "", "")      # «Product_Amount:3»
+    if not table or not any(_dec(r.get("amount")) for r in _rows(con, table, {"store_id": store_id, "branch_id": _ident(branch)})):
+        return "pharmacy"
+    took = db.one("SELECT 1 FROM import_rows WHERE run_id=? AND json_extract(raw, '$.store_id')=? LIMIT 1", (move["id"], store_id))
+    return "pharmacy" if took else "hospital"
+
+
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     """Everything a return needs, read from the archive (no write). A line's amount counts the unit it was sold in
     (estock_units): 3 sachets of a 24-sachet box are 3 base units at a twenty-fourth of the box's cost, not 72."""
@@ -250,6 +268,8 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
+        cid = customers.get(_ident(h.get("customer_id")))
+        owner = _owner(db, con, ctx.org_id, cid, _ident(h.get("store_id")))
     # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
     old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
@@ -281,16 +301,60 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     paid_cash = max(Decimal(0), (_dec(h.get("bill_cash")) or 0) - (_dec(h.get("money_change")) or 0))
     paid_cash = min(paid_cash, max(Decimal(0), net - card))
     account = max(Decimal(0), net - paid_cash - card)
-    return {"sales_id": sales_id, "day": str(h.get("insert_date") or "")[:10],
-            "customer_id": customers.get(_ident(h.get("customer_id"))), "lines": out_lines,
+    return {"sales_id": sales_id, "day": str(h.get("insert_date") or "")[:10], "customer_id": cid,
+            "owner": owner, "lines": out_lines,
             "parts": {"account": _piasters(account), "cash": _piasters(paid_cash), "card": _piasters(card)},
             "estock_refunded": sum(_piasters(_dec(b.get("total_bill_net")) or Decimal(0)) for b in back_heads)}
 
 
 def _program_history(db: Database, ctx: Context, sales_id: str) -> list[dict]:
+    return _records(db, ctx.org_id, sales_id)
+
+
+def _records(db: Database, org_id: str, sales_id: str) -> list[dict]:
     return [json.loads(r["after_json"]) for r in db.all(
         "SELECT after_json FROM audit_log WHERE org_id=? AND action=? AND entity_type='estock_sale' AND entity_id=?"
-        " ORDER BY rowid", (ctx.org_id, ACTION, sales_id))]
+        " ORDER BY rowid", (org_id, ACTION, sales_id))]
+
+
+def claim_returns(db: Database, org_id: str, customer_id: str | None, lo: str, hi: str) -> list[dict]:
+    """What came back of this customer's old invoices in [lo, hi) and came off his account, one row for each return: its money,
+    the cost the goods had on their invoice, and whose goods they were. The hospital's claim reads it (`hikma_claim.claim`).
+
+    Only the account's part: an old invoice paid at the counter was never claimed, and of one paid in part the goods count
+    by the account's share of the refund."""
+    out = []
+    for r in db.all("SELECT entity_id, after_json, at FROM audit_log WHERE org_id=? AND action=? AND at>=? AND at<?"
+                    " ORDER BY rowid", (org_id, ACTION, lo, hi)):
+        rec = json.loads(r["after_json"])
+        account = int((rec.get("parts") or {}).get("account") or 0)
+        if not customer_id or rec.get("customer_id") != customer_id or account <= 0:
+            continue
+        goods = _goods_of(db, org_id, r["entity_id"], rec["return_id"])
+        cost = sum((Decimal(m["unit_cost"] or 0) * m["qty_delta"] * 100 for m in goods), Decimal(0))
+        # a return written before the claim read them says nothing of whose goods they were: they went onto our own shelf
+        out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "returned_at": r["at"], "value": account,
+                    "cost": cost * account / int(rec["refund"]), "owner": rec.get("owner") or "pharmacy",
+                    "no_cost": not goods or any(not Decimal(m["unit_cost"] or 0) for m in goods)})
+    return out
+
+
+def _goods_of(db: Database, org_id: str, sales_id: str, return_id: str) -> list:
+    """The stock movements one return wrote. They name the invoice and its line, not the return, so all of the invoice's are
+    dealt out to its returns in the order both were written: one for each line a return took, none for a service."""
+    waiting: dict[str, list] = {}
+    for m in db.all("SELECT ref_line_id, qty_delta, unit_cost FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=?"
+                    " ORDER BY rowid", (org_id, REF, sales_id)):
+        waiting.setdefault(m["ref_line_id"], []).append(m)
+    for rec in _records(db, org_id, sales_id):
+        mine = []
+        for key, units in rec["lines"].items():
+            line = waiting.get(key)
+            if line and line[0]["qty_delta"] == int(units):
+                mine.append(line.pop(0))
+        if rec["return_id"] == return_id:
+            return mine
+    return []
 
 
 def returned_units(record: dict, key: str, per_box: int) -> int:
@@ -417,8 +481,11 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             l = inv["lines"][str(k)]
             if l["is_service"]:
                 continue
-            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], l["batch_no"], l["expiry"],
-                                                "day" if l["expiry"] else None)
+            no = l["batch_no"]
+            if inv["owner"] == "hospital" and not no and not l["expiry"]:
+                no = f"HK-{sales_id}-{k}"          # goods with neither would fall among our own untracked stock
+            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], no, l["expiry"],
+                                                "day" if l["expiry"] else None, owner=inv["owner"])
             inventory.post_movement(db, ctx, item_id=l["item_id"], qty_delta=q, movement_type="sale_return",
                                     batch_id=bid, unit_cost=l["unit_cost"], ref_type=REF, ref_id=sales_id,
                                     ref_line_id=str(k), note=f"مرتجع فاتورة إي ستوك {sales_id}: {reason.strip()}")
@@ -439,5 +506,5 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
                      after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
-                            "customer_id": inv["customer_id"]})
+                            "customer_id": inv["customer_id"], "owner": inv["owner"]})
     return out
