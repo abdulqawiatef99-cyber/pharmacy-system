@@ -1299,7 +1299,6 @@ class Sales:
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
                 cost_row = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=?"
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
-                left_at = []                     # [(units, EGP a unit)] of the whole line
                 for a in plan:
                     if not item["is_service"]:
                         inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=-a["qty"],
@@ -1311,9 +1310,8 @@ class Sales:
                                     (new_id(), l["id"], a["batch_id"], a["qty"], a["unit_price"],
                                      (hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
                                      or (cost_row["avg_cost"] if cost_row else None), a["pack_price"], a["pack_size"]))
-                    if per_lot and not item["is_service"]:
-                        left_at += self._at_own_cost(l["id"])
                 gross = line_gross((a["qty"], a) for a in plan)
+                left_at = self._at_own_cost(sid, l["id"]) if per_lot and not item["is_service"] else []
                 disc = discount_of(gross, l["discount_bp"])
                 fixed_part = min(l["discount_amount"], gross - disc)     # stored as applied: line_fixed adds up
                 disc += fixed_part + l["invoice_share"]
@@ -1754,20 +1752,23 @@ class Sales:
             " (SELECT value FROM json_each(?))",
             (ctx.org_id, branch_id, json.dumps([l["item_id"] for l in lines])))}
 
-    def _at_own_cost(self, line_id: str) -> list[tuple[int, str | None]]:
-        """The movement and the allocation this line has just written (the newest rows, under the write lock): the allocation becomes
-        one row for each cost its units left at (ADR-032), every other column the same. The reports, the claim and the return read
-        these rows. Returns [(units, EGP a unit)]."""
-        moved = self.db.one("SELECT id FROM stock_movements ORDER BY rowid DESC LIMIT 1")["id"]
-        row = dict(self.db.one("SELECT * FROM sale_allocations WHERE sale_line_id=? ORDER BY rowid DESC LIMIT 1", (line_id,)))
-        parts = layers.left_at(self.db, moved) or [(row["qty_base"], row["unit_cost"])]
-        for n, (qty, cost) in enumerate(parts):
-            if n == 0:
-                self.db.execute("UPDATE sale_allocations SET qty_base=?, unit_cost=? WHERE id=?", (qty, cost, row["id"]))
-                continue
-            more = {**row, "id": new_id(), "qty_base": qty, "unit_cost": cost}
-            self.db.execute(f"INSERT INTO sale_allocations ({', '.join(more)}) VALUES ({', '.join('?' * len(more))})", tuple(more.values()))
-        return parts
+    def _at_own_cost(self, sale_id: str, line_id: str) -> list[tuple[int, str | None]]:
+        """The allocations this line has just written, as one row for each cost its units left at (ADR-032): the lots stay in their
+        order and every other column as it was. The reports, the claim and the return read these rows. Returns [(units, EGP a
+        unit)] of the line."""
+        rows = [dict(r) for r in self.db.all("SELECT * FROM sale_allocations WHERE sale_line_id=? ORDER BY rowid", (line_id,))]
+        moved = {r["batch_id"]: layers.left_at(self.db, r["id"]) for r in self.db.all(
+            "SELECT id, batch_id FROM stock_movements WHERE ref_type='sale' AND ref_id=? AND ref_line_id=?", (sale_id, line_id))}
+        own = [{**row, "qty_base": qty, "unit_cost": cost} for row in rows
+               for qty, cost in moved.get(row["batch_id"]) or [(row["qty_base"], row["unit_cost"])]]
+        for n, row in enumerate(own):
+            if n < len(rows):                          # over the rows written, first: a return takes the newest row before the others
+                row["id"] = rows[n]["id"]
+                self.db.execute(f"UPDATE sale_allocations SET {', '.join(f'{c}=:{c}' for c in row)} WHERE id=:id", row)
+            else:
+                row["id"] = new_id()
+                self.db.execute(f"INSERT INTO sale_allocations ({', '.join(row)}) VALUES ({', '.join(f':{c}' for c in row)})", row)
+        return [(row["qty_base"], row["unit_cost"]) for row in own]
 
     def _own_costs(self, ctx: Context, s: dict, lines: list) -> tuple[dict[str, list], dict] | None:
         """({line: [(its allocation, [(units, EGP a unit)])]} this open invoice would take from the lots' own layers, those
