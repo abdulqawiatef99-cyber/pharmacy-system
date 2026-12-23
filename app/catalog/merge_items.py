@@ -1,0 +1,319 @@
+"""Two cards of one item made one card. Built switched off (`on`): nothing below changes a thing until the owner opens it.
+
+The card that stays (`kept`) gets what is on the shelf, the barcodes, the codes and the spellings of the card that goes (`gone`).
+The card that goes is stopped, and its code, its label and its name go on finding the item: they answer with the card that stayed.
+The ledger and the old invoices are never rewritten: every lot moves by two movements («تحويل صادر» from one card, «تحويل وارد» to
+the other) at the cost and the price it has, and an old sale stays on the card it was made on; the plan reads both as one item.
+What two cards say differently (strength, shape, maker, pack, the marks of a prescription) stops it: a wrong merge puts one drug
+under another's name. One press takes it all back: what is still on the shelf of the moved lots returns to its own card."""
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+
+from ..core import audit
+from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.permissions import Context
+from ..db import Database, new_id
+from . import matching
+from .normalize import FORM_GROUP, normalize_text, parse_name, strength_norm
+
+KEY = "item_merge"
+REF = "item_merge"                       # the ref_type of the movements
+RIGHTS = ("items.price", "items.write", "inventory.adjust")
+LIKELY = 0.9                             # how close two names are before one card offers the other
+# what points at a card and is not history: (table, the columns that name one row of it)
+POINTERS = (("item_barcodes", ("barcode",)), ("supplier_item_codes", ("supplier_id", "code")), ("item_aliases", ("id",)),
+            ("supplier_list_lines", ("id",)), ("customer_refills", ("id",)))
+
+
+def on(db: Database, org_id: str) -> bool:
+    row = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, KEY))
+    return bool(row) and row["value"] == "1"
+
+
+def set_on(db: Database, ctx: Context, body) -> dict:
+    ctx.require("settings.manage")
+    if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+        raise ValidationFailed("اختر مفتوح أو مقفول", code="invalid")
+    with db.transaction():
+        audit.record(db, ctx, "settings.item_merge", "organization", ctx.org_id, before={"on": on(db, ctx.org_id)}, after={"on": body["on"]})
+        db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET value=excluded.value",
+                   (ctx.org_id, KEY, "1" if body["on"] else "0"))
+    return {"on": on(db, ctx.org_id)}
+
+
+# ------------------------------------------------------------------ the card that stayed, wherever the other is asked for
+def _table(db: Database) -> bool:
+    """0090 applied? A database is upgraded while the program runs, and the old program's move writes one that is older."""
+    return db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_merges'") is not None
+
+
+def pairs(db: Database, org_id: str) -> dict[str, str]:
+    """{the card that went: the card that stayed}, the merges that stand."""
+    if not _table(db):
+        return {}
+    return {r["gone_id"]: r["kept_id"] for r in db.all("SELECT gone_id, kept_id FROM item_merges WHERE org_id=? AND undone_at IS NULL", (org_id,))}
+
+
+def follow(db: Database, org_id: str, rows: list[dict]) -> list[dict]:
+    """The rows a search found, a card that went replaced by the one that stayed (`asked`: the code that was asked for)."""
+    if all(r["status"] == "active" for r in rows):
+        return rows
+    into, out = pairs(db, org_id), {}
+    for r in rows:
+        if r["id"] in into:
+            r = {**dict(db.one("SELECT * FROM items WHERE id=? AND org_id=?", (into[r["id"]], org_id))), "asked": r["code"]}
+        out.setdefault(r["id"], r)
+    return list(out.values())
+
+
+def by_old_name(db: Database, org_id: str, q: str) -> list[dict]:
+    """The cards that stayed, found by the name of the one that went: every word typed is in it."""
+    words = normalize_text(q).split()
+    if not words or not _table(db):
+        return []
+    rows = db.all("SELECT m.kept_id, coalesce(g.name_norm,'')||' '||coalesce(g.name_ar_norm,'') names FROM item_merges m JOIN items g ON g.id=m.gone_id"
+                  " WHERE m.org_id=? AND m.undone_at IS NULL", (org_id,))
+    ids = dict.fromkeys(r["kept_id"] for r in rows if all(w in r["names"] for w in words))
+    return [dict(db.one("SELECT * FROM items WHERE id=? AND org_id=?", (i, org_id))) for i in ids]
+
+
+# ------------------------------------------------------------------ the two cards beside each other
+def _item(db: Database, ctx: Context, item_id):
+    it = db.one("SELECT * FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)) if isinstance(item_id, str) else None
+    if not it or (it["hidden"] and not ctx.can("items.hidden")):
+        raise NotFound("الصنف غير موجود")
+    return it
+
+
+def _says(it) -> dict[str, set]:
+    """What a card says it is: every strength, shape and maker written on it."""
+    read = [parse_name(n) for n in (it["name_en"], it["name_ar"]) if n]
+    return {"التركيز مختلف": {strength_norm(it["strength"]), *(p.strength for p in read)} - {None},
+            "الشكل مختلف": {FORM_GROUP.get(f, f) for f in (it["dosage_form"], *(p.form for p in read)) if f},
+            "الشركة مختلفة": {normalize_text(it["manufacturer"])} - {"", "غير معرفه", "غير معروف", "unknown"},
+            "العدد في الاسم مختلف": {p.pack_count for p in read} - {None}}
+
+
+def _lots(db: Database, org_id: str, item_id: str) -> list:
+    return db.all("SELECT sb.branch_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.expiry_precision, b.public_price, coalesce(b.owner,'pharmacy') owner,"
+                  " EXISTS (SELECT 1 FROM recall_matches r WHERE r.org_id=sb.org_id AND r.batch_id=b.id AND r.status IN ('pending','confirmed')) recalled"
+                  " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id"
+                  " WHERE sb.org_id=? AND sb.item_id=? AND sb.qty<>0 ORDER BY sb.branch_id, b.expiry_date, sb.batch_key", (org_id, item_id))
+
+
+def _loose_price(it) -> int | None:
+    """The price of the units that belong to no lot."""
+    return it["untracked_public_price"] if it["untracked_public_price"] is not None else it["public_price"]
+
+
+def _egp(p: int | None) -> str:
+    return "من غير سعر" if p is None else f"{p // 100:,}.{p % 100:02d}"
+
+
+def _why_not(db: Database, ctx: Context, kept, gone) -> list[str]:
+    """What stops it, in his words. Empty when the two cards can be one."""
+    org, why, name = ctx.org_id, [], lambda it: it["name_ar"] or it["name_en"]
+    if kept["id"] == gone["id"]:
+        return ["اختار صنف تاني غير الصنف ده"]
+    for it in (kept, gone):
+        if it["status"] != "active":
+            why.append(f"«{name(it)}» موقوف أو اتدمج قبل كده")
+    if kept["is_service"] or gone["is_service"]:
+        why.append("الخدمة مابتتدمجش")
+    if (kept["pack_size"], kept["base_unit_name"]) != (gone["pack_size"], gone["base_unit_name"]):
+        why.append(f"العلبة هنا {kept['pack_size']} {kept['base_unit_name']} وهناك {gone['pack_size']} {gone['base_unit_name']}: اظبط العبوة الأول من «صحّح العبوة»")
+    a, b = _says(kept), _says(gone)
+    for what in a:
+        if a[what] and b[what] and not a[what] & b[what] and what != "العدد في الاسم مختلف":
+            why.append(f"{what}: دول صنفين. ولو واحد منهم مكتوب غلط، صحّح بطاقته الأول")
+    for flag, words in (("misuse_risk", "علامة سوء الاستخدام"), ("rx_required", "علامة الروشتة")):
+        if bool(kept[flag]) != bool(gone[flag]):
+            why.append(f"{words} على واحد منهم بس: وحّدها الأول من البطاقتين")
+    if _table(db) and db.one("SELECT 1 FROM item_merges WHERE org_id=? AND kept_id=? AND undone_at IS NULL", (org, gone["id"])):
+        why.append(f"«{name(gone)}» مدموج فيه صنف قبل كده: خليه هو اللي يفضل، أو رجّع الدمج القديم الأول")
+    draft = db.one("SELECT p.invoice_no FROM purchase_invoice_lines l JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
+                   " WHERE l.org_id=? AND l.item_id=? AND p.status='draft' LIMIT 1", (org, gone["id"]))
+    if draft:
+        why.append(f"«{name(gone)}» على فاتورة شراء لسه مفتوحة{' رقم ' + draft['invoice_no'] if draft['invoice_no'] else ''}: اعتمدها أو الغيها الأول")
+    if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (org,)):
+        why.append("فيه جرد مفتوح: اقفله الأول")
+    lots = _lots(db, org, gone["id"])
+    if any(r["qty"] < 0 for r in lots):
+        why.append(f"رصيد «{name(gone)}» بالسالب: اعمله جرد الأول")
+    if any(r["owner"] != "pharmacy" for r in lots):
+        why.append(f"«{name(gone)}» له رصيد في مخزن المستشفى")
+    if any(r["recalled"] for r in lots):
+        why.append(f"«{name(gone)}» عليه تشغيلة مسحوبة: خلّصها الأول")
+    if any(not r["batch_key"] or (not r["batch_no"] and not r["expiry_date"]) for r in lots) and _loose_price(gone) != _loose_price(kept):
+        why.append(f"رصيده من غير تشغيلة بسعر {_egp(_loose_price(gone))} والتاني بسعر {_egp(_loose_price(kept))}: وحّد السعر الأول")
+    return why
+
+
+def _mind(kept, gone, bought: dict) -> list[str]:
+    """What he looks at before he presses; it stops nothing."""
+    out, a, b = [], _says(kept), _says(gone)
+    for what in a:
+        if a[what] and b[what] and a[what] != b[what] and (a[what] & b[what] or what == "العدد في الاسم مختلف"):
+            said = " و".join(str(x) for x in sorted(a[what] | b[what], key=str))
+            out.append(f"{what} ({said}): بص على العلبتين" if what == "العدد في الاسم مختلف" else f"مكتوب بطريقتين ({said}): بص على العلبتين")
+    if kept["public_price"] != gone["public_price"]:
+        out.append("السعر مختلف: العلب اللي هتتنقل هتفضل بسعرها لحد ما تخلص")
+    if (bought[gone["id"]] or "") > (bought[kept["id"]] or ""):
+        out.append("آخر شراء كان على الصنف التاني: الأحسن تفتح بطاقته هو وتدمج ده فيه، عشان تاريخ الموردين يفضل قدامك")
+    return out
+
+
+def likely(db: Database, ctx: Context, item_id) -> dict:
+    """The cards that look like this one: the same name in either writing, and nothing in it that says another box."""
+    for right in RIGHTS:
+        ctx.require(right)
+    it, best = _item(db, ctx, item_id), {}
+    for n in (it["name_en"], it["name_ar"]):
+        for c in matching.fuzzy_candidates(db, ctx.org_id, n, limit=6) if n else ():
+            if c.item_id != it["id"] and c.score >= LIKELY and not c.reasons:
+                best[c.item_id] = max(c.score, best.get(c.item_id, 0))
+    rows = [_item(db, ctx, i) for i in sorted(best, key=lambda i: -best[i])[:4]] if on(db, ctx.org_id) else []
+    return {"likely": [{k: r[k] for k in ("id", "code", "name_en", "name_ar", "pack_size", "base_unit_name")} for r in rows if r["status"] == "active"]}
+
+
+def look(db: Database, ctx: Context, kept_id, gone_id) -> dict:
+    """The two cards beside each other, what would move, and what stops it. Changes nothing."""
+    for right in RIGHTS:
+        ctx.require(right)
+    if not on(db, ctx.org_id):
+        raise Conflict("دمج الأصناف مقفول. صاحب الصيدلية بيفتحه من الإعدادات", code="merge_off")
+    kept, gone = _item(db, ctx, kept_id), _item(db, ctx, gone_id)
+    lots = _lots(db, ctx.org_id, gone["id"])
+    bought = {it["id"]: db.one("SELECT max(p.approved_at) t FROM purchase_invoice_lines l JOIN purchase_invoices p ON p.id=l.invoice_id AND p.org_id=l.org_id"
+                               " WHERE l.org_id=? AND l.item_id=? AND p.status='approved'", (ctx.org_id, it["id"]))["t"] for it in (kept, gone)}
+    card = lambda it, rows: {**{k: it[k] for k in ("id", "code", "name_en", "name_ar", "public_price", "pack_size", "base_unit_name")},      # noqa: E731
+                             "stock": sum(r["qty"] for r in rows), "bought": bought[it["id"]]}
+    why = _why_not(db, ctx, kept, gone)
+    return {"kept": card(kept, _lots(db, ctx.org_id, kept["id"])), "gone": card(gone, lots), "why_not": why, "mind": [] if why else _mind(kept, gone, bought),
+            "units": sum(r["qty"] for r in lots), "barcodes": db.one("SELECT count(*) n FROM item_barcodes WHERE org_id=? AND item_id=?", (ctx.org_id, gone["id"]))["n"]}
+
+
+# ------------------------------------------------------------------ one press, and back
+def _lot_on_kept(db: Database, ctx: Context, kept, gone, lot) -> str | None:
+    """The kept card's lot with this number, this date and this price, made when it has none: a box keeps the price it was sold at."""
+    from ..inventory import service as inv
+    if not lot["batch_key"] or (not lot["batch_no"] and not lot["expiry_date"]):
+        return None
+    price = lot["public_price"] if lot["public_price"] is not None else gone["public_price"]
+    rows = db.all("SELECT id, public_price FROM batches WHERE org_id=? AND item_id=? AND batch_no=? AND expiry_date IS ? AND coalesce(owner,'pharmacy')='pharmacy'"
+                  " ORDER BY price_variant, rowid", (ctx.org_id, kept["id"], lot["batch_no"], lot["expiry_date"]))
+    for r in rows:
+        if (r["public_price"] if r["public_price"] is not None else kept["public_price"]) == price:
+            return r["id"]
+    follows = lot["public_price"] is None and price == kept["public_price"] and not rows            # it follows the card's price, as before
+    return inv.get_or_create_batch(db, ctx, kept["id"], lot["batch_no"], lot["expiry_date"], lot["expiry_precision"], public_price=None if follows else price)
+
+
+def _move(db: Database, ctx: Context, run: str, src: str, dst: str, branch: str, src_lot: str, dst_lot: str, qty: int, cost: str | None) -> None:
+    from ..inventory import service as inv
+    for item, lot, delta, kind in ((src, src_lot, -qty, "transfer_out"), (dst, dst_lot, qty, "transfer_in")):
+        inv.post_movement(db, ctx, item_id=item, qty_delta=delta, movement_type=kind, batch_id=lot or None, unit_cost=Decimal(cost) if cost is not None else None,
+                          ref_type=REF, ref_id=run, branch_id=branch, note="دمج صنفين")
+
+
+def merge(db: Database, ctx: Context, kept_id, gone_id, units) -> dict:
+    """`units`: what the screen said would move; another number means the shelf changed since, and he looks again."""
+    run, moved = new_id(), {"lots": [], "names": []}
+    with db.transaction():
+        seen = look(db, ctx, kept_id, gone_id)
+        kept, gone = _item(db, ctx, kept_id), _item(db, ctx, gone_id)
+        if seen["why_not"]:
+            raise Conflict("مايتدمجوش: " + "، و".join(seen["why_not"]), code="merge_refused")
+        if units != seen["units"]:
+            raise Conflict("الرصيد اتغيّر من ساعة ما ظهر. بص على الصنفين تاني", code="merge_changed")
+        for lot in _lots(db, ctx.org_id, gone["id"]):
+            c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?", (ctx.org_id, lot["branch_id"], gone["id"]))
+            line = [lot["branch_id"], lot["batch_key"], _lot_on_kept(db, ctx, kept, gone, lot) or "", lot["qty"], c["avg_cost"] if c else None]
+            _move(db, ctx, run, gone["id"], kept["id"], *line)
+            moved["lots"].append(line)
+        for table, key in POINTERS:
+            rows = db.all(f"SELECT {', '.join(key)} FROM {table} WHERE org_id=? AND item_id=?"
+                          + (" AND customer_id NOT IN (SELECT customer_id FROM customer_refills WHERE item_id=?)" if table == "customer_refills" else ""),
+                          (ctx.org_id, gone["id"], *((kept["id"],) if table == "customer_refills" else ())))
+            moved[table] = [list(r) for r in rows]
+            _point(db, ctx.org_id, table, key, moved[table], gone["id"], kept["id"])
+        for n in (gone["name_en"], gone["name_ar"]):               # an invoice that writes the old card's name finds the item
+            norm = normalize_text(n)
+            if norm and not db.one("SELECT 1 FROM item_aliases WHERE org_id=? AND supplier_key='' AND alias_norm=?", (ctx.org_id, norm)):
+                moved["names"].append(new_id())
+                db.execute("INSERT INTO item_aliases (id, org_id, item_id, supplier_key, alias_norm, alias_raw, source, created_by) VALUES (?,?,?,'',?,?,'manual',?)",
+                           (moved["names"][-1], ctx.org_id, kept["id"], norm, n, ctx.user_id))
+        if gone["shortage_at"] and not kept["shortage_at"]:
+            db.execute("UPDATE items SET shortage_at=?, shortage_by=? WHERE id=? AND org_id=?", (gone["shortage_at"], gone["shortage_by"], kept["id"], ctx.org_id))
+        db.execute("UPDATE items SET status='inactive' WHERE id=? AND org_id=?", (gone["id"], ctx.org_id))
+        db.execute("INSERT INTO item_merges (id, org_id, gone_id, kept_id, moved, created_by) VALUES (?,?,?,?,?,?)", (run, ctx.org_id, gone["id"], kept["id"], json.dumps(moved), ctx.user_id))
+        audit.record(db, ctx, "item.merge", "item", gone["id"], before={"code": gone["code"], "name": gone["name_en"] or gone["name_ar"], "units": units},
+                     after={"merge": run, "into": kept["id"], "code": kept["code"], "name": kept["name_en"] or kept["name_ar"]})
+    matching.invalidate(ctx.org_id)
+    return {"merge": run, "units": units}
+
+
+def _point(db: Database, org_id: str, table: str, key: tuple, rows: list, was: str, now: str) -> None:
+    for r in rows:
+        db.execute(f"UPDATE {table} SET item_id=? WHERE org_id=? AND item_id=? AND " + " AND ".join(f"{k}=?" for k in key), (now, org_id, was, *r))
+
+
+def undo(db: Database, ctx: Context, run) -> dict:
+    """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed. The switch does not
+    hold it back: a merge that was done can always be undone."""
+    for right in RIGHTS:
+        ctx.require(right)
+    m = db.one("SELECT * FROM item_merges WHERE id=? AND org_id=? AND undone_at IS NULL", (run, ctx.org_id)) if isinstance(run, str) else None
+    if not m:
+        raise NotFound("الدمج ده مش موجود أو رجع قبل كده", code="merge_gone")
+    from ..inventory import service as inv
+    kept, gone, back, units = m["kept_id"], m["gone_id"], 0, 0
+    with db.transaction():
+        if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (ctx.org_id,)):
+            raise Conflict("فيه جرد مفتوح: اقفله الأول", code="merge_refused")
+        moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (run,))["moved"])
+        for branch, src, dst, qty, cost in moved["lots"]:
+            n = min(qty, max(inv.batch_qty(db, ctx.org_id, branch, kept, dst or None), 0))
+            if n:
+                _move(db, ctx, run, kept, gone, branch, dst, src, n, cost)
+            back, units = back + n, units + qty
+        for table, key in POINTERS:
+            _point(db, ctx.org_id, table, key, moved[table], kept, gone)
+        for i in moved["names"]:
+            db.execute("DELETE FROM item_aliases WHERE org_id=? AND item_id=? AND id=?", (ctx.org_id, kept, i))
+        db.execute("UPDATE items SET status='active' WHERE id=? AND org_id=?", (gone, ctx.org_id))
+        db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (ctx.user_id, run))
+        audit.record(db, ctx, "item.merge_undo", "item", gone, before={"merge": run, "into": kept}, after={"units": back, "stayed": units - back})
+    matching.invalidate(ctx.org_id)
+    return {"units": back, "stayed": units - back}
+
+
+def arrived(db: Database, ctx: Context, item_id: str, branch: str, lot: str | None, qty: int, cost: Decimal | None) -> None:
+    """Units that came to a card that went (an old sale returned): they go on to the card that stayed, in the same transaction."""
+    m = db.one("SELECT * FROM item_merges WHERE org_id=? AND gone_id=? AND undone_at IS NULL", (ctx.org_id, item_id)) if _table(db) else None
+    if not m:
+        return
+    if qty < 0:
+        name = db.one("SELECT coalesce(name_ar, name_en) n FROM items WHERE id=?", (m["kept_id"],))["n"]
+        raise Conflict(f"الصنف ده اتدمج في «{name}» ورصيده بقى عليه. رجّع الدمج الأول، أو اعمل الحركة من الصنف التاني", code="merged_item")
+    kept, gone = _item(db, ctx, m["kept_id"]), _item(db, ctx, item_id)
+    b = next(r for r in _lots(db, ctx.org_id, item_id) if r["branch_id"] == branch and r["batch_key"] == (lot or ""))
+    line = [branch, lot or "", _lot_on_kept(db, ctx, kept, gone, b) or "", qty, str(cost) if cost is not None else None]
+    _move(db, ctx, m["id"], gone["id"], kept["id"], *line)
+    moved = json.loads(m["moved"])
+    moved["lots"].append(line)
+    db.execute("UPDATE item_merges SET moved=? WHERE id=?", (json.dumps(moved), m["id"]))
+
+
+def of_card(db: Database, ctx: Context, item_id: str) -> dict:
+    """What a card shows: the card it went into, or the cards that came into it, and whether another may."""
+    if not _table(db):
+        return {}
+    name = "coalesce(i.name_ar, i.name_en) name, i.code"
+    into = db.one(f"SELECT m.id, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.kept_id WHERE m.org_id=? AND m.gone_id=? AND m.undone_at IS NULL", (ctx.org_id, item_id))
+    may = all(ctx.can(r) for r in RIGHTS)
+    here = db.all(f"SELECT m.id, m.created_at at, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.gone_id"
+                  " WHERE m.org_id=? AND m.kept_id=? AND m.undone_at IS NULL ORDER BY m.rowid DESC", (ctx.org_id, item_id)) if may else []
+    return {"merged_into": dict(into) if into else None, "merged_here": [dict(r) for r in here], "may_merge": may and on(db, ctx.org_id)}

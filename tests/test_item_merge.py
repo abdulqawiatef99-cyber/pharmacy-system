@@ -1,0 +1,359 @@
+"""Two cards of one item made one (the owner's list of 23/12/2026; built switched off): the ledger is never rewritten, both codes go
+on finding the item, and one press takes it back. Invented items only."""
+import unittest
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+
+from app.catalog import matching, merge_items as mg, service as cat
+from app.catalog.card import card
+from app.catalog.search import search
+from app.core.clock import local_today
+from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.db import new_id
+from app.inventory import service as inv
+from app.inventory.counting import Counting
+from app.procurement import demand
+from app.sales.cash import CashDrawer
+from app.sales.service import Sales
+from tests.helpers import OWNER_PW, needs_browser
+from tests.pos_browser import LOGIN, run_node
+from tests.test_api import H, APICase
+
+FAR, FARTHER = (local_today().replace(day=28) + timedelta(days=d) for d in (400, 500))
+
+
+class Two(APICase):
+    """`kept`: 10 units of lot B1 at a cost of 15. `gone`: 6 units of the same lot at 18, and 3 of lot B9."""
+
+    def setUp(self):
+        super().setUp()
+        self.kept = self.item("701", name_en="Zanmerge 500mg 24 tab", public_price=4000)
+        self.gone = self.item("702", name_ar="زانميرج 500 مجم 24 قرص", public_price=4000)
+        self.stock(self.kept, "B1", FAR, 10, "15")
+        self.b1, self.b9 = self.stock(self.gone, "B1", FAR, 6, "18"), self.stock(self.gone, "B9", FARTHER, 3, "18")
+        cat.add_barcode(self.db, self.ctx, self.gone, "6221000012341")
+        self.sup = self.db.one("SELECT id FROM suppliers")["id"]
+        cat.set_supplier_code(self.db, self.ctx, self.sup, "S-9", self.gone)
+        cat.add_alias(self.db, self.ctx, self.gone, "ZANMRG 500 F/C TAB", supplier_id=self.sup)
+        mg.set_on(self.db, self.ctx, {"on": True})
+
+    def item(self, code, **data):
+        return cat.create_item(self.db, self.ctx, {"code": code, "pack_size": 2, "base_unit_name": "شريط", **data}, force=True)
+
+    def stock(self, item, no, day, qty, cost, price=None):
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, item, no, day and day.isoformat(), "day" if day else None, public_price=price)
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, batch_id=lot, movement_type="purchase", unit_cost=Decimal(cost))
+        return lot
+
+    def lots(self, item):
+        return {(r["batch_no"], r["expiry_date"], r["public_price"]): r["qty"] for r in mg._lots(self.db, self.ctx.org_id, item)}
+
+    def cost(self, item):
+        return Decimal(self.db.one("SELECT avg_cost c FROM item_costs WHERE item_id=?", (item,))["c"])
+
+    def merge(self, kept=None, gone=None):
+        k, g = kept or self.kept, gone or self.gone
+        return mg.merge(self.db, self.ctx, k, g, mg.look(self.db, self.ctx, k, g)["units"])
+
+    def why(self, kept=None, gone=None):
+        return mg.look(self.db, self.ctx, kept or self.kept, gone or self.gone)["why_not"]
+
+    def sell(self, item, units):
+        s = Sales(self.db)
+        if not self.db.one("SELECT 1 FROM cash_shifts WHERE status='open'"):
+            CashDrawer(self.db).open(self.ctx, 0)
+        sid = s.create(self.ctx)
+        d = s.add_line(self.ctx, sid, item, units=units)
+        return s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={i: "ok" for i in range(len(s.safety_check(self.ctx, sid)))})
+
+    def found(self, q, **kw):
+        return [i["id"] for i in search(self.db, self.ctx, q, **kw)["items"]]
+
+    def everything(self):
+        """All that a merge touches, lot by lot (a balance that went to nothing is as if it never was)."""
+        tables = {t: sorted(map(repr, map(tuple, self.db.all(f"SELECT * FROM {t}")))) for t in ("items", "item_barcodes", "supplier_item_codes", "item_aliases", "customer_refills")}
+        return tables, {i: (self.lots(i), self.cost(i)) for i in (self.kept, self.gone)}
+
+
+class TestOneItem(Two):
+    def test_the_shelf_moves_and_nothing_old_is_rewritten(self):
+        old = self.sell(self.gone, 1)
+        ledger = [tuple(r) for r in self.db.all("SELECT * FROM stock_movements ORDER BY rowid")]
+        value = 10 * Decimal(15) + 8 * Decimal(18)
+        run = self.merge()["merge"]
+        self.assertEqual(self.lots(self.kept), {("B1", FAR.isoformat(), None): 15, ("B9", FARTHER.isoformat(), None): 3})
+        self.assertEqual(self.lots(self.gone), {})
+        self.assertAlmostEqual(self.cost(self.kept) * 18, value, delta=Decimal("0.0001"))                    # the money on the shelf is the same
+        self.assertEqual([tuple(r) for r in self.db.all("SELECT * FROM stock_movements ORDER BY rowid LIMIT ?", (len(ledger),))], ledger)
+        self.assertEqual({(r["movement_type"], r["ref_type"], r["ref_id"]) for r in self.db.all("SELECT * FROM stock_movements ORDER BY rowid DESC LIMIT 4")},
+                         {("transfer_out", "item_merge", run), ("transfer_in", "item_merge", run)})
+        self.assertEqual(self.db.one("SELECT item_id FROM sale_lines WHERE sale_id=?", (old["id"],))["item_id"], self.gone)
+        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+
+    def test_a_box_keeps_the_price_it_was_sold_at(self):
+        cat.update_item(self.db, self.ctx, self.gone, {"public_price": 4500})
+        self.stock(self.gone, "B7", FAR, 2, "18", price=4200)
+        self.merge()
+        self.assertEqual(self.lots(self.kept), {("B1", FAR.isoformat(), None): 10, ("B1", FAR.isoformat(), 4500): 6, ("B9", FARTHER.isoformat(), 4500): 3, ("B7", FAR.isoformat(), 4200): 2})
+
+    def test_both_codes_the_label_and_the_old_name_find_it(self):
+        asked = ("702", "6221000012341", self.gone[-12:], "زانميرج")
+        self.assertEqual([self.found(q) for q in asked], [[self.gone]] * 4)
+        self.merge()
+        self.assertEqual([self.found(q) for q in (*asked, "701", "Zanmerge")], [[self.kept]] * 6)
+        self.assertEqual([self.found(q, scan=True) for q in ("702", "6221000012341", self.gone[-12:])], [[self.kept]] * 3)
+        for line in ({"raw_name": "ZANMRG 500 F/C TAB"}, {"raw_name": "x", "raw_code": "S-9"}, {"raw_name": "x", "raw_barcode": "6221000012341"}, {"raw_name": "زانميرج 500 مجم 24 قرص"}):
+            self.assertEqual(matching.match_line(self.db, self.ctx.org_id, supplier_id=self.sup, **line).item_id, self.kept, line)
+        self.assertEqual((card(self.db, self.ctx, self.gone)["merged_into"]["item_id"], [m["code"] for m in card(self.db, self.ctx, self.kept)["merged_here"]]), (self.kept, ["702"]))
+
+    def test_a_code_with_a_twin_of_its_own(self):
+        other = self.item("E702", name_en="Zanother 10 tab")
+        self.merge()
+        self.assertEqual((self.found("702"), self.found("702", scan=True), self.found("E702")), ([self.kept], [self.kept], [other]))
+
+    def test_what_was_sold_on_both_is_the_items_demand(self):
+        end = local_today().replace(day=1) - timedelta(days=1)
+        with self.db.transaction():
+            for item, n in ((self.kept, 8), (self.gone, 6)):
+                self.db.execute("INSERT INTO consumption_history (id, org_id, branch_id, item_id, period_start, period_end, qty_base, source) VALUES (?,?,?,?,?,?,?,'manual')",
+                                (new_id(), self.ctx.org_id, self.ctx.branch_id, item, end.replace(day=1).isoformat(), end.isoformat(), n))
+        said = lambda: {i: v[end.isoformat()[:7]] for i, v in demand.monthly(self.db, self.ctx, months=3)["items"].items()}      # noqa: E731
+        self.assertEqual(said(), {self.kept: {"units": 8, "events": 4}, self.gone: {"units": 6, "events": 3}})
+        run = self.merge()["merge"]
+        self.assertEqual(said(), {self.kept: {"units": 14, "events": 7}})
+        self.assertEqual(demand.monthly(self.db, self.ctx, months=3, item_id=self.kept)["items"], demand.monthly(self.db, self.ctx, months=3)["items"])
+        mg.undo(self.db, self.ctx, run)
+        self.assertEqual(said()[self.gone], {"units": 6, "events": 3})
+
+
+class TestTheWayBack(Two):
+    def test_everything_as_it_was(self):
+        cat.update_item(self.db, self.ctx, self.gone, {"public_price": 4500})
+        with self.db.transaction():
+            customer = new_id()
+            self.db.execute("INSERT INTO customers (id, org_id, name) VALUES (?,?,'ع')", (customer, self.ctx.org_id))
+            self.db.execute("INSERT INTO customer_refills (id, org_id, customer_id, item_id, qty_base) VALUES (?,?,?,?,2)", (new_id(), self.ctx.org_id, customer, self.gone))
+        before = self.everything()
+        run = self.merge()["merge"]
+        self.assertNotEqual(self.everything(), before)
+        self.assertEqual(self.db.one("SELECT item_id i FROM customer_refills")["i"], self.kept)
+        mg.set_on(self.db, self.ctx, {"on": False})                                     # the switch never holds the way back
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 9, "stayed": 0})
+        self.assertEqual(self.everything(), before)
+        self.assertEqual((self.found("702"), inv.verify_balances(self.db, self.ctx.org_id)), ([self.gone], []))
+        with self.assertRaises(NotFound):
+            mg.undo(self.db, self.ctx, run)
+        self.assertEqual([r["action"] for r in self.db.all("SELECT action FROM audit_log WHERE action LIKE 'item.merge%' ORDER BY seq")], ["item.merge", "item.merge_undo"])
+
+    def test_what_was_sold_since_stays_sold(self):
+        cat.update_item(self.db, self.ctx, self.gone, {"public_price": 4500})
+        run = self.merge()["merge"]
+        self.sell(self.kept, 13)                                                         # the ten of lot B1 at the old price, and three of the six that came
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 6, "stayed": 3})
+        self.assertEqual((sum(self.lots(self.kept).values()), sum(self.lots(self.gone).values())), (0, 6))
+        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+
+    def test_an_old_sale_returned_goes_on_to_the_card_that_stayed(self):
+        old = self.sell(self.gone, 2)
+        run = self.merge()["merge"]
+        s = Sales(self.db)
+        s.return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
+        self.assertEqual((sum(self.lots(self.kept).values()), self.lots(self.gone)), (19, {}))
+        self.assertEqual(self.db.one("SELECT sum(qty_delta) n FROM stock_movements WHERE item_id=? AND movement_type='sale_return'", (self.gone,))["n"], 2)
+        self.assertEqual((mg.undo(self.db, self.ctx, run), sum(self.lots(self.gone).values()), sum(self.lots(self.kept).values())), ({"units": 9, "stayed": 0}, 9, 10))
+        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+
+    def test_the_card_that_went_is_left_alone(self):
+        self.merge()
+        with self.assertRaises(Conflict) as e, self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=-1, batch_id=self.b1, movement_type="purchase_reversal", unit_cost=Decimal(18))
+        self.assertEqual(e.exception.code, "merged_item")
+        with self.assertRaises(Conflict) as e:
+            cat.update_item(self.db, self.ctx, self.gone, {"status": "active"})
+        self.assertEqual(e.exception.code, "merged_item")
+        cat.update_item(self.db, self.ctx, self.kept, {"status": "inactive"})
+        self.assertEqual(cat.update_item(self.db, self.ctx, self.kept, {"status": "active"})["status"], "active")      # any other card sleeps and wakes as before
+
+
+class TestWhatStopsIt(Two):
+    def refused(self, words, kept=None, gone=None):
+        why = self.why(kept, gone)
+        self.assertEqual(len(why), 1, why)
+        self.assertIn(words, why[0])
+        before = self.everything()
+        with self.assertRaises(Conflict) as e:
+            self.merge(kept, gone)
+        self.assertEqual((e.exception.code, self.everything()), ("merge_refused", before))
+
+    def test_two_cards_that_say_two_things(self):
+        for words, data in (("التركيز مختلف", {"name_en": "Zanmerge 250mg 24 tab"}), ("الشكل مختلف", {"name_en": "Zanmerge 500mg syrup"}), ("العلبة هنا 2 شريط وهناك 3 شريط", {"name_en": "Zanmerge 500mg", "pack_size": 3}),
+                            ("علامة سوء الاستخدام", {"name_en": "Zanmerge 500mg 10 tab", "misuse_risk": True}), ("علامة الروشتة", {"name_en": "Zanmerge 500mg 12 tab", "rx_required": True}),
+                            ("الخدمة مابتتدمجش", {"name_en": "Zanmerge 500mg 14 tab", "is_service": True})):
+            self.refused(words, gone=self.item(new_id()[-6:], public_price=4000, **data))
+        self.refused("صنف تاني", gone=self.kept)
+        a, b = (self.item(c, name_en=f"Zanmaker {c} tab", manufacturer=m) for c, m in (("801", "ZanCo"), ("802", "OtherCo")))
+        self.refused("الشركة مختلفة", a, b)
+
+    def test_what_he_looks_at_before_he_presses(self):
+        mind = lambda g: mg.look(self.db, self.ctx, self.kept, g)["mind"]      # noqa: E731
+        self.assertEqual(mind(self.gone), [])
+        self.assertEqual(mind(self.item("901", name_en="Zanmerge 500mg 20 tab", public_price=4000)), ["العدد في الاسم مختلف (20 و24): بص على العلبتين"])
+        self.assertEqual(mind(self.item("902", name_en="Zanmerge 500mg 24 tab x", name_ar="زانميرج 250 مجم 24 قرص", public_price=4000)), ["مكتوب بطريقتين (250mg و500mg): بص على العلبتين"])
+        cat.update_item(self.db, self.ctx, self.gone, {"public_price": 4500})
+        with self.db.transaction():
+            bought = new_id()
+            self.db.execute("INSERT INTO purchase_invoices (id, org_id, branch_id, supplier_id, invoice_no, status, source_type, approved_at) VALUES (?,?,?,?,'78','approved','manual','2026-12-01T10:00:00.000Z')", (bought, self.ctx.org_id, self.ctx.branch_id, self.sup))
+            self.db.execute("INSERT INTO purchase_invoice_lines (id, invoice_id, org_id, line_no, raw_name, item_id, qty, bonus_qty, match_status) VALUES (?,?,?,1,'x',?,1,0,'confirmed')", (new_id(), bought, self.ctx.org_id, self.gone))
+        self.assertEqual([m.split(":")[0] for m in mind(self.gone)], ["السعر مختلف", "آخر شراء كان على الصنف التاني"])
+
+    def test_the_card_offers_the_one_that_looks_like_it(self):
+        self.item("911", name_en="Zanmerge 250mg 24 tab"), self.item("912", name_en="Zanother 500mg 24 tab")
+        self.assertEqual([x["code"] for x in mg.likely(self.db, self.ctx, self.kept)["likely"]], ["702"])        # the other writing, the same box
+        self.assertEqual([x["code"] for x in mg.likely(self.db, self.ctx, self.gone)["likely"]], ["701"])
+        self.merge()
+        self.assertEqual(mg.likely(self.db, self.ctx, self.kept)["likely"], [])
+
+    def test_what_is_not_finished(self):
+        with self.db.transaction():
+            draft = new_id()
+            self.db.execute("INSERT INTO purchase_invoices (id, org_id, branch_id, supplier_id, invoice_no, status, source_type) VALUES (?,?,?,?,'77','draft','manual')", (draft, self.ctx.org_id, self.ctx.branch_id, self.sup))
+            self.db.execute("INSERT INTO purchase_invoice_lines (id, invoice_id, org_id, line_no, raw_name, item_id, qty, bonus_qty, match_status) VALUES (?,?,?,1,'x',?,1,0,'confirmed')", (new_id(), draft, self.ctx.org_id, self.gone))
+        self.refused("فاتورة شراء لسه مفتوحة رقم 77")
+        with self.db.transaction():
+            self.db.execute("UPDATE purchase_invoices SET status='cancelled' WHERE id=?", (draft,))
+        count = Counting(self.db).create(self.ctx, title="جرد", scope="full")
+        self.refused("جرد مفتوح")
+        Counting(self.db).cancel(self.ctx, count)
+        self.assertEqual(self.why(), [])
+
+    def test_stock_that_cannot_move_as_it_is(self):
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (self.b9,))
+        self.refused("مخزن المستشفى")
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET owner='pharmacy' WHERE id=?", (self.b9,))
+        self.stock(self.gone, None, None, 4, "18")                                         # units of no lot: they have no price of their own
+        self.assertEqual(self.why(), [])
+        cat.update_item(self.db, self.ctx, self.gone, {"public_price": 4500})
+        self.refused("من غير تشغيلة بسعر 45.00 والتاني بسعر 40.00")
+        cat.update_item(self.db, self.ctx, self.gone, {"public_price": 4000})
+        run = self.merge()["merge"]
+        self.assertEqual(sum(self.lots(self.kept).values()), 23)
+        mg.undo(self.db, self.ctx, run)
+        self.assertEqual(sum(self.lots(self.gone).values()), 13)
+
+    def test_one_merge_at_a_time_through_a_card(self):
+        third = self.item("703", name_en="Zanmerge 500mg tab", public_price=4000)
+        self.merge()
+        self.assertIn("مدموج فيه صنف قبل كده", self.why(third, self.kept)[0])
+        self.assertIn("موقوف أو اتدمج قبل كده", self.why(third, self.gone)[0])
+        self.merge(self.kept, third)                                                       # two cards into one: that is all right
+        self.assertEqual(self.found("703"), [self.kept])
+
+    def test_off_and_who_may_and_a_shelf_that_changed(self):
+        with self.assertRaises(Conflict) as e:
+            mg.merge(self.db, self.ctx, self.kept, self.gone, 8)                             # the screen said another number
+        self.assertEqual(e.exception.code, "merge_changed")
+        for gone in mg.RIGHTS:
+            weak = replace(self.ctx, permissions=self.ctx.permissions - {gone})
+            for do in (lambda: mg.look(self.db, weak, self.kept, self.gone), lambda: mg.merge(self.db, weak, self.kept, self.gone, 9), lambda: mg.undo(self.db, weak, "x")):
+                with self.assertRaises(Forbidden):
+                    do()
+        other = self.second_tenant()[1]
+        mg.set_on(self.db, other, {"on": True})
+        run = self.merge()["merge"]
+        for do in (lambda: mg.look(self.db, other, self.kept, self.gone), lambda: mg.undo(self.db, other, run), lambda: mg.look(self.db, self.ctx, self.kept, None)):
+            with self.assertRaises(NotFound):
+                do()
+        mg.undo(self.db, self.ctx, run)
+        mg.set_on(self.db, self.ctx, {"on": False})
+        before = self.everything()
+        for do in (lambda: mg.look(self.db, self.ctx, self.kept, self.gone), lambda: mg.merge(self.db, self.ctx, self.kept, self.gone, 9)):
+            with self.assertRaises(Conflict) as e:
+                do()
+            self.assertEqual(e.exception.code, "merge_off")
+        self.assertEqual((self.everything(), card(self.db, self.ctx, self.kept)["may_merge"]), (before, False))
+        for bad in (None, {}, {"on": 1}, {"on": "true"}):
+            with self.assertRaises(ValidationFailed):
+                mg.set_on(self.db, self.ctx, bad)
+
+    def test_a_hidden_card(self):
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (self.gone,))
+        with self.assertRaises(NotFound):
+            mg.look(self.db, replace(self.ctx, permissions=self.ctx.permissions - {"items.hidden"}), self.kept, self.gone)
+
+
+SCREEN = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, kept, shot] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const out = {}, errors = []; p.on('pageerror', (e) => errors.push(String(e)));
+  await p.evaluate(async () => { const { user, organization } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); });
+  const words = async (l) => (await l.innerText()).replace(/\s+/g, ' ').trim();
+  await p.setViewportSize({ width: 1366, height: 768 });
+  await p.goto(base + '/#/items/' + kept); await p.reload();
+  await p.locator('#altBox').waitFor({ state: 'attached' });
+  out.off = await p.locator('#mgQ').count();
+  await p.goto(base + '/#/users');
+  await p.locator('#mgOn').check();
+  if (shot) await p.locator('section.panel:has(#mgOn)').screenshot({ path: shot + '-setting.png' });
+  await Promise.all([p.waitForResponse((r) => r.url().endsWith('/item-merge') && r.request().method() === 'PUT'), p.locator('#mgSave').click()]);
+  await p.goto(base + '/#/items/' + kept); await p.reload();
+  out.likely = await words(p.locator('#mgList [data-other]').first());
+  await p.locator('#mgQ').fill('يااا');
+  await p.locator('#mgList .muted').waitFor();
+  await p.locator('#mgQ').fill('702');
+  await p.locator('#mgList [data-other]').first().click();
+  await p.locator('#mgGo').waitFor();
+  out.look = await words(p.locator('#mgLook'));
+  if (shot) await p.locator('#mergeBox').screenshot({ path: shot + '-look.png' });
+  await p.locator('#mgGo').click();
+  await p.locator('[data-unmerge]').waitFor();
+  out.here = await words(p.locator('#mergeBox .row').first());
+  out.stock = await words(p.locator('.totals > div').first());
+  await p.setViewportSize({ width: 390, height: 844 });
+  out.over = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  if (shot) await p.locator('#mergeBox').screenshot({ path: shot + '-390.png' });
+  await p.locator('[data-unmerge]').click();
+  await p.locator('[data-unmerge]').waitFor({ state: 'detached' });
+  out.back = await words(p.locator('.totals > div').first());
+  out.errors = errors;
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestTheScreen(Two):
+    def test_look_press_and_back(self):
+        import os
+        mg.set_on(self.db, self.ctx, {"on": False})
+        before = self.everything()
+        out = run_node(self, SCREEN, "owner", OWNER_PW, self.kept, os.environ.get("PHARM_SHOTS", ""))
+        self.assertEqual((out["errors"], out["off"]), ([], 0))
+        self.assertIn("702", out["likely"])
+        self.assertIn("الكود 701 702", out["look"])
+        self.assertIn("كود 702", out["here"])
+        self.assertEqual((out["stock"].split(" لا يوجد")[0], out["back"].split(" لا يوجد")[0]), ("الرصيد 9 علبة + 1 شريط", "الرصيد 5 علبة"))
+        self.assertLessEqual(out["over"], 0)
+        self.assertEqual(self.everything(), before)
+
+    def test_the_routes(self):
+        for method, url in (("get", f"/api/items/{self.kept}/merge"), ("post", f"/api/items/{self.kept}/merge"), ("post", "/api/item-merges/x/undo"), ("get", "/api/settings/item-merge")):
+            self.assertEqual(getattr(self.c, method)(url, headers=H).status_code, 401)
+        self.http_login()
+        seen = self.c.get(f"/api/items/{self.kept}/merge?with={self.gone}", headers=H).json()
+        self.assertEqual((seen["units"], seen["why_not"], seen["barcodes"]), (9, [], 1))
+        for body, code in (({"gone": self.gone, "units": 1}, 409), ({"gone": "x", "units": 9}, 404), ({"gone": {"a": 1}}, 404), ([], 422), ({"gone": self.gone, "units": 9}, 200)):
+            self.assertEqual(self.c.post(f"/api/items/{self.kept}/merge", json=body, headers=H).status_code, code, body)
+        self.assertEqual(self.c.post("/api/item-merges/x/undo", json={}, headers=H).status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

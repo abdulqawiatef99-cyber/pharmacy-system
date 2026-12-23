@@ -233,6 +233,8 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
         # has run out or has no price of its own)
         from .last_price import last_price
         out["last_price"] = last_price(db, ctx.org_id, item_id, it["public_price"])
+        from .merge_items import of_card
+        out.update(of_card(db, ctx, item_id))
     out["price_history"] = [dict(r) for r in db.all(
         "SELECT public_price, previous_price, source, observed_at FROM item_price_history WHERE org_id=? AND item_id=?"
         " ORDER BY observed_at DESC LIMIT 5", (ctx.org_id, item_id))]

@@ -1735,6 +1735,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(people.set_prefs(db, ctx, await body(req)))
 
     @handler
+    async def item_merge(req):
+        """Two cards of one item: GET names the likely ones, or puts two beside each other (?with=); POST makes them one, .../undo takes it back."""
+        from ..catalog import merge_items
+        ctx = await run_in_threadpool(ctx_of, req)
+        if run := req.path_params.get("run"):
+            return J(await run_in_threadpool(merge_items.undo, db, ctx, run))
+        if req.method == "GET":
+            other = req.query_params.get("with")
+            return J(await run_in_threadpool(merge_items.look, db, ctx, req.path_params["id"], other) if other else
+                     await run_in_threadpool(merge_items.likely, db, ctx, req.path_params["id"]))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(merge_items.merge, db, ctx, req.path_params["id"], b.get("gone"), b.get("units")))
+
+    @handler
+    async def item_merge_setting(req):
+        # moving stock from one card to another is stock, so it ships off and the owner opens it after trying it
+        from ..catalog import merge_items
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            return J(merge_items.set_on(db, ctx, await body(req)))
+        return J({"on": merge_items.on(db, ctx.org_id)})
+
+    @handler
     async def item_health_api(req):
         from ..reports.item_health import item_health
         return J(await off_loop(item_health, db, ctx_of(req), key=req.query_params.get("key") or None,
@@ -5758,6 +5784,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/items/{id}/merge", item_merge, methods=["GET", "POST"]),
+        Route("/api/item-merges/{run}/undo", item_merge, methods=["POST"]),
+        Route("/api/settings/item-merge", item_merge_setting, methods=["GET", "PUT"]),
         Route("/api/reports/distribution", distribution_report),
         Route("/api/reports/distribution.xlsx", distribution_xlsx),
         Route("/api/items/{id}/branch-stock", item_branch_stock),

@@ -136,8 +136,13 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
         raise ValidationFailed(msg("sale.branch_required"))
     if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:     # true is not 1 unit
         raise ValidationFailed(msg("inventory.qty_invalid"))
-    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+    item = db.one("SELECT status FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not item:
         raise NotFound(msg("inventory.item_not_found"))
+    stopped = item["status"] != "active" and ref_type != "item_merge"
+    if stopped and qty_delta < 0:
+        from ..catalog import merge_items                    # a card that became another's: its units are on that one
+        merge_items.arrived(db, ctx, item_id, branch_id, batch_id, qty_delta, unit_cost)
     if not db.one("SELECT 1 FROM branches WHERE id=? AND org_id=?", (branch_id, ctx.org_id)):
         raise NotFound(msg("inventory.branch_not_found"))
     if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",
@@ -177,9 +182,12 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
     # back at 10.00 onto sixteen at 22.50 make 20.00, where leaving the average alone said 22.50 forever. The
     # caller passes unit_cost=None where the cost was never known (an E-Stock line, untracked stock), and then
     # there is nothing to reweigh with and the shelf cost stays as it was.
-    if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal", "sale_return") \
+    if unit_cost is not None and movement_type in ("purchase", "opening", "purchase_reversal", "sale_return", "transfer_in", "transfer_out") \
             and not _hospital_lot(db, ctx.org_id, batch_id):     # the hospital's cost is its lot's own (0039)
         _update_avg_cost(db, ctx.org_id, branch_id, item_id, item_qty_before, qty_delta, unit_cost)
+    if stopped and qty_delta > 0:
+        from ..catalog import merge_items
+        merge_items.arrived(db, ctx, item_id, branch_id, batch_id, qty_delta, unit_cost)
     return mid
 
 
