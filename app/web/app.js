@@ -817,7 +817,8 @@ async function askApproval(details, message, method, path, operation) {
     summary?.public_price == null ? null : { label: "السعر", value: `${money(summary.public_price)} ج` },
     summary?.qty == null ? null : { label: "الكمية", value: summary.qty },
   ].filter(Boolean);
-  const plain = message === `ليس لديك صلاحية: ${details?.label}`;      // the badge says it already
+  // the badge says it already; and «ادخل بكلمة المرور» was the box before this one, he chose an approval there
+  const plain = details?.pin_session || message === `ليس لديك صلاحية: ${details?.label}`;
   dlg.innerHTML = `<form method="dialog" class="approve">
     <h2>يحتاج إلى موافقة</h2>
     <p class="badge b-warn">⚠ ${esc(summary?.title || details?.label || message)}</p>
