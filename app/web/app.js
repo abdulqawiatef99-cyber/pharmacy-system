@@ -10882,7 +10882,8 @@ function lineBalance(l) {
       const unit = l.cost_unit != null && l.qty_base > 1 ? ` title="${esc(`${money(l.cost_unit)} ج للوحدة`)}"` : "";
       // each box at its own purchase discount, once that is the way of costing (ADR-032): which boxes the line takes is in the
       // tooltip, and the discounts stand beside each lot under it; here only when the balance has no lots to list
-      inner.push(`<span${boxesTitle(l.cost_lots, l.item) || unit}>تكلفة <bdi>${money(l.cost)}</bdi>${l.item.batches?.length ? "" : boxesOff(l.cost_lots)}</span>`);
+      const own = l.cost_lots?.length;
+      inner.push(`<span${own ? boxesTitle(l.cost_lots, l.item) : unit}>تكلفة <bdi>${money(l.cost)}</bdi>${own && !l.item.batches?.length ? boxesOff(l.cost_lots) : ""}</span>`);
       if (l.margin != null) inner.push(`<span class="profit">ربح <bdi>${money(l.margin)}</bdi></span>`);
     }
     bits.push(`<span class="line-cost"> · ${inner.join(" · ")}</span>`);
