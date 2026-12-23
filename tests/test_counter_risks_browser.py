@@ -106,6 +106,10 @@ DEVICES = HEAD + r"""
   const other = phone.locator('[data-tab]').first();
   out.tab = await other.innerText(); await other.click(); await phone.waitForTimeout(400);
   out.asked = asked; out.stays = await phone.locator(ids).count();
+  // an empty invoice of the phone is not shown at the counter
+  await phone.keyboard.press('Insert'); await count(phone, 0);
+  await p.reload(); await p.waitForSelector('#posQ'); await count(p, 2);
+  out.counterTabs = await p.locator('[data-tab]').allInnerTexts();
 """ + TAIL
 
 NEXT = HEAD + r"""
@@ -205,3 +209,5 @@ class CounterRisks(APICase):
         self.assertIn("على جهاز آخر", out["tab"])
         self.assertEqual((len(out["asked"]), out["stays"]), (1, 1))
         self.assertIn("على جهاز آخر", out["asked"][0])
+        self.assertEqual(len(out["counterTabs"]), 2, out["counterTabs"])   # its own, and the phone's one with an item
+        self.assertNotIn("فارغة", " ".join(out["counterTabs"]))
