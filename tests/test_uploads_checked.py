@@ -1,8 +1,11 @@
 """An uploaded picture or PDF opens and is of a size this PC can draw, or it is refused in words and nothing is kept;
 a kept file is shown only as a picture or a PDF."""
+import io
 import struct
 import unittest
 import zlib
+
+from PIL import Image
 
 from app.core import uploads
 from app.core.errors import ValidationFailed
@@ -21,6 +24,12 @@ def saying(width: int, height: int) -> bytes:
             + part(b"IDAT", zlib.compress(b"\x00")) + part(b"IEND", b""))
 
 
+def noise(kind: str, width: int = 300, height: int = 200) -> bytes:
+    out = io.BytesIO()
+    Image.effect_noise((width, height), 60).convert("RGB").save(out, kind)
+    return out.getvalue()
+
+
 def jpeg_saying(width: int, height: int) -> bytes:
     data = bytearray(picture(8, 8, "JPEG"))
     at = data.index(b"\xff\xc0") + 5
@@ -35,8 +44,26 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(str(e.exception), msg(key))
 
     def test_what_a_phone_and_a_scanner_send_passes(self):
-        for data in (picture(), picture(1600, 1200, "JPEG"), picture(300, 200, "WEBP"), saying(9280, 6920), saying(6936, 9248), jpeg_saying(8160, 6144), PDF):
+        for data in (picture(), picture(1600, 1200, "JPEG"), picture(300, 200, "WEBP"), saying(9280, 6920), saying(6936, 9248), jpeg_saying(8160, 6144), PDF,
+                     picture(400, 300, "MPO"), picture(400, 300, "JPEG") + b"a film behind it \xff\xda" * 40, picture() + b"\x00" * 50,
+                     PDF.replace(b"1 0 obj", b"1\t0\tobj").replace(b"2 0 obj", b"2 0\nobj"), PDF + b"\x00" * 6000):
             uploads.check(data)
+
+    def test_a_file_cut_off_on_its_way(self):
+        """Its first lines are whole: the picture opened, and half of it was grey."""
+        for kind in ("PNG", "JPEG", "WEBP"):
+            whole = noise(kind)
+            uploads.check(whole)
+            for part in (len(whole) // 3, len(whole) - 20):
+                with self.subTest(kind=kind, part=part):
+                    self.refused(whole[:part], "upload.picture_unreadable")
+        little, big = noise("JPEG", 60, 40), noise("JPEG")
+        camera = big[:2] + b"\xff\xe2" + struct.pack(">H", len(little) + 2) + little + big[2:]          # keeps a little picture inside
+        uploads.check(camera)
+        self.refused(camera[:-20], "upload.picture_unreadable")
+        first_page = PDF + b"3 0 obj\n" + b"x" * 9000
+        self.refused(first_page, "upload.pdf_unreadable")
+        uploads.check(first_page + b"\nendobj\nstartxref\n12\n%%EOF")
 
     def test_a_picture_too_big_to_draw(self):
         for data in (saying(20000, 20000), saying(8100, 8100), saying(100, 1_000_000), jpeg_saying(12000, 9000), jpeg_saying(65000, 65000)):

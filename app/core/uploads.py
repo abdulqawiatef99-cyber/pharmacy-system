@@ -14,6 +14,9 @@ from .errors import ValidationFailed
 from .messages import msg
 
 MAX_PIXELS = 65_000_000            # a phone of 64 megapixels; on the screen that is 260 MB of the PC's memory
+# The mark a whole picture ends with. It is looked for after the place its drawing begins, because the little picture a
+# camera keeps inside ends with one too; what a phone adds behind it is no matter. A cut-off WEBP does not open at all.
+_ENDS = {"PNG": b"IEND\xaeB`\x82", "JPEG": b"\xff\xd9", "WEBP": b""}
 
 
 def _picture_format(data: bytes) -> str | None:
@@ -30,12 +33,16 @@ def check(data: bytes) -> None:
     if kind:
         try:
             with Image.open(io.BytesIO(data), formats=(kind,)) as picture:
-                pixels = picture.width * picture.height
+                pixels, whole = picture.width * picture.height, _ENDS[kind] in data[picture.fp.tell():]
         except Image.DecompressionBombError:
-            pixels = MAX_PIXELS + 1
+            pixels, whole = MAX_PIXELS + 1, True
         except Exception:                      # whatever the reader says of it, the file is the person's and not a fault here
-            raise ValidationFailed(msg("upload.picture_unreadable"), code="file_unreadable") from None
+            pixels, whole = 0, False
         if pixels > MAX_PIXELS:
             raise ValidationFailed(msg("upload.picture_dimensions"), code="picture_dimensions")
-    elif data.startswith(b"%PDF") and (b" obj" not in data or b"startxref" not in data and b"%%EOF" not in data):
-        raise ValidationFailed(msg("upload.pdf_unreadable"), code="file_unreadable")
+        if not whole:
+            raise ValidationFailed(msg("upload.picture_unreadable"), code="file_unreadable")
+    elif data.startswith(b"%PDF"):             # marks only: a reader would give a made-up file minutes of this PC's time
+        end = data.rstrip(b"\x00 \t\r\n")[-4096:]
+        if b"obj" not in data or b"startxref" not in end and b"%%EOF" not in end:
+            raise ValidationFailed(msg("upload.pdf_unreadable"), code="file_unreadable")
