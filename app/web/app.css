@@ -758,6 +758,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .nline > .name-line:not(:last-child) { max-inline-size: calc(100% - 7rem); }             /* room for two marks */
   #posCart .nline > :is(.badge, .chip) { flex: 0 100 auto; min-inline-size: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #posCart .nline > .refusal { flex: none; }
+  #posCart .has-err .nline { flex-wrap: wrap; gap: 0 6px; }              /* a refused line may take a second text line: its reason is read whole */
   #posCart .nline > .row-note { display: none; }                         /* in the strip, whole */
   #posCart .name-line > b { flex: 1 1 auto; min-inline-size: 0; display: flex; align-items: baseline; gap: 8px; }
   #posCart .name-line .iname-ar { flex: 1 1 0; inline-size: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

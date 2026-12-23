@@ -306,7 +306,7 @@ const { chromium } = require('playwright');
   // the pane stays where he left it when a line out of sight changes
   await p.keyboard.press('Escape');
   await p.setViewportSize({ width: 1600, height: 660 });      // the rows are one text line each now: a lower window, so that there is something to scroll
-  out.put = await p.evaluate(() => { const pane = document.querySelector('#posCart .invoice-lines'); pane.scrollTop = 40; return pane.scrollTop; });
+  out.put = await p.evaluate(() => { const pane = document.querySelector('#posCart .invoice-lines'); pane.scrollTop = 20; return pane.scrollTop; });
   await step('out of sight', () => p.evaluate(() => document.querySelector('#posCart tbody tr [data-plus]').click()));
   out.place = await p.evaluate(() => document.querySelector('#posCart .invoice-lines').scrollTop);
   // a discount on the whole invoice is shared over all of its lines
@@ -340,7 +340,7 @@ class TestOnlyTheChangedLinesAreDrawn(LongInvoiceCase):
         self.assertEqual((steps["refused"]["made"], out["refused"]), (["007"], ""))
         self.assertEqual(steps["removed"], {**ok, "made": [], "whole": True})
         self.assertEqual((len(out["chosen"]), out["chosenAfter"]), (1, out["chosen"]))
-        self.assertEqual((out["put"], out["place"]), (40, 40))
+        self.assertEqual((out["put"], out["place"]), (20, 20))
         self.assertEqual((len(steps["shared"]["made"]), steps["shared"]["whole"]), (12, True))
 
     def test_a_change_draws_its_own_lines_only(self):
