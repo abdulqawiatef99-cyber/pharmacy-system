@@ -1,9 +1,11 @@
 """The move on the launch-candidate schema (0038 money accounts, 0039 hospital-owned batches): E-Stock's money
 places become real accounts with their opening balances, and store 2 (the hospital's own stock) becomes
 hospital-owned batches that no normal sale can take. Synthetic data only."""
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from app.core.clock import local_today
 from app.dataimport import estock_db
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
@@ -70,8 +72,12 @@ class TestHospitalStock(Base):
     def setUp(self):
         super().setUp()
         from unittest import mock
+        t = base_tables()
+        for r in t["Product_Amount"]:                  # the lots sold below are never expired ones, whatever the day is
+            if r["product_id"] == "3" and not r["amount"].startswith("-"):
+                r["exp_date"] = (local_today() + timedelta(days=60)).isoformat() + "T00:00:00"
         with mock.patch.object(estock_db, "HOSPITAL_BATCHES", True):
-            self.res = self.run_import()
+            self.res = self.run_import(tables=t)
 
     def test_store_2_lands_as_hospital_owned_batches(self):
         self.assertTrue(self.res["ok"], self.res["reconciliation"]["mismatches"])

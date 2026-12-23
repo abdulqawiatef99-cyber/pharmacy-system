@@ -2,6 +2,7 @@
 the agreed value, and a numbered slip is printed for the supplier's representative to sign."""
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -567,6 +568,24 @@ def _invoice_lines(db: Database, ctx: Context, inv_id: str, *, line_ids: set[str
                     "amount": amount + share, "invoice_adjustment": share,
                     "line_total": l["line_total"], "on_hand": inv.batch_qty(db, ctx.org_id, mv["branch_id"], l["item_id"],
                                                                             mv["batch_id"]) if mv else 0})
+    return out
+
+
+def boxes_left(db: Database, org_id: str, asked) -> dict[tuple[str, str], int]:
+    """{(invoice, item): the boxes left of that purchase}, for their labels: the boxes bought and the bonus, less what went back
+    to the supplier on it, never below zero. An opened box counts, and nothing is left of a cancelled purchase.
+    asked: pairs (invoice, item), or (invoice, None) for all its items; in the order of the days they are read together."""
+    out: dict[tuple[str, str], int] = {}
+    for r in db.all(
+            "WITH k AS MATERIALIZED (SELECT value->>0 inv, value->>1 item FROM json_each(?))"
+            " SELECT l.invoice_id, l.item_id, (l.qty + l.bonus_qty) * coalesce(i.pack_size, 1) units, coalesce(i.pack_size, 1) pack,"
+            " (SELECT coalesce(sum(b.qty_base), 0) FROM supplier_return_lines b JOIN supplier_returns h ON h.id=b.return_id"
+            "   AND h.org_id=l.org_id WHERE b.purchase_line_id=l.id) back"
+            " FROM k CROSS JOIN purchase_invoices p ON p.id=k.inv AND p.org_id=? AND p.status='approved'"
+            " CROSS JOIN purchase_invoice_lines l ON l.invoice_id=p.id AND +l.org_id=p.org_id AND (k.item IS NULL OR l.item_id=k.item)"
+            " JOIN items i ON i.id=l.item_id", (json.dumps([list(a) for a in dict.fromkeys(asked)]), org_id)):
+        k = (r["invoice_id"], r["item_id"])
+        out[k] = out.get(k, 0) + max(0, -(-(r["units"] - r["back"]) // r["pack"]))
     return out
 
 

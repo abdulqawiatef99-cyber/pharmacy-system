@@ -3054,45 +3054,97 @@ const lblSaid = (id, n) => {
 // data-lbl-item, not data-label: the invoice cells already carry data-label for the narrow-screen layout
 const labelBtn = (id) => `<button type="button" class="btn small secondary" data-lbl-item="${esc(id)}" title="اطبع ملصق باركود">ملصق <b>${lblCount(id)}</b></button>`;
 const printItemLabel = (id) => printLabels([[id, lblCount(id)]]).then(lblPaint).catch((er) => toast(er.message, true));
-function purchaseLabels(cur) {
-  const seen = new Set(), rows = [];
-  for (const l of cur.lines || []) {
-    if (!l.item_id || seen.has(l.item_id)) continue;
-    seen.add(l.item_id);
-    const boxes = (cur.lines || []).filter((x) => x.item_id === l.item_id).reduce((n, x) => n + (x.qty || 0) + (x.bonus_qty || 0), 0);
-    rows.push({ id: l.item_id, name: l.item && typeof l.item === "object" ? itemText(l.item) : (l.item || l.raw_name), boxes });
+// The rows of the label dialog, one for each item: the boxes left of what was bought, and its price before and after when it
+// changed (owner's note 58). The changed ones come first. Of two changes the list gives the newest first: its new price, the
+// oldest old one. Boxes nobody told (a price changed by hand) are one label; none left are none.
+function labelRows(list) {
+  const by = new Map(), counted = new Set();
+  for (const x of list) {
+    const r = by.get(x.id) || { ...x, boxes: null }, brought = x.invoice && `${x.invoice} ${x.id}`;
+    if (x.boxes != null && !counted.has(brought)) r.boxes = (r.boxes || 0) + x.boxes;       // an invoice that changed one price twice brought its boxes once
+    if (brought) counted.add(brought);
+    r.old = x.old ?? r.old;
+    by.set(x.id, r);
   }
+  const rows = [...by.values()].map((r) => ({ ...r, boxes: r.boxes ?? 1, changed: r.old != null && r.old !== r.new }));
+  return [...rows.filter((r) => r.changed), ...rows.filter((r) => !r.changed)];
+}
+function purchaseLabels(cur) {
+  const seen = new Set(), lines = (cur.lines || []).filter((l) => cur.labels?.[l.item_id] && !seen.has(l.item_id) && seen.add(l.item_id));      // an item once
+  labelDialog(labelRows(lines.map((l) => ({ id: l.item_id, name: l.item && typeof l.item === "object" ? itemText(l.item) : (l.item || l.raw_name),
+    ...cur.labels[l.item_id], now: l.item?.public_price }))),
+  { title: "ملصقات الفاتورة", note: "متعلّم بس الأصناف اللي اتعملها ملصقات آخر مرة اتشرت.", ticked: lblRemembered(), remember: true });
+}
+// A label job is 200 items and 500 labels at most, so one press prints one batch from the top, and what was printed loses its
+// tick: the next press goes on from there. An item whose label cannot be printed says why in its own row, and is not remembered.
+const LBL_ITEMS = 200, LBL_JOB = 500;
+function labelBatch(picks) {
+  const batch = []; let n = 0;
+  for (const x of picks) {
+    if (batch.length === LBL_ITEMS || (batch.length && n + x.count > LBL_JOB)) break;
+    batch.push({ ...x, count: Math.min(x.count, LBL_JOB) }); n += batch.at(-1).count;      // one item over 500 is printed in more than one press
+    if (n >= LBL_JOB) break;
+  }
+  return { batch, n };
+}
+// `remember`: what is printed here is ticked the next time these items are bought (the invoice's dialog alone says that).
+// A label prints the item's price of today: when it is no longer the one this change made, the row says it.
+function labelDialog(rows, { title, note = "", ticked, remember = false }) {
   if (!rows.length) return;
-  const mem = lblRemembered(), d = document.createElement("dialog");
-  d.innerHTML = `<form method="dialog" class="formgrid"><h2>ملصقات الفاتورة</h2>
-    <p class="muted">متعلّم بس الأصناف اللي اتعملها ملصقات آخر مرة اتشرت.</p>
+  const both = rows.some((r) => r.changed) && rows.some((r) => !r.changed), d = document.createElement("dialog"), printed = new Map();
+  const head = (r, i) => (both && (!i || rows[i - 1].changed !== r.changed)
+    ? `<tr><th colspan="2">${r.changed ? "أصناف تغيّر سعرها" : "باقي الأصناف"}</th></tr>` : "");
+  const price = (r) => (r.changed ? ` <span class="badge b-warn">${money(r.old)} <bdi>${isEn() ? "→" : "←"}</bdi> ${money(r.new)}</span>${
+    r.now != null && r.now !== r.new ? ` <span class="badge b-info"><span>السعر الآن</span> ${money(r.now)}</span>` : ""}` : "");
+  d.innerHTML = `<form method="dialog" class="formgrid"><h2>${title}</h2>
+    ${note ? `<p class="muted">${note}</p>` : ""}
     <div class="row"><button type="button" class="btn small secondary" data-all="1">علّم الكل</button><button type="button" class="btn small secondary" data-all="0">شيل الكل</button></div>
-    <table><tbody>${rows.map((r, i) => `<tr><td><label class="chk"><input type="checkbox" data-i="${i}" ${mem.has(r.id) ? "checked" : ""}> ${esc(r.name || "")}</label></td>
-      <td><input type="number" min="1" max="500" step="1" class="narrow" data-n="${i}" value="${r.boxes || 1}"></td></tr>`).join("")}</tbody></table>
+    <table class="lbl-items"><tbody>${rows.map((r, i) => `${head(r, i)}<tr><td><label class="chk"><input type="checkbox" data-i="${i}" ${r.boxes && ticked.has(r.id) ? "checked" : ""}> <span>${esc(r.name || "")}${price(r)}</span></label><div class="err small" data-why="${i}" hidden></div></td>
+      <td><input type="number" min="0" step="1" class="narrow" data-n="${i}" value="${r.boxes}"></td></tr>`).join("")}</tbody></table>
+    <p class="err" role="alert" hidden></p>
     <div class="row"><button type="button" class="btn" data-go="1">اطبع</button><button type="button" class="btn secondary" data-go="0">مش دلوقتي</button></div></form>`;
   document.body.append(d);
+  const say = (text) => {                                      // here, above the buttons: a toast stands behind the dialog
+    const p = d.querySelector("[role=alert]"); p.textContent = text; p.hidden = !text;
+    if (text) d.querySelector("[data-go]").scrollIntoView({ block: "nearest" });
+  };
+  const box = (i) => d.querySelector(`[data-i="${i}"]`), num = (i) => d.querySelector(`[data-n="${i}"]`);
+  const count = (i) => Math.max(0, parseInt(digits(num(i).value), 10) || 0);
+  const why = (i, text) => { const p = d.querySelector(`[data-why="${i}"]`); p.textContent = text; p.hidden = !text; };
   d.querySelector("form").addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
   d.addEventListener("close", () => d.remove());
+  d.addEventListener("change", (e) => { const i = e.target.dataset.i; if (i && e.target.checked && !count(i)) num(i).value = 1; });      // ticked by hand: he wants it
   d.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.all) { d.querySelectorAll("[data-i]").forEach((c) => { c.checked = b.dataset.all === "1"; }); return; }
+    say("");
+    if (b.dataset.all) { rows.forEach((r, i) => { box(i).checked = b.dataset.all === "1" && count(i) > 0; }); return; }
     if (b.dataset.go === "0") { d.close(); return; }
     if (b.dataset.go !== "1") return;
-    const pick = [...d.querySelectorAll("[data-i]")].filter((c) => c.checked)
-      .map((c) => ({ id: rows[+c.dataset.i].id, count: Math.max(1, Math.min(500, parseInt(d.querySelector(`[data-n="${c.dataset.i}"]`).value, 10) || 1)) }));
-    if (!pick.length) { toast("اختر صنفًا واحدًا على الأقل", true); return; }
-    const n = pick.reduce((a, x) => a + x.count, 0);
-    // the label printer takes 500 labels a job: say so here, the dialog stays open (Codex P2 on #406)
-    if (n > 500) { toast(`أقصى عدد في المرة 500 ملصق؛ المختار ${n}. قلّل العدد أو اطبع على دفعات`, true); return; }
-    if (!confirm(`هتطبع ${n} ملصق لـ ${pick.length} صنف؟`)) return;
-    // the program's own label path: label printer, or the browser / A4 page (Codex P2 on #406). The dialog waits for
-    // the second question a large count is asked: «no» leaves it open on his counts and remembers none of them
-    b.disabled = true;
-    if (await printLabels(pick.map((x) => [x.id, x.count])) === false) { b.disabled = false; return; }
-    const keep = lblRemembered(); rows.forEach((r2) => keep.delete(r2.id)); pick.forEach((x) => keep.add(x.id));
-    pick.forEach((x) => lblSaid(x.id, x.count));
-    try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
-    d.close();
+    const picks = rows.map((r, i) => ({ i, id: r.id, count: count(i) })).filter((x) => box(x.i).checked && x.count);
+    if (!picks.length) { say("اختر صنفًا واحدًا على الأقل"); return; }
+    const { batch, n } = labelBatch(picks), after = picks.length - batch.length;
+    if (!confirm(isEn() ? `Print ${n} labels for ${batch.length} items?${after ? ` ${after} more items stay ticked for the next press.` : ""}`
+      : `هتطبع ${n} ملصق لـ ${batch.length} صنف؟${after ? ` باقي ${after} صنف هيفضلوا متعلّمين للمرة اللي بعدها.` : ""}`)) return;
+    b.disabled = true;                                         // the program's own label path: the label printer, or the browser / A4 page (Codex P2 on #406)
+    const r = await printLabels(batch.map((x) => [x.id, x.count]), say).finally(() => { b.disabled = false; });
+    const left = new Map(r.left.map((x) => [x.item_id, x.why])), sent = new Map(r.sent);
+    for (const x of batch) {
+      why(x.i, left.get(x.id) || "");
+      if (left.has(x.id)) box(x.i).checked = false;
+      if (!sent.has(x.id)) continue;
+      const more = count(x.i) - sent.get(x.id);                // of an item over 500: the rest waits for the next press
+      num(x.i).value = more > 0 ? more : sent.get(x.id); box(x.i).checked = more > 0;
+      printed.set(x.id, (printed.get(x.id) || 0) + sent.get(x.id));
+    }
+    if (!r.sent.length) return;                                // nothing was printed: his counts stay, and nothing is remembered
+    printed.forEach((k, id) => lblSaid(id, k));
+    if (remember) {
+      const keep = lblRemembered(); rows.forEach((x) => keep.delete(x.id)); printed.forEach((_, id) => keep.add(id));
+      try { localStorage.setItem(LBL_KEY, JSON.stringify([...keep].slice(-5000))); } catch { /* this PC only */ }
+    }
+    const waits = rows.filter((x, i) => box(i).checked).length;
+    if (!waits && !r.left.length) d.close();
+    else if (waits && !r.left.length) say(isEn() ? `This batch was printed. ${waits} items are still ticked: press «Print» again` : `طُبعت الدفعة. باقي ${waits} صنف متعلّم: اضغط «اطبع» مرة أخرى`);
   });
   d.showModal();
 }
@@ -4236,38 +4288,60 @@ let LABEL_CFG = null;
 const labelSize = (f) => (f.label_preset.value === "custom" ? `${+f.label_w.value}x${+f.label_h.value}` : f.label_preset.value);
 const labelFields = (f) => Object.fromEntries([...f.querySelectorAll("[data-lf]")].map((x) => [x.dataset.lf, x.checked]));
 // Owner's note 18: a large or an unlikely count is asked about a second time. The server decides which run that is and
-// refuses it («labels_confirm») until «confirm» comes with it, so no path prints it unasked. Returns false when he
-// said no: the caller then remembers nothing about that count.
-async function printLabels(list) {
-  const q = list.map(([id, n]) => `${encodeURIComponent(id)}:${n}`).join(",");
-  let sure = false;
-  // QA-29: the page is asked first (check=1 prints and records nothing), so a refusal is said, not lost in the frame
+// refuses it («labels_confirm») until «confirm» comes with it, so no path prints it unasked.
+// Answers {sent: [[id, count]], left: [{item_id, name_en, name_ar, why}]}: what went to the printer, and the items whose label
+// cannot be printed, which the others do not wait for. Nothing in `sent`: nothing was printed (a refusal, or a no to the
+// question), and the caller remembers nothing. `say` is where a refusal is read: the toast, or the dialog that asked.
+async function printLabels(list, say = (text) => toast(text, true)) {
+  let sure = false, refused = false, job = list;
+  const left = [], none = () => ({ sent: [], left });
+  // the page is asked first (QA-29: check=1 prints and records nothing), so a refusal is said, not lost in the frame
   const page = async () => {
-    const yes = sure ? "&confirm=1" : "";
-    try { await api(`/labels?items=${q}&check=1${yes}`); } catch (er) { return again(er, page) ?? toast(er.message, true); }
-    printInFrame(`/labels?items=${q}${yes}`);
+    const items = job.map(([id, n]) => `${encodeURIComponent(id)}:${n}`).join(","), yes = sure ? "&confirm=1" : "";
+    try { await api(`/labels?items=${items}&check=1${yes}`); } catch (er) { return again(er, page); }
+    printInFrame(`/labels?items=${items}${yes}`);
+    return { sent: job, left };
   };
-  const again = (er, print) => {              // null: not that question, the caller says the refusal
-    if (sure || er.code !== "labels_confirm") return null;
-    sure = confirm(er.message);
-    if (sure) return print();
-    toast("لم تُطبع الملصقات");
-    return false;
+  const again = (er, print) => {
+    if (er.code === "labels_confirm" && !sure) {
+      sure = confirm(er.message);
+      if (sure) return print();
+      say("لم تُطبع الملصقات");
+      return none();
+    }
+    const out = new Set((er.details?.left_out || []).map((x) => x.item_id)), rest = job.filter(([id]) => !out.has(id));
+    if (rest.length === job.length) { refused = true; say(er.message); return none(); }       // of the whole job, not of an item in it
+    left.push(...er.details.left_out); job = rest;                                              // each round is a shorter job, so it ends
+    if (job.length) return print();
+    if (list.length === 1) say(er.message);
+    return none();
   };
   const direct = async () => {
     try {
-      const r = await api("/api/print/labels", { method: "POST", body: { items: list.map(([id, n]) => ({ id, count: n })), ...(sure ? { confirm: true } : {}) } });
+      const r = await api("/api/print/labels", { method: "POST", body: { items: job.map(([id, n]) => ({ id, count: n })), ...(sure ? { confirm: true } : {}) } });
       toast(`✓ أُرسل ${r.labels} ملصق إلى الطابعة`);
+      return { sent: job, left };
     } catch (er) {
-      const said = again(er, direct);
-      if (said !== null) return said;
       if (er.code === "labels_in_browser") return page();
-      toast(er.message, true); if (er.code === "print_failed") return page();
+      if (er.code === "print_failed") { toast(er.message, true); return page(); }
+      return again(er, direct);
     }
   };
   try { LABEL_CFG = await api("/api/settings/receipt"); } catch { LABEL_CFG = { label_lang: "browser" }; }
   const mode = LABEL_CFG.device_label_lang || LABEL_CFG.label_lang;
-  return mode === "browser" || mode === "a4" ? page() : direct();
+  const done = await (mode === "browser" || mode === "a4" ? page() : direct());
+  if (left.length && list.length > 1 && !refused) say(labelsLeft(left));
+  return done;
+}
+// «لم تُطبع ملصقات 4 صنف: A، B، C و1 غيرهم — السبب», one sentence for each reason (the server says the reason in his language)
+function labelsLeft(left) {
+  const by = new Map(), en = isEn();
+  for (const x of left) by.set(x.why, [...(by.get(x.why) || []), itemText(x)]);
+  return [...by].map(([why, names]) => {
+    const some = names.slice(0, 3).join(en ? ", " : "، "), more = names.length - 3;
+    return en ? `Labels of ${names.length} items were not printed: ${some}${more > 0 ? ` and ${more} more` : ""} — ${why}`
+      : `لم تُطبع ملصقات ${names.length} صنف: ${some}${more > 0 ? ` و${more} غيرهم` : ""} — ${why}`;
+  }).join(" · ");
 }
 
 async function viewItems() {
@@ -4670,10 +4744,7 @@ async function viewItem(id) {
   mountQuickPrice(app, c, () => viewItem(id));
   $("#lbGo")?.addEventListener("click", () => {
     const n = Math.min(500, Math.max(1, +$("#lbN").value || 1));
-    printLabels([[id, n]]).then((r) => {
-      if (r === false) return;                    // a count he said no to is not the item's count
-      lblSaid(id, n);
-    });
+    printLabels([[id, n]]).then((r) => { if (r.sent.length) lblSaid(id, n); });      // a count that was not printed is not the item's count
   });
   $("#shortBtn")?.addEventListener("click", async () => {
     try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: !c.shortage_at } }); viewItem(id); }
@@ -8522,9 +8593,9 @@ async function viewDispensingNotes() {
   const draw = (notes) => {
     app.innerHTML = `<section class="panel"><h1>ملاحظات الصرف</h1>
       <p class="muted">ملاحظة بتظهر للبائع مرة واحدة في الفاتورة لما يكون فيها صنف بالمادة الفعالة دي. مبتوقفش البيع.</p>
-      <table><thead><tr><th>المادة الفعالة</th><th>شغالة</th><th>اللي بيظهر (سطر لكل قاعدة)</th><th></th></tr></thead><tbody>
+      <table class="phone-rows"><thead><tr><th>المادة الفعالة</th><th>شغالة</th><th>اللي بيظهر (سطر لكل قاعدة)</th><th></th></tr></thead><tbody>
       ${Object.entries(notes).map(([k, v]) => `<tr data-k="${esc(k)}"><td><b>${esc(k)}</b>${v.confirmed ? "" : ` <span class="badge b-warn">محتاج تأكيد</span>`}${v.source ? `<div class="muted small">${esc(v.source)}</div>` : ""}</td>
-        <td><input type="checkbox" data-on ${v.enabled ? "checked" : ""}></td>
+        <td><input type="checkbox" data-on aria-label="شغالة" ${v.enabled ? "checked" : ""}></td>
         <td><textarea data-rules rows="3">${esc((v.rules || []).join("\n"))}</textarea></td>
         <td><button class="btn small" data-save>حفظ</button></td></tr>`).join("")}</tbody></table>
       <div class="row"><input id="dnNew" placeholder="مادة فعالة جديدة (بالإنجليزي)"><button class="btn secondary" id="dnAdd">إضافة (هتبدأ مقفولة)</button></div></section>`;
@@ -8725,7 +8796,7 @@ async function viewItemHealth() {
         + Object.entries(r.counts).map(([k, n]) => `<button class="btn small ${only === k ? "" : "secondary"}" data-k="${esc(k)}">${esc(IH_KEYS[k] || k)} (${n})</button>`).join("");
       const rows = r.rows.filter((x) => !kind || x.key === kind), all = r.matching ?? rows.length;
       $("#ihOut").className = "";
-      $("#ihOut").innerHTML = rows.length ? `<table><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
+      $("#ihOut").innerHTML = rows.length ? `<table class="phone-rows"><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
         ${rows.map((x) => `<tr><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
@@ -9986,6 +10057,9 @@ function keepTyping(draw, custBefore) {
 }
 
 function drawPos(tabs) {
+  // an empty invoice asked for on the way in is waited for, and he may have gone on by then: the sale screen is drawn only
+  // while it is the screen he is on. The invoice waits in its tab
+  if (TAB_BLOCKED || !routeHash().startsWith("#/pos")) return;
   app.innerHTML = `
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
@@ -14656,6 +14730,7 @@ document.addEventListener("pharm:lang", () => refreshSubs());
 const Pc = (label) => ({ label, type: "num" });
 const pctTxt = (bp) => (bp == null ? "—" : `${(bp / 100).toFixed(1)}%`);
 const itq = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
+const canLabel = () => ME.permissions.includes("items.read");      // what the server asks of whoever prints a label
 const SALES_SPLIT_TITLE = "المبيعات حسب نوع البيع";
 function salesSplitSheet(r) {
   const metrics = [
@@ -14753,15 +14828,25 @@ const OWNER_REPORTS = [
       { name: "الفواتير", columns: [N("الفاتورة"), Mo("الوقت"), Tx("العميل"), Tx("باعها"), M("قبل الخصم"), M("الخصم"), Pc("النسبة %"), M("الصافي")],
         rows: r.rows.map((x) => [x.sale_no, x.completed_at, x.customer || "", x.by_name || "", x.gross, x.discount, x.discount_bp / 100, x.total]) }] },
   { key: "prices", title: "تغيير الأسعار", perm: "sales.totals",
-    html: (r) => `<div class="totals"><div>تغييرات<b>${r.totals.n}</b><span>${r.totals.items} صنف</span></div><div>زيادة<b>${r.totals.up}</b></div><div>نقص<b>${r.totals.down}</b></div></div>
-      <div class="tablewrap mt"><table><thead><tr><th>الوقت</th><th>الصنف</th><th>القديم</th><th>الجديد</th><th>التغيير</th><th>المصدر</th><th>بواسطة</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td><td class="num">${money(x.old)}</td><td class="num"><b>${money(x.new)}</b></td>
-        <td><span class="badge ${x.change > 0 ? "b-warn" : "b-ok"}">${x.change > 0 ? "▲" : "▼"} ${pctTxt(Math.abs(x.change_bp))}</span></td>
+    html: (r) => { const pick = canLabel(); return `<div class="totals"><div>تغييرات<b>${r.totals.n}</b><span>${r.totals.items} صنف</span></div><div>زيادة<b>${r.totals.up}</b></div><div>نقص<b>${r.totals.down}</b></div></div>
+      ${pick && r.rows.length ? `<div class="row mt noprint"><button type="button" class="btn small secondary" id="orLabels">اطبع ملصقات الأصناف المختارة</button></div>` : ""}
+      <div class="tablewrap mt"><table><thead><tr>${pick ? `<th class="noprint"><input type="checkbox" id="orAll" aria-label="اختر الكل"></th>` : ""}<th>الوقت</th><th>الصنف</th><th>القديم</th><th>الجديد</th><th>التغيير</th>${r.see_stock ? "<th>الرصيد</th>" : ""}<th>المصدر</th><th>بواسطة</th></tr></thead><tbody>
+      ${r.rows.map((x, i) => `<tr>${pick ? `<td class="noprint"><input type="checkbox" data-pick="${i}" aria-label="اختر"></td>` : ""}<td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td><td class="num">${money(x.old)}</td><td class="num"><b>${money(x.new)}</b></td>
+        <td><span class="badge ${x.change > 0 ? "b-warn" : "b-ok"}">${x.change > 0 ? "▲" : "▼"} ${pctTxt(Math.abs(x.change_bp))}</span></td>${r.see_stock ? `<td>${x.stock == null ? "—" : esc(fmtStock(x.stock, itq(x)))}</td>` : ""}
         <td>${esc(x.source_label)}${x.invoice_no ? ` — فاتورة ${esc(x.invoice_no)} ${esc(x.supplier || "")}` : ""}</td><td>${esc(x.by_name || "—")}</td></tr>`).join("")
-        || `<tr><td colspan="7" class="muted">لا يوجد تغيير أسعار في هذه الفترة</td></tr>`}</tbody></table></div>
-      <p class="muted">سعر الجمهور للعبوة. التغييرات السابقة لهذا التحديث غير مسجل من قام بها.</p>`,
-    sheets: (r) => [{ name: "تغيير الأسعار", columns: [Mo("الوقت"), Tx("الصنف"), M("القديم"), M("الجديد"), Pc("التغيير %"), Tx("المصدر"), Tx("بواسطة")],
-      rows: r.rows.map((x) => [x.at, x.name_en || x.name_ar, x.old, x.new, x.change_bp / 100, `${x.source_label}${x.invoice_no ? ` — فاتورة ${x.invoice_no} ${x.supplier || ""}` : ""}`, x.by_name || ""]) }] },
+        || `<tr><td colspan="${7 + !!pick + !!r.see_stock}" class="muted">لا يوجد تغيير أسعار في هذه الفترة</td></tr>`}</tbody></table></div>
+      <p class="muted">سعر الجمهور للعبوة. التغييرات السابقة لهذا التحديث غير مسجل من قام بها.</p>`; },
+    wire: (r) => {                                   // the labels of the chosen rows: the boxes that invoice brought, else one
+      const picks = [...document.querySelectorAll("#orBox [data-pick]")];
+      $("#orAll")?.addEventListener("change", (e) => picks.forEach((c) => { c.checked = e.target.checked; }));
+      $("#orLabels")?.addEventListener("click", () => {
+        const rows = labelRows(picks.filter((c) => c.checked).map((c) => r.rows[+c.dataset.pick]).map((x) => ({ id: x.item_id, name: itemText(x), invoice: x.ref_id, boxes: x.boxes, old: x.old, new: x.new, now: x.now })));
+        if (!rows.length) { toast("اختر صنفًا واحدًا على الأقل", true); return; }
+        labelDialog(rows, { title: "ملصقات الأصناف المختارة", ticked: new Set(rows.map((x) => x.id)) });
+      });
+    },
+    sheets: (r) => [{ name: "تغيير الأسعار", columns: [Mo("الوقت"), Tx("الصنف"), M("القديم"), M("الجديد"), Pc("التغيير %"), ...(r.see_stock ? [Tx("الرصيد")] : []), Tx("المصدر"), Tx("بواسطة")],
+      rows: r.rows.map((x) => [x.at, x.name_en || x.name_ar, x.old, x.new, x.change_bp / 100, ...(r.see_stock ? [x.stock == null ? "" : fmtStock(x.stock, itq(x))] : []), `${x.source_label}${x.invoice_no ? ` — فاتورة ${x.invoice_no} ${x.supplier || ""}` : ""}`, x.by_name || ""]) }] },
   { key: "units", title: "تغيير وحدات البيع", perm: "sales.totals",
     html: (r) => `<div class="tablewrap"><table><thead><tr><th>الوقت</th><th>الصنف</th><th>ما تغيّر</th><th>بواسطة</th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/items/${esc(x.item_id)}">${itemHtml(x)}</a></td>
@@ -14857,6 +14942,7 @@ async function viewOwnerReports() {
       if (rep.key !== cur) return;
       R = r;
       $("#orBox").innerHTML = `<h2><span>${rep.title}</span> — <span>${subSpan(r.from, r.to)}</span></h2>${r.truncated ? `<p class="badge b-warn">⚠ أول 5000 سطر فقط — قلّل الفترة</p>` : ""}${rep.html(r)}`;
+      rep.wire?.(r);
     } catch (err) { $("#orBox").innerHTML = ""; toast(err.message, true); }
   };
   document.querySelectorAll("[data-or]").forEach((b) => b.addEventListener("click", () => {

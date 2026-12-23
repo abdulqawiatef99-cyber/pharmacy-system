@@ -45,8 +45,8 @@ class TestItemLabelButton(unittest.TestCase):
         self.assertIn("printItemLabel(b.dataset.lblItem);", handler)
 
     def test_the_count_is_remembered_where_it_is_typed(self):
-        dialog = slice_from("const pick = [...d.querySelectorAll(\"[data-i]\")]", "d.close();")
-        self.assertIn("lblSaid(x.id, x.count)", dialog)           # the invoice labels dialog
+        dialog = slice_from("const picks = rows.map((r, i) =>", "if (!waits")
+        self.assertIn("printed.forEach((k, id) => lblSaid(id, k));", dialog)      # the labels dialog: what was printed
         card = slice_from('$("#lbGo")?.addEventListener', "  });")
         self.assertIn("lblSaid(id, n);", card)                    # the item card's own label print
 
@@ -60,8 +60,8 @@ class TestItemLabelButton(unittest.TestCase):
     def test_a_count_set_from_any_place_repaints_the_buttons(self):
         said = slice_from("const lblSaid = (id, n)", "// data-lbl-item")
         self.assertIn("lblPaint();", said)                        # the buttons follow the number where it is stored
-        dialog = slice_from('const pick = [...d.querySelectorAll("[data-i]")]', "d.close();")
-        self.assertIn("lblSaid(x.id, x.count)", dialog)           # the invoice labels dialog
+        dialog = slice_from("const picks = rows.map((r, i) =>", "if (!waits")
+        self.assertIn("printed.forEach((k, id) => lblSaid(id, k));", dialog)      # the labels dialog: what was printed
         card = slice_from('$("#lbGo")?.addEventListener', "  });")
         self.assertIn("lblSaid(id, n);", card)                    # the item card's own label print
         btn = slice_from("const printItemLabel = (id)", "\n")

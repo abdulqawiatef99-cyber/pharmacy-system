@@ -6,7 +6,7 @@ own permission; cost-based numbers only for costs.read, expected cash only for c
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.permissions import Context
@@ -41,24 +41,43 @@ def _out(d1: date, d2: date, rows: list, **kw) -> dict:
 
 # ------------------------------------------------------------------ prices and units
 def price_changes(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
+    """Every change of a public price in the period, newest first, with what its label needs: the price now, the boxes left of
+    the purchase that changed it (to whoever may read purchases), and what is on this branch's shelf (to whoever may read the
+    stock). A hidden item is not in it for whoever may not see it, as in the report of what did not sell."""
     ctx.require("sales.totals")
     d1, d2, lo, hi = _period(date_from, date_to)
     rows = []
     for r in db.all(
             "SELECT h.observed_at at, h.public_price new, h.previous_price old, h.source, h.ref_id, i.id item_id, i.name_en, i.name_ar,"
-            " i.pack_size, u.full_name by_name, p.invoice_no, sp.name supplier FROM item_price_history h JOIN items i ON i.id=h.item_id"
+            " i.pack_size, i.base_unit_name, i.is_service, i.public_price now, u.full_name by_name, p.invoice_no, sp.name supplier"
+            " FROM item_price_history h JOIN items i ON i.id=h.item_id"
             " LEFT JOIN users u ON u.id=h.changed_by LEFT JOIN purchase_invoices p ON h.source='purchase_invoice' AND p.id=h.ref_id"
             " LEFT JOIN suppliers sp ON sp.id=p.supplier_id"
             " WHERE h.org_id=? AND h.observed_at>=? AND h.observed_at<? AND h.previous_price IS NOT NULL AND h.previous_price<>h.public_price"
-            " ORDER BY h.observed_at DESC", (ctx.org_id, lo, hi)):
+            " AND (coalesce(i.hidden,0)=0 OR ?) ORDER BY h.observed_at DESC", (ctx.org_id, lo, hi, ctx.can("items.hidden"))):
         d = dict(r)
         d["change"] = d["new"] - d["old"]
         d["change_bp"] = int(round(d["change"] * 10000 / d["old"])) if d["old"] else None
         d["source_label"] = SOURCES.get(d["source"], d["source"])
         rows.append(d)
+    shown, see_stock = rows[:MAX_ROWS], ctx.can("inventory.read")
+    if see_stock:                          # the pharmacy's own lots, never the hospital's, as in the report of what did not sell
+        held = {r["item_id"]: r["q"] for r in db.all(
+            "SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+            " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id IN (SELECT value FROM json_each(?))"
+            " AND coalesce(b.owner,'pharmacy')='pharmacy' GROUP BY sb.item_id",
+            (ctx.org_id, ctx.branch_id, json.dumps(sorted({r["item_id"] for r in shown}))))}
+        for r in shown:
+            r["stock"] = None if r["is_service"] else held.get(r["item_id"], 0)
+    if ctx.can("purchases.read"):
+        from ..procurement.returns import boxes_left
+        bought = [r for r in shown if r["source"] == "purchase_invoice" and r["ref_id"]]
+        left = boxes_left(db, ctx.org_id, [(r["ref_id"], r["item_id"]) for r in bought])
+        for r in bought:
+            r["boxes"] = left.get((r["ref_id"], r["item_id"]), 0)
     up = [r for r in rows if r["change"] > 0]
-    return _out(d1, d2, rows, totals={"n": len(rows), "up": len(up), "down": len(rows) - len(up),
-                                      "items": len({r["item_id"] for r in rows})})
+    return _out(d1, d2, rows, see_stock=see_stock, totals={"n": len(rows), "up": len(up), "down": len(rows) - len(up),
+                                                           "items": len({r["item_id"] for r in rows})})
 
 
 def unit_changes(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:

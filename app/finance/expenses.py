@@ -14,7 +14,6 @@ from ..core.days import read_day
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
-from ..sales import cash
 from ..core.clock import local_today
 
 DEFAULT_CATEGORIES = ["إيجار", "كهرباء ومياه", "رواتب وأجور", "مستهلكات (أكياس، إيصالات، حبر)", "نظافة",

@@ -135,7 +135,7 @@ class TestArabicCodeLabels(APICase):
         self.assertEqual(r.status_code, 200, r.text[:300])
 
     def test_screen_checks_before_the_print_frame(self):
-        part = APP_JS[APP_JS.index("async function printLabels(list)"):][:1500]
+        part = APP_JS[APP_JS.index("async function printLabels("):][:1500]
         self.assertTrue("check=1" in part, "the browser path asks first, so a refusal is shown, not swallowed")
 
 

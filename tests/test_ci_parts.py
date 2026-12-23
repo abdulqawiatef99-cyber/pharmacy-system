@@ -17,13 +17,18 @@ spec.loader.exec_module(test_part)
 class TestTheParts(unittest.TestCase):
     def test_every_file_the_full_suite_reads_is_in_one_part(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        numbers = [int(n) for n in re.search(r"part: \[([\d, ]+)\]", ci)[1].split(",")]
-        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
-        parts = test_part.parts(len(numbers))
-        self.assertEqual(sorted(n for p in parts for n in p), sorted(p.stem for p in (ROOT / "tests").rglob("test*.py")))
-        self.assertTrue(all(parts))
+        jobs = re.findall(r"part: \[([\d, ]+)\]", ci)
+        self.assertEqual(len(jobs), 2, "Linux and Windows")
+        for job in jobs:
+            numbers = [int(n) for n in job.split(",")]
+            self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+            parts = test_part.parts(len(numbers))
+            self.assertEqual(sorted(n for p in parts for n in p), sorted(p.stem for p in (ROOT / "tests").rglob("test*.py")))
+            self.assertTrue(all(parts))
         # the parts are counted by the matrix: a second key beside «part» would double it and leave half the files out
-        self.assertRegex(ci, r"\n      matrix:\n        part: \[[\d, ]+\]\n    \S")
+        self.assertEqual(len(re.findall(r"\n      matrix:\n        part: \[[\d, ]+\]\n    \S", ci)), 2)
+        self.assertEqual(ci.count("${{ matrix.part }}"), 2)
+        self.assertEqual(ci.count("${{ strategy.job-total }}"), 2)
 
     def test_the_parts_are_the_same_on_every_machine_and_about_as_long(self):
         self.assertEqual(test_part.parts(4), test_part.parts(4))

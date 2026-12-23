@@ -76,10 +76,6 @@ class Material:
     hosts: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()      # names the owner set that the certificate cannot carry (never a failure)
 
-    @property
-    def port_ready(self) -> bool:
-        return self.cert.is_file() and self.key.is_file() and self.root_cert.is_file()
-
 
 def folder_of(data_dir) -> Path:
     """Beside the program's own data, `data/tls`. It is NOT inside a backup: `backup.create` writes the database,

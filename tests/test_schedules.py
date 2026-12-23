@@ -1,5 +1,6 @@
 """Scheduled expenses: due day, own reminder days, pay through normal approval, skip, daily reminder once."""
 from datetime import date
+from unittest import mock
 
 from app.core import daily, notify, people
 from app.core.errors import Conflict, Forbidden, ValidationFailed
@@ -7,6 +8,12 @@ from app.finance import expenses as fin, schedules as sc
 from tests.helpers import DBTestCase
 
 PW = "Staff-Pass-2026"
+
+
+def on(day):
+    """The day a schedule is saved on. A first month more than a year away is refused, so a test that writes its months
+    writes this day too, or it goes red a year after them."""
+    return mock.patch("app.core.clock.local_today", return_value=day)
 
 
 class TestPaidOnce(DBTestCase):
@@ -72,8 +79,9 @@ class TestSchedules(DBTestCase):
         self.cat = fin.categories(self.db, self.ctx)[0]["id"]
 
     def test_due_states_pay_skip_and_reminders(self):
-        s = sc.save(self.db, self.ctx, {"name": "إيجار الصيدلية", "category_id": self.cat, "amount": 500000, "day_of_month": 31,
-                                         "remind_days": 7, "start_month": "2026-02"})
+        with on(date(2026, 2, 1)):
+            s = sc.save(self.db, self.ctx, {"name": "إيجار الصيدلية", "category_id": self.cat, "amount": 500000, "day_of_month": 31,
+                                            "remind_days": 7, "start_month": "2026-02"})
         feb = sc.next_open(self.db, s, date(2026, 2, 20))
         self.assertEqual((feb["due"], feb["state"], feb["days"]), ("2026-02-28", "later", 8))      # 31 -> month end
         self.assertEqual(sc.next_open(self.db, s, date(2026, 2, 21))["state"], "soon")            # his 7 days
@@ -87,8 +95,9 @@ class TestSchedules(DBTestCase):
         s = dict(self.db.one("SELECT * FROM expense_schedules WHERE id=?", (s["id"],)))
         self.assertEqual(sc.next_open(self.db, s, date(2026, 3, 1))["period"], "2026-04")
         # electricity: no fixed amount, remind the same day only
-        el = sc.save(self.db, self.ctx, {"name": "كهربا", "category_id": self.cat, "day_of_month": 10, "remind_days": 0,
-                                          "every_months": 2, "start_month": "2026-04"})
+        with on(date(2026, 3, 1)):
+            el = sc.save(self.db, self.ctx, {"name": "كهربا", "category_id": self.cat, "day_of_month": 10, "remind_days": 0,
+                                             "every_months": 2, "start_month": "2026-04"})
         with self.assertRaises(ValidationFailed):
             sc.pay(self.db, self.ctx, el["id"])                                                    # amount needed
         st: dict = {}
@@ -110,8 +119,9 @@ class TestSchedules(DBTestCase):
             sc.save(self.db, self.login("asst", PW), {"name": "إيجار", "category_id": self.cat, "day_of_month": 5})
 
     def test_daily_run_includes_schedules(self):
-        sc.save(self.db, self.ctx, {"name": "إنترنت", "category_id": self.cat, "amount": 30000, "day_of_month": 5,
-                                     "remind_days": 2, "start_month": "2026-10"})
+        with on(date(2026, 10, 1)):
+            sc.save(self.db, self.ctx, {"name": "إنترنت", "category_id": self.cat, "amount": 30000, "day_of_month": 5,
+                                        "remind_days": 2, "start_month": "2026-10"})
         self.assertGreaterEqual(daily.run(self.db, date(2026, 10, 4)), 1)
         self.assertEqual(daily.run(self.db, date(2026, 10, 4)), 0)
 

@@ -46,7 +46,7 @@ class TestLabelButtonFollowsTheCount(APICase):
         self.http_login()
         p = Purchasing(self.db, self.s)
         sup = catalog.create_supplier(self.db, self.ctx, name="Synthetic Label Supplier", supplier_type="company")
-        self.item = catalog.create_item(self.db, self.ctx, {"name_en": "Label Box", "public_price": 4000, "price": 3000})
+        self.item = catalog.create_item(self.db, self.ctx, {"name_en": "Label Box", "public_price": 4000, "price": 3000, "code": "1234"})
         inv = p.create_manual(self.ctx, supplier_id=sup)
         p.update_header(self.ctx, inv, {"invoice_no": "LB-1", "invoice_date": date.today().isoformat()}, None)
         p.add_line(self.ctx, inv, {"item_id": self.item, "qty": 2, "public_price": 4000, "discount_bp": 0, "batch_no": "B1",
