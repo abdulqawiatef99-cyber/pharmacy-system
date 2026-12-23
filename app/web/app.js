@@ -12601,8 +12601,11 @@ async function viewMoney() {
     load().catch((e) => toast(e.message, true));
   }));
   wireTools("msum", () => ({ title: "الفلوس راحت فين", subtitle: rangeText(sum.from, sum.to), el: $("#mSum"), sheets: [
-    { name: "الملخص", columns: [Tx("الفترة"), Tx("البيان"), M("دخل"), M("خرج")],
-      rows: sum.periods.flatMap((p) => p.by_kind.map((k) => [p.period, k.label, k.in, k.out])) }] }));
+    // the moves between the pharmacy's own places on a sheet of their own: beside the sales, the column «دخل» added up to
+    // the same money twice, and the file had no total to say so
+    ...[["الملخص", true], ["بين أماكن الصيدلية", false]].map(([name, flow]) => ({ name, columns: [Tx("الفترة"), Tx("البيان"), M("دخل"), M("خرج")],
+      rows: sum.periods.flatMap((p) => p.by_kind.filter((k) => k.flow === flow).map((k) => [p.period, k.label, k.in, k.out])),
+      ...(flow ? { total: ["الإجمالي", "", sum.total_in, sum.total_out] } : {}) })).filter((s) => s.rows.length)] }));
 }
 
 async function viewMoneyAccount(id) {
