@@ -200,7 +200,8 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 @media (max-width: 700px) { .scan-btn { display: inline-flex; align-items: center; justify-content: center;
   min-width: 44px; min-height: 44px; padding: 0; } }
 /* .btn and .pos-actions .btn set 40px and outrank one class: the id is what makes the measured height 44 */
-#posCam, #qaCam { min-height: 44px; min-width: 44px; padding: 0; }
+#posCam, #qaCam { min-height: 44px; min-width: 44px; }
+#posCam, #qaCam { padding: 0; }                          /* the picture has the whole button */
 #posCam { flex: 0 0 auto; align-self: center; }
 /* the camera shares the search row with the field: it sits beside the field instead of under it (a button in the
    search column cost a whole extra row on a 390x650 phone) */
