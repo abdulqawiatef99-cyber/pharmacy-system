@@ -770,7 +770,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             db.execute("UPDATE hikma_claims SET branch=?, date_from=?, date_to=?, customer_id=?, total=?, due=?,"
                        " previous_returns=?, advance=?, net=?, invoices=?, note=?, snapshot=?, updated_by=?,"
                        " updated_at=? WHERE id=? AND org_id=?",
-                       (branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(db), regen, ctx.org_id))
+                       (branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(), regen, ctx.org_id))
             audit.record(db, ctx, "hikma_claim.correct", "hikma_claim", regen,
                          before=_row_figures(before),
                          after=_audit_figures(r, note))
@@ -787,7 +787,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             db.execute("INSERT INTO hikma_claims (id, org_id, branch, date_from, date_to, customer_id, total, due,"
                        " previous_returns, advance, net, invoices, note, snapshot, created_by, created_at)"
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (rid, ctx.org_id, branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(db)))
+                       (rid, ctx.org_id, branch, r["from"], r["to"], *figures, ctx.user_id, _stamp()))
             audit.record(db, ctx, "hikma_claim.issue", "hikma_claim", rid,
                          after=_audit_figures(r, note) | {"branch": branch})
             row = dict(db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (rid, ctx.org_id)))
@@ -832,9 +832,11 @@ def _row_figures(row) -> dict:
         | ({"counter_store": {k: line.get(k) for k in ("value", "cost", "due", "back")}} if line else {})
 
 
-def _stamp(db: Database) -> str:
-    """The database's own clock, the one every other row is stamped with (never the machine's)."""
-    return db.one("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') t")["t"]
+def _stamp() -> str:
+    """The claim's own moment, written as a cancel's and a return's are, to the microsecond: they are compared as text, and
+    «…42.323Z» reads as later than «…42.323903Z»."""
+    from ..core.accounts import iso, utcnow
+    return iso(utcnow())
 
 
 def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str, regen: str | None = None) -> dict:

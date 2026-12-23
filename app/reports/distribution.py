@@ -38,7 +38,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, returns_history)
-from .service import _ALLOCATIONS, _RETURNED, _SOLD, expiry_cutoff
+from .service import _ALLOCATIONS, _RETURNED, _SOLD, expiry_cutoff, units_sold
 
 DAYS = 90
 NO_FORM_AR = "بدون شكل دوائي"
@@ -70,7 +70,7 @@ def form_label(code: str | None, lang: str = "ar") -> str:
 
 
 def _sold_per_item(db: Database, ctx: Context, lo: str, hi: str) -> dict[str, dict]:
-    """{item_id: {qty, revenue}} for the completed sales of the window, net of returns — the same three steps and
+    """{item_id: {sold: {pack: units}, revenue}} for the completed sales of the window, net of returns — the same three steps and
     the same money rule as `app.reports.service._top_items`, without its 50-row limit and without the name query
     (the caller already holds every item)."""
     p = (ctx.org_id, ctx.branch_id, lo, hi)
@@ -80,12 +80,12 @@ def _sold_per_item(db: Database, ctx: Context, lo: str, hi: str) -> dict[str, di
     out: dict[str, dict] = {}
 
     def of(item_id: str) -> dict:
-        return out.setdefault(item_id, {"qty": 0, "revenue": 0})
+        return out.setdefault(item_id, {"sold": {}, "revenue": 0})
 
-    # 1. what was kept and at which recorded cost: one row per item
-    for r in db.all("SELECT l.item_id, sum(a.qty_base - a.returned_qty) q"
-                    + sold_from.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id", p):
-        of(r["item_id"])["qty"] += r["q"] or 0
+    # 1. what was kept: one row per item and the pack it was sold in
+    for r in db.all("SELECT l.item_id, a.pack_size, sum(a.qty_base - a.returned_qty) q"
+                    + sold_from.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id, a.pack_size", p):
+        of(r["item_id"])["sold"][r["pack_size"]] = r["q"] or 0
     # 2. the money of the invoices nothing was returned from
     legacy = False
     for r in db.all("SELECT l.item_id, sum(l.line_total) revenue, sum(l.line_total IS NULL) no_total"
@@ -115,7 +115,7 @@ def _sold_per_item(db: Database, ctx: Context, lo: str, hi: str) -> dict[str, di
         for a in allocs:
             restored = kept[a["id"]] - (a["qty_base"] - a["returned_qty"])
             if restored:
-                item["qty"] += restored
+                item["sold"][a["pack_size"]] = item["sold"].get(a["pack_size"], 0) + restored
         item["revenue"] += outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["line_id"],
                                              [r for r in events if r["returned_at"] < end], fixed=line_fixed(l))
     return out
@@ -173,6 +173,9 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
     # a service is not a drug form and not stock; a hidden item is not shown to whoever may not see hidden ones
     items = [i for i in items if not i["is_service"] and (seen_hidden or not i["hidden"])]
     sold = _sold_per_item(db, ctx, lo, hi)
+    for i in items:
+        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is, when they are whole
+            sold[i["id"]]["qty"] = units_sold(sold[i["id"]]["sold"], i["pack_size"])[0]
     # an item that is inactive but still on the shelf, or sold in the window with nothing left, stays in: it is in
     # the sales report, and leaving it out here would make the two disagree (review P2-6)
     items = [i for i in items

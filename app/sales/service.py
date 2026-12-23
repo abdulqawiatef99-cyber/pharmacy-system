@@ -410,7 +410,17 @@ RETURN_ACTIVITY = (
 )
 
 
+def day_refunds(db: Database, org: str, branch: str, start: str, end: str) -> dict:
+    """What was refunded in the period, by the day of the return: this program's invoices, and the old program's."""
+    from .estock_returns import day_returns
+    r = dict(db.one("SELECT coalesce(sum(r.total),0) total, coalesce(sum(r.rounding),0) rounding" + RETURN_ACTIVITY,
+                    (org, branch, start, end)))
+    r["total"] += sum(x["refund"] for x in day_returns(db, org, branch, start, end))
+    return r
+
+
 def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -> tuple[Decimal, int]:
+    from .estock_returns import day_returns
     ids = [r["sale_id"] for r in db.all("SELECT DISTINCT r.sale_id" + RETURN_ACTIVITY, (org, branch, start, end))]
     history = returns_history(db, org, ids, dated=True)
     cost, unknown = Decimal(0), 0
@@ -432,6 +442,9 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
                     cost += Decimal(a["unit_cost"]) * n
                 elif n and sold_at < start:
                     unknown += 1      # same-day sales already count these allocations
+    for x in day_returns(db, org, branch, start, end):
+        cost += x["cost"]
+        unknown += x["unknown"]
     return cost, unknown
 
 
@@ -624,6 +637,10 @@ class Sales:
         a receipt in the same millisecond as the decision counts as after it (the safe side). A batch owned
         by the hospital (0039: E-Stock's store 2, owner 19/11) is never the pharmacy's to sell: left out. `owner`
         'hospital' (0055, owner 04/12/2026): an invoice of the Hikma hospital's store takes its lots only."""
+        return self._stock_many(ctx, branch_id, [item_id], owner)[item_id]
+
+    def _stock_many(self, ctx: Context, branch_id: str, item_ids, owner: str = "pharmacy") -> dict[str, list[dict]]:
+        """`_stock_rows` of many items in one question: {item: the same rows, in the same order}."""
         if owner not in STORES:
             raise ValidationFailed(msg("sale.warehouse_unknown"))
         if not hasattr(self, "_owner_sql"):      # 0039 present? (a database before it has no batch owner)
@@ -637,20 +654,23 @@ class Sales:
             if self._batch_order else " AND m.batch_id=sb.batch_key"
         )
         rows = self.db.all(
-            "SELECT sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.public_price,"
+            "SELECT sb.item_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.public_price,"
             " EXISTS (SELECT 1 FROM recall_matches m WHERE m.org_id=sb.org_id AND m.item_id=sb.item_id"
             + recalled_lot + " AND (m.status='confirmed' OR (m.status='handled' AND EXISTS ("
             "              SELECT 1 FROM stock_movements sm WHERE sm.org_id=sb.org_id AND sm.branch_id=sb.branch_id"
             "              AND sm.item_id=sb.item_id AND sm.batch_id=sb.batch_key"
             "              AND sm.qty_delta>0 AND sm.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', m.decided_at))))) recalled"
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id"
-            " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty > 0" + self._owner_sql +
-            " ORDER BY b.expiry_date IS NULL, b.expiry_date" + self._batch_order,
-            (ctx.org_id, branch_id, item_id, *((owner,) if self._owner_sql else ())))
+            " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id IN (SELECT value FROM json_each(?)) AND sb.qty > 0"
+            + self._owner_sql + " ORDER BY b.expiry_date IS NULL, b.expiry_date" + self._batch_order,
+            (ctx.org_id, branch_id, json.dumps(list(item_ids)), *((owner,) if self._owner_sql else ())))
+        out: dict[str, list[dict]] = {i: [] for i in item_ids}
         if owner != "pharmacy" and not self._owner_sql:
-            return []                            # no hospital lots before 0039
+            return out                           # no hospital lots before 0039
         today = self.today.isoformat()
-        return [{**dict(r), "expired": bool(r["expiry_date"] and r["expiry_date"] < today)} for r in rows]
+        for r in map(dict, rows):
+            out[r.pop("item_id")].append({**r, "expired": bool(r["expiry_date"] and r["expiry_date"] < today)})
+        return out
 
     def _sellable(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
         """Batches with stock, FEFO; expired and recalled ones excluded (counted separately)."""
@@ -730,8 +750,7 @@ class Sales:
                     from . import contracts
                     contracts.apply(self.db, sid)
                 self.db.execute("UPDATE sales SET version=version+1 WHERE id=?", (sid,))
-                self._check_below_cost(ctx, sid, losses)       # a cheaper batch can take the line under cost
-                return self.get(ctx, sid)
+                return self._check_below_cost(ctx, sid, losses)       # a cheaper batch can take the line under cost
             n = self.db.one("SELECT coalesce(max(line_no),0)+1 n FROM sale_lines WHERE sale_id=?", (sid,))["n"]
             partial = 1 if units % item["pack_size"] else 0
             self.db.execute("INSERT INTO sale_lines (id, sale_id, org_id, line_no, item_id, qty_base,"
@@ -745,8 +764,7 @@ class Sales:
                 from . import contracts
                 contracts.apply(self.db, sid)
             self.db.execute("UPDATE sales SET version=version+1 WHERE id=?", (sid,))
-            self._check_below_cost(ctx, sid, losses)
-        return self.get(ctx, sid)
+            return self._check_below_cost(ctx, sid, losses)
 
     def remove_line(self, ctx: Context, sid: str, line_id: str) -> dict:
         ctx.require("sales.create")
@@ -762,8 +780,7 @@ class Sales:
             # counts; completion asks again when it passes the limit (review of update 1)
             self.db.execute("UPDATE sales SET version=version+1, invoice_discount_approved_by=NULL,"
                             " invoice_discount_approved_bp=NULL WHERE id=?", (sid,))
-            self._check_below_cost(ctx, sid, losses)     # the invoice discount now sits on fewer lines
-        return self.get(ctx, sid)
+            return self._check_below_cost(ctx, sid, losses)     # the invoice discount now sits on fewer lines
 
     # ------------------------------------------------------------ pricing preview
     @staticmethod
@@ -866,21 +883,28 @@ class Sales:
         subtotal = discount = 0
         used: dict = {}
         elsewhere: dict = {}     # note only: units of each item held in the branch's OTHER open invoices; no reservation
-        if s["status"] == "draft":      # per item of THIS invoice, through the item index (no scan of the branch's sales)
-            for (iid,) in self.db.all("SELECT DISTINCT item_id FROM sale_lines WHERE sale_id=? AND org_id=?",
-                                       (sid, ctx.org_id)):
-                q = self.db.one("SELECT coalesce(sum(l.qty_base),0) q FROM sale_lines l JOIN sales o ON o.id=l.sale_id"
-                                " WHERE l.item_id=? AND l.sale_id<>? AND l.org_id=o.org_id AND o.org_id=? AND o.branch_id=?"
-                                " AND o.status='draft'", (iid, sid, ctx.org_id, s["branch_id"]))["q"]
-                if q:
-                    elsewhere[iid] = q
-        for l in self.db.all("SELECT * FROM sale_lines WHERE sale_id=? ORDER BY line_no", (sid,)):
+        rows = self.db.all("SELECT * FROM sale_lines WHERE sale_id=? ORDER BY line_no", (sid,))
+        # each table is asked once for all the lines, not again for each line: an open invoice is read at every change
+        # (`+org_id`: by the items' own ids; the index of the pharmacy would walk its whole list of items)
+        items = {r["id"]: r for r in self.db.all("SELECT * FROM items WHERE +org_id=? AND id IN (SELECT item_id"
+                                                 " FROM sale_lines WHERE sale_id=?)", (ctx.org_id, sid))}
+        cats = {r["id"]: r for r in self.db.all("SELECT id, name, mark, no_return FROM categories WHERE org_id=?",
+                                                (ctx.org_id,))} if rows else {}
+        shelf: dict = {}         # what can be sold of each item, for an open invoice
+        if s["status"] == "draft" and rows:
+            elsewhere = {r["item_id"]: r["q"] for r in self.db.all(
+                "SELECT l.item_id, sum(l.qty_base) q FROM sales o JOIN sale_lines l ON l.sale_id=o.id AND l.org_id=o.org_id"
+                " WHERE o.org_id=? AND o.branch_id=? AND o.status='draft' AND o.id<>? GROUP BY l.item_id",
+                (ctx.org_id, s["branch_id"], sid))}
+            goods = [i for i, it in items.items() if not it["is_service"]]
+            shelf = {i: [r for r in lots if not r["expired"] and not r["recalled"]]
+                     for i, lots in (self._stock_many(ctx, s["branch_id"], goods, store_of(s)) if goods else {}).items()}
+        for l in rows:
             l = dict(l)
-            item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
+            item = dict(items[l["item_id"]])
             if elsewhere.get(l["item_id"]):
                 l["other_open_qty"] = elsewhere[l["item_id"]]
-            cat = self.db.one("SELECT name, mark, no_return FROM categories WHERE id=?",
-                              (item["category_id"],)) if item.get("category_id") else None
+            cat = cats.get(item.get("category_id"))
             l["item"] = {"name": item["name_en"] or item["name_ar"], "name_en": item["name_en"],
                          "name_ar": item["name_ar"], "strength": item["strength_norm"],
                          "form": item["dosage_form"], "pack_size": item["pack_size"],
@@ -893,10 +917,10 @@ class Sales:
                          "mark": cat["mark"] if cat else None, "no_return": bool(cat["no_return"]) if cat else False}
             if s["status"] == "draft" and not item["is_service"] and ctx.can("inventory.read"):
                 # U2-12: what the shelf holds now (sellable units), shown plain on the line
-                l["item"]["stock"] = self._held(ctx, s["branch_id"], l["item_id"], store_of(s))[0]
+                l["item"]["stock"] = sum(r["qty"] for r in shelf[l["item_id"]])
             if s["status"] == "draft":
                 try:
-                    plan = self._plan(ctx, s, l, item, used)
+                    plan = self._plan(ctx, s, l, item, used, batches=shelf.get(l["item_id"]))
                 except Conflict:
                     plan, l["problem"] = [], "insufficient_stock"
             else:
@@ -914,7 +938,7 @@ class Sales:
                 # only (the cashier's screen is unchanged); `sells` marks the lots this line takes from
                 taking = {a.get("batch_id") for a in plan}
                 l["item"]["batches"] = [{"expiry_date": r["expiry_date"], "qty": r["qty"], "sells": (r["batch_key"] or None) in taking}
-                                        for r in self._sellable(ctx, s["branch_id"], l["item_id"], store_of(s))]
+                                        for r in shelf[l["item_id"]]]
             if any(a.get("unit_price") is None for a in plan):
                 l["problem"] = "no_price"
             priced = [a for a in plan if a.get("unit_price") is not None]
@@ -1609,8 +1633,8 @@ class Sales:
                         self.db.execute(f"UPDATE sale_deliveries SET {k}=? WHERE sale_id=?",
                                         ((str(d[k] or "").strip()[:200] or None), sid))
             self.db.execute("UPDATE sales SET version=version+1 WHERE id=?", (sid,))
-            self._check_below_cost(ctx, sid, losses)
-        return self.get(ctx, sid)
+            draft = self._check_below_cost(ctx, sid, losses)
+        return draft or self.get(ctx, sid)
 
     def update_line(self, ctx: Context, sid: str, line_id: str, *, qty_base: int | None = None,
                     discount_bp: int | None = None, discount_amount: int | None = None) -> dict:
@@ -1668,37 +1692,52 @@ class Sales:
                 self._audit_tab_loss(ctx, s, "sale.line_reduced", {"items": 1, "units": l["qty_base"] - qty_base,
                                                                    "value": max(0, cut["value"] - left["value"])})
             self._check_fixed_discounts(ctx, sid, line_id if (discount_amount or qty_base is not None) else None)
-            self._check_below_cost(ctx, sid, losses)
-        return self.get(ctx, sid)
+            return self._check_below_cost(ctx, sid, losses)
 
-    def _discount_losses(self, ctx: Context, sid: str) -> dict | None:
+    def _discounted(self, ctx: Context, sid: str) -> bool:
+        """Is there any discount on this open invoice: a line's own, a contract's, or one on the whole of it?"""
+        return self.db.one(
+            "SELECT 1 FROM sales WHERE org_id=? AND id=? AND (invoice_discount_bp<>0 OR invoice_discount_amount<>0)"
+            " UNION ALL SELECT 1 FROM sale_lines WHERE org_id=? AND sale_id=? AND (discount_bp<>0 OR discount_amount<>0)"
+            " LIMIT 1", (ctx.org_id, sid, ctx.org_id, sid)) is not None
+
+    def _discount_losses(self, ctx: Context, sid: str, draft: dict | None = None) -> dict | None:
         """U2-33: per line, how much of the pharmacy's own discount goes under the cost (exact Decimal piasters, the
         rule payment uses). A line priced under cost with no discount loses nothing here (that is a price, not a
         discount); a contract's own discount is the customer's agreement and is left to payment. None = this
         person may sell under cost (`sales.below_cost`, or the owner's approval), nothing to check.
-        Update 3 (owner: «امنعه أساساً»): nobody passes, the owner included; None is no longer returned."""
-        draft = self.get(ctx, sid)
+        Update 3 (owner: «امنعه أساساً»): nobody passes, the owner included; None is no longer returned.
+        `draft`: the invoice, when the caller has just read it. An invoice with no discount on it is not read at all."""
+        if draft is None:
+            if not self._discounted(ctx, sid):
+                return {}
+            draft = self.get(ctx, sid)
         out = {}
-        for l in draft["lines"]:
+        cut = [l for l in draft["lines"] if l["discount"] > 0]
+        costs = self._avg_costs(ctx, draft["branch_id"], cut) if cut and store_of(draft) != "hospital" else {}
+        for l in cut:
             # update 3 (review P1): a contract's discount counts too, so it is refused when the customer or the item
             # is added, not only at payment where nothing the cashier types could clear it
             disc = l["discount"]
-            if disc <= 0:
-                continue
             if store_of(draft) == "hospital":       # the hospital's lots at their own cost (Codex on #620)
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
                 if cost is None:
                     continue
             else:
-                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
-                                (ctx.org_id, draft["branch_id"], l["item_id"]))
-                if not c or c["avg_cost"] is None:
+                if costs.get(l["item_id"]) is None:
                     continue
-                cost = Decimal(c["avg_cost"]) * l["qty_base"] * 100
+                cost = Decimal(costs[l["item_id"]]) * l["qty_base"] * 100
             loss = min(Decimal(disc), cost - l["net"])
             if loss > 0:
                 out[l["id"]] = (loss, l, disc)
         return out
+
+    def _avg_costs(self, ctx: Context, branch_id: str, lines: list) -> dict[str, str]:
+        """{item: its average cost in this branch, EGP a base unit}, for the items of these lines."""
+        return {r["item_id"]: r["avg_cost"] for r in self.db.all(
+            "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id IN"
+            " (SELECT value FROM json_each(?))",
+            (ctx.org_id, branch_id, json.dumps([l["item_id"] for l in lines])))}
 
     def _owner_line_costs(self, ctx: Context, s: dict, lines: list) -> None:
         """What each line costs and leaves, for the owner's own sale invoice (owner 20/12/2026).
@@ -1707,14 +1746,14 @@ class Sales:
         the units (`item_costs.avg_cost` is EGP per base unit), or the hospital lots' own cost on a hospital-store
         invoice. None where the cost is not known — the screen says «من غير تكلفة» rather than a made-up figure."""
         hospital = store_of(s) == "hospital"
+        costs = {} if hospital else self._avg_costs(ctx, s["branch_id"], lines)
         for l in lines:
             if hospital:
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
                 l["cost"], l["cost_unit"] = (cost_piasters(cost) if cost is not None else None), None
             else:
-                c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
-                                (ctx.org_id, s["branch_id"], l["item_id"]))
-                unit = Decimal(c["avg_cost"]) * 100 if c and c["avg_cost"] is not None else None
+                c = costs.get(l["item_id"])
+                unit = Decimal(c) * 100 if c is not None else None
                 l["cost_unit"] = cost_piasters(unit) if unit is not None else None
                 l["cost"] = cost_piasters(unit * l["qty_base"]) if unit is not None else None
             l["margin"] = l["net"] - l["cost"] if l["cost"] is not None else None
@@ -1730,13 +1769,15 @@ class Sales:
             total += Decimal(c) * a["qty"] * 100
         return total if allocations else None
 
-    def _check_below_cost(self, ctx: Context, sid: str, before: dict | None) -> None:
+    def _check_below_cost(self, ctx: Context, sid: str, before: dict | None) -> dict | None:
         """Refused when a change makes any line's discount go further under cost than it was (U2-33): typed, not
         only at payment. A line already approved under cost does not block other edits, and making it smaller is
-        fine. The cost is never shown to someone without costs.read."""
+        fine. The cost is never shown to someone without costs.read. Returns the invoice it read, after the change
+        and inside its transaction: the caller's answer, so it is not read a second time."""
         if before is None:
-            return
-        for lid, (loss, l, disc) in (self._discount_losses(ctx, sid) or {}).items():
+            return None
+        draft = self.get(ctx, sid)
+        for lid, (loss, l, disc) in (self._discount_losses(ctx, sid, draft) or {}).items():
             if loss <= (before.get(lid) or (0,))[0]:
                 continue
             name = l["item"]["name"]
@@ -1749,11 +1790,14 @@ class Sales:
                 note += msg("sale.line_below_cost_max").format(amount=egp(most))
                 details["max_discount"] = most
             raise ValidationFailed(note, code="below_cost", details=details)
+        return draft
 
     def _check_fixed_discounts(self, ctx: Context, sid: str, line_id: str | None) -> None:
         """A fixed discount is held to the same limit as a percent: its share of the line's price (and the invoice
         discount with the lines' own discounts, of the invoice) may not pass the person's limit, or the approver's.
         Checked after the change, inside the same transaction, so a refusal rolls it back."""
+        if not self._discounted(ctx, sid):
+            return
         draft = self.get(ctx, sid)
         for l in draft["lines"]:
             if l["id"] != line_id or not l["discount_amount"]:
@@ -1805,10 +1849,10 @@ class Sales:
                             " invoice_discount_approved_by=NULL, invoice_discount_approved_bp=NULL, version=version+1 WHERE id=?",
                             (amount, bp, ctx.user_id if amount or bp else None, sid))
             self._check_fixed_discounts(ctx, sid, None)
-            self._check_below_cost(ctx, sid, losses)
+            draft = self._check_below_cost(ctx, sid, losses)
             audit.record(self.db, ctx, "sale.invoice_discount", "sale", sid, before=before,
                          after={"amount": amount, "bp": bp, "approved_by": ctx.approver_id})
-        return self.get(ctx, sid)
+        return draft
 
     # ------------------------------------------------------------ home delivery
     def delivery_status(self, ctx: Context, sid: str, status: str, *, confirm_old: bool = False,
@@ -2712,8 +2756,7 @@ class Sales:
                         " coalesce(sum(on_credit),0) credit, coalesce(sum(rounding),0) rounding"
                         " FROM sales WHERE org_id=? AND branch_id=?"
                         " AND status='completed' AND completed_at>=? AND completed_at<?", p)
-        refunds = self.db.one("SELECT coalesce(sum(r.total),0) total, coalesce(sum(r.rounding),0) rounding"
-                              + RETURN_ACTIVITY, p)
+        refunds = day_refunds(self.db, *p)
         out = dict(r)
         out["day"] = day.isoformat()
         out["refund_total"] = refunds["total"]
