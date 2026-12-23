@@ -24,7 +24,7 @@ The program wins on the same invoice day. Free units and the net price (includin
 the real discount. A tax the invoice adds on top of the net price is paid too: suppliers are ranked, and the order is
 priced, by what a box costs with it ("paid_bp"; N2, review 15/12/2026: 80.00 and 14% on top is dearer than 88.00 with
 none), while "discount_bp" stays the supplier's own discount. A tax written once at the foot of an invoice names no
-item and is not in it. Unmapped archive suppliers are visible but cannot receive an order.
+item and is not in it. The archive's quotes have theirs when its own invoices say it is on top (_archive_tax_on_top). Unmapped archive suppliers are visible but cannot receive an order.
 Discounts are the owner's to see (costs.read), as on the smart order (#402).
 The plausibility line (N1, review 15/12/2026) is the owner's switch, off until he turns it on (new purchase behaviour
 ships off, OWNER_RULES §6). When on, a real discount above the ceiling (60% unless he sets another) or a net price of
@@ -656,6 +656,25 @@ def _archive_rows(path, con, org_id: str, sql: str, params: tuple) -> list[dict]
     return rows
 
 
+TAX_VOTES, TAX_SHARE = 10, 0.9     # old invoices with a taxed line that must say it, and how many of them must agree
+
+
+def _archive_tax_on_top(a, read) -> bool:
+    """Is E-Stock's `tax_price` paid on top of a unit's `buy_price`? Its own invoices answer: the total of one that has a taxed
+    line is one of the two sums. Too few that say it, or no agreement: no tax is read from the archive, as before."""
+    head, lines = "Purchase_header", "Purchase_details"
+    net, tax = (f'sum(CAST({a.col(lines, "amount", "l")} AS REAL)*CAST({a.col(lines, c, "l")} AS REAL))' for c in ("buy_price", "tax_price"))
+    on_top = without = 0
+    for r in read(f'SELECT CAST({a.col(head, "total_bill", "h")} AS REAL) total, {net} net, {tax} tax FROM "e_{lines}" l JOIN "e_{head}" h'
+                  f' ON {a.col(lines, "purchase_id", "l")}={a.col(head, "purchase_id", "h")} GROUP BY h.rowid HAVING tax>0', ()):
+        if r["total"] and r["net"]:
+            far = abs(r["total"] - r["net"]), abs(r["total"] - r["net"] - r["tax"])
+            near = max(0.05, r["total"] * 0.002)
+            if min(far) <= near < max(far):
+                on_top, without = on_top + (far[1] < far[0]), without + (far[0] < far[1])
+    return on_top + without >= TAX_VOTES and on_top >= TAX_SHARE * (on_top + without)
+
+
 def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups: dict, item_ids):
     from ..dataimport import estock_history as eh
     from ..dataimport.estock_db import piasters
@@ -696,12 +715,16 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
         sql = f"""SELECT {pid} pid, {inv} inv, substr({at},1,10) day, {a.col(head, "vendor_id", "h")} vid,
                          {a.col(head, "bill_number", "h")} bill,
                          {a.col(lines, "amount", "l")} qty, {a.col(lines, "bouns", "l")} bonus,
-                         {a.col(lines, "sell_price", "l")} public, {a.col(lines, "buy_price", "l")} net
+                         {a.col(lines, "sell_price", "l")} public, {a.col(lines, "buy_price", "l")} net,
+                         {a.col(lines, "tax_price", "l")} tax
                   FROM "e_Purchase_details" l JOIN "e_Purchase_header" h
                     ON {a.col(lines, "purchase_id", "l")}={inv}
                   WHERE trim({pid}) IN (SELECT value FROM json_each(?)) AND substr({at},1,10) BETWEEN ? AND ?
                   ORDER BY day DESC, replace({at}, ' ', 'T') DESC, {entered} DESC, {inv} DESC, l.rowid"""
-        for r in _archive_rows(eh.archive_path(db), con, ctx.org_id, sql, (product_ids, since, until)):
+        read = lambda text, params: _archive_rows(eh.archive_path(db), con, ctx.org_id, text, params)      # noqa: E731
+        rows = read(sql, (product_ids, since, until))
+        taxed = any(r["tax"] and (eh._dec(r["tax"]) or 0) > 0 for r in rows) and _archive_tax_on_top(a, read)
+        for r in rows:
             qty, bonus = eh._dec(r["qty"]), eh._dec(r["bonus"]) or 0
             public, net = eh._dec(r["public"]), eh._dec(r["net"])
             # A line paid 0 or less (a gift, a transfer, «مصادر متفرقة») is no purchase price: skipped like a quantity
@@ -716,10 +739,13 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
             exact_net = net
             public = piasters(exact_public) if exact_public is not None else None
             net = piasters(exact_net) if exact_net is not None else None
-            disc = None
+            tax = eh._dec(r["tax"]) if taxed else None
+            tax = tax if tax is not None and tax > 0 and exact_net is not None else 0
+            disc = paid = None
             if public and exact_net is not None:  # a list price under half a piaster has no discount, as before
-                ratio = Fraction(exact_net) * Fraction(qty) / (Fraction(exact_public) * Fraction(qty + bonus))
-                disc = 10000 - floor(ratio * 10000 + Fraction(1, 2))  # half up, same rule as real_discount_bp
+                boxes = Fraction(qty) / (Fraction(exact_public) * Fraction(qty + bonus))
+                disc, paid = (10000 - floor(Fraction(v) * boxes * 10000 + Fraction(1, 2))      # half up, same rule as real_discount_bp
+                              for v in (exact_net, exact_net + tax))
             vid = _id(r["vid"])
             sid = suppliers.get(vid)
             sup = sups.get(sid)
@@ -730,7 +756,8 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
                    "unit_net_price": net, "source": "estock", "inv": r["inv"], "raw_name": None,
                    # the paper number E-Stock kept, else its own purchase number: both find it in the old invoices
                    "invoice_no": _id(r["bill"]) or _id(r["inv"]) or None,
-                   "active": bool(sup and sup["is_active"]), "discount_bp": disc, "tax": 0, "paid_bp": disc, "unsure": False}
+                   "active": bool(sup and sup["is_active"]), "discount_bp": disc,
+                   "tax": _half_up(Fraction(tax) * Fraction(qty) * 100), "paid_bp": paid, "unsure": False}
 
 
 def _purchases(db: Database, ctx: Context, today: date, sups: dict, item_ids=None) -> tuple[dict, dict]:

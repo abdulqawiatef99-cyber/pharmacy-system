@@ -3,6 +3,8 @@
 A supplement at 100.00: a company sells it at 80.00 and adds 14% (91.20 a box), a warehouse at 88.00 with nothing on top. The
 plan read 20% against 12%, sent the order to the company, and priced ten boxes at 800.00 where the invoice will say 912.00."""
 import random
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -16,6 +18,7 @@ from app.purchasing.service import Purchasing
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
+from tests.test_procurement_estock_quotes import ArchiveBase
 from tests.test_u4_purchase_plan import MONTHS12, TODAY, PlanBase
 
 
@@ -84,6 +87,55 @@ class TestTheRanking(TaxBase):
         self.assertEqual({s["discount_bp"] for s in r["suppliers"]}, {None})
         for shown in (*r["suppliers"], r["last"], self.row()["last"]):
             self.assertFalse({"paid_bp", "tax", "taxed"} & set(shown))
+
+
+class TestTheOldProgramsQuotes(ArchiveBase):
+    """E-Stock keeps a unit's tax beside its price. Whether it was paid on top, the old invoices' own totals say."""
+
+    def setUp(self):
+        super().setUp()
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("ALTER TABLE e_Purchase_header ADD COLUMN total_bill TEXT")
+            con.execute("ALTER TABLE e_Purchase_details ADD COLUMN tax_price TEXT")
+            con.execute("INSERT INTO map_items VALUES ('902', ?)", (self.item("Another Item", public_price=5000),))
+
+    def invoices(self, n, on_top=True, tax="7.00"):
+        """Old invoices of another item, 10 boxes at 50.00 and a tax of 7.00 a box."""
+        with closing(sqlite3.connect(self.path)) as con, con:
+            for i in range(n):
+                con.execute("INSERT INTO e_Purchase_header VALUES (?,'85',?,?,?)", (f"9{on_top:d}{i}", "2026-02-01 10:00:00", "2026-02-01 10:00:00",
+                                                                                    f"{10 * (50 + (float(tax) if on_top else 0)):.2f}"))
+                con.execute("INSERT INTO e_Purchase_details VALUES (?,?,'902','10','0','60.00','50.00',?)", (f"9{on_top:d}{i}",) * 2 + (tax,))
+
+    def quote(self, inv, vendor, net, tax, days_ago=4):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            at = (TODAY - timedelta(days=days_ago)).isoformat() + " 18:00:00"
+            con.execute("INSERT INTO e_Purchase_header VALUES (?,?,?,?,NULL)", (inv, vendor, at, at))
+            con.execute("INSERT INTO e_Purchase_details VALUES (?,?,'901','10','0','100.00',?,?)", (inv, inv, net, tax))
+
+    def two(self):
+        """The company: 80.00 and 11.20 of tax a box; the store: 88.00."""
+        store = cat.create_supplier(self.db, self.ctx, name="مخزن")
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("INSERT INTO map_suppliers VALUES ('86', ?)", (store,))
+        self.quote("1", "84", "80.00", "11.20")
+        self.quote("2", "86", "88.00", "0")
+        return store
+
+    def test_the_cheaper_box_wins_among_old_quotes_too(self):
+        store = self.two()
+        self.invoices(12)
+        r = self.rows()[self.it]
+        self.assertEqual([(s["supplier_id"], s["discount_bp"], s.get("paid_bp")) for s in r["suppliers"]], [(store, 1200, None), (self.ibn, 2000, 880)])
+        got = pp.order_cost(self.db, self.ctx, [{"supplier_id": self.ibn, "lines": [{"item_id": self.it, "packs": 10}]}], today=TODAY)["groups"][0]["items"][0]
+        self.assertEqual((got["cost"], got["cheaper"]["diff"]), (91200, 3200))
+
+    def test_without_ten_invoices_that_say_so_the_archive_is_read_as_before(self):
+        self.two()
+        for n, on_top in ((9, True), (12, False)):                        # too few; then most say it was inside the price
+            self.invoices(n, on_top)
+            r = self.rows()[self.it]
+            self.assertEqual([(s["supplier_id"], s["discount_bp"], s.get("paid_bp")) for s in r["suppliers"]][0], (self.ibn, 2000, None))
 
 
 class TestAgainstTheApproval(PlanBase):
