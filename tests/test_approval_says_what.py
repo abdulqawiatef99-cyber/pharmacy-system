@@ -138,9 +138,12 @@ class TestWhatIsApproved(Box):
         sid = self.s.create(self.actx)
         line = self.s.add_line(self.actx, sid, self.cream, units=2)["lines"][0]["id"]
         d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"discount_bp": 1000}), "discount")
-        self.assertEqual(self.said(d), [("الصنف", "Tenprilex 5mg cream"), ("القيمة قبل الخصم", "900.00 ج")])
+        self.assertEqual(self.said(d), [("الصنف", "Tenprilex 5mg cream · 2 وحدة"), ("القيمة قبل الخصم", "900.00 ج")])
         d = self.refused(self.send("PUT", f"/api/sales/{sid}/invoice-discount", {"amount": 5000}), "discount")
         self.assertEqual(self.said(d), [("القيمة قبل الخصم", "900.00 ج")])
+        self.s.update_line(self.ctx, sid, line, discount_bp=1000)                        # given by the owner, for two
+        d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"qty_base": 5}), "discount")
+        self.assertEqual(self.said(d), [("الصنف", "Tenprilex 5mg cream · 5 وحدة")])     # what is asked, not the value of the two
 
     def test_a_purchase_a_price_and_a_payment(self):
         self.http_login()

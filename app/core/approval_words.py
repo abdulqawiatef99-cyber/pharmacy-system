@@ -145,12 +145,14 @@ def _warnings(q) -> list:
 
 
 def _discount(q):
-    from ..sales.service import Sales
+    from ..sales.service import Sales, qty_words
     s = Sales(q.db).get(q.ctx, q.ids["id"])
     line = next((l for l in s["lines"] if l["id"] == q.ids.get("line")), None)
     if line:
-        return [(msg("approval.fact_item"), None, {"item": line["item"]["name"]}),
-                (msg("approval.fact_before"), q.money(line["gross"]))]
+        more = q.body.get("qty_base")            # more units under a discount already given: the value below is the old quantity's
+        asked = more if type(more) is int and more > 0 else line["qty_base"]
+        return [(msg("approval.fact_item"), qty_words(asked, line["item"]), {"item": line["item"]["name"]}),
+                (msg("approval.fact_before"), q.money(line["gross"]) if asked == line["qty_base"] else None)]
     return [(msg("approval.fact_customer"), (s.get("customer") or {}).get("name")),
             (msg("approval.fact_before"), q.money(s["subtotal"]))]
 
