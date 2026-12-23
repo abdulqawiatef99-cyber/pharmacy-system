@@ -4,6 +4,7 @@ from __future__ import annotations
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
 from ..core import notify
 from ..core.errors import ValidationFailed
@@ -89,6 +90,13 @@ _RETURNED = ("(s.returned_total > 0 OR EXISTS (SELECT 1 FROM sale_returns r WHER
              " AND r.org_id=s.org_id))")
 
 
+def todays_units(sold: dict, pack: int | None) -> int:
+    """`sold`: units by the pack the item had when they were sold. Their sum in the units of the pack it has today: ten boxes
+    sold while the card said «box of 1» are 240 sachets once it says 24. Half up, and what was sold is never nothing."""
+    total = sum((Fraction(q * (pack or 1), then) if then else Fraction(q) for then, q in sold.items()), Fraction(0))
+    return max(1, int(total + Fraction(1, 2))) if total > 0 else 0
+
+
 def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[dict]:
     """Items sold in the period, net of their returns through the period end.
 
@@ -102,14 +110,14 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
     by_item: dict[str, dict] = {}
 
     def of(item_id: str) -> dict:
-        return by_item.setdefault(item_id, {"item_id": item_id, "qty": 0, "revenue": 0, "unknown": 0, "costs": []})
+        return by_item.setdefault(item_id, {"item_id": item_id, "sold": {}, "revenue": 0, "unknown": 0, "costs": []})
 
-    # 1. what was kept and at which recorded cost: one row per item and cost (exact: the stored decimal unit
-    #    costs, never SQLite REAL). Every completed line has at least one allocation, so every item sold is here
-    for r in db.all("SELECT l.item_id, a.unit_cost, sum(a.qty_base - a.returned_qty) q, count(*) n"
-                    + _SOLD.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id, a.unit_cost", p):
+    # 1. what was kept, in which pack and at which recorded cost: one row per item, pack and cost (exact: the stored
+    #    decimal unit costs, never SQLite REAL). Every completed line has at least one allocation, so every item sold is here
+    for r in db.all("SELECT l.item_id, a.unit_cost, a.pack_size, sum(a.qty_base - a.returned_qty) q, count(*) n"
+                    + _SOLD.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id, a.unit_cost, a.pack_size", p):
         d = of(r["item_id"])
-        d["qty"] += r["q"]
+        d["sold"][r["pack_size"]] = d["sold"].get(r["pack_size"], 0) + r["q"]
         if r["unit_cost"] is None:
             d["unknown"] += r["n"]
         else:
@@ -143,7 +151,7 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
         for a in allocs:
             restored = kept[a["id"]] - (a["qty_base"] - a["returned_qty"])
             if restored:
-                item["qty"] += restored
+                item["sold"][a["pack_size"]] = item["sold"].get(a["pack_size"], 0) + restored
                 if a["unit_cost"] is not None:
                     item["costs"].append((a["unit_cost"], restored))
         item["revenue"] += outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["line_id"],
@@ -160,7 +168,7 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
             i = {**i, "name_en": "—", "name_ar": None}       # masked as in Invoices (#324 R7)
         out = {"item_id": d["item_id"], "name_en": i.get("name_en"), "name_ar": i.get("name_ar"),
                "pack_size": i.get("pack_size"), "base_unit_name": i.get("base_unit_name"),
-               "qty": d["qty"], "revenue": d["revenue"]}
+               "qty": todays_units(d["sold"], i.get("pack_size")), "revenue": d["revenue"]}
         if show_cost and not d["unknown"]:
             cost = sum((Decimal(c) * q * 100 for c, q in d["costs"]), Decimal(0))
             out["profit"] = d["revenue"] - cost_piasters(cost)
