@@ -228,21 +228,22 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
                            details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
 
 
-def _owner(db: Database, org_id: str, customer_id: str | None, store_id: str) -> str:
-    """Whose goods an old invoice sold. The hospital's own only when both are known: its customer is a branch of the hospital
-    this pharmacy bills, and its store is not one of those the move took as the pharmacy's. The move wrote on every row of
-    stock it took the store the row came from (not the number of its lot: a lot may have none); the store left out was the
-    hospital's."""
+def _owner(db: Database, con, org_id: str, customer_id: str | None, store_id: str) -> str:
+    """Whose goods an old invoice sold. The hospital's own only when all of it is known: its customer is a branch of the hospital
+    this pharmacy bills, its store had stock when the move was made, and the move, which wrote on every row it took the store
+    the row came from, took none of it. Anything less proves nothing, and the goods are the pharmacy's."""
     from ..dataimport.estock_db import SOURCE
     from ..reports import hikma_claim
     if not store_id or not customer_id or not hikma_claim.bills(db, org_id) or \
             customer_id not in {v["customer_id"] for v in hikma_claim.settings(db, org_id).values()}:
         return "pharmacy"
-    ours = {r["store"] for r in db.all(
-        "SELECT DISTINCT json_extract(w.raw, '$.store_id') store FROM import_runs r JOIN import_rows w ON w.run_id=r.id"
-        " WHERE r.org_id=? AND r.kind='opening_stock' AND r.source_system=? AND r.status='applied'"
-        " AND json_extract(r.options, '$.step')='stock'", (org_id, SOURCE)) if r["store"]}
-    return "hospital" if ours and store_id not in ours else "pharmacy"
+    move = db.one("SELECT id, json_extract(report, '$.source') source FROM import_runs WHERE org_id=? AND kind='opening_stock'"
+                  " AND source_system=? AND status='applied' AND json_extract(options, '$.step')='stock'", (org_id, SOURCE))
+    table, _, branch = str(move["source"] or "").partition(":") if move else ("", "", "")      # «Product_Amount:3»
+    if not table or not any(_dec(r.get("amount")) for r in _rows(con, table, {"store_id": store_id, "branch_id": _ident(branch)})):
+        return "pharmacy"
+    took = db.one("SELECT 1 FROM import_rows WHERE run_id=? AND json_extract(raw, '$.store_id')=? LIMIT 1", (move["id"], store_id))
+    return "pharmacy" if took else "hospital"
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
@@ -267,6 +268,8 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
+        cid = customers.get(_ident(h.get("customer_id")))
+        owner = _owner(db, con, ctx.org_id, cid, _ident(h.get("store_id")))
     # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
     old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
@@ -298,9 +301,8 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     paid_cash = max(Decimal(0), (_dec(h.get("bill_cash")) or 0) - (_dec(h.get("money_change")) or 0))
     paid_cash = min(paid_cash, max(Decimal(0), net - card))
     account = max(Decimal(0), net - paid_cash - card)
-    cid = customers.get(_ident(h.get("customer_id")))
     return {"sales_id": sales_id, "day": str(h.get("insert_date") or "")[:10], "customer_id": cid,
-            "owner": _owner(db, ctx.org_id, cid, _ident(h.get("store_id"))), "lines": out_lines,
+            "owner": owner, "lines": out_lines,
             "parts": {"account": _piasters(account), "cash": _piasters(paid_cash), "card": _piasters(card)},
             "estock_refunded": sum(_piasters(_dec(b.get("total_bill_net")) or Decimal(0)) for b in back_heads)}
 

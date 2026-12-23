@@ -58,14 +58,14 @@ def old_invoices(own_store="الصيدليه"):
 
 
 class OldReturnCase(test_estock_db_import.Base):
-    STORE = {}
+    STORES = ["الصيدليه"]                 # what the person chose at the move: the pharmacy's own
 
     def tables(self):
-        return old_invoices(*self.STORE)
+        return old_invoices(self.STORES[0])
 
     def setUp(self):
         super().setUp()
-        self.assertTrue(self.run_import(tables=self.tables(), **({"stores": list(self.STORE)} if self.STORE else {}))["ok"])
+        self.assertTrue(self.run_import(tables=self.tables(), stores=self.STORES)["ok"])
         self.cust = hk.settings(self.db, self.ctx.org_id)["shibin"]["customer_id"]
         self.day = date.fromisoformat(today())
 
@@ -181,7 +181,7 @@ class TestTheClaimTakesThemOff(OldReturnCase):
 
 
 class TestAPharmacyNamedAfterAHospital(OldReturnCase):
-    STORE = {"صيدلية المستشفى العام": 1}
+    STORES = ["صيدلية المستشفى العام"]
 
     def test_its_own_store_is_its_own(self):
         """Independent review of 939: the store the move took as the pharmacy's is the pharmacy's, whatever it is called."""
@@ -206,6 +206,28 @@ class TestStockMovedWithoutLotNumbers(OldReturnCase):
         for sale, line, due, owner in (("200", "20", 2568, "pharmacy"), ("201", "22", 2568 + 500, "hospital")):
             self.give_back(sale, {line: 3})
             self.assertEqual((self.claim()["previous_returns"]["due"], self.lots(sale)), (due, {owner}))
+
+
+class TestASecondStoreOfThePharmacysThatWasEmpty(OldReturnCase):
+    STORES = ["الصيدليه", "مخزن الصيدلية"]
+
+    def tables(self):
+        t = super().tables()
+        t["Stores"].append({"store_id": "3", "store_code": "3", "store_name_ar": self.STORES[1], "store_name_en": "", "active": "1"})
+        t["Product_Amount"].append({**t["Product_Amount"][0], "pa_id": "90", "counter_id": "90", "store_id": "3", "amount": "0"})
+        t["Sales_header"].append({**next(h for h in t["Sales_header"] if h["sales_id"] == "201"), "sales_id": "207", "store_id": "3"})
+        t["Branches_sales_details"].append({**next(x for x in t["Branches_sales_details"] if x["sales_id"] == "201"),
+                                            "sales_id": "207", "details_id": "28", "counter_id": "928"})
+        return t
+
+    def test_the_move_took_nothing_from_it_and_left_nothing_in_it(self):
+        """Codex on 939: chosen at the move with no stock in it, so no row of the move names it. The hospital's own store is one
+        that had stock the move left out."""
+        hospital_store.set_enabled(self.db, self.ctx, True)
+        self.give_back("207", {"28": 3})
+        self.assertEqual((self.claim()["previous_returns"]["due"], self.lots("207")), (2500, {"pharmacy"}))
+        self.give_back("201", {"22": 3})
+        self.assertEqual((self.claim()["previous_returns"]["due"], self.lots("201")), (2500 + 500, {"hospital"}))
 
 
 class TestARecordedClaim(OldReturnCase):
