@@ -460,7 +460,7 @@ def invoice_lines(db: Database, ctx: Context, sales_id: str) -> list[dict]:
     out = []
     for k, l in inv["lines"].items():
         refunded = sum(int(hh.get("line_refunds", {}).get(k, 0)) for hh in hist)
-        out.append({**{x: l[x] for x in ("line_key", "item_id", "item", "sold_units", "net", "expiry")},
+        out.append({**{x: l[x] for x in ("line_key", "item_id", "item", "pack", "sold_units", "net", "expiry")},
                     "returned_units": (l["estock_returned_units"] or 0) + _returned_in_program(hist, k, l["per_box"]),
                     "refunded_in_program": refunded})
     return out
