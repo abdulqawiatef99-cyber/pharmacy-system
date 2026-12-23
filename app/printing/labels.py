@@ -180,11 +180,11 @@ def render_label(data: dict, w_mm: float, h_mm: float, dpi: int = 203, fields: d
     small = ImageFont.truetype(fp, max(11, int(line * 0.9)))
     y = pad
 
-    def text(x_align: str, s: str, f, yy: int, width: int, rtl: bool = False):
+    def text(x_align: str, s: str, f, yy: int, width: int, rtl: bool = False, whole: bool = False):
         # numbers (price "40.00 ج", phone) stay left to right: with raqm the base direction must be said
         kw = {"direction": "rtl"} if rtl and _rtl(s) else {"direction": "ltr"} if _rtl(s) and shaping_available() else {}
         # shrink the type (down to 70%) before cutting the text with "…" (owner, 12/11: names were cut)
-        size, smallest = f.size, max(10, int(f.size * 0.7))
+        size, smallest = f.size, 10 if whole else max(10, int(f.size * 0.7))
         while d.textlength(s, font=f, **kw) > width and size > smallest:
             size -= 1
             f = ImageFont.truetype(f.path, size)
@@ -220,7 +220,11 @@ def render_label(data: dict, w_mm: float, h_mm: float, dpi: int = 203, fields: d
         if on["expiry"]:
             text("center", data["expiry"], small, info_y, third)
         if on["price"]:
-            text("right", data["price"], small, info_y, third)
+            # a figure is never cut: where it does not fit, the currency's word goes first, then the type gets smaller
+            price, figure = data["price"], re.match(r"[\d.,]+", data["price"])
+            if figure and d.textlength(price, font=ImageFont.truetype(small.path, max(10, int(small.size * 0.7)))) > third:
+                price = figure.group()
+            text("right", price, small, info_y, third, whole=bool(figure))
     return img.point(lambda p: 255 if p > 160 else 0, mode="1"), dropped
 
 
