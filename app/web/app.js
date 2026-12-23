@@ -10836,7 +10836,7 @@ function renderCart(findings = null) {
           : l.discount_amount ? `${money(l.discount_amount)} ج` : l.discount_bp ? `${pct(l.discount_bp)}%` : `<button class="btn small secondary" data-askdisc="${esc(l.id)}">خصم</button>`}${l.invoice_share ? `<div class="muted small" title="نصيبه من الخصم على الفاتورة">+ ${money(l.invoice_share)}</div>` : ""}</td>
         <td class="num c-total"><b>${money(l.net)}</b></td>
         <td class="c-rm"><button class="btn small danger" data-rm="${esc(l.id)}" aria-label="إزالة الصنف">✕</button></td></tr>`;
-  const line = (id) => s.lines.find((l) => l.id === id), look = estockLookOn(), around = `${s.id} ${look} ${top}`;
+  const look = estockLookOn(), around = `${s.id} ${look} ${top}`;
   const whole = $("#posCart tbody")?.around !== around;        // what stands around the rows is drawn again only when it changes
   let fresh;
   POS.redrawing = true;              // the old fields leave the page: their focusout is not the cashier leaving them
@@ -10846,13 +10846,22 @@ function renderCart(findings = null) {
       $("#posCart tbody").around = around;
       if (look) estockCartHead();
     }
-    fresh = drawRows($("#posCart tbody"), s.lines.map((l) => [l.id, row(l), JSON.stringify(l)]), (tr, id) => look && estockCartRow(tr, line(id)));
+    fresh = drawRows($("#posCart tbody"), s.lines.map((l) => [l.id, row(l), JSON.stringify(l)]),
+      (tr, id) => look && estockCartRow(tr, s.lines.find((l) => l.id === id)));
   } finally { POS.redrawing = false; }
-  const made = (sel) => fresh.flatMap((tr) => [...tr.querySelectorAll(sel)]);      // a row that stayed has its handlers
   if (whole) restoreLines();         // a pane that stayed keeps its place by itself
   restoreTyped();
   posMark();
   syncQuick();
+  bindCartRows(fresh);
+  if (findings) { app.inert = false; renderFindings(findings); }
+}
+
+// The handlers of the rows just made; a row that stayed has its own. They ask SALE for their line when they are used: a
+// handler that kept the invoice it was drawn from would keep one whole invoice in memory for each line of a long one.
+function bindCartRows(fresh) {
+  const made = (sel) => fresh.flatMap((tr) => [...tr.querySelectorAll(sel)]);
+  const line = (id) => SALE.lines.find((l) => l.id === id);
   // decided by the manager and the models, the owner has not tried it yet: on the phone the line's own name is the way
   // into the item card (its button took a whole 44px line there and is hidden); on the counter the button stays the only
   // way in, so a click on a name never opens a card by surprise. The width is asked at the press, not when the line is
@@ -10953,7 +10962,6 @@ function renderCart(findings = null) {
   made("[data-rm]").forEach((b) => b.addEventListener("click", async () => {
     SALE = await api(`/api/sales/${SALE.id}/lines/${b.dataset.rm}`, { method: "DELETE" }); renderCart(); renderSide();
   }));
-  if (findings) { app.inert = false; renderFindings(findings); }
 }
 
 // Reuse the cart nodes so the existing controls, handlers and focus restoration all stay in one place.
@@ -10965,6 +10973,7 @@ function estockCartHead() {
   h[5].textContent = "بعد الخصم";
   head.append(h[0], h[3], estockCell("th", "الوحدة"), h[1], h[2], ...(stockVisible ? [estockCell("th", "الرصيد")] : []),
     estockCell("th", "قبل الخصم"), h[4], h[5], h[6]);
+  table.classList.toggle("ten-columns", stockVisible);     // a :has() in the style sheet had every cell of the page styled again at each change
   const empty = $(".c-empty", table);
   if (empty) empty.colSpan = head.cells.length;
 }

@@ -22,6 +22,7 @@ from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
+from tests.test_perf_queries import QueryRecorder
 
 LINES = 500
 EXPIRY = (date.today() + timedelta(days=700)).isoformat()
@@ -105,6 +106,17 @@ class TestEachLineCostsTheSame(LongInvoiceCase):
             return sales, sid
         each = self.per_line(build, lambda s, sid, item: s.add_line(self.ctx, sid, item, packs=1))
         self.assertEqual(each, 0, "a line already on the invoice is read again at each change")
+
+    def test_a_change_never_walks_the_list_of_items(self):
+        items = self.items(4)
+        sales, sid = self.sale(items[:3])
+        with QueryRecorder(self.db) as asked:
+            sales.add_line(self.ctx, sid, items[3], packs=1)
+        for q in dict.fromkeys(asked.selects()):
+            plan = [r[3] for r in self.db.conn.execute("EXPLAIN QUERY PLAN " + q).fetchall()]
+            for table in ("items", "sb", "batches"):
+                self.assertEqual([p for p in plan if p.startswith(f"SCAN {table}") or (p.startswith(f"SEARCH {table} ") and p.endswith("(org_id=?)"))],
+                                 [], q)
 
     def test_a_change_reads_the_invoice_once_unless_there_is_a_discount_to_compare(self):
         items = self.items(4)

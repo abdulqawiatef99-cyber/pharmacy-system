@@ -872,7 +872,8 @@ class Sales:
         elsewhere: dict = {}     # note only: units of each item held in the branch's OTHER open invoices; no reservation
         rows = self.db.all("SELECT * FROM sale_lines WHERE sale_id=? ORDER BY line_no", (sid,))
         # each table is asked once for all the lines, not again for each line: an open invoice is read at every change
-        items = {r["id"]: r for r in self.db.all("SELECT * FROM items WHERE org_id=? AND id IN (SELECT item_id"
+        # (`+org_id`: by the items' own ids; the index of the pharmacy would walk its whole list of items)
+        items = {r["id"]: r for r in self.db.all("SELECT * FROM items WHERE +org_id=? AND id IN (SELECT item_id"
                                                  " FROM sale_lines WHERE sale_id=?)", (ctx.org_id, sid))}
         cats = {r["id"]: r for r in self.db.all("SELECT id, name, mark, no_return FROM categories WHERE org_id=?",
                                                 (ctx.org_id,))} if rows else {}

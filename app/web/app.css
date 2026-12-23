@@ -1179,7 +1179,7 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
     body[data-estock] #posCart .cart { min-inline-size: 720px; }
     body[data-estock] #posCart .line-stock { display: none; }              /* the stock has its own column here */
     /* Only the ten-column cart shows Balance; separate it from Before discount in both screen directions. */
-    body[data-estock] #posCart .cart:has(thead th:nth-child(10)) :is(th, td):nth-child(7) {
+    body[data-estock] #posCart .cart.ten-columns :is(th, td):nth-child(7) {
       border-inline-start: 2px solid var(--muted);
     }
   }
