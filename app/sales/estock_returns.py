@@ -148,6 +148,32 @@ def _lot_day(v) -> str | None:
     return day if "2000" <= day[:4] <= "2100" else None
 
 
+def _nets(head: dict, lines: list[dict]) -> list[int]:
+    """What was paid for each line, in piasters: its own total less its share of a discount given on the whole invoice, as a
+    return of the program's own invoice does. E-Stock keeps that discount in the head alone (`total_disc_per`, or its money)
+    and the lines as they were before it: a box of 100.00 on an invoice with 10% off went back for 100.00, and the whole
+    invoice was refused as more than was paid. The shares add up to what the goods were paid, to the piaster."""
+    own = []
+    for l in lines:
+        ts = _dec(l.get("total_sell"))
+        own.append(ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0))
+    total, per, money = sum(own, Decimal(0)), _dec(head.get("total_disc_per")) or 0, _dec(head.get("total_disc_money")) or 0
+    if total <= 0 or min(own) < 0 or not (0 < per < 100 or 0 < money < total):
+        return [_piasters(v) for v in own]
+    paid, after = total * (100 - per) / 100 if 0 < per < 100 else total - money, _dec(head.get("total_after_disc"))
+    if after is not None and after >= total:
+        paid = total                                          # the lines carry the discount already
+    elif after is not None and abs(after - paid) <= Decimal("0.01") * (len(own) + 1):
+        paid = after                                          # the same figure, as it was rounded there
+    out, run, before = [], Decimal(0), 0
+    for v in own:
+        run += v
+        upto = _piasters(run * paid / total)
+        out.append(upto - before)
+        before = upto
+    return out
+
+
 def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
     """A row of this invoice (its lines or a return of it) was quarantined at the move (impossible values, #380):
     what was sold or already returned is not known, so no refund is made (Codex on #380).
@@ -242,32 +268,6 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
         if ours:
             raise Conflict(msg("estock.loose_return"), code="estock_history_quarantined",
                            details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
-
-
-def _nets(head: dict, lines: list[dict]) -> list[int]:
-    """What was paid for each line, in piasters: its own total less its share of a discount given on the whole invoice, as a
-    return of the program's own invoice does. E-Stock keeps that discount in the head alone (`total_disc_per`, or its money)
-    and the lines as they were before it: a box of 100.00 on an invoice with 10% off went back for 100.00, and the whole
-    invoice was refused as more than was paid. The shares add up to what the goods were paid, to the piaster."""
-    own = []
-    for l in lines:
-        ts = _dec(l.get("total_sell"))
-        own.append(ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0))
-    total, per, money = sum(own, Decimal(0)), _dec(head.get("total_disc_per")) or 0, _dec(head.get("total_disc_money")) or 0
-    if total <= 0 or min(own) < 0 or not (0 < per < 100 or 0 < money < total):
-        return [_piasters(v) for v in own]
-    paid, after = total * (100 - per) / 100 if 0 < per < 100 else total - money, _dec(head.get("total_after_disc"))
-    if after is not None and after >= total:
-        paid = total                                          # the lines carry the discount already
-    elif after is not None and abs(after - paid) <= Decimal("0.01") * (len(own) + 1):
-        paid = after                                          # the same figure, as it was rounded there
-    out, run, before = [], Decimal(0), 0
-    for v in own:
-        run += v
-        upto = _piasters(run * paid / total)
-        out.append(upto - before)
-        before = upto
-    return out
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
