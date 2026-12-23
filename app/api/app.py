@@ -41,7 +41,7 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..catalog.last_price import add_last_prices
-from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
+from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people, uploads
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
@@ -241,6 +241,19 @@ def _json_default(o):
 class J(JSONResponse):
     def render(self, content) -> bytes:
         return json.dumps(content, ensure_ascii=False, default=_json_default).encode("utf-8")
+
+
+SHOWN_TYPES = frozenset(("application/pdf", "image/png", "image/jpeg", "image/webp"))
+SHEET_ENDINGS = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx", "text/csv": ".csv"}
+
+
+def _kept_file(data: bytes, mime: str) -> Response:
+    """An uploaded file handed back: a picture or a PDF is shown, anything else is a download whatever type is stored
+    beside it, named by that type and never by the name it was sent with."""
+    if mime in SHOWN_TYPES:
+        return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"})
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename=source{SHEET_ENDINGS.get(mime, '')}"})
 
 
 SLOW_MS = 800                      # U2-10: a request slower than this is written to the server log
@@ -1031,6 +1044,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return fn(*args, **kwargs)
         return await run_in_threadpool(run)
 
+    def _sheet(build):
+        """A builder of an Excel file, with core/xlsx_safe loaded before it fills a cell. The Excel library is loaded by the
+        first file and not at the start of the program, and it refuses a whole file for one stray mark in one name."""
+        def run(*args, **kwargs):
+            from ..core import xlsx_safe  # noqa: F401
+            return build(*args, **kwargs)
+        return run
+
     # ------------------------------------------------------------- auth
     def _auth_screen(req: Request, *, screen_only: bool = False) -> None:
         origin = req.headers.get("origin")
@@ -1322,8 +1343,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         ctx.require("settings.manage")
         st = await run_in_threadpool(_update_status)
+        from ..core import whats_new
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
-        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
+        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id),
+                  "history": await run_in_threadpool(whats_new.updates, s.data_dir, upd_root)})
+
+    @handler
+    async def whats_new_card(req):
+        """«الجديد في التحديث»: GET = the lines this person has not read; POST = he closed the card."""
+        from ..core import whats_new
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "POST":
+            release = str((await body(req)).get("release") or "")
+            await run_in_threadpool(whats_new.close, db, ctx, s.data_dir, upd_root, release)
+        return J(await run_in_threadpool(whats_new.card, db, ctx, s.data_dir, upd_root))
 
     upd_refresh = {"running": False}
     upd_refresh_lock = threading.Lock()
@@ -1359,6 +1392,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         out = await run_in_threadpool(data_home.status, db, ctx)
         st = _cached_update_status()
+        known = False
         if st is None:
             days = 0                           # not known yet: never a false «old»
         else:
@@ -1370,6 +1404,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 s.data_dir, bool(st.get("available")), time.time(), known=known))
         out["outdated_days"] = days
         out["outdated"] = days >= data_home.OUTDATED_DAYS
+        # «تحديث» beside «المزيد», for whoever presses it: null = no check has reached the channel. Someone whose quick PIN
+        # sign-in does not carry that right is told to come back with his password; the session itself gains nothing.
+        cut = "settings.manage" in ctx.pin_cut
+        if cut or ctx.can("settings.manage"):
+            out.update(update=bool(st["available"]) if known else None, update_by_password=cut)
         return J(out)
 
     @handler
@@ -1702,7 +1741,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..reports import distribution as dist
         ctx = ctx_of(req)
         lang = req.query_params.get("lang") or people.get_prefs(db, ctx.user_id).get("lang") or "ar"
-        data = await off_loop(dist.workbook, db, ctx, lang)
+        data = await off_loop(_sheet(dist.workbook), db, ctx, lang)
         name = "distribution-table.xlsx" if lang == "en" else "جدول التوزيع.xlsx"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=distribution.xlsx; filename*=UTF-8''{quote(name)}",
@@ -2093,7 +2132,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..reports.export import xlsx
         ctx_of(req)                                   # signed in; the content is what the screen already shows
         b = await body(req)
-        data = await run_in_threadpool(xlsx, b)
+        data = await run_in_threadpool(_sheet(xlsx), b)
         name = re.sub(r'[\\/:*?"<>|]', " ", str(b.get("filename") or "report"))[:80].strip() or "report"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=report.xlsx; filename*=UTF-8''{quote(name)}.xlsx",
@@ -2109,9 +2148,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def attachment_get(req):
         from ..sales import attachments as att
-        data, mime = att.file(db, s.upload_dir, ctx_of(req), req.path_params["id"])
-        return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600",
-                                                        "X-Content-Type-Options": "nosniff"})
+        return _kept_file(*att.file(db, s.upload_dir, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def attachment_review(req):
@@ -2286,6 +2323,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 await up.close()
             if len(data) > s.max_upload_bytes:
                 raise ValidationFailed(msg("api.file_too_big"))
+            await run_in_threadpool(uploads.check, data)
             images.append((data, up.filename or ""))
         return {"text": str(form.get("text") or ""), "reply_to": form.get("reply_to") or None}, images
 
@@ -2347,10 +2385,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shortage_book_image(req):
         from ..procurement import shortage_book as book
-        data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
-        return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
-                                                        "Cache-Control": "private, max-age=3600",
-                                                        "X-Content-Type-Options": "nosniff"})
+        return _kept_file(*await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"]))
 
     # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
     @handler
@@ -3275,6 +3310,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             data = await up.read(s.max_upload_bytes + 1)
         finally:
             await up.close()
+        await run_in_threadpool(uploads.check, data)
         inv_id = await run_in_threadpool(purch.import_file, ctx, data, up.filename or "upload",
                                          form.get("supplier_id") or None)
         return J(purch.get(ctx, inv_id), status_code=201)
@@ -3453,13 +3489,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def file_get(req):
         ctx = ctx_of(req)
-        data, mime, name = purch.get_file(ctx, req.path_params["id"])
-        if mime not in ("application/pdf", "image/png", "image/jpeg", "image/webp"):
-            # spreadsheets/CSV are downloaded, never rendered inline
-            return Response(data, media_type="application/octet-stream", headers={
-                "Content-Disposition": "attachment; filename=source" + Path(name).suffix})
-        return Response(data, media_type=mime, headers={
-            "Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"})
+        data, mime, _name = purch.get_file(ctx, req.path_params["id"])
+        return _kept_file(data, mime)
 
     # ------------------------------------------------------------- data import
     async def _upload(req) -> tuple[bytes, str, dict]:
@@ -3476,6 +3507,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             await up.close()
         if len(data) > s.max_upload_bytes:
             raise ValidationFailed(msg("api.file_too_big"))
+        await run_in_threadpool(uploads.check, data)
         return data, up.filename or "upload", {k: v for k, v in form.items() if k != "file"}
 
     @handler
@@ -3587,7 +3619,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..dataimport import service as dimp_service
         ctx = ctx_of(req)
         # QA-29: off the event loop (the whole program waited ~170 s for it at 30k items)
-        return Response(await off_loop(dimp_service.export_catalog, db, ctx), media_type=(
+        return Response(await off_loop(_sheet(dimp_service.export_catalog), db, ctx), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=items-export.xlsx"})
 
@@ -3881,7 +3913,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def build():
             return proc_service.suggestions_xlsx(Procurement(db).suggest(ctx, **params), db, ctx)
-        return Response(await off_loop(build), media_type=(
+        return Response(await off_loop(_sheet(build)), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-suggestions.xlsx"})
 
@@ -3902,7 +3934,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_plan_xlsx(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
-        return Response(await off_loop(pp.order_xlsx, db, ctx_of(req), b.get("groups")), media_type=(
+        return Response(await off_loop(_sheet(pp.order_xlsx), db, ctx_of(req), b.get("groups")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
@@ -4069,7 +4101,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def clearance_xlsx(req):
         from ..procurement import clearance as cl
         b = await body(req)
-        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+        return Response(await off_loop(_sheet(cl.workbook), db, ctx_of(req), b.get("lines")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
 
@@ -4145,7 +4177,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rep = await run_in_threadpool(deadstock.compute, files["stock"], files["sales"], files["purchases"],
                                       store=str(form.get("store") or "الصيدلية"))
         if req.query_params.get("format") == "xlsx":
-            return Response(await run_in_threadpool(deadstock.to_xlsx, rep), media_type=(
+            return Response(await run_in_threadpool(_sheet(deadstock.to_xlsx), rep), media_type=(
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
                 headers={"Content-Disposition": f"attachment; filename=deadstock-{rep['as_of']}.xlsx"})
         return J(rep)
@@ -5615,6 +5647,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
         Route("/api/system/device-alert", device_alert),
+        Route("/api/system/whats-new", whats_new_card, methods=["GET", "POST"]),
         Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
