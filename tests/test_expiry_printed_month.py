@@ -202,6 +202,17 @@ class TestTheUpdate(Before):
 
 
 class TestWhatTheUpdateLeaves(Before):
+    def test_a_day_a_person_put_right_on_a_moved_lot_stays(self):
+        it = self.item("102")["id"]
+        lot = self.db.one("SELECT id FROM batches WHERE item_id=? AND owner='pharmacy'", (it,))["id"]
+        adjust.correct_expiry(self.db, self.ctx, it, lot, expiry="01/04/2027", reason="المكتوب على العلبة 1/4/2027")
+        books = self.books()
+        self.db.migrate()
+        self.assertEqual(tuple(self.db.one("SELECT expiry_date, expiry_precision FROM batches WHERE id=?", (lot,))), ("2027-04-01", "day"))
+        rows = self.db.all("SELECT after_json FROM audit_log WHERE action='batch.expiry_correct' AND entity_id=?", (lot,))
+        self.assertEqual((len(rows), "0086" in rows[0]["after_json"]), (1, False))               # his own row, and no other
+        self.assertEqual(self.books(), books)
+
     def test_other_dates_other_doors_and_a_lot_that_is_there_already(self):
         it, kept = self.item("101")["id"], {}
         with self.db.transaction():
