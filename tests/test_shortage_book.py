@@ -15,10 +15,11 @@ from app.procurement import shortage_book as book
 from app.db import Database, new_id
 from app.purchasing.service import Purchasing
 from app.procurement import suppliers as sup
+from tests.fixtures.pictures import picture
 from tests.helpers import DBTestCase
 from tests.test_api import APICase, H
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 60
+PNG = picture()
 JPG = b"\xff\xd8\xff\xe0" + b"1" * 60
 PW = "Staff-Pass-2026"
 
@@ -317,7 +318,7 @@ class TestAPI(APICase):
 
     def test_a_picture_over_the_ceiling_is_refused_on_the_api(self):
         self.http_login()
-        big = b"\x89PNG\r\n\x1a\n" + b"0" * book.MAX_IMAGE_BYTES
+        big = PNG + b"0" * book.MAX_IMAGE_BYTES
         r = self.c.post("/api/shortage-book", data={"text": "صورة"},
                         files=[("image", ("big.png", big, "image/png"))], headers=H)
         self.assertEqual(r.status_code, 422, r.text)
