@@ -780,6 +780,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
   #posCart .in-strip .line-more::before { content: attr(data-of); font-weight: 700; }
   #posCart .in-strip .strip-only { display: inline-block; }
+  #posCart .in-strip .line-cost { display: inline; }                     /* the strip has room for the owner's figures at every width */
+  #posCart .in-strip .cost-hint { display: none; }
   #posCart .line-more .line-note { flex-wrap: nowrap; white-space: nowrap; }
   #posCart [data-cart-pack] { display: none; }
   #posCart .in-strip [data-cart-pack] { display: inline-flex; position: absolute; inset-inline-end: 14px; inset-block-end: 9px; z-index: 1; }

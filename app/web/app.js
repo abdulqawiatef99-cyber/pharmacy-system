@@ -11046,7 +11046,7 @@ const canPrice = () => ME.permissions.includes("sales.price") && SALE?.stock_own
 function linePriceCell(l, text) {
   const was = l.price_set == null ? "" : `<div class="muted small price-was"><span>المسجل</span> <s>${l.price_was == null ? "—" : money(l.price_was)}</s></div>`;
   if (!canPrice()) return text + was;
-  return `<button type="button" class="pricepick ${was ? "changed" : ""}" data-price-pick="${esc(l.id)}" title="اضغط لتغيير السعر في هذه الفاتورة وحدها">${text || "—"}</button>${was}`;
+  return `<button type="button" class="pricepick ${was ? "changed" : ""}" data-price-pick="${esc(l.id)}" title="اضغط لتغيير السعر في هذه الفاتورة وحدها">${text || "—"}</button> ${was}`;
 }
 function priceDialog(l) {
   const sid = SALE.id, it = l.item, unit = it.pack_size > 1 ? packName(it) : unitName(it);
