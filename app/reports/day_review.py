@@ -8,6 +8,7 @@ from datetime import date
 from ..core.errors import ValidationFailed
 from ..core.permissions import Context
 from ..db import Database
+from ..sales.estock_returns import day_returns
 
 
 def day_review(db: Database, ctx: Context, day: str | None = None) -> dict:
@@ -41,6 +42,11 @@ def day_review(db: Database, ctx: Context, day: str | None = None) -> dict:
         "SELECT r.refund_method m, count(DISTINCT coalesce(r.part_of,r.id)) n, coalesce(sum(r.total),0) t, coalesce(sum(r.rounding),0) rd"
         " FROM sale_returns r JOIN sales x ON x.id=r.sale_id AND x.org_id=r.org_id"
         " WHERE r.org_id=? AND x.branch_id=? AND r.created_at>=? AND r.created_at<? GROUP BY 1", (o, b, lo, hi))}
+    for x in day_returns(db, o, b, lo, hi):                # of the old program's invoices: the drawer paid them the same day
+        for way, amount in x["by_method"].items():
+            m = rets.setdefault(way, {"count": 0, "total": 0, "rounding": 0})
+            m["count"] += 1
+            m["total"] += amount
     pur = dict(db.one(
         "SELECT count(*) n, coalesce(sum(computed_total),0) total FROM purchase_invoices WHERE org_id=? AND branch_id=?"
         " AND status='approved' AND approved_at>=? AND approved_at<?", (o, b, lo, hi)))
