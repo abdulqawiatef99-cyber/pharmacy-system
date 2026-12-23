@@ -63,9 +63,9 @@ class TestPreviewStates(APICase):
     def test_void_is_its_own_slip(self):
         out = self.rows("void")
         self.assertIn("إيصال إلغاء", self.texts(out, "total"))
-        self.assertIn("الفاتورة دي ملغاة", self.texts(out, "center"))
+        self.assertIn("هذه الفاتورة ملغاة", self.texts(out, "center"))
         self.assertIn("السبب: العميل غيّر رأيه", self.texts(out, "small"))
-        self.assertIn(f"اتلغت: {WHEN}", self.texts(out, "small"))
+        self.assertIn(f"أُلغيت: {WHEN}", self.texts(out, "small"))
         self.assertIn("ألغاها: مدير تجريبي", self.texts(out, "small"))
         self.assertFalse(any("المرتجع خلال" in t for t in self.texts(out, "small")))   # no return policy on a void
 

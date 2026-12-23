@@ -222,11 +222,11 @@ def shift_slip_rows(counted: int | None, left: int | None) -> str:
     full report uses; an open shift says so instead of printing figures."""
     from ..sales.cash import _pounds
     if counted is None:
-        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
-    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+        return '<tr><td colspan="2">الشيفت ما زال مفتوحًا: اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>ما عُدّ في الخزينة</td><td>{_pounds(counted)}</td></tr>'
     if left is not None:
-        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
-                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+        rows += (f'<tr><td>الفكة المتروكة للشيفت التالي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>المبلغ المسلَّم</td><td>{_pounds(counted - left)}</td></tr>')
     return rows
 
 
@@ -4932,7 +4932,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 {counted_rows}
 </table>
 <p>الاسم والتوقيع: ............................</p>
-<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+<p><small>هذا إيصال التسليم فقط. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
 </div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
@@ -4952,7 +4952,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
                      if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
         rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
-                ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
+                ("تحصيل من العملاء (آجل وباقٍ حُفظ رصيدًا)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
         cash_rows = "".join(
@@ -5005,8 +5005,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
-            kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
+            kept = (f"<hr><table><tr class='t'><td>الفكة المتروكة في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
+                    f"<tr class='t'><td>المحوَّل إلى الخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
                     f"{short}</table>")
         hint = ""
         if r["status"] == "closed" and diff:
@@ -5291,11 +5291,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if voided:
             vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
             vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
-            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — الفاتورة دي ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
+            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — هذه الفاتورة ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
                         + (f"<p>{L('السبب', 'Reason')}: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
-                        + (f"<p>{L('اتلغت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>{L('أُلغيت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
                         + (f"<p>{L('ألغاها', 'Voided by')}: {e(vby['full_name'])}</p>" if vby else "")
-                        + f"<p>{L('الأصناف دي رجعت المخزون', 'These items went back to stock')}</p></div><hr>")
+                        + f"<p>{L('أُعيدت هذه الأصناف إلى المخزون', 'These items went back to stock')}</p></div><hr>")
         # the last line: the built-in default follows the page's language; a footer the owner typed is his own
         # words and prints exactly as he wrote it (and an old record without the flag is his, see settings.footer_for)
         footer = rs.footer_for(cfg, rl)

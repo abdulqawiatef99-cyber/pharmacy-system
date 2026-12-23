@@ -323,6 +323,19 @@ class TestLabelLanguage(DriverCase):
         sizes = dict(captured)
         self.assertLess(sizes["Abdul Qawi Pharmacy"], max(s for _, s in captured))   # made smaller, not just cut
 
+    def test_a_price_keeps_all_its_digits(self):
+        from app.printing import labels as lb
+        drawn, real = [], lb._fit
+
+        def spy(*args, **kw):
+            drawn.append(real(*args, **kw))
+            return drawn[-1]
+        for size in ((38, 25), (38, 11.5)):
+            for price in ("45.00", "1,234.50", "12,345.50", "123,456.00"):
+                with self.subTest(size=size, price=price), mock.patch.object(lb, "_fit", spy):
+                    lb.render_label({"name": "X", "value": "6221025012340", "price": f"{price} EGP"}, *size)
+                    self.assertTrue(drawn[-1].startswith(price), drawn[-1])
+
 
 class TestRowsAndShrinkEdges(DriverCase):
     def test_rows_keep_their_place_when_dpi_differs(self):
