@@ -15,6 +15,7 @@ import re
 import sqlite3
 import time
 from fractions import Fraction
+from functools import lru_cache
 from datetime import date
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
@@ -41,6 +42,12 @@ EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount
 EDITABLE_HEADER_FIELDS = {"supplier_id", "invoice_no", "invoice_date", "declared_total",
                           "extra_discount", "extra_tax", "notes", "pay_source", "pay_amount", "pay_ref"}
 PAY_CREDIT = "credit"          # on the supplier's account (آجل)
+
+
+@lru_cache(maxsize=4096)
+def _daily_rate(daily: float) -> Fraction:
+    """What sells in a day, exactly: 13/90, not 0.14444…"""
+    return Fraction(daily).limit_denominator(1_000_000)
 
 
 _KEY_MAP = {"discount_pct": "discount_bp"}
@@ -450,16 +457,18 @@ class Purchasing:
             (inv_id, ctx.org_id))]
         return dict(r), lines
 
+    @staticmethod
+    def _item_ids(lines: list[dict]) -> str:
+        """The items of these lines, each once, as the list that `json_each` reads."""
+        return json.dumps(sorted({l["item_id"] for l in lines if l["item_id"]}))
+
     def issues(self, ctx: Context, inv: dict, lines: list[dict]) -> list[validation.Issue]:
         from ..sales.service import local_today
-        item_ids = {l["item_id"] for l in lines if l["item_id"]}
-        items = {}
-        for iid in item_ids:
-            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service,"
-                             " vat_bp FROM items WHERE id=? AND org_id=?",
-                             (iid, ctx.org_id))
-            if it:
-                items[iid] = dict(it)
+        # one question for all the lines, not one for each: an open invoice is read at every change
+        # (`+org_id`: by the items' own ids; the index of the pharmacy would walk its whole list of items)
+        items = {r["id"]: dict(r) for r in self.db.all(
+            "SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service, vat_bp FROM items"
+            " WHERE +org_id=? AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, self._item_ids(lines)))}
         dup_no = bool(inv["supplier_id"] and inv["invoice_no"]
                       and self._dup_invoice(ctx, inv["supplier_id"], inv["invoice_no"], exclude_id=inv["id"]))
         dup_content = bool(inv["content_hash"] and self.db.one(
@@ -517,7 +526,7 @@ class Purchasing:
         shelf = {}
         for k in range(0, len(ids), p.BATCH):
             chunk = ids[k:k + p.BATCH]
-            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE org_id=? AND id IN (%s)"
+            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE +org_id=? AND id IN (%s)"
                                  % ",".join("?" * len(chunk)), (ctx.org_id, *chunk)):
                 items[r["id"]] = r
         live = [i for i in ids if i in items and not items[i]["is_service"]]
@@ -535,8 +544,7 @@ class Purchasing:
             for l in sorted(group, key=lambda x: (x["expiry_date"], x.get("line_no") or 0)):
                 days = (date.fromisoformat(l["expiry_date"]) - today).days
                 qty = (l["qty"] + (l["bonus_qty"] or 0)) * it["pack_size"]
-                rate = Fraction(daily).limit_denominator(1_000_000)          # 13/90, not 0.14444…
-                cap = rate * max(0, days - self.NEAR_DAYS)
+                cap = _daily_rate(daily) * max(0, days - self.NEAR_DAYS)
                 will = max(0, int(cap + Fraction(1, 2)) - ahead)             # half up
                 ahead += qty
                 if will >= qty:
@@ -614,24 +622,20 @@ class Purchasing:
             # A draft saved by a previous version may still have its old cached calculation.
             inv["computed_total"] = validation.computed_total(inv, lines)
         issues = self.issues(ctx, inv, lines)
-        items = {}
+        from ..sales.service import local_today
+        today = local_today().isoformat()
+        items = {r["id"]: dict(r) for r in self.db.all(          # one question for all the lines, as in `issues`
+            "SELECT id, name_en, name_ar, strength, dosage_form, pack_size, code,"
+            " pack_unit_name, base_unit_name, public_price, vat_bp,"
+            " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
+            " FROM items i WHERE +org_id=? AND id IN (SELECT value FROM json_each(?))",
+            (today, inv["branch_id"], today, inv["branch_id"], ctx.org_id, self._item_ids(lines)))}
         for l in lines:
             l["field_sources"] = json.loads(l["field_sources"])
             l["field_confidence"] = json.loads(l["field_confidence"])
             if l["item_id"]:
-                iid = l["item_id"]
-                if iid not in items:
-                    from ..sales.service import local_today
-                    today = local_today().isoformat()
-                    it = self.db.one(
-                        "SELECT name_en, name_ar, strength, dosage_form, pack_size, code,"
-                        " pack_unit_name, base_unit_name, public_price, vat_bp,"
-                        " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
-                        " FROM items i WHERE id=? AND org_id=?",
-                        (today, inv["branch_id"], today, inv["branch_id"], iid, ctx.org_id))
-                    items[iid] = dict(it) if it else None
-                item = items[iid]
-                l["item"] = {k: v for k, v in item.items() if k not in ("stock_qty", "expired_qty")} if item else None
+                item = items.get(l["item_id"])
+                l["item"] = {k: v for k, v in item.items() if k not in ("id", "stock_qty", "expired_qty")} if item else None
                 if item and ctx.can("inventory.read"):
                     # the balance beside the line is what the pharmacy can sell (review M-009: the pharmacy's own
                     # lots, not expired ones) and never the Hikma hospital store's (0039) - the same figure the item

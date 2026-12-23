@@ -3508,6 +3508,8 @@ const PURCHASE_SCAN_GAP = 55;
 const isScanBurst = (text) => /^\p{Nd}{8,}$/u.test(text) ||
   /^(?:\](?:d2|Q3|C1)|\(01\)|01\d{14}|https?:\/\/[^/]+\/.*01\/\d{8,14})/i.test(text);
 let purchaseKeys, purchaseKeyTimer;
+// a code is coming in key by key: what draws the boxes again waits for its last key, or half of it is lost with the old ones
+const purchaseKeysRead = async () => { while (purchaseKeys) await new Promise((done) => setTimeout(done, PURCHASE_SCAN_GAP)); };
 // A date or a clock takes one digit at a time. One buffered character is a keypress and goes in exactly the way a
 // typed key does; a burst is a barcode, which does not belong in a date, so it is dropped and the field is left as it
 // was (owner 05/12). The buffer itself still runs on every field, so a scan is never skipped.
@@ -3566,9 +3568,14 @@ document.addEventListener("keydown", (e) => {
     clearTimeout(purchaseKeyTimer);
     capture();
     if (barcode) {
-      const send = () => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: barcode }));
+      const invoice = picker.dataset.invoice;
+      const send = async () => {      // the line before it may still be on its way, and its answer draws new boxes: the code goes to those
+        if (purchaseSaves.size) await waitForPurchaseSave(invoice);
+        const boxes = $("#qa");
+        if (boxes?.dataset.invoice === invoice) boxes.dispatchEvent(new CustomEvent("purchase-scan", { detail: barcode }));
+      };
       const dialog = $("dialog[open]");
-      if (dialog) dialog.addEventListener("close", () => { if (picker.isConnected) send(); }, { once: true });
+      if (dialog) dialog.addEventListener("close", send, { once: true });
       else send();
     }
     return;
@@ -4014,7 +4021,7 @@ async function savePurchase(path, body, method, keepPicker) {
   const current = onThisScreen();
   PG_SAVING++;
   try {
-    const updated = await api(path, { method, body: { ...body, version: CUR.invoice.version } });
+    const updated = await api(path, { method, body: { ...body, version: CUR.invoice.version } }).finally(purchaseKeysRead);
     if (!current() || updated.invoice.version < CUR.invoice.version) return;
     CUR = updated;
     renderInvoice(keepPicker, /\/lines(\/|$)/.test(path));
