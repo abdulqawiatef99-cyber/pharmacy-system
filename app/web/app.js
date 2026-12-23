@@ -323,6 +323,13 @@ const I18N_FULL_TEXT = [
   [/سعر الجمهور في الليستة ([\d.,]+) ج/g, "Public price in the list $1 EGP"],
   [/آخر شراء كان أعلى: (.*)/g, "The last purchase was better: $1"],
   [/أُضيف للطلبية: (\d+) صنف/g, "Added to the order: $1 items"],
+  // the hospital's claim: the three sentences that stop a wrong amount
+  [/⚠ الأرقام دي لسه ماتسجلتش: المسجل (-?[\d.,]+) ج\. راجعها واضغط «حدّث المطالبة»\./g,
+    "⚠ These figures are not recorded yet: the recorded claim is $1 EGP. Check them and press «Update the claim»."],
+  [/⚠ (\d+) صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية\. راجعها قبل ما تبعت المطالبة\./g,
+    "⚠ $1 items have no recorded cost: their cost was counted as zero, so the amount asked is off by half their real cost. Check them before sending the claim."],
+  [/⚠ (\d+) فاتورة اتدفع جزء منها عند الكاشير \(([\d.,]+) ج\): لسه محسوبة كلها في المطالبة\. راجعها واخصم المدفوع قبل ما تبعت المطالبة\./g,
+    "⚠ $1 invoices were paid in part at the counter ($2 EGP): they are still charged whole in the claim. Check them and take the paid part off before you send the claim."],
   [/السعر اتغير من ([\d.,]+) لـ ([\d.,]+): تغيّر سعر الرصيد الحالي \(([^)]*)\) للسعر الجديد؟/g,
     "The price changed from $1 to $2. Reprice the current stock ($3)?"],
   [/سعر الجمهور اتغير من ([\d.,]+) لـ ([\d.,]+)/g, "The public price changed from $1 to $2"],
@@ -8612,7 +8619,7 @@ async function viewHikmaClaim() {
     $("#hkSave").disabled = false;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
-      ${!R.saved ? "" : R.saved.total === R.total && R.saved.date_from === R.from && R.saved.date_to === R.to
+      ${!R.saved ? "" : R.saved.total === R.total && R.saved.invoices === R.invoices && R.saved.date_from === R.from && R.saved.date_to === R.to
         ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>`
         : `<p class="t-err err"><b>⚠ الأرقام دي لسه ماتسجلتش: المسجل ${money(R.saved.total)} ج. راجعها واضغط «حدّث المطالبة».</b></p>`}
       ${R.no_cost_lines ? `<p class="t-err err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية. راجعها قبل ما تبعت المطالبة.</p>` : ""}
