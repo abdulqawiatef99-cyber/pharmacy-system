@@ -135,23 +135,29 @@ def report(db: Database, ctx: Context) -> dict:
                               "profit": p["gross_profit"], "cost_layers": p["cost"] + step, "profit_layers": p["gross_profit"] - step,
                               "difference": -step, "claims": claims, "unknown_cost_lines": p["unknown_cost_lines"]})
 
-    # the shelf: the program's own figure, and the exact step from it to the layers'
+    # the shelf: the program's own figure, and the one the same report will say (it rounds each category and adds them up)
+    category = {r["id"]: r["category"] for r in db.all(
+        "SELECT i.id, coalesce(c.name, 'بدون قسم') category FROM items i LEFT JOIN categories c ON c.id=i.category_id"
+        " WHERE i.org_id=?", (ctx.org_id,))}
     average = {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(
         "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (ctx.org_id, ctx.branch_id))}
-    steps, estimated, unknown = {}, 0, 0
+    steps, worth, estimated, unknown = {}, {}, 0, 0
     for item, lots in shelf.items():
         avg, step = average.get(item), Decimal(0)
         for _, open_ in lots:
             for l in open_:
                 estimated += l.left if l.basis == layers.ESTIMATE else 0
-                if l.cost is None:
-                    unknown += l.left if avg is None else 0
-                elif avg is not None and not reading:
-                    step += (l.cost - avg) * l.left
+                cost = l.cost if l.cost is not None else avg
+                if cost is None:
+                    unknown += l.left
+                    continue
+                worth[category[item]] = worth.get(category[item], Decimal(0)) + cost * l.left
+                if avg is not None and not reading:
+                    step += (cost - avg) * l.left
         steps[item] = step
-    value = reports.stock_report(db, ctx)["value_cost"]
-    step = _p(sum(steps.values(), Decimal(0)))
-    out["shelf"] = {"value": None if reading else value, "value_layers": value + step, "difference": step,
+    own = sum(_p(v) for v in worth.values())
+    value = None if reading else reports.stock_report(db, ctx)["value_cost"]
+    out["shelf"] = {"value": value, "value_layers": own, "difference": 0 if reading else own - value,
                     "estimated_units": estimated, "unknown_units": unknown}
 
     # who changes most: the shelf, and the profit of both months

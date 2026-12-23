@@ -1769,12 +1769,17 @@ class Sales:
         """What each line costs and leaves, for the owner's own sale invoice (owner 20/12/2026).
 
         Integer piasters, the same cost the below-cost guard and the profit report use: the branch's average cost of
-        the units (`item_costs.avg_cost` is EGP per base unit), or the hospital lots' own cost on a hospital-store
-        invoice. None where the cost is not known — the screen says «من غير تكلفة» rather than a made-up figure."""
+        the units (`item_costs.avg_cost` is EGP per base unit), the boxes' own cost once that is the way (ADR-032), or the
+        hospital lots' own cost on a hospital-store invoice. None where the cost is not known — the screen says
+        «من غير تكلفة» rather than a made-up figure."""
         from ..reports import cost_per_lot
         hospital = store_of(s) == "hospital"
         costs = {} if hospital else self._avg_costs(ctx, s["branch_id"], lines)
         own, shelf = self._own_costs(ctx, s, lines) or (None, {})
+
+        def box(qty, cost, price, size):
+            pack = Decimal(cost) * (size or 1) * 100
+            return {"qty": qty, "cost_pack": cost_piasters(pack), "discount_bp": cost_per_lot.discount_bp(pack, price)}
         for l in lines:
             if hospital:
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
@@ -1784,10 +1789,6 @@ class Sales:
                 cost, each = _piasters(layers.worth(rows)), {c for _, c in rows}
                 l["cost"] = cost_piasters(cost) if cost is not None else None
                 l["cost_unit"] = cost_piasters(Decimal(each.pop()) * 100) if cost is not None and len(each) == 1 else None
-
-                def box(q, c, price, size):
-                    pack = Decimal(c) * (size or 1) * 100
-                    return {"qty": q, "cost_pack": cost_piasters(pack), "discount_bp": cost_per_lot.discount_bp(pack, price)}
                 l["cost_lots"] = [box(q, c, a.get("pack_price"), a.get("pack_size"))
                                   for a, part in own[l["id"]] for q, c in part if c is not None]
                 # beside each lot of the balance, what is on it: the lots of `get` and these are one list in one order

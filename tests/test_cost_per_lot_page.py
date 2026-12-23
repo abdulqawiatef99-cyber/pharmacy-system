@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from app import config
 from app.api.app import create_app
 from app.catalog import card
+from app.catalog.card import ensure_default_categories
 from app.core import people
 from app.core.errors import DomainError
 from app.db import new_id
@@ -36,6 +37,10 @@ class TestThePageSaysWhatHeWillGet(unittest.TestCase):
         m = One("nothing")
         m.setUp()
         self.addCleanup(m.tearDown)
+        ensure_default_categories(m.db)               # the stock report rounds each category on its own
+        with m.db.transaction():
+            for n, (item, _, _) in enumerate(m.items):
+                m.db.execute("UPDATE items SET category_id=(SELECT id FROM categories ORDER BY sort LIMIT 1 OFFSET ?) WHERE id=?", (n % 5, item))
         if on:
             m.open_now()
         m.op_buy()
@@ -56,7 +61,7 @@ class TestThePageSaysWhatHeWillGet(unittest.TestCase):
             self.assertEqual((now["cost"], now["profit"]), (ours["cost"], ours["gross_profit"]))
             self.assertLessEqual(abs(now["cost_layers"] - theirs["cost"]), 1)        # the average is rounded once before the step
             self.assertEqual(page["shelf"]["value"], reports.stock_report(closed.db, closed.ctx)["value_cost"])
-            self.assertLessEqual(abs(page["shelf"]["value_layers"] - reports.stock_report(opened.db, opened.ctx)["value_cost"]), 1)
+            self.assertEqual(page["shelf"]["value_layers"], reports.stock_report(opened.db, opened.ctx)["value_cost"])
             self.assertEqual(closed.db.one("SELECT count(*) n FROM cost_layers")["n"], 0)
             # and once it is open the page has one way to show
             theirs = cost_per_lot.report(opened.db, opened.ctx)
