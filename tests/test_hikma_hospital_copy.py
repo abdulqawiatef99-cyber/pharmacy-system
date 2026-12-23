@@ -41,6 +41,7 @@ const { readFileSync } = require('fs');
       const [d] = await Promise.all([p.waitForEvent('download'), p.locator(id).click()]);
       files[name] = [d.suggestedFilename(), readFileSync(await d.path()).toString('base64')];
     }
+    files.screen = ['', Buffer.from(await p.evaluate(() => JSON.stringify([...document.querySelectorAll('#hkOut tbody tr')].map((r) => [...r.cells].slice(0, 2).map((c) => c.innerText.trim()))))).toString('base64')];
     out.push(files);
   }
   console.log(JSON.stringify(out));
@@ -97,13 +98,16 @@ class TestTheHospitalsCopy(APICase):
         return [r for r in rows if r][2:]                                 # under the title and the period
 
     def test_no_word_of_how_a_figure_was_reached_and_the_lines_add_up(self):
-        credit = claim(hospital=part([], 0), previous_returns={"rows": [{}], "value": 200000, "cost": 180000, "due": 190000},
+        sold_at_less = dict(claim()["boxes"]["A"], discounted=True)
+        credit = claim(pharmacy=part([line("A", 21, 91665, 71680), line("B", 2, 5933, 4000)], 91732),
+                       boxes={**claim()["boxes"], "A": sold_at_less},
+                       hospital=part([], 0), previous_returns={"rows": [{}], "value": 200000, "cost": 180000, "due": 190000},
                        counter_store=None, due=91732 - 190000, net=91732 - 1190000, total=91732 - 190000)
         full, back = self.files(claim(), credit)
         for f in (full, back):
             self.assertEqual(NEVER.findall(self.words(*f["hospital"])), [])
             self.assertTrue(NEVER.findall(self.words(*f["internal"])))     # the same look finds them where they belong
-            self.assertNotIn("openpyxl", self.words(*f["hospital"]))
+            self.assertNotIn("creator", zipfile.ZipFile(io.BytesIO(f["hospital"][1])).read("docProps/core.xml").decode())    # no author
         name, data = full["hospital"]
         self.assertEqual(name, "مطالبة مستشفى نور الحكمة – فرع شبين 01-12-2026 - 31-12-2026.xlsx")
         self.assertEqual([c.value for c in load_workbook(io.BytesIO(data))["الملخص"]["A"][:2]],
@@ -124,6 +128,15 @@ class TestTheHospitalsCopy(APICase):
         for ws in load_workbook(io.BytesIO(data)):                        # a price does not touch the quantity beside it
             self.assertEqual([c.coordinate for r in ws.iter_rows() for c in r
                               if isinstance(c.value, (int, float)) and not c.alignment.indent], [])
+        # the pharmacy's own file and the screen say a quantity the same way (they said 21)
+        self.assertEqual([r[:2] for r in self.table(full["internal"][1], "مخزن الصيدلية")[1:3]], [["Synthetic A", "7 علبة"], ["Synthetic B", "2 شريط"]])
+        shown = json.loads(full["screen"][1])
+        for name, qty in (("Synthetic A", "7 علبة"), ("Synthetic B", "2 شريط"), ("Synthetic C", "2 أمبول")):
+            self.assertIn([name, qty], [[n.split("\n")[0], q] for n, q in shown])
+        # an item sold at a discount: seven boxes at 145.50 are not 916.65 until the discount stands between them
+        self.assertEqual(self.table(back["hospital"][1], "أدوية من الصيدلية"), [
+            ["الصنف", "الكمية", "سعر العلبة", "خصم الصنف", "الإجمالي"], ["Synthetic A", "7 علبة", 145.5, -101.85, 916.65],
+            ["Synthetic B", "2 شريط", 89, 59.33], ["الإجمالي", 975.98]])
         # a claim that ends in the hospital's favour is its credit, as the screen says it, never a minus to pay
         self.assertEqual(self.table(back["hospital"][1], "الملخص")[-1], ["رصيد لصالح المستشفى", 982.68])
 
@@ -153,3 +166,7 @@ class TestTheBoxesOfTheCopy(WiringCase):
         sales.append(self.sell(box, payments=[{"method": "credit", "amount": 9000}], customer=cust, units=3))
         inside()
         self.assertEqual((read()["boxes"][box]["pack_size"], read()["boxes"][box]["price"]), (3, None))
+        self.assertFalse(read()["boxes"][box]["discounted"])
+        with self.db.transaction():
+            self.db.execute("UPDATE sale_lines SET invoice_share=100 WHERE sale_id=?", (sales[0]["id"],))
+        self.assertTrue(read()["boxes"][box]["discounted"])

@@ -8529,10 +8529,17 @@ async function viewHospitalStore() {
 // The customer's copy of the claim (owner, 23/12/2026): its items with their quantities and prices, what comes off, and
 // what is asked for; the working stays in the internal file (tests/test_hikma_hospital_copy.py). Every total of a sheet
 // is a line of the summary, so the lines add up to what is asked for and no figure stands unexplained.
+// the claim counts base units: a quantity is said in the boxes and strips it was sold in, on the screen and in both files
+const claimQty = (R, l) => fmtStock(l.qty, R.boxes?.[l.item_id] || {});
 function hikmaHospitalSheets(R) {
-  const goods = (name, part) => ({ name, columns: [Tx("الصنف"), Tx("الكمية"), M("سعر العلبة"), M("الإجمالي")],
-    rows: part.lines.map((l) => { const box = R.boxes?.[l.item_id] || {}; return [l.name, fmtStock(l.qty, box), box.price ?? "", l.value]; }),
-    total: ["الإجمالي", null, null, part.value] });
+  // a discount an item was sold at stands between its price and its total, in a column drawn only when there is one
+  const lineOff = (l, box) => (box.discounted && box.price != null ? Math.min(0, l.value - Math.round((l.qty * box.price) / box.pack_size)) : 0);
+  const goods = (name, part) => {
+    const rows = part.lines.map((l) => { const box = R.boxes?.[l.item_id] || {}; return [l.name, claimQty(R, l), box.price ?? "", lineOff(l, box) || "", l.value]; });
+    const off = rows.some((r) => r[3]), cut = (r) => (off ? r : r.filter((_, i) => i !== 3));
+    return { name, columns: cut([Tx("الصنف"), Tx("الكمية"), M("سعر العلبة"), M("خصم الصنف"), M("الإجمالي")]), rows: rows.map(cut),
+      total: cut(["الإجمالي", null, null, null, part.value]) };
+  };
   const sheets = [], sum = [], paid = R.counter_store?.applied ? R.counter_store : null;
   if (R.pharmacy.lines.length) {
     sheets.push(goods("أدوية من الصيدلية", R.pharmacy));
@@ -8618,13 +8625,13 @@ async function viewHikmaClaim() {
     if (!cs || !(cs.due || cs.back)) return "";
     if (!cs.applied) return `<p class="t-warn">⚠ مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى فيها <b>${money(cs.due)}</b> ج مش محسوب في المطالبة، لأن السطر ده مقفول.</p>`;
     return `<h2>مبيعات من مخزن المستشفى اتدفعت عند الكاشير: حق المستشفى</h2>
-      ${cs.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th></tr></thead><tbody>${cs.lines.map((l) => `<tr class="${l.no_cost ? "has-err" : ""}"><td>${esc(l.name || "")}${l.no_cost ? ` <span class="badge b-warn">⚠ من غير تكلفة</span>` : ""}</td><td class="num">${l.qty}</td><td class="num">${money(l.value)}</td><td class="num">${money(l.cost)}</td></tr>`).join("")}</tbody>
+      ${cs.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th></tr></thead><tbody>${cs.lines.map((l) => `<tr class="${l.no_cost ? "has-err" : ""}"><td>${esc(l.name || "")}${l.no_cost ? ` <span class="badge b-warn">⚠ من غير تكلفة</span>` : ""}</td><td>${esc(claimQty(R, l))}</td><td class="num">${money(l.value)}</td><td class="num">${money(l.cost)}</td></tr>`).join("")}</tbody>
         <tfoot><tr><th>الإجمالي</th><th></th><th class="num">${money(cs.value)}</th><th class="num">${money(cs.cost)}</th></tr></tfoot></table>
         <p class="muted small">عدد الفواتير: <b>${cs.invoices}</b></p>` : ""}
       ${cs.due ? `<p class="t-warn">يُخصم: حق المستشفى في البضاعة دي (التكلفة + نص الربح) <b>${money(cs.due)}</b></p>` : ""}
       ${cs.back ? `<p class="t-ok">يُضاف: مرتجعات وإلغاءات من فواتير السطر ده بعد المطالبة اللي خصمته <b>${money(cs.back)}</b></p>` : ""}`;
   };
-  const rowsOf = (part) => part.lines.map((l) => `<tr class="${l.below_cost || l.no_cost ? "has-err" : ""}"><td>${esc(l.name || "")}${l.no_cost ? ` <span class="badge b-warn">⚠ من غير تكلفة</span>` : ""}</td><td class="num">${l.qty}</td><td class="num">${money(l.value)}</td><td class="num">${money(l.cost)}</td><td class="num">${money(l.margin)}</td><td class="num">${pct(l.margin_bp)}%</td></tr>`).join("");
+  const rowsOf = (part) => part.lines.map((l) => `<tr class="${l.below_cost || l.no_cost ? "has-err" : ""}"><td>${esc(l.name || "")}${l.no_cost ? ` <span class="badge b-warn">⚠ من غير تكلفة</span>` : ""}</td><td>${esc(claimQty(R, l))}</td><td class="num">${money(l.value)}</td><td class="num">${money(l.cost)}</td><td class="num">${money(l.margin)}</td><td class="num">${pct(l.margin_bp)}%</td></tr>`).join("");
   const sec = (title, part, dueLabel) => `<h2>${title}</h2>${part.lines.length ? `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة</th><th>التكلفة</th><th>الربح</th><th>%</th></tr></thead><tbody>${rowsOf(part)}</tbody>
     <tfoot><tr><th>الإجمالي (${part.lines.length} صنف)</th><th></th><th class="num">${money(part.value)}</th><th class="num">${money(part.cost)}</th><th class="num">${money(part.margin)}</th><th></th></tr></tfoot></table>
     <p>نصيب المستشفى من الربح ${money(part.hospital_half)} · <b>${dueLabel} ${money(part.due)}</b></p>` : `<p class="muted">مفيش</p>`}`;
@@ -8759,11 +8766,11 @@ async function viewHikmaClaim() {
     for (const [k, title] of [["pharmacy", "مخزن الصيدلية"], ["hospital", "مخزن المستشفى"]]) {
       const p = R[k];
       if (!p.lines.length) continue;
-      sh.push({ name: title, columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), M("الربح"), Tx("ملاحظة")], rows: p.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.margin, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, p.value, p.cost, p.margin, ""] });
+      sh.push({ name: title, columns: [Tx("الصنف"), Tx("الكمية"), M("القيمة"), M("التكلفة"), M("الربح"), Tx("ملاحظة")], rows: p.lines.map((l) => [l.name, claimQty(R, l), l.value, l.cost, l.margin, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, p.value, p.cost, p.margin, ""] });
     }
     const cs = R.counter_store && R.counter_store.applied ? R.counter_store : null;
     if (cs && cs.lines.length) {
-      sh.push({ name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), Tx("ملاحظة")], rows: cs.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, cs.value, cs.cost, ""] });
+      sh.push({ name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), Tx("الكمية"), M("القيمة"), M("التكلفة"), Tx("ملاحظة")], rows: cs.lines.map((l) => [l.name, claimQty(R, l), l.value, l.cost, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, cs.value, cs.cost, ""] });
     }
     const sum = [["مخزن الصيدلية: المطلوب", R.pharmacy.due], ["مخزن المستشفى: نصيب الصيدلية", R.hospital.due]];
     if (R.previous_returns.rows.length) sum.push(["يُخصم: مرتجعات عن مطالبات سابقة", -R.previous_returns.due]);
