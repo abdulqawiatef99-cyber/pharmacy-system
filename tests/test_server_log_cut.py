@@ -38,7 +38,7 @@ class TestServerLogCut(unittest.TestCase):
         for how, flags in (("append", os.O_WRONLY | os.O_CREAT | os.O_APPEND), ("a place of its own", os.O_WRONLY | os.O_CREAT)):
             with self.subTest(how):
                 data = self.after(flags)
-                self.assertEqual(data.count(b"\\x00"), 0)
+                self.assertEqual(data.count(b"\x00"), 0)
                 self.assertLess(len(data), 8_000)
                 lines = data.decode().split()[-300:]
                 kept = [int(x) for x in lines if x.isdigit()]
@@ -48,7 +48,7 @@ class TestServerLogCut(unittest.TestCase):
     def test_another_log_does_not_move_the_programs_own_output(self):
         with tempfile.TemporaryDirectory() as folder:
             mine, other = Path(folder) / "server.log", Path(folder) / "restore.log"
-            other.write_bytes(b"old line\\n" * 5000)
+            other.write_bytes(b"old line\n" * 5000)
             code = SERVER.replace("sys.argv[1]", "sys.argv[2]")
             with open(mine, "a") as out:
                 subprocess.run([sys.executable, "-c", code, str(mine), str(other)], cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, check=True)
