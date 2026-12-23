@@ -332,6 +332,9 @@ tr.has-err > td { background: var(--err-bg) !important; }
 #toast.error::before { content: "✕ "; font-weight: 700; }
 .muted { font-size: 0.875rem; }
 a { color: var(--brand); }
+/* a link the pointer rests on is without its address for that while (app.js, quietLinks): what the browser gives a link
+   by itself. No weight of its own, so every rule that draws a link otherwise still wins */
+:where(a[data-quiet]) { text-decoration: underline; cursor: pointer; }
 [data-theme="dark"] a:not(.topbar a):not(.alertbar) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
    warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
 .search-hint { margin: 6px 0; }

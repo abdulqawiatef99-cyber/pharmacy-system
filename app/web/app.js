@@ -2373,6 +2373,45 @@ async function viewCustomize() {
 }
 
 window.addEventListener("hashchange", route);
+// Owner 23/12: «لما ايدي بتيجي على حتت معينة في الشاشة بيظهر لي تحت على الشمال رقم 127.0.1 هاشتاج». The browser writes the
+// address of the link under the pointer, and of the one Tab stands on, in the window's corner, and it has no switch for
+// that. So while one of the program's own links is only rested on, the address is taken off it, and it is back before
+// anything can use it: a click with or without Ctrl, the middle button, the right button's menu, Enter, a screen
+// reader's own press. Meanwhile it is still a link to the eye (a[data-quiet] in app.css), to Tab and to a screen reader.
+// A link to another site keeps showing where it goes.
+const QUIET = { pointer: null, focus: null, links: new Map() };
+function quietLinks() {
+  const rested = [QUIET.pointer, QUIET.focus];
+  for (const a of QUIET.links.keys()) if (!rested.includes(a)) giveAddressBack(a);
+  for (const a of rested) {
+    if (!a?.isConnected || !a.hasAttribute("href") || a.origin !== location.origin) continue;
+    if (QUIET.links.has(a)) giveAddressBack(a);                   // the screen gave it a new one meanwhile
+    const marks = [["role", "link"], ["tabindex", "0"], ["data-quiet", ""]].filter(([name]) => !a.hasAttribute(name));
+    QUIET.links.set(a, { href: a.getAttribute("href"), marks });
+    for (const [name, value] of marks) a.setAttribute(name, value);
+    a.removeAttribute("href");
+  }
+}
+function giveAddressBack(a) {
+  const { href, marks } = QUIET.links.get(a);
+  QUIET.links.delete(a);
+  if (!a.hasAttribute("href")) a.setAttribute("href", href);      // unless the screen has given it a new one
+  for (const [name] of marks) a.removeAttribute(name);
+}
+const linkAt = (e) => e.target.closest?.("a") || null;
+window.addEventListener("pointerover", (e) => { if (e.pointerType !== "touch") { QUIET.pointer = linkAt(e); quietLinks(); } }, true);
+window.addEventListener("pointerout", (e) => { if (!e.relatedTarget) { QUIET.pointer = null; quietLinks(); } }, true);      // it left the window
+window.addEventListener("focusin", (e) => { QUIET.focus = linkAt(e); quietLinks(); }, true);
+window.addEventListener("focusout", () => { QUIET.focus = null; quietLinks(); }, true);
+for (const use of ["click", "auxclick", "contextmenu", "keydown"]) {
+  window.addEventListener(use, (e) => {
+    if (!QUIET.links.size || (use === "keydown" && e.key !== "Enter")) return;
+    [...QUIET.links.keys()].forEach(giveAddressBack);
+    setTimeout(quietLinks);
+  }, true);
+}
+// on Windows the middle button starts scrolling the page unless it goes down on a link, and this one did not look like one
+window.addEventListener("mousedown", (e) => { if (e.button === 1 && QUIET.links.has(linkAt(e))) e.preventDefault(); }, true);
 window.addEventListener("hashchange", () => { const m = $("#navMore"); if (m) m.open = false; });
 document.addEventListener("click", (e) => { const m = $("#navMore"); if (m?.open && !m.contains(e.target)) m.open = false; });
 $("#fbBtn")?.addEventListener("click", (e) => { e.preventDefault(); openFeedback(); });
