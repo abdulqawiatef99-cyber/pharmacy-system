@@ -96,11 +96,15 @@ def require_category_for_new(db: Database, ctx: Context, cat_id: str) -> dict:
     return dict(target)
 
 
-def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None) -> int:
+MOVE_MAX = 500          # items moved by one call
+
+
+def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None, *, run: str | None = None, undo: bool = False) -> int:
     """Put items in a section. Moving an item into or out of a no-return section changes
-    what can be returned, so that needs the owner's permission."""
+    what can be returned, so that needs the owner's permission.
+    `run`: the sitting this belongs to (suggest_sections.py): the audit row then says where each item was, so that it can go back."""
     ctx.require("items.write")
-    if not isinstance(item_ids, list) or not item_ids or len(item_ids) > 500:
+    if not isinstance(item_ids, list) or not item_ids or len(item_ids) > MOVE_MAX:
         raise ValidationFailed("اختر الأصناف (حتى 500 مرة واحدة)")
     target = None
     if cat_id:
@@ -108,7 +112,7 @@ def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | 
         if not target:
             raise NotFound("القسم غير موجود")
     marks = ",".join("?" * len(item_ids))
-    rows = db.all(f"SELECT i.id, coalesce(c.no_return,0) nr FROM items i LEFT JOIN categories c ON c.id=i.category_id"
+    rows = db.all(f"SELECT i.id, i.category_id was, coalesce(c.no_return,0) nr FROM items i LEFT JOIN categories c ON c.id=i.category_id"
                   f" WHERE i.org_id=? AND i.id IN ({marks})", (ctx.org_id, *item_ids))
     if len(rows) != len(set(item_ids)):
         raise NotFound("يوجد صنف غير موجود")
@@ -117,7 +121,8 @@ def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | 
         ctx.require("items.no_return")
     with db.transaction():
         db.execute(f"UPDATE items SET category_id=? WHERE org_id=? AND id IN ({marks})", (cat_id, ctx.org_id, *item_ids))
-        audit.record(db, ctx, "item.category", "category", cat_id, after={"items": len(rows)})
+        audit.record(db, ctx, "item.category", "category", cat_id, after={"items": len(rows)} if run is None else {
+            "items": len(rows), "run": run, "moves": [[r["id"], r["was"]] for r in rows], **({"undo": True} if undo else {})})
     return len(rows)
 
 

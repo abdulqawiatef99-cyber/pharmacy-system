@@ -296,6 +296,8 @@ const I18N_FULL_TEXT = [
   [/متوسط الشهر ([\d.]+) علبة، من الشهور التي كان فيها على الرف \((\d+)\)/g, "Monthly average $1 boxes, from the months it was on the shelf ($2)"],
   [/متوسط الشهر ([\d.]+) علبة، من آخر الشهور كما في الطلبية/g, "Monthly average $1 boxes, from the last months as in the order"],
   [/\(قبلها (-?[\d.]+%|—)\)/g, "(before it $1)"],
+  [/(\d+) من (\d+) صنف اتباعوا في آخر (\d+) شهور ليهم قسم \(([\d.]+%?)\)\./g, "$1 of $2 items sold in the last $3 months have a section ($4)."],
+  [/بعد زرار المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
@@ -5410,25 +5412,108 @@ function drawShelfGuide(box, g) {
       rows: g.mixed.flatMap((m) => m.odd.map((o) => [m.place, m.section, o.section, o.items, o.names.map((n) => n.name_en || n.name_ar).join("، ")])) }] }));
 }
 
+// every item in its section, in one sitting: the sure ones together, the doubtful ones one press each, and one press back
+function drawSitting(box, r, cats) {
+  const sure = r.groups.reduce((n, g) => n + g.count, 0), of = r.sold.items, pct1 = (n) => `${Math.floor(1000 * n / of) / 10}%`;
+  let filed = r.sold.filed;
+  const how = () => (of ? `<p id="sugSold"><b>${filed} من ${of} صنف اتباعوا في آخر ${r.sold.months} شهور ليهم قسم (${pct1(filed)}).</b>${r.sold.sure ? ` <span>بعد زرار المؤكد: ${filed + r.sold.sure} (${pct1(filed + r.sold.sure)}).</span>` : ""}</p>` : `<p id="sugSold"></p>`);
+  const again = async () => { await viewCategories(); $("#sugGo")?.click(); };
+  box.innerHTML = `${how()}
+    <p class="row">${sure ? `<button class="btn" id="sugAll" type="button">طبّق المؤكد كله (${sure} صنف في ${r.groups.length} قسم)</button>` : ""}
+      ${r.last ? `<button class="btn secondary" id="sugBack" type="button">رجّع آخر توزيع (${r.last.items} صنف)</button>` : ""}</p>
+    ${r.groups.map((g, gi) => `<details class="panel" data-g="${gi}"><summary><b>${esc(g.category)}</b> ${markChip(g.mark)} — ${g.count} صنف${g.no_return ? ` <span class="badge b-warn">لا يُقبل إرجاعه</span>` : ""}
+          <div class="muted small">${g.items.slice(0, 4).map((it) => bidi(upperEn(it.name_en || it.name_ar))).join("، ")}</div></summary>
+        <p class="row"><label class="chk"><input type="checkbox" data-all="${gi}" checked> اختر الكل</label>
+          <button class="btn small secondary" data-apply="${gi}">انقلها إلى القسم</button></p>
+        <ul class="plain cols">${g.items.map((it) => `<li><label class="chk"><input type="checkbox" data-it="${gi}" value="${esc(it.id)}" checked> ${itemHtml(it)}</label></li>`).join("")}</ul>
+        ${g.count > g.items.length ? `<p class="muted">يظهر أول ${g.items.length} من ${g.count}. إذا كان خيار "اختر الكل" محددًا، ستُنقل البقية معها؛ أزِل علامة "اختر الكل" لنقل المحدد فقط.</p>` : ""}</details>`).join("")
+      || `<p class="muted">لا توجد اقتراحات</p>`}
+    ${r.unclear_drops ? `<p class="badge b-warn">${r.unclear_drops} صنف نقط اسمه مش بيقول للعين ولا بالفم: حدد قسمه من القايمة اللي تحت</p>` : ""}
+    ${r.doubtful.count ? `<h3 class="mt">المشكوك فيه (${r.doubtful.count})</h3>
+      <p class="muted">الأكثر بيعًا الأول. اضغط القسم الصح قدام كل صنف، والسطر اللي بعده يستنى ضغطتك.</p>
+      <div class="tablewrap"><table id="sugDoubt"><thead><tr><th>الصنف</th><th>فواتير البيع</th><th>القسم</th></tr></thead><tbody>${r.doubtful.rows.map((d) => `<tr data-d="${esc(d.id)}" data-sold="${d.sold}" data-was="${esc(d.was || "")}">
+        <td>${itemHtml(d)}</td><td>${d.sold || "—"}</td>
+        <td><div class="row">${d.options.map((o, i) => `<button type="button" class="btn small ${i ? "secondary" : ""}" data-to="${esc(o.id)}">${esc(o.name)}</button>`).join("")}
+          <select data-more aria-label="قسم تاني"><option value="">قسم تاني…</option>${cats.filter((c) => c.is_active && !d.options.some((o) => o.id === c.id)).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></div></td></tr>`).join("")}</tbody></table></div>
+      ${r.doubtful.count > r.doubtful.rows.length ? `<p class="muted">يظهر أول ${r.doubtful.rows.length} من ${r.doubtful.count}. اضغط «اقتراح» تاني علشان يظهر اللي بعدهم.</p>` : ""}` : ""}
+    ${r.unmatched ? `<p class="muted">${r.unmatched} صنف لسه من غير قسم ومش مؤكد.</p>` : ""}`;
+  const ticked = (gi) => [...box.querySelectorAll(`[data-it="${gi}"]:checked`)].map((x) => x.value);
+  const unticked = (gi) => {                    // «اختر الكل» off: only what is ticked goes, not the names that are not shown
+    if (box.querySelector(`[data-all="${gi}"]`).checked) return [...box.querySelectorAll(`[data-it="${gi}"]:not(:checked)`)].map((x) => x.value);
+    const on = new Set(ticked(gi));
+    return r.groups[gi].ids.filter((x) => !on.has(x));
+  };
+  box.querySelectorAll("[data-all]").forEach((c) => c.addEventListener("change", () => box.querySelectorAll(`[data-it="${c.dataset.all}"]`).forEach((x) => { x.checked = c.checked; })));
+  $("#sugAll")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try {
+      const done = await api("/api/categories/suggest/apply", { method: "POST", body: {
+        shown: Object.fromEntries(r.groups.map((g) => [g.category_id, g.count])), off: r.groups.flatMap((_, gi) => unticked(gi)) } });
+      toast(`✓ اتنقل ${done.moved} صنف في ${done.sections} قسم. ترجعهم من «رجّع آخر توزيع»`); await again();
+    } catch (err) { toast(err.message, true); }
+  }));
+  $("#sugBack")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try {
+      const back = await api("/api/categories/suggest/undo", { method: "POST", body: { run: r.last.run } });
+      toast(`✓ رجع ${back.back} صنف مكانه${back.kept ? `، و${back.kept} اتنقلوا بعدها فاتسابوا` : ""}`); await again();
+    } catch (err) { toast(err.message, true); }
+  }));
+  box.querySelectorAll("[data-apply]").forEach((b) => b.addEventListener("click", async () => {
+    const gi = b.dataset.apply, g = r.groups[gi], off = new Set(unticked(gi)), ids = g.ids.filter((x) => !off.has(x));
+    if (!ids.length) { toast("لا توجد أصناف محددة", true); return; }
+    b.disabled = true;
+    try {
+      for (let i = 0; i < ids.length; i += 500) {
+        b.textContent = `جارٍ النقل… ${Math.min(i + 500, ids.length)} / ${ids.length}`;
+        await api("/api/categories/assign", { method: "POST", body: { item_ids: ids.slice(i, i + 500), category_id: g.category_id, sitting: true } });
+      }
+      toast(`✓ ${ids.length} صنف نُقلت إلى ${g.category}`); viewCategories();
+    } catch (err) { b.disabled = false; b.textContent = "انقلها إلى القسم"; toast(err.message, true); }
+  }));
+  const file = async (tr, to, name) => {
+    const cell = tr.lastElementChild, was = cell.innerHTML, step = (n) => { if (tr.dataset.sold !== "0" && !tr.dataset.was) { filed += n; $("#sugSold").outerHTML = how(); } };
+    tr.querySelectorAll("button, select").forEach((x) => { x.disabled = true; });
+    try {
+      await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: to, sitting: true } });
+      cell.innerHTML = `<span class="ok">✓ ${esc(name)}</span> <button type="button" class="btn small secondary" data-undo>رجّع</button>`;
+      step(1);
+      cell.querySelector("[data-undo]").addEventListener("click", async () => {
+        try {
+          await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: tr.dataset.was || null, sitting: true } });
+          cell.innerHTML = was; step(-1); wire(tr);
+        } catch (err) { toast(err.message, true); }
+      });
+      let next = tr.nextElementSibling;
+      while (next && !next.querySelector("[data-to]")) next = next.nextElementSibling;
+      next?.querySelector("[data-to]").focus();
+    } catch (err) { cell.innerHTML = was; wire(tr); toast(err.message, true); }
+  };
+  const wire = (tr) => {
+    tr.querySelectorAll("[data-to]").forEach((b) => b.addEventListener("click", () => file(tr, b.dataset.to, b.textContent)));
+    const more = tr.querySelector("[data-more]");
+    more.addEventListener("change", () => { if (more.value) file(tr, more.value, more.selectedOptions[0].textContent); });
+  };
+  box.querySelectorAll("[data-d]").forEach(wire);
+}
+
 async function viewCategories() {
   const cats = await loadCats(true), owner = ME.permissions.includes("items.no_return");
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>الأقسام</h1></div></div>
-    <p class="muted">الأقسام تنظّم الأصناف. القسم الذي "لا يُقبل إرجاعه" لا يستطيع أحد إرجاع أصنافه إلا المالك (أو من منحه المالك هذه الصلاحية). تظهر العلامة بجوار الصنف في الفواتير.</p>
-    <table><thead><tr><th>القسم</th><th>عدد الأصناف</th><th>مرتجع</th><th>علامة في الفاتورة</th><th>مفعّل</th><th></th></tr></thead>
+    <p class="muted">الأقسام تنظّم الأصناف. القسم الذي "لا يُقبل إرجاعه" لا يستطيع أحد إرجاع أصنافه إلا المالك (أو من منحه المالك هذه الصلاحية). تظهر العلامة بجوار الصنف في الفواتير.</p></section>
+    ${canW() ? `${CAT_FORMS.every((n) => cats.some((c) => c.name === n)) ? "" : `<section class="panel" id="catForms"><h2>قسم لكل شكل دوائي</h2>
+      <p class="muted">علشان الحقن ماتتحطش مع الأقراص، ولا قطرة العين مع النقط اللي بالفم: البرنامج يضيف الأقسام دي، وبعدها «اقتراح» يوزّع عليها أصناف قسم «أدوية» كمان. مفيش صنف يتنقل غير لما تراجعه وتوافق.</p>
+      <p>${CAT_FORMS.map((n) => `<span class="badge b-info">${esc(n)}</span>`).join(" ")}</p>
+      <button class="btn secondary" id="catFormsGo" type="button">أضف أقسام الأشكال الدوائية</button></section>`}
+    <section class="panel"><h2>توزيع الأصناف على الأقسام</h2>
+      <p class="muted">البرنامج يقترح قسم كل صنف من كلمات اسمه وشكله الدوائي ومجموعته في إي ستوك. المؤكد يتنقل كله بضغطة بعد ما تبص عليه، والمشكوك فيه صنف صنف والأكثر بيعًا الأول. <b>مفيش صنف يتنقل غير لما تضغط</b>، وأي توزيع يرجع كله بضغطة.</p>
+      <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>` : ""}
+    <section class="panel"><table><thead><tr><th>القسم</th><th>عدد الأصناف</th><th>مرتجع</th><th>علامة في الفاتورة</th><th>مفعّل</th><th></th></tr></thead>
     <tbody>${cats.map((c) => `<tr data-id="${esc(c.id)}"><td><input name="name" value="${esc(c.name)}" ${canW() ? "" : "disabled"}></td><td>${c.items}</td>
       <td><select name="no_return" ${owner ? "" : "disabled"}><option value="0" ${!c.no_return ? "selected" : ""}>✓ يُقبل إرجاعه</option><option value="1" ${c.no_return ? "selected" : ""}>✕ لا يُقبل إرجاعه</option></select></td>
       <td><select name="mark" ${canW() ? "" : "disabled"}><option value="">بدون</option><option value="fridge" ${c.mark === "fridge" ? "selected" : ""}>❄ ثلاجة</option><option value="injection" ${c.mark === "injection" ? "selected" : ""}>💉 حقن</option></select></td>
       <td><input type="checkbox" name="is_active" ${c.is_active ? "checked" : ""} ${canW() ? "" : "disabled"}></td>
       <td>${canW() ? `<button class="btn small secondary" data-save>احفظ</button>` : ""}</td></tr>`).join("")}</tbody></table>
     ${owner ? "" : `<p class="muted">تغيير "يُقبل إرجاعه / لا يُقبل إرجاعه" للمالك فقط.</p>`}</section>
-    ${canW() ? `<form class="panel row" id="catNew"><label class="f">قسم جديد <input name="name" required></label><button class="btn">أضف</button></form>
-    <section class="panel"><h2>توزيع الأصناف التي بدون قسم</h2>
-      <p class="muted">يقترح البرنامج قسمًا لكل صنف من كلمات اسمه وشكله الدوائي (مثال: AMP / VIAL = حقن، INSULIN = ثلاجة، SHAMPOO = عناية). <b>هذا اقتراح فقط:</b> راجع كل مجموعة وأزِل العلامة عن الخطأ، ثم "انقلها إلى القسم". ما ليس واضحًا يبقى بدون قسم.</p>
-      <button class="btn secondary" id="sugGo">اقتراح</button><div id="sugBox" class="mt"></div></section>
-    ${CAT_FORMS.every((n) => cats.some((c) => c.name === n)) ? "" : `<section class="panel" id="catForms"><h2>قسم لكل شكل دوائي</h2>
-      <p class="muted">علشان الحقن ماتتحطش مع الأقراص، ولا قطرة العين مع النقط اللي بالفم: البرنامج يضيف الأقسام دي، وبعدها «اقتراح» يوزّع عليها أصناف قسم «أدوية» كمان. مفيش صنف يتنقل غير لما تراجعه وتوافق.</p>
-      <p>${CAT_FORMS.map((n) => `<span class="badge b-info">${esc(n)}</span>`).join(" ")}</p>
-      <button class="btn secondary" id="catFormsGo" type="button">أضف أقسام الأشكال الدوائية</button></section>`}` : ""}
+    ${canW() ? `<form class="panel row" id="catNew"><label class="f">قسم جديد <input name="name" required></label><button class="btn">أضف</button></form>` : ""}
     <section class="panel"><div class="row between"><h2>دليل الأرفف</h2><button class="btn secondary" id="shelfGo" type="button">اعرض الدليل</button></div>
       <p class="muted">كل قسم وإيه اللي يتحط فيه وعلى أنهي رف، تطبعه وتعلّقه. وتحته الأرفف اللي عليها أصناف من أكتر من قسم.</p>
       <div id="shelfBox"></div></section>`;
@@ -5449,30 +5534,7 @@ async function viewCategories() {
   }));
   $("#sugGo")?.addEventListener("click", async () => {
     $("#sugBox").innerHTML = `<p class="muted">جارٍ الحساب…</p>`;
-    try {
-      const r = await api("/api/categories/suggest");
-      $("#sugBox").innerHTML = `${r.groups.map((g, gi) => `<details class="panel" data-g="${gi}"><summary><b>${esc(g.category)}</b> ${markChip(g.mark)} — ${g.count} صنف${g.no_return ? ` <span class="badge b-warn">لا يُقبل إرجاعه</span>` : ""}</summary>
-          <p class="row"><label class="chk"><input type="checkbox" data-all="${gi}" checked> اختر الكل</label>
-            <button class="btn small" data-apply="${gi}">انقلها إلى القسم</button></p>
-          <ul class="plain cols">${g.items.map((it) => `<li><label class="chk"><input type="checkbox" data-it="${gi}" value="${esc(it.id)}" checked> ${itemHtml(it)}</label></li>`).join("")}</ul>
-          ${g.count > g.items.length ? `<p class="muted">يظهر أول ${g.items.length} من ${g.count}. إذا كان خيار "اختر الكل" محددًا، ستُنقل البقية معها؛ أزِل علامة "اختر الكل" لنقل المحدد فقط.</p>` : ""}</details>`).join("")
-        || `<p class="muted">لا توجد اقتراحات</p>`}${r.unclear_drops ? `<p class="badge b-warn">${r.unclear_drops} صنف نقط اسمه مش بيقول للعين ولا بالفم: حدد قسمه بنفسك من شاشة الأصناف</p>` : ""}<p class="muted">${r.unmatched} صنف غير واضح من اسمه — يبقى بدون قسم (يمكنك توزيعها من شاشة الأصناف باستخدام التصفية).</p>`;
-      document.querySelectorAll("[data-all]").forEach((c) => c.addEventListener("change", () => document.querySelectorAll(`[data-it="${c.dataset.all}"]`).forEach((x) => { x.checked = c.checked; })));
-      document.querySelectorAll("[data-apply]").forEach((b) => b.addEventListener("click", async () => {
-        const gi = b.dataset.apply, g = r.groups[gi], all = document.querySelector(`[data-all="${gi}"]`).checked;
-        const off = new Set([...document.querySelectorAll(`[data-it="${gi}"]:not(:checked)`)].map((x) => x.value));
-        const ids = all ? g.ids.filter((x) => !off.has(x)) : [...document.querySelectorAll(`[data-it="${gi}"]:checked`)].map((x) => x.value);
-        if (!ids.length) { toast("لا توجد أصناف محددة", true); return; }
-        b.disabled = true;
-        try {
-          for (let i = 0; i < ids.length; i += 500) {
-            b.textContent = `جارٍ النقل… ${Math.min(i + 500, ids.length)} / ${ids.length}`;
-            await api("/api/categories/assign", { method: "POST", body: { item_ids: ids.slice(i, i + 500), category_id: g.category_id } });
-          }
-          toast(`✓ ${ids.length} صنف نُقلت إلى ${g.category}`); viewCategories();
-        } catch (err) { b.disabled = false; b.textContent = "انقلها إلى القسم"; toast(err.message, true); }
-      }));
-    } catch (err) { $("#sugBox").innerHTML = ""; toast(err.message, true); }
+    try { drawSitting($("#sugBox"), await api("/api/categories/suggest"), cats); } catch (err) { $("#sugBox").innerHTML = ""; toast(err.message, true); }
   });
   $("#catNew")?.addEventListener("submit", async (e) => {
     e.preventDefault();
