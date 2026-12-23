@@ -30,7 +30,7 @@ CASH_REFUND = "sales.refund_other_method"
 COURIER_OVERRIDE = "cash.close"
 COURIER_OVERRIDE_ACTIONS = frozenset({"POST /api/cash/close", "POST /api/cash/open"})
 # The rights a return is saved with that are not asked for while its figures are only shown (nothing is written then)
-SEEN_BEFORE_THE_SAVE = frozenset({"sales.return_others", "sales.return_late", "sales.return_restricted"})
+SEEN_BEFORE_THE_SAVE = frozenset({"sales.return_late", "sales.return_restricted"})
 
 
 @dataclass(frozen=True)

@@ -95,7 +95,7 @@ def _return(q):
     back = _sum(parts) if isinstance(parts, list) else body.get("expected_refund")
     return [*q.whose(s), ("fact_late", q.say("approval.late", age=age, days=days) if age > days else None), *_goods(q),
             ("fact_new_total", q.money(body.get("expected_new_total"))), ("fact_refund", q.money(back)),
-            ("fact_reason", q.typed("reason"))]
+            ("fact_reason", q.typed("reason")), *_warnings(q)]
 
 
 def _sum(parts, method: str | None = None) -> int:

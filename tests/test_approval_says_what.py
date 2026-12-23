@@ -232,6 +232,24 @@ class TestOneReturn(Box):
         self.http_login("asst", PW, client=stranger)
         self.assertEqual(self.send("GET", f"/api/sales/{sid}", token=token, client=stranger).status_code, 403)
 
+    def test_the_figures_of_an_exchange_show_nothing_of_another_invoice(self):
+        """The replacement is his own open invoice: neither his own rights nor an approval for one invoice tells him the
+        total of a colleague's other one."""
+        mine, line = self.sell(self.actx)
+        theirs, their_line = self.sell(self.pctx)
+        other, _ = self.sell(self.pctx, self.item("Dear Thing", 98700))
+        token = self.approve(self.refused(self.send("GET", f"/api/sales/{theirs}"), "sales.return_others"))["token"]
+        for sid, l, t in ((mine, line, None), (theirs, their_line, token)):
+            r = self.send("POST", f"/api/sales/{sid}/exchange", {"preview": True, "lines": {l: 1}, "new_sale_id": other,
+                                                                "refund_method": "cash"}, token=t)
+            self.assertEqual(r.status_code, 403, r.text)
+            self.assertNotIn("987", r.text)
+        new = self.s.create(self.actx)
+        self.s.add_line(self.actx, new, self.cream, units=1)
+        r = self.send("POST", f"/api/sales/{theirs}/exchange", {"preview": True, "lines": {their_line: 1}, "new_sale_id": new,
+                                                               "refund_method": "cash"}, token=token)
+        self.assertEqual((r.status_code, r.json().get("net")), (200, 0), r.text)
+
     def test_the_figures_of_an_invoice_he_may_not_open_are_not_given(self):
         sid, line = self.sell(self.pctx)
         d = self.refused(self.send("POST", f"/api/sales/{sid}/return", self.back(sid, line)[0]), "sales.return_others")
