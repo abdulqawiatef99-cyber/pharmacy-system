@@ -10933,6 +10933,7 @@ function renderCart(findings = null) {
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
+          ${l.last_month ? `<div class="badge b-warn small" role="note">آخر شهر في صلاحيته: عرّف العميل</div>` : ""}
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td class="c-qty"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
@@ -15675,6 +15676,11 @@ async function viewUsers() {
     <form id="retWin" class="row"><label class="f">عدد الأيام <input class="narrow" type="number" min="0" max="365" name="days" value="${sales.return_window_days}"></label>
     <button class="btn small secondary">احفظ</button></form>
     <p class="muted">بعد هذه المدة يحتاج المرتجع إلى المالك (أو من منحه المالك هذه الصلاحية "مرتجع بعد مدة المرتجع").</p></section>
+  ${ME.role === "owner" ? `<section class="panel"><h2>العلبة المكتوب عليها شهر بس</h2>
+    <form id="moForm"><label class="chk"><input type="radio" name="mo" value="last"> تتباع لحد آخر يوم في الشهر، والبائع يشوف «آخر شهر في صلاحيته: عرّف العميل»</label>
+    <label class="chk"><input type="radio" name="mo" value="first"> تقف من أول يوم في الشهر، وتتحسب منتهية في كل البرنامج</label>
+    <p class="muted">علبة مكتوب عليها 1/2027 صالحة لحد 31/1/2027. والعلبة المكتوب عليها يوم بتتباع لحد يومها في الحالتين.</p>
+    <button class="btn small secondary">احفظ</button></form></section>` : ""}
   ${ME.permissions.includes("settings.manage") ? `<section class="panel"><h2>سعر الجمهور والرصيد الموجود</h2>
     <label class="chk"><input type="checkbox" id="spOn"> تطبيق السعر الجديد على الرصيد الموجود (مقفول افتراضيًا)</label>
     <p class="muted">لما يكون مقفول، تغيير سعر الجمهور بيغيّر سعر الكارت بس، ومن غير سؤال عن الرصيد.</p>
@@ -15738,6 +15744,17 @@ async function viewUsers() {
     api("/api/settings/purchase-vat").then((v) => { vatBtnOn.checked = !!v.vat_button; }).catch(() => {});
     $("#vatBtnSave").addEventListener("click", async () => {
       try { await api("/api/settings/purchase-vat", { method: "PUT", body: { vat_button: vatBtnOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
+  const moForm = $("#moForm");
+  if (moForm) {
+    const shown = (v) => { moForm.mo.value = v.stops_first ? "first" : "last"; };
+    api("/api/settings/month-only-expiry").then(shown).catch(() => {});
+    moForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!moForm.mo.value) return;
+      try { shown(await api("/api/settings/month-only-expiry", { method: "PUT", body: { stops_first: moForm.mo.value === "first" } })); toast("تم الحفظ"); staffUi(true); }
       catch (er) { toast(er.message, true); }
     });
   }

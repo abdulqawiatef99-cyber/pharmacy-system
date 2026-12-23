@@ -26,6 +26,7 @@ from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
 from ..core.clock import paper_day_sql
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import day_read, msg
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
@@ -84,11 +85,11 @@ LIST_ORDERS = {
 # What the balance beside a purchase line means: the pharmacy's own units that can be sold (not the Hikma
 # hospital store's lots, 0039, and not the expired ones, review M-009), and the expired units apart, exactly as the
 # item card reads them (app/catalog/card.py). Expects the item aliased `i`; two parameters each: today, branch.
-SELLABLE_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0)"
+SELLABLE_STOCK_SQL = (f"(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR {LAST_DAY}>=? THEN sb.qty ELSE 0 END),0)"
                       " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                       " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
                       " AND coalesce(b.owner,'pharmacy')='pharmacy')")
-EXPIRED_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END),0)"
+EXPIRED_STOCK_SQL = (f"(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END),0)"
                      " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                      " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
                      " AND coalesce(b.owner,'pharmacy')='pharmacy')")

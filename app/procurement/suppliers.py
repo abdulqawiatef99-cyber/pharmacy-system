@@ -10,6 +10,7 @@ from math import floor
 from ..catalog import repack
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales import cash
@@ -342,8 +343,8 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
     rows = db.all(
         "WITH st AS (SELECT sb.item_id, sum(sb.qty) - coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+        f"  {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
+        f"  {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
         "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? GROUP BY sb.item_id),"
         " w AS MATERIALIZED (SELECT item_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
         "  AND movement_type IN ('sale','sale_return') AND created_at>=?),"

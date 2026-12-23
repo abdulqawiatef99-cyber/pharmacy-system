@@ -44,6 +44,7 @@ from ..catalog.last_price import add_last_prices
 from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people, uploads
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
 from ..core.numbers import MAX_SAFE, whole_number
@@ -3190,8 +3191,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # shows units of the same item. expired_qty is the part of on_hand that is past its date.
             qty = {r["item_id"]: dict(r) for r in db.all(
                 f"SELECT sb.item_id,"
-                f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"
-                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x"
+                f" sum(CASE WHEN b.expiry_date IS NULL OR {LAST_DAY}>=? THEN sb.qty ELSE 0 END) q,"
+                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END) x"
                 f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
                 f" AND coalesce(b.owner,'pharmacy')=?"
@@ -3200,7 +3201,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date>=?"
+                f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND {LAST_DAY}>=?"
                 f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
@@ -3492,6 +3493,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(catalog.save_stock_reprice(db, ctx, await body(req)))
         return J(catalog.stock_reprice_setting(db, ctx.org_id))
+
+    @handler
+    async def month_only_expiry_setting(req):
+        # owner 23/12/2026: a box that shows a month and no day: sold to the end of it, or stopped from its first day
+        from ..core import expiry_rules
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            if not isinstance(b, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            return J(await run_in_threadpool(expiry_rules.set_month_only, db, ctx, b.get("stops_first")))
+        ctx.require("settings.manage")
+        return J(expiry_rules.month_only_setting(db, ctx.org_id))
 
     @handler
     async def discount_ceiling_setting(req):
@@ -5834,6 +5848,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/settings/discount-ceiling", discount_ceiling_setting, methods=["GET", "PUT"]),
+        Route("/api/settings/month-only-expiry", month_only_expiry_setting, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),

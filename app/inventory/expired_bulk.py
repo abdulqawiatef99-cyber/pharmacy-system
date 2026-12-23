@@ -24,6 +24,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import adjust
@@ -160,7 +161,7 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
     for bid, qty in lines:
         r = found.get(bid)
         if r is None:
-            why = db.one("SELECT b.expiry_date, coalesce(b.owner,'pharmacy') o, coalesce(i.name_en, i.name_ar) name,"
+            why = db.one(f"SELECT {LAST_DAY} last_day, coalesce(b.owner,'pharmacy') o, coalesce(i.name_en, i.name_ar) name,"
                          " b.batch_no, i.hidden FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id"
                          " WHERE b.id=? AND b.org_id=?", (bid, ctx.org_id))
             if why is None or (why["hidden"] and not ctx.can("items.hidden")):
@@ -168,7 +169,7 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
             lot = f"«{why['name']}» تشغيلة {why['batch_no'] or 'بدون رقم'}"
             if why["o"] != "pharmacy":
                 raise Conflict(f"{lot} ملك المستشفى؛ التصفير لبضاعة الصيدلية فقط", code="hospital_batch")
-            if not why["expiry_date"] or why["expiry_date"] >= today.isoformat():
+            if not why["last_day"] or why["last_day"] >= today.isoformat():
                 raise Conflict(f"{lot} غير منتهية الصلاحية؛ لا تُصفَّر من هنا", code="not_expired")
             raise Conflict(f"{lot} لا يوجد لها رصيد الآن (ربما صُفِّرت بالفعل). حدّث القائمة",
                            code="lot_empty")
