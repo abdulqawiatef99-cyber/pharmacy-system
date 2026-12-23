@@ -1044,6 +1044,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 return fn(*args, **kwargs)
         return await run_in_threadpool(run)
 
+    def _sheet(build):
+        """A builder of an Excel file, with core/xlsx_safe loaded before it fills a cell. The Excel library is loaded by the
+        first file and not at the start of the program, and it refuses a whole file for one stray mark in one name."""
+        def run(*args, **kwargs):
+            from ..core import xlsx_safe  # noqa: F401
+            return build(*args, **kwargs)
+        return run
+
     # ------------------------------------------------------------- auth
     def _auth_screen(req: Request, *, screen_only: bool = False) -> None:
         origin = req.headers.get("origin")
@@ -1715,7 +1723,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..reports import distribution as dist
         ctx = ctx_of(req)
         lang = req.query_params.get("lang") or people.get_prefs(db, ctx.user_id).get("lang") or "ar"
-        data = await off_loop(dist.workbook, db, ctx, lang)
+        data = await off_loop(_sheet(dist.workbook), db, ctx, lang)
         name = "distribution-table.xlsx" if lang == "en" else "جدول التوزيع.xlsx"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=distribution.xlsx; filename*=UTF-8''{quote(name)}",
@@ -2106,7 +2114,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..reports.export import xlsx
         ctx_of(req)                                   # signed in; the content is what the screen already shows
         b = await body(req)
-        data = await run_in_threadpool(xlsx, b)
+        data = await run_in_threadpool(_sheet(xlsx), b)
         name = re.sub(r'[\\/:*?"<>|]', " ", str(b.get("filename") or "report"))[:80].strip() or "report"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=report.xlsx; filename*=UTF-8''{quote(name)}.xlsx",
@@ -3593,7 +3601,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..dataimport import service as dimp_service
         ctx = ctx_of(req)
         # QA-29: off the event loop (the whole program waited ~170 s for it at 30k items)
-        return Response(await off_loop(dimp_service.export_catalog, db, ctx), media_type=(
+        return Response(await off_loop(_sheet(dimp_service.export_catalog), db, ctx), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=items-export.xlsx"})
 
@@ -3887,7 +3895,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def build():
             return proc_service.suggestions_xlsx(Procurement(db).suggest(ctx, **params), db, ctx)
-        return Response(await off_loop(build), media_type=(
+        return Response(await off_loop(_sheet(build)), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-suggestions.xlsx"})
 
@@ -3908,7 +3916,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_plan_xlsx(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
-        return Response(await off_loop(pp.order_xlsx, db, ctx_of(req), b.get("groups")), media_type=(
+        return Response(await off_loop(_sheet(pp.order_xlsx), db, ctx_of(req), b.get("groups")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
@@ -4075,7 +4083,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def clearance_xlsx(req):
         from ..procurement import clearance as cl
         b = await body(req)
-        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+        return Response(await off_loop(_sheet(cl.workbook), db, ctx_of(req), b.get("lines")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
 
@@ -4151,7 +4159,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rep = await run_in_threadpool(deadstock.compute, files["stock"], files["sales"], files["purchases"],
                                       store=str(form.get("store") or "الصيدلية"))
         if req.query_params.get("format") == "xlsx":
-            return Response(await run_in_threadpool(deadstock.to_xlsx, rep), media_type=(
+            return Response(await run_in_threadpool(_sheet(deadstock.to_xlsx), rep), media_type=(
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
                 headers={"Content-Disposition": f"attachment; filename=deadstock-{rep['as_of']}.xlsx"})
         return J(rep)
