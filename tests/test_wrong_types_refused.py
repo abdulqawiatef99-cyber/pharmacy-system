@@ -37,6 +37,7 @@ class TestWrongTypes(APICase):
                 ("PUT", "/api/settings/ui", {"nav_main": [LIST]}), ("PUT", "/api/settings/ui", {"shortcuts": {"1": LIST}}),
                 ("POST", "/api/reconcile", {"party": "supplier", "party_id": "x", "statement_balance": 1, "program_balance": 0, "adj_type": LIST}),
                 ("POST", "/api/settings/device-restore/apply", {"source": "x", "groups": [OBJECT]}),
+                ("POST", "/api/reports/hikma-claim/issue", {"branch": "x", "from": "2026-11-01", "to": "2026-11-30", "regen": LIST}),
                 ("POST", "/api/export/xlsx", {"filename": "x", "sheets": [NUMBER]}), ("POST", "/api/export/xlsx", {"filename": "x", "sheets": [{"columns": ["a"], "rows": [[1]]}]}),
                 ("POST", "/api/export/xlsx", {"filename": "x", "sheets": [{"columns": [{"label": "a"}], "rows": NUMBER}]}), ("POST", "/api/export/xlsx", {"filename": "\ud83d", "sheets": []})):
             with self.subTest(path=path, body=str(body)[:90]):
@@ -47,6 +48,11 @@ class TestWrongTypes(APICase):
         for word in ("NaN", "Infinity", "-Infinity"):
             r = self.c.patch(f"/api/items/{self.pan}", headers={**H, "Content-Type": "application/json"}, content='{"public_price": %s}' % word)
             self.assertEqual((r.status_code, r.json()["error"]["message"]), (422, msg("api.body_invalid")), word)
+
+    def test_a_number_too_long_and_a_day_off_the_calendar(self):
+        self.assertEqual(self.send("PUT", "/api/settings/rounding", {"step": "9" * 5000}).json()["error"]["message"], msg("rounding.mode_invalid"))
+        r = self.send("POST", "/api/reports/hikma-claim/issue", {"branch": "x", "from": "2026-11-01", "to": "9999-12-31"})
+        self.assertEqual((r.status_code, r.json()["error"]["message"]), (422, msg("api.address_unreadable")))
 
     def test_what_is_missing_is_named(self):
         self.assertEqual(self.send("POST", "/api/suppliers", {}).json()["error"]["message"], msg("catalog.supplier_name_required"))

@@ -1610,7 +1610,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
                 raise ValidationFailed(msg("rounding.limit_invalid"))      # nothing saved
             if "step" in b:
-                rnd.set_step(db, ctx, b.get("step"))
+                rnd.set_step(db, ctx, str(b["step"])[:20] if isinstance(b["step"], str) else b["step"])
             if "manual_limit" in b:
                 rnd.set_manual_limit(db, ctx, b.get("manual_limit"))
             return J({"step": rnd.step(db, ctx.org_id), "manual_limit": rnd.manual_limit(db, ctx.org_id)})
@@ -4737,7 +4737,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Record the claim as issued (or correct an issued one with `regen` + the reason in `note`)."""
         from ..reports import hikma_claim as hk
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), "branch", "from", "to", "note", "regen", "expected")
+        if max(b.get("from") or "", b.get("to") or "")[:4] > "2200":              # as a report's address with such a day
+            raise ValidationFailed(msg("api.address_unreadable"), code="address_unreadable")
         return J(await run_in_threadpool(hk.issue, db, ctx, str(b.get("branch") or ""), str(b.get("from") or ""),
                                          str(b.get("to") or ""), str(b.get("note") or ""), b.get("regen") or None,
                                          str(b.get("expected") or "")))
