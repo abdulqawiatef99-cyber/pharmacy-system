@@ -41,6 +41,7 @@ const { readFileSync } = require('fs');
       const [d] = await Promise.all([p.waitForEvent('download'), p.locator(id).click()]);
       files[name] = [d.suggestedFilename(), readFileSync(await d.path()).toString('base64')];
     }
+    files.screen = ['', Buffer.from(await p.evaluate(() => JSON.stringify([...document.querySelectorAll('#hkOut tbody tr')].map((r) => [...r.cells].slice(0, 2).map((c) => c.innerText.trim()))))).toString('base64')];
     out.push(files);
   }
   console.log(JSON.stringify(out));
@@ -124,6 +125,11 @@ class TestTheHospitalsCopy(APICase):
         for ws in load_workbook(io.BytesIO(data)):                        # a price does not touch the quantity beside it
             self.assertEqual([c.coordinate for r in ws.iter_rows() for c in r
                               if isinstance(c.value, (int, float)) and not c.alignment.indent], [])
+        # the pharmacy's own file and the screen say a quantity the same way (they said 21)
+        self.assertEqual([r[:2] for r in self.table(full["internal"][1], "مخزن الصيدلية")[1:3]], [["Synthetic A", "7 علبة"], ["Synthetic B", "2 شريط"]])
+        shown = json.loads(full["screen"][1])
+        for name, qty in (("Synthetic A", "7 علبة"), ("Synthetic B", "2 شريط"), ("Synthetic C", "2 أمبول")):
+            self.assertIn([name, qty], [[n.split("\n")[0], q] for n, q in shown])
         # a claim that ends in the hospital's favour is its credit, as the screen says it, never a minus to pay
         self.assertEqual(self.table(back["hospital"][1], "الملخص")[-1], ["رصيد لصالح المستشفى", 982.68])
 
