@@ -12,6 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.days import read_day
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..core.clock import local_today
@@ -175,6 +176,8 @@ def totals(db: Database, ctx: Context, *, status: str | None = None, month: str 
 
 
 def decide(db: Database, ctx: Context, eid: str, approve: bool, reason: str | None = None) -> dict:
+    if not isinstance(approve, bool):           # yes or no: the word "false" approved the expense (#268)
+        raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "approve"})
     e = get(db, ctx, eid)
     if e["status"] != "pending":
         raise Conflict("سبق اتخاذ قرار في هذا المصروف")
