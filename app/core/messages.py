@@ -1668,6 +1668,18 @@ MESSAGES.update({
         "ar": "الملف لازم يكون صورة (JPG أو PNG أو WEBP) أو PDF: اختر ملفًا آخر ثم ارفعه مرة أخرى",
         "en": "The file has to be an image (JPG, PNG or WEBP) or a PDF: choose another file and upload it again",
     },
+    "upload.picture_unreadable": {
+        "ar": "هذه الصورة لا تُفتح، ملفها ناقص أو تالف: التقطها مرة أخرى أو احفظها من جديد ثم ارفعها",
+        "en": "This picture does not open, its file is incomplete or damaged: take it again or save it again, then upload it",
+    },
+    "upload.picture_dimensions": {
+        "ar": "أبعاد الصورة أكبر مما يعرضه الجهاز: التقطها بدقة أقل ثم ارفعها",
+        "en": "The picture is wider and higher than this PC can show: take it at a lower resolution, then upload it",
+    },
+    "upload.pdf_unreadable": {
+        "ar": "ملف PDF هذا ناقص أو تالف ولا يُفتح: احفظه من جديد ثم ارفعه",
+        "en": "This PDF is incomplete or damaged and does not open: save it again, then upload it",
+    },
     "attach.problem_required": {
         "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",
         "en": "Write the problem (for example: the amount did not arrive, or it is short) in the note field on the Transfers review screen, then save again",
