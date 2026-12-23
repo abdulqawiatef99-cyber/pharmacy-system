@@ -21,7 +21,7 @@ from app.sales.cash import CashDrawer
 from app.sales.service import Sales
 from tests.clockpin import pinned_day
 from tests.helpers import needs_browser
-from tests.pos_browser import run_node
+from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import T
 from tests.r3_debt import owe
@@ -288,3 +288,53 @@ class TestOneReturn(Box):
         own = self.s.return_items(self.ctx, self.sell(self.pctx)[0], {self.db.one(
             "SELECT id FROM sale_lines ORDER BY rowid DESC LIMIT 1")["id"]: 1}, refund_method="cash", reason="المالك سجّله")
         self.assertEqual(self.a.get(f"/return-receipt/{own['return_id']}", headers=H).status_code, 403)    # not his: as before
+
+
+SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, sid, pin] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const boxes = [];
+  const approve = async () => {                      // the owner beside him: what does the box say, and his PIN
+    await p.waitForSelector('#approveDlg[open]', { timeout: 15000 });
+    boxes.push(await p.locator('#approveDlg').innerText());
+    await p.locator('#approveDlg [name=pin]').fill(pin);
+    await p.locator('#approveDlg button[value=ok]').click();
+    await p.waitForSelector('#approveDlg[open]', { state: 'detached', timeout: 15000 }).catch(() => {});
+  };
+  await p.goto(base + '/#/sales/' + sid);
+  await approve();
+  await p.locator('[data-ret]').fill('1');
+  await p.locator('#rReason').fill('العميل رجعها');
+  await p.locator('#rGo').click();
+  await p.waitForSelector('#rConfirm[open], #approveDlg[open]');
+  const figures = await p.locator('#rConfirm[open]').count();      // the figures come with no box between
+  await p.locator('#rConfirm button[value=ok]').click();
+  await approve();
+  await p.waitForFunction(() => document.querySelectorAll('[data-print=return]').length === 1, null, { timeout: 15000 });
+  await p.waitForTimeout(400);
+  const after = await p.locator('#approveDlg[open]').count();      // the page is drawn again without a question
+  await p.goto(base + '/#/sales'); await p.waitForSelector('#sGo');
+  await p.goto(base + '/#/sales/' + sid);                          // he left it: the next time is another approval
+  await p.waitForSelector('#approveDlg[open]', { timeout: 15000 });
+  console.log(JSON.stringify({ boxes, figures, after }));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestOnTheScreen(Box):
+    def test_a_return_of_a_colleagues_invoice_opens_two_boxes_that_can_be_read(self):
+        sid, _ = self.sell(self.pctx)
+        out = run_node(self, SCRIPT, "asst", PW, sid, "9753")
+        self.assertEqual((len(out["boxes"]), out["figures"], out["after"]), (2, 1, 0), out)
+        opened, paid = out["boxes"]
+        for words in ("فتح فاتورة باعها شخص آخر", "هاني"):
+            self.assertIn(words, opened)
+        for words in ("مرتجع فاتورة باعها شخص آخر", "هاني", "TENPRILEX 5MG CREAM", "450.00 ج", "العميل رجعها"):
+            self.assertIn(words, paid)
+        self.assertNotIn("450", opened)
+        self.assertNotIn("/api/", opened + paid)
+        self.assertEqual(self.count("sale_returns"), 1)
