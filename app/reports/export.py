@@ -63,7 +63,7 @@ def xlsx(spec: dict) -> bytes:
     if not isinstance(sheets, list) or not 1 <= len(sheets) <= MAX_SHEETS:
         raise ValidationFailed("لا يوجد جدول للتصدير")
     wb = Workbook()
-    wb.properties.creator = None                      # not the name of the library that wrote it
+    wb.properties.creator = None                      # no author, instead of the library's name as one
     wb.remove(wb.active)
     used: set[str] = set()
     room = Alignment(horizontal="right", indent=1)    # a figure never touches the words of the column on its right
