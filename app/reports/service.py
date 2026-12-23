@@ -5,6 +5,7 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from math import lcm
 
 from ..core import accounts, notify
 from ..core.errors import ValidationFailed
@@ -93,11 +94,15 @@ _RETURNED = ("(s.returned_total > 0 OR EXISTS (SELECT 1 FROM sale_returns r WHER
              " AND r.org_id=s.org_id))")
 
 
-def todays_units(sold: dict, pack: int | None) -> int:
-    """`sold`: units by the pack the item had when they were sold. Their sum in the units of the pack it has today: ten boxes
-    sold while the card said «box of 1» are 240 sachets once it says 24. Half up, and what was sold is never nothing."""
-    total = sum((Fraction(q * (pack or 1), then) if then else Fraction(q) for then, q in sold.items()), Fraction(0))
-    return max(1, int(total + Fraction(1, 2))) if total > 0 else 0
+def units_sold(sold: dict, pack: int | None) -> tuple[int, int]:
+    """`sold`: units by the pack the item had when they were sold. Their sum, never rounded, and the pack whose units it counts:
+    today's (ten boxes sold while the card said «box of 1» are 240 sachets once it says 24), or, when that would leave a part
+    of a unit (a sachet of a box of 24, and the card says «box of 1» now), the smaller unit they were sold in."""
+    pack = pack or 1
+    boxes = sum((Fraction(q, then or pack) for then, q in sold.items()), Fraction(0))
+    if (boxes * pack).denominator != 1:
+        pack = lcm(pack, *(then for then, q in sold.items() if then and q))
+    return int(boxes * pack), pack
 
 
 def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[dict]:
@@ -169,9 +174,12 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
         i = names.get(d["item_id"], {})
         if i.get("hidden") and not ctx.can("items.hidden"):
             i = {**i, "name_en": "—", "name_ar": None}       # masked as in Invoices (#324 R7)
+        qty, counted_in = units_sold(d["sold"], i.get("pack_size"))
         out = {"item_id": d["item_id"], "name_en": i.get("name_en"), "name_ar": i.get("name_ar"),
                "pack_size": i.get("pack_size"), "base_unit_name": i.get("base_unit_name"),
-               "qty": todays_units(d["sold"], i.get("pack_size")), "revenue": d["revenue"]}
+               "qty": qty, "revenue": d["revenue"]}
+        if counted_in != (i.get("pack_size") or 1):          # a smaller unit than today's: its own pack, and not today's name
+            out.update(pack_size=counted_in, base_unit_name=None)
         if show_cost and not d["unknown"]:
             cost = sum((Decimal(c) * q * 100 for c, q in d["costs"]), Decimal(0))
             out["profit"] = d["revenue"] - cost_piasters(cost)

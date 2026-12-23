@@ -38,7 +38,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, returns_history)
-from .service import _ALLOCATIONS, _RETURNED, _SOLD, expiry_cutoff, todays_units
+from .service import _ALLOCATIONS, _RETURNED, _SOLD, expiry_cutoff, units_sold
 
 DAYS = 90
 NO_FORM_AR = "بدون شكل دوائي"
@@ -174,8 +174,8 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
     items = [i for i in items if not i["is_service"] and (seen_hidden or not i["hidden"])]
     sold = _sold_per_item(db, ctx, lo, hi)
     for i in items:
-        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is
-            sold[i["id"]]["qty"] = todays_units(sold[i["id"]]["sold"], i["pack_size"])
+        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is, when they are whole
+            sold[i["id"]]["qty"] = units_sold(sold[i["id"]]["sold"], i["pack_size"])[0]
     # an item that is inactive but still on the shelf, or sold in the window with nothing left, stays in: it is in
     # the sales report, and leaving it out here would make the two disagree (review P2-6)
     items = [i for i in items
