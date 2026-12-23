@@ -72,10 +72,12 @@ def sold_in_parts(db: Database, ctx: Context, items: set[str]) -> dict[str, dict
             n = part_of(box, cost, number(r["sp"]), number(r["bp"]))
             # before the box was first sold at today's price, half of it may be the whole box's old price
             if n and (r["last"] >= whole if whole else n > 2):
-                parts.append((n, r["n"], number(r["sp"])))
-        times = sum(n for _, n, _ in parts)
+                parts.append((n, number(r["sp"]), r["n"], r["first"], r["last"]))
+        times = sum(p[2] for p in parts)
         if times >= TIMES:
-            part, _, price = max(parts)
+            # a strip's price before the box's last rise makes a third look like a quarter: a dearer part sold only after it
+            # is the same part at today's price
+            part, price, *_ = max(p for p in parts if not any(q[3] > p[4] and q[1] > p[1] for q in parts))
             out[ours[pid]] = {"times": times, "part": part, "price": _piasters(price), "box": _piasters(box)}
     return out
 

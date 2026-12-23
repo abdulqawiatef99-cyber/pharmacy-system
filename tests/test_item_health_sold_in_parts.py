@@ -67,6 +67,21 @@ class TestTheReading(Base):
                                           " عدّ اللي جوه العلبة وصحّح العبوة")
         self.assertEqual(item_health(self.db, self.ctx, key=KEY, limit=1)["counts"][KEY], 2)
 
+    def test_the_pack_is_read_from_the_part_at_todays_price(self):
+        """A box of three strips went from 80.00 to 100.00: its old strip, 26.67, is nearer to a quarter of today's box. An item
+        sold by the strip and by the tablet in the same weeks keeps the smaller of the two."""
+        t = tables()
+        t["Sales_header"], t["Branches_sales_details"] = [], []
+        t["Products"] += [product(24, "304", "Zanrise 30 tab", sell_price="100.0000", buy_price="80.0000"),
+                          product(25, "305", "Zanboth 30 tab", sell_price="100.0000", buy_price="80.0000")]
+        for n, (pid, at, price, cost) in enumerate((
+                (24, "2026-08-05", "26.6700", "21.3300"), (24, "2026-09-05", "26.6700", "21.3300"), (24, "2026-10-05", "33.3300", "26.6700"),
+                (25, "2026-09-01", "33.3300", "26.6700"), (25, "2026-09-10", "3.3300", "2.6700"), (25, "2026-10-01", "33.3300", "26.6700"),
+                (25, "2026-10-10", "3.3300", "2.6700")), 1):
+            sale(t, n, pid, 1, ("1", 1), price, cost=cost, at=f"{at}T11:00:00.000", factor=ALWAYS_ONE, small=1)
+        self.moved(t)
+        self.assertEqual({r["code"]: (r["times"], r["suggest"]) for r in self.rows()}, {"304": (3, [3]), "305": (4, [30])})
+
     def test_a_corrected_card_and_one_confirmed_as_a_box_leave_the_list(self):
         self.moved()
         repack.correct_pack(self.db, self.ctx, self.item("300")["id"], 24, "عدّ العلبة", base_unit_name="كيس")
