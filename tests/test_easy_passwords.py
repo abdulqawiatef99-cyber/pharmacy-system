@@ -1,4 +1,5 @@
 """A new password or PIN that a colleague would try first is refused in words; one already in use still signs in."""
+import time
 import unittest
 
 from app.core import accounts, people, security
@@ -9,9 +10,10 @@ from tests.test_api import APICase, H
 from tests.helpers import OWNER_PW, DBTestCase
 
 EASY = ["1234567890", "0123456789", "01012345678", "2026-12-2312", "qwertyuiop", "asdfghjkl1", "abcdefghij", "password12", "Password2026!", "passwordpassword",
-        "Pharmacy2026", "الصيدلية2026", "محمد1234567", "admin123456", "ضصثقفغعهخح", "z1234567890", "9876543210a"]
-FINE = ["Good-Pass-2026", OWNER_PW, "kitchen-lamp-42", "قطر البحر 2026", "Nile7Paper3Cup", "x7Kq29vLm3", "نخلة وشمسية 51"]
-EASY_PINS = ["1111", "0000", "1234", "0123", "9876", "987654", "012345", "1212", "121212", "123123", "1122", "112233", "2580", "102030", "1990", "2026"]
+        "Pharmacy2026", "الصيدلية2026", "محمد1234567", "admin123456", "ضصثقفغعهخح", "z1234567890", "9876543210a",
+        "P@ssw0rd123", "Welcom3-2026", "adm1n-2026-7", "الصيدليه2026", "أحمد1234567", "mohammed2026", "passadminword1", "qazwsxedc12"]
+FINE = ["Good-Pass-2026", OWNER_PW, "kitchen-lamp-42", "5tar-Bridge-30", "قطر البحر 2026", "Nile7Paper3Cup", "x7Kq29vLm3", "نخلة وشمسية 51"]
+EASY_PINS = ["1111", "0000", "1234", "0123", "7890", "0987", "٢٥٨٠", "١٢٣٤", "9876", "987654", "012345", "1212", "121212", "123123", "1122", "112233", "2580", "102030", "1990", "2026"]
 FINE_PINS = ["4826", "2468", "1357", "5283", "615243", "573914", "90817", "2071", "1899"]
 
 
@@ -21,7 +23,7 @@ class TestPolicy(unittest.TestCase):
             self.assertEqual(security.check_password_policy(pw), [msg("auth.password_easy")], pw)
 
     def test_the_sign_in_name_with_digits_is_refused_only_for_its_owner(self):
-        for pw in ("owner12345", "Owner-2026!", "2026ownerowner"):
+        for pw in ("owner12345", "Owner-2026!", "2026ownerowner", "0wner-2026-"):
             self.assertEqual(security.check_password_policy(pw, "owner"), [msg("auth.password_easy")], pw)
         self.assertEqual(security.check_password_policy("samira-2026", "owner"), [])
         self.assertEqual(security.check_password_policy("samira-2026", "Samira"), [msg("auth.password_easy")])
@@ -29,6 +31,11 @@ class TestPolicy(unittest.TestCase):
     def test_a_password_of_two_words_is_accepted(self):
         for pw in FINE:
             self.assertEqual(security.check_password_policy(pw, "owner"), [], pw)
+
+    def test_a_page_of_text_is_answered_at_once(self):
+        started = time.perf_counter()
+        security.check_password_policy("p" * 100_000 + "password" + "assword" * 20_000, "owner")
+        self.assertLess(time.perf_counter() - started, 1)
 
     def test_a_short_name_does_not_empty_a_good_password(self):
         self.assertEqual(security.check_password_policy("aaron-boat-31", "aa1"), [])

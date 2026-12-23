@@ -31,11 +31,11 @@ def _member(db: Database, ctx: Context, user_id: str) -> dict:
 
 
 def _easy_pin(pin: str) -> bool:
-    """What a colleague tries first: one digit over and over, a run up or down (0123, 987654), a piece that repeats
+    """What a colleague tries first: one digit over and over, a run up or down (0123, 7890, 987654), a piece that repeats
     (1212, 123123), pairs (1122, 112233), and a year somebody could be born in or that we are in."""
     d = [int(c) for c in pin]
-    steps = {b - a for a, b in zip(d, d[1:])}
-    return (pin in WEAK_PINS or len(steps) == 1 and steps <= {0, 1, -1}
+    steps = {(b - a) % 10 for a, b in zip(d, d[1:])}
+    return ("".join(map(str, d)) in WEAK_PINS or len(steps) == 1 and steps <= {0, 1, 9}
             or any(d == d[:n] * (len(d) // n) for n in (2, 3)) or d[::2] == d[1::2]
             or len(d) == 4 and 1940 <= int(pin) <= 2039)
 

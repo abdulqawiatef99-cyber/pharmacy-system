@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import secrets
 
 from .messages import msg
@@ -58,26 +59,34 @@ def needs_rehash(stored: str) -> bool:
         return True
 
 
-# What everybody tries first: digits alone, a row of the keyboard, the alphabet, one of these words or the person's own
-# sign-in name, with digits around it or without.
-_EASY_WORDS = ("administrator", "password", "iloveyou", "pharmacy", "welcome", "manager", "mohamed", "ahmed", "admin",
-               "الصيدلية", "صيدلية", "محمد", "احمد", "أحمد")
-_ROWS = ("qwertyuiopasdfghjklzxcvbnm", "abcdefghijklmnopqrstuvwxyz", "ضصثقفغعهخحجدشسيبلاتنمكطئءؤرلاىةوزظ",
-         "ابتثجحخدذرزسشصضطظعغفقكلمنهوي")
+# What everybody tries first: digits alone, a row or the columns of the keyboard, the alphabet, one of these words or the
+# person's own sign-in name, with digits around it or without.
+_EASY_WORDS = ("administrator", "password", "iloveyou", "pharmacy", "welcome", "letmein", "manager", "mohammed", "mohamed",
+               "doctor", "ahmed", "admin", "الصيدليه", "صيدليه", "محمد", "احمد")
+_ROWS = ("qwertyuiopasdfghjklzxcvbnm", "qazwsxedcrfvtgbyhnujmikolp", "abcdefghijklmnopqrstuvwxyz",
+         "ضصثقفغعهخحجدشسيبلاتنمكطئءؤرلايهوزظ", "ابتثجحخدذرزسشصضطظعغفقكلمنهوي")
+_ONE_SPELLING = str.maketrans("أإآةى", "اااهي")
+_SIGN_FOR_A_LETTER = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "@": "a", "$": "s"}
 
 
 def _letters(text: str) -> str:
-    return "".join(c for c in (text or "").casefold() if c.isalpha())
+    return "".join(c for c in (text or "").casefold().translate(_ONE_SPELLING) if c.isalpha())
 
 
 def easy_to_guess(password: str, username: str = "") -> bool:
-    """No letters are left once the easy words and the sign-in name are taken out, or only a piece of a row of keys.
-    «Owner-Pass-2026» passes: it has a word that is none of them."""
-    left = _letters(password)
-    for word in sorted({*_EASY_WORDS, _letters(username)}, key=len, reverse=True):
-        if len(word) >= 3:
-            left = left.replace(word, "")
-    return any(left in row or left in row[::-1] for row in _ROWS)          # nothing left is in every row
+    """No letters are left once the easy words and the sign-in name are taken out, or only a piece of a row of keys;
+    «P@ssw0rd» is read as the word it is. «Owner-Pass-2026» passes: it has a word that is none of them."""
+    words = [w for w in {*_EASY_WORDS, _letters(username)} if len(w) >= 3]
+    spelled = re.sub(r"(?<=[^\W\d_])[01345@$]|[01345@$](?=[^\W\d_])", lambda m: _SIGN_FOR_A_LETTER[m.group()], password)
+    for text in (password, spelled):
+        left, before = _letters(text[:100]), None          # a hundred letters say it; the rest of a page would only take time
+        while left != before:                      # taking one word out can leave another whole
+            before = left
+            for word in sorted(words, key=len, reverse=True):
+                left = left.replace(word, "")
+        if any(left in row or left in row[::-1] for row in _ROWS):          # nothing left is in every row
+            return True
+    return False
 
 
 def check_password_policy(password: str, username: str = "") -> list[str]:

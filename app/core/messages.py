@@ -1978,8 +1978,8 @@ MESSAGES.update({
         "en": "That PIN is too easy to guess: choose another",
     },
     "auth.password_easy": {
-        "ar": "كلمة المرور سهلة التخمين: اكتب كلمتين مختلفتين وبعدهما أرقام. الأرقام وحدها أو اسم الدخول لا تكفي",
-        "en": "That password is too easy to guess: type two different words followed by digits. Digits alone or the sign-in name are not enough",
+        "ar": "كلمة المرور سهلة التخمين: اكتب كلمتين مختلفتين وبعدهما أرقام. الأرقام وحدها أو اسم المستخدم لا تكفي",
+        "en": "That password is too easy to guess: type two different words followed by digits. Digits alone or the user name are not enough",
     },
     # ------------------------------------------- الإيصال بلغة العميل (جزء ج، 21/12)
     "print.receipt_lang_invalid": {
