@@ -29,7 +29,7 @@ from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales.service import cost_piasters, local_today
-from . import service as inventory
+from . import layers, service as inventory
 
 
 REPEAT_SECONDS = 2
@@ -748,6 +748,17 @@ class Counting:
         return {"item_id": item_id, "batch_id": batch_id, "batch_no": lot["batch_no"],
                 "expiry_date": lot["expiry_date"], "expiry_precision": lot["expiry_precision"]}
 
+    def _own_worth(self, ctx: Context, branch_id: str, item_id: str, batch_id: str | None, diff: int, average: Decimal,
+                   on_a_lot: bool) -> Decimal | None:
+        """What a difference is worth once each box has its own cost, as `_post_adjust` would post it; None when it cannot be."""
+        from . import adjust
+        try:
+            parts = [(batch_id, diff)] if diff > 0 or on_a_lot else [(b, -n) for b, n in adjust.plan_take(
+                self.db, ctx, item_id, -diff, batch_id=None, reason="lost", branch_id=branch_id, pharmacy_only=True)]
+        except Conflict:                       # more than the shelf holds: the line says so itself, and is not posted
+            return None
+        return layers.would_be(self.db, ctx.org_id, branch_id, item_id, parts, average)
+
     def _variances(self, ctx: Context, sid: str) -> dict:
         from ..sales.service import local_today
 
@@ -798,6 +809,7 @@ class Counting:
                 item_counted[k[0]] = item_counted.get(k[0], 0) + r["counted"]
                 item_entries.setdefault(k[0], []).extend(r["_entries"])
                 item_places.setdefault(k[0], []).extend(r["_places"])
+        per_lot = layers.on(self.db, ctx.org_id)
         items_level = {k[0] for k in rows if k[1] == ""}
         items_batch = {k[0] for k in rows if k[1] != "" and k not in hospital}
         out = []
@@ -821,19 +833,23 @@ class Counting:
             c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                             (ctx.org_id, s["branch_id"], item_id))
             costed = bool(c and c["avg_cost"])
-            r["value"] = str((Decimal(c["avg_cost"]) * r["difference"]).quantize(Decimal("0.01"), ROUND_HALF_UP)) \
+            worth = Decimal(c["avg_cost"]) * r["difference"] if costed else None
+            if costed and per_lot and r["difference"]:       # the very boxes the approval takes or adds (ADR-032)
+                worth = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
+                                        r["difference"], Decimal(c["avg_cost"]), bool(bk)) or worth
+            r["value"] = str(worth.quantize(Decimal("0.01"), ROUND_HALF_UP)) \
                 if costed and ctx.can("costs.read") else None
             # the same figure in integer piasters, through the sale's own cost rule and nothing of its own: the
             # screen weighs the whole adjustment without a float (ADR-003), and a line whose cost is not recorded is
             # marked so the screen says the money leaves it out. No rounding lives here (Codex P1 on this patch):
             # cost_piasters is the one half-up rule for a cost, the way discount_of is for a discount.
-            r["value_piasters"] = (cost_piasters(Decimal(c["avg_cost"]) * r["difference"] * 100)
+            r["value_piasters"] = (cost_piasters(worth * 100)
                                    if costed and ctx.can("costs.read") else None)
             r["cost_known"] = costed
             # U3-5: the order of the report is by value (cost of the difference), high -> low, whoever reads it;
             # the figure itself is shown only with costs.read
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
-            r["_order"] = (1, abs(Decimal(c["avg_cost"]) * r["difference"])) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
+            r["_order"] = (1, abs(worth)) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
                 else (0, Decimal(abs(r["difference"])))
             if bk:          # the lot a line is about (a lot found on the shelf shows as «جديدة»: the books had none)
                 b = self.db.one("SELECT batch_no, expiry_date, expiry_precision FROM batches WHERE id=? AND org_id=?",

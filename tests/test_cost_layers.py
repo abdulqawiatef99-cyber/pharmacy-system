@@ -380,6 +380,30 @@ class TestWhatLeavesAndComesBack(Case):
         self.assertIn("170.00", self.db.one("SELECT title FROM notifications WHERE kind='stock_loss' ORDER BY rowid DESC")["title"])
         self.sound()
 
+    def test_the_counts_list_says_what_its_approval_writes(self):
+        """Before the one press that writes stock off, each line is worth the very boxes that would go, not the mean of the shelf:
+        on a lot, over the lots of an item counted without one, and for a box more than the books hold."""
+        for lot, days, nets in (("L1", 300, (8000, 9500)), ("L2", 600, (7000, 6000))):
+            for net in nets:
+                self.buy(self.x, 1, net, lot=lot, expiry=date.today() + timedelta(days=days))
+        self.assertEqual(self.shelf_cost(self.x), "76.250000")
+
+        def said(qty, **lot):
+            c = Counting(self.db)
+            sid = c.create(self.ctx, title="جرد تجربة", scope="items", item_ids=[self.x])
+            c.record(self.ctx, sid, item_id=self.x, qty=qty, **lot)
+            v = c.variances(self.ctx, sid)
+            before = adjust.loss_report(self.db, self.ctx, today(), today())["total"]
+            c.approve(self.ctx, sid, shortage_reason="lost")
+            written = adjust.loss_report(self.db, self.ctx, today(), today())["total"] - before
+            self.assertEqual((v["lines"][0]["value_piasters"], v["summary"]["adjustment_value_piasters"]), (written, written))
+            return written, v["lines"][0]["value"]
+        self.assertEqual(said(1, batch_id=self.lot(self.x, "L1")), (-8000, "-80.00"))         # the first of its lot
+        self.assertEqual(said(3, batch_id=self.lot(self.x, "L2")), (6000, "60.00"))           # found: the newest cost of the lot
+        self.assertEqual(said(2), (-16500, "-165.00"))                                        # 95.00 of L1, then 70.00 of L2
+        self.assertEqual(self.left(self.x), [(1, "60.000000"), (1, "60.000000")])
+        self.sound()
+
     def test_stock_with_no_cost_leaves_at_the_average_and_is_marked(self):
         with self.db.transaction():
             b = inv.get_or_create_batch(self.db, self.ctx, self.x, "N1", (date.today() + timedelta(days=100)).isoformat())
