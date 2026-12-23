@@ -116,10 +116,14 @@ class TestCounterLineOnTheScreen(WiringCase):
             k = names.index("إجمالي مستحقات الفترة")
             self.assertEqual(sum(r[1] for r in summary[:k]), summary[k][1], summary)
             self.assertEqual(summary[k][1], -1450)
-            self.assertIn(["يُخصم: " + TITLE, -3200], summary)
-        line_sheets = [next(s for s in f if s["name"] == "حق المستشفى عند الكاشير") for f in (hospital, internal)]
-        self.assertEqual(line_sheets[0]["total"], ["الإجمالي", None, 4000])            # the hospital's file: no cost
-        self.assertEqual(line_sheets[1]["total"][:4], ["الإجمالي", None, 4000, 2400])  # the internal file: the cost
+        self.assertIn(["يُخصم: " + TITLE, -3200], next(s for s in internal if s["name"] == "الملخص")["rows"])
+        # the same 32.00 in the hospital's own words: what was paid for its goods, less what dispensing them comes to
+        self.assertEqual([r for r in next(s for s in hospital if s["name"] == "الملخص")["rows"] if "صرفها" in r[0] or "دُفع" in r[0]],
+                         [["يُخصم: أدوية من مخزن المستشفى دُفع ثمنها في الصيدلية", -4000], ["مقابل صرفها", 800]])
+        sheet = {name: next(s for s in f if s["name"] == name) for f, name in ((hospital, "مدفوع في الصيدلية"),
+                                                                              (internal, "حق المستشفى عند الكاشير"))}
+        self.assertEqual(sheet["مدفوع في الصيدلية"]["total"], ["الإجمالي", None, None, 4000])                 # no cost
+        self.assertEqual(sheet["حق المستشفى عند الكاشير"]["total"][:4], ["الإجمالي", None, 4000, 2400])      # the cost
 
     def test_a_manager_sees_the_state_and_no_switch(self):
         uid = people.add_user(self.db, self.ctx, username="mgr1", full_name="مدير", password=PW, role_code="manager")

@@ -4691,10 +4691,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def hikma_claim_api(req):
+        from ..printing import hikma_copy
         from ..reports import hikma_claim as hk
         ctx, q = ctx_of(req), req.query_params
-        return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or "",
-                                q.get("regen") or None))
+
+        def read():
+            claim = hk.claim(db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or "", q.get("regen") or None)
+            return {**claim, "boxes": hikma_copy.boxes(db, ctx.org_id, claim)}      # for the copy the hospital gets
+        return J(await off_loop(read))
 
     @handler
     async def hikma_claim_issue_api(req):
