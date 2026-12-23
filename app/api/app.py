@@ -558,6 +558,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         db = Database(s.db_path)
         db.migrate()
     accounts.sync_system_roles(db)
+    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -2504,7 +2505,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def expenses_decide(req):
         ctx = ctx_of(req)
         b = await body(req)
-        return J(fin.decide(db, ctx, req.path_params["id"], bool(b.get("approve")), b.get("reason")))
+        return J(fin.decide(db, ctx, req.path_params["id"], b.get("approve"), b.get("reason")))
 
     @handler
     async def profit_report(req):
@@ -3209,9 +3210,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
-        hidden_no_stock = 0
+        hidden_no_stock, gone = 0, None
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
+            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
+            # named is sent beside the answers, and the screen marks none of them for Enter.
+            typed = normalize_text(query.get("q", ""))
+            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
+            if len(typed) >= 3 and any(map(has, rows)) and not any(has(r) and named(r) for r in rows):
+                gone = next((r for r in rows if named(r)), None)
+                rows = [r for r in rows if r is not gone]
             rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
@@ -3226,7 +3235,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",

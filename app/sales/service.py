@@ -441,7 +441,17 @@ RETURN_ACTIVITY = (
 )
 
 
+def day_refunds(db: Database, org: str, branch: str, start: str, end: str) -> dict:
+    """What was refunded in the period, by the day of the return: this program's invoices, and the old program's."""
+    from .estock_returns import day_returns
+    r = dict(db.one("SELECT coalesce(sum(r.total),0) total, coalesce(sum(r.rounding),0) rounding" + RETURN_ACTIVITY,
+                    (org, branch, start, end)))
+    r["total"] += sum(x["refund"] for x in day_returns(db, org, branch, start, end))
+    return r
+
+
 def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -> tuple[Decimal, int]:
+    from .estock_returns import day_returns
     ids = [r["sale_id"] for r in db.all("SELECT DISTINCT r.sale_id" + RETURN_ACTIVITY, (org, branch, start, end))]
     history = returns_history(db, org, ids, dated=True)
     cost, unknown = Decimal(0), 0
@@ -463,6 +473,9 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
                     cost += Decimal(a["unit_cost"]) * n
                 elif n and sold_at < start:
                     unknown += 1      # same-day sales already count these allocations
+    for x in day_returns(db, org, branch, start, end):
+        cost += x["cost"]
+        unknown += x["unknown"]
     return cost, unknown
 
 
@@ -1713,11 +1726,13 @@ class Sales:
     def list_drafts(self, ctx: Context) -> list[dict]:
         ctx.require("sales.create")
         out = []
-        for r in self.db.all("SELECT id, kind, created_at FROM sales WHERE org_id=? AND branch_id=? AND"
+        for r in self.db.all("SELECT * FROM sales WHERE org_id=? AND branch_id=? AND"
                              " status='draft' AND created_by=? ORDER BY created_at", (ctx.org_id, ctx.branch_id,
                                                                                     ctx.user_id)):
             n = self.db.one("SELECT count(*) c FROM sale_lines WHERE sale_id=?", (r["id"],))["c"]
-            out.append({**dict(r), "lines": n})
+            # blank: nothing of any customer is on it yet, so it may serve the next one
+            out.append({"id": r["id"], "kind": r["kind"], "created_at": r["created_at"], "lines": n,
+                        "blank": not n and r["kind"] != "delivery" and not r["customer_id"] and store_of(dict(r)) != "hospital"})
         return out
 
     def _tab_value(self, ctx: Context, sid: str, line_id: str | None = None) -> dict:
@@ -3036,8 +3051,7 @@ class Sales:
                         " coalesce(sum(on_credit),0) credit, coalesce(sum(rounding),0) rounding"
                         " FROM sales WHERE org_id=? AND branch_id=?"
                         " AND status='completed' AND completed_at>=? AND completed_at<?", p)
-        refunds = self.db.one("SELECT coalesce(sum(r.total),0) total, coalesce(sum(r.rounding),0) rounding"
-                              + RETURN_ACTIVITY, p)
+        refunds = day_refunds(self.db, *p)
         out = dict(r)
         out["day"] = day.isoformat()
         out["refund_total"] = refunds["total"]

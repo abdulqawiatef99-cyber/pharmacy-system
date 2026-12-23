@@ -108,6 +108,20 @@ DEVICES = HEAD + r"""
   out.asked = asked; out.stays = await phone.locator(ids).count();
 """ + TAIL
 
+NEXT = HEAD + r"""
+  p.on('dialog', (d) => d.accept());
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
+  await p.focus('#posQ'); await scan(p, codes[0]); await count(p, 1);                 // the first customer waits
+  await p.keyboard.press('Insert'); await count(p, 0);
+  await p.focus('#posQ'); await scan(p, codes[1]); await count(p, 1);                 // the second pays
+  await p.keyboard.press('F9'); await p.waitForSelector('#saleDone'); await p.waitForTimeout(500);
+  out.after = await p.locator(ids).count();
+  out.tabs = await p.evaluate(() => [...document.querySelectorAll('[data-tab]')].map((t) => t.className));
+  await p.focus('#posQ'); await scan(p, codes[2]); await count(p, 1);                 // the third is scanned at once
+  await p.keyboard.press('Control+Tab'); await p.waitForFunction(() => /SWAP 5MG/i.test(document.querySelector('#posCart').innerText));
+  out.first = await p.locator(ids).count();
+""" + TAIL
+
 
 @needs_browser
 class CounterRisks(APICase):
@@ -141,6 +155,14 @@ class CounterRisks(APICase):
         self.assertEqual(sorted(out["answers"]), ["SWAP 10MG", "SWAP 5MG"])
         self.assertIn(out["answers"][1], out["second"].upper())
         self.assertEqual(out["plain"], ["3", "العميل لا يحتاجه", "rGo"])
+
+    def test_the_next_customer_gets_an_empty_invoice_and_not_the_one_that_waits(self):
+        out = run_node(self, NEXT, "owner", OWNER_PW, *CODES)
+        self.assertEqual(out["after"], 0)                                 # the waiting invoice stood there, with its item in it
+        self.assertEqual(out["tabs"], ["tab waits", "tab on"])
+        self.assertEqual(out["first"], 1)                                 # and the next customer's box went on it
+        got = self.db.all("SELECT s.status, COUNT(l.id) AS n FROM sales s LEFT JOIN sale_lines l ON l.sale_id = s.id GROUP BY s.id ORDER BY s.created_at")
+        self.assertEqual([(r["status"], r["n"]) for r in got], [("draft", 1), ("completed", 1), ("draft", 1)])
 
     def test_two_devices_of_one_person_have_an_invoice_each(self):
         sid = self.sales.create(self.ctx)

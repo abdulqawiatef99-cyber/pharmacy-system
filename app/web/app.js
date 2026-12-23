@@ -10219,14 +10219,15 @@ async function viewPos(afterCheckout = false, doneId = null) {
       api("/api/settings/receipt").catch(() => RCFG), api("/api/settings/ui").catch(() => ME.ui),
     ]);
   }
-  // after a sale that was the only open invoice, the next empty one is asked for together with the list
-  // (one wait instead of two)
+  // The next customer gets an empty invoice. The one that waits used to come back by itself after a sale, and the next
+  // customer's box went on it (23/12/2026): it stays in its tab, coloured, until he presses it (or Ctrl+Tab).
+  // After a sale that was the only open invoice, the empty one is asked for together with the list (one wait instead of two)
   const alone = afterCheckout && doneId && POS.tabsUser === ME.user.id && POS.tabs?.length === 1 && POS.tabs[0].id === doneId;
   const [tabs, fresh] = await Promise.all([api("/api/sales/drafts").then((r) => r.drafts),
     alone && !SALE ? api("/api/sales", { method: "POST", body: {} }) : null]);
   if (fresh) { SALE = fresh; keepDraftHere(); POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; }
   if (!SALE || SALE.status !== "draft" || !tabs.some((d) => d.id === SALE.id)) {
-    if (!(fresh && SALE?.id === fresh.id)) await openDraft(draftHere(tabs)?.id);
+    if (!(fresh && SALE?.id === fresh.id)) await openDraft((afterCheckout ? tabs.filter((d) => d.blank && !d.elsewhere).at(-1) : draftHere(tabs))?.id);
     if (!tabs.some((d) => d.id === SALE.id)) tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
   }
   POS.tabs = tabs; POS.tabsUser = ME.user.id;
@@ -10310,7 +10311,7 @@ function drawPos(tabs) {
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
       <div class="pos-work">
-        <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
+        <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : d.lines ? "waits" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
       فاتورة ${i + 1}${d.kind === "delivery" ? " · توصيل" : ""} · ${d.lines ? `${d.lines} صنف` : "فارغة"}${d.elsewhere && d.id !== SALE.id ? ` · <span>على جهاز آخر</span>` : ""}
       <span class="x" data-close="${esc(d.id)}" title="أغلق هذه الفاتورة" aria-label="إغلاق">✕</span></button>`).join("")}
     <button class="tab add" id="tabNew" title="فاتورة جديدة (${esc(posKey("new_sale"))})">+ فاتورة <kbd>${esc(posKey("new_sale"))}</kbd></button></nav>
@@ -10381,7 +10382,8 @@ function drawPos(tabs) {
     if (q.value.trim()) search(false, true).catch(() => {});
     q.focus();
   });
-  let res = [], liveSeq = 0, liveT = null;
+  const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
+  let res = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
   let pick = -1, walked = false;
@@ -10414,12 +10416,12 @@ function drawPos(tabs) {
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
-    res = found.items;
+    res = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const hasPack = (r) => !isSuspended(r) && (r.is_service || r.available_qty >= r.pack_size);
     const hasUnit = (r) => !isSuspended(r) && r.pack_size > 1 && !r.is_service && r.available_qty > 0;
-    const onEnter = res.findIndex((r) => hasPack(r) || hasUnit(r));      // the row the second Enter adds
+    const onEnter = found.gone ? -1 : res.findIndex((r) => hasPack(r) || hasUnit(r));      // the row the second Enter adds
     const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
@@ -10434,6 +10436,7 @@ function drawPos(tabs) {
       ? (found.hint.kind === "gs1"
         ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>`
         : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint))
+      + (found.gone ? `<p class="badge b-warn">⚠ <span>الصنف الذي كتبته ليس منه ما يُباع الآن.</span> <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span></p>` : "")
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
         <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.expired_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.expired_qty, r))} <span>منتهية الصلاحية لا تُباع</span></span>` : ""}${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
         <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)
@@ -10463,7 +10466,7 @@ function drawPos(tabs) {
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
   };
   q.addEventListener("input", () => {
-    clearTimeout(liveT);
+    clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++;                                                          // any suggestion still on its way is for other text
     const v = q.value.trim();
     if (v.length < 2 || /^\d+$/.test(v)) {                             // digits: a barcode scanner's Enter follows
@@ -10473,11 +10476,18 @@ function drawPos(tabs) {
   });
   let lastEnter = -Infinity;
   q.addEventListener("keydown", (e) => {
+    if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; }
+    if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
+      e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input", { bubbles: true })); return;
+    }
     if (e.key !== "Enter" || e.ctrlKey) return;          // Ctrl+Enter is a sale-screen key (U2-19), not a search
     e.preventDefault();
+    // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
+    // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
+    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && q.value.trim() !== burst && q.value.trim().endsWith(burst)) q.value = burst;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     clearTimeout(liveT); liveSeq++;
-    const first = $(`#posRes [data-add="${pick}"]`) || $("#posRes [data-add]");
+    const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && (walked || (!/^\d{3,5}$/.test(q.value.trim()) && q.value.trim() === q.dataset.searched))) {
       const r = res[+first.dataset.add];
@@ -12952,8 +12962,11 @@ async function viewMoney() {
     load().catch((e) => toast(e.message, true));
   }));
   wireTools("msum", () => ({ title: "الفلوس راحت فين", subtitle: rangeText(sum.from, sum.to), el: $("#mSum"), sheets: [
-    { name: "الملخص", columns: [Tx("الفترة"), Tx("البيان"), M("دخل"), M("خرج")],
-      rows: sum.periods.flatMap((p) => p.by_kind.map((k) => [p.period, k.label, k.in, k.out])) }] }));
+    // the moves between the pharmacy's own places on a sheet of their own: beside the sales, the column «دخل» added up to
+    // the same money twice, and the file had no total to say so
+    ...[["الملخص", true], ["بين أماكن الصيدلية", false]].map(([name, flow]) => ({ name, columns: [Tx("الفترة"), Tx("البيان"), M("دخل"), M("خرج")],
+      rows: sum.periods.flatMap((p) => p.by_kind.filter((k) => k.flow === flow).map((k) => [p.period, k.label, k.in, k.out])),
+      ...(flow ? { total: ["الإجمالي", "", sum.total_in, sum.total_out] } : {}) })).filter((s) => s.rows.length)] }));
 }
 
 async function viewMoneyAccount(id) {
@@ -15317,13 +15330,13 @@ const OWNER_REPORTS = [
       ${Object.entries(r.totals.by_method).map(([m, v]) => `<div>${esc({ cash: "نقدي", card: "بطاقة", credit: "على الحساب", transfer: "المحفظة الأصلية" }[m] || m)}<b>${money(v)}</b></div>`).join("")}
       <div class="${r.totals.late_n ? "t-err" : ""}">بعد مدة المرتجع<b>${r.totals.late_n}</b><span><span>المدة</span> ${r.window_days} <span>يوم</span></span></div><div>فاتورة شخص آخر<b>${r.totals.other_n}</b></div></div>
       <div class="tablewrap mt"><table><thead><tr><th>الوقت</th><th>الفاتورة</th><th>العميل</th><th>الأصناف</th><th>المبلغ</th><th>طريقة الاسترداد</th><th>السبب</th><th>سجّل الإرجاع</th><th>باعه</th><th></th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/sales/${esc(x.sale_id)}">${x.sale_no}</a></td><td>${esc(x.customer || "—")}</td>
+      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td>${x.old_invoice ? `<a href="#/estock/sale/${esc(x.old_invoice)}">إي ستوك ${esc(x.old_invoice)}</a>` : `<a href="#/sales/${esc(x.sale_id)}">${x.sale_no}</a>`}</td><td>${esc(x.customer || "—")}</td>
         <td>${x.items.map((i) => `${itemHtml(i)} × ${esc(fmtStock(i.qty, itq(i)))}`).join("<br>")}</td><td class="num"><b>${money(x.total)}</b></td><td>${esc(x.method_label)}</td><td>${esc(x.reason)}</td>
         <td>${esc(x.by_name || "")}</td><td>${esc(x.sold_by_name || "")}</td><td>${x.late ? `<span class="badge b-err">بعد ${x.age_days} يوم</span>` : ""}${x.other_seller ? ` <span class="badge b-warn">فاتورة شخص آخر</span>` : ""}</td></tr>`).join("")
         || `<tr><td colspan="10" class="muted">✓ لا توجد مرتجعات في هذه الفترة</td></tr>`}</tbody></table></div>
       <p class="muted">كل مرتجع بتاريخ إرجاعه، حتى لو كانت الفاتورة من فترة سابقة.</p>`,
     sheets: (r) => [{ name: "المرتجعات", columns: [Mo("الوقت"), N("الفاتورة"), Tx("العميل"), Tx("الأصناف"), M("المبلغ"), Tx("طريقة الاسترداد"), Tx("السبب"), Tx("سجّل الإرجاع"), Tx("باعه"), N("بعد كم يوم")],
-      rows: r.rows.map((x) => [x.at, x.sale_no, x.customer || "", x.items.map((i) => `${i.name_en || i.name_ar} × ${i.qty}`).join(" / "), x.total, x.method_label, x.reason, x.by_name || "", x.sold_by_name || "", x.age_days]),
+      rows: r.rows.map((x) => [x.at, x.old_invoice ? `إي ستوك ${x.old_invoice}` : x.sale_no, x.customer || "", x.items.map((i) => `${i.name_en || i.name_ar} × ${i.qty}`).join(" / "), x.total, x.method_label, x.reason, x.by_name || "", x.sold_by_name || "", x.age_days]),
       total: ["الإجمالي", null, "", "", r.totals.total, "", "", "", "", null] }] },
   { key: "discounts", title: "الخصومات", perm: "sales.totals",
     html: (r) => `<div class="totals"><div>نسبة الخصم من المبيعات<b>${pctTxt(r.totals.discount_bp)}</b></div><div>الخصم<b>${money(r.totals.discount)}</b></div>

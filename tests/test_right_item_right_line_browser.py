@@ -30,10 +30,10 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/pos');
   await p.waitForSelector('#posQ');
   const lines = () => p.evaluate(() => [...document.querySelectorAll('#posCart tbody tr')].filter((r) => !r.querySelector('td[colspan]'))
-    .map((r) => (r.querySelector('.c-name, td')?.innerText || '').match(/STRENGTH \d+MG|PIECE|OUTDATED/i)?.[0].toUpperCase() + (r.classList.contains('sel') ? ' *' : '')));
+    .map((r) => (r.querySelector('.c-name, td')?.innerText || '').match(/STRENGTH \d+MG|PIECE|(NE)?OUTDATED/i)?.[0].toUpperCase() + (r.classList.contains('sel') ? ' *' : '')));
   const count = (n) => p.waitForFunction((n) => [...document.querySelectorAll('#posCart tbody tr')].filter((r) => !r.querySelector('td[colspan]')).length === n, n, { timeout: 8000 })
     .catch(async () => { throw new Error(`wanted ${n} lines, the screen has ${JSON.stringify(await lines())}`); });
-  const answers = () => p.evaluate(() => [...document.querySelectorAll('#posRes .res')].map((r) => (r.innerText.match(/STRENGTH \d+MG|PIECE|OUTDATED/i)?.[0].toUpperCase()) + (r.classList.contains('on') ? ' *' : '') + (r.innerText.includes('↵') ? ' ↵' : '')));
+  const answers = () => p.evaluate(() => [...document.querySelectorAll('#posRes .res')].map((r) => (r.innerText.match(/STRENGTH \d+MG|PIECE|(NE)?OUTDATED/i)?.[0].toUpperCase()) + (r.classList.contains('on') ? ' *' : '') + (r.innerText.includes('↵') ? ' ↵' : '')));
   const list = async (text, n) => { await p.fill('#posQ', text); await p.waitForFunction((n) => document.querySelectorAll('#posRes .res').length === n, n, { timeout: 8000 }); };
   const scan = async (code, n) => { await p.focus('#posQ'); await p.keyboard.type(code); await p.keyboard.press('Enter'); await count(n); };
   const toast = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t && !t.hidden ? t.textContent : ''; });
@@ -72,6 +72,15 @@ LINES = HEAD + r"""
   // an item whose stock has all expired says so in the answer, with the box in his hand
   await p.fill('#posQ', codes[3]); await p.keyboard.press('Enter'); await p.waitForSelector('#posRes .res');
   out.expired = await p.innerText('#posRes .res');
+  // its name typed: it stands first and says so, and another medicine that only holds the same letters is not sold by Enter
+  await p.keyboard.press('Escape'); await list('Outdated', 2); out.named = await answers();
+  await p.keyboard.press('Enter'); await p.waitForTimeout(700); out.notSold = [(await lines()).length, (await answers()).length];
+  await p.keyboard.press('ArrowDown'); out.other = await answers(); await p.keyboard.press('Enter'); await count(3);
+  // letters typed for the telephone, then the next customer's box: the scan is heard, not glued to the letters
+  await p.focus('#posQ'); await p.keyboard.type('stren', { delay: 60 }); await p.waitForTimeout(400);
+  await p.keyboard.press('ArrowDown');
+  await p.keyboard.type(codes[2]); await p.keyboard.press('Enter'); await count(4);
+  out.glued = (await lines()).filter((l) => l.endsWith('*'));
 """ + TAIL
 
 SALE = HEAD + r"""
@@ -118,8 +127,8 @@ class RightItemRightLine(APICase):
     def setUp(self):
         super().setUp()
         self.sales = Sales(self.db)
-        self.codes = CODES + ["6223001000042", "6223001000059"]
-        names = ["Strength 5mg 30 tab", "Strength 10mg 30 tab", "Strength 25mg 30 tab", "Outdated 5mg 30 tab", "Piece syrup"]
+        self.codes = CODES + ["6223001000042", "6223001000059", "6223001000066"]
+        names = ["Strength 5mg 30 tab", "Strength 10mg 30 tab", "Strength 25mg 30 tab", "Outdated 5mg 30 tab", "Piece syrup", "Neoutdated 5mg 30 tab"]
         with self.db.transaction():
             for i, (name, code) in enumerate(zip(names, self.codes)):
                 item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1 if i == 4 else 3, "base_unit_name": "شريط",
@@ -148,6 +157,10 @@ class RightItemRightLine(APICase):
         self.assertIn("اختر الصنف", out["none"]["said"])
         self.assertEqual(out["typing"], {"q": "tr", "lines": 2})
         self.assertIn("منتهية الصلاحية", out["expired"])
+        self.assertEqual(out["named"], ["OUTDATED", "NEOUTDATED"])
+        self.assertEqual(out["notSold"], [2, 2])                             # Enter used to sell the other one
+        self.assertEqual(out["other"], ["OUTDATED", "NEOUTDATED * ↵"])
+        self.assertEqual(out["glued"], ["STRENGTH 25MG *"])
 
     def test_the_customer_is_taken_by_enter_and_a_refused_press_says_why(self):
         out = run_node(self, SALE, "owner", OWNER_PW, *self.codes)
