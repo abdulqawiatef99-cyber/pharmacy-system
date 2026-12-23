@@ -141,6 +141,13 @@ def _day(v) -> str:
         return ""
 
 
+def _lot_day(v) -> str | None:
+    """The expiry of the lot a line came from, as the move read it: 1900-01-01 is E-Stock's «no date», so that lot has none
+    here either. A box of it came back into a lot of its own, expired since 1900, that nobody could sell."""
+    day = _day(v)
+    return day if "2000" <= day[:4] <= "2100" else None
+
+
 def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
     """A row of this invoice (its lines or a return of it) was quarantined at the move (impossible values, #380):
     what was sold or already returned is not known, so no refund is made (Codex on #380).
@@ -307,7 +314,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
             "line_key": key, "product_id": pid, "item_id": item["id"] if item else None, "item": item["name"] if item else None,
             "is_service": bool(item["is_service"]) if item else False, "pack": pack, "per_box": o.per_box,
             "sold_units": whole(sold), "estock_returned_units": whole(ret),
-            "net": nets[n - 1], "expiry": str(l.get("exp_date") or "")[:10] or None,
+            "net": nets[n - 1], "expiry": _lot_day(l.get("exp_date")),
             "unit_cost": ((_dec(l.get("buy_price")) or 0) * o.per_box / pack).quantize(COST_Q, ROUND_HALF_UP)
             if _dec(l.get("buy_price")) is not None and _dec(l.get("buy_price")) >= 0 else None,
             "batch_no": f"{_ident(h.get('store_id'))}-{_ident(l.get('counter_id'))}" if _ident(l.get("counter_id")) else None}
