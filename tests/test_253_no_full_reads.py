@@ -44,7 +44,7 @@ class NoFullReads(DBTestCase):
         import re
         from pathlib import Path
         src = Path("app/purchasing/service.py").read_text(encoding="utf-8")
-        m = re.search(r'"(SELECT unit_cost FROM stock_movements[^"]*)"((?:\s*"[^"]*")*)', src)
+        m = re.search(r'"(SELECT unit_cost, rowid position FROM stock_movements[^"]*)"((?:\s*"[^"]*")*)', src)
         sql = m.group(1) + "".join(re.findall(r'"([^"]*)"', m.group(2)))     # every piece of the statement
         self.assertIn("branch_id=?", sql)
         p = plan(self.db, sql, ("o", "b", "i"))
