@@ -1286,9 +1286,9 @@ class Sales:
             total = subtotal = discount = 0
             below_cost, at_cost = [], []
             hospital = store_of(s) == "hospital"
+            per_lot = not hospital and layers.on(self.db, ctx.org_id)      # each box at its own cost (ADR-032), once opened
             if hospital:
                 from ..inventory.hospital_store import lot_cost as hospital_lot_cost
-            per_lot = not hospital and layers.on(self.db, ctx.org_id)      # each box at its own cost (ADR-032), once opened
             for l in preview["lines"]:
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
                 if item["hidden"]:
@@ -1301,22 +1301,18 @@ class Sales:
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
                 left_at = []                     # [(units, EGP a unit)] of the whole line
                 for a in plan:
-                    moved = None
                     if not item["is_service"]:
-                        moved = inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=-a["qty"],
-                                                        batch_id=a["batch_id"], movement_type="sale",
-                                                        unit_cost=None, ref_type="sale", ref_id=sid,
-                                                        ref_line_id=l["id"], branch_id=s["branch_id"])
-                    own = ((hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
-                           or (cost_row["avg_cost"] if cost_row else None))
-                    # one row for each cost the units left at: the reports, the claim and the return read these rows
-                    parts = (layers.left_at(self.db, moved) if per_lot and moved else None) or [(a["qty"], own)]
-                    for qty, unit_cost in parts:
-                        self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, batch_id, qty_base,"
-                                        " unit_price, unit_cost, pack_price, pack_size) VALUES (?,?,?,?,?,?,?,?)",
-                                        (new_id(), l["id"], a["batch_id"], qty, a["unit_price"], unit_cost,
-                                         a["pack_price"], a["pack_size"]))
-                    left_at += parts
+                        inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=-a["qty"],
+                                                batch_id=a["batch_id"], movement_type="sale",
+                                                unit_cost=None, ref_type="sale", ref_id=sid,
+                                                ref_line_id=l["id"], branch_id=s["branch_id"])
+                    self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, batch_id, qty_base,"
+                                    " unit_price, unit_cost, pack_price, pack_size) VALUES (?,?,?,?,?,?,?,?)",
+                                    (new_id(), l["id"], a["batch_id"], a["qty"], a["unit_price"],
+                                     (hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
+                                     or (cost_row["avg_cost"] if cost_row else None), a["pack_price"], a["pack_size"]))
+                    if per_lot and not item["is_service"]:
+                        left_at += self._at_own_cost(l["id"])
                 gross = line_gross((a["qty"], a) for a in plan)
                 disc = discount_of(gross, l["discount_bp"])
                 fixed_part = min(l["discount_amount"], gross - disc)     # stored as applied: line_fixed adds up
@@ -1758,15 +1754,30 @@ class Sales:
             " (SELECT value FROM json_each(?))",
             (ctx.org_id, branch_id, json.dumps([l["item_id"] for l in lines])))}
 
+    def _at_own_cost(self, line_id: str) -> list[tuple[int, str | None]]:
+        """The movement and the allocation this line has just written (the newest rows, under the write lock): the allocation becomes
+        one row for each cost its units left at (ADR-032), every other column the same. The reports, the claim and the return read
+        these rows. Returns [(units, EGP a unit)]."""
+        moved = self.db.one("SELECT id FROM stock_movements ORDER BY rowid DESC LIMIT 1")["id"]
+        row = dict(self.db.one("SELECT * FROM sale_allocations WHERE sale_line_id=? ORDER BY rowid DESC LIMIT 1", (line_id,)))
+        parts = layers.left_at(self.db, moved) or [(row["qty_base"], row["unit_cost"])]
+        for n, (qty, cost) in enumerate(parts):
+            if n == 0:
+                self.db.execute("UPDATE sale_allocations SET qty_base=?, unit_cost=? WHERE id=?", (qty, cost, row["id"]))
+                continue
+            more = {**row, "id": new_id(), "qty_base": qty, "unit_cost": cost}
+            self.db.execute(f"INSERT INTO sale_allocations ({', '.join(more)}) VALUES ({', '.join('?' * len(more))})", tuple(more.values()))
+        return parts
+
     def _own_costs(self, ctx: Context, s: dict, lines: list) -> tuple[dict[str, list], dict] | None:
         """({line: [(its allocation, [(units, EGP a unit)])]} this open invoice would take from the lots' own layers, those
-        layers); None while the cost is the average (ADR-032). The lines are walked in the order they were entered, as `_plan`
-        hands the lots out: a second line of the same item takes what the first one leaves."""
+        layers); None while the cost is the average (ADR-032). The lines are walked as `_plan` hands the lots out, in the order they
+        were entered (one tied to a lot of its own first): a second line of the same item takes what the first one leaves."""
         if store_of(s) == "hospital" or not layers.on(self.db, ctx.org_id):
             return None
         ahead: dict[tuple, int] = {}
         wants, of = [], []
-        for l in sorted(lines, key=lambda l: l["line_no"]):
+        for l in sorted(lines, key=lambda l: (l.get("lot_key") is None, l["line_no"])):
             for a in l.get("allocations") or []:
                 lot = (l["item_id"], a.get("batch_id") or "")
                 wants.append((*lot, ahead.get(lot, 0), a["qty"]))
