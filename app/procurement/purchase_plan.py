@@ -980,11 +980,11 @@ def _unit_price(rec: dict) -> dict | None:
     figure in whole piastres, for the screen only."""
     from ..dataimport import estock_history as eh      # the archive stores a fractional quantity as text
     net, qty, bonus = rec.get("unit_net_price"), eh._dec(rec.get("qty")), eh._dec(rec.get("bonus")) or 0
-    bp = rec.get("paid_bp")
+    bp = rec.get("paid_bp", rec.get("discount_bp"))
     if net is None or qty is None or qty <= 0 or bonus < 0:
         return None
     den = qty + bonus
-    exact = (Fraction(int(net)) * Fraction(qty) + rec["tax"]) / Fraction(den)   # piastres per delivered box, exact
+    exact = (Fraction(int(net)) * Fraction(qty) + (rec.get("tax") or 0)) / Fraction(den)   # piastres per delivered box, exact
     return {"net": int(net), "eff": _half_up(exact), "exact": exact,
             "bp": int(bp) if bp is not None else None}
 
