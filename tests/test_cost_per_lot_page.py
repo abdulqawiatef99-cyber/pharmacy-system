@@ -126,7 +126,7 @@ class TestThePage(Case):
         self.assertEqual((r["state"], r["can_switch"], r["next"]), ("off", True, layers.next_month(date.today()).isoformat()))
         self.assertEqual(r["months"][-1] | {"from": None, "to": None}, {
             "month": today()[:7], "from": None, "to": None, "revenue": 10000, "cost": 8000, "profit": 2000, "cost_layers": 8000,
-            "profit_layers": 2000, "difference": 0, "claims": [], "unknown_cost_lines": 0})
+            "profit_layers": 2000, "difference": 0, "claims": [], "refused": 0, "unknown_cost_lines": 0})
         self.assertEqual(r["shelf"], {"value": 24000, "value_layers": 23000, "difference": -1000, "estimated_units": 1, "unknown_units": 0})
         (row,) = r["items"]
         self.assertEqual((row["qty"], row["average_pack"], row["average_discount_bp"], row["shelf_difference"]), (3, 8000, 2000, -1000))
@@ -146,6 +146,26 @@ class TestThePage(Case):
                 self.db.execute("UPDATE items SET category_id=(SELECT id FROM categories ORDER BY sort LIMIT 1 OFFSET ?) WHERE id=?", (n, y))
         shelf = cost_per_lot.report(self.db, self.ctx)["shelf"]
         self.assertEqual((shelf["value"], shelf["value_layers"], shelf["difference"]), (24000 + 2 * 667, 24000 + 2 * 667, 0))
+
+    def test_a_discount_that_the_very_box_cannot_bear(self):
+        """12% off 100.00 leaves 88.00: enough at the average of 80.00 and for a box of 80.00, too little for the one of 90.00."""
+        def sell():
+            sid = self.s.create(self.ctx)
+            line = self.s.add_line(self.ctx, sid, self.x, units=1)["lines"][0]["id"]
+            return self.finish(sid, self.s.update_line(self.ctx, sid, line, discount_bp=1200)["total"])
+        first = sell()["id"]
+        sell()
+        refused = lambda: cost_per_lot.report(self.db, self.ctx)["months"][-1]["refused"]      # noqa: E731
+        self.assertEqual(refused(), 1)
+        with self.db.transaction():                                            # one from before the rule, under the average already
+            self.db.execute("UPDATE sale_lines SET line_total=7000 WHERE sale_id=?", (first,))
+        self.assertEqual(refused(), 1)
+        self.buy(self.x, 1, 9000)
+        self.sell(self.x, 1)                                                   # the box of 70.00: the one of 90.00 is next
+        self.open_now()
+        with self.assertRaises(DomainError) as no:
+            sell()
+        self.assertEqual(no.exception.code, "below_cost")                       # refused as it is typed
 
     def test_what_the_change_moved_is_said_once_it_is_open(self):
         sale = self.sell(self.x, 1)                                # charged the average, 80.00; the box itself cost 80.00
@@ -298,7 +318,8 @@ class TestOnTheScreen(Served):
         first = layers.next_month(date.today()).strftime("%d/%m/%Y")
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["totals"][0], "قيمة الرصيد النهارده بالتكلفة 163.33 165.00 +1.67")
-        self.assertIn("18.33 20.00 +1.67", out["totals"][-1])
+        self.assertIn("18.33 20.00 +1.67", out["totals"][1])
+        self.assertTrue(out["totals"][2].endswith(" 0 0 —"), out["totals"])          # no discount would have been refused
         self.assertEqual(out["items"][-2], "81.67 (18.3%)")
         self.assertIn("95.00 (5%)", out["items"][-1])
         self.assertEqual((out["wide"], out["phone"]), (True, True))

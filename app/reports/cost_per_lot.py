@@ -81,6 +81,14 @@ def _claims(db: Database, org_id: str, months: list[dict[str, Decimal]]) -> list
     return out
 
 
+def _refused(db: Database, org_id: str, lines: dict[str, list[Decimal]]) -> int:
+    """Of these sold lines ({line: [what its boxes cost, what it was charged]}, in pounds), how many had a discount that passed at
+    the average and leaves less than their own boxes cost: the sale refuses it (U2-33) once each box has its own cost."""
+    return sum(lines[r["id"]][1] * 100 <= r["line_total"] < lines[r["id"]][0] * 100 for r in db.all(
+        "SELECT id, line_total FROM sale_lines WHERE org_id=? AND id IN (SELECT value FROM json_each(?)) AND line_total IS NOT NULL"
+        " AND (discount_bp>0 OR discount_amount>0 OR invoice_share>0)", (org_id, json.dumps(list(lines)))))
+
+
 def report(db: Database, ctx: Context) -> dict:
     ctx.require("costs.read")
     from ..finance import expenses
@@ -99,6 +107,7 @@ def report(db: Database, ctx: Context) -> dict:
                                       (ctx.org_id, ctx.branch_id))}
     moved: list[dict[str, Decimal]] = [{} for _ in months]                  # by item, and by sale for the claims
     by_sale: list[dict[str, Decimal]] = [{} for _ in months]
+    by_line: list[dict[str, list[Decimal]]] = [{} for _ in months]
     shelf: dict[str, list] = {}
     lot = key = None
 
@@ -120,6 +129,10 @@ def report(db: Database, ctx: Context) -> dict:
             step = own + Decimal(r["charged"]) * r["qty_delta"]           # qty_delta is below zero when goods leave
             for of, k in ((moved[n], r["item_id"]), (by_sale[n], r["ref_id"])):
                 of[k] = of.get(k, Decimal(0)) + step
+            if r["kind"] == "sale":
+                line = by_line[n].setdefault(r["line"], [Decimal(0), Decimal(0)])
+                line[0] += own
+                line[1] += own - step
     keep()
 
     change = layers.first_day(db, ctx.org_id) if reading else None        # what no month's profit has, said by itself
@@ -127,7 +140,7 @@ def report(db: Database, ctx: Context) -> dict:
            "can_switch": ctx.is_owner and ctx.can("settings.manage"), "months": [],
            "change": change and {"day": change["day"], "step": _p(change["step"]), "back": _p(change["back"])}}
     seen = []                                       # a month before the program's first sale has nothing to say
-    for m, by_item, claims in zip(months, moved, _claims(db, ctx.org_id, by_sale)):
+    for m, by_item, lines, claims in zip(months, moved, by_line, _claims(db, ctx.org_id, by_sale)):
         p = expenses.profit(db, ctx, m["from"].isoformat(), m["to"].isoformat())
         if not (p["invoices"] or p["cost"] or p["returns"]):
             continue
@@ -135,7 +148,8 @@ def report(db: Database, ctx: Context) -> dict:
         step = _p(sum(by_item.values(), Decimal(0)))
         out["months"].append({"month": m["month"], "from": p["from"], "to": p["to"], "revenue": p["revenue"], "cost": p["cost"],
                               "profit": p["gross_profit"], "cost_layers": p["cost"] + step, "profit_layers": p["gross_profit"] - step,
-                              "difference": -step, "claims": claims, "unknown_cost_lines": p["unknown_cost_lines"]})
+                              "difference": -step, "claims": claims, "refused": _refused(db, ctx.org_id, lines),
+                              "unknown_cost_lines": p["unknown_cost_lines"]})
 
     # the shelf: the program's own figure, and the one the same report will say (it rounds each category and adds them up)
     category = {r["id"]: r["category"] for r in db.all(

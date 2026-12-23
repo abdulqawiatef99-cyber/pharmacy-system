@@ -1446,6 +1446,7 @@ window.I18N_EN = {
 "الطريقتين بيدّوا نفس الأرقام: مفيش صنف متجاب بأكتر من تكلفة.": "Both ways give the same figures: no item was bought at more than one cost.",
 "مفيش مقارنة لأيام ما بعد الفتح: كل التقارير بتكلفة كل علبة من فاتورتها.": "No comparison for the days since it was opened: every report is at the cost of each box from its own invoice.",
 "فرق مطالبة": "Claim difference:",
+"خصومات كانت هتترفض عشان أقل من تكلفة علبتها في": "Discounts that would have been refused, below the cost of the very box, in",
 "فرق قيمة الرصيد في أول يوم": "Stock value difference on the first day,",
 "فرق علب رجعت من فواتير قبل اليوم ده": "Difference of boxes that came back from invoices before that day",
 "فرق أول يوم والعلب اللي رجعت مش داخل في ربح أي شهر.": "The difference of the first day and of the boxes that came back is in no month's profit.",

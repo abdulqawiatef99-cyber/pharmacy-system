@@ -14781,6 +14781,7 @@ async function viewCostPerLot() {
       ${R.change ? `<tr><th scope="row"><span>فرق قيمة الرصيد في أول يوم</span> <bdi dir="ltr">${esc(dmy(R.change.day))}</bdi></th><td>—</td><td>—</td>${step(R.change.step)}</tr>${
         R.change.back ? `<tr><th scope="row">فرق علب رجعت من فواتير قبل اليوم ده</th><td>—</td><td>—</td>${step(R.change.back)}</tr>` : ""}` : ""}
       ${R.months.map((m, i) => `<tr><th scope="row">${title(m, i)}</th><td class="num">${money(m.profit)}</td><td class="num">${money(m.profit_layers)}</td>${step(m.difference)}</tr>${
+        `<tr><th scope="row"><span>خصومات كانت هتترفض عشان أقل من تكلفة علبتها في</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td class="num">0</td><td class="num">${m.refused}</td><td>—</td></tr>`}${
         m.claims.map((c) => `<tr><th scope="row"><span>فرق مطالبة</span> ${esc(c.title)} <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td>—</td><td>—</td>${step(c.difference)}</tr>`).join("")}`).join("")}</tbody></table></div>
       ${R.change ? `<p class="muted">فرق أول يوم والعلب اللي رجعت مش داخل في ربح أي شهر.</p>` : ""}
       ${R.shelf.estimated_units ? `<p class="muted"><b>${R.shelf.estimated_units}</b> <span>وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.</span></p>` : ""}
