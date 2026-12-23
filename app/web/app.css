@@ -746,14 +746,17 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-work #posRes .iname-ar { display: inline; margin-inline-start: 8px; }
   #posCart { position: relative; }
   #posCart > p.muted.small { display: none; }
-  #posCart .invoice-lines { margin-block-end: 42px; }
+  #posCart { padding-block: 6px; }
+  #posCart .invoice-lines { margin-block-end: 40px; }
   #posCart .cart :is(th, td) { padding-inline: 5px; }
-  #posCart .cart td { padding-block: 1px; }
+  #posCart .cart th:first-child { text-align: start; }
+  #posCart .cart td { padding-block: 0; }
   #posCart .nline { display: flex; align-items: center; gap: 6px; }
   #posCart .nline > .lno { flex: none; }
   /* the name is never cut (its strength stands at its end): the Arabic one beside it gives way first, then the marks, never a refusal */
-  #posCart .nline > .name-line { flex: 1 1 auto; min-inline-size: 0; display: flex; align-items: baseline; gap: 6px; }
-  #posCart .nline > :is(.badge, .chip) { flex: 0 100 auto; min-inline-size: 3.4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #posCart .nline > .name-line { flex: 1 0 auto; min-inline-size: 0; max-inline-size: calc(100% - 2.2rem); display: flex; align-items: baseline; gap: 6px; }
+  #posCart .nline > .name-line:not(:last-child) { max-inline-size: calc(100% - 7rem); }             /* room for two marks */
+  #posCart .nline > :is(.badge, .chip) { flex: 0 100 auto; min-inline-size: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #posCart .nline > .refusal { flex: none; }
   #posCart .nline > .row-note { display: none; }                         /* in the strip, whole */
   #posCart .name-line > b { flex: 1 1 auto; min-inline-size: 0; display: flex; align-items: baseline; gap: 8px; }
@@ -775,7 +778,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   body:not([data-estock]) #posCart :is(.c-disc > .muted.small, .price-was) { display: inline; }
   #posCart .line-more { display: none; }
   #posCart .in-strip .line-more {
-    display: flex; align-items: center; gap: 12px; position: absolute; inset-inline: 8px; inset-block-end: 6px; block-size: 38px; padding-inline: 6px;
+    display: flex; align-items: center; gap: 12px; position: absolute; inset-inline: 8px; inset-block-end: 4px; block-size: 38px; padding-inline: 6px;
     white-space: nowrap; overflow: auto hidden; background: var(--panel); border-block-start: 1px solid var(--line);
   }
   #posCart .in-strip .line-more::before { content: attr(data-of); font-weight: 700; }
@@ -784,7 +787,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .in-strip .cost-hint { display: none; }
   #posCart .line-more .line-note { flex-wrap: nowrap; white-space: nowrap; }
   #posCart [data-cart-pack] { display: none; }
-  #posCart .in-strip [data-cart-pack] { display: inline-flex; position: absolute; inset-inline-end: 14px; inset-block-end: 9px; z-index: 1; }
+  #posCart .in-strip [data-cart-pack] { display: inline-flex; position: absolute; inset-inline-end: 14px; inset-block-end: 7px; z-index: 1; }
 }
 #posCart .dnotes { flex: none; max-block-size: 20dvh; overflow: auto; display: block; }
 .pos-side { block-size: max(120px, var(--invoice-space)); }
