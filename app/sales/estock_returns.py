@@ -30,6 +30,7 @@ REF = "estock_sale_return"
 ACTION = "estock.sale_return"
 SCALE = "in_sold_units"       # on a return's record: its lines count the unit that was really sold (a sachet is 1 of 24)
 COST_Q = Decimal("0.000001")
+WAYS = (("cash", "cash"), ("card", "card"), ("account", "credit"))      # a record's part -> the refund method of `sale_returns`
 
 
 def _dec(v) -> Decimal | None:
@@ -69,16 +70,25 @@ def _has(con, t: str) -> bool:
 
 
 def _rows(con, t: str, where: dict) -> list[dict]:
-    """Rows of an archived table whose columns equal `where` (E-Stock ids compared as ids: 1 = 1.0)."""
+    """Rows of an archived table whose columns equal `where` (E-Stock ids compared as ids: 1 = 1.0). The database leaves out
+    the rows whose number is another one: read whole, the archive's 100,000 rows made one old invoice take three seconds to
+    open. What it lets through (a text that is not plain is let through as well) is compared here as before."""
     if not _has(con, t):
         return []
     c = _cols(con, t)
-    out = []
-    for r in con.execute(f'SELECT * FROM "e_{t}"'):
+    out, by = [], [k for k, v in where.items() if k in c and _number(v)]
+    near = " AND ".join(f"(CAST(\"{c[k]}\" AS REAL)=CAST(? AS REAL) OR \"{c[k]}\" GLOB '*[^ -~]*')" for k in by)
+    for r in con.execute(f'SELECT * FROM "e_{t}"' + (f" WHERE {near}" if by else ""), [where[k] for k in by]):
         d = {k.lower(): r[k] for k in r.keys()}
         if all(_ident(d.get(k)) == v for k, v in where.items() if k in c):
             out.append(d)
     return out
+
+
+def _column(con, t: str, name: str) -> list:
+    """One column of an archived table, or nothing when it is not there."""
+    col = _cols(con, t).get(name)
+    return [r[0] for r in con.execute(f'SELECT "{col}" FROM "e_{t}"')] if col else []
 
 
 def _local_read(con) -> bool:
@@ -130,6 +140,49 @@ def _day(v) -> str:
         return text if date.fromisoformat(text).isoformat() == text else ""
     except ValueError:
         return ""
+
+
+def _lot_day(v) -> str | None:
+    """The expiry of the lot a line came from, as the move read it: 1900-01-01 is E-Stock's «no date», so that lot has none
+    here either. A box of it came back into a lot of its own, expired since 1900, that nobody could sell."""
+    day = _day(v)
+    return day if "2000" <= day[:4] <= "2100" else None
+
+
+HEAD_PAID = ("total_disc_per", "total_disc_money", "total_after_disc", "total_bill_net", "bill_other_expenses")      # what `_nets` reads of a head
+
+
+def _nets(head: dict, lines: list[dict]) -> list[int]:
+    """What was paid for each line, in piasters: its own total less its share of a discount given on the whole invoice, as a
+    return of the program's own invoice does. E-Stock keeps that discount in the head alone (`total_disc_per`, or its money)
+    and the lines as they were before it: a box of 100.00 on an invoice with 10% off went back for 100.00, and the whole
+    invoice was refused as more than was paid. The shares add up to what the goods were paid, to the piaster."""
+    own = []
+    for l in lines:
+        ts = _dec(l.get("total_sell"))
+        own.append(ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0))
+    total, per, money = sum(own, Decimal(0)), _dec(head.get("total_disc_per")) or 0, _dec(head.get("total_disc_money")) or 0
+    if total <= 0 or min(own) < 0 or not (0 < per < 100 or 0 < money < total):
+        return [_piasters(v) for v in own]
+    paid = total * (100 - per) / 100 if 0 < per < 100 else total - money
+    # the head's own totals say which it is, whichever of the two was filled: the goods after the discount, or the whole
+    # invoice less the delivery and other charges on it
+    net, other = _dec(head.get("total_bill_net")), _dec(head.get("bill_other_expenses")) or 0
+    said = [v for v in (_dec(head.get("total_after_disc")), None if net is None else net - other) if v is not None and v > 0]
+    fits = lambda want: next((v for v in said if abs(v - want) <= Decimal("0.01") * (len(own) + 1)), None)      # noqa: E731
+    if fits(paid) is not None:
+        paid = fits(paid)                                     # the lines are before the discount; the figure as it was rounded there
+    elif fits(total) is not None:
+        paid = total                                          # the lines carry it already
+    elif said and said[-1] < total:
+        paid = said[-1]                                       # neither: no more than was charged for the goods
+    out, run, before = [], Decimal(0), 0
+    for v in own:
+        run += v
+        upto = _piasters(run * paid / total)
+        out.append(upto - before)
+        before = upto
+    return out
 
 
 def _quarantine_guard(con, sales_id: str) -> list[tuple[str, dict]]:
@@ -210,8 +263,8 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
     of = lambda ls: {_ident(l.get("product_id")) for l in ls}   # noqa: E731
     products, marked = of(lines), of(l for l in lines if (_dec(l.get("back_amount")) or 0) != 0)
     marks = _lines_say_it(con)
-    known = ({_number(r["product_id"]) for r in _rows(con, "Products", {})} if _has(con, "Products") else set()) - {None}
-    first = max("2000", min((str(h["insert_date"])[:4] for h in _rows(con, "Sales_header", {}) if h.get("insert_date")), default=""))
+    known = {_number(v) for v in _column(con, "Products", "product_id")} - {None}
+    first = max("2000", min((str(v)[:4] for v in _column(con, "Sales_header", "insert_date") if v), default=""))
     for t, r in loose:
         other = next(x for x in RETURN_TABLES if x != t)
         doc = _number(r.get("back_sales_id"))
@@ -277,14 +330,14 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     if len(set(keys)) != len(keys):
         # E-Stock holds one line number of this invoice twice with different cells: what was sold is not known
         raise Conflict(msg("estock.dup_line"), code="estock_history_duplicate")
+    nets = _nets(h, lines)
     for n, l in enumerate(lines, start=1):
         key = _ident(l.get("details_id")) or str(n)
         pid = _ident(l.get("product_id"))
         iid = items.get(pid)
         item = db.one("SELECT id, pack_size, is_service, coalesce(name_en, name_ar) name FROM items WHERE id=? AND org_id=?",
                       (iid, ctx.org_id)) if iid else None
-        o, ts = old[n - 1], _dec(l.get("total_sell"))
-        net = ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
+        o = old[n - 1]
         pack = item["pack_size"] if item else 1
         sold, ret = o.sold * pack, (o.back + o.more) * pack
         whole = lambda v: int(v) if o.known and v.denominator == 1 else None   # noqa: E731 - a guessed unit moves no stock
@@ -292,7 +345,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
             "line_key": key, "product_id": pid, "item_id": item["id"] if item else None, "item": item["name"] if item else None,
             "is_service": bool(item["is_service"]) if item else False, "pack": pack, "per_box": o.per_box,
             "sold_units": whole(sold), "estock_returned_units": whole(ret),
-            "net": _piasters(net), "expiry": str(l.get("exp_date") or "")[:10] or None,
+            "net": nets[n - 1], "expiry": _lot_day(l.get("exp_date")),
             "unit_cost": ((_dec(l.get("buy_price")) or 0) * o.per_box / pack).quantize(COST_Q, ROUND_HALF_UP)
             if _dec(l.get("buy_price")) is not None and _dec(l.get("buy_price")) >= 0 else None,
             "batch_no": f"{_ident(h.get('store_id'))}-{_ident(l.get('counter_id'))}" if _ident(l.get("counter_id")) else None}
@@ -339,11 +392,31 @@ def claim_returns(db: Database, org_id: str, customer_id: str | None, lo: str, h
     return out
 
 
+def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> list[dict]:
+    """The returns of old invoices this branch made in [lo, hi), one row each: how the money went back and what the goods had
+    cost. They are not in `sale_returns`, so every report that counts a day's returns from there adds these: the drawer paid
+    them, and a return of an invoice of an earlier period counts on the day it was made."""
+    out = []
+    for r in db.all("SELECT a.entity_id, a.after_json, a.at, a.user_id, u.full_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id"
+                    " WHERE a.org_id=? AND a.action=? AND a.at>=? AND a.at<? ORDER BY a.rowid", (org_id, ACTION, lo, hi)):
+        rec = json.loads(r["after_json"])
+        goods = _goods_of(db, org_id, r["entity_id"], rec["return_id"])
+        # a return written before its branch was kept: the goods say where they went back
+        if (rec.get("branch_id") or next((m["branch_id"] for m in goods), branch_id)) != branch_id:
+            continue
+        out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "at": r["at"], "user_id": r["user_id"],
+                    "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"), "age_days": rec.get("age_days"),
+                    "refund": rec["refund"], "by_method": {way: rec["parts"][part] for part, way in WAYS if rec["parts"].get(part)},
+                    "goods": goods, "unknown": sum(m["unit_cost"] is None for m in goods),
+                    "cost": sum((Decimal(m["unit_cost"]) * m["qty_delta"] for m in goods if m["unit_cost"] is not None), Decimal(0))})
+    return out
+
+
 def _goods_of(db: Database, org_id: str, sales_id: str, return_id: str) -> list:
     """The stock movements one return wrote. They name the invoice and its line, not the return, so all of the invoice's are
     dealt out to its returns in the order both were written: one for each line a return took, none for a service."""
     waiting: dict[str, list] = {}
-    for m in db.all("SELECT ref_line_id, qty_delta, unit_cost FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=?"
+    for m in db.all("SELECT ref_line_id, item_id, branch_id, qty_delta, unit_cost FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=?"
                     " ORDER BY rowid", (org_id, REF, sales_id)):
         waiting.setdefault(m["ref_line_id"], []).append(m)
     for rec in _records(db, org_id, sales_id):
@@ -473,6 +546,12 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             take = max(0, min(rest, left[part]))
             parts[part] = take
             rest -= take
+        most = max(line_refunds, key=lambda k: line_refunds[k])
+        if 0 < rest <= min(len(inv["lines"]), line_refunds[most]):
+            # each line is rounded to the piaster and the old invoice was once, as were its own returns: two boxes at 10.005 were
+            # paid 20.01, not 20.02. The piaster comes off the refund; it had refused the customer all of it
+            line_refunds[most] -= rest
+            refund, rest = refund - rest, 0
         if rest > 0:
             raise Conflict(msg("estock.refund_exceeds_received"), code="refund_exceeds_received",
                            details={"refund": refund, "left": left})
@@ -506,5 +585,6 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
                      after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
-                            "customer_id": inv["customer_id"], "owner": inv["owner"]})
+                            "customer_id": inv["customer_id"], "owner": inv["owner"], "branch_id": ctx.branch_id,
+                            "age_days": age if age < 10 ** 6 else None})
     return out

@@ -16,8 +16,8 @@ class TestVoidSlipLines(SalesCase):
     def test_the_slip_says_cancelled_with_the_reason_and_no_return_policy(self):
         sale = {**self._voided(), "voided_when": "اليوم 2:18", "voided_by_name": "مدير تجربة"}
         t = texts(escpos.receipt_lines("صيدلية تجربة", sale, "اليوم", {}, return_days=14))
-        for part in ("إيصال إلغاء", "الفاتورة دي ملغاة", "السبب: العميل لغى الأوردر", "اتلغت: اليوم 2:18",
-                     "ألغاها: مدير تجربة", "الأصناف دي رجعت المخزون"):
+        for part in ("إيصال إلغاء", "هذه الفاتورة ملغاة", "السبب: العميل لغى الأوردر", "أُلغيت: اليوم 2:18",
+                     "ألغاها: مدير تجربة", "أُعيدت هذه الأصناف إلى المخزون"):
             self.assertIn(part, t)
         self.assertNotIn("المرتجع خلال", t)
 
@@ -73,5 +73,5 @@ class TestVoidSlipPage(PlanCase):
         self.call("POST", f"/api/sales/{done['id']}/void", 200, json={"reason": "العميل لغى الأوردر"})
         page = self.c.get(f"/receipt/{done['id']}")
         self.assertEqual(page.status_code, 200)
-        for part in ("إيصال إلغاء", "الفاتورة دي ملغاة", "السبب: العميل لغى الأوردر", "الأصناف دي رجعت المخزون"):
+        for part in ("إيصال إلغاء", "هذه الفاتورة ملغاة", "السبب: العميل لغى الأوردر", "أُعيدت هذه الأصناف إلى المخزون"):
             self.assertIn(part, page.text)

@@ -1151,7 +1151,7 @@ def _drawer_kind(r) -> str:
 
 
 SUMMARY_EXTRA = {"drawer_payout": "صرف من الخزينة", "drawer_deposit": "إيداع في الخزينة", "void": "إلغاء فاتورة",
-                 "old_program_difference": "فرق عن البرنامج القديم"}
+                 "old_program_difference": "فرق عن البرنامج القديم", "shift_difference": "فرق خزينة الشيفت (عجز أو زيادة في العد)"}
 # moves between the pharmacy's own places, opening balances and their corrections (the old program's
 # figure against the real money): shown, but not money in or out of the period
 NOT_A_FLOW = ("transfer", "shift_close", "opening", "opening_adjustment", "old_program_difference")
@@ -1212,6 +1212,18 @@ def summary(db: Database, ctx: Context, date_from: str | None = None, date_to: s
             " AND m.kind IN ('payout','deposit') AND m.created_at>=? AND m.created_at<?",
             (ctx.org_id, ctx.branch_id, lo, hi)):
         add(_local_date(r["created_at"]), DRAWER_NAME, _drawer_kind(r), r["amount"])
+    # what the drawer's count found missing or over: at the close against what it should hold, at an opening against what the
+    # shift before left in it. Nobody wrote where it went, and without it the period's in and out do not come to the money there
+    scope = (ctx.org_id, ctx.branch_id, lo, hi)
+    for r in db.all(
+            "SELECT closed_at at, difference d FROM cash_shifts WHERE org_id=? AND branch_id=? AND status='closed'"
+            " AND closed_at>=? AND closed_at<? UNION ALL"
+            " SELECT s.opened_at, s.opening_cash - (SELECT coalesce(p.float_left, p.counted_cash, 0) FROM cash_shifts p"
+            "  WHERE p.org_id=s.org_id AND p.branch_id=s.branch_id AND p.register_id=s.register_id AND p.status='closed'"
+            "  AND p.closed_at<=s.opened_at ORDER BY p.closed_at DESC LIMIT 1)"
+            " FROM cash_shifts s WHERE s.org_id=? AND s.branch_id=? AND s.opened_at>=? AND s.opened_at<?", scope * 2):
+        if r["d"]:                       # a drawer's first shift has none before it
+            add(_local_date(r["at"]), DRAWER_NAME, "shift_difference", r["d"])
     out = []
     for key in sorted(periods):
         p = periods[key]
