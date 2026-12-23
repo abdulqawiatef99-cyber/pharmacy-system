@@ -952,7 +952,7 @@ def cmd_reset_owner_password(a, s):
     pw = getpass.getpass("كلمة السر الجديدة (10 حروف على الأقل): ")
     if getpass.getpass("اكتبها تاني للتأكيد: ") != pw:
         sys.exit("الكلمتين مش زي بعض؛ متغيّرش حاجة. (passwords differ; nothing changed)")
-    problems = security.check_password_policy(pw)
+    problems = security.check_password_policy(pw, owner["username"])
     if problems:
         sys.exit("؛ ".join(problems) + " (nothing changed)")
     now = accounts.iso(accounts.utcnow())
