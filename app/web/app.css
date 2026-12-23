@@ -289,7 +289,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 [data-price-warning] { margin-top: 4px; line-height: 1.35; }
 .approve label.f { margin-top: 10px; } .approve select, .approve input { width: 100%; }
 /* what an approval opens: one tight row for each thing, so the PIN stays in sight */
-.approve-facts { margin: 6px 0; } .approve .approve-facts td { padding: 2px 0; border: 0; background: none; font-weight: 600; }
+.approve-facts { margin: 6px 0; } .approve .approve-facts td { padding: 2px 0; border: 0; background: none; font-weight: 600; text-align: start; }
 .approve .approve-facts td:first-child { padding-inline-end: 14px; white-space: nowrap; font-weight: 400; }
 .notes { list-style: none; padding: 0; margin: 0; }
 .notes li { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: start; }
