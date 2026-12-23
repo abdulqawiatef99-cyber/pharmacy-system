@@ -14,13 +14,14 @@ from app.api.app import create_app
 from app.catalog import card
 from app.core import people
 from app.core.errors import DomainError
+from app.db import new_id
 from app.finance import expenses
 from app.inventory import adjust, layers
 from app.purchasing.service import Purchasing
-from app.reports import cost_per_lot, service as reports
+from app.reports import cost_per_lot, hikma_claim as claims, invoices, service as reports
 from tests.helpers import OWNER_PW, needs_browser, today
 from tests.pos_browser import LOGIN, run_node
-from tests.test_cost_layers import Case
+from tests.test_cost_layers import FAR, Case, month_year
 from tests.test_cost_layers_month import Month
 
 H = {"X-Requested-With": "pharm"}
@@ -63,6 +64,49 @@ class TestThePageSaysWhatHeWillGet(unittest.TestCase):
             self.assertEqual(theirs["shelf"]["value_layers"], reports.stock_report(opened.db, opened.ctx)["value_cost"])
 
 
+class TestTheClaim(Case):
+    def month(self, on):
+        c = Case("run")
+        c.setUp()
+        self.addCleanup(c.tearDown)
+        if on:
+            c.open_now()
+        his = new_id()
+        with c.db.transaction():
+            c.db.execute("INSERT INTO customers (id, org_id, name, credit_limit) VALUES (?,?,?,?)", (his, c.ctx.org_id, "عميل تجربة", 10_000_000))
+        claims.save_settings(c.db, c.ctx, "shibin", his)
+        x, y = c.item("Claimin Tab", pack=3), c.item("Otherin Tab")
+        for item, net in ((x, 8000), (y, 7100), (x, 9100), (y, 8900), (x, 7000)):
+            c.buy(item, 2, net)
+
+        def sell(item, units, cash=False):
+            sid = c.s.create(c.ctx, his)
+            total = c.s.add_line(c.ctx, sid, item, units=units)["total"]
+            f = c.s.safety_check(c.ctx, sid)
+            return c.s.complete(c.ctx, sid, **({"paid_cash": total} if cash else {"on_credit": total}),
+                                safety_decisions={i: "ok" for i in range(len(f))})
+        sell(x, 7)
+        sell(y, 1, cash=True)                                    # settled at the counter: in no claim
+        back = sell(x, 5)
+        c.s.return_items(c.ctx, back["id"], {back["lines"][0]["id"]: 2}, refund_method="credit", reason="مرتجع تجربة")
+        sell(y, 2)
+        return c
+
+    def test_its_difference_is_the_claims_own(self):
+        closed, opened = self.month(False), self.month(True)
+        asked = [claims.claim(c.db, c.ctx, "shibin", today(), today())["due"] for c in (closed, opened)]
+        self.assertNotEqual(*asked)
+        page = cost_per_lot.report(closed.db, closed.ctx)["months"][-1]
+        self.assertEqual([(c["title"], c["difference"]) for c in page["claims"]], [(claims.BRANCHES["shibin"][0], asked[1] - asked[0])])
+
+    def test_a_pharmacy_with_no_claim_reads_nothing_of_it(self):
+        x = self.item()
+        for net in (8000, 9000):
+            self.buy(x, 1, net)
+        self.sell(x, 1)
+        self.assertEqual([m["claims"] for m in cost_per_lot.report(self.db, self.ctx)["months"]], [[]])
+
+
 class TestThePage(Case):
     def setUp(self):
         super().setUp()
@@ -77,7 +121,7 @@ class TestThePage(Case):
         self.assertEqual((r["state"], r["can_switch"], r["next"]), ("off", True, layers.next_month(date.today()).isoformat()))
         self.assertEqual(r["months"][-1] | {"from": None, "to": None}, {
             "month": today()[:7], "from": None, "to": None, "revenue": 10000, "cost": 8000, "profit": 2000, "cost_layers": 8000,
-            "profit_layers": 2000, "difference": 0, "unknown_cost_lines": 0})
+            "profit_layers": 2000, "difference": 0, "claims": [], "unknown_cost_lines": 0})
         self.assertEqual(r["shelf"], {"value": 24000, "value_layers": 23000, "difference": -1000, "estimated_units": 1, "unknown_units": 0})
         (row,) = r["items"]
         self.assertEqual((row["qty"], row["average_pack"], row["average_discount_bp"], row["shelf_difference"]), (3, 8000, 2000, -1000))
@@ -120,6 +164,14 @@ class TestThePage(Case):
         self.assertEqual([(b["qty"], b["cost_pack"], b["discount_bp"]) for b in c["batches"][0]["boxes"]],
                          [(1, 8000, 2000), (1, 9000, 1000), (1, 7000, 3000)])
         self.assertEqual(c["avg_cost_pack"], 8000)
+
+    def test_a_lot_sold_at_two_costs_is_one_lot_in_the_invoices_list(self):
+        self.open_now()
+        sale = self.sell(self.x, 2)
+        self.assertEqual(self.costs(sale), [(1, "80.000000"), (1, "90.000000")])
+        (row,) = invoices.report(self.db, self.ctx, date_from=today(), date_to=today(), with_lines=True)["rows"]
+        self.assertEqual([e["qty"] for e in row["items"][0]["expiries"]], [2])
+        self.assertEqual(row["profit"], 3000)
 
     def test_a_person_without_costs_sees_none_of_it(self):
         self.open_now()
@@ -194,7 +246,9 @@ const { chromium } = require('playwright');
   out.line = (await text('.line-cost'))[0]; out.lots = (await text('.line-note'))[0];
   out.height = await p.$eval('.line-cost', (x) => Math.round(x.parentElement.getBoundingClientRect().height / parseFloat(getComputedStyle(x).lineHeight)));
   await p.goto(base + '/#/cost-per-lot'); await p.waitForSelector('#cplTotals');
-  out.on = (await text('#cplSwitch'))[0]; out.totals = await text('#cplTotals tbody tr');
+  out.on = (await text('#cplSwitch'))[0]; out.box = (await text('#cplBox'))[0];
+  await p.goto(base + '/#/sales/' + sale); await p.waitForSelector('[data-ret]');
+  out.sold = await text('td.muted');
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -216,8 +270,8 @@ class TestOnTheScreen(Served):
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["totals"][0], "قيمة الرصيد النهارده بالتكلفة 163.33 165.00 +1.67")
         self.assertIn("18.33 20.00 +1.67", out["totals"][-1])
-        self.assertEqual(out["items"][2], "81.67 (18.3%)")
-        self.assertIn("95.00 (5%)", out["items"][3])
+        self.assertEqual(out["items"][-2], "81.67 (18.3%)")
+        self.assertIn("95.00 (5%)", out["items"][-1])
         self.assertEqual((out["wide"], out["phone"]), (True, True))
         self.assertIn(first, out["asks"])
         self.assertIn("الطريقة الحالية: المتوسط", out["no"])
@@ -226,9 +280,15 @@ class TestOnTheScreen(Served):
 
     def test_once_it_is_open(self):
         self.open_now()
-        sid = self.s.create(self.ctx)
-        self.s.add_line(self.ctx, sid, self.x, units=2)
-        out = run_node(self, OPEN, "owner", OWNER_PW, self.x, sid)
+        y = self.item("Soldin Tab")
+        for net in (8000, 9500):
+            self.buy(y, 1, net)
+        sold = self.sell(y, 2)
+        self.assertEqual(len(self.costs(sold)), 2)
+        self.s.add_line(self.ctx, self.s.create(self.ctx), self.x, units=2)
+        out = run_node(self, OPEN, "owner", OWNER_PW, self.x, sold["id"])
+        self.assertIn(f"{month_year(FAR)}: 2", out["sold"])       # one lot, though two rows in the books
+        self.assertNotIn("الطريقتين بيدّوا نفس الأرقام", out["box"])
         self.assertIn("80.00 (20%)", out["card"])
         self.assertIn("70.00 (30%)", out["card"])
         self.assertIn("175.00", out["line"])

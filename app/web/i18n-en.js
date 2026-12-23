@@ -1444,6 +1444,8 @@ window.I18N_EN = {
 "العلب اللي على الرف: اللي هتطلع الأول فوق": "Boxes on the shelf, the first to leave on top",
 "العلب اللي على الرف": "Boxes on the shelf",
 "الطريقتين بيدّوا نفس الأرقام: مفيش صنف متجاب بأكتر من تكلفة.": "Both ways give the same figures: no item was bought at more than one cost.",
+"مفيش مقارنة لأيام ما بعد الفتح: كل التقارير بتكلفة كل علبة من فاتورتها.": "No comparison for the days since it was opened: every report is at the cost of each box from its own invoice.",
+"فرق مطالبة": "Claim difference:",
 "بالمتوسط": "At the average",
 "كل علبة بخصمها": "Each box at its own discount",
 "قيمة الرصيد النهارده بالتكلفة": "Stock value today at cost",

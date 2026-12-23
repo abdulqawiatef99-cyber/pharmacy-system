@@ -59,6 +59,28 @@ def boxes(rows, pack: int, price: int | None, origin: dict[str, dict]) -> list[d
     return out
 
 
+def _claims(db: Database, org_id: str, months: list[dict[str, Decimal]]) -> list[list[dict]]:
+    """What the same step moves each claim by, month by month ({sale: step in pounds} in): the claim's own formula says how much of
+    a cost reaches it, and an invoice settled at the counter is in no claim."""
+    from . import hikma_claim as claims
+    if not claims.bills(db, org_id):
+        return [[] for _ in months]
+    asked = [(st["title"], st["customer_id"]) for st in claims.settings(db, org_id).values() if st["customer_id"]]
+    out = []
+    for steps in months:
+        his = {r["id"]: r["customer_id"] for r in db.all(
+            "SELECT id, customer_id FROM sales WHERE org_id=? AND customer_id IN (SELECT value FROM json_each(?))"
+            " AND id IN (SELECT value FROM json_each(?))", (org_id, json.dumps([c for _, c in asked]), json.dumps(list(steps))))}
+        paid = claims._counter_paid(db, org_id, list(his), received_only=claims.counter_line_on(db, org_id))
+        rows = []
+        for title, customer in asked:
+            cost = sum((steps[s] for s, c in his.items() if c == customer and not paid[s]["settled"]), Decimal(0)) * 100
+            if move := claims._total({o: (0, cost if o == "pharmacy" else Decimal(0)) for o in claims.OWNERS}):
+                rows.append({"title": title, "difference": move})
+        out.append(rows)
+    return out
+
+
 def report(db: Database, ctx: Context) -> dict:
     ctx.require("costs.read")
     from ..finance import expenses
@@ -75,7 +97,8 @@ def report(db: Database, ctx: Context) -> dict:
     edges = [(clock.local_day_bounds(m["from"])[0], clock.local_day_bounds(m["to"])[1]) for m in months]
     voided = {r["id"] for r in db.all("SELECT id FROM sales WHERE org_id=? AND branch_id=? AND status='voided'",
                                       (ctx.org_id, ctx.branch_id))}
-    moved: list[dict[str, Decimal]] = [{} for _ in months]
+    moved: list[dict[str, Decimal]] = [{} for _ in months]                  # by item, and by sale for the claims
+    by_sale: list[dict[str, Decimal]] = [{} for _ in months]
     shelf: dict[str, list] = {}
     lot = key = None
 
@@ -95,13 +118,14 @@ def report(db: Database, ctx: Context) -> dict:
         if n is not None:
             own = sum((t.cost * t.qty for t in took), Decimal(0))
             step = own + Decimal(r["charged"]) * r["qty_delta"]           # qty_delta is below zero when goods leave
-            moved[n][r["item_id"]] = moved[n].get(r["item_id"], Decimal(0)) + step
+            for of, k in ((moved[n], r["item_id"]), (by_sale[n], r["ref_id"])):
+                of[k] = of.get(k, Decimal(0)) + step
     keep()
 
     out = {**st, "today": today.isoformat(), "next": layers.next_month(today).isoformat(),
            "can_switch": ctx.is_owner and ctx.can("settings.manage"), "months": []}
     seen = []                                       # a month before the program's first sale has nothing to say
-    for m, by_item in zip(months, moved):
+    for m, by_item, claims in zip(months, moved, _claims(db, ctx.org_id, by_sale)):
         p = expenses.profit(db, ctx, m["from"].isoformat(), m["to"].isoformat())
         if not (p["invoices"] or p["cost"] or p["returns"]):
             continue
@@ -109,7 +133,7 @@ def report(db: Database, ctx: Context) -> dict:
         step = _p(sum(by_item.values(), Decimal(0)))
         out["months"].append({"month": m["month"], "from": p["from"], "to": p["to"], "revenue": p["revenue"], "cost": p["cost"],
                               "profit": p["gross_profit"], "cost_layers": p["cost"] + step, "profit_layers": p["gross_profit"] - step,
-                              "difference": -step, "unknown_cost_lines": p["unknown_cost_lines"]})
+                              "difference": -step, "claims": claims, "unknown_cost_lines": p["unknown_cost_lines"]})
 
     # the shelf: the program's own figure, and the exact step from it to the layers'
     average = {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(

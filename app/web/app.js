@@ -8136,6 +8136,13 @@ async function deliveryToCredit(saleId, reason, after) {
   } catch (er) { toast(er.message, true); }
 }
 
+// One row for each lot of a sold line: a lot sold at two costs of its own is two rows in the books (ADR-032), never two lots.
+const lotsOf = (rows) => [...rows.reduce((lots, a) => {
+  const lot = lots.get(a.batch_id);
+  if (lot) { lot.qty += a.qty; lot.returned_qty += a.returned_qty || 0; } else lots.set(a.batch_id, { ...a, returned_qty: a.returned_qty || 0 });
+  return lots;
+}, new Map()).values()];
+
 async function viewSale(id) {
   const s = await api(`/api/sales/${id}`);
   const can = (p) => ME?.permissions?.includes(p);
@@ -8186,7 +8193,7 @@ async function viewSale(id) {
       <td class="num">${l.official_prices.map((p) => money(p.gross)).join("<br>")}</td>
       <td class="num">${money(l.discount)}${l.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(l.invoice_share)}</div>` : ""}</td>
       <td class="num">${money(l.line_total ?? l.net)}</td>
-      <td class="muted">${l.allocations.map((a) => `${esc(a.expiry_date ? dmy(a.expiry_date.slice(0, 7)) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
+      <td class="muted">${lotsOf(l.allocations).map((a) => `${esc(a.expiry_date ? dmy(a.expiry_date.slice(0, 7)) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
       ${s.status === "completed" && can("sales.return") && !courierPending ? `<td>${returnable(l) ? `<input type="number" min="0" max="${returnable(l)}" step="1" value="" placeholder="0" inputmode="numeric" data-ret="${l.id}" class="narrow">
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
@@ -14771,14 +14778,15 @@ async function viewCostPerLot() {
     const on = R.state === "on";
     $("#cplBox").innerHTML = `<div class="tablewrap"><table id="cplTotals"><thead><tr><th></th><th>بالمتوسط</th><th>كل علبة بخصمها</th><th>الفرق</th></tr></thead><tbody>
       <tr><th scope="row">قيمة الرصيد النهارده بالتكلفة</th><td class="num">${on ? "—" : money(R.shelf.value)}</td><td class="num">${money(R.shelf.value_layers)}</td>${on ? "<td>—</td>" : step(R.shelf.difference)}</tr>
-      ${R.months.map((m, i) => `<tr><th scope="row">${title(m, i)}</th><td class="num">${money(m.profit)}</td><td class="num">${money(m.profit_layers)}</td>${step(m.difference)}</tr>`).join("")}</tbody></table></div>
+      ${R.months.map((m, i) => `<tr><th scope="row">${title(m, i)}</th><td class="num">${money(m.profit)}</td><td class="num">${money(m.profit_layers)}</td>${step(m.difference)}</tr>${
+        m.claims.map((c) => `<tr><th scope="row"><span>فرق مطالبة</span> ${esc(c.title)} <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td>—</td><td>—</td>${step(c.difference)}</tr>`).join("")}`).join("")}</tbody></table></div>
       ${R.shelf.estimated_units ? `<p class="muted"><b>${R.shelf.estimated_units}</b> <span>وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.</span></p>` : ""}
       ${R.items.length ? `<h2 class="mt">أكتر أصناف بتفرق</h2><p class="muted"><span>المعروض</span> <b>${R.items.length}</b> <span>من أصل</span> <b>${R.changed_items}</b>. <span>النسبة بين القوسين خصم الشراء بعد البونص والضريبة.</span></p>
-      <div class="tablewrap"><table id="cplItems"><thead><tr><th>الصنف</th><th>الرصيد</th>${on ? "" : "<th>متوسط العلبة</th>"}<th>العلب اللي على الرف: اللي هتطلع الأول فوق</th>${on ? "" : "<th>فرق قيمة الرصيد</th>"}${R.months.map((m) => `<th><span>فرق ربح</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th>`).join("")}</tr></thead><tbody>
-      ${R.items.map((x) => `<tr class="clickable" data-go="${esc(x.item_id)}"><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x)) || "0"}</td>${on ? "" : `<td class="num">${x.average_pack == null ? "—" : money(x.average_pack)}${x.average_discount_bp == null ? "" : ` (<bdi>${offTxt(x.average_discount_bp)}</bdi>)`}</td>`}
-        <td>${x.boxes.map((b) => `<div>${boxWords(b, x)}${boxFrom(b)}</div>`).join("") || `<span class="muted">لا يوجد رصيد</span>`}${x.more ? `<div class="muted"><span>وكمان</span> ${esc(fmtStock(x.more, x))}</div>` : ""}</td>
-        ${on ? "" : step(x.shelf_difference)}${x.profit_difference.map(step).join("")}</tr>`).join("")}</tbody></table></div>`
-        : `<p class="muted mt">الطريقتين بيدّوا نفس الأرقام: مفيش صنف متجاب بأكتر من تكلفة.</p>`}`;
+      <div class="tablewrap"><table id="cplItems"><thead><tr><th>الصنف</th><th>الرصيد</th>${on ? "" : "<th>فرق قيمة الرصيد</th>"}${R.months.map((m) => `<th><span>فرق ربح</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th>`).join("")}${on ? "" : "<th>متوسط العلبة</th>"}<th>العلب اللي على الرف: اللي هتطلع الأول فوق</th></tr></thead><tbody>
+      ${R.items.map((x) => `<tr class="clickable" data-go="${esc(x.item_id)}"><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x)) || "0"}</td>${on ? "" : step(x.shelf_difference)}${x.profit_difference.map(step).join("")}
+        ${on ? "" : `<td class="num">${x.average_pack == null ? "—" : money(x.average_pack)}${x.average_discount_bp == null ? "" : ` (<bdi>${offTxt(x.average_discount_bp)}</bdi>)`}</td>`}
+        <td>${x.boxes.map((b) => `<div>${boxWords(b, x)}${boxFrom(b)}</div>`).join("") || `<span class="muted">لا يوجد رصيد</span>`}${x.more ? `<div class="muted"><span>وكمان</span> ${esc(fmtStock(x.more, x))}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+        : `<p class="muted mt">${on ? "مفيش مقارنة لأيام ما بعد الفتح: كل التقارير بتكلفة كل علبة من فاتورتها." : "الطريقتين بيدّوا نفس الأرقام: مفيش صنف متجاب بأكتر من تكلفة."}</p>`}`;
     $("#cplBox").querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
   };
   const load = async () => {
@@ -14794,9 +14802,10 @@ async function viewCostPerLot() {
     return { title: "التكلفة: كل علبة بخصمها", subtitle: dmyDay(R.today), el: $("#cplBox"), sheets: [
       { name: "الملخص", columns: [Tx("البيان"), M("بالمتوسط"), M("كل علبة بخصمها"), M("الفرق")],
         rows: [["قيمة الرصيد النهارده بالتكلفة", R.shelf.value, R.shelf.value_layers, on ? null : R.shelf.difference],
-          ...R.months.map((m) => [`مجمل الربح في ${expMonth(m.month)}`, m.profit, m.profit_layers, m.difference])] },
-      { name: "أكتر أصناف بتفرق", columns: [Tx("الصنف"), N("الرصيد بالوحدة"), M("متوسط العلبة"), Tx("العلب اللي على الرف"), M("فرق قيمة الرصيد"), ...R.months.map((m) => M(`فرق ربح ${expMonth(m.month)}`))],
-        rows: R.items.map((x) => [x.name_en || x.name_ar, x.qty, x.average_pack, x.boxes.map((b) => words(b, x)).join("، "), on ? null : x.shelf_difference, ...x.profit_difference]) }] };
+          ...R.months.flatMap((m) => [[`مجمل الربح في ${expMonth(m.month)}`, m.profit, m.profit_layers, m.difference],
+            ...m.claims.map((c) => [`فرق مطالبة ${c.title} ${expMonth(m.month)}`, null, null, c.difference])])] },
+      { name: "أكتر أصناف بتفرق", columns: [Tx("الصنف"), N("الرصيد بالوحدة"), M("فرق قيمة الرصيد"), ...R.months.map((m) => M(`فرق ربح ${expMonth(m.month)}`)), M("متوسط العلبة"), Tx("العلب اللي على الرف")],
+        rows: R.items.map((x) => [x.name_en || x.name_ar, x.qty, on ? null : x.shelf_difference, ...x.profit_difference, x.average_pack, x.boxes.map((b) => words(b, x)).join("، ")]) }] };
   });
   await load();
 }
