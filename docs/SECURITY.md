@@ -161,6 +161,19 @@ choice can be made later without repeating the analysis.
   from the shop network (a phone cannot delete the Secure cookie of the other connection, so an old one would
   come back with the old person's rights); this PC's own sessions stay. No HSTS is sent: a year on an address that may be a name
   would block going back to plain, and this program has to switch both ways.
+- **Opening by a code (23/12/2026):** the network screen shows a square code; the phone's own camera opens
+  `http://<PC>:8000/phone?k=<ticket>`. That page and its two files are the only thing the shop network gets in plain
+  while https is on: no sign-in, no cookie, nothing of the pharmacy. The certificate is handed over there with a ticket
+  only: 128 random bits, a quarter of an hour, in memory, made for whoever may change these settings while the screen is
+  open; without it 404 (`app/core/phone_link.py`, `tests/test_open_by_code.py`). Not solved, and true of every authority
+  of one's own: the phone takes the certificate over the shop's Wi-Fi before it can check anything, so somebody who
+  already sits inside that network and rewrites its traffic in that minute could hand it another one. Whoever fears
+  that copies the file by cable (the same screen, «التفاصيل»). The PC's own name (`<name>.local`, which Windows answers
+  for since 1703) is in the certificate and in the Host check beside the addresses, and the page prefers it when the
+  phone can find it, so a router that gives the PC another number changes nothing for that phone; for the others the
+  certificate is made again for the new address within a minute, from the same authority, without a restart.
+  «اسمح للهواتف» asks Windows (its own question, on the PC's screen, from this PC only) for one inbound rule: these two
+  TCP ports, `remoteip=localsubnet`.
 - **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
   extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,
   172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, fe80::/10 and ::1/128, the same ranges

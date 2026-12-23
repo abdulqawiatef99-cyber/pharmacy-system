@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="phone-ways" content="{{ways}}">
+  <meta name="phone-secure" content="{{secure}}">
+  <title>البرنامج على هذا الهاتف</title>
+  <link rel="stylesheet" href="/phone/phone.css">
+</head>
+<body data-kind="{{kind}}">
+  <main>
+    <h1>البرنامج على هذا الهاتف</h1>
+    <p id="wait" role="status">لحظة، نتأكد من الاتصال…</p>
+    <section id="ready" hidden>
+      <p class="ok">✓ هذا الهاتف جاهز.</p>
+      <p><a class="btn" id="open" href="/">افتح البرنامج</a></p>
+    </section>
+    <section id="cert" hidden>
+      <p><b>ثلاث خطوات، مرة واحدة لهذا الهاتف:</b></p>
+      <ol>
+        <li><a class="btn" id="ca" href="{{ca}}">نزّل شهادة الصيدلية</a>
+          <p class="iphone">إذا سألك الهاتف عن «ملف تعريف»، اضغط «السماح».</p></li>
+        <li class="android">افتح <b>إعدادات</b> الهاتف، واكتب في البحث: <b>شهادة CA</b> (بالإنجليزية <b dir="ltr">CA certificate</b>).
+          اختر «التثبيت على أي حال»، ثم الملف <b dir="ltr">pharmacy-root-ca.crt</b> من «التنزيلات».
+          <p class="muted">يطلب الهاتف رقم قفل الشاشة، ويقول إن الشبكة قد تكون مراقبة: هذا الكلام يظهر مع أي شهادة، وهذه شهادة صيدليتك.</p></li>
+        <li class="iphone">افتح <b>الإعدادات</b>، ثم «تم تنزيل ملف التعريف»، ثم «تثبيت». بعدها: عام ← حول ← إعدادات الثقة بالشهادات، وشغّل شهادة الصيدلية.</li>
+        <li>ارجع إلى هذه الصفحة: يفتح البرنامج وحده.</li>
+      </ol>
+    </section>
+    <section id="old" hidden>
+      <p><b>انتهت مدة هذا الكود.</b> على كمبيوتر الصيدلية افتح «البرنامج والنسخ الاحتياطي»، ثم «الهاتف المحمول على شبكة الصيدلية»، وامسح الكود الجديد.</p>
+    </section>
+  </main>
+  <script src="/phone/phone.js"></script>
+</body>
+</html>
