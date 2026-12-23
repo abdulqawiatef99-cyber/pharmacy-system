@@ -129,6 +129,20 @@ class TestTheOtherReaders(Ledger):
         self.fix(self.it, 24)
         self.assertEqual((one()["sold_60d"], one()["suggest_base"]), (12 * 24, 6 * 24))
 
+    def test_shortages_after_more_came_back_than_was_sold(self):
+        """90 of the old units of a box of 24 came back from sales older than the 60 days, then the card was corrected to one
+        and 60 were sold: 60 less 3.75 boxes is 56, and an item that is sold out is in the list for it (Codex on 941)."""
+        it = self.item("Zanback 24 tab", public_price=2400, pack_size=24)
+        day = lambda n: (self.today - timedelta(days=n)).isoformat()                                  # noqa: E731
+        self.move(it, 24 * 60 + 6, day(90), "opening")
+        self.move(it, 90, day(20), "sale_return")
+        self.fix(it, 1)
+        self.move(it, -60, day(3))
+        left = self.db.one("SELECT sum(qty) q FROM stock_balances WHERE item_id=?", (it,))["q"]
+        self.move(it, -left, day(2), "damage")
+        row = next(r for r in suppliers.shortages(self.db, self.ctx) if r["id"] == it)
+        self.assertEqual((row["sold_60d"], row["reasons"], row["suggest_base"]), (56, ["sold_out"], 28))
+
 
 class TestTheNextPurchase(PlanBase):
     def invoice(self, item, net):

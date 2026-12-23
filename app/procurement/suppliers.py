@@ -336,6 +336,8 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     ctx.require("inventory.read")
     day = today or local_today()
     since = local_day_bounds(day - timedelta(days=60))[0]
+    # what was sold before an item's pack was corrected, in the units of today's pack: whole units to add to the ledger's own
+    before = [(item_id, floor(more + Fraction(1, 2))) for (item_id, _), more in repack.sold_before(db, ctx, since).items()]
     # stock: what can still be sold (expired lots are not on the shelf, as in the order plan); sold: this
     # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
     rows = db.all(
@@ -345,7 +347,8 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? GROUP BY sb.item_id),"
         " w AS MATERIALIZED (SELECT item_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
         "  AND movement_type IN ('sale','sale_return') AND created_at>=?),"
-        " sold AS (SELECT item_id, -sum(qty_delta) q FROM w GROUP BY item_id)"
+        " sold AS (SELECT item_id, -sum(qty_delta) q FROM (SELECT item_id, qty_delta FROM w UNION ALL"
+        "  SELECT json_extract(value,'$[0]'), -json_extract(value,'$[1]') FROM json_each(?)) GROUP BY item_id)"
         " SELECT i.id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.pack_unit_name, i.min_stock, i.max_stock,"
         "  i.shortage_at, i.location, i.public_price, coalesce(st.q,0) stock, coalesce(st.x,0) expired,"
         "  max(coalesce(sold.q,0),0) sold_60d"
@@ -355,7 +358,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         " AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
-        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since, ctx.org_id))
+        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since, json.dumps(before), ctx.org_id))
     # one pass over the invoices for every item together: asked item by item inside the list's own query, it read all
     # the invoices once per item (3 seconds after four months of purchases, and more every month)
     last = {r["item_id"]: r["name"] for r in db.all(
@@ -363,11 +366,9 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         " JOIN suppliers sp ON sp.id=p.supplier_id WHERE p.org_id=? AND p.branch_id=? AND p.status='approved'"
         " AND pl.item_id IN (SELECT value FROM json_each(?)) ORDER BY p.approved_at, p.rowid",
         (ctx.org_id, ctx.branch_id, json.dumps([r["id"] for r in rows])))}
-    more = repack.sold_before(db, ctx, since, item_ids=[r["id"] for r in rows])       # before a pack was corrected
     out = []
     for r in rows:
         d = dict(r)
-        d["sold_60d"] = max(0, floor(d["sold_60d"] + more.get((d["id"], ""), 0) + Fraction(1, 2)))
         d["reasons"] = [x for x, ok in (("marked", d["shortage_at"]), ("below_min", d["min_stock"] and d["stock"] <= d["min_stock"]),
                                         ("sold_out", d["stock"] <= 0 and d["sold_60d"] > 0)) if ok]
         target = d["max_stock"] or (d["min_stock"] * 2 if d["min_stock"] else d["sold_60d"] // 2)
