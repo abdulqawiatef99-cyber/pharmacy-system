@@ -3,6 +3,7 @@ import unittest
 
 from app.core import people, security
 from app.core.errors import Unauthorized
+from tests.helpers import OWNER_PW
 from tests.test_api import APICase, H
 
 WAYS = ("7391", "٧٣٩١", "۷۳۹۱")
@@ -11,7 +12,7 @@ WAYS = ("7391", "٧٣٩١", "۷۳۹۱")
 class TestPinDigits(APICase):
     def setUp(self):
         super().setUp()
-        self.uid = people.add_user(self.db, self.ctx, username="ph1", full_name="صيدلي", password="Sea-Glass-4417", role_code="pharmacist", pin="8642")
+        self.uid = people.add_user(self.db, self.ctx, username="ph1", full_name="صيدلي", password=OWNER_PW, role_code="pharmacist", pin="8642")
 
     def right(self, typed):
         try:
