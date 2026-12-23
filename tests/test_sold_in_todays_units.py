@@ -17,8 +17,8 @@ class TestAPackCorrectedAfterItsSales(PlanCase):
         super().setUp()
         self.call("POST", "/api/cash/open", 201, json={"opening_cash": 100000})
 
-    def item(self, pack, stock, price=24000):
-        i = cat.create_item(self.db, self.ctx, {"name_en": f"Probe Sachet {pack}", "pack_size": pack, "public_price": price})
+    def item(self, pack, stock, price=24000, name="Probe"):
+        i = cat.create_item(self.db, self.ctx, {"name_en": f"{name} Sachet {pack}", "pack_size": pack, "public_price": price})
         with self.db.transaction():
             lot = inv.get_or_create_batch(self.db, self.ctx, i, "S1", self.expiry)
             inv.post_movement(self.db, self.ctx, item_id=i, qty_delta=stock, batch_id=lot, movement_type="purchase", unit_cost=Decimal("1"))
@@ -53,9 +53,20 @@ class TestAPackCorrectedAfterItsSales(PlanCase):
         repack.correct_pack(self.db, self.ctx, item, 24, "العلبة 24 كيس", base_unit_name="كيس")
         self.assertEqual((self.best(item, days[0]), self.best(item, *days)), ((72, 72000), (48, 48000)))
 
+    def row(self, item):
+        r = self.call("GET", f"/api/reports/sales?from={self.today}&to={self.today}")
+        return next((x["qty"], x["pack_size"], x["base_unit_name"]) for x in r["top_items"] if x["item_id"] == item)
+
     def test_corrected_downwards(self):
-        """A sachet of a box of 24, once the card says «box of 1», is a part of a unit: never written as nothing sold."""
-        item = self.item(24, 49)
-        self.sell(item, units=1)
-        repack.correct_pack(self.db, self.ctx, item, 1, "بيتباع بالعلبة")
-        self.assertEqual((self.best(item), self.table()), ((1, 1000), (1, 1000)))
+        """Codex on 955 and 956: a sachet of a box of 24, once the card says «box of 1», is no whole box. It stays one unit of a box
+        of 24, and 36 of them a box and 12 units, never two boxes; with a box sold after it, 60. No quantity is ever rounded."""
+        for name, sachets, boxes_after, want in (("Alfazone", 1, 0, (1, 24, None)), ("Betacort", 36, 0, (36, 24, None)),
+                                                 ("Gammavit", 36, 1, (60, 24, None)), ("Deltaram", 48, 1, (3, 1, "علبة"))):
+            with self.subTest(sachets=sachets, boxes_after=boxes_after):
+                before = self.table()[0]
+                item = self.item(24, 24 * 5 + sachets, name=name)
+                self.sell(item, units=sachets)
+                repack.correct_pack(self.db, self.ctx, item, 1, "بيتباع بالعلبة", base_unit_name="علبة")
+                if boxes_after:
+                    self.sell(item, packs=boxes_after)
+                self.assertEqual((self.row(item), self.table()[0] - before), (want, want[0]))
