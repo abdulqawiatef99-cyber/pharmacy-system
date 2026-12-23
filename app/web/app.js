@@ -10561,7 +10561,10 @@ function posChoose(id, reveal = true) {
   posMark(reveal);
 }
 for (const on of ["focusin", "pointerdown"]) {
-  app.addEventListener(on, (e) => { const id = posRowId(e.target.closest?.("#posCart tbody tr")); if (id && id !== POS_SEL_ID) posChoose(id, false); });
+  app.addEventListener(on, (e) => {
+    const id = e.target.closest?.("button") ? null : posRowId(e.target.closest?.("#posCart tbody tr"));      // a button does its own work and moves nothing
+    if (id && id !== POS_SEL_ID) posChoose(id, false);
+  });
 }
 function revealCartRow(row) {
   if (!row) return;
@@ -11378,7 +11381,7 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
       if (one) one.click(); else if (rows.length) custMark(rows[0]);
     }
   });
-  cust.addEventListener("input", (e) => { custAsked = custSearch(e.target.value.trim()).catch((er) => toast(er.message, true)); });
+  $("#posCust").addEventListener("input", (e) => { custAsked = custSearch(e.target.value.trim()).catch((er) => toast(er.message, true)); });
   const custSearch = async (v) => {
     const mine = ++custSeq;
     if (v.length < 2) { $("#posCustRes").innerHTML = ""; return; }
