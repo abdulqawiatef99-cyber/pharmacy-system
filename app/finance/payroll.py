@@ -46,8 +46,8 @@ def status(db: Database, ctx: Context) -> dict:
 def check(db: Database, ctx: Context, action: str, source: str = "pc") -> dict:
     if action not in ("in", "out"):
         raise ValidationFailed("العملية غير صحيحة")
-    st = status(db, ctx)
     with db.transaction():
+        st = status(db, ctx)         # read under the write lock: the counter and the phone at one moment opened two rows (#268)
         if action == "in":
             if st["open"]:
                 raise Conflict("أنت مسجل حضورًا بالفعل", code="already_in")

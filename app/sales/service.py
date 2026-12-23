@@ -410,7 +410,17 @@ RETURN_ACTIVITY = (
 )
 
 
+def day_refunds(db: Database, org: str, branch: str, start: str, end: str) -> dict:
+    """What was refunded in the period, by the day of the return: this program's invoices, and the old program's."""
+    from .estock_returns import day_returns
+    r = dict(db.one("SELECT coalesce(sum(r.total),0) total, coalesce(sum(r.rounding),0) rounding" + RETURN_ACTIVITY,
+                    (org, branch, start, end)))
+    r["total"] += sum(x["refund"] for x in day_returns(db, org, branch, start, end))
+    return r
+
+
 def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -> tuple[Decimal, int]:
+    from .estock_returns import day_returns
     ids = [r["sale_id"] for r in db.all("SELECT DISTINCT r.sale_id" + RETURN_ACTIVITY, (org, branch, start, end))]
     history = returns_history(db, org, ids, dated=True)
     cost, unknown = Decimal(0), 0
@@ -432,6 +442,9 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
                     cost += Decimal(a["unit_cost"]) * n
                 elif n and sold_at < start:
                     unknown += 1      # same-day sales already count these allocations
+    for x in day_returns(db, org, branch, start, end):
+        cost += x["cost"]
+        unknown += x["unknown"]
     return cost, unknown
 
 
@@ -2787,8 +2800,7 @@ class Sales:
                         " coalesce(sum(on_credit),0) credit, coalesce(sum(rounding),0) rounding"
                         " FROM sales WHERE org_id=? AND branch_id=?"
                         " AND status='completed' AND completed_at>=? AND completed_at<?", p)
-        refunds = self.db.one("SELECT coalesce(sum(r.total),0) total, coalesce(sum(r.rounding),0) rounding"
-                              + RETURN_ACTIVITY, p)
+        refunds = day_refunds(self.db, *p)
         out = dict(r)
         out["day"] = day.isoformat()
         out["refund_total"] = refunds["total"]
