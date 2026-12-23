@@ -150,11 +150,12 @@ class RightItemRightLine(APICase):
         self.assertIsNone(get("Strength")["gone"])                           # it has its own on the shelf
         self.assertIsNone(get("Neoutdated")["gone"])
         with self.db.transaction():
-            self.db.execute("UPDATE items SET status='suspended' WHERE name_en LIKE 'Neoutdated%'")
+            other = self.db.one("SELECT b.id, b.item_id FROM batches b JOIN items i ON i.id=b.item_id WHERE i.name_en LIKE 'Neoutdated%'")
+            inv.post_movement(self.db, self.ctx, item_id=other["item_id"], qty_delta=-6, batch_id=other["id"], movement_type="adjustment", unit_cost=Decimal("5"))
         alone = get("Outdated")                                              # expired, and nothing else to show: still said
         self.assertEqual((name(alone["gone"]), alone["items"]), ("Outdated", []))
         first = self.c.get("/api/items?q=Outdated&limit=8&stock=first", headers=H).json()
-        self.assertEqual([name(r) for r in first], ["Outdated"])             # whoever does not ask for it loses no answer
+        self.assertEqual([name(r) for r in first], ["Outdated", "Neoutdated"])      # whoever does not ask for it loses no answer
 
     def test_the_marked_strength_is_sold_and_delete_takes_out_the_line_he_is_on(self):
         out = run_node(self, LINES, "owner", OWNER_PW, *self.codes)
