@@ -581,12 +581,15 @@ table.inv tfoot td { font-weight: 700; border-top: 2px solid var(--ink); backgro
 .lotpick::after { content: "▾"; }
 .lotpick.tied { border-color: currentColor; }
 /* the price in a sale line, for who may change it for this invoice alone */
-.pricepick { border: 1px dashed transparent; border-radius: 8px; background: none; color: inherit; font: inherit; padding: 2px 6px; cursor: pointer; }
+.pricepick { border: 1px dashed transparent; border-radius: 8px; background: none; color: inherit; font: inherit; padding: 0 3px; margin-inline: -4px; white-space: nowrap; cursor: pointer; }
 .pricepick:hover, .pricepick:focus-visible { border-color: var(--brand); background: var(--brand-soft); }
 .pricepick.changed { border: 1px solid var(--warn); background: var(--warn-bg); color: var(--warn); font-weight: 700; }
 .pricedlg { min-width: min(430px, 94vw); }
 .pricedlg .row { align-items: center; }
-@media (max-width: 700px) { #posCart .pricepick { min-block-size: 44px; min-inline-size: 44px; } }
+@media (max-width: 700px) {
+  #app #posCart .pricepick { min-block-size: 44px; min-inline-size: 44px; margin-block: -11px; padding-block: 11px; background-clip: content-box; border-color: transparent; }
+  #app #posCart .pricepick.changed { text-decoration: underline; }
+}
 .lotdlg { min-width: min(460px, 94vw); }
 .lotbtn { display: grid; grid-template-columns: 5.5em 1fr auto minmax(4.5em, auto); gap: 12px; align-items: center; width: 100%; min-height: 44px; margin-block: 4px;
   padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); text-align: start; cursor: pointer; }

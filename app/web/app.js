@@ -299,6 +299,7 @@ const I18N_FULL_TEXT = [
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
+  [/سعر الـ(\S+) \(ج\)/g, "Price of the $1 (EGP)"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
   [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
   [/غير موجود عند: (.*)/g, "Not available at: $1"],
@@ -10183,8 +10184,9 @@ function salePriceQty(p, it) {
 }
 function linePrice(l) {
   const prices = l.official_prices || [];
-  return prices.length === 1 ? money(prices[0].price) :
+  const text = prices.length === 1 ? money(prices[0].price) :
     prices.map((p) => `${salePriceQty(p, l.item)} × ${money(p.price)}`).join("<br>");
+  return typeof linePriceCell === "function" ? linePriceCell(l, text) : text;      // a press on it changes it, for whoever has the right
 }
 // One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
 // last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
@@ -11039,10 +11041,10 @@ async function pickLot(l) {
 // The price of a box for this line of this invoice alone (owner 23/12/2026): a press on the price in the line, for who has the
 // right. The shelf is never repriced from here: «غيّره على الرف كمان» opens the item's own price change, as it is today.
 const canPrice = () => ME.permissions.includes("sales.price") && SALE?.stock_owner !== "hospital";
-function linePriceCell(l) {
+function linePriceCell(l, text) {
   const was = l.price_set == null ? "" : `<div class="muted small price-was"><span>المسجل</span> <s>${l.price_was == null ? "—" : money(l.price_was)}</s></div>`;
-  if (!canPrice()) return linePrice(l) + was;
-  return `<button type="button" class="pricepick ${was ? "changed" : ""}" data-price-pick="${esc(l.id)}" title="اضغط لتغيير السعر في هذه الفاتورة وحدها">${linePrice(l) || "—"}</button>${was}`;
+  if (!canPrice()) return text + was;
+  return `<button type="button" class="pricepick ${was ? "changed" : ""}" data-price-pick="${esc(l.id)}" title="اضغط لتغيير السعر في هذه الفاتورة وحدها">${text || "—"}</button>${was}`;
 }
 function priceDialog(l) {
   const sid = SALE.id, it = l.item, unit = it.pack_size > 1 ? packName(it) : unitName(it);
@@ -11250,7 +11252,7 @@ function renderCart(findings = null) {
             <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" placeholder="0" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
           ${packAsk(l.item) && canFixPack()
             ? `<button type="button" class="btn small secondary" data-cart-pack="${esc(l.id)}">${PACK_QUESTIONS[packAsk(l.item)][0]}</button>` : ""}</td>
-        <td class="num c-price">${linePriceCell(l)}</td>
+        <td class="num c-price">${linePrice(l)}</td>
         <td class="c-exp">${lineLots(l)}</td>
         <td class="c-disc">${l.discount_source === "contract" ? `<span class="chip" title="خصم التعاقد">🤝 ${pct(l.discount_bp)}%</span>` : canDisc ? discFields(l)
           : l.discount_amount ? `${money(l.discount_amount)} ج` : l.discount_bp ? `${pct(l.discount_bp)}%` : `<button class="btn small secondary" data-askdisc="${esc(l.id)}">خصم</button>`}${l.invoice_share ? `<div class="muted small" title="نصيبه من الخصم على الفاتورة">+ ${money(l.invoice_share)}</div>` : ""}</td>
