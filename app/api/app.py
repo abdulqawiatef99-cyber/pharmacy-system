@@ -22,6 +22,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Hashable
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -41,7 +42,7 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..catalog.last_price import add_last_prices
-from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people, uploads
+from ..core import accounts, login_attempts, approval_words, approvals, audit, idempotency, notify, people, uploads
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
@@ -821,14 +822,28 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                      + registers.replay_scope(ctx_of(req))).hexdigest()
         return approvals.Intent(key, fingerprint)
 
-    async def _approval_summary(req: Request) -> dict:
-        summary = {"method": req.method, "target": req.url.path}
-        if req.headers.get("content-type", "").partition(";")[0].lower() != "application/json":
-            return summary
+    async def _reads_invoice(req: Request) -> str | None:
+        """The address of the invoice a request only looks at. The figures of a return (`preview`) come by a POST that is
+        run and rolled back: they are a read of that invoice, so the approval that opened it covers them and no other
+        one is asked for. The save is never one: it takes a PIN of its own, bound to its exact bytes."""
+        m = re.fullmatch(r"(/api/sales/[^/]+)/(?:return|exchange)", req.url.path) if req.method == "POST" else None
+        if not m:
+            return None
         try:
-            payload = json.loads(await _read_body(req))
-        except (ValueError, UnicodeError):
-            return summary
+            sent = json.loads(await _read_body(req))
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+        return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
+
+    async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
+        """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
+        summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
+        payload = None
+        if not reads and req.headers.get("content-type", "").partition(";")[0].lower() == "application/json":
+            try:
+                payload = json.loads(await _read_body(req))
+            except (ValueError, UnicodeError):
+                pass
         if isinstance(payload, dict):
             for field in ("amount", "public_price", "qty", "version"):
                 if type(payload.get(field)) is int:
@@ -836,6 +851,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             lines = payload.get("lines")
             if isinstance(lines, dict) and lines and all(type(qty) is int for qty in lines.values()):
                 summary["qty"] = sum(lines.values())
+        try:
+            english = req.headers.get("x-ui-lang", "")[:2].lower() == "en"
+            summary.update(await run_in_threadpool(approval_words.describe, db, ctx_of(req), summary["method"],
+                                                   summary["target"], payload, refusal, english=english))
+        except DomainError:
+            pass                        # he may not see what it is about: the box names the right alone, as before
+        except Exception:               # a line of words never costs the approval itself
+            log.exception("no words for the approval of %s %s", summary["method"], summary["target"])
         return summary
 
     def _may_approve(e, permission) -> bool:
@@ -971,12 +994,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         async def wrapped(req: Request):
             token = req.headers.get("x-approval", "")[:128]
             action = f"{req.method} {req.url.path}"
-            before = None
+            before = reads = None
             try:
+                reads = await _reads_invoice(req)
+                if reads:
+                    action = f"GET {reads}"
                 if token and req.url.path != "/api/approvals/check":
                     ctx = await run_in_threadpool(ctx_of, req)
-                    intent = await _approval_intent(req)
-                    if req.method not in ("GET", "HEAD") and intent is None:
+                    intent = None if reads else await _approval_intent(req)
+                    if not reads and req.method not in ("GET", "HEAD") and intent is None:
                         raise ValidationFailed(msg("api.approval_intent_required"), code="approval_intent_required")
                     if intent is not None:
                         before = await run_in_threadpool(_audit_mark, ctx)
@@ -1002,12 +1028,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
                 if (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
-                        and req.method == "GET" and approvals.eligible(ctx, permission)):
+                        and (reads or req.method == "GET") and approvals.eligible(ctx, permission)):
                     # a read is bound too: the grant is for this method, path and permission only
                     challenge = await run_in_threadpool(
                         approvals.challenge, ctx, req.state.session_token, action, permission, None)
-                    details = {**details, "summary": {"method": req.method, "target": req.url.path},
-                               "challenge": challenge}
+                    details = {**details, "summary": await _approval_summary(req, details, reads), "challenge": challenge}
                 elif (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
@@ -1017,7 +1042,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
                             approvals.challenge, ctx, req.state.session_token, action, permission, intent)
-                        details = {**details, "summary": await _approval_summary(req), "challenge": challenge}
+                        details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message
                 if req.headers.get("x-ui-lang", "")[:2].lower() == "en":     # D6: English screen, English refusal
@@ -4455,6 +4480,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise NotFound(msg("api.device_result_missing"))
         return J({"devices": device_words(req, checkout_results[key])})
 
+    def _may_see_figures(ctx, new_sid: str = ""):
+        """Whoever may open an invoice may see what a return of it would give back: nothing is written, and the save asks
+        for each right by itself, with the figures in front of whoever types his PIN. A late return used to ask for one
+        PIN to see them and a second one to save. The replacement of an exchange is opened by his own rights alone: an
+        approval for one invoice shows nothing of another."""
+        if new_sid:
+            Sales(db).get(replace(ctx, approver_permissions=frozenset()), new_sid)
+        seen = approvals.SEEN_BEFORE_THE_SAVE | ({"sales.return_others"} if ctx.can("sales.totals") else set())
+        return replace(ctx, approver_permissions=ctx.approver_permissions | seen)
+
     @handler
     async def sales_return(req):
         ctx = await run_in_threadpool(ctx_of, req)
@@ -4465,6 +4500,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
+            ctx = _may_see_figures(ctx)
             return J(await run_in_threadpool(Sales(db).return_quote, ctx, req.path_params["id"], lines,
                                              refund_method=str(b.get("refund_method", "")),
                                              channel_id=b.get("channel_id")))
@@ -4488,6 +4524,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
+            ctx = await run_in_threadpool(_may_see_figures, ctx, str(b.get("new_sale_id") or ""))
             return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
                                              new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
                                              refund_method=str(b.get("refund_method", "")),

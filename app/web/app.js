@@ -746,12 +746,16 @@ const DEVICE = (() => { try { return localStorage.deviceName ||= newKey(); } cat
 // The owner or a manager types his PIN on this screen; the server checks it once and gives back a
 // token for that one action (permission + API path) for 90 seconds, on this screen only (cleared when
 // leaving it). The PIN itself is never kept (#137).
-let APPROVAL = null;
+// OPENED: the approval that opened someone else's invoice stays beside the one of its return, for as long as that page
+// is open: the figures of the return and the page drawn again after it are that invoice, read again.
+let APPROVAL = null, OPENED = null;
 const approvalHeaders = (action, operation) => {
-  if (APPROVAL && APPROVAL.until > Date.now()) return APPROVAL.action === action && APPROVAL.operation === operation ? { "X-Approval": APPROVAL.token } : {};
-  APPROVAL = null; return {};
+  if (APPROVAL && APPROVAL.until <= Date.now()) APPROVAL = null;
+  if (OPENED && OPENED.until <= Date.now()) OPENED = null;
+  if (APPROVAL && APPROVAL.action === action && APPROVAL.operation === operation) return { "X-Approval": APPROVAL.token };
+  return OPENED && OPENED.action === action && operation === undefined ? { "X-Approval": OPENED.token } : {};
 };
-window.addEventListener("hashchange", () => { APPROVAL = null; });
+window.addEventListener("hashchange", () => { APPROVAL = OPENED = null; });
 
 // Owner request 31: a new item that looks like one already there. The warning names the existing item; adding it
 // anyway is the owner's or a manager's call (items.add_duplicate), anyone else is told so before his PIN is asked.
@@ -809,6 +813,9 @@ function takeLoginPrefill() {
   } catch { return null; }
 }
 async function askApproval(details, message, method, path, operation) {
+  const summary = details?.summary;
+  // the PIN opens what the server says it opens: the figures of a return are a read of its invoice, not the return
+  if (summary?.method === "GET") { method = "GET"; path = summary.target; operation = undefined; }
   // only who really holds what is asked (a discount: whose own limit covers it); ownerOnly: no manager holds it
   let list = [], ownerOnly = false;
   try {
@@ -822,17 +829,20 @@ async function askApproval(details, message, method, path, operation) {
   }
   let dlg = $("#approveDlg");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "approveDlg"; document.body.append(dlg); }
-  const summary = details?.summary;
-  const facts = summary ? [
-    summary.amount == null ? null : `المبلغ: ${money(summary.amount)} ج`,
-    summary.public_price == null ? null : `السعر: ${money(summary.public_price)} ج`,
-    summary.qty == null ? null : `الكمية: ${summary.qty}`,
-  ].filter(Boolean) : [];
+  // what he approves, in the server's words; an action the server has no words for shows the figures it carries
+  const facts = summary?.facts || [
+    summary?.amount == null ? null : { label: "المبلغ", value: `${money(summary.amount)} ج` },
+    summary?.public_price == null ? null : { label: "السعر", value: `${money(summary.public_price)} ج` },
+    summary?.qty == null ? null : { label: "الكمية", value: summary.qty },
+  ].filter(Boolean);
+  // the badge says it already; and «ادخل بكلمة المرور» was the box before this one, he chose an approval there
+  const plain = details?.pin_session || message === `ليس لديك صلاحية: ${details?.label}`;
   dlg.innerHTML = `<form method="dialog" class="approve">
     <h2>يحتاج إلى موافقة</h2>
-    <p class="badge b-warn">⚠ ${esc(details?.label || message)}</p>
-    <p class="muted">${esc(message)}</p>
-    ${summary ? `<p class="small"><bdi>${esc(summary.target)}</bdi>${facts.map((fact) => ` · <span>${esc(fact)}</span>`).join("")}</p>` : ""}
+    <p class="badge b-warn">⚠ ${esc(summary?.title || details?.label || message)}</p>
+    ${plain ? "" : `<p class="muted">${esc(message)}</p>`}
+    ${facts.length ? `<table class="approve-facts"><tbody>${facts.map((f, i) => `<tr><td class="muted">${f.label === facts[i - 1]?.label ? "" : esc(f.label)}</td>
+      <td>${[f.item && bidi(upperEn(f.item)), f.at && esc(stamp(f.at)), f.value != null && `<bdi>${esc(f.value)}</bdi>`].filter(Boolean).join(" · ")}</td></tr>`).join("")}</tbody></table>` : ""}
     ${ownerOnly ? `<p class="badge b-info">ℹ المالك فقط يستطيع الموافقة على هذا</p>` : ""}
     <label class="f">من سيوافق <select name="who">${list.map((a) => `<option value="${esc(a.id)}">${esc(a.full_name)} — ${esc(a.role_name)}</option>`).join("")}</select></label>
     <label class="f">رقمه السري <input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label>
@@ -859,6 +869,7 @@ async function askApproval(details, message, method, path, operation) {
         form.pin.value = ""; form.pin.focus(); return;
       }
       APPROVAL = { id: who, action: `${method} ${path}`, operation, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
+      if (/^GET \/api\/sales\/[^/]+$/.test(APPROVAL.action)) OPENED = APPROVAL;
       dlg.close(); resolve(true);
     });
     dlg.addEventListener("cancel", () => resolve(false), { once: true });
@@ -1004,7 +1015,9 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   // A write approval uses the same operation key as the request and its retries.
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
-  Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
+  // the figures of a return write nothing: the server reads them as its invoice, under the approval that opened it
+  const reads = body?.preview === true && method === "POST" && /^(\/api\/sales\/[^/]+)\/(?:return|exchange)$/.exec(apiPath);
+  Object.assign(opts.headers, reads ? approvalHeaders(`GET ${reads[1]}`) : approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
   let r, data, ctl = null, timer = null;
   const who = ME?.user?.id;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
@@ -1054,7 +1067,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
-    APPROVAL = null;
+    APPROVAL = OPENED = null;
     // same Idempotency-Key: if the first attempt did post, the server replays it instead of posting again
     if (_approvals < API_MAX_APPROVALS) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [] });
   }
