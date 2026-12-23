@@ -1484,11 +1484,13 @@ class Sales:
     def list_drafts(self, ctx: Context) -> list[dict]:
         ctx.require("sales.create")
         out = []
-        for r in self.db.all("SELECT id, kind, created_at FROM sales WHERE org_id=? AND branch_id=? AND"
+        for r in self.db.all("SELECT * FROM sales WHERE org_id=? AND branch_id=? AND"
                              " status='draft' AND created_by=? ORDER BY created_at", (ctx.org_id, ctx.branch_id,
                                                                                     ctx.user_id)):
             n = self.db.one("SELECT count(*) c FROM sale_lines WHERE sale_id=?", (r["id"],))["c"]
-            out.append({**dict(r), "lines": n})
+            # blank: nothing of any customer is on it yet, so it may serve the next one
+            out.append({"id": r["id"], "kind": r["kind"], "created_at": r["created_at"], "lines": n,
+                        "blank": not n and r["kind"] != "delivery" and not r["customer_id"] and store_of(dict(r)) != "hospital"})
         return out
 
     def _tab_value(self, ctx: Context, sid: str, line_id: str | None = None) -> dict:

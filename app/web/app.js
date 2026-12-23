@@ -10211,14 +10211,15 @@ async function viewPos(afterCheckout = false, doneId = null) {
       api("/api/settings/receipt").catch(() => RCFG), api("/api/settings/ui").catch(() => ME.ui),
     ]);
   }
-  // after a sale that was the only open invoice, the next empty one is asked for together with the list
-  // (one wait instead of two)
+  // The next customer gets an empty invoice. The one that waits used to come back by itself after a sale, and the next
+  // customer's box went on it (23/12/2026): it stays in its tab, coloured, until he presses it (or Ctrl+Tab).
+  // After a sale that was the only open invoice, the empty one is asked for together with the list (one wait instead of two)
   const alone = afterCheckout && doneId && POS.tabsUser === ME.user.id && POS.tabs?.length === 1 && POS.tabs[0].id === doneId;
   const [tabs, fresh] = await Promise.all([api("/api/sales/drafts").then((r) => r.drafts),
     alone && !SALE ? api("/api/sales", { method: "POST", body: {} }) : null]);
   if (fresh) { SALE = fresh; keepDraftHere(); POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; }
   if (!SALE || SALE.status !== "draft" || !tabs.some((d) => d.id === SALE.id)) {
-    if (!(fresh && SALE?.id === fresh.id)) await openDraft(draftHere(tabs)?.id);
+    if (!(fresh && SALE?.id === fresh.id)) await openDraft((afterCheckout ? tabs.filter((d) => d.blank && !d.elsewhere).at(-1) : draftHere(tabs))?.id);
     if (!tabs.some((d) => d.id === SALE.id)) tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
   }
   POS.tabs = tabs; POS.tabsUser = ME.user.id;
@@ -10302,7 +10303,7 @@ function drawPos(tabs) {
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
       <div class="pos-work">
-        <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
+        <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : d.lines ? "waits" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
       فاتورة ${i + 1}${d.kind === "delivery" ? " · توصيل" : ""} · ${d.lines ? `${d.lines} صنف` : "فارغة"}${d.elsewhere && d.id !== SALE.id ? ` · <span>على جهاز آخر</span>` : ""}
       <span class="x" data-close="${esc(d.id)}" title="أغلق هذه الفاتورة" aria-label="إغلاق">✕</span></button>`).join("")}
     <button class="tab add" id="tabNew" title="فاتورة جديدة (${esc(posKey("new_sale"))})">+ فاتورة <kbd>${esc(posKey("new_sale"))}</kbd></button></nav>
