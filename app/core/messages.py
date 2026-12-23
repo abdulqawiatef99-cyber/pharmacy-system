@@ -1588,6 +1588,10 @@ MESSAGES.update({
         "ar": "عدد الوحدات في العبوة غير صحيح: اكتب رقمًا 1 أو أكثر في خانة «عدد الوحدات في العبوة» ثم احفظ",
         "en": "The number of units in the pack is not valid: write 1 or more in the units-in-pack field, then save",
     },
+    "catalog.price_not_erased": {
+        "ar": "سعر الصنف لا يُمسح: اكتب السعر الجديد في خانة «السعر» أو أعده كما كان، ثم احفظ",
+        "en": "An item's price is not erased: write the new price in the price field, or put it back as it was, then save",
+    },
     "catalog.price_negative": {
         "ar": "السعر لا يكون بالسالب: اكتب سعرًا صفرًا أو أكثر في خانة «السعر» ثم احفظ",
         "en": "The price cannot be negative: write a price of zero or more in the price field, then save",
