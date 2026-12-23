@@ -4984,6 +4984,7 @@ window.I18N_EN = {
 "الكود ناقص — امسحه مرة أخرى أو اكتبه": "The code is incomplete — scan it again or type it",
 "امسح بالكاميرا": "Scan with the camera",
 "امسح صنف بالكاميرا": "Scan an item with the camera",
+"الكشّاف": "Light",
 "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم": "The code is on no item: scan it again or search by name",
 "⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.": "⚠ The code is on no item. Scan it again, or type the first letters of the item's name here.",
 "إذا تغيّر عنوان الكمبيوتر (بعد إعادة تشغيل الراوتر) ستجد العنوان الجديد هنا، والشهادة بتتحدث لوحدها من غير ما تلمس الموبايل.": "If the PC's address changes (after a router restart) the new address appears here, and the certificate renews itself without touching the phone.",
