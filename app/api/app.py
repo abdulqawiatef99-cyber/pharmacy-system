@@ -5413,7 +5413,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for part in (req.query_params.get("items") or "").split(",")[:200]:
             iid, _, n = part.partition(":")
             if iid:
-                wanted.append((iid, max(1, min(int(n) if n.isdigit() else 1, 500))))
+                wanted.append((iid, max(1, min(int(n) if n.isdecimal() else 1, 500))))
         e = _html.escape
         cells, refused = [], []
         for iid, n in wanted:
