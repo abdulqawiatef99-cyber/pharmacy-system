@@ -13,7 +13,7 @@ from app.sales.cash import CashDrawer
 from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
-from tests.test_api import APICase
+from tests.test_api import APICase, H
 
 CODES = ["6223001000011", "6223001000028", "6223001000035"]
 
@@ -139,6 +139,22 @@ class RightItemRightLine(APICase):
         CashDrawer(self.db).open(self.ctx, 0)
         for n, name in enumerate(("عميل تجربة أول", "عميل تجربة أول مكرر")):
             self.sales.create_customer(self.ctx, name=name, phone=f"0100000004{n}", credit_limit=50000)
+
+    def test_the_item_he_named_is_said_when_nothing_of_it_is_left(self):
+        self.http_login()
+        get = lambda q: self.c.get(f"/api/items?q={q}&limit=8&stock=only&meta=1", headers=H).json()         # noqa: E731
+        name = lambda r: r and r["name_en"].split()[0]                                                      # noqa: E731
+        got = get("Outdated")
+        self.assertEqual((name(got["gone"]), [name(r) for r in got["items"]]), ("Outdated", ["Neoutdated"]))
+        self.assertEqual(got["gone"]["expired_qty"], 6)
+        self.assertIsNone(get("Strength")["gone"])                           # it has its own on the shelf
+        self.assertIsNone(get("Neoutdated")["gone"])
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET status='suspended' WHERE name_en LIKE 'Neoutdated%'")
+        alone = get("Outdated")                                              # expired, and nothing else to show: still said
+        self.assertEqual((name(alone["gone"]), alone["items"]), ("Outdated", []))
+        first = self.c.get("/api/items?q=Outdated&limit=8&stock=first", headers=H).json()
+        self.assertEqual([name(r) for r in first], ["Outdated"])             # whoever does not ask for it loses no answer
 
     def test_the_marked_strength_is_sold_and_delete_takes_out_the_line_he_is_on(self):
         out = run_node(self, LINES, "owner", OWNER_PW, *self.codes)
