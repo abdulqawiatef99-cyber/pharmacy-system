@@ -17,7 +17,7 @@ from app.core import people
 from app.core.errors import DomainError
 from app.db import new_id
 from app.finance import expenses
-from app.inventory import adjust, layers
+from app.inventory import adjust, layers, service as inv
 from app.purchasing.service import Purchasing
 from app.reports import cost_per_lot, hikma_claim as claims, invoices, service as reports
 from tests.helpers import OWNER_PW, needs_browser, today
@@ -179,6 +179,13 @@ class TestThePage(Case):
         self.assertEqual(r["change"], {"day": today(), "step": -1000, "back": 1000})                  # 70.00 for 80.00, then 90.00 for 80.00
         self.assertEqual(r["shelf"]["value_layers"], 24000)                                           # what the three were bought at
 
+    def test_units_with_no_cost_at_all_are_told_apart(self):
+        y = self.item("Nocostin Tab")
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=y, qty_delta=5, movement_type="opening")
+        shelf = cost_per_lot.report(self.db, self.ctx)["shelf"]
+        self.assertEqual((shelf["unknown_units"], shelf["value"], shelf["value_layers"]), (5, 24000, 24000))
+
     def test_a_voided_sale_is_in_neither_way(self):
         self.s.void(self.ctx, self.sell(self.x, 2)["id"], "اتعملت بالغلط")
         self.assertEqual(cost_per_lot.report(self.db, self.ctx)["months"], [])
@@ -270,6 +277,7 @@ const { chromium } = require('playwright');
   await p.click("a[href='#/cost-per-lot']"); await p.waitForSelector('#cplItems tbody tr');
   const text = (q) => p.$$eval(q, (l) => l.map((x) => x.innerText.replace(/\s+/g, ' ').trim()));
   out.totals = await text('#cplTotals tbody tr'); out.items = await text('#cplItems tbody tr td');
+  out.box = (await text('#cplBox'))[0];
   out.wide = await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
   await p.click('[data-cpl-ask]'); out.asks = (await text('#cplSwitch'))[0];
   await p.click('[data-cpl-no]'); out.no = (await text('#cplSwitch'))[0];
@@ -314,11 +322,14 @@ class TestOnTheScreen(Served):
 
     def test_he_reads_it_and_opens_it(self):
         self.sell(self.x, 1)
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.item("Nocostin Tab"), qty_delta=5, movement_type="opening")
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         first = layers.next_month(date.today()).strftime("%d/%m/%Y")
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["totals"][0], "قيمة الرصيد النهارده بالتكلفة 163.33 165.00 +1.67")
         self.assertIn("18.33 20.00 +1.67", out["totals"][1])
+        self.assertIn("5 وحدة على الرف من غير تكلفة خالص", out["box"])
         self.assertTrue(out["totals"][2].endswith(" 0 0 —"), out["totals"])          # no discount would have been refused
         self.assertEqual(out["items"][-2], "81.67 (18.3%)")
         self.assertIn("95.00 (5%)", out["items"][-1])

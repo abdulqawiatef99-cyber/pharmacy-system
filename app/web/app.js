@@ -14789,6 +14789,7 @@ async function viewCostPerLot() {
         m.claims.map((c) => `<tr><th scope="row"><span>فرق مطالبة</span> ${esc(c.title)} <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td>—</td><td>—</td>${step(c.difference)}</tr>`).join("")}`).join("")}</tbody></table></div>
       ${R.change ? `<p class="muted">فرق أول يوم والعلب اللي رجعت مش داخل في ربح أي شهر.</p>` : ""}
       ${R.shelf.estimated_units ? `<p class="muted"><b>${R.shelf.estimated_units}</b> <span>وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.</span></p>` : ""}
+      ${R.shelf.unknown_units ? `<p class="muted"><b>${R.shelf.unknown_units}</b> <span>وحدة على الرف من غير تكلفة خالص، ومش محسوبة في أي طريقة.</span></p>` : ""}
       ${R.items.length ? `<h2 class="mt">أكتر أصناف بتفرق</h2><p class="muted"><span>المعروض</span> <b>${R.items.length}</b> <span>من أصل</span> <b>${R.changed_items}</b>. <span>النسبة بين القوسين خصم الشراء بعد البونص والضريبة.</span></p>
       <div class="tablewrap"><table id="cplItems"><thead><tr><th>الصنف</th><th>الرصيد</th>${on ? "" : "<th>فرق قيمة الرصيد</th>"}${R.months.map((m) => `<th><span>فرق ربح</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th>`).join("")}${on ? "" : "<th>متوسط العلبة</th>"}<th>العلب اللي على الرف: اللي هتطلع الأول فوق</th></tr></thead><tbody>
       ${R.items.map((x) => `<tr class="clickable" data-go="${esc(x.item_id)}"><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x)) || "0"}</td>${on ? "" : step(x.shelf_difference)}${x.profit_difference.map(step).join("")}

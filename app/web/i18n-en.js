@@ -1436,6 +1436,7 @@ window.I18N_EN = {
 "مجمل الربح لحد النهارده في": "Gross profit so far in",
 "مجمل الربح في": "Gross profit in",
 "وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.": "units on the shelf have an estimated cost: they were added with no purchase invoice, or with no cost.",
+"وحدة على الرف من غير تكلفة خالص، ومش محسوبة في أي طريقة.": "units on the shelf have no cost at all, and are counted in neither way.",
 "متوسط العلبة": "Average per box",
 "فرق قيمة الرصيد": "Stock value difference",
 "فرق ربح": "Profit difference",
