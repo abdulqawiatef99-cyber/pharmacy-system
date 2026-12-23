@@ -228,12 +228,19 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
                            details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
 
 
-def _store_owner(con, store_id) -> str:
-    """Whose goods the invoice sold: the old program kept the hospital's own goods in a store named after it («مستشفيات …»)."""
-    from ..catalog.normalize import normalize_text
-    names = [normalize_text(r.get("store_name_ar") or r.get("store_name_en"))
-             for r in _rows(con, "Stores", {"store_id": _ident(store_id)})]
-    return "hospital" if any("مستشف" in n for n in names) else "pharmacy"
+def _owner(db: Database, org_id: str, customer_id: str | None, store_id: str) -> str:
+    """Whose goods an old invoice sold. The hospital's own only when both are known: its customer is a branch the claim bills
+    (a pharmacy that never recorded a claim keeps nobody else's goods), and the move took no stock of the pharmacy's from
+    its store. The move gave its lots the store's number, «<store>-<counter>»; the store it left out was the hospital's."""
+    from ..reports import hikma_claim
+    if not customer_id or customer_id not in {v["customer_id"] for v in hikma_claim.settings(db, org_id).values()}:
+        return "pharmacy"
+    if not db.one("SELECT 1 FROM hikma_claims WHERE org_id=? LIMIT 1", (org_id,)):
+        return "pharmacy"
+    ours = db.one("SELECT 1 FROM stock_movements m JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id WHERE m.org_id=?"
+                  " AND m.ref_type='import_run' AND substr(b.batch_no,1,?)=? AND coalesce(b.owner,'pharmacy')='pharmacy' LIMIT 1",
+                  (org_id, len(store_id) + 1, f"{store_id}-"))
+    return "pharmacy" if ours or not store_id else "hospital"
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
@@ -257,7 +264,6 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         _loose_returns(con, loose, sales_id, _day(h.get("insert_date")), lines)
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
-        owner = _store_owner(con, h.get("store_id"))
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
     # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
     old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
@@ -290,8 +296,9 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     paid_cash = max(Decimal(0), (_dec(h.get("bill_cash")) or 0) - (_dec(h.get("money_change")) or 0))
     paid_cash = min(paid_cash, max(Decimal(0), net - card))
     account = max(Decimal(0), net - paid_cash - card)
-    return {"sales_id": sales_id, "day": str(h.get("insert_date") or "")[:10], "owner": owner,
-            "customer_id": customers.get(_ident(h.get("customer_id"))), "lines": out_lines,
+    cid = customers.get(_ident(h.get("customer_id")))
+    return {"sales_id": sales_id, "day": str(h.get("insert_date") or "")[:10], "customer_id": cid,
+            "owner": _owner(db, ctx.org_id, cid, _ident(h.get("store_id"))), "lines": out_lines,
             "parts": {"account": _piasters(account), "cash": _piasters(paid_cash), "card": _piasters(card)},
             "estock_refunded": sum(_piasters(_dec(b.get("total_bill_net")) or Decimal(0)) for b in back_heads)}
 
@@ -321,9 +328,10 @@ def claim_returns(db: Database, org_id: str, customer_id: str | None, lo: str, h
             continue
         goods = _goods_of(db, org_id, r["entity_id"], rec["return_id"])
         cost = sum((Decimal(m["unit_cost"] or 0) * m["qty_delta"] * 100 for m in goods), Decimal(0))
+        # a return written before the claim read them says nothing of whose goods they were: they went onto our own shelf
         out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "returned_at": r["at"], "value": account,
-                    "cost": cost * account / int(rec["refund"]), "owner": goods[0]["owner"] if goods else "pharmacy",
-                    "no_cost": any(not Decimal(m["unit_cost"] or 0) for m in goods)})
+                    "cost": cost * account / int(rec["refund"]), "owner": rec.get("owner") or "pharmacy",
+                    "no_cost": not goods or any(not Decimal(m["unit_cost"] or 0) for m in goods)})
     return out
 
 
@@ -331,9 +339,8 @@ def _goods_of(db: Database, org_id: str, sales_id: str, return_id: str) -> list:
     """The stock movements one return wrote. They name the invoice and its line, not the return, so all of the invoice's are
     dealt out to its returns in the order both were written: one for each line a return took, none for a service."""
     waiting: dict[str, list] = {}
-    for m in db.all("SELECT m.ref_line_id, m.qty_delta, m.unit_cost, coalesce(b.owner,'pharmacy') owner FROM stock_movements m"
-                    " LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id WHERE m.org_id=? AND m.ref_type=? AND m.ref_id=?"
-                    " ORDER BY m.rowid", (org_id, REF, sales_id)):
+    for m in db.all("SELECT ref_line_id, qty_delta, unit_cost FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=?"
+                    " ORDER BY rowid", (org_id, REF, sales_id)):
         waiting.setdefault(m["ref_line_id"], []).append(m)
     for rec in _records(db, org_id, sales_id):
         mine = []
@@ -470,7 +477,10 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             l = inv["lines"][str(k)]
             if l["is_service"]:
                 continue
-            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], l["batch_no"], l["expiry"],
+            no = l["batch_no"]
+            if inv["owner"] == "hospital" and not no and not l["expiry"]:
+                no = f"HK-{sales_id}-{k}"          # goods with neither would fall among our own untracked stock
+            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], no, l["expiry"],
                                                 "day" if l["expiry"] else None, owner=inv["owner"])
             inventory.post_movement(db, ctx, item_id=l["item_id"], qty_delta=q, movement_type="sale_return",
                                     batch_id=bid, unit_cost=l["unit_cost"], ref_type=REF, ref_id=sales_id,
@@ -492,5 +502,5 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
                      after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
-                            "customer_id": inv["customer_id"]})
+                            "customer_id": inv["customer_id"], "owner": inv["owner"]})
     return out

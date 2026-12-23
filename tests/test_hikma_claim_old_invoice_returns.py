@@ -19,10 +19,11 @@ from tests.helpers import today
 from tests.test_estock_returns import tables
 
 
-def old_invoices():
-    """Of the branch with code 50: 200 (two boxes of one item and one of another), 201 (the hospital's own store), 202 (paid in cash), 203 (paid
-    in part) and 205 (a few piasters). 204 is another customer's."""
+def old_invoices(own_store="الصيدليه"):
+    """Of the branch with code 50: 200 (two boxes of one item, one of another), 201 and 206 (the hospital's own store; 206 names
+    no lot and no expiry), 202 (paid in cash), 203 (paid in part), 205 (a few piasters). 204 is another customer's."""
     t = tables()
+    t["Stores"][0]["store_name_ar"] = own_store
     t["Customer"].append({"customer_id": "50", "customer_code": "50", "customer_name_ar": "مستشفى تجربة", "deleted": "1",
                           "active": "1", "customer_current_money": "0.0000", "customer_max_money": "9999999999999.0000"})
 
@@ -49,13 +50,18 @@ def old_invoices():
     line("25", "204", "1", "30.0000", "30.0000", "20.0000")
     head("205", "0.6000")
     line("26", "205", "1", "30.0000", "0.6000", "0.4120")
+    head("206", "30.0000", store="2")
+    line("27", "206", "1", "30.0000", "30.0000", "20.0000")
+    t["Branches_sales_details"][-1].update(counter_id="", exp_date="")
     return t
 
 
 class OldReturnCase(test_estock_db_import.Base):
+    STORE = {}
+
     def setUp(self):
         super().setUp()
-        self.assertTrue(self.run_import(tables=old_invoices())["ok"])
+        self.assertTrue(self.run_import(tables=old_invoices(*self.STORE), **({"stores": list(self.STORE)} if self.STORE else {}))["ok"])
         self.cust = hk.settings(self.db, self.ctx.org_id)["shibin"]["customer_id"]
         self.day = date.fromisoformat(today())
 
@@ -74,6 +80,10 @@ class OldReturnCase(test_estock_db_import.Base):
         r = self.claim(since, until)
         return hk.issue(self.db, self.ctx, "shibin", since, until or since, expected=r["fingerprint"])
 
+    def lots(self, sale):
+        return {r["owner"] for r in self.db.all("SELECT coalesce(b.owner,'pharmacy') owner FROM stock_movements m LEFT JOIN batches b"
+                                                " ON b.id=m.batch_id WHERE m.ref_type='estock_sale_return' AND m.ref_id=?", (sale,))}
+
     def shelf_cost(self):
         return self.db.one("SELECT c.avg_cost v FROM item_costs c JOIN items i ON i.id=c.item_id WHERE i.code='100'")["v"]
 
@@ -90,13 +100,28 @@ class TestTheClaimTakesThemOff(OldReturnCase):
         self.assertEqual(back["by_owner"], {"pharmacy": 17000, "hospital": 0})
 
     def test_goods_of_the_hospitals_own_store_half_the_margin_only(self):
-        """30.00 that cost 20.00: 5.00 comes off, and the box goes back to the hospital's goods, not onto our shelf."""
+        """30.00 that cost 20.00: 5.00 comes off, and the box goes back to the hospital's goods, not onto our shelf. The same
+        for a line of the old program that names no lot and no expiry."""
+        self.issue(self.ago(60))
         before = self.shelf_cost()
+        for sale, line, due in (("201", "22", 500), ("206", "27", 1000)):
+            self.give_back(sale, {line: 3})
+            back = self.claim()["previous_returns"]
+            self.assertEqual((back["due"], back["by_owner"]), (due, {"pharmacy": 0, "hospital": due * 6}))
+            self.assertEqual((self.lots(sale), self.shelf_cost()), ({"hospital"}, before))
+
+    def test_a_pharmacy_that_bills_no_hospital_keeps_every_box_on_its_own_shelf(self):
+        """No claim was ever recorded here: whatever its second store is called, the goods are its own."""
         self.give_back("201", {"22": 3})
-        back = self.claim()["previous_returns"]
-        self.assertEqual((back["due"], back["by_owner"]), (500, {"pharmacy": 0, "hospital": 3000}))
-        lot = self.db.one("SELECT b.owner FROM stock_movements m JOIN batches b ON b.id=m.batch_id WHERE m.ref_id='201'")
-        self.assertEqual((lot["owner"], self.shelf_cost()), ("hospital", before))
+        self.assertEqual(self.lots("201"), {"pharmacy"})
+        self.issue(self.ago(60))
+        self.assertEqual(self.claim()["previous_returns"]["due"], 2500)                   # they went onto our shelf: at our rule, still
+
+    def test_goods_whose_cost_is_not_on_record_are_counted_in_the_warning(self):
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET is_service=1 WHERE code='100'")
+        self.give_back("200", {"20": 3})
+        self.assertEqual(self.claim()["no_cost_lines"], 1)
 
     def test_what_was_paid_at_the_counter_was_never_claimed(self):
         CashDrawer(self.db).open(self.ctx, 100000)
@@ -136,6 +161,17 @@ class TestTheClaimTakesThemOff(OldReturnCase):
         self.give_back("205", {"26": 3})
         r = self.claim()
         self.assertEqual((r["pharmacy"]["due"], r["previous_returns"]["due"], r["due"]), (100, 50, 50))
+
+
+class TestAPharmacyNamedAfterAHospital(OldReturnCase):
+    STORE = {"صيدلية المستشفى العام": 1}
+
+    def test_its_own_store_is_its_own(self):
+        """Independent review of 939: the store the move took as the pharmacy's is the pharmacy's, whatever it is called."""
+        self.issue(self.ago(60))
+        self.give_back("200", {"20": 3})
+        self.assertEqual(self.lots("200"), {"pharmacy"})
+        self.assertEqual(self.claim()["previous_returns"]["by_owner"], {"pharmacy": 3000, "hospital": 0})
 
 
 class TestARecordedClaim(OldReturnCase):
