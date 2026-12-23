@@ -2546,6 +2546,14 @@ MESSAGES.update({
         "ar": "العنوان أو الاسم {address} ليس على شبكة الصيدلية المحلية، وشهادة الصيدلية مسموح لها بشبكة الصيدلية فقط (عناوين الشبكة المحلية، وlocalhost، والأسماء المنتهية بـ .local): وصّل الجهاز على شبكة محلية، أو أوقف HTTPS للهواتف وارجع إلى http",
         "en": "The address or name {address} is not on the shop's local network, and the pharmacy certificate may only sign for it (local network addresses, localhost, and names ending in .local): put the PC on a local network, or turn HTTPS for phones off and go back to plain http",
     },
+    "net.windows_this_pc_only": {
+        "ar": "سؤال ويندوز يظهر على شاشة الكمبيوتر نفسه: افتح هذه الشاشة من كمبيوتر الصيدلية واضغط الزر هناك.",
+        "en": "Windows asks on the PC's own screen: open this page on the pharmacy's PC and press the button there.",
+    },
+    "net.turn_on_first": {
+        "ar": "شغّل الموبايل على شبكة الصيدلية أولًا (الخطوة 1)، ثم اسمح له من ويندوز.",
+        "en": "Turn the shop network on first (step 1), then let Windows allow it.",
+    },
     "net.tls_ca_missing": {
         "ar": "شهادة الجذر غير موجودة على هذا الجهاز: شغّل HTTPS للهواتف أولًا من شاشة الشبكة",
         "en": "The root certificate is not on this PC: turn on HTTPS for phones on the network screen first",

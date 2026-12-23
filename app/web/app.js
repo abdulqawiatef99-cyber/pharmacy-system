@@ -6740,33 +6740,41 @@ function renderAppWindow(w) {
     catch (err) { e.target.disabled = false; toast(err.message, true); }
   });
 }
+// a square code from the server's rows of 0 and 1, with the light margin a reader needs
+const qrSvg = (rows, label) => `<svg class="qr" viewBox="0 0 ${rows.length + 8} ${rows.length + 8}" shape-rendering="crispEdges" role="img" aria-label="${esc(label)}">
+  <rect width="100%" height="100%" fill="#fff"/><path fill="#000" d="${rows.map((r, y) => [...r].map((v, x) => (v === "1" ? `M${x + 4} ${y + 4}h1v1h-1z` : "")).join("")).join("")}"/></svg>`;
+// The phone on the pharmacy's network (owner 23/12/2026: nobody types an address). Three steps at the PC, each with its
+// state; what is left is said on the phone itself, by the page the code opens (phone.html). The rest is under «تفاصيل».
 function renderLan(n) {
-  const https = !!n.https_ready;
-  const urls = n.addresses || [];
+  const secure = n.lan && n.https && n.https_ready, codes = n.codes || [], phone = (n.phones || [])[0];
+  const step = (done, title, body) => `<li class="${done ? "done" : ""}"><b>${title}${done ? ` <span class="badge b-ok">✓</span>` : ""}</b>${body}</li>`;
+  const arrived = phone ? `<p class="badge b-ok">✓ وصل هاتف إلى البرنامج</p>` : "";
   $("#lanBox").innerHTML = `
-    <p>عند تفعيلها، يستطيع أي هاتف متصل بشبكة الصيدلية نفسها فتح البرنامج والبيع أو الجرد، ويُسجَّل كل شيء على البيانات نفسها الموجودة على الكمبيوتر — دون إنترنت ودون خادم.</p>
-    <p class="badge ${n.lan ? "b-ok" : "b-plain"}">${n.lan ? "✓ مفعّلة" : "متوقفة (الافتراضي)"}</p>
-    ${n.lan && https && urls.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${urls.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}
-      <p class="muted">إذا تغيّر عنوان الكمبيوتر (بعد إعادة تشغيل الراوتر) ستجد العنوان الجديد هنا، والشهادة بتتحدث لوحدها من غير ما تلمس الموبايل.</p>` : ""}
-    ${n.lan && !https && urls.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${urls.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}` : ""}
     ${n.https_error ? `<p class="badge b-err">✕ ${esc(n.https_error)}</p>` : ""}
+    <ol class="lan-steps">
+      ${step(secure, "شغّل الهواتف على شبكة الصيدلية", secure ? "" : !n.lan
+        ? `<p>أي هاتف على واي فاي الصيدلية يبيع ويشتري ويجرد على البيانات نفسها، دون إنترنت.</p><p><button class="btn" id="lanOn">شغّلها</button></p>`
+        : n.https_error ? "" : `<p>الاتصال الحالي غير آمن، والكاميرا لا تعمل عليه. بعد الضغط يسجّل كل هاتف الدخول مرة أخرى.</p><p><button class="btn" id="lanSafe">شغّل الاتصال الآمن</button></p>`)}
+      ${n.lan && n.can_ask_windows ? step(!!phone, "اسمح للهواتف من ويندوز",
+        phone ? "" : `<p>اضغط الزر، ثم اختر «نعم» في السؤال الذي يظهر على هذا الكمبيوتر.</p><p><button class="btn ${secure ? "" : "secondary"}" id="winGo">اسمح للهواتف</button></p>`) : ""}
+      ${codes.length ? step(!!phone, "امسح هذا الكود بكاميرا الهاتف", `${arrived}
+        <div class="lan-codes">${codes.map((c, i) => `<figure>${qrSvg(c.rows, "كود يفتح البرنامج على الهاتف")}<figcaption dir="ltr">${esc(c.ip)}</figcaption></figure>${i === 0 && codes.length > 1 ? `<p class="muted">لو لم يفتح هذا الكود، امسح الذي بعده.</p>` : ""}`).join("")}</div>
+        <p>الهاتف على واي فاي الصيدلية نفسه. تفتح صفحة تكمل معك ما بقي على الهاتف، مرة واحدة، ثم يفتح البرنامج.</p>`) : ""}
+    </ol>
+    ${n.lan && !codes.length && !n.https_error ? `<p class="muted">${(n.addresses || []).length || !n.launcher ? "يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى." : "هذا الكمبيوتر غير متصل بشبكة الصيدلية: وصّله بالواي فاي أو بالسلك، ثم افتح هذه الشاشة من جديد."}</p>` : ""}
+    <details class="mt"><summary>التفاصيل</summary>
+    <p class="badge ${n.lan ? "b-ok" : "b-plain"}">${n.lan ? "✓ مفعّلة" : "متوقفة (الافتراضي)"}</p>
+    ${n.lan && (n.addresses || []).length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${n.addresses.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}` : ""}
     ${(n.https_skipped || []).length ? `<p class="badge b-warn">${esc("الأسماء التي ليست تحت .local لم تدخل شهادة الصيدلية:")} ${esc(n.https_skipped.join("، "))}. ${esc("افتح البرنامج بعنوان الجهاز على الشبكة، أو اجعل الاسم ينتهي بـ .local.")}</p>` : ""}
-    ${n.lan && n.root_ca_url ? `<p class="mt"><b>شهادة الصيدلية على الموبايل (مرة واحدة لكل موبايل):</b></p>
-      <p><a class="btn secondary" href="${esc(n.root_ca_url)}" download>نزّل شهادة الصيدلية</a></p>
-      <p class="small">نزّل الشهادة من هنا، وحطّها في ملفات الموبايل (Downloads) — واتساب مابيركّبهاش. على الموبايل: الإعدادات ← الأمان ← التشفير وبيانات الاعتماد ← تركيب شهادة ← شهادة CA ← اختار الملف. أندرويد هيحذّرك إن الشهادة بتسمح بمراقبة الشبكة وبيطلب رقم القفل: كمّل.</p>
-      <p class="small muted">الموبايل اللي مافيهوش الشهادة هيفتح الصفحة بتحذير «الاتصال مش خاص» والكاميرا مش هتشتغل.</p>
-      ${https ? `<p class="small muted">بعد كده الموبايل بيفتح على https، وكاميرا الباركود بتشتغل من غير أي إعداد مخفي في كروم.</p>`
-        : `<p class="small">الشهادة جاهزة، وHTTPS مقفول دلوقتي: ركّبها على الموبايل الأول، وبعدين اضغط «شغّل HTTPS للموبايل» تحت.</p>`}` : ""}
+    ${n.lan && n.root_ca_url ? `<p class="mt"><a class="btn small secondary" href="${esc(n.root_ca_url)}" download>نزّل شهادة الصيدلية</a> <span class="small muted">لهاتف لا يفتح الكود: انقل إليه هذا الملف، وثبّته من إعداداته (شهادة CA).</span></p>` : ""}
     <ul class="muted">
-      <li>في أول مرة سيسألك ويندوز عن السماح للبرنامج على الشبكة: اختر "Private networks" ثم اضغط Allow.</li>
       <li>اجعل كلمة سر الشبكة قوية، ولا تفعّلها على شبكة مفتوحة للعملاء.</li>
       <li>الدخول السريع بالرقم السري على كمبيوتر الصيدلية فقط؛ ويدخل الهاتف باسم المستخدم وكلمة المرور.</li></ul>
     <div class="row">
-      <button class="btn ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
-      ${n.lan ? `<button class="btn secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
+      <button class="btn small ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
+      ${n.lan ? `<button class="btn small secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
     </div>
-    ${n.lan ? `<p class="small muted">بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.</p>` : ""}
-    ${!n.launcher ? `<p class="muted">يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى.</p>` : ""}`;
+    ${n.lan ? `<p class="small muted">بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.</p>` : ""}</details>`;
   const restart = async (b, plain = "") => {
     b.textContent = "يعيد البرنامج تشغيل نفسه…";
     if (plain) {        // this page came from the https address, and that address is closed now: go to the plain one
@@ -6779,6 +6787,29 @@ function renderLan(n) {
     const wait = async () => { try { await fetch("/api/health", { redirect: "manual" }); location.reload(); } catch { setTimeout(wait, 1500); } };
     setTimeout(wait, 4000);
   };
+  // one press for both: the shop's network, and the secure connection the camera needs
+  for (const id of ["#lanOn", "#lanSafe"]) $(id)?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api("/api/system/network", { method: "PUT", body: { lan: true, https: true } });
+      if (r.restarting) restart(e.target); else renderLan(await api("/api/system/network"));
+    } catch (err) { e.target.disabled = false; toast(err.message, true); }
+  });
+  $("#winGo")?.addEventListener("click", (e) => withBusy(e.target, async () => {
+    try {
+      const r = await api("/api/system/network/windows", { method: "POST", body: {} });
+      toast(r.ok ? "✓ سمح ويندوز للهواتف. امسح الكود من الهاتف" : "لم يُسمح للهواتف: اضغط الزر مرة أخرى واختر «نعم»", !r.ok);
+    } catch (err) { toast(err.message, true); }
+  }));
+  // the first phone that arrives is seen here by itself, and a code whose time is up is drawn again
+  const box = $("#lanBox"), here = onThisScreen(), key = (x) => JSON.stringify([(x.codes || []).map((c) => c.url), !!(x.phones || []).length]);
+  if (codes.length) setTimeout(async function again() {
+    if (!here() || !box.isConnected || $("#lanBox") !== box || box.dataset.drawn !== key(n)) return;
+    const now = document.hidden ? null : await api("/api/system/network").catch(() => null);
+    if (!here() || !box.isConnected || box.dataset.drawn !== key(n)) return;
+    if (now && key(now) !== key(n) && !$("details[open]", box)) renderLan(now); else setTimeout(again, 4000);
+  }, 4000);
+  box.dataset.drawn = key(n);
   $("#lanGo").addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
