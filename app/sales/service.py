@@ -1681,11 +1681,12 @@ class Sales:
             self._check_fixed_discounts(ctx, sid, line_id if (discount_amount or qty_base is not None) else None)
             return self._check_below_cost(ctx, sid, losses)
 
-    def _discounted(self, sid: str) -> bool:
+    def _discounted(self, ctx: Context, sid: str) -> bool:
         """Is there any discount on this open invoice: a line's own, a contract's, or one on the whole of it?"""
-        return self.db.one("SELECT 1 FROM sales WHERE id=? AND (invoice_discount_bp<>0 OR invoice_discount_amount<>0)"
-                           " UNION ALL SELECT 1 FROM sale_lines WHERE sale_id=? AND (discount_bp<>0 OR discount_amount<>0)"
-                           " LIMIT 1", (sid, sid)) is not None
+        return self.db.one(
+            "SELECT 1 FROM sales WHERE org_id=? AND id=? AND (invoice_discount_bp<>0 OR invoice_discount_amount<>0)"
+            " UNION ALL SELECT 1 FROM sale_lines WHERE org_id=? AND sale_id=? AND (discount_bp<>0 OR discount_amount<>0)"
+            " LIMIT 1", (ctx.org_id, sid, ctx.org_id, sid)) is not None
 
     def _discount_losses(self, ctx: Context, sid: str, draft: dict | None = None) -> dict | None:
         """U2-33: per line, how much of the pharmacy's own discount goes under the cost (exact Decimal piasters, the
@@ -1695,7 +1696,7 @@ class Sales:
         Update 3 (owner: «امنعه أساساً»): nobody passes, the owner included; None is no longer returned.
         `draft`: the invoice, when the caller has just read it. An invoice with no discount on it is not read at all."""
         if draft is None:
-            if not self._discounted(sid):
+            if not self._discounted(ctx, sid):
                 return {}
             draft = self.get(ctx, sid)
         out = {}
@@ -1782,7 +1783,7 @@ class Sales:
         """A fixed discount is held to the same limit as a percent: its share of the line's price (and the invoice
         discount with the lines' own discounts, of the invoice) may not pass the person's limit, or the approver's.
         Checked after the change, inside the same transaction, so a refusal rolls it back."""
-        if not self._discounted(sid):
+        if not self._discounted(ctx, sid):
             return
         draft = self.get(ctx, sid)
         for l in draft["lines"]:

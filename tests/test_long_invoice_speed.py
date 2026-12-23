@@ -9,6 +9,7 @@ the scanner at the 100th line. A sale is now read once for each change, each tab
 screen draws only the lines that changed.
 """
 import time
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest import mock
@@ -136,6 +137,22 @@ class TestEachLineCostsTheSame(LongInvoiceCase):
                 with self.subTest(name):
                     self.assertLessEqual(read.call_count, times)
                     self.assertEqual(answer, sales.get(self.ctx, sid), "the answer is not what is saved")
+
+    def test_the_question_about_discounts_is_asked_in_its_own_pharmacy(self):
+        items = self.items(2)
+        with self.db.transaction():
+            self.db.execute("UPDATE item_costs SET avg_cost='2'")          # room for a discount
+        sales, sid = self.sale(items)
+        line = sales.get(self.ctx, sid)["lines"][0]["id"]
+        other = replace(self.ctx, org_id=new_id())
+        for name, discount in (("on a line", lambda bp: sales.update_line(self.ctx, sid, line, discount_bp=bp)),
+                               ("on the invoice", lambda bp: sales.set_invoice_discount(self.ctx, sid, bp=bp))):
+            with self.subTest(name):
+                self.assertFalse(sales._discounted(self.ctx, sid))
+                discount(500)
+                self.assertTrue(sales._discounted(self.ctx, sid))
+                self.assertFalse(sales._discounted(other, sid), "read without the pharmacy of the person asking")
+                discount(0)
 
     def test_the_legal_rules_read_the_name_of_an_item_once(self):
         items = [{"name_en": f"Probe {i} 5mg Tab", "name_ar": f"تجربة {i}", "active_ingredient": None} for i in range(20)]
