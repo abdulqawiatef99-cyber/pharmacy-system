@@ -1451,6 +1451,7 @@ function saveScreen() {
   if (c?.kind && c.hash) screenMemory.write(c.kind, c.hash, c.state);
 }
 window.addEventListener("hashchange", () => { if (!ME) return; flushOpenField(); saveScreen(); });
+window.addEventListener("hashchange", (e) => salesLeft(new URL(e.oldURL).hash));        // before route draws the next screen
 window.addEventListener("pagehide", () => { if (!ME) return; flushOpenField(); saveScreen(); });
 document.addEventListener("visibilitychange", () => { if (!ME || !document.hidden) return; flushOpenField(); saveScreen(); });
 document.addEventListener("click", (e) => {
@@ -7667,18 +7668,166 @@ function invoicePaidLine(r) {
   return `<p id="iDetPay"><b>طريقة الدفع:</b> ${parts.join(" · ") || "—"}${r.kind === "delivery" ? ` <span class="badge ${courier ? "b-warn" : "b-info"}">${courier ? "توصيل: النقدي مع مندوب التوصيل ولم يصل إلى الخزينة" : "توصيل"}</span>` : ""}</p>`;
 }
 
-// The expiry of each box a line was sold from (owner 15/12), one batch per line: «06/2027 × 2 علبة», «—» if none.
+// The expiry of each box a line was sold from (owner 15/12), one batch per line: «06/2027 × 2 علبة», «—» if none. All of the
+// line from one batch: its date alone, for the quantity stands beside it.
 function saleExpiries(x) {
   const ex = (x.expiries || []).filter((a) => a.qty > 0);
   if (!ex.length) return "—";
-  return ex.map((a) => `<bdi>${a.expiry_date ? `${esc(a.expiry_date.slice(5, 7))}/${esc(a.expiry_date.slice(0, 4))}` : "—"}</bdi> × <bdi>${esc(fmtStock(a.qty, x))}</bdi>`).join("<br>");
+  return ex.map((a) => `<bdi>${a.expiry_date ? `${esc(a.expiry_date.slice(5, 7))}/${esc(a.expiry_date.slice(0, 4))}` : "—"}</bdi>${ex.length > 1 ? ` × <bdi>${esc(fmtStock(a.qty, x))}</bdi>` : ""}`).join("<br>");
 }
 
+// The invoice chosen in a list of sales stands beside the list, never under it (owner 23/12/2026): the list, its filters, its
+// place and the chosen row do not move. ↑ and ↓ walk through the invoices, Enter opens the invoice's own page and coming
+// back finds the same place, Esc closes. On a phone it is a full sheet with «رجوع».
+let BESIDE = null;              // the list on the screen now, for the keys
+let SALES_PLACE = null;         // how a list was left for an invoice's own page
+let CAME_FROM = "";             // the address before this one
+const SALE_PAGE = /^#\/sales\/[\w-]+$/;
+function salesLeft(hash) {
+  CAME_FROM = hash;
+  if (hash === "#/sales") SALES_PLACE = BESIDE?.box.isConnected && SALE_PAGE.test(location.hash)
+    ? { ...BESIDE.leave(), user: ME?.user?.id, day: localDay() } : null;
+}
+// the list as he left it, when he comes back to it from an invoice's own page the same day
+const salesPlace = (kind) => (SALE_PAGE.test(CAME_FROM) && SALES_PLACE?.kind === kind && SALES_PLACE.user === ME.user.id
+  && SALES_PLACE.day === localDay() ? SALES_PLACE : null);
+document.addEventListener("keydown", (e) => {
+  if (!BESIDE?.box.isConnected || e.defaultPrevented || dialogOpen() || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  BESIDE.key(e);
+});
+window.addEventListener("popstate", () => { if (location.hash === "#/sales" && BESIDE?.box.isConnected) BESIDE.hide(); });     // the phone's own «back» closes the sheet
+
+// list: the element that holds the rows (tr[data-id]). draw(id, box, still): one invoice into the panel; still() says whether
+// it is the chosen one yet, for an answer that comes late. page(id): its own page. leave(): what the list needs to be drawn as it was.
+function besideList({ list, search, draw, page, leave }) {
+  const box = document.createElement("aside");
+  box.id = "iDetail"; box.className = "beside noprint"; box.hidden = true; box.tabIndex = -1;
+  box.setAttribute("aria-label", "تفاصيل الفاتورة");
+  app.append(box);
+  const rowOf = (id) => id && list.querySelector(`tr[data-id="${CSS.escape(id)}"]`);
+  let chosen = null, marked = null;
+  // the bars on the edges of the screen are never covered, and never cover the chosen row
+  const room = () => {
+    let top = 0, bottom = innerHeight;
+    for (const el of document.querySelectorAll("#topbar, #staleBar, .stock-alert, #alertBar, #dhikrBar")) {
+      const r = el.getBoundingClientRect();
+      if (!r.height || r.height > innerHeight / 2) continue;                    // hidden, or a bar standing on a side
+      if (r.top < innerHeight / 2) top = Math.max(top, r.bottom); else bottom = Math.min(bottom, r.top);
+    }
+    return { top, bottom };
+  };
+  const place = () => {
+    if (box.hidden) return;
+    const { top, bottom } = room();
+    box.style.setProperty("--beside-top", `${Math.round(top)}px`);
+    box.style.setProperty("--beside-bottom", `${Math.round(innerHeight - bottom)}px`);
+  };
+  const fit = () => { if (box.isConnected) place(); else { removeEventListener("scroll", fit); removeEventListener("resize", fit); } };
+  addEventListener("scroll", fit, { passive: true });
+  addEventListener("resize", fit);
+  const mark = (tr) => {
+    for (const x of new Set([marked, ...list.querySelectorAll('tr.open, tr[tabindex="0"]')])) if (x && x !== tr) { x.classList.remove("open"); x.removeAttribute("aria-current"); x.tabIndex = -1; }
+    marked = tr;
+    tr.classList.add("open"); tr.setAttribute("aria-current", "true"); tr.tabIndex = 0;
+  };
+  const choose = (id, { focus = true } = {}) => {
+    const tr = rowOf(id);
+    if (!tr) return hide();
+    const opening = box.hidden;
+    mark(tr);
+    if (chosen !== id) box.scrollTop = 0;
+    chosen = id; box.hidden = false;
+    if (opening && POS_PHONE.matches && !history.state?.beside) history.pushState({ beside: 1 }, "");
+    draw(id, box, () => chosen === id && box.isConnected);
+    place();
+    if (!focus) return;
+    tr.focus({ preventScroll: true });
+    const { top, bottom } = room(), r = tr.getBoundingClientRect(), next = r.height + 8;       // the row after it is seen too
+    if (r.top - next < top) scrollBy(0, r.top - next - top); else if (r.bottom + next > bottom) scrollBy(0, r.bottom + next - bottom);
+  };
+  const hide = () => { box.hidden = true; box.innerHTML = ""; chosen = null; };
+  const close = () => {
+    const tr = rowOf(chosen);
+    if (POS_PHONE.matches && history.state?.beside) history.back(); else hide();
+    tr?.focus({ preventScroll: true });
+  };
+  const walk = (step, from) => {
+    const rows = [...list.querySelectorAll("tr[data-id]")], at = rows.indexOf(rowOf(chosen) || from);
+    const next = rows[at < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, at + step))];
+    if (next) choose(next.dataset.id);
+  };
+  const key = (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], row = e.target.closest?.("tr[data-id]");
+    const typing = e.target.closest?.("input:not([type=checkbox]), select, textarea, summary");
+    if (step) {
+      if (typing ? !(typing === search && step > 0) : !chosen && !row) return;    // ↓ from the search box goes into the list
+      e.preventDefault(); walk(step, row);
+    } else if (e.key === "Enter") {
+      const id = row?.dataset.id || chosen;
+      if (!id || typing || e.target.closest?.("button, a, input")) return;
+      e.preventDefault(); if (!e.repeat) page(id);
+    } else if (e.key === "Escape" && chosen) { e.preventDefault(); close(); }
+  };
+  list.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-id]");
+    if (tr && !e.target.closest("input, button, a")) choose(tr.dataset.id);
+  });
+  box.addEventListener("click", (e) => { if (e.target.closest("[data-beside-close]")) close(); });
+  // the same list drawn again: the chosen row stays under his eyes, wherever the new answer put it
+  const redraw = (paint) => {
+    const id = chosen || marked?.dataset.id, before = rowOf(id)?.getBoundingClientRect().top, held = marked === document.activeElement;
+    paint();
+    const tr = rowOf(id);
+    if (!tr) return hide();
+    if (before != null) scrollBy(0, tr.getBoundingClientRect().top - before);
+    if (chosen) choose(id, { focus: false }); else mark(tr);
+    if (held) tr.focus({ preventScroll: true });
+  };
+  const first = () => { const tr = list.querySelector("tr[data-id]"); if (tr && !marked?.isConnected) tr.tabIndex = 0; };   // Tab reaches the list
+  const back = (was) => {
+    const tr = rowOf(was.id || was.marked);
+    const put = () => { if (tr?.isConnected && was.top != null) scrollBy(0, tr.getBoundingClientRect().top - was.top); else scrollTo(0, was.y); };
+    if (was.id) choose(was.id); else if (tr) { mark(tr); tr.focus({ preventScroll: true }); }
+    put();
+    requestAnimationFrame(() => { if (box.isConnected) put(); });       // the line of help comes into the page after the screen is drawn
+  };
+  BESIDE = { box, choose, hide, key, redraw, first, back,
+    leave: () => ({ ...leave(), id: chosen, marked: marked?.dataset.id, y: scrollY, top: marked?.isConnected ? marked.getBoundingClientRect().top : null }) };
+  return BESIDE;
+}
+
+// One invoice for the panel: r as the invoices report gives it (saleAsListed makes the same of an invoice read by itself).
+// A column nobody would find anything in is left out: what came back, the discount.
+function saleDetailHtml(r, canWrite) {
+  const items = r.items, came = items?.some((x) => x.returned), cut = items?.some((x) => x.gross !== x.net);
+  return `<section id="iDet" data-sale="${esc(r.id)}"><div class="row between"><h2>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(r.customer || "بدون عميل")}</h2>
+      <span class="row noprint">${r.status !== "draft" ? `<a class="btn small secondary" href="#/sales/${esc(r.id)}">افتح الفاتورة</a>` : ""}<button type="button" class="btn small secondary" id="iDetClose" data-beside-close>${POS_PHONE.matches ? "رجوع" : "✕ إغلاق"}</button></span></div>
+      <p class="muted">${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)}${r.seller ? ` · ${esc(r.seller)}` : ""}${r.void_reason ? ` · سبب الإلغاء: ${esc(r.void_reason)}` : ""}</p>
+      ${invoicePaidLine(r)}
+      ${r.status === "draft" ? "" : `<p id="iDetSum"><b>الإجمالي:</b> ${money(r.total)}${r.returned_total ? ` · <span>المرتجع</span> ${money(r.returned_total)} · <b>الصافي:</b> ${money(r.total - r.returned_total)}` : ""}</p>`}
+      ${!items ? `<p class="muted">جارٍ التحميل…</p>` : `<div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>الصلاحية</th>${came ? "<th>المُرتجع منها</th>" : ""}<th>سعر الجمهور</th>${cut ? "<th>قبل الخصم</th><th>الخصم</th>" : ""}<th>بعد الخصم</th>${canWrite ? `<th class="noprint"></th>` : ""}</tr></thead><tbody>
+      ${items.map((x) => `<tr><td>${itemHtml(x)}</td><td class="nowrap">${esc(fmtStock(x.qty, x))}</td><td class="iDetExp">${saleExpiries(x)}</td>${came ? `<td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td>` : ""}
+        <td>${(x.official_prices || []).map((p, i, all) => `${all.length > 1 ? `${salePriceQty(p, { pack_unit: x.pack_unit_name, base_unit: x.base_unit_name })} × ` : ""}${money(p.price)}`).join("<br>")}</td>
+        ${cut ? `<td class="num">${money(x.gross)}</td>
+        <td>${money(x.gross - x.net)}${x.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(x.invoice_share)}</div>` : ""}</td>` : ""}<td class="num"><b>${money(x.net)}</b></td>
+        ${canWrite ? `<td class="noprint">${x.name_en === "—" ? "" : `<button class="btn small secondary" data-sh="${esc(x.item_id)}">📝 أضف إلى النواقص</button>`}</td>` : ""}</tr>`).join("")}</tbody></table></div>`}</section>`;
+}
+function bindSaleDetail(box) {
+  box.querySelectorAll("[data-sh]").forEach((b) => b.addEventListener("click", async () => {
+    try { await api(`/api/items/${b.dataset.sh}/shortage`, { method: "POST", body: { on: true } }); b.disabled = true; b.textContent = "✓ تمت الإضافة"; }
+    catch (er) { toast(er.message, true); }
+  }));
+}
+const saleAsListed = (s) => ({ ...s, customer: s.customer?.name, delivery_status: s.delivery?.status, delivery_cash_due: s.delivery?.cash_due,
+  items: s.lines.map((l) => ({ item_id: l.item_id, name_en: l.item.name_en, name_ar: l.item.name_ar, pack_size: l.item.pack_size, base_unit_name: l.item.base_unit,
+    pack_unit_name: l.item.pack_unit, qty: l.qty_base, returned: l.allocations.reduce((t, a) => t + (a.returned_qty || 0), 0), gross: l.gross, net: l.line_total ?? l.net,
+    invoice_share: l.invoice_share, official_prices: l.official_prices, expiries: l.allocations })) });
+
 async function viewSalesAdvanced() {
-  const can = (p) => ME.permissions.includes(p);
+  const can = (p) => ME.permissions.includes(p), was = salesPlace("advanced");
   const now = new Date();
-  const sel = new Set(), types = new Set();
-  let R = null, item = null, open = null, loadSeq = 0;
+  const sel = new Set(), types = new Set(was?.types);
+  let R = null, item = was?.item || null, loadSeq = 0;
   let marks = [""];     // where each listed page starts: "" = the newest invoice, else the last invoice of the page before
   app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك</a></div>
     <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "week" ? "on" : ""}">${t}</button>`).join("")}</div>
@@ -7690,13 +7839,22 @@ async function viewSalesAdvanced() {
       <label class="f grow">فيها صنف <input id="iItem" autocomplete="off" placeholder="اكتب اسم الصنف"></label>
       <label class="f">الموظف <select id="iUser"><option value="">الكل</option></select></label>
       <button class="btn" id="iGo">اعرض</button></div><div id="iItemRes" class="cands"></div><div id="iItemChip"></div></section>
-  <section class="panel" id="iRep"><div id="iBox"><p class="muted">جارٍ التحميل…</p></div></section><div id="iDetail"></div>`;
+  <section class="panel" id="iRep"><div id="iBox"><p class="muted">جارٍ التحميل…</p></div></section>`;
   const reportBox = $("#iBox");
+  const beside = besideList({ list: reportBox, search: $("#iQ"),
+    draw: (id, box) => { box.innerHTML = saleDetailHtml(R.rows.find((r) => r.id === id), can("items.write")); bindSaleDetail(box); },
+    page: (id) => {
+      if (R.rows.find((r) => r.id === id).status === "draft") return toast("الفاتورة ما زالت مفتوحة: أكملها من شاشة البيع", "warn");
+      location.hash = `#/sales/${id}`;
+    },
+    leave: () => ({ kind: "advanced", R, marks, item, types: [...types], sel: [...sel].map((i) => R.rows[i].id), q: $("#iQ").value, seller: $("#iUser").value,
+      from: isoDmy($("#iF")), to: isoDmy($("#iT")), fh: $("#iFh").value, th: $("#iTh").value, preset: document.querySelector("[data-ip].on")?.dataset.ip }) });
   // a first load asks the question afresh; another page of the same answer keeps its totals and its moment
   // (`until`), so the pages stay the ones the totals describe and nothing is added up again (#461)
   // Pages are cut by the invoice they follow (`after`), not by a position: a void or a sale at the till between
   // two clicks cannot push an invoice off both pages (Codex P2)
-  const load = async (page = 0) => {
+  // again: the same question asked behind the list he came back to; what is shown stays until the answer is here
+  const load = async (page = 0, again = false) => {
     const seq = ++loadSeq, keep = page && R ? R : null;
     if (!keep) marks = [""];
     const current = () => seq === loadSeq && reportBox.isConnected;
@@ -7711,7 +7869,7 @@ async function viewSalesAdvanced() {
     const f = isoDmy($("#iF")) && `${isoDmy($("#iF"))}T${tmOf($("#iFh")) || "00:00"}`;
     const t = isoDmy($("#iT")) && `${isoDmy($("#iT"))}T${tmOf($("#iTh")) || "23:59"}`;
     if (!f || !t) return toast("اختر الفترة", true);
-    $("#iBox").innerHTML = `<p class="muted">جارٍ التحميل…</p>`; $("#iDetail").innerHTML = ""; sel.clear(); open = null;
+    if (!again) { $("#iBox").innerHTML = `<p class="muted">جارٍ التحميل…</p>`; beside.hide(); sel.clear(); }
     // another page repeats the question that was answered, not the controls as they stand now
     const qs = keep ? new URLSearchParams(keep.base)
       : new URLSearchParams({ from: f, to: t, types: [...types].join(","), q: $("#iQ").value.trim(), item: item?.id || "", user: $("#iUser").value, lines: "1" });
@@ -7720,17 +7878,27 @@ async function viewSalesAdvanced() {
     const asked = keep ? keep.asked : { f, t, q: $("#iQ").value.trim(), user: $("#iUser").value, types: types.size, item: item ? item.id : "" };
     let result;
     try { result = await api(`/api/reports/invoices?${qs}`); }
-    catch (er) { if (current()) { reportBox.innerHTML = ""; toast(er.message, true); } return; }
+    catch (er) { if (current()) { if (!again) reportBox.innerHTML = ""; toast(er.message, true); } return; }
     if (!current()) return;
+    const ticked = new Set([...sel].map((i) => R.rows[i].id));
     R = result;
     if (keep) { R.totals = keep.totals; R.as_of = keep.as_of; }
     R.page = page;
     if (R.next_after) marks[page + 1] = R.next_after;
     R.base = base;
     R.asked = asked;               // the E-Stock side follows the request that was answered, not the live controls (Codex P2)
-    if ($("#iUser").options.length === 1) $("#iUser").insertAdjacentHTML("beforeend", R.sellers.map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join(""));
-    draw();
+    sellers();
+    beside.redraw(() => { draw(); tick(ticked); });
+    if (!again && asked.q && R.rows.length === 1) beside.choose(R.rows[0].id, { focus: false });        // one invoice answers what he typed: it is shown
   };
+  const sellers = () => { if ($("#iUser").options.length === 1) $("#iUser").insertAdjacentHTML("beforeend", R.sellers.map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")); };
+  // the ticked invoices after the rows were drawn again: by the invoice, not by its place in the list
+  const tick = (ids) => {
+    sel.clear();
+    R.rows.forEach((r, i) => { if (!ids.has(r.id)) return; sel.add(i); reportBox.querySelector(`[data-s="${i}"]`).checked = true; });
+    selUi();
+  };
+  const selUi = () => { document.querySelectorAll("[data-pr=sel], #iShort").forEach((b) => { b.disabled = !sel.size; }); };
   const sub = () => `${dayDmy(R.from)} ${hhmm(R.from)} ${isoDir("←")} ${dayDmy(R.to)} ${hhmm(R.to)}`;
   // a file or a printout of a capped list says so, as the screen does (#324 R22)
   const paged = () => R.truncated || R.page > 0;
@@ -7774,13 +7942,13 @@ async function viewSalesAdvanced() {
         <div>المرتجع<b>${money(T.returned_total)}</b></div><div class="t-ok">الصافي<b>${money(T.net)}</b></div><div>النقدي<b>${money(T.paid_cash)}</b></div>
         <div>بطاقة<b>${money(T.paid_card)}</b></div><div>تحويل<b>${money(T.paid_transfer)}</b></div><div>آجل<b>${money(T.on_credit)}</b></div>
         ${cost ? `<div>ربح الأصناف<b>${money(T.profit)}</b>${T.unknown_cost_n ? `<span>${T.unknown_cost_n} فاتورة بها صنف بدون تكلفة</span>` : ""}</div>` : ""}</div>
-      <p class="legend noprint"><span class="lg inv-ret">عليها مرتجع</span><span class="lg inv-disc">عليها خصم</span><span class="lg inv-void">ملغاة</span><span class="lg inv-draft">معلقة</span> — <span>اضغط على أي فاتورة لعرض أصنافها أسفل الجدول.</span></p>
+      <p class="legend noprint"><span class="lg inv-ret">عليها مرتجع</span><span class="lg inv-disc">عليها خصم</span><span class="lg inv-void">ملغاة</span><span class="lg inv-draft">معلقة</span> — <span>اضغط على أي فاتورة لعرض أصنافها بجانب القائمة.</span> <span><kbd>↑</kbd> <kbd>↓</kbd> <span>للتنقل بين الفواتير</span> · <kbd>Enter</kbd> <span>لفتح الفاتورة</span> · <kbd>Esc</kbd> <span>للإغلاق</span></span></p>
       <div class="row end" id="iColsBox"></div>
       <div class="tablewrap mt"><table class="inv" id="iTable"><thead><tr><th class="noprint" data-c="sel"><input type="checkbox" id="iAll" aria-label="اختر الكل"></th><th data-c="no">رقم</th><th data-c="time">الوقت</th><th data-c="customer">العميل</th><th data-c="seller">الموظف</th><th data-c="lines">أصناف</th>
         <th data-c="gross">قبل الخصم</th><th data-c="item_disc">خصم الأصناف</th><th data-c="cust_disc">خصم العميل</th><th data-c="total">بعد الخصم</th><th data-c="returns">المرتجع</th><th data-c="net">الصافي</th><th data-c="cash">نقدي</th><th data-c="card">بطاقة</th><th data-c="transfer">تحويل</th><th data-c="credit">آجل</th>${cost ? `<th data-c="profit">الربح</th>` : ""}</tr></thead><tbody>
-        ${R.rows.map((r, i) => `<tr class="clickable ${cls(r)}" data-i="${i}"><td class="noprint"><input type="checkbox" data-s="${i}" aria-label="اختر"></td>
+        ${R.rows.map((r, i) => `<tr class="clickable ${cls(r)}" data-i="${i}" data-id="${esc(r.id)}" tabindex="-1"><td class="noprint"><input type="checkbox" data-s="${i}" aria-label="اختر"></td>
           <td><b>${r.sale_no ?? "—"}</b>${r.kind === "delivery" ? ` <span class="badge b-info" title="توصيل">${PREFS.emoji === "on" ? "توصيل 🛵" : "🛵"}</span>` : ""}${r.contract ? ` <span class="chip" title="تعاقد">🤝 ${esc(r.contract)}</span>` : ""}${r.status === "voided" ? ` <span class="badge b-err">ملغاة</span>` : r.status === "draft" ? ` <span class="badge b-warn">معلقة</span>` : ""}</td>
-          <td>${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)}</td><td>${esc(r.customer || "—")}</td><td>${esc(r.seller || "")}</td><td>${r.lines}</td>
+          <td class="when">${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)}</td><td>${esc(r.customer || "—")}</td><td>${esc(r.seller || "")}</td><td>${r.lines}</td>
           <td class="num">${money(r.subtotal)}</td><td class="num">${r.item_discount ? money(r.item_discount) : ""}</td><td class="num">${r.customer_discount ? money(r.customer_discount) : ""}</td>
           <td class="num"><b>${money(r.total)}</b></td><td class="num">${r.returned_total ? money(r.returned_total) : ""}</td><td class="num"><b>${money(r.net)}</b></td>
           <td class="num">${r.paid_cash ? money(r.paid_cash) : ""}</td><td class="num">${r.paid_card ? money(r.paid_card) : ""}</td><td class="num">${r.paid_transfer ? money(r.paid_transfer) : ""}</td><td class="num">${r.on_credit ? money(r.on_credit) : ""}</td>
@@ -7789,13 +7957,8 @@ async function viewSalesAdvanced() {
           <td class="num"><b>${money(T.total)}</b></td><td class="num">${money(T.returned_total)}</td><td class="num"><b>${money(T.net)}</b></td><td class="num">${money(T.paid_cash)}</td><td class="num">${money(T.paid_card)}</td>
           <td class="num">${money(T.paid_transfer)}</td><td class="num">${money(T.on_credit)}</td>${cost ? `<td class="num"><b>${money(T.profit)}</b></td>` : ""}</tr></tfoot>` : ""}</table></div>
       <p class="muted"><span>الفواتير الملغاة والمعلقة غير داخلة في الإجماليات. الصافي = بعد الخصم ناقص المرتجع.</span> ${cost ? "<span>الربح = صافي الأصناف التي بقيت مع العميل ناقص تكلفتها (دون رسوم التوصيل).</span>" : ""} <span>المرتجع هنا هو ما أُرجع من فواتير هذه الفترة؛ أما تقرير المرتجعات في تقارير المالك فيعرض كل مرتجع بتاريخ إرجاعه.</span></p>`;
-    const selUi = () => { document.querySelectorAll("[data-pr=sel], #iShort").forEach((b) => { b.disabled = !sel.size; }); };
     $("#iColsBox").innerHTML = colTools($("#iTable"), "invoices"); wireCols($("#iColsBox"), $("#iTable"), "invoices"); applyCols($("#iTable"), "invoices");
-    $("#iBox").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", (e) => {
-      if (e.target.matches("input")) return;
-      $("#iBox").querySelectorAll("tr.open").forEach((x) => x.classList.remove("open")); tr.classList.add("open");
-      detail(R.rows[+tr.dataset.i]);
-    }));
+    beside.first();
     $("#iBox").querySelectorAll("[data-s]").forEach((cb) => cb.addEventListener("change", () => { cb.checked ? sel.add(+cb.dataset.s) : sel.delete(+cb.dataset.s); selUi(); }));
     $("#iAll")?.addEventListener("change", (e) => { $("#iBox").querySelectorAll("[data-s]").forEach((cb) => { cb.checked = e.target.checked; cb.checked ? sel.add(+cb.dataset.s) : sel.delete(+cb.dataset.s); }); selUi(); });
     $("#iXl").addEventListener("click", async (e) => {
@@ -7823,25 +7986,6 @@ async function viewSalesAdvanced() {
       for (const id of ids) { try { await api(`/api/items/${id}/shortage`, { method: "POST", body: { on: true } }); n++; } catch { /* keep going */ } }
       toast(`✓ سُجِّل ${n} صنف ناقص`);
     });
-  };
-  const detail = (r) => {
-    open = r;
-    $("#iDetail").innerHTML = `<section class="panel" id="iDet"><div class="row between"><h2>فاتورة ${r.sale_no ?? "معلقة"} — ${esc(r.customer || "بدون عميل")}</h2>
-      <span class="row noprint">${r.status !== "draft" ? `<a class="btn small secondary" href="#/sales/${esc(r.id)}">افتح الفاتورة</a>` : ""}<button class="btn small secondary" id="iDetClose">✕ إغلاق</button></span></div>
-      <p class="muted">${esc(dayDmy(r.completed_at || r.created_at))} ${hhmm(r.completed_at || r.created_at)} · ${esc(r.seller || "")}${r.void_reason ? ` · سبب الإلغاء: ${esc(r.void_reason)}` : ""}</p>
-      ${invoicePaidLine(r)}
-      <div class="tablewrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>الصلاحية</th><th>المُرتجع منها</th><th>سعر الجمهور</th><th>قبل الخصم</th><th>الخصم</th><th>بعد الخصم</th>${can("items.write") ? `<th class="noprint"></th>` : ""}</tr></thead><tbody>
-      ${(r.items || []).map((x) => `<tr><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x))}</td><td class="iDetExp">${saleExpiries(x)}</td><td>${x.returned ? esc(fmtStock(x.returned, x)) : ""}</td>
-        <td>${(x.official_prices || []).map((p) => `${salePriceQty(p, { pack_unit: x.pack_unit_name, base_unit: x.base_unit_name })} × ${money(p.price)}`).join("<br>")}</td>
-        <td class="num">${money(x.gross)}</td>
-        <td>${money(x.gross - x.net)}${x.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(x.invoice_share)}</div>` : ""}</td><td class="num"><b>${money(x.net)}</b></td>
-        ${can("items.write") ? `<td class="noprint">${x.name_en === "—" ? "" : `<button class="btn small secondary" data-sh="${esc(x.item_id)}">📝 أضف إلى النواقص</button>`}</td>` : ""}</tr>`).join("")}</tbody></table></div></section>`;
-    $("#iDetClose").addEventListener("click", () => { $("#iDetail").innerHTML = ""; });
-    $("#iDetail").querySelectorAll("[data-sh]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api(`/api/items/${b.dataset.sh}/shortage`, { method: "POST", body: { on: true } }); b.disabled = true; b.textContent = "✓ تمت الإضافة"; }
-      catch (er) { toast(er.message, true); }
-    }));
-    $("#iDet").scrollIntoView({ behavior: "smooth", block: "start" });
   };
   const sheets = (all = R.rows, T = R.totals) => {
     const cost = R.show_cost;
@@ -7891,12 +8035,28 @@ async function viewSalesAdvanced() {
     $("#iItemRes").innerHTML = r.map((x, i) => `<button type="button" class="btn small secondary" data-ii="${i}">${itemHtml(x)}</button>`).join("") || `<p class="muted">لا توجد نتائج</p>`;
     $("#iItemRes").querySelectorAll("[data-ii]").forEach((b) => b.addEventListener("click", () => {
       item = r[+b.dataset.ii]; $("#iItemRes").innerHTML = ""; $("#iItem").value = "";
-      $("#iItemChip").innerHTML = `<span class="chip"><span>تحتوي على:</span> ${itemHtml(item)} <button type="button" class="x" id="iItemX" aria-label="إزالة">✕</button></span>`;
-      $("#iItemX").addEventListener("click", () => { item = null; $("#iItemChip").innerHTML = ""; load(); });
+      itemChip();
       load();
     }));
   }, 250); });
-  load();
+  const itemChip = () => {
+    $("#iItemChip").innerHTML = `<span class="chip"><span>تحتوي على:</span> ${itemHtml(item)} <button type="button" class="x" id="iItemX" aria-label="إزالة">✕</button></span>`;
+    $("#iItemX").addEventListener("click", () => { item = null; $("#iItemChip").innerHTML = ""; load(); });
+  };
+  if (!was?.R) {
+    if (!POS_PHONE.matches) $("#iQ").focus({ preventScroll: true });
+    load();
+    return;
+  }
+  // back from an invoice's own page: the list he left, at once and in its place, then asked for again behind it
+  R = was.R; marks = was.marks;
+  setDmy($("#iF"), was.from); setDmy($("#iT"), was.to); $("#iFh").value = was.fh; $("#iTh").value = was.th;
+  $("#iQ").value = was.q; sellers(); $("#iUser").value = was.seller;
+  document.querySelectorAll("[data-ip]").forEach((x) => x.classList.toggle("on", x.dataset.ip === was.preset));
+  document.querySelectorAll("[data-it]").forEach((x) => { const on = types.has(x.dataset.it); x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
+  if (item) itemChip();
+  draw(); tick(new Set(was.sel)); beside.back(was);
+  load(R.page, true);
 }
 
 // UI P1-1 (full review 15/12): an invoice another person sold is shown as one line — number, day, time and seller,
@@ -7912,7 +8072,7 @@ function bindColleagueStubs(box) {
 }
 
 async function viewSalesSimple() {
-  const all = ME.permissions.includes("sales.totals");
+  const all = ME.permissions.includes("sales.totals"), was = salesPlace("simple");
   app.innerHTML = `
   <section class="panel"><h1>فواتير البيع</h1>
     ${all ? rangeBar("sRange", "week") : `<div class="row"><label class="f">اليوم${dmyField('id="sDay"', localDay(), { readonly: true, calendar: false })}</label></div>`}
@@ -7922,6 +8082,26 @@ async function viewSalesSimple() {
     <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الوقت</th><th>العميل</th><th>الأصناف</th>
     <th>الإجمالي</th><th>نقدي/بطاقة/تحويل/آجل</th><th>مرتجع</th><th>الحالة</th></tr></thead><tbody id="sBody"></tbody></table></div><div id="sOthers" class="noprint"></div><p id="sSum"></p></section>`;
   let rows = [], others = [], askedQ = null;        // the question the rows answer: the title is built from it, not stored
+  // the list has no items in it: each invoice is read when it is chosen. While he walks, only the one he stops at is asked for,
+  // and an answer that comes after he has gone on is kept for its own invoice, never drawn over another
+  let read = new Map(), timer = 0, last = -Infinity;
+  const beside = besideList({ list: $("#sBody"), search: $("#sNo"),
+    draw: (id, box, still) => {
+      const show = (r) => { box.innerHTML = saleDetailHtml(r, ME.permissions.includes("items.write")); bindSaleDetail(box); };
+      const had = read, wait = performance.now() - last < 250 ? 120 : 0;
+      last = performance.now(); clearTimeout(timer);
+      if (had.has(id)) return show(had.get(id));
+      show(rows.find((r) => r.id === id));
+      timer = setTimeout(async () => {
+        try {
+          const s = saleAsListed(await api(`/api/sales/${id}`));
+          had.set(id, s);
+          if (still() && had === read) show(s);
+        } catch (er) { if (still()) { box.querySelector("#iDet > p.muted:last-child")?.remove(); toast(er.message, true); } }
+      }, wait);
+    },
+    page: (id) => { location.hash = `#/sales/${id}`; },
+    leave: () => ({ kind: "simple", rows, others, askedQ, no: $("#sNo").value }) });
   const subOf = (q) => (q.no ? `فاتورة رقم ${q.no}` : all ? rangeText(q.f, q.t) : `اليوم ${dmy(localDay())}`);
   // the day line on the paper and in the Excel file is the day the rows were asked for, not the day the
   // button was pressed: a list left open past midnight printed yesterday's invoices under today's date (P2)
@@ -7929,11 +8109,16 @@ async function viewSalesSimple() {
   const load = async (f, t) => {
     const no = $("#sNo").value.trim();
     const day = localDay();                          // the day this answer belongs to, kept with the answer
-    rows = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${day}`}`);
-    others = rows.filter((r) => r.other_seller); rows = rows.filter((r) => !r.other_seller);   // UI P1-1
-    askedQ = { no, f, t, day };
+    const got = await api(`/api/sales?${no ? `no=${encodeURIComponent(no)}` : all ? `from=${f}&to=${t}` : `day=${day}`}`);
+    others = got.filter((r) => r.other_seller); rows = got.filter((r) => !r.other_seller);   // UI P1-1
+    askedQ = { no, f, t, day }; read = new Map();
+    beside.redraw(paint);
+    if (no && rows.length === 1 && !others.length) beside.choose(rows[0].id, { focus: false });        // the invoice he asked for by its number
+  };
+  const paint = () => {
+    const { no, f, t } = askedQ;
     $("#sTitle").innerHTML = no || !all ? esc(subOf(askedQ)) : subSpan(f, t);
-    $("#sBody").innerHTML = rows.map((r) => `<tr class="clickable" data-id="${r.id}"><td><b>${r.sale_no ?? ""}</b></td>
+    $("#sBody").innerHTML = rows.map((r) => `<tr class="clickable" data-id="${r.id}" tabindex="-1"><td><b>${r.sale_no ?? ""}</b></td>
       <td>${esc(dayDmy(r.completed_at))}</td><td>${hhmm(r.completed_at)}</td><td>${esc(r.customer || "—")}</td><td>${r.lines}</td><td><b>${money(r.total)}</b></td>
       <td>${money(r.paid_cash)} / ${money(r.paid_card)} / ${money(r.paid_transfer || 0)} / ${money(r.on_credit)}</td><td>${r.returned_total ? money(r.returned_total) : ""}</td>
       <td>${r.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : SALE_ST[r.status]}</td></tr>`).join("")
@@ -7943,7 +8128,7 @@ async function viewSalesSimple() {
     const ok = rows.filter((r) => r.status !== "voided");
     const tot = ok.reduce((a, r) => a + r.total, 0), ret = ok.reduce((a, r) => a + (r.returned_total || 0), 0);
     $("#sSum").innerHTML = rows.length ? `<b>${ok.length} فاتورة — ${money(tot)} ج${ret ? ` · مرتجع ${money(ret)} · الصافي ${money(tot - ret)} ج` : ""}</b>` : "";
-    $("#sBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/sales/${tr.dataset.id}`; }));
+    beside.first();
   };
   wireTools("sales-list", () => ({ title: "فواتير البيع", subtitle: askedQ ? docSub(askedQ) : "", el: $("#sRep"), sheets: [
     { name: "الفواتير", columns: [N("رقم"), Mo("الوقت"), Tx("العميل"), N("الأصناف"), M("الإجمالي"), M("نقدي"), M("بطاقة"), M("تحويل"), M("آجل"), M("مرتجع"), Tx("الحالة")],
@@ -7953,7 +8138,10 @@ async function viewSalesSimple() {
     $("#sGo").addEventListener("click", () => load(...get()).catch((e) => toast(e.message, true)));
   } else {
     $("#sGo").addEventListener("click", () => load().catch((e) => toast(e.message, true)));
-    load();
+    $("#sNo").addEventListener("keydown", (e) => { if (e.key === "Enter") load().catch((er) => toast(er.message, true)); });
+    if (was) { ({ rows, others, askedQ } = was); $("#sNo").value = was.no; paint(); beside.back(was); }
+    else if (!POS_PHONE.matches) $("#sNo").focus({ preventScroll: true });
+    load().catch((e) => toast(e.message, true));
   }
 }
 
