@@ -120,6 +120,11 @@ input.ai { border-color: var(--ai); }
 .stale-bar[hidden] { display: none; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
 .stock-alert[hidden] { display: none; }
+/* «الجديد في التحديث»: in the page's own column (main: 1500px, 16px inside), above the screen */
+.whats-new { max-width: 1468px; margin: 16px auto 0; }
+@media (max-width: 1500px) { .whats-new { margin-inline: 16px; } }
+.whats-new ul { margin: 4px 0; }
+.more .menu > p { margin: 4px; border-radius: 8px; white-space: normal; }
 /* the near-expiry strip: one line on the bottom edge of every screen (the dhikr strip stood under it until the
    owner's note of 20/12 moved that one to the top edge). Its height is reserved by the layout
    (--alertbar-h, set from the rendered bar), so it never sits over a button or the payment panel.
@@ -332,6 +337,9 @@ tr.has-err > td { background: var(--err-bg) !important; }
 #toast.error::before { content: "✕ "; font-weight: 700; }
 .muted { font-size: 0.875rem; }
 a { color: var(--brand); }
+/* a link the pointer rests on is without its address for that while (app.js, quietLinks): what the browser gives a link
+   by itself. No weight of its own, so every rule that draws a link otherwise still wins */
+:where(a[data-quiet]) { text-decoration: underline; cursor: pointer; }
 [data-theme="dark"] a:not(.topbar a):not(.alertbar):not(:where(.btn, .stock-alert)) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
    warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
 /* the dark look's red is a light one: what is written on it is dark (white was 2.0 to 1) */
