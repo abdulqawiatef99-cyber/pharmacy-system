@@ -15,7 +15,7 @@ from ..db import Database, new_id
 from ..inventory.service import PHARMACY_OWNED
 from ..sales import cash
 from ..core.clock import local_day_bounds, local_today
-from .service import NOT_COVER, OWN_LOT
+from .service import OWN_LOT
 
 TYPES = ("company", "warehouse", "distributor", "other")
 
@@ -348,7 +348,8 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         "WITH st AS (SELECT sb.item_id, sum(sb.qty) - coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
         "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
         "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
-        "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + NOT_COVER + " GROUP BY sb.item_id),"
+        "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + PHARMACY_OWNED + " AND sb.batch_key NOT IN"
+        "  (SELECT batch_id FROM recall_matches WHERE org_id=? AND status='confirmed' AND batch_id IS NOT NULL) GROUP BY sb.item_id),"
         " w AS MATERIALIZED (SELECT m.item_id, m.qty_delta FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=? AND +m.branch_id=?"
         "  AND m.movement_type IN ('sale','sale_return') AND m.created_at>=?" + PHARMACY_OWNED + "),"
         " sold AS (SELECT item_id, -sum(qty_delta) q FROM (SELECT item_id, qty_delta FROM w UNION ALL"
@@ -362,7 +363,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         " AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
-        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since, json.dumps(before), ctx.org_id))
+        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.org_id, ctx.branch_id, since, json.dumps(before), ctx.org_id))
     # one pass over the invoices for every item together: asked item by item inside the list's own query, it read all
     # the invoices once per item (3 seconds after four months of purchases, and more every month)
     last = {r["item_id"]: r["name"] for r in db.all(
