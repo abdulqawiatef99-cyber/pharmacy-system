@@ -3036,28 +3036,43 @@ function renderInvoice(keepPicker = true, line = false) {
   const picker = $("#qa");
   const keep = draft && keepPicker && picker?.dataset.invoice === inv.id
     && picker.dataset.order === CUR.entry_order.join(",");
+  if (!lines.some((l) => l.id === PU_ROW)) PU_ROW = lines[0]?.id;
   const errs = issues.filter((i) => i.level === "error" && !i.acknowledged);
   const warns = issues.filter((i) => (i.level === "warning" || i.level === "info") && (!draft || i.code !== "public_price_changed"));
   const lineNo = Object.fromEntries(lines.map((l) => [l.id, l.line_no]));
   const fileUrl = inv.source_file_id ? `/api/files/${encodeURIComponent(inv.source_file_id)}` : null;
-  let doc = `<p class="muted">لا يوجد ملف مرفق (إدخال يدوي)</p>`;
+  let doc = "";
   if (fileUrl && inv.source_type === "image") doc = `<img src="${fileUrl}" alt="صورة الفاتورة">`;
   else if (fileUrl && inv.source_type === "pdf") doc = `<iframe src="${fileUrl}" title="ملف الفاتورة"></iframe>`;
-  else if (fileUrl) doc = `<p>ملف ${esc(inv.source_type)} — <a href="${fileUrl}">تحميل الملف الأصلي</a></p>`;
+  const beside = !!doc;                                  // a picture or a PDF is read beside the lines; another file is one link above them
 
   const diff = inv.declared_total != null && inv.computed_total != null ? inv.declared_total - inv.computed_total : null;
   const totalErr = issues.some((i) => i.code === "total_mismatch" && !i.acknowledged);
   const restoreLines = keepInvoiceScroll(`.invoice-lines[data-invoice="${CSS.escape(inv.id)}"]`);
   const restoreSummary = keepInvoiceScroll(`.purchase-summary[data-invoice="${CSS.escape(inv.id)}"] .invoice-side-scroll`);
   const paper = diff == null ? "" : diff === 0 ? `<small class="badge b-ok">✓ مطابق تمامًا</small>` : `<small class="badge ${totalErr ? "b-err" : "b-warn"}">الفرق ${money(Math.abs(diff))} ج</small>`;
-  const head = (note) => `
-  <nav class="tabs" id="pTabs" aria-label="فواتير الشراء المفتوحة"></nav>
-  <section class="panel purchase-header">
-    <div class="row between">
+  const top = `
+    <div class="row purchase-top">
       <h1>فاتورة شراء ${inv.serial_no ? `<span class="muted" title="المسلسل في البرنامج">مسلسل ${esc(inv.serial_no)}</span> ` : ""}<span class="badge ${STATUS[inv.status][1]}">${STATUS[inv.status][0]}</span>
         ${inv.extraction_method === "ai_vision" ? `<span class="badge b-ai">قراءة آلية — راجع كل القيم</span>` : ""}</h1>
+      <nav class="tabs" id="pTabs" aria-label="فواتير الشراء المفتوحة"></nav>
       <a href="#/purchases">رجوع للفواتير</a>
-    </div>
+    </div>`;
+  const table = `
+  <div class="purchase-body ${beside ? "review" : ""}">
+    ${beside ? `<section class="panel doc">${doc}</section>` : ""}
+    <section class="panel purchase-lines-panel">
+      ${inv.source_type === "manual" ? "" : `<div class="legend"><span>الحقول المنقطة: قيمة غير مؤكدة تحتاج إلى مراجعة</span>
+        <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span>
+        ${fileUrl && !beside ? `<span>ملف ${esc(inv.source_type)} — <a href="${fileUrl}">تحميل الملف الأصلي</a></span>` : ""}</div>`}
+      <div class="tablewrap invoice-lines" data-invoice="${esc(inv.id)}" tabindex="0" role="region" aria-label="أصناف فاتورة الشراء"><table class="lines">
+        <thead><tr><th>#</th><th>الصنف</th><th>كمية</th><th data-purchase-bonus ${inv.supplier_type === "warehouse" ? "hidden" : ""}>بونص</th><th>سعر الجمهور</th><th>خصم %</th><th>ضريبة السطر</th><th>الإجمالي</th><th>الصلاحية</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+  </div>`;
+  const head = (note) => `
+  <section class="panel purchase-header" aria-label="بيانات الفاتورة">
     <div class="row purchase-fields">
       <label class="f">المورد <select data-h="supplier_id" class="spHide" tabindex="-1" ${draft ? "" : "disabled"}>
         <option value="">— اختر —</option></select></label>
@@ -3077,19 +3092,6 @@ function renderInvoice(keepPicker = true, line = false) {
     <small class="muted" id="puDeclaredHint">اكتب الإجمالي المكتوب في آخر ورقة المورد، والبرنامج يقارنه بمجموع الأصناف</small>
     ${inv.supplier_name_raw && !inv.supplier_id ? `<p class="muted">اسم المورد في الملف: ${esc(inv.supplier_name_raw)}</p>` : ""}
   </section>`;
-  const table = `
-  <div class="${fileUrl ? "review" : ""}">
-    ${fileUrl ? `<section class="panel doc ${["image","pdf"].includes(inv.source_type) ? "" : "compact"}">${doc}</section>` : ""}
-    <section class="panel purchase-lines-panel">
-      <div class="legend"><span>الحقول المنقطة: قيمة غير مؤكدة تحتاج إلى مراجعة</span>
-        <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span></div>
-      <div class="tablewrap invoice-lines" data-invoice="${esc(inv.id)}" tabindex="0" role="region" aria-label="أصناف فاتورة الشراء"><table class="lines">
-        <thead><tr><th>#</th><th>الصنف</th><th>كمية</th><th>الرصيد</th><th data-purchase-bonus ${inv.supplier_type === "warehouse" ? "hidden" : ""}>بونص</th><th>سعر الجمهور</th><th>خصم %</th>
-          <th title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده">هامش الموزع</th><th>الصافي</th>${CUR.vat_button ? '<th title="ضريبة العلبة الواحدة بثلاثة أرقام عشرية زي ما هي على الورقة: 31.345">ضريبة العلبة</th>' : ""}<th>ضريبة السطر</th><th>الإجمالي</th><th>التشغيلة</th><th>الصلاحية</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table></div>
-    </section>
-  </div>`;
   const side = `
     <div class="invoice-side-scroll">
     <div class="totals">
@@ -3131,7 +3133,7 @@ function renderInvoice(keepPicker = true, line = false) {
       ${inv.status === "approved" ? `<button class="btn secondary" id="invLabels">اطبع ملصقات الفاتورة</button>` : ""}
       ${inv.status !== "cancelled" ? `<button class="btn danger" id="cancelInv">إلغاء الفاتورة</button>` : ""}
     </div>`;
-  const body = () => $(".purchase-workspace .lines tbody"), around = `${inv.id} ${head("")} ${table}`;
+  const body = () => $(".purchase-workspace .lines tbody"), around = `${inv.id} ${top} ${head("")} ${table}`;
   const stays = line && draft && picker && body()?.around === around;
   if (stays) {
     const total = $('[data-h="declared_total"]');
@@ -3142,14 +3144,17 @@ function renderInvoice(keepPicker = true, line = false) {
   } else {
     app.innerHTML = `
   <div class="invoice-workspace purchase-workspace">
-  <div class="invoice-main">${head(paper)}
+  <div class="invoice-main">${top}
   ${draft ? (keep ? `<div id="qaSlot"></div>` : quickAddHtml()) : ""}${table}
   </div>
+  <div class="purchase-side">${head(paper)}
   <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">${side}</aside>
+  </div>
   </div>`;
     body().around = around;
   }
   drawRows(body(), lines.map((l) => [l.id, renderLine(l), ""]));
+  choosePurchaseRow(PU_ROW);
   sizeInvoiceLayout();
   if (!stays) restoreLines();        // a pane that stayed keeps its place by itself
   restoreSummary();
@@ -3293,14 +3298,12 @@ function quickAddHtml() {
   const warehouse = CUR.invoice.supplier_type === "warehouse";
   const fields = {
     qty: `<label class="f">كمية (علبة)<input id="qaQty" autocomplete="off" type="number" min="1" step="1" value="1" class="narrow"></label>`,
-    expiry: `<label class="f">الصلاحية (شهر/سنة)<input id="qaExp" autocomplete="off" placeholder="1128" class="narrow"><small class="muted" id="qaExpSee"></small></label>`,
-    discount: `<label class="f">خصم %<input id="qaDisc" autocomplete="off" type="number" min="0" max="100" step="0.01" class="narrow">
-        <button type="button" class="btn small secondary" id="qaLastDisc" tabindex="-1" title="اقتراح بس: اضغط عليه عشان يتكتب في خانة الخصم، وتقدر تعدله" hidden></button></label>
+    expiry: `<label class="f">الصلاحية (شهر/سنة)<input id="qaExp" autocomplete="off" placeholder="1128" class="narrow"></label>`,
+    discount: `<label class="f">خصم %<input id="qaDisc" autocomplete="off" type="number" min="0" max="100" step="0.01" class="narrow"></label>
       <label class="f">سعر الصيدلي<input id="qaNet" autocomplete="off" type="number" min="0.01" step="0.01" class="narrow"></label>`,
     bonus: `<label class="f" id="qaBonusField" ${warehouse ? "hidden" : ""}>بونص<input id="qaBonus" ${warehouse ? "disabled" : ""} autocomplete="off" type="number" min="0" step="1" value="0" class="narrow"></label>`,
     batch: `<label class="f">التشغيلة<input id="qaBatch" autocomplete="off" class="narrow"></label>`,
-    public_price: `<label class="f">سعر الجمهور<input id="qaPrice" autocomplete="off" type="number" min="0" step="0.01" class="narrow" aria-describedby="qaPriceWarning">
-      <small class="badge b-warn" id="qaPriceWarning" role="status" hidden></small></label>`,
+    public_price: `<label class="f">سعر الجمهور<input id="qaPrice" autocomplete="off" type="number" min="0" step="0.01" class="narrow" aria-describedby="qaPriceWarning"></label>`,
     tax_margin: `<label class="f" title="الرقم اللي في ورقة الموزع زي «4+4» (اكتب 4)">هامش الموزع للعلبة<input id="qaMargin" autocomplete="off" type="number" min="0" step="0.01" class="narrow"></label>
       <label class="f">ضريبة السطر<input id="qaTax" autocomplete="off" type="number" min="0" step="0.01" class="narrow"></label>
       ${CUR.vat_button ? '<button type="button" class="btn small secondary" id="qaVat" title="ضريبة الصنف على السطر كله: الصافي × الكمية × نسبة الصنف">ضريبة الصنف</button>' : ""}
@@ -3311,12 +3314,18 @@ function quickAddHtml() {
     <div class="row">
       <label class="f grow">الصنف (اسم أو كود أو باركود)<input id="qaQ" autocomplete="off" placeholder="اكتب الكود أو امسح الباركود"></label>
       <button type="button" class="btn secondary small scan-btn" id="qaCam" title="امسح بالكاميرا" aria-label="امسح بالكاميرا">📷</button>
-      ${invoiceCardButton("data-qa-card", "picked", purchaseCardKey())}
       ${order.map(key => `<div class="row" data-entry-field="${key}" ${key === "bonus" && warehouse ? "hidden" : ""}>${fields[key]}</div>`).join("")}
       <button class="btn" id="qaAdd" type="button">إضافة</button>
     </div>
-    <p id="qaErr" class="t-err" role="alert"></p>
-    <div id="qaRes" class="cands"></div><div id="qaPicked" class="muted"></div></section>`;
+    <div class="qa-say">
+      <p id="qaErr" class="t-err" role="alert"></p>
+      <small class="badge b-warn" id="qaPriceWarning" role="status" hidden></small>
+      <small class="muted" id="qaExpSee"></small>
+      <button type="button" class="btn small secondary" id="qaLastDisc" tabindex="-1" title="اقتراح بس: اضغط عليه عشان يتكتب في خانة الخصم، وتقدر تعدله" hidden></button>
+      <span id="qaPicked" class="muted"></span>
+      ${invoiceCardButton("data-qa-card", "picked", purchaseCardKey())}
+    </div>
+    <div id="qaRes" class="cands"></div></section>`;
 }
 
 const newItemButton = () => (ME.permissions.includes("items.write")
@@ -3691,6 +3700,34 @@ document.addEventListener("keydown", (e) => {
   purchaseKeyTimer = setTimeout(flushPurchaseKeys, purchaseKeys.prefixed ? 1000 : PURCHASE_SCAN_GAP);
 }, true);
 
+// Owner 23/12: more items on the screen. At the counter a line of the invoice is one row of text and boxes; what is left of it
+// (the kind of tax, the net, the distributor's margin, the batch, the balance) and its buttons stand in one strip under the
+// rows, for the chosen line only, and the strip never moves: the line he writes in or presses, or the one just added.
+// What the program says about a line is always on the line itself.
+let PU_ROW = null;
+function choosePurchaseRow(id) {
+  if (!id) return;
+  PU_ROW = id;
+  for (const tr of app.querySelectorAll("[data-purchase-line]")) tr.toggleAttribute("data-chosen", tr.dataset.purchaseLine === id);
+}
+for (const event of ["click", "focusin"])
+  app.addEventListener(event, (e) => choosePurchaseRow(e.target.closest?.("[data-purchase-line]")?.dataset.purchaseLine));
+function showPurchaseRow() {                 // the chosen line in sight inside the lines' own pane: the page does not move
+  const pane = $(".invoice-lines", app), row = $("[data-chosen]", pane);
+  if (!row) return;
+  const box = pane.getBoundingClientRect(), r = row.getBoundingClientRect(), top = box.top + $("thead", pane).offsetHeight;
+  if (r.bottom > box.bottom) pane.scrollTop += r.bottom - box.bottom;
+  else if (r.top < top) pane.scrollTop -= top - r.top;
+}
+// the lines of an approved invoice have no box to stand in: ↑ and ↓ walk through them from the table itself
+app.addEventListener("keydown", (e) => {
+  if (!e.target.matches?.(".purchase-lines-panel .invoice-lines") || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+  const row = $("[data-chosen]", e.target), next = e.key === "ArrowUp" ? row?.previousElementSibling : row?.nextElementSibling;
+  if (!next) return;
+  e.preventDefault();
+  choosePurchaseRow(next.dataset.purchaseLine); showPurchaseRow();
+});
+
 // On a phone a purchase line shows what the paper is checked by: quantity, public price, discount, total and expiry.
 // The rest stands behind «باقي الخانات» in the same line («قرار المدير والنماذج، المالك لسه ماجربوش»). The counter
 // draws every cell in its column as before: the button and the hiding are in the phone's part of app.css only.
@@ -3717,7 +3754,7 @@ function renderLine(l) {
   const hasErr = iss.some((i) => i.level === "error" && !i.acknowledged);
   let match;
   if (l.item_id && l.match_status !== "suggested") {
-    match = `<div><span data-line-item dir="auto">${esc(itemLabel(l.item))}</span> <span class="badge b-ok">${l.match_status === "confirmed" ? "مؤكد" : "تلقائي"}</span></div>
+    match = `<div><span data-line-item dir="auto">${esc(itemLabel(l.item))}</span> ${l.match_status === "confirmed" ? '<span class="badge b-ok pu-sure">مؤكد</span>' : '<span class="badge b-ok">تلقائي</span>'}</div>
       <div class="muted small" data-line-item-info>${esc(purchaseItemInfo(l.item))}</div>`;
   } else {
     const c = l.candidates || [];
@@ -3731,33 +3768,34 @@ function renderLine(l) {
   const warningId = draft ? `puPriceWarning-${l.id}` : undefined;
   if (puRestProblem(iss)) PU_OPEN.add(l.id);
   const rest = PU_OPEN.has(l.id);
+  const same = l.item && [l.item.name_en, l.item.name_ar].includes(l.raw_name);          // the paper says the item's own name
   return `<tr data-purchase-line="${esc(l.id)}" class="${hasErr ? "has-err" : ""}" ${rest ? "data-rest-open" : ""}>
     <td>${l.line_no}</td>
-    <td class="name"><div class="raw">${esc(l.raw_name)}</div>${match}
-      ${invoiceCardButton("data-purchase-card", l.id, purchaseCardKey())}
-      ${iss.length ? `<div class="muted">${iss.map((i) => (i.level === "error" ? "⛔ " : "⚠️ ") + esc(i.message)).join("<br>")}</div>` : ""}</td>
+    <td class="name"><div class="raw ${same ? "pu-same" : ""}">${esc(l.raw_name)}</div>${match}
+      <div class="pu-said"><div>${iss.map((i) => `<div class="muted">${(i.level === "error" ? "⛔ " : "⚠️ ") + esc(i.message)}</div>`).join("")}
+        ${draft ? `<small class="badge b-warn" id="${esc(warningId)}" data-price-warning role="status" ${warning ? "" : "hidden"}>${esc(warning)}</small>` : ""}</div></div></td>
     <td data-label="كمية">${fieldInput(l, "qty", l.qty ?? "", { step: "1" })}</td>
-    <td data-label="الرصيد" data-rest>${l.item && l.stock_qty != null ? esc(fmtStock(l.stock_qty, l.item)) : "—"}</td>
     <td data-label="بونص" data-rest data-purchase-bonus ${CUR.invoice.supplier_type === "warehouse" ? "hidden" : ""}>${fieldInput(l, "bonus_qty", l.bonus_qty ?? 0, { step: "1" })}</td>
-    <td data-label="سعر الجمهور">${fieldInput(l, "public_price", moneyInput(l.public_price), { describedBy: warningId })}
-      ${draft ? `<small class="badge b-warn" id="${esc(warningId)}" data-price-warning role="status" ${warning ? "" : "hidden"}>${esc(warning)}</small>` : ""}</td>
+    <td data-label="سعر الجمهور">${fieldInput(l, "public_price", moneyInput(l.public_price), { describedBy: warningId })}</td>
     <td data-label="خصم %">${fieldInput(l, "discount_bp", pct(l.discount_bp))}</td>
-    <td data-label="هامش الموزع" data-rest>${fieldInput(l, "distributor_margin", moneyInput(l.distributor_margin || 0))}</td>
-    <td data-label="الصافي" data-rest>${fieldInput(l, "unit_net_price", moneyInput(l.unit_net_price))}</td>
-    ${CUR.vat_button ? `<td data-label="ضريبة العلبة" data-rest>${fieldInput(l, "unit_tax_milli", milliText(l.unit_tax_milli), { step: "0.001" })}
-      <div class="muted small">${l.unit_tax_milli != null && l.qty ? `${l.qty} × ${milliText(l.unit_tax_milli)} ج` : ""}</div></td>` : ""}
-    <td data-label="ضريبة السطر" data-rest class="ptax">${fieldInput(l, "tax_amount", moneyInput(l.tax_amount))}
-      <select aria-label="معاملة الضريبة" data-taxmode="${esc(l.id)}" ${draft ? "" : "disabled"}>
+    <td data-label="ضريبة السطر" data-rest class="ptax">${fieldInput(l, "tax_amount", moneyInput(l.tax_amount))}</td>
+    <td data-label="الإجمالي">${fieldInput(l, "line_total", moneyInput(l.line_total))}</td>
+    <td data-label="الصلاحية">${fieldInput(l, "expiry_date", l.expiry_precision === "month" && l.expiry_date
+      ? l.expiry_date.slice(5, 7) + "/" + l.expiry_date.slice(0, 4) : l.expiry_date || "", { type: "text" })}</td>
+    <td class="pstrip"><b class="pu-no">سطر ${l.line_no}</b>
+      <div class="f" data-rest><span>معاملة الضريبة</span> <select aria-label="معاملة الضريبة" data-taxmode="${esc(l.id)}" ${draft ? "" : "disabled"}>
         ${l.tax_included == null && (CUR.invoice.source_type !== "manual" || l.tax_amount != null)
           ? '<option value="">تلقائي (حسب إجمالي السطر)</option>' : ""}
         <option value="0">مضافة</option><option value="1" ${l.tax_included ? "selected" : ""}>مشمولة</option>
-      </select></td>
-    <td data-label="الإجمالي">${fieldInput(l, "line_total", moneyInput(l.line_total))}</td>
-    <td data-label="التشغيلة" data-rest>${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</td>
-    <td data-label="الصلاحية">${fieldInput(l, "expiry_date", l.expiry_precision === "month" && l.expiry_date
-      ? l.expiry_date.slice(5, 7) + "/" + l.expiry_date.slice(0, 4) : l.expiry_date || "", { type: "text" })}</td>
-    <td class="pacts"><button type="button" class="btn small secondary pu-rest" data-pu-rest="${esc(l.id)}" aria-expanded="${rest}">${puRestLabel(rest)}</button>${l.item_id ? labelBtn(l.item_id) : ""}${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
-      ${l.item_id && l.qty > 1 ? `<button class="btn small secondary" data-split="${esc(l.id)}" title="جزء من الكمية بصلاحية تانية">+ صلاحية</button>` : ""}` : ""}</td>
+      </select></div>
+      ${CUR.vat_button ? `<div class="f" data-rest title="ضريبة العلبة الواحدة بثلاثة أرقام عشرية زي ما هي على الورقة: 31.345"><span>ضريبة العلبة</span> ${fieldInput(l, "unit_tax_milli", milliText(l.unit_tax_milli), { step: "0.001" })}
+        ${l.unit_tax_milli != null && l.qty ? `<small class="muted">${l.qty} × ${milliText(l.unit_tax_milli)} ج</small>` : ""}</div>` : ""}
+      <div class="f" data-rest><span>الصافي</span> ${fieldInput(l, "unit_net_price", moneyInput(l.unit_net_price))}</div>
+      <div class="f" data-rest title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده"><span>هامش الموزع</span> ${fieldInput(l, "distributor_margin", moneyInput(l.distributor_margin || 0))}</div>
+      <div class="f" data-rest><span>التشغيلة</span> ${fieldInput(l, "batch_no", l.batch_no ?? "", { type: "text" })}</div>
+      <div class="f" data-rest><span>الرصيد</span> <b data-label="الرصيد">${l.item && l.stock_qty != null ? esc(fmtStock(l.stock_qty, l.item)) : "—"}</b></div>
+      <div class="pacts"><button type="button" class="btn small secondary pu-rest" data-pu-rest="${esc(l.id)}" aria-expanded="${rest}">${puRestLabel(rest)}</button>${invoiceCardButton("data-purchase-card", l.id, purchaseCardKey())}${l.item_id ? labelBtn(l.item_id) : ""}${draft ? `<button class="btn small secondary" data-del="${esc(l.id)}" aria-label="حذف السطر">حذف</button>
+      ${l.item_id && l.qty > 1 ? `<button class="btn small secondary" data-split="${esc(l.id)}" title="جزء من الكمية بصلاحية تانية">+ صلاحية</button>` : ""}` : ""}</div></td>
   </tr>`;
 }
 
@@ -3950,8 +3988,10 @@ async function fillSuppliers(selected, draft) {
 async function purchaseTabs(curId) {
   const box = $("#pTabs"); if (!box) return;
   const drafts = (await api("/api/purchases?status=draft")).slice(0, 12);
-  box.innerHTML = drafts.map((d) => `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}">${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}</a>`).join("")
+  box.innerHTML = drafts.map((d) => { const name = `${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}`;
+    return `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}" title="${name}">${name}</a>`; }).join("")
     + `<button class="tab add" id="pNew">+ فاتورة شراء</button>`;
+  box.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });      // the open one is always in sight
   $("#pNew").addEventListener("click", async (e) => {
     const b = e.currentTarget;
     if (b.disabled) return;
@@ -3981,12 +4021,16 @@ const CONVERT = {
 // next row), arrows up/down = same box in the row above/below, left/right = the box beside (RTL aware). The grid
 // is redrawn after each saved change, so the box to land on is kept by line and field and focused again after it.
 const PG_FIELDS = ["qty", "bonus_qty", "public_price", "discount_bp", "distributor_margin", "unit_net_price", "unit_tax_milli", "tax_amount", "line_total", "batch_no", "expiry_date"];
+const PG_STRIP = ["distributor_margin", "unit_net_price", "unit_tax_milli", "batch_no"];      // drawn for the chosen line only
+const pgStrip = () => { const td = app.querySelector("[data-chosen] .pstrip"); return !!td && getComputedStyle(td).position === "absolute"; };
 let PG_FOCUS = null, PG_SAVING = 0;
 function pgFocus() {
   if (!PG_FOCUS) return;
+  choosePurchaseRow(PG_FOCUS.line);
   const el = app.querySelector(`input[data-line="${CSS.escape(PG_FOCUS.line)}"][data-field="${PG_FOCUS.field}"]`);
   PG_FOCUS = null;
   if (el && !el.disabled) { el.focus(); try { el.select(); } catch { /* not selectable */ } }
+  showPurchaseRow();
 }
 function purchaseCardShortcut(e) {
   return !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key === purchaseCardKey();
@@ -4052,21 +4096,22 @@ function openPurchaseLineCard(row) {
 app.addEventListener("input", (e) => {
   const input = e.target;
   if (input.dataset.field !== "public_price" || !CUR) return;
-  const warning = $("[data-price-warning]", input.parentElement);
+  const warning = $("[data-price-warning]", input.closest("tr"));
   const line = CUR.lines.find((l) => l.id === input.dataset.line);
   if (warning) showPurchasePriceWarning(warning, line?.item?.public_price, input.value);
 });
 
 function pgTarget(el, key) {
   const rows = [...new Set([...app.querySelectorAll("input[data-line][data-field]")].map((x) => x.dataset.line))];
-  const fields = app.querySelector("[data-purchase-bonus]")?.hidden
-    ? PG_FIELDS.filter(field => field !== "bonus_qty") : PG_FIELDS;
+  const strip = pgStrip(), inStrip = PG_STRIP.includes(el.dataset.field);
+  const fields = PG_FIELDS.filter((field) => (field !== "bonus_qty" || !app.querySelector("[data-purchase-bonus]")?.hidden)
+    && (!strip || PG_STRIP.includes(field) === inStrip));
   const r = rows.indexOf(el.dataset.line), c = fields.indexOf(el.dataset.field);
   if (r < 0 || c < 0) return null;
   const rtl = document.dir === "rtl";
   // a box that is not drawn (the rest of a line on a phone) is stepped over, never focused out of sight
-  const drawn = (nr, nc) => !!app.querySelector(
-    `input[data-line="${CSS.escape(rows[nr])}"][data-field="${fields[nc]}"]`)?.getClientRects().length;
+  const drawn = (nr, nc) => { const box = app.querySelector(`input[data-line="${CSS.escape(rows[nr])}"][data-field="${fields[nc]}"]`);
+    return !!box && ((strip && inStrip) || !!box.getClientRects().length); };                // the strip is drawn when its line is chosen
   let [nr, nc] = [r, c];
   do {
     if (key === "Enter") { nc += 1; if (nc >= fields.length) { nc = 0; nr += 1; } }
@@ -4121,8 +4166,11 @@ async function savePurchase(path, body, method, keepPicker) {
   try {
     const updated = await api(path, { method, body: { ...body, version: CUR.invoice.version } }).finally(purchaseKeysRead);
     if (!current() || updated.invoice.version < CUR.invoice.version) return;
+    const had = new Set(CUR.lines.map((l) => l.id)), added = updated.lines.find((l) => !had.has(l.id));
+    if (added) PU_ROW = added.id;
     CUR = updated;
     renderInvoice(keepPicker, /\/lines(\/|$)/.test(path));
+    if (added) showPurchaseRow();
     pgFocus();
     return true;
   } catch (e) {
@@ -4184,7 +4232,7 @@ app.addEventListener("change", async (e) => {
   } else if (t.dataset.field) {
     const changes = { [t.dataset.field]: CONVERT[t.dataset.field](t.value) };
     if (t.dataset.field === "tax_amount") {
-      const mode = t.closest("td").querySelector("[data-taxmode]").value;
+      const mode = t.closest("tr").querySelector("[data-taxmode]").value;
       changes.tax_included = mode === "" ? null : +mode;
     }
     await save(`${base}/lines/${t.dataset.line}`, { changes });

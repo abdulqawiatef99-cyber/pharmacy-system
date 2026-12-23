@@ -165,7 +165,7 @@ REDRAW = SCREEN + r"""
   p.on('dialog', (d) => d.accept());
   const row = (n) => p.locator('.purchase-workspace .lines tbody tr', { hasText: `PROBE ITEM ${n}` });
   const box = (n, field) => row(n).locator(`input[data-field="${field}"]`);
-  const text = () => p.evaluate(() => ['.purchase-header', '.purchase-lines-panel', '.purchase-summary', '#qa'].map((x) => document.querySelector(x).outerHTML.replace(/\s+/g, ' ')));
+  const text = () => p.evaluate(() => ['.purchase-header', '.purchase-lines-panel', '.purchase-summary', '#qa'].map((x) => document.querySelector(x).outerHTML.replace(/ data-chosen=""/, '').replace(/\s+/g, ' ')));      // the chosen line is his, not the invoice's
   // everything on the page is marked, and what is drawn again comes without the mark
   const step = async (name, act) => {
     await p.waitForLoadState('networkidle');
@@ -202,6 +202,7 @@ REDRAW = SCREEN + r"""
   await whole('its neighbour');
   await step('refused', async () => { await box('006', 'qty').fill('0'); await box('006', 'qty').press('Tab'); });
   out.refused = await box('006', 'qty').inputValue();
+  await row('002').locator('td').first().click();           // its buttons stand with the chosen line
   await step('removed', () => row('002').locator('[data-del]').click());
   await whole('removed');
 """ + END
