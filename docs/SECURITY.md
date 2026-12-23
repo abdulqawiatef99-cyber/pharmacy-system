@@ -4,7 +4,7 @@
 | Control | How | Test |
 |---|---|---|
 | Password storage | scrypt, random salt, params in hash, rehash on login when params change | `test_core.TestPasswords` |
-| Password policy | ≥10 chars, not trivially repetitive | `test_weak_password_rejected` |
+| Password and PIN policy | A new password: ≥10 chars, not repetitive, and not only digits, a row of keys, a common word or the sign-in name (with or without digits). A new PIN: no run, repeat, pairs or year. A password or PIN already in use keeps working. | `test_easy_passwords.py`, `test_weak_password_rejected` |
 | Failed password attempts | Bound concurrent verification. Record failures by account and peer, delay repeated errors, and alert owner and managers after five failures in 15 minutes. A valid password can still authenticate. | `test_failed_password_policy_has_no_account_wide_lockout` |
 | User enumeration | same message + equalized hashing time for unknown users | `test_wrong_password_same_message_as_unknown_user` |
 | Sessions | random 256-bit token, SHA-256 stored, 12h absolute + 2h idle expiry, revoke on logout / password change / org suspension | `TestAuth` |
