@@ -12,6 +12,11 @@ box, or smallest units in the sold unit. The archive answers it itself. The pric
 lines (a strip costs a strip); the reading of the column that agrees with those lines is used for all of them. If
 neither reading agrees, or an archive has too few such lines to say, each line's own price decides.
 
+An item whose old card knew one unit only has 1 in that column on every line, a strip's and a box's alike: there the
+column says nothing. Once the program's card says how many units the box has (its pack corrected, or decided at the
+move), `cards_now` lets the line's own price say which of the two was sold: prices only rise, so a unit was never sold
+for more than it costs today, and a line above that sold the box, at an older price or with a discount.
+
 What came back is written in a unit of its own (24 sachets sold, the whole box returned as 1): `invoice` is the one
 place that reads the lines of an invoice with their returns, for the order's demand, a return and a contract's claim.
 """
@@ -94,6 +99,7 @@ class SoldUnits:
         self.items: dict[str, tuple[tuple[int, ...], Decimal, Decimal]] = {}
         self.reading: str | None = None
         self.clear = self.agree = 0
+        self._one_unit: set[str] = set()                     # cards_now(): items whose column says 1 whatever was sold
         self._known: dict[tuple, tuple[int, bool]] = {}      # an archive repeats itself: one item, one price,
         self._boxes: dict[tuple, Fraction] = {}              # one amount, on thousands of lines
         if not a.has("Products"):
@@ -132,6 +138,17 @@ class SoldUnits:
             if self.clear >= VOTES and all(said[reading, small] >= max(PROOF, SHARE * seen[small]) for small in seen):
                 self.reading, self.agree = reading, said[reading, False] + said[reading, True]
 
+    def cards_now(self, pack_of) -> None:
+        """`pack_of(product)`: the pack the program's card has today. It is asked for the items the old card knew as one unit."""
+        for pid, (units, box, cost) in self.items.items():
+            if units == (1,) and (pack := pack_of(pid)) > 1:
+                self.items[pid] = (1, pack), box, cost
+                self._one_unit.add(pid)
+
+    def _column(self, pid: str, factor) -> int | None:
+        f = _factor(factor)
+        return None if f == 1 and pid in self._one_unit else f
+
     def per_box(self, pid, factor, price, paid) -> tuple[int, bool]:
         """(how many of the sold unit make one box, whether that is known rather than the nearest guess)."""
         key = (pid, factor, price, paid)
@@ -141,7 +158,9 @@ class SoldUnits:
 
     def _per_box(self, pid, factor, price, paid) -> tuple[int, bool]:
         units, box, cost = self.items.get(ident(pid), ((1,), Decimal(0), Decimal(0)))
-        f = _factor(factor)
+        f = self._column(ident(pid), factor)
+        if f is None and ident(pid) in self._one_unit:
+            return self._unit_or_box(units[-1], box, cost, number(price), number(paid))
         if f and self.reading == PER_BOX:
             # a unit the card does not have is the line's best word, and known only when the price agrees (Codex on 913)
             return f, f in units or _nearest((f,), box, cost, number(price), number(paid))[1]
@@ -150,6 +169,17 @@ class SoldUnits:
             # counted on the item's card as it is today: a price that plainly says another unit means it has changed since
             return units[-1] // f, units[-1] // f == n or not plain
         return n, plain
+
+    @staticmethod
+    def _unit_or_box(pack: int, box: Decimal, cost: Decimal, price: Decimal, paid: Decimal) -> tuple[int, bool]:
+        """cards_now(): (today's unit when the line's price is no more than one costs today, else the box's 1; whether the price
+        says it plainly). The cost on the line, when there is one, must be nearer a unit's cost than a whole box's: a box sold at
+        a fraction of its price still cost a box."""
+        a_unit = price * pack <= CLEAR * box if price > 0 and box > 0 else paid > 0 and cost > 0
+        if paid > 0 and cost > 0:
+            a_unit = a_unit and paid * paid * pack <= cost * cost
+        n = pack if a_unit else 1
+        return n, 0 < box <= CLEAR * price * n <= CLEAR * CLEAR * box
 
     def boxes(self, amount, per_box: int) -> Fraction:
         key = (amount, per_box)
@@ -190,7 +220,7 @@ class SoldUnits:
         if number(r["back_amount"]) <= 0:
             return Fraction(0), True
         amount, pid = r["back_amount"], ident(line["product_id"])
-        n, known = self.per_box(pid, r["back_unit_change"], None, None) if self.reading and _factor(r["back_unit_change"]) \
+        n, known = self.per_box(pid, r["back_unit_change"], None, None) if self.reading and self._column(pid, r["back_unit_change"]) \
             else (sold_in, False)
         units = {*self.items.get(pid, ((1,),))[0], sold_in, n}                # n: a unit the card may have lost since
         fit = tuple(u for u in sorted(units) if self.boxes(amount, u) <= sold)
