@@ -136,7 +136,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
     def p(uid: str) -> dict:
         return people.setdefault(uid, {"user_id": uid, "n": 0, "gross": 0, "discount": 0, "total": 0, "lines": 0,
                                        "returns_n": 0, "returns": 0, "returned_on_his": 0, "voids_n": 0, "voids": 0,
-                                       "shifts": 0, "short_n": 0, "difference": 0, "warnings": 0, "overrides": 0,
+                                       "shifts": 0, "short_n": 0, "difference": 0, "small": 0, "warnings": 0, "overrides": 0,
                                        "hours": None})
     for r in db.all("SELECT s.created_by u, count(*) n, sum(s.subtotal) g, sum(s.discount_total) d, sum(s.total) t,"
                     " sum((SELECT count(*) FROM sale_lines l WHERE l.sale_id=s.id)) lines, sum(s.returned_total) ret FROM sales s"
@@ -154,12 +154,15 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
                     " AND voided_at>=? AND voided_at<? GROUP BY voided_by", (o, b, lo, hi)):
         p(r["u"]).update(voids_n=r["n"], voids=r["t"])
     see_cash = ctx.can("cash.see_expected")
-    for r in db.all("SELECT closed_by u, count(*) n, sum(difference<0) short, sum(difference) diff FROM cash_shifts"
-                    " WHERE org_id=? AND branch_id=? AND status='closed' AND closed_at>=? AND closed_at<? GROUP BY closed_by", (o, b, lo, hi)):
+    from ..sales.cash import SMALL_DIFFERENCE
+    for r in db.all("SELECT closed_by u, count(*) n, sum(difference<=-?) short, sum(difference) diff,"
+                    " sum(CASE WHEN abs(difference)<? THEN difference ELSE 0 END) small FROM cash_shifts"
+                    " WHERE org_id=? AND branch_id=? AND status='closed' AND closed_at>=? AND closed_at<? GROUP BY closed_by",
+                    (SMALL_DIFFERENCE, SMALL_DIFFERENCE, o, b, lo, hi)):
         x = p(r["u"])
         x["shifts"] = r["n"]
         if see_cash:
-            x.update(short_n=r["short"], difference=r["diff"])
+            x.update(short_n=r["short"], difference=r["diff"], small=r["small"])
     for r in db.all("SELECT user_id u, sum(decision='acknowledged') w, sum(decision='overridden') ov FROM safety_events"
                     " WHERE org_id=? AND at>=? AND at<? GROUP BY user_id", (o, lo, hi)):
         if r["u"] in people or r["w"] or r["ov"]:
@@ -181,7 +184,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
         x["discount_bp"] = int(round(x["discount"] * 10000 / x["gross"])) if x["gross"] else 0
         x["per_hour"] = _per(x["total"], Decimal(str(x["hours"]))) if x["hours"] else None
         if not see_cash:
-            x.pop("difference"), x.pop("short_n")
+            x.pop("difference"), x.pop("short_n"), x.pop("small")
         rows.append(x)
     rows.sort(key=lambda x: -x["total"])
     return _out(d1, d2, rows, see_cash=see_cash)
@@ -189,7 +192,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
 
 # ------------------------------------------------------------------ drawer closings
 def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
-    from ..sales.cash import sale_counted_on_shift
+    from ..sales.cash import sale_counted_on_shift, small_difference
 
     ctx.require("cash.see_expected")
     d1, d2, lo, hi = _period(date_from, date_to)
@@ -212,9 +215,11 @@ def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         " WHERE c.org_id=? AND c.branch_id=? AND c.status='closed' AND c.closed_at>=? AND c.closed_at<? ORDER BY c.closed_at DESC",
         (ctx.org_id, ctx.branch_id, lo, hi))]
     diffs = [r["difference"] or 0 for r in rows]
-    return _out(d1, d2, rows, totals={"n": len(rows), "short_n": sum(d < 0 for d in diffs), "over_n": sum(d > 0 for d in diffs),
-                                      "short": sum(d for d in diffs if d < 0), "over": sum(d for d in diffs if d > 0),
-                                      "net": sum(diffs)})
+    small, real = [d for d in diffs if small_difference(d)], [d for d in diffs if not small_difference(d)]
+    return _out(d1, d2, rows, totals={"n": len(rows), "short_n": sum(d < 0 for d in real), "over_n": sum(d > 0 for d in real),
+                                      "short": sum(d for d in real if d < 0), "over": sum(d for d in real if d > 0),
+                                      # each too small to be a shortage; a hundred of them are still money
+                                      "small_n": len(small), "small": sum(small), "net": sum(diffs)})
 
 
 # ------------------------------------------------------------------ returns
