@@ -66,6 +66,14 @@ if (typeof document !== "undefined") document.addEventListener("beforeinput", (e
   e.preventDefault();
   document.execCommand("insertText", false, paste ? readNumber(text) : digits(text));
 }, true);
+// The wheel rolls the page and never a number: over the box being typed in, the browser takes a step off at every notch and keeps the page still
+// (8 notes of 200 read 7, a payment of 5,000.00 read 4,999.99). It leaves a read-only box alone, so the box is one while the notch passes
+if (typeof document !== "undefined") document.addEventListener("wheel", (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement) || t.type !== "number" || t.readOnly || t !== document.activeElement) return;
+  t.readOnly = true;
+  setTimeout(() => { t.readOnly = false; });
+}, { capture: true, passive: true });
 // UX-27 (owner 26/11): one line carries boxes and strips, "1 علبة + 1 شريط" typed in one go -> base units.
 // Each part is a whole number (Arabic digits too, empty = 0); null when a part is not, or nothing is asked.
 // + / − on a line: a box when the line is whole boxes, else one strip
