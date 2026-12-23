@@ -4253,7 +4253,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
                                          packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
                                          discount_bp=_int(b.get("discount_bp"), "discount"),
-                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None),
+                                         lot=b.get("lot") if isinstance(b.get("lot"), str) else None, box=b.get("box")))
 
     @handler
     async def sales_remove_line(req):
@@ -4280,7 +4281,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         return J(await run_in_threadpool(Sales(db).update_line, ctx, req.path_params["id"], req.path_params["line_id"],
                                          qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
-                                         discount_amount=b.get("discount_amount")))
+                                         discount_amount=b.get("discount_amount"),
+                                         lot=b["lot"] if "lot" in b else False, rest=b.get("rest") is True))
+
+    @handler
+    async def sales_line_lots(req):
+        """The lots one line of an open invoice may be sold from (owner 23/12/2026)."""
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).lots, ctx, req.path_params["id"], req.path_params["line_id"]))
 
     @handler
     async def sales_invoice_discount(req):
@@ -5897,6 +5905,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/sales/{id}/delivery", sales_delivery, methods=["POST"]),
         Route("/api/sales/{id}/delivery/to-credit", sales_delivery_to_credit, methods=["POST"]),
         Route("/api/sales/{id}/lines/{line_id}", sales_update_line, methods=["PATCH"]),
+        Route("/api/sales/{id}/lines/{line_id}/lots", sales_line_lots),
         Route("/api/sales/{id}/invoice-discount", sales_invoice_discount, methods=["PUT"]),
         Route("/api/sales/{id}", sales_get),
         Route("/api/sales/{id}/lines", sales_add_line, methods=["POST"]),

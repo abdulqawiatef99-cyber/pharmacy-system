@@ -571,6 +571,16 @@ table.inv tfoot td { font-weight: 700; border-top: 2px solid var(--ink); backgro
 .inv-print { break-inside: avoid; margin-bottom: 10px; } .inv-print h3 { font-size: .9rem; margin: 6px 0; }
 @media print { table.inv tr td { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 
+/* the date in a sale line opens the lots on the shelf (owner 23/12/2026) */
+.lotpick { cursor: pointer; font-family: inherit; }
+.lotpick::after { content: "▾"; }
+.lotpick.tied { border-color: currentColor; }
+.lotdlg { min-width: min(460px, 94vw); }
+.lotbtn { display: grid; grid-template-columns: 5.5em 1fr auto minmax(4.5em, auto); gap: 12px; align-items: center; width: 100%; min-height: 44px; margin-block: 4px;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); text-align: start; cursor: pointer; }
+.lotbtn:hover, .lotbtn:focus-visible { background: var(--brand-soft); border-color: var(--brand); }
+@media (max-width: 700px) { #posCart .lotpick { min-block-size: 44px; min-inline-size: 44px; } }
+
 /* help line, help button, column chooser, customize */
 .helpline { margin: 2px 0 10px; padding: 6px 10px; border-inline-start: 3px solid var(--info); background: var(--info-bg); color: var(--ink); border-radius: 6px; font-size: .8125rem; }
 .helpline .link { font-size: inherit; }

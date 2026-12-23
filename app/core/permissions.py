@@ -59,6 +59,7 @@ PERMISSIONS: dict[str, str] = {
     "sales.credit": "البيع الآجل على حساب العميل",
     "sales.delivery_to_credit": "تصحيح فاتورة توصيل محفوظة نقدي إلى آجل على حساب العميل (بسبب مكتوب)",
     "sales.below_cost": "خصم يوصّل الصنف لسعر التكلفة بالضبط (بسبب مكتوب؛ تحت التكلفة ممنوع لأي حد)",
+    "sales.pick_lot": "اختيار الصلاحية التي يُباع منها الصنف (بدل الأقرب)",
     "sales.void": "إلغاء فاتورة بيع",
     "sales.return": "مرتجع فاتورة باعها بنفسه",
     "sales.return_others": "مرتجع فاتورة باعها شخص آخر",
@@ -84,7 +85,7 @@ PERMISSIONS: dict[str, str] = {
 
 # Permission groups, in the order the users screen shows them.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
+    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.pick_lot", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
@@ -124,6 +125,7 @@ PIN_LOGIN_ROLES = ("assistant", "pharmacist")
 PIN_SESSION_PERMISSIONS = frozenset({
     "items.read", "inventory.read", "safety.read", "sales.read", "sales.create", "sales.return", "cash.close",
     "sales.credit",      # kept only when the person has it (role or per-person grant): Codex P2 on #525
+    "sales.pick_lot",    # the same: given to a person, it is used at the counter, where he signs in with his PIN
     "shortages.book",    # the notebook is the staff's own: a PIN login keeps it (converting an item does not)
     "staff.messages",    # a task must reach the assistant however he signs in
 })
