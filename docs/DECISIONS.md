@@ -38,7 +38,7 @@ different devices/branches never collide when synced.
 `stock_movements` is append-only (DB triggers reject UPDATE/DELETE). Corrections are
 reversing movements. `stock_balances` is a cache updated in the same transaction and
 provably consistent (`inventory.verify_balances`, `manage.py verify`). Cost method:
-moving weighted average per item per branch. Batches (تشغيلات) are first-class with
+moving weighted average per item per branch. (ADR-032 adds each lot's own layers, switched off.) Batches (تشغيلات) are first-class with
 their own expiry and public price (Egyptian price rises: old batches keep old legal price).
 
 ## ADR-006 Bonus stock is free stock (2026-10-24)
@@ -516,3 +516,39 @@ leaf without a root (every address change becomes a new install on every phone);
 the internet at renewal time); mkcert (a new program, which the plan forbids).
 **Rollback:** turn HTTPS off on the network screen (or `{"lan": true, "https": false}` in `network.json`) and the
 program serves the shop network in plain http exactly as before 21/12; the certificate files can stay, unused.
+
+## ADR-032 The cost of the box that left, by layers under each lot (owner 23/12/2026; ships switched off)
+**Context.** ADR-005 keeps one moving average for each item and branch, and every sale line, expired lot, damaged box and
+supplier return is valued at it: three equal boxes bought at 80.00, 90.00 and 70.00 all leave at 80.00. The owner asked
+that a box keep the discount of the invoice it came on. The program that was here before kept a purchase price on every
+stock row and on every sale line. IAS 2 allows both ways for goods that are interchangeable: first in first out, or a
+weighted average (paragraph 25), one way for goods of one nature; naming the very box is for goods that are not
+interchangeable (23, 24).
+**Decision.** The lot is what can be named (number, expiry, printed price); inside it the first that arrived leaves first.
+`cost_layers` holds one row for each arrival on a lot (units, cost of a unit, where the cost is from), never changed after
+it is written; `cost_takes` holds what each stock movement took from each layer, a row for each layer, and below zero what
+came back to it. Both are read out of `stock_movements`, which stays the truth and is not touched: `layers.fill()` makes them
+again from the ledger by the same rule (`layers._move`) that keeps them. `inventory.post_movement` is the only caller.
+- A sale line that ate two layers is two rows of `sale_allocations`, each at its own cost. Every report, the contract's
+  claim and the return read those rows already, so none of them has a new rule, and the price never follows the layers.
+- A customer's return or a void goes back to the layers the line took, the last taken first. A cancelled purchase, and a
+  supplier return that names its purchase line, take that line's own layer first.
+- Stock found is a new layer at the cost of the lot's newest one, marked `estimate`. A lot with no cost leaves at the item's
+  average, marked. A corrected pack closes the open layers and opens them again in the new units with their worth kept.
+- The hospital's lots stay out: they have their own cost (ADR-020).
+- `item_costs.avg_cost` becomes the mean of the boxes on the shelf at their own costs, so whoever multiplies a quantity by it
+  has what the layers say.
+**The switch.** `org_settings.cost_per_lot`, the owner's alone, closed as shipped: closed, no layer is written and none is
+read. Opened, the layers are filled at once and kept, still unread; they are read from the first day of the next month, and
+closing waits for the first day of a month too, so no month and no monthly claim is costed two ways. Sales already made are
+never recalculated: a return of one gives the profit back the cost it was charged, and puts the box on its own layer.
+**Consequences.** A cancelled purchase no longer leaves the shelf at a cost no purchase ever had. Two boxes of one lot that
+came on two invoices cannot be told apart on the shelf: the program says the older one left. The profit of one item now
+differs from one invoice to the next, and a discount that passes on one box can be refused on a dearer one (the below-cost
+rule asks the box that would leave). On the first day the worth of the shelf moves once, by the difference between the two
+ways: it is written in the audit (`settings.cost_per_lot_begun`) and in no month's profit.
+**Rejected:** one mean cost for a line that ate two layers (a part of it returned would bring back a cost no box had); layers
+kept while the switch is closed (a row more on every sale for a feature nobody opened); a stored total without its takes
+(nothing to prove it against).
+**Rollback:** close the switch; the moving average goes on from the shelf's real mean. The two tables can stay, unread, or be
+emptied: nothing else refers to them.
