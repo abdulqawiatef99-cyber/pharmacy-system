@@ -62,6 +62,7 @@ const { chromium } = require('playwright');
   p.on('request', noteWrite);
   await p.locator('#estockDock a[href="#/items"]').click();
   await p.waitForSelector('#itTable');
+  await p.mouse.move(700, 400); await p.evaluate(() => document.activeElement.blur());      // a link rested on has no address
   assert.equal(await p.locator('#estockDock a[aria-current="page"]').getAttribute('href'), '#/items');
   assert.deepEqual(writes, []);
   p.off('request', noteWrite);
