@@ -33,7 +33,7 @@ class TestEstockAppearancePrefs(APICase):
 
     def test_choice_is_private_to_the_account_in_the_same_organization(self):
         self.http_login()
-        staff_pw = "Fixture-Staff-2026"
+        staff_pw = "Fixture-Pass-2026"
         accounts.add_user(self.db, self.ctx, username="fixture-staff", full_name="Fixture Staff",
                           password=staff_pw, role_code="pharmacist")
         with TestClient(self.app) as other:
