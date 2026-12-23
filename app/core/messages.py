@@ -1588,6 +1588,10 @@ MESSAGES.update({
         "ar": "عدد الوحدات في العبوة غير صحيح: اكتب رقمًا 1 أو أكثر في خانة «عدد الوحدات في العبوة» ثم احفظ",
         "en": "The number of units in the pack is not valid: write 1 or more in the units-in-pack field, then save",
     },
+    "catalog.price_not_erased": {
+        "ar": "سعر الصنف لا يُمسح: اكتب السعر الجديد في خانة «السعر» أو أعده كما كان، ثم احفظ",
+        "en": "An item's price is not erased: write the new price in the price field, or put it back as it was, then save",
+    },
     "catalog.price_negative": {
         "ar": "السعر لا يكون بالسالب: اكتب سعرًا صفرًا أو أكثر في خانة «السعر» ثم احفظ",
         "en": "The price cannot be negative: write a price of zero or more in the price field, then save",
@@ -1667,6 +1671,18 @@ MESSAGES.update({
     "attach.file_type": {
         "ar": "الملف لازم يكون صورة (JPG أو PNG أو WEBP) أو PDF: اختر ملفًا آخر ثم ارفعه مرة أخرى",
         "en": "The file has to be an image (JPG, PNG or WEBP) or a PDF: choose another file and upload it again",
+    },
+    "upload.picture_unreadable": {
+        "ar": "هذه الصورة لا تُفتح، ملفها ناقص أو تالف: التقطها مرة أخرى أو احفظها من جديد ثم ارفعها",
+        "en": "This picture does not open, its file is incomplete or damaged: take it again or save it again, then upload it",
+    },
+    "upload.picture_dimensions": {
+        "ar": "أبعاد الصورة أكبر مما يعرضه الجهاز: التقطها بدقة أقل ثم ارفعها",
+        "en": "The picture is wider and higher than this PC can show: take it at a lower resolution, then upload it",
+    },
+    "upload.pdf_unreadable": {
+        "ar": "ملف PDF هذا ناقص أو تالف ولا يُفتح: احفظه من جديد ثم ارفعه",
+        "en": "This PDF is incomplete or damaged and does not open: save it again, then upload it",
     },
     "attach.problem_required": {
         "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",

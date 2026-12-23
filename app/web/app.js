@@ -1544,6 +1544,7 @@ async function route() {
     $("#navShortageBook").hidden = !ME.permissions.includes("shortages.book");
     $("#navMessages").hidden = !ME.permissions.includes("staff.messages");
     $("#navOwnerRep").hidden = !ME.permissions.includes("sales.totals");
+    $("#navSystem").hidden = !ME.permissions.includes("settings.manage");
     $("#navCustomize").hidden = !ME.permissions.includes("settings.manage");
     // UI P1-3 (full review 15/12): every other link to a screen this person cannot open is not drawn — a PIN
     // sign-in carries fewer rights, and «الشراء» / «الجرد» / «المصروفات» used to open an approval box instead
@@ -1576,13 +1577,17 @@ async function route() {
     route.backupUser = ME.user.id; clearInterval(route.backupTimer);
     refreshBackupAlert(); route.backupTimer = setInterval(refreshBackupAlert, 300000);
   }
-  if (ME && !route.badgeChecked) { route.badgeChecked = true; checkUpdateBadge(); }
-  // SA-01 phase 1: «not the pharmacy's data PC» / «this PC's program is old», for every signed-in person
-  if (!ME) { showDeviceAlert(null); clearInterval(route.deviceTimer); route.deviceTimer = null; route.deviceUser = null; }
+  // SA-01 phase 1: «not the pharmacy's data PC» / «this PC's program is old», for every signed-in person. The badge
+  // «تحديث» comes with the same answer (owner 23/12): it used to be asked once for each opening of the page, so an open
+  // window never learned of a release, and a colleague who signed in first left the owner after him without it
+  if (!ME) { showDeviceAlert(null); clearInterval(route.deviceTimer); route.deviceTimer = null; route.deviceUser = null; WHATS_NEW = false; }
   else if (route.deviceUser !== ME.user.id) {
     route.deviceUser = ME.user.id; clearInterval(route.deviceTimer);
+    showUpdateBadge(null);
     refreshDeviceAlert(); route.deviceTimer = setInterval(refreshDeviceAlert, 300000);
+    refreshWhatsNew();
   }
+  placeWhatsNew();
   // (د) the top menu brings a screen back the way it was left; a back link to the list opens the list
   if (await screenEnter(hash)) return;
   document.querySelectorAll("[data-nav]").forEach((a) =>
@@ -1623,10 +1628,56 @@ function showBackupAlert(h) {
 // PC the owner recorded as the pharmacy's data PC shows a red line to everyone — a sale here does not reach the
 // main PC. Before the owner records it nothing shows here: he is asked on «البرنامج والنسخ الاحتياطي» only, so no
 // screen moves down for a line nobody else can act on.
-async function refreshDeviceAlert() {
+async function refreshDeviceAlert(tries = 0) {
   if (!ME || document.hidden) { if (!ME) showDeviceAlert(null); return; }
   const user = ME.user.id;
-  try { const d = await api("/api/system/device-alert"); if (ME?.user.id === user) showDeviceAlert(d); } catch { /* offline: keep what is shown */ }
+  refreshDeviceAlert.at = Date.now();
+  try {
+    const d = await api("/api/system/device-alert", { settleAfterNavigation: true });   // it belongs to the bar, not to a screen
+    if (ME?.user.id !== user) return;
+    showDeviceAlert(d); showUpdateBadge(d);
+    // just after the program starts the server itself is still asking: soon again, not in five minutes
+    if (d.update === null && tries < 4) setTimeout(() => refreshDeviceAlert(tries + 1), 15000);
+  } catch { /* offline: keep what is shown */ }
+}
+// a window behind another one, or a phone in the pocket, asks as soon as it is looked at again
+const askOnFront = () => { if (!document.hidden && ME && Date.now() - (refreshDeviceAlert.at || 0) > 60000) refreshDeviceAlert(); };
+window.addEventListener("focus", askOnFront);
+document.addEventListener("visibilitychange", askOnFront);
+// «تحديث» on «المزيد» and on the page that installs it. Someone who signed in with his PIN and may update with his
+// password reads what to do in the menu; his session gains nothing. null = no check got through: what is shown stays
+function showUpdateBadge(d) {
+  if (d && d.update === null) return;
+  const waits = !!d?.update;
+  $("#updBadge").hidden = !waits;
+  $("#updBadgeSys").hidden = !waits;
+  $("#updByPassword").hidden = !(waits && d.update_by_password);
+}
+// «الجديد في التحديث» (owner 23/12): after an update, once for each person who runs the program: the owner, a manager,
+// whoever installs the updates. It stands on the screens that are read, never on one where somebody is working, and
+// stays until he closes it. The same lines stay in «البرنامج والنسخ الاحتياطي»
+let WHATS_NEW = false;
+const WHATS_NEW_ON = /^#\/(home|system|reports|owner-reports|notifications)$/;
+const WHATS_NEW_LINES = 4;
+const placeWhatsNew = () => { $("#whatsNew").hidden = !WHATS_NEW || !WHATS_NEW_ON.test(routeHash()); };
+const changesHtml = (lines) => `<ul data-raw dir="rtl">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;   // the owner's own Arabic list
+async function refreshWhatsNew() {
+  WHATS_NEW = false;
+  if (!["owner", "manager"].includes(ME.role) && !ME.permissions.includes("settings.manage")) return;
+  const user = ME.user.id;
+  let n;
+  try { n = await api("/api/system/whats-new", { settleAfterNavigation: true }); } catch { return; }   // asked at the next sign-in
+  if (ME?.user.id !== user || !n.lines?.length) return;
+  const rest = n.lines.slice(WHATS_NEW_LINES);
+  $("#whatsNew").innerHTML = `<div class="row between"><h2>الجديد في التحديث <span class="muted small">${esc(stamp(n.at))}</span></h2>
+      <button type="button" class="btn small" id="whatsNewOk">تمام</button></div>
+    ${changesHtml(n.lines.slice(0, WHATS_NEW_LINES))}
+    ${rest.length ? `<details><summary>باقي التغييرات (${rest.length})</summary>${changesHtml(rest)}</details>` : ""}`;
+  $("#whatsNewOk").addEventListener("click", () => {
+    WHATS_NEW = false; placeWhatsNew();
+    api("/api/system/whats-new", { method: "POST", body: { release: n.release } }).catch(() => {});   // not saved: it comes once more
+  });
+  WHATS_NEW = true; placeWhatsNew();
 }
 function deviceAlertText(d) { return deviceAlertLines(d).join(" "); }
 function deviceAlertLines(d) {
@@ -2009,7 +2060,7 @@ function tourPlace() {
     .filter((x) => x && x !== document.body && x.matches?.("input, select, textarea") && tourVisible(x)).map((x) => x.getBoundingClientRect());
   // and never over the screen's own Excel / export buttons (owner: a first click on Export landed on the tour): the
   // places are tried in order and the one covering the fewest of them wins, the anchored one first when they tie
-  const ctl = [...document.querySelectorAll("#app button, #app a[href], #app [data-xl]")]
+  const ctl = [...document.querySelectorAll("#app button, #app a, #app [data-xl]")]
     .filter((x) => x !== el && !el.contains(x) && !x.contains(el) && tourVisible(x)
       && (x.hasAttribute("data-xl") || /Excel|تصدير|استخراج|تنزيل/i.test(x.textContent || "")))
     .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0 && k.bottom > 0 && k.top < H && k.right > 0 && k.left < W);
@@ -2373,6 +2424,47 @@ async function viewCustomize() {
 }
 
 window.addEventListener("hashchange", route);
+// Owner 23/12: «لما ايدي بتيجي على حتت معينة في الشاشة بيظهر لي تحت على الشمال رقم 127.0.1 هاشتاج». The browser writes the
+// address of the link under the pointer, and of the one Tab stands on, in the window's corner, and it has no switch for
+// that. So while one of the program's own links is only rested on, the address is taken off it, and it is back before
+// anything can use it: a click with or without Ctrl, the middle button, the right button's menu, Enter, a screen
+// reader's own press. Meanwhile it is still a link to the eye (a[data-quiet] in app.css), to Tab and to a screen reader.
+// A link to another site keeps showing where it goes.
+const QUIET = { pointer: null, focus: null, used: false, links: new Map() };
+function quietLinks() {
+  if (QUIET.used) return;                                         // the press is not over: it still needs the address
+  const rested = [QUIET.pointer, QUIET.focus];
+  for (const a of QUIET.links.keys()) if (!rested.includes(a)) giveAddressBack(a);
+  for (const a of rested) {
+    if (!a?.isConnected || !a.hasAttribute("href") || a.origin !== location.origin) continue;
+    if (QUIET.links.has(a)) giveAddressBack(a);                   // the screen gave it a new one meanwhile
+    const marks = [["role", "link"], ["tabindex", "0"], ["data-quiet", ""]].filter(([name]) => !a.hasAttribute(name));
+    QUIET.links.set(a, { href: a.getAttribute("href"), marks });
+    for (const [name, value] of marks) a.setAttribute(name, value);
+    a.removeAttribute("href");
+  }
+}
+function giveAddressBack(a) {
+  const { href, marks } = QUIET.links.get(a);
+  QUIET.links.delete(a);
+  if (!a.hasAttribute("href")) a.setAttribute("href", href);      // unless the screen has given it a new one
+  for (const [name] of marks) a.removeAttribute(name);
+}
+const linkAt = (e) => e.target.closest?.("a") || null;
+window.addEventListener("pointerover", (e) => { if (e.pointerType !== "touch") { QUIET.pointer = linkAt(e); quietLinks(); } }, true);
+window.addEventListener("pointerout", (e) => { if (!e.relatedTarget) { QUIET.pointer = null; quietLinks(); } }, true);      // it left the window
+window.addEventListener("focusin", (e) => { QUIET.focus = linkAt(e); quietLinks(); }, true);
+window.addEventListener("focusout", () => { QUIET.focus = null; quietLinks(); }, true);
+for (const use of ["click", "auxclick", "contextmenu", "keydown"]) {
+  window.addEventListener(use, (e) => {
+    if (!QUIET.links.size || (use === "keydown" && e.key !== "Enter")) return;
+    [...QUIET.links.keys()].forEach(giveAddressBack);
+    QUIET.used = true;                                            // a window that closes on the press moves the focus before it ends
+    setTimeout(() => { QUIET.used = false; quietLinks(); });
+  }, true);
+}
+// on Windows the middle button starts scrolling the page unless it goes down on a link, and this one did not look like one
+window.addEventListener("mousedown", (e) => { if (e.button === 1 && QUIET.links.has(linkAt(e))) e.preventDefault(); }, true);
 window.addEventListener("hashchange", () => { const m = $("#navMore"); if (m) m.open = false; });
 document.addEventListener("click", (e) => { const m = $("#navMore"); if (m?.open && !m.contains(e.target)) m.open = false; });
 $("#fbBtn")?.addEventListener("click", (e) => { e.preventDefault(); openFeedback(); });
@@ -6531,10 +6623,11 @@ async function viewSystem() {
     <section class="panel" id="dvPanel"><h1>رجّع إعدادات الأجهزة والطباعة من نسخة قديمة</h1><div id="dvBox"><p class="muted">…</p></div></section>
     <section class="panel"><h1>مساحة البيانات ومدة الاحتفاظ بها</h1><div id="stoBox"><p class="muted">جارٍ الحساب…</p></div></section>
     <section class="panel"><h1>أجهزة البطاقات وطرق التحويل</h1><div id="chBox"></div></section>
-    <section class="panel"><h1>البرنامج</h1>
-      ${isOwnerMe() ? `<p><a class="btn secondary" href="#/estock-move">نقل من إي ستوك</a></p>` : ""}
-      <div id="awBox"></div>
-      <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div></section>`;
+    <section class="panel" id="sysPanel"><h1>البرنامج</h1>
+      <div id="sysBox"><p class="muted">جارٍ البحث عن تحديثات…</p></div>
+      <div id="awBox" class="mt"></div>
+      ${isOwnerMe() ? `<p><a class="btn secondary" href="#/estock-move">نقل من إي ستوك</a></p>` : ""}</section>`;
+  if (!$("#updBadge").hidden) app.prepend($("#sysPanel"));      // «تحديث» brought him here: the update first, not under eight panels
   if (isOwnerMe()) api("/api/system/device-alert").then(renderDataHome, () => renderDataHome(null));   // never holds the screen
   renderBackup(await api("/api/backup"));
   renderRestorePanel(await api("/api/backup/restore-result").catch(() => ({})));
@@ -6549,7 +6642,8 @@ async function viewSystem() {
       <div>آخر نسخة<b>${esc((st.latest || "—").slice(0, 7))}</b></div>
       <div>قناة التحديث<b>${st.channel === "develop" ? "develop (تجربة)" : st.channel === "main" ? "main (الصيدلية)" : `لا توجد (فرع ${esc(st.candidate || "?")})`}</b></div></div>
     ${st.parties_reactivated && (st.parties_reactivated.customers || st.parties_reactivated.suppliers) ? `<p class="badge b-ok">✓ بعد التحديث رجع يظهر في البحث ${st.parties_reactivated.customers} عميل و${st.parties_reactivated.suppliers} مورد كانوا مستخبيين من نقل إي ستوك</p>` : ""}
-    ${updatePanelHtml(st)}`;
+    ${updatePanelHtml(st)}${updateHistoryHtml(st.history)}`;
+  showUpdateBadge({ update: st.available || (st.latest && !st.smart?.error ? false : null) });
   bindSmartUpdate();
   api("/api/system/storage").then((x) => {
     const mb = (n) => `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} ميجا`;
@@ -6569,6 +6663,11 @@ function updatePanelHtml(st) {
     ? `<p class="badge b-err">${esc(signed.error)}</p>`
     : signed.enabled ? '<p class="badge b-ok">البرنامج محدّث</p>'
     : '<p class="badge b-warn">مفيش تحديث موقّع متاح للجهاز ده</p>'));
+}
+// every update of this PC that is still remembered, with the lines it brought; the newest one open
+function updateHistoryHtml(list = []) {
+  return list.length ? `<h2 class="mt">آخر التحديثات</h2>${list.map((u, i) => `<details ${i ? "" : "open"}><summary>${esc(stamp(u.at))}</summary>
+    ${u.lines.length ? changesHtml(u.lines) : `<p class="muted">تحسينات وتصليحات صغيرة.</p>`}</details>`).join("")}` : "";
 }
 function smartLastHtml(u) {
   const res = u.result || {};
@@ -7162,15 +7261,6 @@ async function waitForRestart() {
   }
   toast("البرنامج لا يزال يغلق. افتح الصفحة مرة أخرى بعد قليل.", true);
 }
-async function checkUpdateBadge() {
-  if (!ME?.permissions?.includes("settings.manage")) { $("#navSystem")?.setAttribute("hidden", ""); return; }
-  const user = ME.user.id;
-  try {
-    const st = await api("/api/system/update", { settleAfterNavigation: true });
-    if (ME?.user.id === user) $("#updBadge").hidden = !st.available;
-  } catch { /* offline */ }
-}
-
 // An open tab keeps its old app.js after an update (#153): compare the shell it was loaded with to the server's.
 const BUILD = document.querySelector('meta[name="pharm-build"]')?.content || null;
 function screenIdle() {
@@ -8501,8 +8591,10 @@ async function viewHikmaClaim() {
     $("#hkSave").disabled = false;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
-      ${R.saved ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>` : ""}
-      ${R.no_cost_lines ? `<p class="t-err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر. راجعها قبل ما تبعت المطالبة.</p>` : ""}
+      ${!R.saved ? "" : R.saved.total === R.total && R.saved.date_from === R.from && R.saved.date_to === R.to
+        ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>`
+        : `<p class="t-err err"><b>⚠ الأرقام دي لسه ماتسجلتش: المسجل ${money(R.saved.total)} ج. راجعها واضغط «حدّث المطالبة».</b></p>`}
+      ${R.no_cost_lines ? `<p class="t-err err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية. راجعها قبل ما تبعت المطالبة.</p>` : ""}
       <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
       ${sec("مخزن الصيدلية", R.pharmacy, "المطلوب")}${sec("مخزن مستشفيات الحكمة", R.hospital, "نصيبنا")}
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
@@ -8512,7 +8604,7 @@ async function viewHikmaClaim() {
       ${hospitalCredit(R.total)}
       <p class="${a.matched_bp === 10000 ? "t-ok" : "t-warn"}">مطابقة حساب العميل: الفواتير على الحساب ${money(a.debit)} − مرتجع ${money(a.returns)} = ${money(a.net)} · قيمة المطالبة ${money(R.pharmacy.value + R.hospital.value)} · التطابق ${pct(a.matched_bp)}%${a.paid_not_on_account ? ` · اتدفع نقدي/بطاقة ومش على الحساب ${money(a.paid_not_on_account)}` : ""}</p>
       ${R.paid_at_counter ? `<p class="t-warn">⚠ ${R.invoices_list.filter((i) => i.settled).length} فاتورة اتدفعت كلها عند الكاشير (${money(R.paid_at_counter)} ج): المستشفى دفعها خلاص، فمش محسوبة في المطالبة. لو واحدة منها المفروض تبقى آجل، راجعها قبل ما تبعت المطالبة (فاتورة التوصيل تتحول من صفحتها: «حوّل النقدي إلى آجل»).</p>` : ""}
-      ${R.part_paid_at_counter ? `<p class="t-err">⚠ ${R.invoices_list.filter((i) => i.paid && !i.settled).length} فاتورة اتدفع جزء منها عند الكاشير (${money(R.part_paid_at_counter)} ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.</p>` : ""}
+      ${R.part_paid_at_counter ? `<p class="t-err err">⚠ ${R.invoices_list.filter((i) => i.paid && !i.settled).length} فاتورة اتدفع جزء منها عند الكاشير (${money(R.part_paid_at_counter)} ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.</p>` : ""}
       <details class="mt" ${R.paid_at_counter || R.part_paid_at_counter ? "open" : ""}><summary>فواتير الفترة (${R.invoices_list.length}) وطريقة دفعها</summary>
         <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الإجمالي</th><th>اتدفع عند الكاشير</th><th>على الحساب</th></tr></thead>
         <tbody>${R.invoices_list.map((i) => `<tr class="${i.paid && !i.settled ? "has-err" : ""}"><td>${i.sale_no}</td><td>${esc(dmy(dayOf(i.completed_at)))}</td><td class="num">${money(i.total)}</td><td class="num">${i.paid ? `${money(i.paid)}${i.tender ? ` <span class="muted small">${esc(i.tender)}</span>` : ""}` : "—"}</td><td class="num">${money(i.due - i.paid)}</td></tr>`).join("")}</tbody></table></div></details>
