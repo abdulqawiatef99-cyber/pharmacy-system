@@ -8923,7 +8923,7 @@ const ihWords = (c) => Object.entries(c).filter(([k]) => IH_FIX[k]).map(([k, v])
 async function viewItemHealth() {
   app.innerHTML = `<section class="panel"><div class="row between"><h1>فحص بيانات الأصناف</h1><button class="btn secondary" id="ihRe">افحص تاني</button></div>
     <p class="muted">البرنامج بيدوّر على الأخطاء في بيانات الأصناف، والأكثر بيعًا الأول، ومبيغيّرش أي شيء لوحده. اللي ليه تصحيح جاهز بيتصحح بضغطة وبيرجع بضغطة، وغيره «صحّح» بيفتح بطاقة الصنف وانت اللي بتقرر.</p>
-    <div id="ihSpaces"></div><div id="ihChips" class="row"></div><div id="ihOut" class="muted">بيفحص…</div><div id="ihFixed"></div></section>`;
+    <div id="ihSpaces"></div><div id="ihChips" class="row mt"></div><div id="ihOut" class="muted">بيفحص…</div><div id="ihFixed"></div></section>`;
   let only = "", limit = 200, seq = 0;  // QA-29: the first 200 rows (of the chosen kind) and the full counts
   const fail = (er) => toast(er.message, true), can = ME.permissions.includes("items.write");
   const load = async () => {
