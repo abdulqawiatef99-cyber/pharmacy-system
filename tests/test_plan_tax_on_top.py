@@ -45,10 +45,10 @@ class TestTheRanking(TaxBase):
         self.taxed(self.s1, 11200, public=10000, net=8000, qty=10, days_ago=5)
         self.buy(self.it, self.s2, public=10000, net=8800, qty=10, days_ago=6)
         r = self.row()
-        self.assertEqual([(s["supplier_id"], s["discount_bp"], s["paid_bp"], s["taxed"]) for s in r["suppliers"]],
-                         [(self.s2, 1200, 1200, False), (self.s1, 2000, 880, True)])
+        self.assertEqual([(s["supplier_id"], s["discount_bp"], s.get("paid_bp")) for s in r["suppliers"]],
+                         [(self.s2, 1200, None), (self.s1, 2000, 880)])
         self.assertEqual(r["best"]["supplier_id"], self.s2)
-        self.assertFalse([k for s in (*r["suppliers"], r["best"]) for k in s if k.startswith("_")])
+        self.assertFalse([k for s in (*r["suppliers"], r["best"]) for k in s if k.startswith("_") or k == "taxed"])
 
     def test_the_order_is_priced_with_the_tax_and_the_saving_is_the_real_one(self):
         self.taxed(self.s1, 11200, public=10000, net=8000, qty=10, days_ago=5)
@@ -68,7 +68,7 @@ class TestTheRanking(TaxBase):
         self.taxed(self.s1, 9825, included=1, public=10000, net=8000, qty=10, days_ago=5)
         self.taxed(self.s2, None, included=None, public=10000, net=8100, qty=10, days_ago=5)
         r = self.row()
-        self.assertEqual([(s["discount_bp"], s["paid_bp"], s["taxed"]) for s in r["suppliers"]], [(2000, 2000, False), (1900, 1900, False)])
+        self.assertEqual([(s["discount_bp"], s.get("paid_bp")) for s in r["suppliers"]], [(2000, None), (1900, None)])
         self.assertEqual((self.cost(self.s1)["cost"], self.cost(self.s2)["cost"]), (80000, 81000))
 
     def test_the_flags(self):
@@ -81,8 +81,9 @@ class TestTheRanking(TaxBase):
     def test_who_may_not_see_costs_learns_nothing_new(self):
         self.taxed(self.s1, 11200, public=10000, net=8000, qty=10, days_ago=5)
         r = self.row(ctx=replace(self.ctx, permissions=self.ctx.permissions - {"costs.read"}))
-        self.assertEqual({(s["paid_bp"], s["taxed"], s["discount_bp"]) for s in r["suppliers"]}, {(None, None, None)})
-        self.assertFalse({"paid_bp", "tax"} & set(r["last"]))
+        self.assertEqual({s["discount_bp"] for s in r["suppliers"]}, {None})
+        for shown in (*r["suppliers"], r["last"], self.row()["last"]):
+            self.assertFalse({"paid_bp", "tax", "taxed"} & set(shown))
 
 
 class TestAgainstTheApproval(PlanBase):

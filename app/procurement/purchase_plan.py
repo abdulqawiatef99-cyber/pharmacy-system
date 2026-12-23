@@ -920,11 +920,14 @@ def plan(db: Database, ctx: Context, *, today: date | None = None, scope: str = 
                             "paid_bp": None, "taxed": None, "implausible": None} for x in side),
                           key=lambda x: (x["supplier"] or "", x["supplier_id"] or "", x["estock_supplier_id"] or ""))
             lst = {k: lst[k] for k in ("supplier_id", "supplier", "date", "active")} if lst else None
+        elif lst:
+            lst = {k: v for k, v in lst.items() if k not in ("tax", "paid_bp")}
         unsure_raw = unsure["raw_name"] if unsure else None
-        private = ("unsure", "raw_name", "_prev_ok", "_prev_paid")
-        side = [{k: v for k, v in x.items() if k not in private} for x in side]
+        private = ("unsure", "raw_name", "_prev_ok", "_prev_paid", "taxed")
+        # what is paid with the tax is said beside a quote that has one, and only there
+        side = [{k: v for k, v in x.items() if k not in private and (k != "paid_bp" or x["taxed"])} for x in side]
         if best:
-            best = {k: v for k, v in best.items() if k not in private}
+            best = {k: v for k, v in best.items() if k not in private and (k != "paid_bp" or best["taxed"])}
         (rows if gone is None else ran_out).append({"unsure_raw": unsure_raw, "item_id": iid, "code": it["code"], "label": it["name_en"] or it["name_ar"], "pack_size": pk,
                      "public_price": price, "on_hand": on_hand, "arrived": arrived, "on_order": on_order,
                      "expired": expired, "units": units, "avg_month": round(float(avg), 2), "class": cls,
