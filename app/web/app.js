@@ -12512,6 +12512,17 @@ function wireHunt() {
 }
 
 let SHIFT_FOR_SALE = null;    // the invoice that was refused for want of an open shift: opening one goes back to it
+// Money is counted down the column: a number, Enter, the next number. Enter used to send the count from its first box, and an arrow took a
+// note off the number just typed. The keys walk the boxes, and the count is sent by its button only
+function walkCount(form, count) {
+  form?.addEventListener("keydown", (e) => {
+    const step = { Enter: 1, ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step || e.target.matches("button") || (e.key !== "Enter" && !e.target.matches(count))) return;
+    e.preventDefault();
+    const boxes = [...form.querySelectorAll("input, select")], next = boxes[boxes.indexOf(e.target) + step];
+    next?.focus(); next?.select?.();
+  });
+}
 async function viewShift(opts = {}) {
   let sh = null, unbound = "";
   try { sh = await api(opts.shift ? `/api/cash/shifts/${encodeURIComponent(opts.shift)}` : "/api/cash/current"); }
@@ -12684,6 +12695,7 @@ async function viewShift(opts = {}) {
 
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
+  walkCount($("#shClose"), "[data-d]");
   wireHist();
   if ($("#shChangeDue")) api("/api/cash/change-count").then((c) => { $("#shChangeDue").hidden = !c.due; }).catch(() => { /* تذكير فقط */ });
   if ($("#shHealth")) dayHealth($("#shHealth")).catch(() => { $("#shHealth").remove(); });
@@ -12825,6 +12837,7 @@ async function viewChangeCount() {
   };
   recalc();
   form.addEventListener("input", recalc);
+  walkCount(form, "[data-cc]");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const den = read();
