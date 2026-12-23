@@ -10268,6 +10268,24 @@ function drawPos(tabs) {
     q.focus();
   });
   let res = [], liveSeq = 0, liveT = null;
+  // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
+  // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
+  let pick = -1, walked = false;
+  const markPick = (reveal = false) => $("#posRes").querySelectorAll(".res").forEach((el, i) => {
+    el.classList.toggle("on", i === pick);
+    $(".enter", el)?.remove();
+    if (i === pick) $("[data-add]", el)?.insertAdjacentHTML("beforeend", `<span class="enter"> ↵</span>`);
+    if (reveal && i === pick) el.scrollIntoView({ block: "nearest" });
+  });
+  POS.walkAnswers = (step) => {
+    if (!q.isConnected) return false;
+    const can = [...$("#posRes").querySelectorAll(".res")].flatMap((el, i) => ($(`[data-add="${i}"]`, el) ? [i] : []));
+    if (!can.length) return false;
+    pick = can[Math.min(can.length - 1, Math.max(0, can.indexOf(pick) + step))];
+    walked = true;
+    markPick(true); q.focus();
+    return true;
+  };
   // live = while typing: only lists results, never adds; a live answer that arrives after newer typing or an Enter
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
   const search = async (unit, live = false, given = null) => {
@@ -10302,13 +10320,13 @@ function drawPos(tabs) {
         ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>`
         : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint))
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
-        <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
+        <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.expired_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.expired_qty, r))} <span>منتهية الصلاحية لا تُباع</span></span>` : ""}${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
         <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)
           : `<b class="price">${money(r.next_pack_price ?? r.next_unit_price) || "—"} ج</b>`}
           ${r.pack_size > 1 && r.next_unit_price != null && r.next_pack_price != null ? `<div class="muted small">${money(r.next_unit_price)} ج / ${esc(unitName(r))}</div>` : ""}
           ${r.price_stock?.length > 1 ? `<div class="muted small">${r.price_stock.map((p) => `${money(p.price) || "بدون سعر"} ج · ${esc(fmtStock(p.qty, r))}`).join(" / ")}</div>` : ""}</div>
         ${isSuspended(r) ? `<span class="badge b-err">✕ موقوف</span>` : ""}
-        ${hasPack(r) ? `<button class="btn small" data-add="${i}" data-kind="pack">علبة${i === onEnter ? " ↵" : ""}</button>` : ""}
+        ${hasPack(r) ? `<button class="btn small" data-add="${i}" data-kind="pack">علبة</button>` : ""}
         ${hasUnit(r) ? `<button class="btn small secondary" data-add="${i}" data-kind="unit">${esc(unitName(r))}</button>
           <button class="btn small secondary" data-mix="${i}" title="علبة وشريط مع بعض (Alt+Enter)">${esc(packName(r))} + ${esc(unitName(r))}</button>` : ""}
         ${!isSuspended(r) && !r.is_service && !r.available_qty ? `<span class="badge b-err">✕ نفد</span>` : ""}
@@ -10325,6 +10343,7 @@ function drawPos(tabs) {
       if (await withBusy(button, () => packFix(item.id, null, packAsk(item))) && q.isConnected) await search(false, true);
     }));
     $("#posRes").querySelectorAll("[data-alt]").forEach((b) => b.addEventListener("click", () => altPanel(res[+b.dataset.alt].id, $("#posRes"), addItem)));
+    pick = onEnter; walked = false; markPick();
     if (live) q.dataset.searched = v;                                   // Enter now adds the first result shown
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
   };
@@ -10343,8 +10362,9 @@ function drawPos(tabs) {
     e.preventDefault();
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     clearTimeout(liveT); liveSeq++;
-    const first = $("#posRes [data-add]");
-    if (first && !/^\d{3,5}$/.test(q.value.trim()) && q.value.trim() === q.dataset.searched) {           // second Enter on the same text: add the first result
+    const first = $(`#posRes [data-add="${pick}"]`) || $("#posRes [data-add]");
+    // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
+    if (first && (walked || (!/^\d{3,5}$/.test(q.value.trim()) && q.value.trim() === q.dataset.searched))) {
       const r = res[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
       if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
@@ -10511,17 +10531,29 @@ const posAction = (k) => Object.keys(POS_KEY_DEFAULTS).find((a) => posKey(a) ===
 const POS_KEYS_ORDER = ["search", "↑ ↓", "branch_stock", "item_card", "qty", "Delete", "receipt", "pay", "drawer", "exchange",
   "new_sale", "next_tab", "cancel_sale", "Esc"];
 let POS_SEL = -1;                 // the chosen cart line; -1 = the empty search line
+let POS_SEL_ID = null;            // and which line it is: the rows move when another one comes in between them
 function posKeysHtml() {
   const fixed = { "↑ ↓": "اختار صنف", Delete: "شيل الصنف", Esc: "رجوع للبحث" };
   return POS_KEYS_ORDER.filter((a) => a !== "drawer" || ME.permissions.includes("cash.manage"))
     .map((a) => fixed[a] ? `<kbd>${esc(a)}</kbd> ${esc(fixed[a])}` : `<kbd>${esc(posKey(a))}</kbd> ${esc(POS_KEY_NAMES[a])}`).join(" · ");
 }
-function posMark() {
+function posMark(reveal = true) {
   const rows = [...document.querySelectorAll("#posCart tbody tr")].filter((r) => !r.querySelector("td[colspan]"));
   if (POS_SEL >= rows.length) POS_SEL = rows.length - 1;
+  POS_SEL_ID = POS_SEL < 0 ? null : posRowId(rows[POS_SEL]);
   rows.forEach((r, i) => r.classList.toggle("sel", i === POS_SEL));
   syncEstockSaleActions();
-  if (POS_SEL >= 0) revealCartRow(rows[POS_SEL]);
+  if (POS_SEL >= 0 && reveal) revealCartRow(rows[POS_SEL]);
+}
+const posRowId = (tr) => tr?.querySelector("[data-rm]")?.dataset.rm || null;
+// the line being worked on: the one just scanned, the one the arrows stand on, the one he is typing in. Delete and F6 stayed on
+// the line the arrows had chosen before, so the wrong item left the invoice and the wrong scan stayed (23/12/2026)
+function posChoose(id, reveal = true) {
+  POS_SEL = id ? [...document.querySelectorAll("#posCart tbody tr")].findIndex((tr) => posRowId(tr) === id) : -1;
+  posMark(reveal);
+}
+for (const on of ["focusin", "pointerdown"]) {
+  app.addEventListener(on, (e) => { const id = posRowId(e.target.closest?.("#posCart tbody tr")); if (id && id !== POS_SEL_ID) posChoose(id, false); });
 }
 function revealCartRow(row) {
   if (!row) return;
@@ -10536,7 +10568,7 @@ function posLine() {
   if (!SALE || !SALE.lines.length) return null;
   const rows = [...document.querySelectorAll("#posCart tbody tr")];
   const id = rows[POS_SEL]?.querySelector("[data-rm]")?.dataset.rm;
-  return SALE.lines.find((l) => l.id === id) || (POS_SEL < 0 ? SALE.lines[SALE.lines.length - 1] : null);
+  return SALE.lines.find((l) => l.id === id) || (POS_SEL < 0 ? SALE.lines.reduce((a, l) => (l.line_no > a.line_no ? l : a)) : null);      // the last one added
 }
 function posInvoiceCard(line) {
   const sid = SALE.id, active = document.activeElement;
@@ -10568,7 +10600,12 @@ document.addEventListener("keydown", async (e) => {
   const act = posAction(k);
   // a finish key pressed while the last press is still working is kept (POS.again), not swallowed: the refusal's
   // reload used to eat it and the sale never completed
-  if (POS.completing) { if (act) e.preventDefault(); if (act === "done" && !e.repeat) POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
+  if (POS.completing) {
+    if (act) e.preventDefault();
+    if (act === "done" && !e.repeat) POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total };
+    if (act === "exchange") POS.then = { sale: SALE?.id, hash: "#/exchange" };      // kept until the sale has closed (23/12/2026)
+    return;
+  }
   if (act === "search") return go(() => { POS_SEL = -1; posMark(); $("#posQ")?.focus(); $("#posQ")?.select(); });
   if (act === "item_card") {
     const id = e.target.closest?.("#posCart tr")?.querySelector("[data-rm]")?.dataset.rm;
@@ -10607,6 +10644,7 @@ document.addEventListener("keydown", async (e) => {
   });
   if (act === "cancel_sale") return go(() => document.querySelector(`[data-close="${SALE?.id}"]`)?.click());
   if (typing) return;
+  if ((k === "ArrowUp" || k === "ArrowDown") && POS.walkAnswers?.(k === "ArrowDown" ? 1 : -1)) { e.preventDefault(); return; }      // the answers first
   const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !q.value;
   if ((k === "ArrowUp" || k === "ArrowDown") && onEmptySearch && SALE?.lines.length) {
     return go(() => {
@@ -10615,7 +10653,10 @@ document.addEventListener("keydown", async (e) => {
       posMark(); if (POS_SEL < 0) q?.focus(); else q?.blur();
     });
   }
-  if (k === "Delete" && POS_SEL >= 0) return go(() => document.querySelectorAll("#posCart tbody tr")[POS_SEL]?.querySelector("[data-rm]")?.click());
+  if (k === "Delete" && onEmptySearch && SALE?.lines.length && !e.repeat) return go(() => {
+    if (POS_SEL < 0) toast("اختر الصنف الذي تريد إزالته بالسهمين ↑ ↓ ثم اضغط Delete", "warn");
+    else document.querySelectorAll("#posCart tbody tr")[POS_SEL]?.querySelector("[data-rm]")?.click();
+  });
   if (k === "Escape" && POS_SEL >= 0) return go(() => { POS_SEL = -1; posMark(); q?.focus(); });
 });
 
@@ -10730,9 +10771,10 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   const sid = SALE.id;
   const update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { item_id: item.id, packs, units, client_ref: newKey() } });
   if (SALE?.id !== sid || !$("#posCart") || update.version < SALE.version) return;
+  const had = new Map(SALE.lines.map((l) => [l.id, l.qty_base]));
   SALE = update;
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
-  const added = SALE.lines.find((l) => l.item_id === item.id);
+  const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
     toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
   else if (note) toast(note);          // Codex P2 on #478: never replaces a dispensing warning
@@ -10740,7 +10782,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
   $("#posQ").focus();
   renderSale();
-  if (added) revealCartRow($(`#posCart [data-rm="${CSS.escape(added.id)}"]`)?.closest("tr"));
+  if (added) posChoose(added.id);
 }
 
 // UX-27 PR2 (owner 26/11): a discount is typed in EGP or in percent, in two fields side by side; the screen
@@ -10970,7 +11012,7 @@ function renderCart(findings = null) {
   } finally { POS.redrawing = false; }
   if (whole) restoreLines();         // a pane that stayed keeps its place by itself
   restoreTyped();
-  posMark();
+  posChoose(POS_SEL_ID, false);
   syncQuick();
   bindCartRows(fresh);
   if (findings) { app.inert = false; renderFindings(findings); }
@@ -11080,7 +11122,9 @@ function bindCartRows(fresh) {
     if (v) patchLine(b.dataset.askdisc, v).then((ok) => { if (ok) setDiscMode(v.discount_amount != null ? "egp" : "pct"); });
   }));
   made("[data-rm]").forEach((b) => b.addEventListener("click", async () => {
+    const gone = line(b.dataset.rm);
     SALE = await api(`/api/sales/${SALE.id}/lines/${b.dataset.rm}`, { method: "DELETE" }); renderCart(); renderSide();
+    if (gone) toast(`أُزيل من الفاتورة: ${itemText(gone.item)} — ${fmtStock(gone.qty_base, gone.item)}`);
   }));
 }
 
@@ -11304,10 +11348,35 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
     })();
     await POS.saving;
   }));
-  $("#posCust").addEventListener("input", async (e) => {
-    const v = e.target.value.trim(); if (v.length < 2) { $("#posCustRes").innerHTML = ""; return; }
+  // by the keyboard: Enter takes the only answer, or the one that is exactly what he typed; among several it marks the first,
+  // ↑ and ↓ move, and Enter takes the marked one (Enter did nothing, and the sale went out with no customer, 23/12/2026)
+  const cust = $("#posCust"), custRows = () => [...$("#posCustRes").querySelectorAll("[data-cust]")];
+  const custMark = (row) => custRows().forEach((b) => { b.classList.toggle("on", b === row); if (b === row) b.scrollIntoView({ block: "nearest" }); });
+  let custSeq = 0, custAsked = null;
+  cust.addEventListener("keydown", async (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], on = () => custRows().find((b) => b.classList.contains("on"));
+    if (step && custRows().length) {
+      e.preventDefault();
+      const rows = custRows();
+      custMark(rows[Math.min(rows.length - 1, Math.max(0, rows.indexOf(on()) + step))]);
+    } else if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      if (e.repeat) return;
+      const typed = cust.value.trim();
+      await custAsked;                                       // the answer to what he typed, not to half of it
+      if (!cust.isConnected || cust.value.trim() !== typed) return;
+      const rows = custRows(), same = (b) => [b.dataset.name, b.dataset.phone, b.dataset.code].some((v) => v && v.replace(/\s+/g, " ").trim() === digits(typed).replace(/\s+/g, " "));
+      const exact = rows.filter(same), one = on() || (rows.length === 1 ? rows[0] : exact.length === 1 ? exact[0] : null);
+      if (one) one.click(); else if (rows.length) custMark(rows[0]);
+    }
+  });
+  cust.addEventListener("input", (e) => { custAsked = custSearch(e.target.value.trim()).catch((er) => toast(er.message, true)); });
+  const custSearch = async (v) => {
+    const mine = ++custSeq;
+    if (v.length < 2) { $("#posCustRes").innerHTML = ""; return; }
     const cs = await api(`/api/customers?q=${encodeURIComponent(v)}`);
-    $("#posCustRes").innerHTML = cs.map((c) => `<button class="btn small secondary" data-cust="${esc(c.id)}">${esc(c.name)}${c.name_alt ? ` / ${esc(c.name_alt)}` : ""}${c.phone ? ` — ${esc(c.phone)}` : ""}${c.estock_code != null ? ` <span class="muted">كود ${esc(c.estock_code)}</span>` : ""}</button>`).join("") || `<p class="muted">لا يوجد عميل بهذا الاسم</p>`;
+    if (mine !== custSeq || !cust.isConnected) return;                    // a late answer to fewer letters never replaces this one
+    $("#posCustRes").innerHTML = cs.map((c) => `<button class="btn small secondary" data-cust="${esc(c.id)}" data-name="${esc(c.name)}" data-phone="${esc(c.phone || "")}" data-code="${esc(c.estock_code ?? "")}">${esc(c.name)}${c.name_alt ? ` / ${esc(c.name_alt)}` : ""}${c.phone ? ` — ${esc(c.phone)}` : ""}${c.estock_code != null ? ` <span class="muted">كود ${esc(c.estock_code)}</span>` : ""}</button>`).join("") || `<p class="muted">لا يوجد عميل بهذا الاسم</p>`;
     $("#posCustRes").querySelectorAll("[data-cust]").forEach((b) => b.addEventListener("click", async () => {
       try {
         SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: b.dataset.cust } });
@@ -11318,9 +11387,11 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
         if (SALE.hikma_branch && !POS.split && POS.method === "cash") POS.method = "credit";
       }
       catch (er) { toast(er.message, true); }
+      const byKey = document.activeElement === cust;
       renderSide();
+      if (byKey) $("#posQ")?.focus();                          // chosen by the keyboard: back to the items
     }));
-  });
+  };
   $("#custClear")?.addEventListener("click", async (e) => { e.preventDefault(); SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: null } }); posPay().why = null; if (POS.method === "credit") POS.method = "cash"; renderSide(); });
   $("#posCustNew")?.addEventListener("click", (e) => { e.preventDefault(); newCustomerDialog(); });
   $("#posSide").querySelectorAll("[data-mround]").forEach((b) => b.addEventListener("click", () => {
@@ -11590,6 +11661,8 @@ async function complete(findings = null) {
   finally {
     app.inert = false;
     POS.completing = false;
+    const then = POS.then; POS.then = null;
+    if (then && then.sale === sid && SALE?.id !== sid && location.hash.startsWith("#/pos")) { location.hash = then.hash; return; }      // sold: now the key he pressed
     const b = $("#posDone");                       // the same button, unless the screen was redrawn meanwhile
     if (b && b === btn) { b.disabled = SALE ? !(SALE.lines.length || pendingPosAdds(SALE.id).length) : false; b.removeAttribute("aria-busy"); }
     if (!document.activeElement?.closest(".pos") && !$("dialog[open]")) $("#posQ")?.focus();
@@ -11635,6 +11708,13 @@ async function finishSale(findings, sid) {
   const custBox = $("#posCust"), bare = (v) => String(v ?? "").replace(/\s+/g, "");
   if (SALE.customer && custBox && bare(custBox.value) !== bare(SALE.customer.name)) {
     toast(`الفاتورة مسجلة على العميل «${SALE.customer.name}» والمكتوب في خانة العميل غيره. اختر العميل من القائمة أو اضغط «إزالة العميل»، ثم أتمم البيع`, true);
+    app.inert = false;
+    custBox.focus();
+    return;
+  }
+  // a name typed and nobody chosen: the invoice would be sold to no customer while his name stands on the screen (23/12/2026)
+  if (!SALE.customer && bare(custBox?.value)) {
+    toast(`مكتوب في خانة العميل «${custBox.value.trim()}» ولم يُختر عميل: اختره من القائمة، أو امسح الخانة، ثم أتمم البيع`, true);
     app.inert = false;
     custBox.focus();
     return;
@@ -11725,6 +11805,10 @@ async function finishSale(findings, sid) {
     }
     if (er.code === "credit_only_customer") {      // marked «آجل فقط» since the screen was drawn: show it as it is now
       try { posPay().why = null; SALE = await api(`/api/sales/${SALE.id}`); renderCart(); renderSide(); } catch { /* the message is already shown */ }
+    }
+    if (er.code === "delivery_details") {      // the cursor where the answer is typed
+      POS.details = true; $("#posDetails")?.classList.add("on"); $("#posDetailsToggle")?.setAttribute("aria-expanded", "true");
+      $('[data-dl="address"]')?.focus();
     }
     if (er.code === "no_open_shift") { SHIFT_FOR_SALE = SALE?.id; $("#posShift").click(); }
     if (er.code === "at_cost_reason") {        // U2-33: down to cost only, by the owner or a manager, with a reason
