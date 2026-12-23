@@ -220,6 +220,7 @@ class TestTheSwitch(Case):
         self.buy(x, 1, 9000)
         with self.day(2031, 1, 15):
             self.assertEqual(layers.status(self.db, self.ctx.org_id)["state"], "off")
+            self.assertIsNone(layers.first_day(self.db, self.ctx.org_id))
             self.assertEqual(layers.choose(self.db, self.ctx, True), {"state": "kept", "from": "2031-02-01", "until": None})
             self.assertEqual(self.left(x), [(1, "80.000000"), (1, "90.000000")])       # filled from the ledger that day
             sale = self.sell(x, 1)                                                     # kept from here on, and not read yet
@@ -234,7 +235,8 @@ class TestTheSwitch(Case):
             sale = self.sell(x, 1)
             self.assertEqual(self.costs(sale), [(1, "90.000000")])
             begun = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='settings.cost_per_lot_begun'")["after_json"])
-            self.assertEqual((begun["average"], begun["layers"]), ("85.00", "90.00"))     # the shelf's step that day, told apart
+            self.assertEqual((D(begun["average"]), D(begun["layers"])), (85, 90))         # the shelf's step that day, told apart
+            self.assertEqual(layers.first_day(self.db, self.ctx.org_id), {"day": "2031-02-01", "step": 5, "back": 0})
             self.assertEqual(layers.choose(self.db, self.ctx, False), {"state": "on", "from": "2031-02-01", "until": "2031-03-01"})
             self.assertTrue(layers.on(self.db, self.ctx.org_id))                         # one month is never costed two ways
         with self.day(2031, 3, 1):
@@ -290,6 +292,8 @@ class TestTheSwitch(Case):
         self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 1}, refund_method="cash", reason="رجع علبة")
         self.assertEqual(self.left(x), [(1, "80.000000"), (1, "90.000000")])
         self.assertEqual((self.profit()["cost"], self.profit()["gross_profit"]), (0, 0))
+        change = layers.first_day(self.db, self.ctx.org_id)                 # 5.00 up that day, 5.00 down when the box came back
+        self.assertEqual((change["step"], change["back"]), (5, -5))
         self.sound()
 
     def test_another_pharmacy_keeps_its_own_way(self):

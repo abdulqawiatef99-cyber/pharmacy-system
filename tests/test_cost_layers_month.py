@@ -19,6 +19,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from itertools import groupby
 
 from app.core.errors import DomainError
+from app.finance import expenses
 from app.inventory import adjust, layers, service as inv
 from app.inventory.counting import Counting
 from app.procurement import returns
@@ -259,8 +260,28 @@ class TestARandomMonth(Month):
             if units:
                 self.assertEqual(self.shelf_cost(item), str((sum(units) / len(units)).quantize(Decimal("0.000001"), ROUND_HALF_UP)))
         self.sound()
+        self.every_piaster_has_a_place()
+
+    def every_piaster_has_a_place(self):
+        """An auditor's question, asked of the program's own reports: what came in on invoices is what the cancelled ones took out,
+        what was sold, what was lost or sent back and what is on the shelf; what the change of way moved is said by itself."""
+        def worth(sql):
+            return sum((Decimal(r["cost"]) * r["qty"] * 100 for r in self.db.all(sql, (self.opened_at,))), Decimal(0))
+        day = date.today().isoformat()
+        came = worth("SELECT unit_cost cost, qty_delta qty FROM stock_movements WHERE movement_type='purchase' AND ?>0")
+        cancelled = (worth("SELECT unit_cost cost, -qty_delta qty FROM stock_movements WHERE movement_type='purchase_reversal' AND rowid<=?")
+                     + worth("SELECT t.unit_cost cost, t.qty FROM cost_takes t JOIN stock_movements m ON m.id=t.movement_id"
+                             " WHERE m.movement_type='purchase_reversal' AND m.rowid>?"))
+        sold = expenses.profit(self.db, self.ctx, day, day)["cost"]
+        loss = adjust.loss_report(self.db, self.ctx, day, day)
+        shelf = reports.stock_report(self.db, self.ctx)["value_cost"]
+        change = layers.first_day(self.db, self.ctx.org_id)
+        self.assertTrue(change["step"] and change["back"])
+        gap = came - cancelled - sold + loss["total"] + loss["returned_to_suppliers"] + (change["step"] + change["back"]) * 100 - shelf
+        self.assertLessEqual(abs(gap), (len(loss["rows"]) + 5) / 2)                 # each figure is rounded once: half a piaster
 
     def open_now_from_kept(self):
+        self.opened_at = self.db.one("SELECT max(rowid) n FROM stock_movements")["n"]
         with self.db.transaction():
             self.db.execute("UPDATE org_settings SET value=? WHERE org_id=? AND key=?",
                             (json.dumps({"from": date.today().replace(day=1).isoformat()}), self.ctx.org_id, layers.KEY))
