@@ -8424,6 +8424,31 @@ async function viewHospitalStore() {
   await drawStock();
 }
 
+// The customer's copy of the claim (owner, 23/12/2026): its items with their quantities and prices, what comes off, and
+// what is asked for; the working stays in the internal file (tests/test_hikma_hospital_copy.py). Every total of a sheet
+// is a line of the summary, so the lines add up to what is asked for and no figure stands unexplained.
+function hikmaHospitalSheets(R) {
+  const goods = (name, part) => ({ name, columns: [Tx("الصنف"), Tx("الكمية"), M("سعر العلبة"), M("الإجمالي")],
+    rows: part.lines.map((l) => { const box = R.boxes?.[l.item_id] || {}; return [l.name, fmtStock(l.qty, box), box.price ?? "", l.value]; }),
+    total: ["الإجمالي", null, null, part.value] });
+  const sheets = [], sum = [], paid = R.counter_store?.applied ? R.counter_store : null;
+  if (R.pharmacy.lines.length) {
+    sheets.push(goods("أدوية من الصيدلية", R.pharmacy));
+    sum.push(["أدوية من الصيدلية", R.pharmacy.value]);
+    if (R.pharmacy.due !== R.pharmacy.value) sum.push(["الخصم", R.pharmacy.due - R.pharmacy.value]);
+  }
+  if (R.hospital.lines.length) {
+    sheets.push(goods("أدوية من مخزن المستشفى", R.hospital));
+    sum.push(["مقابل صرف أدوية من مخزن المستشفى", R.hospital.due]);
+  }
+  if (R.previous_returns.due) sum.push(["يُخصم: مرتجعات عن مطالبات سابقة", -R.previous_returns.due]);
+  if (paid?.lines.length) sheets.push(goods("مدفوع في الصيدلية", paid));
+  if (paid?.due) sum.push(["يُخصم: أدوية من مخزن المستشفى دُفع ثمنها في الصيدلية", -paid.value], ["مقابل صرفها", paid.value - paid.due]);
+  if (paid?.back) sum.push(["يُضاف: مرتجعات من أدوية دُفع ثمنها في الصيدلية", paid.back]);
+  sum.push(["إجمالي مستحقات الفترة", R.due], ["يُخصم: الدفعة المقدمة", -R.advance], ["صافي الفترة", R.net],
+    ["يُضاف: دفعة الفترة القادمة", R.next_advance], R.total < 0 ? ["رصيد لصالح المستشفى", -R.total] : ["إجمالي المطلوب", R.total]);
+  return [...sheets, { name: "الملخص", columns: [Tx("البند"), M("المبلغ")], rows: sum }];
+}
 async function viewHikmaClaim() {
   const day = cairoIsoDay(), first = `${day.slice(0, 7)}-01`;      // the pharmacy's month, not the PC's
   app.innerHTML = `<section class="panel"><h1>مطالبة مستشفى نور الحكمة</h1>
@@ -8627,20 +8652,16 @@ async function viewHikmaClaim() {
       });
     } catch (er) { box.className = "small t-warn"; box.textContent = er.message; }
   };
-  const sheets = (internal) => {
+  const internalSheets = () => {
     const sh = [];
     for (const [k, title] of [["pharmacy", "مخزن الصيدلية"], ["hospital", "مخزن المستشفى"]]) {
       const p = R[k];
       if (!p.lines.length) continue;
-      sh.push(internal
-        ? { name: title, columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), M("الربح"), Tx("ملاحظة")], rows: p.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.margin, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, p.value, p.cost, p.margin, ""] }
-        : { name: title, columns: [Tx("الصنف"), N("الكمية"), M("الإجمالي")], rows: p.lines.map((l) => [l.name, l.qty, l.value]), total: ["الإجمالي", null, p.value] });
+      sh.push({ name: title, columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), M("الربح"), Tx("ملاحظة")], rows: p.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.margin, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, p.value, p.cost, p.margin, ""] });
     }
     const cs = R.counter_store && R.counter_store.applied ? R.counter_store : null;
     if (cs && cs.lines.length) {
-      sh.push(internal
-        ? { name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), Tx("ملاحظة")], rows: cs.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, cs.value, cs.cost, ""] }
-        : { name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), N("الكمية"), M("الإجمالي")], rows: cs.lines.map((l) => [l.name, l.qty, l.value]), total: ["الإجمالي", null, cs.value] });
+      sh.push({ name: "حق المستشفى عند الكاشير", columns: [Tx("الصنف"), N("الكمية"), M("القيمة"), M("التكلفة"), Tx("ملاحظة")], rows: cs.lines.map((l) => [l.name, l.qty, l.value, l.cost, l.no_cost ? "من غير تكلفة" : ""]), total: ["الإجمالي", null, cs.value, cs.cost, ""] });
     }
     const sum = [["مخزن الصيدلية: المطلوب", R.pharmacy.due], ["مخزن المستشفى: نصيب الصيدلية", R.hospital.due]];
     if (R.previous_returns.rows.length) sum.push(["يُخصم: مرتجعات عن مطالبات سابقة", -R.previous_returns.due]);
@@ -8665,8 +8686,8 @@ async function viewHikmaClaim() {
       await load(REGEN);
     } catch (er) { toast(er.message, true); }
   }));
-  $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, rangeText(R.from, R.to), sheets(false)));
-  $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, `${rangeText(R.from, R.to)} — داخلي، ممنوع يتبعت للمستشفى`, sheets(true)));
+  $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, rangeText(R.from, R.to), hikmaHospitalSheets(R), `مطالبة ${R.title}`));
+  $("#hkXI").addEventListener("click", () => exportXlsx(`مطالبة داخلي ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, `${rangeText(R.from, R.to)} — داخلي، ممنوع يتبعت للمستشفى`, internalSheets()));
   // Owner 07/12 (ease report, item 19-2): the screen opens on the latest period — this month to today, the dates it
   // already showed — so the link in «المزيد» lands on a figure and not on a form waiting for «اعرض».
   // Codex P2 on #694 (v3): this read is a convenience, so it says a refusal on the screen, quietly, instead of a red
@@ -14761,18 +14782,19 @@ function reportTools(key) {
   return `<span class="row noprint"><button type="button" class="btn small secondary" data-xl="${key}">⬇ استخراج ملف Excel</button>
     <button type="button" class="btn small secondary" data-pv="${key}">🖨 معاينة الطباعة / PDF</button></span>`;
 }
-// sheets: [{name, columns: [{label, type: text|money|int|num|date}], rows: [[...]], total?: [...]}]
-async function exportXlsx(filename, subtitle, sheets) {
+// sheets: [{name, columns: [{label, type: text|money|int|num|date}], rows: [[...]], total?: [...]}]; the title is the
+// file's name unless the sheet says it better (a period already under it)
+async function exportXlsx(filename, subtitle, sheets, title = filename) {
   if (I18N.on) {                                   // English screen -> English file headings
     const T = (x) => (typeof x === "string" ? trString(x) ?? x : x);
-    filename = T(filename); subtitle = T(subtitle);
+    filename = T(filename); subtitle = T(subtitle); title = T(title);
     sheets = sheets.map((sh) => ({ ...sh, name: T(sh.name), columns: sh.columns.map((c) => ({ ...c, label: T(c.label) })),
       rows: sh.rows.map((r) => r.map(T)), total: sh.total?.map(T) }));
   }
   try {
     const r = await fetch("/api/export/xlsx", { method: "POST", credentials: "same-origin",
       headers: { "X-Requested-With": "pharm", "Content-Type": "application/json" },
-      body: JSON.stringify({ filename, title: `${ME.organization.name} — ${filename}`, subtitle, sheets }) });
+      body: JSON.stringify({ filename, title: `${ME.organization.name} — ${title}`, subtitle, sheets }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error?.message || "فشل التصدير");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(await r.blob()); a.download = `${filename.replace(/(\d{2})\/(\d{2})\/(\d{4})/g, "$1-$2-$3").replace(/[\\/:*?"<>|]/g, " ")}.xlsx`;
