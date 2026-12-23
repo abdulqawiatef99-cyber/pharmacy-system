@@ -10467,6 +10467,7 @@ function drawPos(tabs) {
       if (await withBusy(button, () => packFix(item.id, null, packAsk(item))) && q.isConnected) await search(false, true);
     }));
     $("#posRes").querySelectorAll("[data-alt]").forEach((b) => b.addEventListener("click", () => altPanel(res[+b.dataset.alt].id, $("#posRes"), addItem)));
+    $("#posRes").style.setProperty("--res-top", `${Math.round($("#posRes").getBoundingClientRect().top)}px`);      // down to the edge of the screen from where it stands (app.css)
     pick = onEnter; walked = false; markPick();
     if (live) q.dataset.searched = v;                                   // Enter now adds the first result shown
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
@@ -11241,7 +11242,7 @@ function renderCart(findings = null) {
       <thead><tr><th title="${s.line_order === "entry" ? "الأصناف بترتيب إدخالها" : "الأصناف مرتبة أبجديًا A→Z (أسرع في التحضير)"}">الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.length ? "" : `<tr><td colspan="7" class="muted c-empty">امسح أول صنف</td></tr>`}</tbody>
     </table></div>`;
-  const row = (l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
+  const row = (l) => `<tr class="${l.problem ? "has-err" : ""} ${packAsk(l.item) && canFixPack() ? "asks" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
         <td class="c-name"><div class="nline"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-name-card="${esc(l.id)}">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
           ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info row-note" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
           ${l.problem ? `<span class="badge b-err refusal">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}</div>

@@ -740,7 +740,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-entry { position: relative; }
   .pos-entry > label.small { position: absolute; inset-block-start: 0; inset-inline-end: 0; margin: 0; line-height: 18px; }
   .pos-entry > label.small input { inline-size: 16px; block-size: 16px; min-block-size: 0; margin: 0; vertical-align: middle; }
-  .pos-work #posRes { position: absolute; inset-block-start: calc(100% + 4px); inset-inline: 0; z-index: 5; max-block-size: calc(var(--invoice-space) - 125px);
+  .pos-work #posRes { position: absolute; inset-block-start: calc(100% + 4px); inset-inline: 0; z-index: 5; max-block-size: calc(100dvh - var(--res-top, 250px) - max(12px, var(--alertbar-h, 0px)));
     padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 28px rgba(0, 0, 0, .22); }
   .pos-work #posRes .res { padding: 4px 10px; }
   .pos-work #posRes .iname-ar { display: inline; margin-inline-start: 8px; }
@@ -787,6 +787,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .in-strip .line-cost { display: inline; }                     /* the strip has room for the owner's figures at every width */
   #posCart .in-strip .cost-hint { display: none; }
   #posCart .line-more .line-note { flex-wrap: nowrap; white-space: nowrap; }
+  #posCart .in-strip.asks .line-more { padding-inline-end: 150px; }      /* the question about its pack stands at the strip's end */
   #posCart [data-cart-pack] { display: none; }
   #posCart .in-strip [data-cart-pack] { display: inline-flex; position: absolute; inset-inline-end: 14px; inset-block-end: 7px; z-index: 1; }
 }

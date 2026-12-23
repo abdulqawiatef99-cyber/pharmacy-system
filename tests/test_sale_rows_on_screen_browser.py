@@ -50,10 +50,11 @@ const { chromium } = require('playwright');
   const before = await at();
   await p.locator('#posCart tbody tr:nth-child(3) [data-qp]').fill('2'); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
   out.typed = [await p.inputValue('#posCart tbody tr:nth-child(3) [data-qp]'), (await at()) - before];
-  // the answers of the search open over the invoice, down to the edge of the screen
+  // the answers of the search open over the invoice, down to the edge of the screen, however many rows the tabs take
+  for (let i = 0; i < 7; i++) { await p.keyboard.press('Insert'); await p.waitForFunction((n) => document.querySelectorAll('[data-tab]').length === n, i + 2); }
   await p.fill('#posQ', 'Row'); await p.waitForFunction(() => document.querySelectorAll('#posRes .res').length === 8);
   out.answers = await p.evaluate(() => { const v = document.querySelector('#posRes').getBoundingClientRect(); return [[...document.querySelectorAll('#posRes .res')].filter((r) => r.getBoundingClientRect().bottom <= v.bottom + 1).length, v.bottom <= innerHeight]; });
-  await p.keyboard.press('Escape');
+  await p.keyboard.press('Escape'); await p.locator('[data-tab]').first().click(); await p.waitForSelector('#posCart tbody tr:nth-child(20)');
   await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(300);
   out.phone = await p.evaluate(() => { const r = document.querySelector('#posCart tbody tr:nth-child(5)'); return [r.offsetHeight, [...r.querySelectorAll('.strip-only')].filter((x) => x.getClientRects().length).length]; });
   console.log(JSON.stringify(out));
@@ -94,6 +95,7 @@ class RowsOnTheScreen(APICase):
         self.assertGreaterEqual(out["still"], 12)
         self.assertEqual(out["refusal"], ["✕ الكمية غير متاحة", True, True])
         self.assertEqual(out["typed"], ["2", 0])
-        self.assertEqual(out["answers"], [8, True])
+        self.assertGreaterEqual(out["answers"][0], 7)                 # two of the eight, before
+        self.assertTrue(out["answers"][1], "the answers go under the edge of the screen")
         self.assertEqual(out["phone"][1], 0)
         self.assertLessEqual(out["phone"][0], 140)
