@@ -69,16 +69,25 @@ def _has(con, t: str) -> bool:
 
 
 def _rows(con, t: str, where: dict) -> list[dict]:
-    """Rows of an archived table whose columns equal `where` (E-Stock ids compared as ids: 1 = 1.0)."""
+    """Rows of an archived table whose columns equal `where` (E-Stock ids compared as ids: 1 = 1.0). The database leaves out
+    the rows whose number is another one: read whole, the archive's 100,000 rows made one old invoice take three seconds to
+    open. What it lets through (a text that is not plain is let through as well) is compared here as before."""
     if not _has(con, t):
         return []
     c = _cols(con, t)
-    out = []
-    for r in con.execute(f'SELECT * FROM "e_{t}"'):
+    out, by = [], [k for k, v in where.items() if k in c and _number(v)]
+    near = " AND ".join(f"(CAST(\"{c[k]}\" AS REAL)=CAST(? AS REAL) OR \"{c[k]}\" GLOB '*[^ -~]*')" for k in by)
+    for r in con.execute(f'SELECT * FROM "e_{t}"' + (f" WHERE {near}" if by else ""), [where[k] for k in by]):
         d = {k.lower(): r[k] for k in r.keys()}
         if all(_ident(d.get(k)) == v for k, v in where.items() if k in c):
             out.append(d)
     return out
+
+
+def _column(con, t: str, name: str) -> list:
+    """One column of an archived table, or nothing when it is not there."""
+    col = _cols(con, t).get(name)
+    return [r[0] for r in con.execute(f'SELECT "{col}" FROM "e_{t}"')] if col else []
 
 
 def _local_read(con) -> bool:
@@ -210,8 +219,8 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
     of = lambda ls: {_ident(l.get("product_id")) for l in ls}   # noqa: E731
     products, marked = of(lines), of(l for l in lines if (_dec(l.get("back_amount")) or 0) != 0)
     marks = _lines_say_it(con)
-    known = ({_number(r["product_id"]) for r in _rows(con, "Products", {})} if _has(con, "Products") else set()) - {None}
-    first = max("2000", min((str(h["insert_date"])[:4] for h in _rows(con, "Sales_header", {}) if h.get("insert_date")), default=""))
+    known = {_number(v) for v in _column(con, "Products", "product_id")} - {None}
+    first = max("2000", min((str(v)[:4] for v in _column(con, "Sales_header", "insert_date") if v), default=""))
     for t, r in loose:
         other = next(x for x in RETURN_TABLES if x != t)
         doc = _number(r.get("back_sales_id"))
