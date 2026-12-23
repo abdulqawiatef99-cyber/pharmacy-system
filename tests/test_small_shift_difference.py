@@ -90,15 +90,16 @@ class TestWhereItIsRead(_Base):
         for _ in range(100):
             self.close(-24)
         self.close(24), self.close(0), self.close(-500, "خمسة ناقصة"), self.close(300, "تلاتة زيادة")
+        self.close(-25, "ربع ناقص"), self.close(25, "ربع زيادة")            # the first that count as short and as over, in both reports
         day = today()
         r = owner.shift_closings(self.db, self.ctx, day, day)
-        self.assertEqual(r["totals"], {"n": 104, "short_n": 1, "short": -500, "over_n": 1, "over": 300,
+        self.assertEqual(r["totals"], {"n": 106, "short_n": 2, "short": -525, "over_n": 2, "over": 325,
                                        "small_n": 101, "small": -2376, "net": -2576})
         self.assertEqual(sum(x["difference"] for x in r["rows"]), r["totals"]["net"])
         me = owner.staff_performance(self.db, self.ctx, day, day)["rows"][0]
-        self.assertEqual((me["shifts"], me["short_n"], me["difference"], me["small"]), (104, 1, -2576, -2376))
+        self.assertEqual((me["shifts"], me["short_n"], me["difference"], me["small"]), (106, 2, -2576, -2376))
         self.assertEqual(day_review(self.db, self.ctx, day)["drawer"]["difference"], -2576)
-        self.assertEqual(len(self.alerts()), 2)
+        self.assertEqual(len(self.alerts()), 4)
 
     def test_the_screens_draw_the_line_where_the_server_does(self):
         js = (Path(__file__).parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
