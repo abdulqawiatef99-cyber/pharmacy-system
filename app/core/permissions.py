@@ -135,7 +135,7 @@ PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "us
 # decision, never his rights.
 OWNER_DECISION = "owner"
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-22-staff-messages"
+ROLES_VERSION = "2026-12-23-pick-lot"
 
 
 def password_only(perm: str) -> Forbidden:

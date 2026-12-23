@@ -222,11 +222,11 @@ def shift_slip_rows(counted: int | None, left: int | None) -> str:
     full report uses; an open shift says so instead of printing figures."""
     from ..sales.cash import _pounds
     if counted is None:
-        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
-    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+        return '<tr><td colspan="2">الشيفت ما زال مفتوحًا: اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>ما عُدّ في الخزينة</td><td>{_pounds(counted)}</td></tr>'
     if left is not None:
-        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
-                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+        rows += (f'<tr><td>الفكة المتروكة للشيفت التالي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>المبلغ المسلَّم</td><td>{_pounds(counted - left)}</td></tr>')
     return rows
 
 
@@ -4224,12 +4224,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except (TypeError, ValueError):
             raise ValidationFailed(f"قيمة غير صحيحة: {name}")
 
+    # One person signed in on two devices has one list of open invoices, and each screen used to take the last of them: two
+    # customers' items met in one invoice (23/12/2026). So the server remembers which device worked on an open invoice last.
+    # The name is one the browser made for itself: it opens nothing, a wrong or missing one only means «not known».
+    open_on: dict[str, tuple[str, float]] = {}
+
+    def device_of(req) -> str:
+        return req.headers.get("x-device", "")[:64]
+
+    def works_on(req, sid: str) -> None:
+        if device_of(req):
+            if len(open_on) > 5000:
+                open_on.clear()                      # nothing depends on an old one
+            open_on[sid] = (device_of(req), time.monotonic())
+
     @handler
     async def sales_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
         sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id") or None)
+        works_on(req, sid)
         return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
@@ -4244,12 +4259,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_get(req):
-        return J(Sales(db).get(ctx_of(req), req.path_params["id"]))
+        sale = Sales(db).get(ctx_of(req), req.path_params["id"])
+        if req.query_params.get("open"):             # the sale screen takes it: it is worked on there from now on
+            works_on(req, sale["id"])
+        return J(sale)
 
     @handler
     async def sales_add_line(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        works_on(req, req.path_params["id"])
         return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
                                          packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
                                          discount_bp=_int(b.get("discount_bp"), "discount"),
@@ -4263,7 +4282,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_drafts(req):
-        return J({"drafts": Sales(db).list_drafts(ctx_of(req))})
+        drafts = Sales(db).list_drafts(ctx_of(req))
+        for d in drafts:
+            name, at = open_on.get(d["id"], ("", 0.0))
+            d["elsewhere"] = bool(name and device_of(req) and name != device_of(req) and time.monotonic() - at < 12 * 3600)
+        return J({"drafts": drafts})
 
     @handler
     async def sales_details(req):
@@ -5000,7 +5023,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 {counted_rows}
 </table>
 <p>الاسم والتوقيع: ............................</p>
-<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+<p><small>هذا إيصال التسليم فقط. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
 </div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
@@ -5020,7 +5043,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
                      if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
         rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
-                ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
+                ("تحصيل من العملاء (آجل وباقٍ حُفظ رصيدًا)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
         cash_rows = "".join(
@@ -5073,8 +5096,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
-            kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
+            kept = (f"<hr><table><tr class='t'><td>الفكة المتروكة في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
+                    f"<tr class='t'><td>المحوَّل إلى الخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
                     f"{short}</table>")
         hint = ""
         if r["status"] == "closed" and diff:
@@ -5359,11 +5382,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if voided:
             vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
             vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
-            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — الفاتورة دي ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
+            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — هذه الفاتورة ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
                         + (f"<p>{L('السبب', 'Reason')}: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
-                        + (f"<p>{L('اتلغت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>{L('أُلغيت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
                         + (f"<p>{L('ألغاها', 'Voided by')}: {e(vby['full_name'])}</p>" if vby else "")
-                        + f"<p>{L('الأصناف دي رجعت المخزون', 'These items went back to stock')}</p></div><hr>")
+                        + f"<p>{L('أُعيدت هذه الأصناف إلى المخزون', 'These items went back to stock')}</p></div><hr>")
         # the last line: the built-in default follows the page's language; a footer the owner typed is his own
         # words and prints exactly as he wrote it (and an old record without the flag is his, see settings.footer_for)
         footer = rs.footer_for(cfg, rl)

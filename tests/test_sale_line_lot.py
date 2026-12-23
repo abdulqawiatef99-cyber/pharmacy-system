@@ -12,12 +12,13 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from app.catalog import card, service as cat
-from app.core import people
+from app.core import accounts, people
 from app.core.clock import local_today
 from app.core.errors import Conflict, Forbidden, ValidationFailed
 from app.db import Database
 from app.inventory import service as inv
 from app.sales.service import Sales
+from tests.helpers import OWNER_PW
 from tests.test_sales import SalesCase
 
 TODAY = local_today()
@@ -312,6 +313,20 @@ class TestTwoCashiersOneBox(LotCase):
         self.assertIn(told[0], ("lot_unavailable", "line_problems"), told)
         self.assertIn(f"06/{TODAY.year + 2}", told[1])
         self.assertEqual(self.left(), {1: 2, 2: 0, 3: 2})            # never a box of another lot in its place
+
+
+class TestTheRightReachesAPharmacyThatIsOpenAlready(LotCase):
+    def test_the_owner_of_an_existing_pharmacy_gets_it_with_the_update(self):
+        # the built-in roles are written in the database once for each version of the list: a right added without a new
+        # version would never reach the owner of a pharmacy that is open already
+        rights = json.loads(self.db.one("SELECT permissions FROM roles WHERE org_id=? AND code='owner'", (self.ctx.org_id,))["permissions"])
+        self.assertIn("sales.pick_lot", rights)
+        with self.db.transaction():
+            self.db.execute("UPDATE roles SET permissions=? WHERE org_id=? AND code='owner'",
+                            (json.dumps([p for p in rights if p != "sales.pick_lot"]), self.ctx.org_id))
+            self.db.execute("UPDATE org_settings SET value='2026-12-22-staff-messages' WHERE org_id=? AND key='roles_version'", (self.ctx.org_id,))
+        self.assertEqual(accounts.sync_system_roles(self.db), 1)
+        self.assertTrue(self.login("owner", OWNER_PW).can("sales.pick_lot"))
 
 
 if __name__ == "__main__":
