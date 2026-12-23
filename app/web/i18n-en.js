@@ -4183,6 +4183,7 @@ window.I18N_EN = {
 "اكتب السبب": "Write the reason",
 "اتصححت العبوة والرصيد اتحوّل": "The pack was corrected and the stock converted",
 "العبوة مش زي الاسم": "Pack does not match the name",
+"بيتباع بالشريط والكارت علبة": "Sold by the strip, the card says a box",
 "سعر الوحدة × العدد ≠ سعر العلبة": "Unit price × count ≠ box price",
 "مفيش سعر جمهور": "No public price",
 "السعر بعيد عن آخر شراء": "Price far from the last purchase",
