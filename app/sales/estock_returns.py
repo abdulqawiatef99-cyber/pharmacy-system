@@ -228,6 +228,32 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
                            details={"invoice": sales_id, "all_invoices": False, "loose_return": True})
 
 
+def _nets(head: dict, lines: list[dict]) -> list[int]:
+    """What was paid for each line, in piasters: its own total less its share of a discount given on the whole invoice, as a
+    return of the program's own invoice does. E-Stock keeps that discount in the head alone (`total_disc_per`, or its money)
+    and the lines as they were before it: a box of 100.00 on an invoice with 10% off went back for 100.00, and the whole
+    invoice was refused as more than was paid. The shares add up to what the goods were paid, to the piaster."""
+    own = []
+    for l in lines:
+        ts = _dec(l.get("total_sell"))
+        own.append(ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0))
+    total, per, money = sum(own, Decimal(0)), _dec(head.get("total_disc_per")) or 0, _dec(head.get("total_disc_money")) or 0
+    if total <= 0 or min(own) < 0 or not (0 < per < 100 or 0 < money < total):
+        return [_piasters(v) for v in own]
+    paid, after = total * (100 - per) / 100 if 0 < per < 100 else total - money, _dec(head.get("total_after_disc"))
+    if after is not None and after >= total:
+        paid = total                                          # the lines carry the discount already
+    elif after is not None and abs(after - paid) <= Decimal("0.01") * (len(own) + 1):
+        paid = after                                          # the same figure, as it was rounded there
+    out, run, before = [], Decimal(0), 0
+    for v in own:
+        run += v
+        upto = _piasters(run * paid / total)
+        out.append(upto - before)
+        before = upto
+    return out
+
+
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     """Everything a return needs, read from the archive (no write). A line's amount counts the unit it was sold in
     (estock_units): 3 sachets of a 24-sachet box are 3 base units at a twenty-fourth of the box's cost, not 72."""
@@ -257,14 +283,14 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
     if len(set(keys)) != len(keys):
         # E-Stock holds one line number of this invoice twice with different cells: what was sold is not known
         raise Conflict(msg("estock.dup_line"), code="estock_history_duplicate")
+    nets = _nets(h, lines)
     for n, l in enumerate(lines, start=1):
         key = _ident(l.get("details_id")) or str(n)
         pid = _ident(l.get("product_id"))
         iid = items.get(pid)
         item = db.one("SELECT id, pack_size, is_service, coalesce(name_en, name_ar) name FROM items WHERE id=? AND org_id=?",
                       (iid, ctx.org_id)) if iid else None
-        o, ts = old[n - 1], _dec(l.get("total_sell"))
-        net = ts if ts is not None else (_dec(l.get("amount")) or 0) * (_dec(l.get("sell_price")) or 0) - (_dec(l.get("disc_money")) or 0)
+        o = old[n - 1]
         pack = item["pack_size"] if item else 1
         sold, ret = o.sold * pack, (o.back + o.more) * pack
         whole = lambda v: int(v) if o.known and v.denominator == 1 else None   # noqa: E731 - a guessed unit moves no stock
@@ -272,7 +298,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
             "line_key": key, "product_id": pid, "item_id": item["id"] if item else None, "item": item["name"] if item else None,
             "is_service": bool(item["is_service"]) if item else False, "pack": pack, "per_box": o.per_box,
             "sold_units": whole(sold), "estock_returned_units": whole(ret),
-            "net": _piasters(net), "expiry": str(l.get("exp_date") or "")[:10] or None,
+            "net": nets[n - 1], "expiry": str(l.get("exp_date") or "")[:10] or None,
             "unit_cost": ((_dec(l.get("buy_price")) or 0) * o.per_box / pack).quantize(COST_Q, ROUND_HALF_UP)
             if _dec(l.get("buy_price")) is not None and _dec(l.get("buy_price")) >= 0 else None,
             "batch_no": f"{_ident(h.get('store_id'))}-{_ident(l.get('counter_id'))}" if _ident(l.get("counter_id")) else None}
