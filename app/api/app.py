@@ -41,7 +41,7 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..catalog.last_price import add_last_prices
-from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
+from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people, uploads
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from ..core.messages import msg, translate
@@ -241,6 +241,19 @@ def _json_default(o):
 class J(JSONResponse):
     def render(self, content) -> bytes:
         return json.dumps(content, ensure_ascii=False, default=_json_default).encode("utf-8")
+
+
+SHOWN_TYPES = frozenset(("application/pdf", "image/png", "image/jpeg", "image/webp"))
+SHEET_ENDINGS = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx", "text/csv": ".csv"}
+
+
+def _kept_file(data: bytes, mime: str) -> Response:
+    """An uploaded file handed back: a picture or a PDF is shown, anything else is a download whatever type is stored
+    beside it, named by that type and never by the name it was sent with."""
+    if mime in SHOWN_TYPES:
+        return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"})
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename=source{SHEET_ENDINGS.get(mime, '')}"})
 
 
 SLOW_MS = 800                      # U2-10: a request slower than this is written to the server log
@@ -2109,9 +2122,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def attachment_get(req):
         from ..sales import attachments as att
-        data, mime = att.file(db, s.upload_dir, ctx_of(req), req.path_params["id"])
-        return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600",
-                                                        "X-Content-Type-Options": "nosniff"})
+        return _kept_file(*att.file(db, s.upload_dir, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def attachment_review(req):
@@ -2286,6 +2297,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 await up.close()
             if len(data) > s.max_upload_bytes:
                 raise ValidationFailed(msg("api.file_too_big"))
+            await run_in_threadpool(uploads.check, data)
             images.append((data, up.filename or ""))
         return {"text": str(form.get("text") or ""), "reply_to": form.get("reply_to") or None}, images
 
@@ -2347,10 +2359,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shortage_book_image(req):
         from ..procurement import shortage_book as book
-        data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
-        return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
-                                                        "Cache-Control": "private, max-age=3600",
-                                                        "X-Content-Type-Options": "nosniff"})
+        return _kept_file(*await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"]))
 
     # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
     @handler
@@ -3275,6 +3284,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             data = await up.read(s.max_upload_bytes + 1)
         finally:
             await up.close()
+        await run_in_threadpool(uploads.check, data)
         inv_id = await run_in_threadpool(purch.import_file, ctx, data, up.filename or "upload",
                                          form.get("supplier_id") or None)
         return J(purch.get(ctx, inv_id), status_code=201)
@@ -3453,13 +3463,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def file_get(req):
         ctx = ctx_of(req)
-        data, mime, name = purch.get_file(ctx, req.path_params["id"])
-        if mime not in ("application/pdf", "image/png", "image/jpeg", "image/webp"):
-            # spreadsheets/CSV are downloaded, never rendered inline
-            return Response(data, media_type="application/octet-stream", headers={
-                "Content-Disposition": "attachment; filename=source" + Path(name).suffix})
-        return Response(data, media_type=mime, headers={
-            "Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"})
+        data, mime, _name = purch.get_file(ctx, req.path_params["id"])
+        return _kept_file(data, mime)
 
     # ------------------------------------------------------------- data import
     async def _upload(req) -> tuple[bytes, str, dict]:
@@ -3476,6 +3481,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             await up.close()
         if len(data) > s.max_upload_bytes:
             raise ValidationFailed(msg("api.file_too_big"))
+        await run_in_threadpool(uploads.check, data)
         return data, up.filename or "upload", {k: v for k, v in form.items() if k != "file"}
 
     @handler
