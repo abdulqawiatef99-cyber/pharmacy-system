@@ -84,13 +84,15 @@ def apply(db: Database, sid: str) -> None:
     k = db.one("SELECT k.* FROM customers c JOIN contracts k ON k.id=c.contract_id AND k.is_active=1 WHERE c.id=?",
                (s["customer_id"],)) if s and s["customer_id"] else None
     db.execute("UPDATE sales SET contract_id=? WHERE id=?", (k["id"] if k else None, sid))
-    for l in db.all("SELECT l.id, l.discount_bp, l.discount_amount, l.discount_source, i.is_imported FROM sale_lines l"
-                    " JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (sid,)):
+    for l in db.all("SELECT l.id, l.discount_bp, l.discount_amount, l.discount_source, l.discount_by, l.discount_approved_by,"
+                    " i.is_imported FROM sale_lines l JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (sid,)):
         if (l["discount_bp"] and l["discount_source"] != "contract") or l["discount_amount"]:
             continue                       # a typed percent or a typed EGP discount (update 1) stays
         bp = (k["discount_imported_bp"] if l["is_imported"] else k["discount_local_bp"]) if k else 0
-        db.execute("UPDATE sale_lines SET discount_bp=?, discount_source=?, discount_by=NULL, discount_approved_by=NULL WHERE id=?",
-                   (bp, "contract" if bp else None, l["id"]))
+        now = (bp, "contract" if bp else None, None, None)
+        if now != (l["discount_bp"], l["discount_source"], l["discount_by"], l["discount_approved_by"]):     # not written again as it is
+            db.execute("UPDATE sale_lines SET discount_bp=?, discount_source=?, discount_by=?, discount_approved_by=? WHERE id=?",
+                       (*now, l["id"]))
 
 
 TICKET_FIELDS = {"name": ("ticket_name", 80), "ref": ("ticket_ref", 40), "number": ("ticket_no", 40)}

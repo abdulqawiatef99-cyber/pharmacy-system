@@ -133,8 +133,8 @@ class TestM2_07OffsettingPriceChanges(Base):
         self.assertEqual(d["total"], 15000)
         real = self.s._plan
 
-        def moved(ctx, s, line, item, used=None):                         # under the lock: A +20, B -10
-            plan = real(ctx, s, line, item, used)
+        def moved(ctx, s, line, item, used=None, **shelf):                # under the lock: A +20, B -10
+            plan = real(ctx, s, line, item, used, **shelf)
             if used is None:
                 step = 2000 if line["item_id"] == a else -1000
                 for x in plan:
