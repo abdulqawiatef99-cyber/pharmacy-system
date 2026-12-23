@@ -512,6 +512,14 @@ document.addEventListener("focusin", (e) => {
   zeroPick = e.target;
   e.target.select();
 });
+// A window that closes gives the focus back to the box under it, but the caret sometimes stays behind in the page: the box looks
+// chosen and every key typed into it is lost. After F6 a whole scan went nowhere, with no sound and no word (23/12/2026). The
+// first key that finds the caret outside its own box puts it back; a number box has no caret to ask for.
+document.addEventListener("keydown", (e) => {
+  const el = e.target;
+  if (e.isComposing || !el.matches?.("input, textarea") || getSelection()?.anchorNode === el.parentNode) return;
+  try { el.setSelectionRange(el.selectionStart, el.selectionEnd); } catch { /* no caret of its own */ }
+}, true);
 document.addEventListener("mouseup", (e) => {   // the click that focused it would otherwise drop the selection
   if (zeroPick && e.target === zeroPick) { e.preventDefault(); zeroPick.select(); }
   zeroPick = null;
