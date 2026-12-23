@@ -31,7 +31,7 @@ from ..db import Database
 from ..inventory import service as inv
 
 ACTION = "item.pack_corrected"
-# in the select list of a reader of past sales (its parameter: the pharmacy): was any pack ever corrected? Nearly always none,
+# in the select list of a reader of past figures (its parameter: the pharmacy): was any pack ever corrected? Nearly always none,
 # and then nothing else is asked
 ANY_SQL = f"(SELECT count(*) FROM audit_log WHERE org_id=? AND action='{ACTION}')"
 
@@ -123,9 +123,6 @@ def correct_pack(db: Database, ctx: Context, item_id: str, new_pack: int, reason
         it = db.one("SELECT min_stock, max_stock FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
         mn = _half_up_scale(it["min_stock"] or 0, new_pack, old)
         mx = None if it["max_stock"] is None else _half_up_scale(it["max_stock"], new_pack, old)
-        # the months uploaded for it by hand are a forecast figure in its units, not a record: they follow the pack
-        db.execute("UPDATE consumption_history SET qty_base=(2*qty_base*?+?)/(2*?) WHERE org_id=? AND item_id=?",
-                   (new_pack, old, old, ctx.org_id, item_id))
         # the item's identity includes its pack size (Codex P2 on #420): recomputed, keeping a deliberate duplicate suffix
         from .normalize import dedupe_key
         row = db.one("SELECT name_en, name_ar, strength, dosage_form, manufacturer, dedupe_key FROM items WHERE id=? AND org_id=?",
@@ -161,26 +158,50 @@ def corrected_seq(db: Database, org_id: str, item_id: str) -> int:
         return 0
 
 
-def cost_now(movement, pack: int, older: list[tuple[int, int]]) -> Decimal:
+def cost_now(movement, pack: int, older: list[tuple[int, int, str]]) -> Decimal:
     """The unit cost of a past movement (its `unit_cost` and its rowid as `position`) for one unit of today's `pack`: the box
     bought at 227.52 before it was corrected to 24 sachets cost 9.48 a sachet. `older`: the item's own from older_packs()."""
     cost = Decimal(movement["unit_cost"])
-    then = next((was for upto, was in older if movement["position"] <= upto), pack)
+    then = next((was for upto, was, _ in older if movement["position"] <= upto), pack)
     return cost if then == pack else cost * then / pack
 
 
-def older_packs(db: Database, org_id: str, item_ids=None) -> dict[str, list[tuple[int, int]]]:
-    """{item: [(ledger position just before a correction, the pack until then), ...]}, oldest first."""
+def older_packs(db: Database, org_id: str, item_ids=None) -> dict[str, list[tuple[int, int, str]]]:
+    """{item: [(ledger position just before a correction, the pack until then, when), ...]}, oldest first."""
     ids = None if item_ids is None else json.dumps(list(item_ids))
-    out: dict[str, list[tuple[int, int]]] = {}
-    for r in db.all("SELECT entity_id, before_json, after_json FROM audit_log WHERE org_id=? AND action=?"
+    out: dict[str, list[tuple[int, int, str]]] = {}
+    for r in db.all("SELECT entity_id, before_json, after_json, at FROM audit_log WHERE org_id=? AND action=?"
                     " AND (? IS NULL OR entity_id IN (SELECT value FROM json_each(?))) ORDER BY at, rowid", (org_id, ACTION, ids, ids)):
         try:
             out.setdefault(r["entity_id"], []).append(
-                (int(json.loads(r["after_json"])["ledger_seq"]), max(1, int(json.loads(r["before_json"])["pack_size"]))))
+                (int(json.loads(r["after_json"])["ledger_seq"]), max(1, int(json.loads(r["before_json"])["pack_size"])), r["at"]))
         except (TypeError, ValueError, KeyError):       # a record that does not say where it stands moves nothing
             continue
     return out
+
+
+def _packs(db: Database, org_id: str, item_ids) -> dict[str, int]:
+    return {r["id"]: max(1, int(r["pack_size"] or 1)) for r in db.all(
+        "SELECT id, pack_size FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (org_id, json.dumps(list(item_ids))))}
+
+
+def _micro(at: str) -> str:
+    """A time as text, to the microsecond: the database's own default writes three digits, the audit six."""
+    return at.rstrip("Z").ljust(26, "0")
+
+
+def uploaded_now(db: Database, org_id: str, rows) -> list[dict]:
+    """Months of sales uploaded for the forecast (rows of consumption_history: `item_id`, `qty_base`, `created_at`, ANY_SQL as
+    `corrected`), each in the units of the pack its item has today. What was uploaded stays as it was written and is converted here, exact:
+    a figure rounded at the correction was gone for good (one unit of a box of 24 became no box; Codex on 941)."""
+    rows = [dict(r) for r in rows]
+    older = older_packs(db, org_id, {r["item_id"] for r in rows}) if rows and rows[0]["corrected"] else {}
+    now = _packs(db, org_id, older) if older else {}
+    for r in rows:
+        then = next((was for _, was, at in older.get(r["item_id"], ()) if _micro(r["created_at"]) < _micro(at)), None)
+        if then and r["item_id"] in now:
+            r["qty_base"] = Fraction(r["qty_base"] * now[r["item_id"]], then)
+    return rows
 
 
 def sold_before(db: Database, ctx: Context, since: str, until: str | None = None, *, item_ids=None, part: str = "''",
@@ -192,11 +213,9 @@ def sold_before(db: Database, ctx: Context, since: str, until: str | None = None
     older = older_packs(db, ctx.org_id, item_ids)
     if not older:
         return {}
-    now = {r["id"]: max(1, int(r["pack_size"] or 1)) for r in db.all(
-        "SELECT id, pack_size FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))",
-        (ctx.org_id, json.dumps(list(older))))}
+    now = _packs(db, ctx.org_id, older)
     spans = [(iid, start, upto, pack) for iid, steps in older.items() if iid in now
-             for start, (upto, pack) in zip([0, *(upto for upto, _ in steps)], steps) if pack != now[iid]]
+             for start, (upto, pack, _) in zip([0, *(upto for upto, _, _ in steps)], steps) if pack != now[iid]]
     out: dict[tuple[str, str], Fraction] = {}
     for r in db.all(
             f"SELECT m.item_id i, {part} p, json_extract(j.value,'$[3]') pack, -sum(m.qty_delta) units FROM json_each(?) j"

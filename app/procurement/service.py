@@ -20,6 +20,7 @@ from fractions import Fraction
 
 from ..catalog import repack
 from ..core import audit
+from ..core.accounts import iso, utcnow
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -69,11 +70,11 @@ class Procurement:
             raise NotFound("الصنف غير موجود")
         with self.db.transaction():
             self.db.execute("INSERT INTO consumption_history (id, org_id, branch_id, item_id, period_start,"
-                            " period_end, qty_base, source) VALUES (?,?,?,?,?,?,?,?)"
+                            " period_end, qty_base, source, created_at) VALUES (?,?,?,?,?,?,?,?,?)"
                             " ON CONFLICT(org_id, branch_id, item_id, period_start, period_end, source)"
-                            " DO UPDATE SET qty_base=excluded.qty_base",
+                            " DO UPDATE SET qty_base=excluded.qty_base, created_at=excluded.created_at",
                             (new_id(), ctx.org_id, ctx.branch_id, item_id, ps.isoformat(), pe.isoformat(),
-                             qty_base, source))
+                             qty_base, source, iso(utcnow())))      # when: it is in the units of the pack of that moment
 
     def _sold(self, ctx: Context, rows, since: str, item_ids=None) -> dict[str, int]:
         """{item: units sold} from the ledger's sums, those of a corrected pack in the units of the pack it has today."""
@@ -90,10 +91,10 @@ class Procurement:
             f"SELECT m.item_id, sum(m.qty_delta) q, {repack.ANY_SQL} corrected FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=?"
             " AND m.branch_id=? AND m.item_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
             + PHARMACY_OWNED + " GROUP BY m.item_id", (ctx.org_id, ctx.org_id, ctx.branch_id, item_id, since)), since, [item_id]).get(item_id, 0)
-        periods = [dict(r) for r in self.db.all(
-            "SELECT period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
-            " branch_id=? AND item_id=? AND period_end >= ? ORDER BY period_start",
-            (ctx.org_id, ctx.branch_id, item_id, start.isoformat()))]
+        periods = repack.uploaded_now(self.db, ctx.org_id, self.db.all(
+            f"SELECT item_id, period_start, period_end, qty_base, created_at, {repack.ANY_SQL} corrected FROM consumption_history"
+            " WHERE org_id=? AND branch_id=? AND item_id=? AND period_end >= ? ORDER BY period_start",
+            (ctx.org_id, ctx.org_id, ctx.branch_id, item_id, start.isoformat())))
         return self._usage_of(sold, periods, window_days)
 
     def _usage_of(self, sold: int, periods: list[dict], window_days: int) -> dict:
@@ -138,9 +139,10 @@ class Procurement:
             + PHARMACY_OWNED + f") SELECT item_id, sum(qty_delta) q, {repack.ANY_SQL} corrected FROM w GROUP BY item_id",
             (o, b, since, o)), since)
         periods: dict[str, list] = {}
-        for r in self.db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
-                             " AND branch_id=? AND period_end >= ? ORDER BY item_id, period_start", (o, b, start.isoformat())):
-            periods.setdefault(r["item_id"], []).append(dict(r))
+        for r in repack.uploaded_now(self.db, o, self.db.all(
+                f"SELECT item_id, period_start, period_end, qty_base, created_at, {repack.ANY_SQL} corrected FROM consumption_history"
+                " WHERE org_id=? AND branch_id=? AND period_end >= ? ORDER BY item_id, period_start", (o, o, b, start.isoformat()))):
+            periods.setdefault(r["item_id"], []).append(r)
         stock = {r["item_id"]: (int(r["q"]), int(r["x"])) for r in self.db.all(
             "SELECT sb.item_id, coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
             " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
@@ -223,11 +225,11 @@ class Procurement:
                     f" WHERE m.org_id=? AND m.branch_id=? AND m.item_id IN ({ph}) AND m.movement_type IN"
                     " ('sale','sale_return') AND m.created_at >= ?" + PHARMACY_OWNED + " GROUP BY m.item_id",
                     (ctx.org_id, ctx.org_id, ctx.branch_id, *ids, since)), since, ids))
-            for r in self.db.all(
-                    "SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
-                    f" branch_id=? AND item_id IN ({ph}) AND period_end >= ? ORDER BY item_id, period_start",
-                    (ctx.org_id, ctx.branch_id, *ids, start.isoformat())):
-                periods.setdefault(r["item_id"], []).append({k: r[k] for k in ("period_start", "period_end", "qty_base")})
+            for r in repack.uploaded_now(self.db, ctx.org_id, self.db.all(
+                    f"SELECT item_id, period_start, period_end, qty_base, created_at, {repack.ANY_SQL} corrected FROM consumption_history"
+                    f" WHERE org_id=? AND branch_id=? AND item_id IN ({ph}) AND period_end >= ? ORDER BY item_id, period_start",
+                    (ctx.org_id, ctx.org_id, ctx.branch_id, *ids, start.isoformat()))):
+                periods.setdefault(r["item_id"], []).append(r)
         return {i: self._usage_of(sold.get(i, 0), periods.get(i, []), window_days) for i in item_ids}
 
     def _sellable_many(self, ctx: Context, item_ids: list[str]) -> dict[str, tuple[int, int]]:
