@@ -332,7 +332,7 @@ tr.has-err > td { background: var(--err-bg) !important; }
 #toast.error::before { content: "✕ "; font-weight: 700; }
 .muted { font-size: 0.875rem; }
 a { color: var(--brand); }
-[data-theme="dark"] a:not(.topbar a, .alertbar, .btn, .stock-alert) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
+[data-theme="dark"] a:not(.topbar a):not(.alertbar):not(:where(.btn, .stock-alert)) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
    warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
 /* the dark look's red is a light one: what is written on it is dark (white was 2.0 to 1) */
 [data-theme="dark"] :is(.btn.danger, .stock-alert, #toast.error, .bell .badge) { color: #2a0d0a; }
