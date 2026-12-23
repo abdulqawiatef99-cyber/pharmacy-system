@@ -415,8 +415,9 @@ kbd { font: inherit; font-size: .75rem; border: 1px solid var(--line); border-bo
 input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand); }
 .results { display: flex; flex-direction: column; gap: 6px; }
 .res { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.res:first-child { background: var(--info-bg); }
 .res.out { background: var(--err-bg); }
+.res.on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
+#posCustRes .on { background: var(--brand); color: var(--brand-ink); }
 .res .price { font-size: 1.1rem; white-space: nowrap; }
 .last-price { color: var(--muted); }
 .last-price .price { font-weight: 500; }
