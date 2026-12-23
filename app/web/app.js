@@ -8877,7 +8877,7 @@ async function viewDistribution() {
   drawSub();
   const line = (r, bold) => `<tr>${bold ? "<td><b>" : "<td>"}${esc(r.label)}${bold ? "</b>" : ""}</td><td class="num">${r.items}</td><td class="num">${r.units}</td>
     <td class="num">${r.packs}</td>
-    <td class="num">${money(r.stock_value)}</td><td class="num">${r.sold_qty}</td><td class="num">${money(r.sold_value)}</td>
+    <td class="num">${money(r.stock_value)}</td><td class="num">${r.sold_qty}${r.sold_part.map(([n, pack]) => ` <bdi dir="ltr" class="muted small">+ ${n}/${pack}</bdi>`).join("")}</td><td class="num">${money(r.sold_value)}</td>
     <td class="num">${pct(r.sold_bp)}</td><td class="num">${r.dead_items}</td><td class="num">${money(r.dead_value)}</td>
     <td class="num">${r.near_lots}${r.expired_lots ? ` <span class="muted small">+${r.expired_lots}</span> <span class="muted small">منتهية</span>` : ""}</td><td class="num">${r.missing_items}</td></tr>`;
   const head = `<tr><th>الشكل الدوائي</th><th>الأصناف</th><th>الوحدات في المخزون</th><th>العلب في المخزون</th><th>قيمة المخزون</th>
@@ -8891,6 +8891,7 @@ async function viewDistribution() {
     `المبيعات من مخزن الصيدلية بس: فواتير مخزن مستشفى الحكمة مش محسوبة هنا.`,
     `بدون بيع ٩٠ يوم: صنف عليه رصيد وما بيعش منه شيء في ٩٠ يوم، مش زي «الرواكد» في الطلبية اللي ١٢ شهر.`,
     `نواقص ٩٠ يوم: صنف اتباع في الفترة ورصيده صفر أو أقل، مش زي شاشة النواقص اللي ٦٠ يوم.`,
+    ...(data.rows.some((r) => r.sold_part.length) ? [`+ 12/24: اتباع 12 من علبة كانت 24 وحدة، قبل ما عدد وحداتها يتصحّح.`] : []),
     `قيمة المخزون بتتجمع بالضبط وبتتقرّب مرة واحدة لكل شكل دوائي زي لوحة قيمة المخزون، والعلب كمان بتتقرّب لكل صف، فشيت الأصناف ممكن يفرق قرش أو اتنين عن صف الشكل.`];
   const noCost = data.totals.no_cost_items
     ? `<p class="muted small">${data.totals.no_cost_items} <span>صنف برصيد من غير تكلفة متسجلة — مش محسوبين صفر ولا داخلين في قيمة المخزون.</span></p>` : "";
